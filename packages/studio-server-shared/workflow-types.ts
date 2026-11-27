@@ -390,6 +390,12 @@ export type WorkflowReferenceOverview = {
     canCaptureRelease?: boolean;
     dependencies: WorkflowReleaseDependencyStatus[];
   }>;
+  webApps?: Array<{
+    projectId: string;
+    uiGraphId: string;
+    coverage: 'complete' | 'project-only';
+    dependencies: WorkflowReleaseDependencyStatus[];
+  }>;
   bundles: Array<{ bundleId: string; count: number; complete: boolean }>;
   complete: boolean;
 };

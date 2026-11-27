@@ -22,7 +22,7 @@ import { WorkflowPublicationStatusText, useWorkflowPublicationReferences } from 
 import {
   getWorkflowProjectContribution,
   getWorkflowProjectEndpointStatus,
-  getWorkflowProjectSummaryStatus,
+  getWorkflowProjectEndpointSummaryStatus,
   getWorkflowReferenceProjectId,
 } from './workflowProjectPublicationStatus';
 import { useProjectSettingsActions } from './useProjectSettingsActions';
@@ -193,7 +193,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
   const displayedProjectStatus = getWorkflowProjectEndpointStatus(displayProject, references);
   // This tab describes the endpoint; an independently published app does not
   // make an unpublished endpoint appear published or change its action guards.
-  const endpointSummary = getWorkflowProjectSummaryStatus(displayProject, references, displayProject.settings.status);
+  const endpointSummary = getWorkflowProjectEndpointSummaryStatus(displayProject, references);
   const contribution = getWorkflowProjectContribution(displayProject, references);
   const baseFileName = useMemo(() => activeProject.fileName.replace(/\.[^.]+$/, ''), [activeProject.fileName]);
   const publishedEndpointName =
@@ -271,7 +271,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
         <div className="active-project-status-row">
           {!isUnpublishedProject || !contribution ? (
             <span className={`project-status-badge ${displayedProjectStatus}`}>
-              <WorkflowPublicationStatusText project={displayProject} status={endpointSummary} />
+              <WorkflowPublicationStatusText project={displayProject} status={endpointSummary} endpointOnly />
             </span>
           ) : null}
           {contribution ? (

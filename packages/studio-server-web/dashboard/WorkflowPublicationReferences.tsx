@@ -13,11 +13,13 @@ import { fetchWorkflowBundleReferenceDetails, fetchWorkflowReferenceOverview } f
 import {
   buildWorkflowPublicationReferences,
   getWorkflowReferenceProjectId,
+  hasSavedWorkflowDependencyChanges,
+  type WorkflowPublicationDependencyChange,
   type WorkflowProjectSummaryStatus,
 } from './workflowProjectPublicationStatus';
 
 const projectPath = (value: string) => value.replace(/\.rivet-project$/i, '');
-type ReferenceDialog = { bundle: WorkflowFolderItem } | { callerId: string };
+type ReferenceDialog = { bundle: WorkflowFolderItem } | { callerId: string; endpointOnly?: boolean };
 type ReferenceTarget = Pick<WorkflowReleaseDependencyStatus, 'projectId' | 'name' | 'relativePath'>;
 type BundleReferenceSource = {
   name: string;
@@ -90,10 +92,12 @@ export function WorkflowPublicationStatusText({
   project,
   status,
   onOpenReferences,
+  endpointOnly = false,
 }: {
   project: WorkflowProjectItem;
   status: WorkflowProjectSummaryStatus;
   onOpenReferences?: () => void;
+  endpointOnly?: boolean;
 }) {
   const context = useWorkflowPublicationReferences();
   const id = getWorkflowReferenceProjectId(project);
@@ -105,7 +109,7 @@ export function WorkflowPublicationStatusText({
         aria-haspopup="dialog"
         title="Changes in referenced projects"
         onClick={() => {
-          context.open({ callerId: id });
+          context.open({ callerId: id, endpointOnly });
           onOpenReferences?.();
         }}
       >
@@ -116,7 +120,8 @@ export function WorkflowPublicationStatusText({
     );
   // Unavailable dependencies still need diagnostics even though they are not
   // counted as confirmed changes in the normal reference-count label.
-  const unavailableOnly = !status.referenceText && Boolean(context?.changedByCaller.get(id)?.length);
+  const changes = endpointOnly ? context?.changedByEndpoint : context?.changedByCaller;
+  const unavailableOnly = !status.referenceText && Boolean(changes?.get(id)?.length);
   return (
     <span className="publication-status-text">
       {unavailableOnly ? referenceLink(status.text) : status.text}
@@ -162,10 +167,13 @@ export function WorkflowReferenceDetailsModal({
   }, [bundleId]);
   const context = useWorkflowPublicationReferences();
   const title = 'bundle' in dialog ? 'External references' : 'Changes in referenced projects';
-  const callerUnverified = 'callerId' in dialog && context?.unverifiedByCaller.has(dialog.callerId);
+  const endpointOnly = 'callerId' in dialog && dialog.endpointOnly;
+  const unverified = endpointOnly ? context?.unverifiedByEndpoint : context?.unverifiedByCaller;
+  const changes = endpointOnly ? context?.changedByEndpoint : context?.changedByCaller;
+  const callerUnverified = 'callerId' in dialog && unverified?.has(dialog.callerId);
   const changedDependencies =
     'callerId' in dialog
-      ? context?.changedByCaller.get(dialog.callerId) ?? (context?.checking || callerUnverified ? undefined : [])
+      ? changes?.get(dialog.callerId) ?? (context?.checking || callerUnverified ? undefined : [])
       : undefined;
   const sources = useMemo(
     () => (bundleId && details ? groupBundleReferences(details.projects) : undefined),
@@ -174,8 +182,8 @@ export function WorkflowReferenceDetailsModal({
   const loading = 'bundle' in dialog ? !sources : !changedDependencies;
   const byId = new Map(projects.map((project) => [getWorkflowReferenceProjectId(project), project]));
   const callerBundleId = 'callerId' in dialog ? byId.get(dialog.callerId)?.bundleId : undefined;
-  const inBundle: WorkflowReleaseDependencyStatus[] = [];
-  const external: WorkflowReleaseDependencyStatus[] = [];
+  const inBundle: WorkflowPublicationDependencyChange[] = [];
+  const external: WorkflowPublicationDependencyChange[] = [];
   for (const dependency of changedDependencies ?? []) {
     const sameBundle = callerBundleId && byId.get(dependency.projectId)?.bundleId === callerBundleId;
     (sameBundle ? inBundle : external).push(dependency);
@@ -233,6 +241,7 @@ export function WorkflowReferenceDetailsModal({
             {loading && !error && (
               <div role="status">{callerUnverified ? 'Dependency status is unavailable.' : 'Checking references…'}</div>
             )}
+            {callerUnverified && !loading && <div role="status">Some dependency references could not be verified.</div>}
             {details && !details.complete && (
               <div role="status">Some saved references are still being indexed or could not be listed.</div>
             )}
@@ -263,7 +272,8 @@ export function WorkflowReferenceDetailsModal({
                 {group.projects.map((item) => (
                   <article key={item.projectId} className="workflow-project-bundle-card">
                     {renderProjectHeading(item)}
-                    <div>{item.unavailable ? 'Selected revision unavailable' : 'Saved revision changed'}</div>
+                    {hasSavedWorkflowDependencyChanges(item) && <div>Saved revision changed</div>}
+                    {item.unavailable && <div>Selected revision unavailable</div>}
                     {item.revisions?.map((revision) => (
                       <div key={revision.selector} className="workflow-reference-use">
                         <strong>{getWorkflowReleaseSelectorLabel(revision.selector)}</strong>

@@ -987,7 +987,7 @@ is eligible for legacy capture. Cold execution, Restore and full revision
 archives verify pins and artifact content. Preview checks the selected
 artifact's saved project identity before returning its bytes.
 
-The endpoint badge and hollow reference indicators use one
+Endpoint and published web-app badges and hollow reference indicators use one
 [dashboard projection](../../packages/studio-server-web/dashboard/workflowProjectPublicationStatus.ts)
 of the saved project and dependency revisions. A dependency that matches the revision used by a published
 endpoint keeps its hollow green circle when the endpoint project's draft changes.
@@ -1019,6 +1019,58 @@ The reference link remains a separate button and does not expand the bundle.
 Background refreshes from opening or closing tabs keep the
 last reference indicators visible until the current request finishes. Only
 the latest tree generation's response can replace them.
+
+Published web apps also contribute to the reference overview, even when their
+project has no published endpoint. The reader starts from each app's active
+published root revision and follows nested references using the same live
+Saved latest, Published, and declared-project-reference selection rules as
+execution. Saving a dependency selected as Saved latest changes the live app
+immediately and keeps a valid contribution green; it does not require an app
+republish. Missing selected revisions or forbidden bundle references are yellow
+and appear in reference diagnostics. Endpoint capture comparisons still take
+priority when the same dependency also differs from a frozen endpoint release.
+App-specific dependency failures affect that app and the aggregate project status,
+while an independent endpoint and sibling apps retain their own statuses.
+The Settings Endpoint tab uses the endpoint-only dependency summary, including
+its warning and reference-link scope; the project context menu remains aggregate.
+That scope also applies to the link's availability and the dialog it opens: an
+app failure cannot make a healthy endpoint's **Published** label clickable or
+add app-only failures to the endpoint's reference details.
+Multiple publications referencing the same changed project count it once in
+the project's reference dialog. Unpublished apps and archived revisions do not
+contribute, and incomplete metadata never establishes a green contribution.
+Failed or incomplete overview reads also mark app-only publications as
+**Dependencies unverified**. If one publication has a confirmed saved-revision
+change while another has an unavailable selection of the same project, the
+merged diagnostics preserve both facts and still count the changed project once.
+This also applies when one endpoint selects the same project through different
+version selectors: a known saved-revision difference is retained even when
+another selection is unavailable. An unavailable or unchanged selection alone
+does not count as a confirmed edit. When partial coverage leaves some known
+results, reference details display those results with an explicit incomplete
+verification notice; displaying results does not imply full coverage.
+
+The app overview reads reachable revision summaries and current selection
+pointers in the existing read-only snapshot, without loading project artifacts
+or executing graphs. It retains the five-second SQL timeout and bounds published
+apps, reachable revisions, metadata bytes, returned dependencies, and traversal
+work. This dashboard read adds no work to workflow execution or endpoint lookup.
+The SQL node budget applies before sorting and metadata aggregation, so a large
+reachable graph cannot force a complete traversal merely to return a bounded
+response. Selector metadata must contain an exact supported string; malformed
+values make coverage unverified rather than establishing a green marker.
+Forbidden Subgraph branches are reported at their boundary and are not traversed;
+declared project references retain their existing cross-bundle selection rules.
+
+Regression coverage lives in the managed `test:references-managed` suite,
+`tests/published-items.test.ts` and `playwright-observe/published-revision-history.spec.ts`.
+The PostgreSQL suite verifies active app roots, live selectors, cycles, invalid
+metadata and forbidden branches without reading project blobs. Its 5,000-project
+fixture checks the actual recursive SQL plan against the 4,001-node sentinel
+budget. Unit and browser checks cover green/yellow contributions, independent
+endpoint and app statuses, mixed changed/unavailable selections, partial coverage,
+failed reads and unpublishing. These checks establish local correctness; hosted
+latency and production behavior require separate release evidence.
 
 The context-menu Settings strip distinguishes saved local changes from changes
 in distinct referenced projects. It says **Unpublished changes** for local-only

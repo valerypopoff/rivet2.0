@@ -10,6 +10,7 @@ import type { ManagedWorkflowContext } from './context.js';
 import { indexEndpointReleaseTargets, parseEndpointReleaseManifest } from './endpoint-release-manifest.js';
 import { readDependencyPointers, selectDependencyRevision } from './endpoint-release-selection.js';
 import { isSubgraphReferenceInScope } from './subgraph-access.js';
+import { readWebAppReferenceOverview } from './web-app-reference-overview.js';
 
 const BUNDLE_REFERENCES_SQL = `
 WITH bundle_members AS (
@@ -141,7 +142,8 @@ export async function readWorkflowReferenceOverview(
         dependencies: [...dependencies.values()],
       });
     }
-    return { bundles: bundles.rows, endpoints, complete: available };
+    const apps = await readWebAppReferenceOverview(client);
+    return { bundles: bundles.rows, endpoints, webApps: apps.webApps, complete: available && apps.complete };
   });
 }
 

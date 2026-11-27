@@ -49,6 +49,149 @@ async function expectHistoryReadCancelled(
 }
 
 test.describe('Published revision history', () => {
+  test('published app references drive contribution circles and reference diagnostics without an endpoint', async ({
+    page,
+  }) => {
+    const owner = createProjectSettingsFixture('app-only-owner');
+    const helper = createProjectSettingsFixture('app-only-dependency');
+    owner.settings.publishedWebApps = [
+      {
+        uiGraphId: 'app',
+        uiGraphName: 'Published app',
+        slug: 'published-app',
+        publishedAt: '2026-09-15T00:00:00.000Z',
+        allowedEmails: [],
+        status: 'published',
+      },
+    ];
+    owner.stats!.webAppCount = 1;
+    owner.webApps = [
+      {
+        uiGraphId: 'app',
+        name: 'Published app',
+        publishedSlug: 'published-app',
+        publishedAt: '2026-09-15T00:00:00.000Z',
+        allowedEmails: [],
+        status: 'published',
+        isMissingFromProject: false,
+      },
+    ];
+    let unavailable = false;
+    let endpointChanged = false;
+    let appCoverageIncomplete = false;
+    let overviewUnavailable = false;
+    await installProjectSettingsRoutes(page, [owner, helper], createProjectSettingsRouteTrackers());
+    await page.route('**/api/workflows/projects/reference-overview', (route) => {
+      if (overviewUnavailable)
+        return route.fulfill({ status: 503, json: { error: 'Reference overview unavailable' } });
+      const dependency = {
+        projectId: helper.projectMetadataId,
+        name: helper.name,
+        relativePath: helper.relativePath,
+      };
+      return route.fulfill({
+        json: {
+          complete: !appCoverageIncomplete,
+          bundles: [],
+          endpoints: endpointChanged
+            ? [{
+                projectId: owner.projectMetadataId,
+                coverage: 'complete',
+                dependencies: [{ ...dependency, changed: true, unavailable: false }],
+              }]
+            : [],
+          webApps: [{
+            projectId: owner.projectMetadataId,
+            uiGraphId: 'app',
+            coverage: appCoverageIncomplete ? 'project-only' : 'complete',
+            dependencies: [{ ...dependency, changed: unavailable, unavailable }],
+          }],
+        },
+      });
+    });
+    await page.goto('/');
+    await authenticateIfNeeded(page);
+    await waitForDashboardReady(page);
+    const helperRow = page.locator('.project-row', { hasText: helper.name });
+    await expect(helperRow.getByRole('img', { name: 'Contributes to published', exact: true })).toBeVisible();
+    await openProjectContextMenu(page, helper.name);
+    await expect(page.locator('.project-summary-status-text')).toHaveText('Contributes to published');
+    await page.locator('.active-project-section').getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByTestId('workflow-project-settings-modal');
+    await expect(settings.locator('.active-project-status-row .contribution')).toHaveText('Contributes to published');
+    await settings.getByRole('button', { name: 'Close project settings' }).click();
+
+    unavailable = true;
+    await page.reload();
+    await waitForDashboardReady(page);
+    await expect(helperRow.getByRole('img', { name: 'Contributes to unpublished changes', exact: true })).toBeVisible();
+    await openProjectContextMenu(page, helper.name);
+    await page.locator('.active-project-section').getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(settings.locator('.active-project-status-row .contribution')).toHaveText('Contributes to unpublished changes');
+    await settings.getByRole('button', { name: 'Close project settings' }).click();
+    await openProjectContextMenu(page, owner.name);
+    await page.locator('.active-project-section').getByRole('button', { name: 'Referenced project unavailable', exact: true }).click();
+    const details = page.getByRole('dialog', { name: 'Changes in referenced projects', exact: true });
+    await expect(details.getByRole('heading', { level: 4, name: helper.name, exact: true })).toBeVisible();
+    await expect(details.getByText('Selected revision unavailable', { exact: true })).toBeVisible();
+    await details.getByRole('button', { name: 'Close reference details' }).click();
+
+    owner.settings.status = 'published';
+    owner.settings.endpointName = 'independent-endpoint';
+    await page.reload();
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, owner.name);
+    await page.locator('.active-project-section').getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(settings.locator('.active-project-status-row').getByText('Published', { exact: true })).toBeVisible();
+    await expect(settings.locator('.active-project-status-row')).not.toContainText('unavailable');
+    await expect(settings.locator('.active-project-status-row').getByRole('button', { name: 'Published', exact: true })).toHaveCount(0);
+    await settings.getByRole('button', { name: 'Close project settings' }).click();
+
+    endpointChanged = true;
+    await page.reload();
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, owner.name);
+    await expect(page.locator('.project-summary-status-text')).toHaveText('Unpublished changes in 1 referenced project');
+    await page.getByRole('button', { name: '1 referenced project', exact: true }).click();
+    await expect(details.getByRole('heading', { level: 4, name: helper.name, exact: true })).toHaveCount(1);
+    await expect(details.getByText('Saved revision changed', { exact: true })).toBeVisible();
+    await expect(details.getByText('Selected revision unavailable', { exact: true })).toBeVisible();
+    await details.getByRole('button', { name: 'Close reference details' }).click();
+
+    await openProjectContextMenu(page, owner.name);
+    await page.locator('.active-project-section').getByRole('button', { name: 'Settings', exact: true }).click();
+    await settings.getByRole('button', { name: '1 referenced project', exact: true }).click();
+    await expect(details.getByText('Saved revision changed', { exact: true })).toBeVisible();
+    await expect(details.getByText('Selected revision unavailable', { exact: true })).toHaveCount(0);
+    await details.getByRole('button', { name: 'Close reference details' }).click();
+    await settings.getByRole('button', { name: 'Close project settings' }).click();
+
+    appCoverageIncomplete = true;
+    await page.reload();
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, owner.name);
+    await page.getByRole('button', { name: '1 referenced project', exact: true }).click();
+    await expect(details.getByText('Some dependency references could not be verified.', { exact: true })).toBeVisible();
+    await expect(details.getByRole('heading', { level: 4, name: helper.name, exact: true })).toHaveCount(1);
+    await details.getByRole('button', { name: 'Close reference details' }).click();
+
+    endpointChanged = false;
+    owner.settings.status = 'unpublished';
+    owner.settings.endpointName = '';
+    overviewUnavailable = true;
+    await page.reload();
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, owner.name);
+    await expect(page.locator('.active-project-section').getByText('Dependencies unverified', { exact: true })).toBeVisible();
+    await expect(helperRow.locator('.reference-project-marker')).toHaveCount(0);
+
+    owner.settings.publishedWebApps = [];
+    owner.webApps = [];
+    await page.reload();
+    await waitForDashboardReady(page);
+    await expect(helperRow.locator('.reference-project-marker')).toHaveCount(0);
+  });
+
   for (const [readSource, outcome] of [
     ['opening', 'confirmed'],
     ['opening', 'unconfirmed'],

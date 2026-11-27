@@ -6,6 +6,7 @@ import {
   buildWorkflowPublicationReferences,
   getWorkflowProjectContribution,
   getWorkflowProjectEndpointStatus,
+  getWorkflowProjectEndpointSummaryStatus,
   getWorkflowProjectPublicationStatus,
   getWorkflowProjectSummaryStatus,
 } from '../dashboard/workflowProjectPublicationStatus';
@@ -20,6 +21,212 @@ const routeConfig: HostedRouteConfig = {
   latestAppsBasePath: '/apps-latest',
   webAppsAuthMode: 'none',
 };
+
+void test('published apps contribute independently of endpoints and merge reference diagnostics by project', () => {
+  const owner = project('app-owner', 'App owner', {
+    status: 'unpublished',
+    endpointName: '',
+    lastPublishedAt: null,
+    publishedWebApps: ['app', 'other-app'].map((uiGraphId) => ({
+      uiGraphId,
+      uiGraphName: uiGraphId,
+      slug: uiGraphId,
+      publishedAt: '2026-09-15T00:00:00.000Z',
+      allowedEmails: [],
+    })),
+  });
+  const target = project('target', 'Target', {
+    status: 'unpublished',
+    endpointName: '',
+    lastPublishedAt: null,
+    publishedWebApps: [],
+  });
+  const dependency = {
+    projectId: 'target',
+    name: 'Target',
+    relativePath: target.relativePath,
+    changed: false,
+    unavailable: false,
+  };
+  const overview = {
+    complete: true,
+    bundles: [],
+    endpoints: [],
+    webApps: [
+      { projectId: owner.id, uiGraphId: 'app', coverage: 'complete' as const, dependencies: [dependency] },
+      { projectId: owner.id, uiGraphId: 'other-app', coverage: 'complete' as const, dependencies: [dependency] },
+    ],
+  };
+  let references = buildWorkflowPublicationReferences([owner, target], overview, false);
+  assert.equal(getWorkflowProjectContribution(target, references)?.status, 'published');
+  assert.equal(getWorkflowProjectSummaryStatus(target, references).text, 'Contributes to published');
+  assert.equal(getWorkflowProjectPublicationStatus(owner, references), 'published');
+  overview.webApps[0]!.dependencies = [{ ...dependency, changed: true, unavailable: true }];
+  references = buildWorkflowPublicationReferences([owner, target], overview, false);
+  assert.equal(getWorkflowProjectContribution(target, references)?.status, 'changed');
+  assert.equal(references.changedByCaller.get(owner.id)?.length, 1);
+  assert.equal(getWorkflowProjectPublicationStatus(owner, references), 'unpublished_changes');
+  assert.deepEqual(
+    getPublishedItems([owner], routeConfig, references).map((item) => [item.label, item.status]),
+    [
+      ['app', 'unpublished_changes'],
+      ['other-app', 'published'],
+    ],
+  );
+  owner.settings.status = 'published';
+  owner.settings.endpointName = 'independent-endpoint';
+  assert.equal(getWorkflowProjectEndpointStatus(owner, references), 'published');
+  assert.equal(getWorkflowProjectEndpointSummaryStatus(owner, references).text, 'Published');
+  assert.equal(getWorkflowProjectEndpointSummaryStatus(owner, references).notice, null);
+  const endpointChanges = buildWorkflowPublicationReferences(
+    [owner, target],
+    {
+      ...overview,
+      endpoints: [{ projectId: owner.id, coverage: 'complete', dependencies: [{ ...dependency, changed: true }] }],
+      webApps: overview.webApps.map((app) => ({ ...app, dependencies: [dependency] })),
+    },
+    false,
+  );
+  assert.equal(getWorkflowProjectContribution(target, endpointChanges)?.status, 'changed');
+  assert.equal(getWorkflowProjectEndpointStatus(owner, endpointChanges), 'unpublished_changes');
+  assert.ok(
+    getPublishedItems([owner], routeConfig, endpointChanges)
+      .filter((item) => item.kind === 'web-app')
+      .every((item) => item.status === 'published'),
+  );
+  owner.settings.publishedWebApps = [];
+  references = buildWorkflowPublicationReferences([owner, target], overview, false);
+  assert.equal(
+    getWorkflowProjectContribution(target, references),
+    null,
+    'A stale overview cannot revive an unpublished app.',
+  );
+});
+
+void test('unverified apps do not manufacture green markers or endpoint capture advice', () => {
+  const owner = project('app-owner', 'App owner', {
+    status: 'published',
+    endpointName: 'owner',
+    lastPublishedAt: null,
+    publishedWebApps: [
+      { uiGraphId: 'app', uiGraphName: 'App', slug: 'app', publishedAt: '2026-09-15T00:00:00.000Z', allowedEmails: [] },
+    ],
+  });
+  const references = buildWorkflowPublicationReferences(
+    [owner],
+    {
+      complete: false,
+      bundles: [],
+      endpoints: [{ projectId: owner.id, coverage: 'complete', canCaptureRelease: true, dependencies: [] }],
+      webApps: [
+        {
+          projectId: owner.id,
+          uiGraphId: 'app',
+          coverage: 'project-only',
+          dependencies: [
+            { projectId: 'target', name: 'Target', relativePath: null, changed: false, unavailable: false },
+          ],
+        },
+      ],
+    },
+    true,
+  );
+  assert.equal(references.markerByProject.size, 0);
+  assert.equal(getWorkflowProjectSummaryStatus(owner, references).notice, 'Dependencies unverified');
+  assert.equal(getWorkflowProjectEndpointStatus(owner, references), 'published');
+});
+
+void test('failed or incomplete overview reads leave app-only publications explicitly unverified', () => {
+  const owner = project('app-only', 'App only', {
+    status: 'unpublished',
+    endpointName: '',
+    lastPublishedAt: null,
+    publishedWebApps: [
+      { uiGraphId: 'app', uiGraphName: 'App', slug: 'app', publishedAt: '2026-09-15T00:00:00.000Z', allowedEmails: [] },
+    ],
+  });
+  for (const overview of [undefined, { complete: false, endpoints: [], bundles: [] }]) {
+    const references = buildWorkflowPublicationReferences([owner], overview, true);
+    assert.equal(references.unverifiedByCaller.has(owner.id), true);
+    assert.equal(getWorkflowProjectSummaryStatus(owner, references).notice, 'Dependencies unverified');
+    assert.equal(references.markerByProject.size, 0);
+    assert.equal(getWorkflowProjectEndpointStatus(owner, references), 'unpublished');
+  }
+});
+
+void test('a shared dependency can retain both a confirmed edit and an unavailable selection', () => {
+  const owner = project('owner', 'Owner', {
+    status: 'published',
+    endpointName: 'owner',
+    lastPublishedAt: null,
+    publishedWebApps: [
+      { uiGraphId: 'app', uiGraphName: 'App', slug: 'app', publishedAt: '2026-09-15T00:00:00.000Z', allowedEmails: [] },
+    ],
+  });
+  const changed = {
+    projectId: 'shared',
+    name: 'Shared',
+    relativePath: 'shared.rivet-project',
+    changed: true,
+    unavailable: false,
+  };
+  const references = buildWorkflowPublicationReferences(
+    [owner],
+    {
+      complete: true,
+      bundles: [],
+      endpoints: [{ projectId: owner.id, coverage: 'complete', dependencies: [changed] }],
+      webApps: [
+        {
+          projectId: owner.id,
+          uiGraphId: 'app',
+          coverage: 'complete',
+          dependencies: [{ ...changed, unavailable: true }],
+        },
+      ],
+    },
+    false,
+  );
+  assert.equal(references.changedByCaller.get(owner.id)?.length, 1);
+  const summary = getWorkflowProjectSummaryStatus(owner, references);
+  assert.equal(summary.referenceText, '1 referenced project');
+  assert.equal(summary.notice, '1 referenced project is unavailable');
+  assert.equal(references.markerByProject.get('shared'), 'changed');
+  assert.equal(changed.unavailable, false, 'Aggregation does not mutate endpoint evidence.');
+});
+
+void test('one endpoint preserves a changed selection when another selector is unavailable', () => {
+  const owner = project('owner', 'Owner', {
+    status: 'published',
+    endpointName: 'owner',
+    lastPublishedAt: null,
+    publishedWebApps: [],
+  });
+  for (const savedRevisionId of ['changed-latest', 'captured-latest', null]) {
+    const references = buildWorkflowPublicationReferences(
+      [owner],
+      {
+        complete: true,
+        bundles: [],
+        endpoints: [{
+          projectId: owner.id,
+          coverage: 'complete',
+          dependencies: [{
+            projectId: 'shared', name: 'Shared', relativePath: 'shared.rivet-project', changed: true, unavailable: true,
+            revisions: [
+              { selector: 'latest', activeRevisionId: 'captured-latest', savedRevisionId },
+              { selector: 'published', activeRevisionId: 'captured-published', savedRevisionId: null },
+            ],
+          }],
+        }],
+      },
+      false,
+    );
+    const expected = savedRevisionId === 'changed-latest' ? '1 referenced project' : null;
+    assert.equal(getWorkflowProjectSummaryStatus(owner, references).referenceText, expected);
+    assert.equal(getWorkflowProjectEndpointSummaryStatus(owner, references).referenceText, expected);
+  }
+});
 
 void test('summary text separates saved local changes from distinct changed referenced projects', () => {
   for (const [ownStatus, count, expectedText, expectedReferences] of [
@@ -89,7 +296,13 @@ void test('summary includes owned web-app changes and does not call missing depe
     publishedWebApps: [],
   });
   const references = buildWorkflowPublicationReferences([owner], null, false);
-  const missing = { projectId: 'missing', name: 'Missing', relativePath: null, changed: true, unavailable: true };
+  const missing = {
+    projectId: 'missing',
+    name: 'Missing',
+    relativePath: null,
+    changed: true,
+    unavailable: true,
+  };
   references.changedByCaller.set('owner', [missing, missing]);
   const local = getWorkflowProjectSummaryStatus(owner, references);
   assert.equal(local.text, 'Unpublished changes');
@@ -103,6 +316,7 @@ void test('summary includes owned web-app changes and does not call missing depe
   references.unverifiedByCaller.add('owner');
   assert.equal(getWorkflowProjectSummaryStatus(owner, references).notice, 'Dependencies unverified');
   references.canCaptureRelease.add('owner');
+  references.unverifiedByEndpoint.add('owner');
   assert.equal(getWorkflowProjectSummaryStatus(owner, references).notice, 'Update this endpoint to track dependencies');
 });
 
