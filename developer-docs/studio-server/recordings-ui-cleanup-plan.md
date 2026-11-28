@@ -1,6 +1,6 @@
 # Run recordings UI cleanup plan
 
-Status: complete. The latest card layout and diagnostic actions were completed on 2026-11-26. Earlier sections retain their original validation history. This plan covers the recordings UI, not storage migration or recording capture.
+Status: complete. The latest sorting retention, inline status and outcome-label follow-up was completed on 2026-11-28. Earlier sections retain their original validation history. This plan covers the recordings UI, not storage migration or recording capture.
 
 ## Completed scope
 
@@ -219,3 +219,36 @@ clipboard journey. Scoped TypeScript/lint, code formatting, import boundaries,
 test style, package-version consistency, documentation links and whitespace
 checks pass. The browser runner exits and releases its preview port normally.
 These are local checks; no deployment or hosted performance result is claimed.
+
+## Retained sorting and status presentation (2026-11-28)
+
+- [x] Keep each family's sorting choice beside expansion in the modal's scoped
+      state. Temporary dismissal and replay opening retain both without new
+      metadata requests; explicit close and a new result view reset them.
+- [x] Put visible status badges immediately before the timestamp on the same
+      header line. Keep the default Succeeded badge hidden, duration at the top
+      right, and long labels clear of the action menu on narrow cards.
+- [x] Display the stored `suspicious` status as **No final result** in cards and
+      playback, with **The run ended without a confirmed final result.** as the
+      default explanation. Preserve storage values, outcome classification,
+      filters and the separate **Outcome unavailable** fallback.
+- [x] Extend the existing sorting, card-layout and playback regressions instead
+      of adding duplicate journeys. Cover empty and null outputs in the existing
+      presentation tests; neither alone changes a successful outcome.
+- [x] Use the shared sign-in helper for playback fixtures on protected local
+      stacks. Keep authentication, timeouts and playback safeguards unchanged.
+
+The sorting regression reproduced the reset while the family stayed expanded.
+After the fix it verifies both the selected control and actual child order,
+unchanged request counts after dismissal/reopening, and chronological defaults
+in a new session. The shared layout assertion covers primary and child cards,
+including nonterminal statuses on narrow screens. The legacy playback journey
+checks the new label in both the list and the opened recording.
+
+Local validation includes the 20 hierarchy tests, four App presentation/capture
+tests, focused retention/header browser journeys and all six playback-history
+scenarios. App and scoped UI/test type checks, lint, desktop/CLI builds,
+formatting, import boundaries, test style and documentation links pass.
+The protected-stack playback fixture initially stopped at the sign-in screen;
+the shared sign-in step fixes that setup gap.
+No deployment or production performance claim is included.

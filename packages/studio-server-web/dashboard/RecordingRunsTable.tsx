@@ -104,10 +104,23 @@ function RecordingRow({
           <div className="run-recordings-run-header">
             <div className="run-recordings-run-main">
               <div className="run-recordings-run-title">
-                {recording.executionIdentity?.surface === 'scheduled' ? (
-                  <span>Scheduled · {recording.executionIdentity.scheduleName ?? 'Scheduled run'} · </span>
-                ) : null}
-                {formatRecordingTimestamp(recording.createdAt)}
+                {recording.status !== 'succeeded' && (
+                  <span className={`run-recordings-badge ${recording.status}`}>
+                    {recording.status === 'accepted'
+                      ? 'Accepted'
+                      : recording.status === 'unknown'
+                        ? 'Outcome unknown'
+                        : recording.status === 'running'
+                          ? 'Running'
+                          : RECORDING_STATUS_LABELS[recording.status]}
+                  </span>
+                )}
+                <span className="run-recordings-run-timestamp">
+                  {recording.executionIdentity?.surface === 'scheduled' ? (
+                    <span>Scheduled · {recording.executionIdentity.scheduleName ?? 'Scheduled run'} · </span>
+                  ) : null}
+                  {formatRecordingTimestamp(recording.createdAt)}
+                </span>
               </div>
               {isOpening ? (
                 <span className="run-recordings-badge opening" role="status" aria-live="polite">
@@ -132,19 +145,6 @@ function RecordingRow({
           </div>
           {detailText ? <div className={`run-recordings-run-detail ${recording.status}`}>{detailText}</div> : null}
         </div>
-        {recording.status !== 'succeeded' && (
-          <div className="run-recordings-run-meta">
-            <span className={`run-recordings-badge ${recording.status}`}>
-              {recording.status === 'accepted'
-                ? 'Accepted'
-                : recording.status === 'unknown'
-                  ? 'Outcome unknown'
-                  : recording.status === 'running'
-                    ? 'Running'
-                    : RECORDING_STATUS_LABELS[recording.status]}
-            </span>
-          </div>
-        )}
         {availability && availability !== 'available' && (
           <div className="run-recordings-run-detail" role="status">
             {availability === 'pending'
@@ -444,6 +444,8 @@ function VirtualizedRecordingList({
   childLoadStates,
   expandedKeys,
   onToggle,
+  subRunOrders,
+  onSortSubRuns,
   deletingRecordingId,
   openingRecordingId,
   onDelete,
@@ -453,17 +455,13 @@ function VirtualizedRecordingList({
   childLoadStates?: Readonly<Record<string, RecordingRunFamily['childLoadState']>>;
   expandedKeys: ReadonlySet<string>;
   onToggle: (key: string) => void;
+  subRunOrders: Readonly<Record<string, RecordingSubRunOrder>>;
+  onSortSubRuns: (key: string, order: RecordingSubRunOrder) => void;
   deletingRecordingId: string | null;
   openingRecordingId: string | null;
   onDelete: (recordingId: string) => void;
   onOpen: (recordingId: string) => void;
 }) {
-  const [subRunOrders, setSubRunOrders] = useState<Record<string, RecordingSubRunOrder>>({});
-  const onSortSubRuns = useCallback((key: string, order: RecordingSubRunOrder) => {
-    setSubRunOrders((current) =>
-      (current[key] ?? 'chronological') === order ? current : { ...current, [key]: order },
-    );
-  }, []);
   const families = useMemo(
     () => groupRecordingRuns(runs, childLoadStates, subRunOrders),
     [runs, childLoadStates, subRunOrders],
@@ -567,6 +565,8 @@ type RecordingRunsTableProps = {
   childLoadStates?: Readonly<Record<string, RecordingRunFamily['childLoadState']>>;
   expandedFamilyKeys: ReadonlySet<string>;
   onToggleFamily: (key: string) => void;
+  subRunOrders: Readonly<Record<string, RecordingSubRunOrder>>;
+  onSortSubRuns: (key: string, order: RecordingSubRunOrder) => void;
   selectedWorkflow: WorkflowRecordingWorkflowSummary | null;
   selectedWorkflowEndpoint: string;
   selectedWorkflowStatusLabel: string;
@@ -606,6 +606,8 @@ export const RecordingRunsTable: FC<RecordingRunsTableProps> = ({
   childLoadStates,
   expandedFamilyKeys,
   onToggleFamily,
+  subRunOrders,
+  onSortSubRuns,
   selectedWorkflow,
   selectedWorkflowEndpoint,
   selectedWorkflowStatusLabel,
@@ -901,6 +903,8 @@ export const RecordingRunsTable: FC<RecordingRunsTableProps> = ({
               childLoadStates={childLoadStates}
               expandedKeys={expandedFamilyKeys}
               onToggle={onToggleFamily}
+              subRunOrders={subRunOrders}
+              onSortSubRuns={onSortSubRuns}
               deletingRecordingId={deletingRecordingId}
               openingRecordingId={openingRecordingId}
               onDelete={onDeleteRecording}

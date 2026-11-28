@@ -1346,10 +1346,25 @@ filters, page-split families and deletion/failed-refresh regression coverage.
 ## Recording duration display
 
 Run and Subgraph cards show duration in the header's top-right corner. Successful
-runs omit the default **Succeeded** pill; failure, suspicious and nonterminal
-status badges remain visible. A visible three-dot **Recording actions** button
-sits at the bottom right. Its menu offers **Show diagnostic details** (or **Hide
-diagnostic details**) followed by a separated red **Delete** action at the bottom.
+runs omit the default **Succeeded** pill; other status badges sit at the top left,
+immediately before the timestamp in the same header line, rather than occupying
+a separate row. On narrow cards, long timestamps
+wrap beside the badge while duration stays at the top right. The shared browser
+layout check covers this placement for primary runs and Subgraph cards.
+
+The stored `suspicious` outcome is displayed as **No final result** in both the
+recordings list and playback, with the explanation **The run ended without a
+confirmed final result.** This covers an excluded final `output` and unsuccessful
+early termination; it does not classify ordinary empty or `null` values, or an
+absent `output` key, as failures. Missing terminal evidence without a saved outcome
+continues to display **Outcome unavailable**. Stored statuses, filters, statistics
+and recording compatibility are unchanged.
+The playback-history browser fixtures use the shared sign-in helper before
+waiting for the dashboard, so they run against both protected local stacks and CI.
+
+A visible three-dot **Recording actions** button sits at the bottom right.
+Its menu offers **Show diagnostic details** (or **Hide diagnostic details**)
+followed by a separated red **Delete** action at the bottom.
 The trigger is absolutely positioned and adds no row or vertical padding to the
 card. Only the final content block reserves horizontal clearance; family controls
 and revealed diagnostic fields stay clear of its hit area. Browser checks compare

@@ -855,17 +855,18 @@
 }
 
 .run-recordings-run-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
   color: var(--grey-lightest);
   font-size: 14px;
   font-weight: 700;
   overflow-wrap: anywhere;
 }
 
-.run-recordings-run-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+.run-recordings-run-title > .run-recordings-badge {
+  flex-shrink: 0;
 }
 
 .run-recordings-badge {

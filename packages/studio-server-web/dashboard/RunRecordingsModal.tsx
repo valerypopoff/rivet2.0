@@ -9,6 +9,7 @@ import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import type { RecordingOpenResult, WorkflowProjectItem, WorkflowRecordingWorkflowSummary } from './types';
 import './RunRecordingsModal.css';
 import { useRunRecordingsController } from './useRunRecordingsController';
+import type { RecordingSubRunOrder } from './recording-run-hierarchy';
 
 interface RunRecordingsModalProps {
   isOpen: boolean;
@@ -118,20 +119,24 @@ export const RunRecordingsModal: FC<RunRecordingsModalProps> = ({
     statusFilter,
     appliedInputFilter,
   ]);
-  const [familyExpansion, setFamilyExpansion] = useState(() => ({ scope: hierarchyScope, keys: new Set<string>() }));
-  const expandedFamilyKeys = useMemo(
-    () => (familyExpansion.scope === hierarchyScope ? familyExpansion.keys : new Set<string>()),
-    [familyExpansion, hierarchyScope],
+  const [familyView, setFamilyView] = useState(() => ({
+    scope: hierarchyScope,
+    keys: new Set<string>(),
+    subRunOrders: {} as Record<string, RecordingSubRunOrder>,
+  }));
+  const { keys: expandedFamilyKeys, subRunOrders } = useMemo(
+    () => (familyView.scope === hierarchyScope ? familyView : { keys: new Set<string>(), subRunOrders: {} }),
+    [familyView, hierarchyScope],
   );
   useEffect(() => {
-    setFamilyExpansion((current) =>
-      current.scope === hierarchyScope ? current : { scope: hierarchyScope, keys: new Set<string>() },
+    setFamilyView((current) =>
+      current.scope === hierarchyScope ? current : { scope: hierarchyScope, keys: new Set<string>(), subRunOrders: {} },
     );
   }, [hierarchyScope]);
   const handleToggleFamily = useCallback(
     (key: string) => {
       void handleLoadSubRuns(key);
-      setFamilyExpansion((current) => {
+      setFamilyView((current) => {
         const keys = new Set(current.scope === hierarchyScope ? current.keys : []);
         const retrying = visibleRuns.some(
           (run) =>
@@ -139,10 +144,29 @@ export const RunRecordingsModal: FC<RunRecordingsModalProps> = ({
         );
         if (keys.has(key) && !retrying) keys.delete(key);
         else keys.add(key);
-        return { scope: hierarchyScope, keys };
+        return {
+          scope: hierarchyScope,
+          keys,
+          subRunOrders: current.scope === hierarchyScope ? current.subRunOrders : {},
+        };
       });
     },
     [hierarchyScope, handleLoadSubRuns, visibleRuns, childLoadStates],
+  );
+  const handleSortSubRuns = useCallback(
+    (key: string, order: RecordingSubRunOrder) => {
+      setFamilyView((current) => {
+        const isCurrentScope = current.scope === hierarchyScope;
+        const orders = isCurrentScope ? current.subRunOrders : {};
+        if (isCurrentScope && (orders[key] ?? 'chronological') === order) return current;
+        return {
+          scope: hierarchyScope,
+          keys: isCurrentScope ? current.keys : new Set<string>(),
+          subRunOrders: { ...orders, [key]: order },
+        };
+      });
+    },
+    [hierarchyScope],
   );
 
   useEffect(() => {
@@ -287,6 +311,8 @@ export const RunRecordingsModal: FC<RunRecordingsModalProps> = ({
                   <RecordingRunsTable
                     expandedFamilyKeys={expandedFamilyKeys}
                     onToggleFamily={handleToggleFamily}
+                    subRunOrders={subRunOrders}
+                    onSortSubRuns={handleSortSubRuns}
                     childLoadStates={childLoadStates}
                     selectedWorkflow={selectedWorkflow}
                     selectedWorkflowEndpoint={selectedWorkflowEndpoint}

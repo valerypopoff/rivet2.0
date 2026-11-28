@@ -986,6 +986,13 @@ async function expectRecordingHeaderLayout(card: Locator) {
       card.evaluate((element) => {
         const header = element.querySelector('.run-recordings-run-header')!.getBoundingClientRect();
         const title = element.querySelector('.run-recordings-run-title')!.getBoundingClientRect();
+        const timestamp = element.querySelector('.run-recordings-run-timestamp')!;
+        const timestampRange = document.createRange();
+        timestampRange.selectNodeContents(timestamp);
+        const firstTimestampLine = timestampRange.getClientRects()[0]!;
+        const status = element
+          .querySelector('.run-recordings-run-title > .run-recordings-badge')
+          ?.getBoundingClientRect();
         const duration = element.querySelector('.run-recordings-run-duration')!.getBoundingClientRect();
         const actions = element.querySelector('.run-recordings-actions-trigger')!.getBoundingClientRect();
         const card = element.getBoundingClientRect();
@@ -1007,6 +1014,13 @@ async function expectRecordingHeaderLayout(card: Locator) {
         return {
           topRight: Math.abs(duration.top - header.top) <= 1 && Math.abs(duration.right - header.right) <= 1,
           besideTitle: title.right <= duration.left,
+          statusBeforeTimestamp:
+            element.classList.contains('succeeded') ||
+            (!!status &&
+              Math.abs(status.left - header.left) <= 1 &&
+              status.right <= firstTimestampLine.left &&
+              status.top < firstTimestampLine.bottom &&
+              status.bottom > firstTimestampLine.top),
           actionsBelowHeader: actions.top >= header.bottom,
           actionsBottomRight:
             actions.right <= card.right &&
@@ -1025,6 +1039,7 @@ async function expectRecordingHeaderLayout(card: Locator) {
     .toEqual({
       topRight: true,
       besideTitle: true,
+      statusBeforeTimestamp: true,
       actionsBelowHeader: true,
       actionsBottomRight: true,
       noAddedHeight: true,
@@ -1057,6 +1072,11 @@ test.describe('Run recordings modal', () => {
       await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeEnabled();
       await menu.press('Escape');
       await expect(unavailable.getByText('Some called-project recordings could not be confirmed.')).toBeVisible();
+      const pending = modal.locator('[data-recording-id="recording-a-2"]');
+      await expectRecordingHeaderLayout(pending);
+      await page.setViewportSize({ width: 390, height: 720 });
+      await pending.locator('.run-recordings-run-duration').scrollIntoViewIfNeeded();
+      await expectRecordingHeaderLayout(pending);
       expect(recordingFetches).toHaveLength(0);
     });
   }
@@ -1623,7 +1643,9 @@ test.describe('Run recordings modal', () => {
     const card = modal.locator('.run-recordings-run').first();
     await expect(card).toHaveClass(/\bsucceeded\b/);
     await expect(modal.locator('.run-recordings-badge.succeeded')).toHaveCount(0);
-    await expect(modal.locator('.run-recordings-badge.failed').first()).toBeVisible();
+    const failedCard = modal.locator('.run-recordings-run.failed').first();
+    await expect(failedCard.locator('.run-recordings-badge.failed')).toBeVisible();
+    await expectRecordingHeaderLayout(failedCard);
     await expect(card.locator('.run-recordings-run-duration')).toHaveText('1m 35.43s');
     await expectRecordingHeaderLayout(card);
     const actions = card.getByRole('button', { name: 'Recording actions', exact: true });
@@ -1649,11 +1671,19 @@ test.describe('Run recordings modal', () => {
     await card.locator('.run-recordings-run-duration').scrollIntoViewIfNeeded();
     await expect(card.locator('.run-recordings-run-duration')).toBeInViewport();
     await expectRecordingHeaderLayout(card);
+    await failedCard.locator('.run-recordings-run-duration').scrollIntoViewIfNeeded();
+    await expectRecordingHeaderLayout(failedCard);
     await actions.scrollIntoViewIfNeeded();
     await actions.click();
     await expect(items.first()).toBeInViewport();
     await expect(items.last()).toBeInViewport();
     await menu.press('Escape');
+    await modal.getByRole('button', { name: /^Bad only/ }).click();
+    const noResultCard = modal.locator('.run-recordings-run.suspicious').first();
+    await expect(noResultCard.locator('.run-recordings-badge.suspicious')).toHaveText('No final result');
+    await expect(noResultCard).toContainText('The run ended without a confirmed final result.');
+    await noResultCard.locator('.run-recordings-run-duration').scrollIntoViewIfNeeded();
+    await expectRecordingHeaderLayout(noResultCard);
     await page.screenshot({ path: test.info().outputPath('run-duration-narrow.png') });
     expect(recordingFetches).toEqual([]);
   });
@@ -2477,7 +2507,9 @@ test.describe('Run recordings modal', () => {
     await expect(child).toHaveCount(0);
   });
 
-  test('run cards split project details and each expanded family can sort by project name', async ({ page }) => {
+  test('run cards split project details and retain family sorting until the recordings session resets', async ({
+    page,
+  }) => {
     const { runFetches, recordingFetches } = await installRunRecordingRoutes(page, {
       relatedSubgraphRuns: true,
       relatedSubgraphRunCount: 103,
@@ -2597,6 +2629,14 @@ test.describe('Run recordings modal', () => {
     await root.getByRole('button', { name: 'Show 103 sub-runs', exact: true }).click();
     await expect(alphabetical).toHaveAttribute('aria-pressed', 'true');
     await expect(firstChild).toHaveAttribute('data-recording-id', 'recording-b-1');
+    const requestsBeforeDismiss = [...runFetches];
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
+    await page.getByRole('button', { name: 'Run recordings', exact: true }).click();
+    await expect(root.getByRole('button', { name: 'Hide 103 sub-runs', exact: true })).toBeVisible();
+    await expect(alphabetical).toHaveAttribute('aria-pressed', 'true');
+    await expect(firstChild).toHaveAttribute('data-recording-id', 'recording-b-1');
+    expect(runFetches).toEqual(requestsBeforeDismiss);
     await chronological.press('Space');
     await expect(chronological).toHaveAttribute('aria-pressed', 'true');
     await expect(firstChild).toHaveAttribute('data-recording-id', 'related-child-102');
@@ -2613,6 +2653,14 @@ test.describe('Run recordings modal', () => {
     expect(await firstChild.evaluate((card) => card.scrollWidth <= card.clientWidth)).toBe(true);
     await page.screenshot({ path: test.info().outputPath('sub-run-project-sort-narrow.png') });
     expect(runFetches.filter((url) => url.includes('/sub-runs?'))).toHaveLength(2);
+    await modal.getByLabel('Close run recordings').click();
+    await expect(modal).toBeHidden();
+    await page.getByRole('button', { name: 'Run recordings', exact: true }).click();
+    await selectPublishedFlow(page, modal);
+    await root.getByRole('button', { name: 'Show sub-runs', exact: true }).click();
+    await expect(root.getByRole('button', { name: 'Hide 103 sub-runs', exact: true })).toBeVisible();
+    await expect(chronological).toHaveAttribute('aria-pressed', 'true');
+    await expect(firstChild).toHaveAttribute('data-recording-id', 'related-child-102');
     expect(recordingFetches).toEqual([]);
   });
 

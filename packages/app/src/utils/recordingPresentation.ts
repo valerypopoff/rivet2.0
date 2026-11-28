@@ -16,9 +16,12 @@ export type RecordingRunDetails = {
   executionIdentity?: { surface: string; graphName?: string; scheduleName?: string; correlationId?: string };
 };
 
-export const RECORDING_STATUS_LABELS = { succeeded: 'Succeeded', failed: 'Failed', suspicious: 'Suspicious' };
-export const SUSPICIOUS_RECORDING_DETAIL =
-  'Completed without throwing, but the final output was control-flow-excluded.';
+export const RECORDING_STATUS_LABELS = {
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  suspicious: 'No final result',
+};
+export const SUSPICIOUS_RECORDING_DETAIL = 'The run ended without a confirmed final result.';
 const timestampFormatter = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
   month: 'short',
@@ -45,7 +48,8 @@ export function getRecordingPresentation(recording: { recorder: ExecutionRecorde
   const graphId = getRecordingPlaybackGraphId(events);
   const start = events.find((event) => event.type === 'start');
   const graphStart = events.find((event) => event.type === 'graphStart' && event.data.graphId === graphId);
-  const rootExecution = start?.data.execution ?? (graphStart?.type === 'graphStart' ? graphStart.data.execution : undefined);
+  const rootExecution =
+    start?.data.execution ?? (graphStart?.type === 'graphStart' ? graphStart.data.execution : undefined);
   const isRootGraph = (data: { graphId: string; execution?: GraphExecutionMetadata }) =>
     data.graphId === graphId &&
     (!rootExecution ||
