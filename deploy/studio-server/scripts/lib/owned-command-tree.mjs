@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 export function spawnOwnedWindowsCommand(
   program,
   args,
-  { retainOnFailure = false, stopOnInputClose = false, ...options },
+  { retainOnFailure = false, stopOnInputClose = false, allowNaturalExit = false, spawnProcess = spawn, ...options },
 ) {
-  return spawn(
+  return spawnProcess(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('./owned-command-windows.ps1', import.meta.url))],
     {
@@ -17,7 +17,14 @@ export function spawnOwnedWindowsCommand(
       env: {
         ...(options.env ?? process.env),
         RIVET_OWNED_COMMAND_PLAN: Buffer.from(
-          JSON.stringify({ program, args, cwd: options.cwd ?? process.cwd(), retainOnFailure, stopOnInputClose }),
+          JSON.stringify({
+            program,
+            args,
+            cwd: options.cwd ?? process.cwd(),
+            retainOnFailure,
+            stopOnInputClose,
+            allowNaturalExit,
+          }),
         ).toString('base64'),
       },
     },

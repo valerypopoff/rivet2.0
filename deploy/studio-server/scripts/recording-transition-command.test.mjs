@@ -377,11 +377,11 @@ for (const cooperative of [true, false])
   );
 
 test(
-  'Windows proxy shutdown confirms its job and rejects spontaneous zero exit or owner death',
+  'Windows jobs settle finite adapters and reject spontaneous proxy exit or owner death',
   { skip: process.platform !== 'win32', timeout: 30000 },
   async (t) => {
     const f = await fixture(t);
-    for (const mode of ['shutdown', 'spontaneous-exit', 'owner-death']) {
+    for (const mode of ['shutdown', 'spontaneous-exit', 'owner-death', 'finite-adapter']) {
       const marker = path.join(f.root, `proxy-${mode}`);
       const exit = path.join(f.root, `exit-${mode}`);
       const descendant = `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(marker + '.tmp')},JSON.stringify({parent:process.ppid,child:process.pid}));fs.renameSync(${JSON.stringify(marker + '.tmp')},${JSON.stringify(marker)});setInterval(()=>{},1000)`;
@@ -391,6 +391,7 @@ test(
         env: process.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         stopOnInputClose: true,
+        allowNaturalExit: mode === 'finite-adapter',
       });
       let error,
         stderr = '';
@@ -419,10 +420,10 @@ test(
         }
         const pids = JSON.parse(await fs.readFile(marker, 'utf8'));
         if (mode === 'shutdown') owner.stdin.end();
-        else if (mode === 'spontaneous-exit') await fs.writeFile(exit, 'exit');
+        else if (mode === 'spontaneous-exit' || mode === 'finite-adapter') await fs.writeFile(exit, 'exit');
         else tryKill(owner);
         const code = await closed;
-        if (mode === 'shutdown') assert.equal(code, 0, stderr);
+        if (mode === 'shutdown' || mode === 'finite-adapter') assert.equal(code, 0, stderr);
         else assert.notEqual(code, 0, 'Only a requested, confirmed shutdown may succeed');
         await assertStopped(pids.parent);
         await assertStopped(pids.child);

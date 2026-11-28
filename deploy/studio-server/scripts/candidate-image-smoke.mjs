@@ -158,6 +158,28 @@ async function main() {
     ],
     ['/check-autoscaler-startup.mjs'],
   );
+  runRuntimeProbe(
+    `${imageNamespace}/api:${sourceTag}`,
+    [
+      {
+        source: path.join(rootDir, 'deploy/studio-server/images/api/fixtures/container-init-probe.mjs'),
+        target: '/container-init-probe.mjs',
+      },
+    ],
+    ['/container-init-probe.mjs'],
+    { init: true },
+  );
+  runRuntimeProbe(
+    `${imageNamespace}/api:${sourceTag}`,
+    [
+      {
+        source: path.join(rootDir, 'deploy/studio-server/images/api/fixtures/execution-owner-probe.mjs'),
+        target: '/execution-owner-probe.mjs',
+      },
+    ],
+    ['/execution-owner-probe.mjs'],
+    { init: true },
+  );
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-candidate-smoke-'));
   const projectName = `rivet-image-smoke-${process.env.GITHUB_RUN_ID ?? process.pid}`
     .toLowerCase()

@@ -47,7 +47,7 @@ public static class RivetOwnedCommand {
     }
     return b.Append('\\',slashes*2).Append('"').ToString();
   }
-  public static int Run(string program,string[] args,string directory,bool retainOnFailure,bool stopOnInputClose) {
+  public static int Run(string program,string[] args,string directory,bool retainOnFailure,bool stopOnInputClose,bool allowNaturalExit) {
     IntPtr job=IntPtr.Zero,list=IntPtr.Zero,jobPointer=IntPtr.Zero,handlePointer=IntPtr.Zero; ProcessInfo child=new ProcessInfo();
     try {
       job=CreateJobObject(IntPtr.Zero,null); Check(job!=IntPtr.Zero);
@@ -110,9 +110,9 @@ public static class RivetOwnedCommand {
         if(DateTime.UtcNow>=deadline) throw new Exception("Owned process settlement is unconfirmed.");
         Thread.Sleep(10);
       }
-      // A proxy exiting by itself is a loss even when its own code is zero.
-      // Only an owner-requested EOF plus confirmed job settlement returns zero.
-      return stopOnInputClose && !stopping ? 1 : unchecked((int)code);
+      // A persistent proxy exiting by itself is a loss even with code zero.
+      // Finite adapters may finish normally; both paths require an empty job.
+      return stopOnInputClose && !allowNaturalExit && !stopping ? 1 : unchecked((int)code);
     } finally {
       if(child.thread!=IntPtr.Zero) CloseHandle(child.thread);
       if(child.process!=IntPtr.Zero) CloseHandle(child.process);
@@ -124,7 +124,7 @@ public static class RivetOwnedCommand {
   }
 }
 '@
-  exit [RivetOwnedCommand]::Run($ownedPlan.program, [string[]]$ownedPlan.args, $ownedPlan.cwd, [bool]$ownedPlan.retainOnFailure, [bool]$ownedPlan.stopOnInputClose)
+  exit [RivetOwnedCommand]::Run($ownedPlan.program, [string[]]$ownedPlan.args, $ownedPlan.cwd, [bool]$ownedPlan.retainOnFailure, [bool]$ownedPlan.stopOnInputClose, [bool]$ownedPlan.allowNaturalExit)
 } catch {
   [Console]::Error.WriteLine('Owned release process failed or its local shutdown is unconfirmed.')
   exit 1

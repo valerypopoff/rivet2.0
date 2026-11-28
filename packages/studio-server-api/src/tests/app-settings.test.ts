@@ -14,6 +14,7 @@ import {
   readPublishedExecutionSettings,
   writePublishedExecutionSettings,
   bindPublishedExecutionSettings,
+  getHostedPublishedExecutionCapacity,
 } from '../published-execution-settings.js';
 import { createPublishedExecutionAdmission } from '../published-execution-admission.js';
 import {
@@ -184,6 +185,30 @@ function trustedProxyHeaders(): Record<string, string> {
     'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
   };
 }
+
+void test('execution-only workers honor declared capacity even when admission is disabled', () => {
+  const disabled = { mode: 'disabled' as const, maxActiveRuns: 4 };
+  const declared = {
+    RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({ mode: 'disabled', maxActiveRunsPerPod: 4 }),
+  };
+  assert.equal(getHostedPublishedExecutionCapacity('execution', disabled, declared), 4);
+  assert.equal(
+    getHostedPublishedExecutionCapacity('execution', disabled, { RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: '4' }),
+    4,
+  );
+  assert.equal(
+    getHostedPublishedExecutionCapacity('execution', disabled, {}),
+    null,
+    'No fabricated published capacity.',
+  );
+  assert.equal(
+    getHostedPublishedExecutionCapacity('combined', disabled, declared),
+    null,
+    'Disabled combined development keeps its shared control pool.',
+  );
+  for (const mode of ['enforce', 'observe'] as const)
+    assert.equal(getHostedPublishedExecutionCapacity('execution', { mode, maxActiveRuns: 32 }, {}), 32);
+});
 
 test('execution policy API requires auth and a current revision, persists overrides and resets to deployment default', async () => {
   await withAppSettingsEnv(async () => {

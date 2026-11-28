@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  type GraphProcessor,
   isLatestDebuggerScope,
   encodeLatestDebuggerEnvelope,
   type LatestDebuggerChannel,
@@ -8,12 +7,12 @@ import {
   type LatestDebuggerControlResult,
   type LatestDebuggerLifecycleMessage,
 } from '@valerypopoff/rivet2-core';
-import type { RivetDebuggerServer } from '@valerypopoff/rivet2-node';
+import type { RivetDebuggerServer, DebuggerProcessor } from '@valerypopoff/rivet2-node';
 
 type Binding = {
   channel: LatestDebuggerChannel;
   scope?: LatestDebuggerScope;
-  processor: GraphProcessor;
+  processor: DebuggerProcessor;
   debuggerServer: RivetDebuggerServer;
   prompts: Map<string, { graphRunId: string; processId: string; callback: (answers: unknown) => void }>;
   cleanup?: () => void;
@@ -24,7 +23,7 @@ export type LatestControlResult = LatestDebuggerControlResult;
 
 /** Only request-owned processors enter this index. Observers never own execution. */
 export class LatestDebuggerPolicy {
-  private bindings = new WeakMap<GraphProcessor, Binding>();
+  private bindings = new WeakMap<DebuggerProcessor, Binding>();
   private roots = new Map<string, Binding>();
   private diagnostics: Array<{ message: string; reason: string }> = [];
   constructor(
@@ -90,7 +89,7 @@ export class LatestDebuggerPolicy {
     };
   }
 
-  decorate(payload: string, processor: GraphProcessor, message: string, raw: unknown): string {
+  decorate(payload: string, processor: DebuggerProcessor, message: string, raw: unknown): string {
     const binding = this.bindings.get(processor);
     if (!binding) return this.rejectEvent(message, 'unregistered-processor');
     const data = raw as

@@ -10,6 +10,38 @@ import {
   StudioMetrics,
 } from '../metrics.js';
 
+void test('execution metrics retain finite pool labels and current ownership counts', () => {
+  const metrics = new StudioMetrics({ enabled: true, profile: 'control' });
+  const state = {
+    target: 4,
+    workers: 4,
+    active: 1,
+    ready: 3,
+    warming: 0,
+    retiring: 0,
+    fenced: 0,
+    acceptedOperations: 2,
+  };
+  metrics.setHostedExecutionPool('control', state);
+  metrics.setHostedExecutionTransport(256);
+  metrics.recordHostedExecutionEvent('control', 'capacity_rejected');
+  assert.match(metrics.render(), /rivet_hosted_execution_reserved_slots\{pool="control",profile="control"\} 1/);
+  assert.match(metrics.render(), /rivet_hosted_execution_accepted_operations\{pool="control",profile="control"\} 2/);
+  metrics.setHostedExecutionPool('control', { ...state, active: 0, ready: 4, acceptedOperations: 0 });
+  metrics.setHostedExecutionTransport(0);
+  const text = metrics.render();
+  assert.match(text, /rivet_hosted_execution_accepted_operations\{pool="control",profile="control"\} 0/);
+  assert.match(text, /rivet_hosted_execution_outbound_bytes\{profile="control"\} 0/);
+  assert.match(
+    text,
+    /rivet_hosted_execution_events_total\{event="capacity_rejected",pool="control",profile="control"\} 1/,
+  );
+  const disabled = new StudioMetrics({ enabled: false, profile: 'control' });
+  disabled.setHostedExecutionPool('control', state);
+  disabled.recordHostedExecutionEvent('control', 'started');
+  assert.doesNotMatch(disabled.render(), /rivet_hosted_execution/);
+});
+
 void test('latest debugger counters expose finite reasons without execution identities', () => {
   const metrics = new StudioMetrics({ enabled: true, profile: 'control' });
   metrics.recordLatestDebuggerDiagnostic('history');

@@ -533,7 +533,7 @@ async function main(signal) {
       (await tool('local-metadata-control.js', ['--fingerprint'])).stdout.trim(),
     ).sourceFingerprint;
     failureStep = 'initial-startup';
-    await tracker.start([...common, '--entrypoint', 'node', image.Id, '/opt/rivet/backend-supervisor.mjs']);
+    await tracker.start([...common, '--init', '--entrypoint', 'node', image.Id, '/opt/rivet/backend-supervisor.mjs']);
     await ready();
     await assertSourceSnapshot();
     const inspect = JSON.parse((await runDocker(['inspect', name])).stdout)[0];

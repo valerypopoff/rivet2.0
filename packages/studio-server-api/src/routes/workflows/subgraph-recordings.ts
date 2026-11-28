@@ -16,10 +16,19 @@ import {
 } from './run-evidence.js';
 import { getManagedWorkflowRelativePathFromVirtualPath } from '../../../../studio-server-shared/workflow-types.js';
 import type { RunEvidenceHandle } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
-import { recordingMemory, isRecordingMemoryCapacityError } from './recording-memory.js';
+import { recordingMemory, isRecordingMemoryCapacityError, EncodedRecordingCapture } from './recording-memory.js';
+
+export type EncodedSubgraphProjectRun = Omit<SubgraphProjectRun, 'recorder' | 'resolved'> & {
+  recorder: EncodedRecordingCapture;
+  recordingId: string;
+  resolved: Pick<
+    SubgraphProjectRun['resolved'],
+    'projectContents' | 'datasetsContents' | 'sourceProjectPath' | 'revisionKey'
+  >;
+};
 
 /** A called project owns its own replay, independently of the caller's run. */
-export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun): void {
+export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun | EncodedSubgraphProjectRun): void {
   const { recorder, graphId, correlationId, status, durationMs, errorMessage } = run;
   const { projectId, version } = run.target;
   const { projectContents, datasetsContents, sourceProjectPath, revisionKey } = run.resolved;
@@ -42,7 +51,9 @@ export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun): void {
     recordingMemory.discard(recorder);
     return;
   }
-  const createdAt = run.createdAt ?? getWorkflowRecordingCreatedAt(recorder.events);
+  const createdAt =
+    run.createdAt ??
+    (recorder instanceof EncodedRecordingCapture ? recorder.createdAt : getWorkflowRecordingCreatedAt(recorder.events));
   if (!recordingMemory.retain(recorder, [projectContents, datasetsContents])) {
     void incompleteChildEvidence(root);
     return;
@@ -80,7 +91,7 @@ export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun): void {
                 correlationId,
               },
             },
-            String(recorder.recordingId),
+            'recordingId' in run ? run.recordingId : String((run as SubgraphProjectRun).recorder.recordingId),
           );
           await root.repository!.outcome(evidenceHandle, { state: status, durationMs });
         }

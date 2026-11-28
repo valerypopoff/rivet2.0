@@ -66,6 +66,7 @@ export type MetricsHostedEvaluationSubmissionResult =
   | 'outstanding_capacity_exceeded'
   | 'per_run_capacity_exceeded';
 export type MetricsPublishedAdmissionResult = 'accepted' | 'capacity_exceeded' | 'draining';
+export type MetricsExecutionPool = 'control' | 'published' | 'shared';
 export type MetricsObjectStorageDomain = 'runtime_libraries' | 'workflows';
 export type MetricsObjectStorageOperation = 'delete' | 'delete_many' | 'get' | 'head' | 'health' | 'list' | 'put';
 export type MetricsManagedReconciliationDomain = 'evaluations' | 'runtime_libraries' | 'workflows';
@@ -113,6 +114,44 @@ export class StudioMetrics {
 
   recordLatestDebuggerDiagnostic(reason: 'ownership' | 'broadcast' | 'history' | 'unavailable'): void {
     this.incrementCounter('rivet_latest_debugger_diagnostics_total', { reason });
+  }
+
+  setHostedExecutionPool(
+    pool: MetricsExecutionPool,
+    input: {
+      target: number;
+      workers: number;
+      active: number;
+      ready: number;
+      warming: number;
+      retiring: number;
+      fenced: number;
+      acceptedOperations: number;
+    },
+  ): void {
+    this.setGauge('rivet_hosted_execution_capacity', { pool }, input.target);
+    this.setGauge('rivet_hosted_execution_reserved_slots', { pool }, input.active);
+    this.setGauge('rivet_hosted_execution_accepted_operations', { pool }, input.acceptedOperations);
+    for (const state of ['workers', 'ready', 'warming', 'retiring', 'fenced'] as const)
+      this.setGauge('rivet_hosted_execution_workers', { pool, state }, input[state]);
+  }
+
+  setHostedExecutionTransport(bytes: number): void {
+    this.setGauge('rivet_hosted_execution_outbound_bytes', {}, bytes);
+  }
+
+  recordHostedExecutionEvent(
+    pool: MetricsExecutionPool,
+    event:
+      | 'started'
+      | 'ready'
+      | 'retired'
+      | 'startup_failed'
+      | 'replacement_failed'
+      | 'capacity_rejected'
+      | 'guardian_lost',
+  ): void {
+    this.incrementCounter('rivet_hosted_execution_events_total', { pool, event });
   }
 
   recordCatalogEvent(

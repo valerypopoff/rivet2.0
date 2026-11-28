@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 /** The deadline must live outside the program under test: a synchronous loop
  * can block an in-process watchdog. Never leave its disposable container behind. */
-export function runRuntimeProbe(image, mounts, command, { timeoutMs = 30000, spawn = spawnSync } = {}) {
+export function runRuntimeProbe(image, mounts, command, { timeoutMs = 30000, init = false, spawn = spawnSync } = {}) {
   assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 30000);
   const name = `rivet-runtime-probe-${randomUUID()}`;
   let failure;
@@ -24,8 +24,9 @@ export function runRuntimeProbe(image, mounts, command, { timeoutMs = 30000, spa
         '--security-opt=no-new-privileges',
         ...mounts.flatMap((mount) => ['--mount', `type=bind,source=${mount.source},target=${mount.target},readonly`]),
         '--entrypoint',
-        'node',
+        init ? '/sbin/tini' : 'node',
         image,
+        ...(init ? ['-s', '--', 'node'] : []),
         ...command,
       ],
       { stdio: 'inherit', timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true },

@@ -8,9 +8,12 @@ import { VersionedSettingsRepository, type SettingsSnapshot } from './app-settin
 import { requireSettingsRecord } from './app-settings/schema.js';
 import {
   getPublishedExecutionAdmissionConfig,
+  PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS_ENV,
   type PublishedExecutionAdmission,
+  type PublishedExecutionAdmissionConfig,
   type PublishedExecutionAdmissionMode,
 } from './published-execution-admission.js';
+import type { ApiRuntimeProfile } from './runtime-profile.js';
 import { badRequest, createHttpError } from './utils/httpError.js';
 import { isInstallationIdentity } from './installation-identity.js';
 
@@ -56,6 +59,21 @@ export function publishedExecutionDefaults(env: NodeJS.ProcessEnv = process.env)
   // control-plane default from its disabled admission singleton.
   const config = getPublishedExecutionAdmissionConfig(env);
   return { maxActiveRunsPerPod: config.mode === 'disabled' ? null : config.maxActiveRuns, mode: config.mode };
+}
+
+/** An execution-only deployment still declares worker capacity when its HTTP
+ * admission gate is disabled. Unconfigured combined development shares control. */
+export function getHostedPublishedExecutionCapacity(
+  profile: ApiRuntimeProfile,
+  admission: Pick<PublishedExecutionAdmissionConfig, 'mode' | 'maxActiveRuns'>,
+  env: NodeJS.ProcessEnv = process.env,
+): number | null {
+  if (admission.mode !== 'disabled') return admission.maxActiveRuns;
+  if (profile !== 'execution') return null;
+  const declared =
+    !!env[PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS_ENV]?.trim() ||
+    publishedExecutionDefaults(env).maxActiveRunsPerPod !== null;
+  return declared ? admission.maxActiveRuns : null;
 }
 
 function parsePolicy(value: Record<string, unknown>): StoredPolicy {
@@ -128,7 +146,11 @@ export async function writePublishedExecutionSettings(
 }
 
 /** Bind once after repositories initialize. No settings reads occur on admission. */
-export function bindPublishedExecutionSettings(admission: PublishedExecutionAdmission, env = process.env) {
+export function bindPublishedExecutionSettings(
+  admission: PublishedExecutionAdmission,
+  env = process.env,
+  onLimit?: (value: number) => void,
+) {
   env = { ...env };
   const scope = installation(env);
   const defaults = publishedExecutionDefaults(env);
@@ -145,6 +167,7 @@ export function bindPublishedExecutionSettings(admission: PublishedExecutionAdmi
   const apply = (snapshot: SettingsSnapshot<StoredPolicy>) => {
     admission.setMaxActiveRuns(settings(snapshot.value, env).effectiveMaxActiveRunsPerPod!);
     applied = snapshot;
+    onLimit?.(admission.getSnapshot().maxActiveRuns);
   };
   const unsubscribe = publishedExecutionSettingsRepository.subscribe(apply);
   try {

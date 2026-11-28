@@ -23,6 +23,8 @@ const weightedSpecs = [
   // Initial local case-work allocation (1.8s, rounded up); the shared beforeAll
   // startup uses setup headroom. Refresh with hosted evidence, not a speed claim.
   ['oauth-mechanics.spec.ts', 5],
+  // Local 2026-11-27 case work: 3.6s; refresh with hosted evidence.
+  ['web-app-physical-ownership.spec.ts', 5],
   // Preview recording, incomplete-history and receipt recovery.
   ['hosted-executor-origin.spec.ts', 110],
   // Includes admission races and error-recovery regressions.

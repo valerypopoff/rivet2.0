@@ -160,6 +160,7 @@ test(
         RIVET_SHUTDOWN_GRACE_SECONDS: '1',
       };
       await backend.start([
+        '--init',
         '--network',
         'none',
         '--read-only',

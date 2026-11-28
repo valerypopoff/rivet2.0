@@ -183,12 +183,36 @@ reservations. A readable kernel quota/limit may supply a limit, never a request.
   and present in the live cache. Pool member counts belong to the same timestamp
   as the displayed observation; current reporting counts are shown separately.
   All telemetry SQL has a five-second statement deadline, a one-second lock
-  deadline, and a six-second client deadline. The read budget covers the normal
-  maximum of seven execution workers plus a control reporter over seven days;
-  a three-second deadline rejected this valid local workload. An unconfirmed rollback discards
+  deadline, and a six-second client deadline. Seven-day reads use sequential
+  six-hour batches in one repeatable-read, read-only transaction, with an
+  eight-second acceptance budget including connection acquisition, transaction
+  settlement and result assembly. Each batch
+  keeps the five-second statement cap and shortens it to the remaining total
+  budget when necessary. The full-week workload fixture includes seven execution
+  workers plus a control reporter, each spanning three process lifetimes. An unconfirmed rollback discards
   its connection rather than returning uncertain state to the shared pool.
   Transaction-local JIT/scratch settings avoid compilation and unnecessary spills;
   `work_mem` is 16 MiB per PostgreSQL operation, not a global database change.
+
+Seven-day batches retain the same global time range and global 64-session
+selection in one database snapshot. Bucket filtering only limits each batch's
+working set; it does not clip sample weights at internal boundaries. Batch
+boundaries align with whole chart bins. The reader concatenates and orders
+those bins, combines histogram weights and weighted sums, retains the largest
+observed peak, and only then calculates the period average and p95. It never
+averages batch percentiles or adds independent peaks. Pool membership and
+same-slot coverage checks remain unchanged. Membership scans use four small
+columns and only lifetimes overlapping that batch, with inclusive start/end
+bounds to preserve membership in adjacent boundary slots. The newest raw pool
+sample is retained across batches. One-hour and 24-hour reads keep their
+single-query path. An empty global session selection finishes after one batch.
+If any batch fails or the overall budget expires, the whole read is discarded;
+partial results cannot replace the last accepted history. Existing cached/live
+fallbacks, per-period coalescing and the browser's ten-second timeout remain.
+Failed refreshes log the period and a bounded error code once per shared read;
+SQL text, connection strings and error messages are excluded. Cached responses
+do not repeat that diagnostic. `57014` identifies a server statement timeout;
+`RESOURCE_HISTORY_READ_TIMEOUT` identifies the overall read budget.
 
 Charts separate container totals from process-only totals, and control from
 execution pools. Chart averages use 1-minute / 5-minute / 30-minute bins for
@@ -232,15 +256,72 @@ Installation scope reuses the existing opaque deployment/restore ID exactly,
 including legacy punctuation and case. It is not interpreted as a path. The
 shared validator bounds its length and rejects empty or NUL-containing values.
 
+### Seven-day history timeout investigation (2026-11-27)
+
+Read-only Cloud SQL logs tied the reported empty seven-day view to PostgreSQL
+`57014` statement timeouts in the resource-history aggregation. About 30,000
+retained minute buckets and 14 monitoring sessions were present. Collection
+continued; the HTTP 200 response was the existing unavailable-history/live-data
+fallback, not evidence that the historical query had succeeded.
+
+Local profiles showed large materialized raw sets and per-slot hash aggregation
+spilling to temporary files. Query rewrites and a larger scratch-memory budget
+did not resolve the production timeout. Sequential bounded reads completed
+against the retained production data in about 7.2 seconds, using read-only
+transactions with the original 16 MiB scratch allowance and five-second
+per-statement cap. Both pools returned all 337 chart intervals. This was a
+read-only candidate verification; no production application, persistent
+configuration, schema, retention or resource allocation was changed. It is one observed
+comparison, not a guarantee under arbitrary database load.
+The exact local reader implementation, including histogram merging, subsequently
+returned the same seven-day coverage in about 7.5 seconds from a short-lived
+read-only diagnostic process. An earlier optional-bound variant exhausted the
+overall budget; the final batch query emits direct range predicates.
+
+That 7.5-second result left insufficient headroom under the eight-second budget.
+A further review narrowed the per-slot membership scan, avoiding full metadata
+tuples and historical sessions that cannot overlap the batch. Alternating
+read-only production checks measured **7.29 seconds / timeout at 8.01 seconds**
+before that change and **6.43 / 6.42 seconds** afterward. Both successful updated
+reads returned 14 sessions and 337 populated chart intervals per pool, with the
+same observed peaks and p95. These are observations against the retained data,
+not a guarantee under arbitrary database load. The diagnostic does not replace
+ordinary release qualification or change the deployed reader.
+After adding settlement/result-assembly deadline checks, the exact final reader
+passed a separate read-only check in **101 ms / 1.06 s / 6.38 s** for 1h / 24h /
+7d; the seven-day result again included 14 sessions and 337 populated chart
+intervals in each pool.
+
+Regression checks cover cross-batch histogram/peak/chart parity, a concurrent
+write between batches, the global session/omission cap across all four views,
+lifetimes starting or ending exactly at a batch boundary, overall deadline
+exhaustion including a late confirmed commit, and connection discard after
+failed rollback. Empty-history recovery verifies that the remaining batches are
+skipped. A read that settles after its deadline is discarded without rolling back
+an already confirmed read-only commit.
+The full-week `--measure --workers=8` fixture includes both control and execution
+roles and process restarts; its upserts update samples and summaries together.
+The earlier fixture incorrectly extended a retired control session's lifetime,
+preventing valid control totals for most of the week. Its response-size and
+timing checks did not catch that. The corrected fixture requires more than six
+days of CPU and RAM coverage in both pools and all 25 retained sessions.
+The final review passed all 12 focused unit cases, the real PostgreSQL
+integration, API typechecking, focused typed lint and all three headless
+`deployment-status.spec.ts` journeys. The browser checks use controlled API
+responses; the separate read-only checks above establish the reader's behavior
+against retained production history.
+
 ## Release preparation
 
-The ordinary rollout migration advances schema 20 to 21 before starting the
-candidate. Both tables are additive; schema-20 readers can continue serving
-against schema 21. Fresh-install Helm compatibility defaults also select 21;
-the release runner supplies the reviewed mixed-version window during upgrades.
-The local compatibility check uses a cached schema-20 image
-and the candidate image, with no API source overlays, and exercises writes and
-cross-reads from both versions.
+The original monitoring release advanced schema 20 to 21 before starting the
+candidate. Both tables were additive; schema-20 readers could continue serving
+against schema 21. That release's fresh-install Helm defaults selected 21;
+the release runner supplied its reviewed mixed-version window during upgrades.
+Its local compatibility check used a cached schema-20 image and the candidate
+image, with no API source overlays, and exercised writes and cross-reads from
+both versions. The seven-day history repair changes no schema and retains the
+current schema 23; do not reset current compatibility bounds to those historical
+values.
 
 When changing the schema version, run `yarn studio-server:verify:kubernetes` as
 well as the migration checks. Its actual Helm renders assert that migration Jobs,
@@ -316,12 +397,18 @@ bounded 96-request bursts and wait for their recordings before the next phase.
 The Linux container-counter probe measured 391 microseconds CPU per read, or
 approximately **0.08m** at five-second sampling. Its 1,000-read stress loop grew
 RSS by 8.8 MiB; that is allocator behavior under compressed stress, not a
-steady-state retained-memory measurement. The final review with eight reporters
+steady-state retained-memory measurement. The original monitoring release's review with eight reporters
 and a full seven days of samples measured about **34 ms / 542 ms / 3.72 s** for
 1h / 24h / 7d cold queries on the local Docker fixture. The initial three-second
-deadline rejected that valid larger pool; the five-second deadline passes it
-while retaining the one-second lock bound. A slower/busier database can still hit the bounded timeout;
-the UI then retains available data with an error rather than inventing values.
+deadline rejected that valid larger pool. Those were historical local
+single-query observations; the later production timeout above showed that they
+did not establish production headroom. An initial batched-reader fixture measured
+**37 ms / 615 ms / 4.53 s**, but the invalid retired-session lifetime described
+above meant that this did not establish full control-pool coverage. The corrected
+eight-reporter fixture, limited to **2 CPU / 1 GiB**, retains 25 sessions across
+process restarts and verifies both pools' full-week totals. It measured about
+**38 ms / 679 ms / 5.10 s** for 1h / 24h / 7d, including merging. A slower/busier database can still exhaust
+the bounded read; the UI then retains accepted data with an error.
 An additional forced-GC retention diagnostic measured about **49 KiB** for a
 six-minute collector buffer and **1.32 MiB** for the control hub's 128-incarnation
 buffer. Its largest collector report was **11 KiB**, below the 128-KiB request

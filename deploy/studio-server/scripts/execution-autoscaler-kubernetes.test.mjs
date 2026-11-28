@@ -137,6 +137,10 @@ test('paired editor overlap preserves the published layout within the installed 
   assert.equal(inactive.spec.replicas, 0);
   const templates = onlineEditorTemplates(source, backend);
   assert.match(templates.bootstrap.spec.containers[0].args[0], /-0\) export RIVET_HA_CONTROL_PLANE_MODE=singleton/);
+  assert.match(
+    templates.bootstrap.spec.containers[0].args[0],
+    /exec \/sbin\/tini -s -- node \/opt\/rivet\/backend-supervisor\.mjs$/,
+  );
   assert.ok(
     templates.fenced.spec.containers[0].env.some(
       (entry) => entry.name === 'RIVET_EXECUTION_STARTUP_FENCE' && entry.value === `${backend.metadata.name}-0`,
@@ -159,6 +163,28 @@ test('paired editor overlap preserves the published layout within the installed 
   settledIdentity.data['release-manifest-digest'] = original;
   active.spec.template.spec.containers[0].image = 'changed';
   assert.throws(() => assertOnlineEditorResources(singleton, desired), /changes a non-editor resource/);
+});
+
+test('online editor adoption preserves each supported launcher and rejects modified commands', () => {
+  const command = ['node', '/opt/rivet/backend-supervisor.mjs'];
+  const fixture = (launcher) => ({
+    metadata: { name: 'rivet-backend' },
+    spec: { template: { spec: { containers: [{ name: 'backend', command: launcher, env: [] }] } } },
+  });
+  for (const launcher of [command, ['/sbin/tini', '-s', '--', ...command]]) {
+    const backend = fixture(launcher);
+    const original = structuredClone(backend);
+    const templates = onlineEditorTemplates(backend, backend);
+    assert.equal(templates.bootstrap.spec.containers[0].args[0].split('\n').at(-1), `exec ${launcher.join(' ')}`);
+    assert.deepEqual(templates.final.spec.containers[0].command, launcher);
+    assert.deepEqual(backend, original);
+  }
+  for (const launcher of [
+    ['/sbin/tini', '-g', '--', ...command],
+    [...command, '--unexpected'],
+    ['node', '/tmp/other.mjs'],
+  ])
+    assert.throws(() => onlineEditorTemplates(fixture(command), fixture(launcher)), /known backend launcher/);
 });
 
 test('monitoring receives admitted reservations without inventing omitted limits or requiring cluster credentials', () => {
@@ -197,7 +223,7 @@ test('monitoring receives admitted reservations without inventing omitted limits
 
 test('automatic monitoring preserves separate staging and production execution profiles', () => {
   for (const [profile, namespace, cpu, memory, runs] of [
-    ['production', 'rivet', '2', '4Gi', 32],
+    ['production', 'rivet', '2', '8Gi', 32],
     ['staging', 'rivet-staging-persistent', '500m', '1Gi', 4],
   ]) {
     const resources = render([

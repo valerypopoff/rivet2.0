@@ -136,7 +136,7 @@ export async function createDeploymentCommandFixture(
   });
   await fs.cp(path.join(root, 'deploy/studio-server/scripts'), path.join(directory, 'deploy/studio-server/scripts'), {
     recursive: true,
-    filter: async (source) => (await fs.stat(source)).isDirectory() || /\.(mjs|json|yaml)$/.test(source),
+    filter: async (source) => (await fs.stat(source)).isDirectory() || /\.(mjs|json|yaml|ps1)$/.test(source),
   });
   await fs.cp(path.join(root, 'deploy/studio-server/helm'), path.join(directory, 'deploy/studio-server/helm'), {
     recursive: true,

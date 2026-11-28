@@ -1,8 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { getPublicEndpointLookups } from '../../public-endpoint-lookups.js';
 import { createLegacyWorkflowCommands } from './legacy-workflow-commands.js';
-import { recordingMemory } from './recording-memory.js';
-import type { ExecutionRecorder } from '@valerypopoff/rivet2-core';
+import { recordingMemory, type RecordingCapture } from './recording-memory.js';
 import type { ProjectReferenceQuery } from './managed/reference-index.js';
 import { REFERENCE_QUERY_TIMEOUT_MS } from './managed/reference-query.js';
 import { constants as fsConstants } from 'node:fs';
@@ -861,7 +860,7 @@ export function createExecutionSubgraphProjectLoader() {
 
 export async function persistWorkflowExecutionRecordingWithBackend(
   options: PersistWorkflowExecutionRecordingOptions,
-  retainedCapture?: ExecutionRecorder,
+  retainedCapture?: RecordingCapture,
 ): Promise<string | undefined> {
   // Every recording surface, including editor uploads and called-project runs,
   // must honor the same server-side dataset retention policy.

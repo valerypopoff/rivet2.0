@@ -131,10 +131,14 @@ export type RunRivetWebAppActionOptions = {
   uiGraph: UiGraph;
 };
 
-export type PreparedRivetWebAppAction = {
+export type RivetWebAppActionController = Pick<
+  GraphProcessor,
+  'on' | 'abort' | 'isRunning' | 'waitForRunCompletion' | 'getRunCostSnapshot'
+>;
+export type PreparedRivetWebAppAction<T extends RivetWebAppActionController = GraphProcessor> = {
   context: RivetWebAppActionContext;
   dispose(): void;
-  processor: GraphProcessor;
+  processor: T;
   run(): Promise<RivetWebAppActionResult>;
 };
 
@@ -167,6 +171,7 @@ export function getRivetWebAppActionErrorResponseTrace(error: unknown): AgentRes
     ? actionErrorResponseTraces.get(error as object)
     : undefined;
 }
+export { attachActionResponseTrace as attachRivetWebAppActionErrorResponseTrace };
 
 export function createRivetWebAppHandler(
   project: Project,
@@ -277,26 +282,17 @@ export async function runRivetWebAppAction(
  * calling run(). A host that abandons the prepared action must call dispose().
  * HTTP and WebSocket transports share identical action semantics.
  */
-export async function prepareRivetWebAppAction(
-  project: Project,
-  {
-    componentId,
-    createProcessorOptions,
-    onActionError,
-    onActionFinish,
-    onActionStart,
-    request,
-    requestRevisionKey,
-    resolveContext,
-    revisionKey,
-    state = {},
-    storedValueStore,
-    knowledgeStores,
-    llmProfileHealthStore,
-    storage = {},
-    uiGraph,
-  }: RunRivetWebAppActionOptions,
-): Promise<PreparedRivetWebAppAction> {
+export function resolveRivetWebAppActionContext({
+  componentId,
+  request,
+  requestRevisionKey,
+  revisionKey,
+  state = {},
+  uiGraph,
+}: Pick<
+  RunRivetWebAppActionOptions,
+  'componentId' | 'request' | 'requestRevisionKey' | 'revisionKey' | 'state' | 'uiGraph'
+>): RivetWebAppActionContext {
   const actionRequest = request ?? new Request('https://rivet.local/web-app-action');
   const receivedState = normalizeActionState(state);
   const normalizedUiGraph = normalizeUiGraph(uiGraph);
@@ -325,7 +321,7 @@ export async function prepareRivetWebAppAction(
 
   const actionState = getUiGraphComponentActionState(component, receivedState);
   const rawInputs = resolveUiGraphComponentActionInputs(component, actionState);
-  const actionContext: RivetWebAppActionContext = {
+  return {
     actionInput: rawInputs,
     component,
     componentId: resolvedComponentId,
@@ -334,16 +330,28 @@ export async function prepareRivetWebAppAction(
     state: actionState,
     uiGraph: normalizedUiGraph,
   };
+}
+
+export async function prepareRivetWebAppAction(
+  project: Project,
+  options: RunRivetWebAppActionOptions,
+): Promise<PreparedRivetWebAppAction> {
+  const {
+    createProcessorOptions,
+    onActionError,
+    onActionFinish,
+    onActionStart,
+    resolveContext,
+    storedValueStore,
+    knowledgeStores,
+    llmProfileHealthStore,
+    storage = {},
+  } = options;
+  const actionContext = resolveRivetWebAppActionContext(options);
+  const { request: actionRequest, component, state: actionState, actionInput: rawInputs } = actionContext;
 
   try {
-    const bindingErrors = validateUiGraphActionBindings(project, normalizedUiGraph, resolvedComponentId);
-    if (bindingErrors.length > 0) {
-      throw new RivetWebAppActionHttpError(
-        `Invalid web app ${component.type} bindings: ${formatUiGraphActionBindingIssues(bindingErrors)}`,
-        400,
-        component.type === 'button' ? 'invalid_button_bindings' : 'invalid_chat_bindings',
-      );
-    }
+    assertRivetWebAppActionBindings(project, actionContext);
 
     const processorOptions = await resolveProcessorOptions(createProcessorOptions, actionContext);
     const context = (processorOptions.context ?? (resolveContext ? await resolveContext(actionRequest) : {})) as Record<
@@ -458,6 +466,16 @@ export async function prepareRivetWebAppAction(
     await callActionHook(onActionError, { ...actionContext, error });
     throw error;
   }
+}
+
+export function assertRivetWebAppActionBindings(project: Project, context: RivetWebAppActionContext): void {
+  const bindingErrors = validateUiGraphActionBindings(project, context.uiGraph, context.componentId);
+  if (bindingErrors.length)
+    throw new RivetWebAppActionHttpError(
+      `Invalid web app ${context.component.type} bindings: ${formatUiGraphActionBindingIssues(bindingErrors)}`,
+      400,
+      context.component.type === 'button' ? 'invalid_button_bindings' : 'invalid_chat_bindings',
+    );
 }
 
 function resolveUiGraph(project: Project, uiGraphId: UiGraphId | string | undefined): UiGraph | undefined {

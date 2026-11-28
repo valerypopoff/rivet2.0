@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { HostedExecutionRuntime } from './hosted-execution/runtime.js';
+import { installHostedExecutionRuntime } from './hosted-execution/serving-runtime.js';
 import { getScheduledRunScope, ownsMaintenance } from './ha-control-plane.js';
 import { assertHousekeepingWorkerOwnership } from './housekeeping-owner.js';
 import { ServerResourceLifecycle, ServerStartupCancelledError } from './server-resource-lifecycle.js';
@@ -42,7 +44,7 @@ import { getHostedEvaluationsCoordinatorConfig } from './hosted-evaluations-conf
 import { disposeWorkflowRecordingInputExtractor } from './routes/workflows/recording-input-extractor.js';
 import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
 import { getPublishedExecutionAdmission } from './published-execution-admission.js';
-import { bindPublishedExecutionSettings } from './published-execution-settings.js';
+import { bindPublishedExecutionSettings, getHostedPublishedExecutionCapacity } from './published-execution-settings.js';
 import { startResourceMonitoring, stopResourceMonitoring } from './resource-monitoring/runtime.js';
 import {
   abortActiveHttpExecutions,
@@ -92,6 +94,11 @@ import {
 const PORT = parseInt(process.env.PORT ?? '3100', 10);
 const apiRuntimeProfile = getApiRuntimeProfile();
 const metrics = configureStudioMetrics(apiRuntimeProfile);
+const executionRuntime = new HostedExecutionRuntime(apiRuntimeProfile, () => {
+  const admission = getPublishedExecutionAdmission().getSnapshot();
+  return getHostedPublishedExecutionCapacity(apiRuntimeProfile, admission);
+});
+installHostedExecutionRuntime(executionRuntime);
 let webAppActionWebSockets: WebAppActionWebSocketRuntime | null = null;
 let executionPolicy: ReturnType<typeof bindPublishedExecutionSettings> | undefined;
 let disposeLocalRuntimeLibraryAuthority: (() => void) | undefined;
@@ -102,6 +109,13 @@ let legacyRestoreService: LegacyRestoreService | undefined;
 let restorePoll: NodeJS.Timeout | undefined;
 let restoreControlOnly = false;
 const runtimeHealthChecks: RuntimeHealthCheck[] = [
+  {
+    name: 'execution-workers',
+    failureCode: 'execution_workers_unavailable',
+    async check() {
+      executionRuntime.checkHealth();
+    },
+  },
   {
     name: 'app-settings',
     failureCode: 'app_settings_unavailable',
@@ -175,6 +189,7 @@ const retirement =
       )
     : undefined;
 const app = createApiApp(apiRuntimeProfile, {
+  executionRuntime,
   health: runtimeHealth,
   metrics,
   requestWork,
@@ -246,6 +261,11 @@ async function waitForActiveHttpExecutions(deadline: number): Promise<boolean> {
 
 const resources = new ServerResourceLifecycle([
   { name: 'resource-monitoring', beginDrain: stopResourceMonitoring, dispose: stopResourceMonitoring },
+  {
+    name: 'hosted-execution',
+    beginDrain: () => executionRuntime.beginDrain(),
+    dispose: () => executionRuntime.close(),
+  },
   {
     name: 'scheduled-runs',
     beginDrain: beginScheduledRunsDrain,
@@ -588,7 +608,11 @@ async function startServer(): Promise<void> {
       }
       await initializeAppSettingsRepositories();
       if (isPublishedExecutionApiProfile(apiRuntimeProfile)) {
-        executionPolicy = bindPublishedExecutionSettings(getPublishedExecutionAdmission());
+        executionPolicy = bindPublishedExecutionSettings(getPublishedExecutionAdmission(), process.env, (value) => {
+          void executionRuntime.setPublishedLimit(value).catch(() => {
+            console.error('[hosted-execution] Published capacity could not be prepared; readiness remains fenced.');
+          });
+        });
       }
       assertStartupActive();
       if (isManagedWorkflowStorageEnabled()) {
@@ -648,8 +672,10 @@ async function startServer(): Promise<void> {
       // release layout. Keep the frozen runtime-library tree untouched too.
       if (!vmMigrationPaused) await reconcileRuntimeLibraries();
       assertStartupActive();
+      await executionRuntime.prepare();
+      assertStartupActive();
       if (apiRuntimeProfile !== 'evaluation') {
-        webAppActionWebSockets = await initializeWebAppActionWebSockets(server);
+        webAppActionWebSockets = await initializeWebAppActionWebSockets(server, executionRuntime);
       }
       assertStartupActive();
       await runtimeHealth.start();

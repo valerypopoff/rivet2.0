@@ -20,7 +20,10 @@ test('scoped workers partition recurrence and claims before acceptance without s
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-scopes-'));
   let now = initial;
   const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => now);
-  t.after(async () => { await store.close(); await fs.rm(root, { recursive: true, force: true }); });
+  t.after(async () => {
+    await store.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
   const latest = await store.save(draft({ version: 'latest', enabled: true }));
   const published = await store.save(draft({ version: 'published', enabled: true }));
   now = Math.max(latest.nextAt!, published.nextAt!);
@@ -39,17 +42,52 @@ test('scoped workers partition recurrence and claims before acceptance without s
 test('schedule admission reserves before claiming and holds its permit through durable outcome', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-permit-'));
   const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => initial);
-  let capacity = false, released = 0;
+  let capacity = false,
+    released = 0;
   let finish!: () => void;
-  const wait = new Promise<void>((r) => { finish = r; });
+  const wait = new Promise<void>((r) => {
+    finish = r;
+  });
+  const other = await store.save(draft({ enabled: false, version: 'latest' }));
+  const otherOccurrence = await store.runNow(other.id, other.revision);
   const schedule = await store.save(draft({ enabled: false, version: 'published' }));
   const occurrence = await store.runNow(schedule.id, schedule.revision);
-  const service = new ScheduledRunService(store, async (job, owner) => {
-    assert.equal(await store.accept(job.occurrence.id, owner, { graphId: 'g' }), true);
-    await wait;
-    return { status: 'succeeded' };
-  }, () => true, 1, { scope: 'published', acquirePermit: () => capacity ? { release() { released++; } } : undefined });
-  t.after(async () => { finish(); await service.stop(1000); await fs.rm(root, { recursive: true, force: true }); });
+  const execution = {
+    async run() {
+      throw new Error('The scheduler does not invoke graphs itself.');
+    },
+    dispose() {},
+  };
+  const service = new ScheduledRunService(
+    store,
+    async (job, owner, _signal, reservedExecution) => {
+      assert.equal(job.draft.version, 'published');
+      assert.equal(reservedExecution, execution);
+      assert.equal(await store.accept(job.occurrence.id, owner, { graphId: 'g' }), true);
+      await wait;
+      return { status: 'succeeded' };
+    },
+    () => true,
+    1,
+    {
+      scope: 'all',
+      acquirePermit: () =>
+        capacity
+          ? {
+              scope: 'published',
+              execution,
+              release() {
+                released++;
+              },
+            }
+          : undefined,
+    },
+  );
+  t.after(async () => {
+    finish();
+    await service.stop(1000);
+    await fs.rm(root, { recursive: true, force: true });
+  });
   await service.tick();
   assert.equal((await store.list()).history.find((r) => r.id === occurrence.id)?.status, 'queued');
   capacity = true;
@@ -59,6 +97,7 @@ test('schedule admission reserves before claiming and holds its permit through d
   await service.drainAcceptedWork();
   assert.equal(released, 1);
   assert.equal((await store.list()).history.find((r) => r.id === occurrence.id)?.status, 'succeeded');
+  assert.equal((await store.list()).history.find((r) => r.id === otherOccurrence.id)?.status, 'queued');
 });
 
 test('scheduled-run retirement lets accepted work finish without claiming another run or closing its store', async (t) => {

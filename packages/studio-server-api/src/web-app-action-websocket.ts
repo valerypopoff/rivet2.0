@@ -18,12 +18,17 @@ import {
   type RivetWebAppBrowserStorageRpcEvent,
   type RivetWebAppWebSocketGateway,
   type GraphProcessor,
+  type RivetWebAppActionController,
 } from '@valerypopoff/rivet2-node';
 
 import { checkPostgresPoolHealth } from './managed-health.js';
 import { getPublishedExecutionAdmission, toPublishedExecutionAdmissionError } from './published-execution-admission.js';
 import { recordStudioMetrics } from './metrics.js';
-import { recordingMemory } from './routes/workflows/recording-memory.js';
+import { recordingMemory, type RecordingCapture } from './routes/workflows/recording-memory.js';
+import type { HostedExecutionRuntime } from './hosted-execution/runtime.js';
+import type { ExecutionReservation } from './hosted-execution/supervisor.js';
+import { prepareIsolatedWebAppAction, type PreparedIsolatedWebAppAction } from './hosted-execution/web-app.js';
+import { HostedExecutionCapacityError } from './hosted-execution/capacity-error.js';
 import { acquireManagedPostgresPool, type ManagedPostgresPoolLease } from './managed-postgres-pool.js';
 import type { RuntimeHealthCheckContext } from './runtime-health.js';
 import { createRivetCorrelationId } from './request-correlation.js';
@@ -68,10 +73,11 @@ type WebAppSocketRoute = {
 
 type RecorderEntry = {
   evidence?: ExecutionEvidenceOwner;
-  recorder: ExecutionRecorder | null;
+  recorder: RecordingCapture | null;
   startedAt: number;
   executionIdentity: WorkflowRecordingExecutionIdentity;
-  processor: GraphProcessor;
+  processor: GraphProcessor | RivetWebAppActionController;
+  isolated?: PreparedIsolatedWebAppAction;
   finalizing?: boolean;
   flush?: () => void;
 };
@@ -490,7 +496,10 @@ function readOptionalPositiveIntegerEnvironment(name: string): number | undefine
   return value;
 }
 
-export async function initializeWebAppActionWebSockets(server: Server): Promise<WebAppActionWebSocketRuntime> {
+export async function initializeWebAppActionWebSockets(
+  server: Server,
+  executionRuntime?: HostedExecutionRuntime,
+): Promise<WebAppActionWebSocketRuntime> {
   if (activeRuntime) return activeRuntime;
 
   const policyLookups = createWebAppSocketPolicyLookupCoordinator();
@@ -525,6 +534,7 @@ export async function initializeWebAppActionWebSockets(server: Server): Promise<
     ),
   });
   const recorders = new Map<string, RecorderEntry>();
+  const executionReservations = new Map<string, ExecutionReservation>();
   let pool: Pool | null = null;
   let poolLease: ManagedPostgresPoolLease | null = null;
   let coordinator: PostgresRivetWebAppRunCoordinator | null = null;
@@ -626,7 +636,14 @@ export async function initializeWebAppActionWebSockets(server: Server): Promise<
             entry.finalizing = true;
             entry.flush = finalizeExecutionRecordingAfterSettlement(entry.processor, (cost) => {
               recorders.delete(runId);
-              const durationMs = performance.now() - entry.startedAt;
+              const snapshot = entry.isolated?.snapshot();
+              if (snapshot) {
+                entry.recorder = snapshot.encodedRecording ?? null;
+                status = snapshot.status;
+                errorMessage = snapshot.errorMessage ?? errorMessage;
+                cost = snapshot.cost ?? cost;
+              }
+              const durationMs = snapshot?.durationMs ?? performance.now() - entry.startedAt;
               const evidence = entry.evidence,
                 correlationId = entry.executionIdentity.correlationId;
               const unfinished = entry.processor.isRunning;
@@ -657,7 +674,80 @@ export async function initializeWebAppActionWebSockets(server: Server): Promise<
             authorizeOperation: authorization.authorizeOperation,
             onPolicyRevoked: authorization.onPolicyRevoked,
             ownerScope: resolved.ownerScope,
-            ...(route.routeKind === 'published' ? { acquireRunPermit: acquirePublishedWebAppActionPermit } : {}),
+            ...(executionRuntime
+              ? {
+                  acquireRunPermit({ runId }) {
+                    const published =
+                      route.routeKind === 'published' ? acquirePublishedWebAppActionPermit() : undefined;
+                    try {
+                      const reservation = executionRuntime.reserve(
+                        route.routeKind === 'published' ? 'published' : 'control',
+                      );
+                      executionReservations.set(runId, reservation);
+                      return {
+                        release() {
+                          reservation.dispose();
+                          executionReservations.delete(runId);
+                          published?.release();
+                        },
+                      };
+                    } catch (error) {
+                      published?.release();
+                      if (error instanceof HostedExecutionCapacityError)
+                        throw new RivetWebAppActionHttpError(error.message, error.status, error.code);
+                      throw error;
+                    }
+                  },
+                  async prepareAction(project, options, { runId }) {
+                    const reservation = executionReservations.get(runId);
+                    if (!reservation) throw new Error('Web-app execution capacity was not reserved.');
+                    let correlationId = createRivetCorrelationId();
+                    const prepared = await prepareIsolatedWebAppAction({
+                      reservation,
+                      project,
+                      projectPath: resolved.executionProject.projectVirtualPath,
+                      definitionKey: `${resolved.executionProject.projectVirtualPath}\n${resolved.executionProject.revisionKey}`,
+                      correlationId,
+                      readRecording: () => ({
+                        recording: isWorkflowRecordingEnabled(),
+                        options: getWorkflowExecutionRecorderOptions(),
+                      }),
+                      options,
+                    });
+                    correlationId = healthCorrelations.get(prepared.context) ?? correlationId;
+                    healthCorrelations.delete(prepared.context);
+                    const executionIdentity = createWebAppActionRecordingIdentity(
+                      resolved.executionProject,
+                      prepared.context.uiGraph,
+                      prepared.context.component,
+                      route.slug,
+                      correlationId,
+                    );
+                    const evidence = prepared.recording
+                      ? beginRunEvidence({
+                          ...executionRunEvidenceInput(
+                            resolved.executionProject,
+                            executionIdentity,
+                            endpointName,
+                            route.routeKind,
+                          ),
+                          sourceRunId: runId,
+                        })
+                      : undefined;
+                    recorders.set(runId, {
+                      evidence,
+                      recorder: null,
+                      startedAt: performance.now(),
+                      processor: prepared.processor,
+                      executionIdentity,
+                      isolated: prepared,
+                    });
+                    return prepared;
+                  },
+                }
+              : route.routeKind === 'published'
+                ? { acquireRunPermit: acquirePublishedWebAppActionPermit }
+                : {}),
             project: resolved.executionProject.project,
             uiGraph: resolved.uiGraph,
             revisionKey: resolved.executionProject.revisionKey,
@@ -670,44 +760,48 @@ export async function initializeWebAppActionWebSockets(server: Server): Promise<
                 llmProfileHealthExecutionCorrelationId: correlationId,
               });
             },
-            onProcessorPrepared({ actionContext, processor, runId }) {
-              const correlationId = healthCorrelations.get(actionContext) ?? createRivetCorrelationId();
-              healthCorrelations.delete(actionContext);
-              const recorder = isWorkflowRecordingEnabled()
-                ? new ExecutionRecorder(getWorkflowExecutionRecorderOptions())
-                : null;
-              try {
-                recorder?.record(processor);
-                const executionIdentity = createWebAppActionRecordingIdentity(
-                  resolved.executionProject,
-                  actionContext.uiGraph,
-                  actionContext.component,
-                  route.slug,
-                  correlationId,
-                );
-                const evidence = recorder
-                  ? beginRunEvidence({
-                      ...executionRunEvidenceInput(
+            ...(!executionRuntime
+              ? {
+                  onProcessorPrepared({ actionContext, processor, runId }) {
+                    const correlationId = healthCorrelations.get(actionContext) ?? createRivetCorrelationId();
+                    healthCorrelations.delete(actionContext);
+                    const recorder = isWorkflowRecordingEnabled()
+                      ? new ExecutionRecorder(getWorkflowExecutionRecorderOptions())
+                      : null;
+                    try {
+                      recorder?.record(processor);
+                      const executionIdentity = createWebAppActionRecordingIdentity(
                         resolved.executionProject,
+                        actionContext.uiGraph,
+                        actionContext.component,
+                        route.slug,
+                        correlationId,
+                      );
+                      const evidence = recorder
+                        ? beginRunEvidence({
+                            ...executionRunEvidenceInput(
+                              resolved.executionProject,
+                              executionIdentity,
+                              endpointName,
+                              route.routeKind,
+                            ),
+                            sourceRunId: runId,
+                          })
+                        : undefined;
+                      recorders.set(runId, {
+                        evidence,
+                        recorder,
+                        startedAt: performance.now(),
+                        processor,
                         executionIdentity,
-                        endpointName,
-                        route.routeKind,
-                      ),
-                      sourceRunId: runId,
-                    })
-                  : undefined;
-                recorders.set(runId, {
-                  evidence,
-                  recorder,
-                  startedAt: performance.now(),
-                  processor,
-                  executionIdentity,
-                });
-              } catch (error) {
-                if (recorder) recordingMemory.discard(recorder);
-                throw error;
-              }
-            },
+                      });
+                    } catch (error) {
+                      if (recorder) recordingMemory.discard(recorder);
+                      throw error;
+                    }
+                  },
+                }
+              : {}),
             onRunFinished({ result, runId }) {
               finishRecording(runId, getWorkflowRecordingStatusFromOutputs(result.outputs));
             },

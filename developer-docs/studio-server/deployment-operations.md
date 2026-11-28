@@ -2119,7 +2119,7 @@ or upload settings, keys or data. Preserve the original request/receipt and use
 explicit journal recovery, not blind replay. POSIX modes are restrictive; on
 Windows retain the existing private workspace ACLs as well.
 An adapter timeout stops only its freshly spawned process tree (a private
-process group on POSIX, exact PID tree on Windows). Shutdown confirmation has a
+process group on POSIX, creation-time kernel job on Windows). Shutdown confirmation has a
 separate five-second bound and requires both parent closure and tree-stop
 confirmation. Unconfirmed shutdown blocks installation and requires the operator
 to settle those children before recovery. The reviewed adapter must still settle
@@ -2133,8 +2133,15 @@ may await their parent's reaper but cannot continue backup writes. Other groups
 are ignored and never killed. Missing/failed/malformed process inspection or a
 hung inspector produces **unconfirmed shutdown**, not permission to recover;
 the same five-second deadline bounds and stops the current inspector. The host
-must provide a compatible `ps`. Windows retains exact-PID `taskkill /T /F` and
-requires its acknowledged result plus adapter closure.
+must provide a compatible `ps`. Windows assigns the adapter and descendants to
+the existing `KILL_ON_JOB_CLOSE` job before execution, requests shutdown by
+closing its private control pipe, and accepts only an owner exit that confirms
+zero active job processes. Finite adapters may exit normally after that same
+tree-settlement check; persistent proxies continue to reject spontaneous exits.
+The five-second outer deadline and fail-closed recovery behavior are unchanged.
+This avoids the confirmed taskkill/WMI failure in the 2026-11-27 parallel local
+gate. Isolated deployment fixtures must copy the source-owned PowerShell helper
+as well as JavaScript; a missing helper is a failure, never a fallback.
 The regression suite covers delayed child death after parent closure, terminal
 versus suspended members, unrelated groups and failed/hung inspections, alongside
 the real listener/late-write regression. No backup or migration write is retried.
@@ -2144,13 +2151,14 @@ case passes ten consecutive runs. Windows passes the 31 maintenance and 14 CI
 tests. Retained local logs are `artifacts/ci-maintenance-support-linux.log`,
 `artifacts/ci-maintenance-windows-final.log` and `artifacts/ci-history-windows-final.log`.
 The real-process shutdown regression gates child writes on an explicit recovery
-signal sent only after confirmed shutdown. It also requires successful exclusive
-rebinding of the child's exact verified loopback port, held through the recovery
-write check. A negative control proves a live, connection-resetting listener
-prevents that bind. TCP `ECONNRESET`/`ECONNREFUSED` differences during connection
+signal sent only after confirmed shutdown. It also attempts exclusive rebinding
+of the child's verified loopback port. A parallel fixture may reuse a freed port;
+the exact child's absence or terminal state remains authoritative, and an
+unrelated listener is never stopped. A negative control proves a live,
+connection-resetting listener prevents that bind. TCP `ECONNRESET`/`ECONNREFUSED` differences during connection
 establishment are not shutdown authority; neither a reset nor a timeout proves
 exit. This avoids the Linux CI errno race without accepting a surviving child or
-changing production process-group/taskkill confirmation.
+weakening production process-group or kernel-job confirmation.
 Verification (2026-10-29): all 32 maintenance-plan tests passed without skips on
 Windows and offline Linux Node 24.21.0. The live-listener negative control and
 real child-shutdown case also passed ten consecutive Linux runs. Formatting,

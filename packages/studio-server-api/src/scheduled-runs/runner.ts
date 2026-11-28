@@ -1,8 +1,4 @@
-import {
-  loadProjectAndAttachedDataFromString,
-  type ExecutionRecorder,
-  type ProjectId,
-} from '@valerypopoff/rivet2-node';
+import { loadProjectAndAttachedDataFromString, type ProjectId } from '@valerypopoff/rivet2-node';
 import type { ScheduledOccurrence } from '../../../studio-server-shared/scheduled-run-types.js';
 import { getWorkflowRecordingCreatedAt } from '../../../studio-server-shared/workflow-recording-time.js';
 import {
@@ -10,7 +6,11 @@ import {
   persistWorkflowExecutionRecordingWithBackend,
   getLLMProfileHealthStore,
 } from '../routes/workflows/storage-backend.js';
-import { createHostedProcessor } from '../routes/workflows/hosted-processor.js';
+import {
+  createHostedProcessor,
+  createServingRuntimeOptions,
+  type HostedProcessorInput,
+} from '../routes/workflows/hosted-processor.js';
 import { ExecutionSession } from '../routes/workflows/execution-session.js';
 import {
   getWorkflowExecutionRecorderOptions,
@@ -26,13 +26,21 @@ import {
   unavailableRunEvidence,
 } from '../routes/workflows/run-evidence.js';
 import type { RunEvidenceHandle } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
-import { recordingMemory, isRecordingMemoryCapacityError } from '../routes/workflows/recording-memory.js';
+import {
+  recordingMemory,
+  isRecordingMemoryCapacityError,
+  EncodedRecordingCapture,
+  type RecordingCapture,
+} from '../routes/workflows/recording-memory.js';
+import type { ExecutionLease } from '../hosted-execution/supervisor.js';
+import { runIsolatedSession } from '../hosted-execution/session.js';
 
 export async function runScheduledGraph(
   job: ClaimedRun,
   store: ScheduledRunStore,
   owner: string,
   signal: AbortSignal,
+  executionLease?: ExecutionLease,
 ): Promise<Partial<ScheduledOccurrence>> {
   const { draft, occurrence } = job;
   signal.throwIfAborted();
@@ -49,31 +57,31 @@ export async function runScheduledGraph(
   if (!resolved.sourceProjectPath || !resolved.projectContents || !resolved.datasetProvider)
     throw new Error('Saved project snapshot is incomplete.');
   const recording = draft.record && isWorkflowRecordingEnabled();
-  const processor = await awaitPreparation(
-    createHostedProcessor({
-      project: resolved.project,
-      datasetProvider: resolved.datasetProvider,
-      projectPath: resolved.sourceProjectPath,
-      inputs: draft.input === undefined ? {} : { input: { type: 'any', value: draft.input } },
-      context: {
-        headers: { type: 'any', value: {} },
-        schedule: {
-          type: 'any',
-          value: {
-            id: occurrence.scheduleId,
-            occurrenceId: occurrence.id,
-            scheduledAt: new Date(occurrence.scheduledAt).toISOString(),
-          },
+  const input: HostedProcessorInput = {
+    project: resolved.project,
+    datasetProvider: resolved.datasetProvider,
+    projectPath: resolved.sourceProjectPath,
+    inputs: draft.input === undefined ? {} : { input: { type: 'any', value: draft.input } },
+    context: {
+      headers: { type: 'any', value: {} },
+      schedule: {
+        type: 'any',
+        value: {
+          id: occurrence.scheduleId,
+          occurrenceId: occurrence.id,
+          scheduledAt: new Date(occurrence.scheduledAt).toISOString(),
         },
       },
-      recording,
-      correlationId: occurrence.id,
-      abortSignal: signal,
-    }),
-    signal,
-    (late) => late.dispose(),
-  );
-  let recorder: ExecutionRecorder | null = null;
+    },
+    recording,
+    correlationId: occurrence.id,
+    abortSignal: signal,
+  };
+  const processor = executionLease
+    ? undefined
+    : await awaitPreparation(createHostedProcessor(input), signal, (late) => late.dispose());
+  const runtime = executionLease ? await awaitPreparation(createServingRuntimeOptions(input), signal) : undefined;
+  let recorder: RecordingCapture | null = null;
   let createdAt: string | undefined;
   let evidenceHandle: RunEvidenceHandle | undefined;
   let evidenceCompletion: Promise<void> | undefined;
@@ -86,7 +94,7 @@ export async function runScheduledGraph(
   try {
     // Setup also belongs to the processor's cleanup scope. A recorder/listener
     // failure must not leak a processor prepared before durable acceptance.
-    const session = new ExecutionSession(processor, {
+    const sessionOptions = {
       recording,
       recorderOptions: getWorkflowExecutionRecorderOptions(),
       beginEvidence: beginRunEvidence,
@@ -99,24 +107,52 @@ export async function runScheduledGraph(
         ),
         sourceRunId: occurrence.id,
       },
-    });
-    recorder = session.recorder;
+    };
+    const session = processor ? new ExecutionSession(processor, sessionOptions) : undefined;
+    recorder = session?.recorder ?? null;
     // Interactive nodes have no browser owner in this execution surface.
-    processor.processor.on('userInput', () => {
+    processor?.processor.on('userInput', () => {
       controller.abort();
       void processor.processor.abort().catch(() => {});
     });
     if (!(await store.accept(occurrence.id, owner, { revisionKey: resolved.revisionKey, graphId })))
       return { status: 'cancelled' };
     signal.throwIfAborted();
-    const outcome = await session.run();
+    const outcome =
+      executionLease && runtime
+        ? await runIsolatedSession({
+            reservation: executionLease,
+            definition: {
+              key: `${resolved.sourceProjectPath}\n${resolved.revisionKey}`,
+              project: resolved.project,
+              projectPath: resolved.sourceProjectPath,
+            },
+            request: {
+              purpose: 'scheduled',
+              inputs: input.inputs,
+              context: input.context,
+              environment: runtime.executionEnvironment,
+              recording,
+              recordingOptions: {
+                includeTrace: sessionOptions.recorderOptions.includeTrace,
+                includePartialOutputs: sessionOptions.recorderOptions.includePartialOutputs,
+              },
+              correlationId: occurrence.id,
+              requestStartedNs: process.hrtime.bigint(),
+            },
+            runtime,
+            options: sessionOptions,
+            signal,
+          })
+        : await session!.run();
     invoked = outcome.invoked;
-    recorder = outcome.recorder;
+    recorder = outcome.encodedRecording ?? outcome.recorder;
     graphRecordingStatus = outcome.status;
     evidenceHandle = outcome.evidenceHandle;
     evidenceCompletion = outcome.evidenceCompletion;
     executionDurationMs = outcome.durationMs;
     createdAt = outcome.createdAt;
+    if ('interactiveInput' in outcome && outcome.interactiveInput) controller.abort();
     if (outcome.failure) throw outcome.failure.error;
     if (controller.signal.aborted) throw new Error('Interactive input is not supported for scheduled runs.');
   } catch (error) {
@@ -132,7 +168,7 @@ export async function runScheduledGraph(
   } finally {
     if (!invoked) {
       if (recorder) recordingMemory.discard(recorder);
-      processor.dispose();
+      processor?.dispose();
     }
   }
   let recordingId: string | undefined;
@@ -162,7 +198,11 @@ export async function runScheduledGraph(
       recordingId = await persistWorkflowExecutionRecordingWithBackend(
         {
           evidenceHandle,
-          createdAt: createdAt ?? getWorkflowRecordingCreatedAt(recorder.events),
+          createdAt:
+            createdAt ??
+            (recorder instanceof EncodedRecordingCapture
+              ? recorder.createdAt
+              : getWorkflowRecordingCreatedAt(recorder.events)),
           sourceProject: project,
           sourceProjectPath: resolved.sourceProjectPath,
           executedProject: project,

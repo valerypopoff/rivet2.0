@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { spawnOwnedWindowsCommand } from './lib/owned-command-tree.mjs';
 import {
   assertMaintenancePlan,
   readMaintenancePlan,
@@ -831,11 +832,17 @@ setInterval(() => {}, 1000);
       artifactsDir: state.artifactsDir,
       timeoutMs: 1_500,
       async runHook(script, request, receipt, options) {
-        const child = spawn(process.execPath, [script, '--request', request, '--receipt', receipt], {
-          detached: process.platform !== 'win32',
-          stdio: 'ignore',
-          windowsHide: true,
-        });
+        const windowsJob = process.platform === 'win32';
+        const child = (windowsJob ? spawnOwnedWindowsCommand : spawn)(
+          process.execPath,
+          [script, '--request', request, '--receipt', receipt],
+          {
+            detached: process.platform !== 'win32',
+            stdio: windowsJob ? ['pipe', 'ignore', 'ignore'] : 'ignore',
+            windowsHide: true,
+            ...(windowsJob ? { stopOnInputClose: true, allowNaturalExit: true } : {}),
+          },
+        );
         let startupError;
         child.once('error', (error) => {
           startupError = error;
@@ -863,7 +870,7 @@ setInterval(() => {}, 1000);
           ...options,
           timeoutMs: startupError ? 1 : options.timeoutMs,
           spawnProcess: (command, args, spawnOptions) =>
-            command === process.execPath ? child : spawn(command, args, spawnOptions),
+            command === (windowsJob ? 'powershell.exe' : process.execPath) ? child : spawn(command, args, spawnOptions),
         }).finally(() => {
           if (startupError) throw startupError;
         });
@@ -896,6 +903,15 @@ setInterval(() => {}, 1000);
 function simulatedChild(pid) {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.stdin.ended = false;
+  child.stdin.end = () => {
+    child.stdin.ended = true;
+    child.stdin.emit('finish');
+  };
+  child.stdin.destroy = () => {
+    child.stdin.destroyed = true;
+  };
   child.stdout.destroy = () => {
     child.stdout.destroyed = true;
   };
@@ -1023,11 +1039,10 @@ test('overflowing backup or shutdown deadlines fail before spawning or creating 
   assert.deepEqual(await fs.readdir(state.artifactsDir), []);
 });
 
-test('shutdown confirmation is bounded when taskkill hangs or the adapter never closes', async (t) => {
-  for (const scenario of ['hung-helper', 'no-parent-close', 'failed-fallback']) {
+test('Windows adapter shutdown is bounded and fails closed without confirmed job settlement', async (t) => {
+  for (const scenario of ['hung-owner', 'failed-owner', 'control-error']) {
     const state = await fixture(t);
     const adapter = simulatedChild(12345);
-    const helper = simulatedChild(12346);
     const calls = [];
     const started = Date.now();
     await assert.rejects(
@@ -1036,29 +1051,36 @@ test('shutdown confirmation is bounded when taskkill hangs or the adapter never 
         timeoutMs: 10,
         shutdownTimeoutMs: 40,
         platform: 'win32',
-        spawnProcess: (command, args) => {
+        spawnProcess: (command, args, options) => {
           calls.push({ command, args });
-          if (calls.length === 1) return adapter;
-          if (scenario !== 'hung-helper')
-            setImmediate(() => helper.emit('close', scenario === 'failed-fallback' ? 1 : 0));
-          return helper;
+          const plan = JSON.parse(Buffer.from(options.env.RIVET_OWNED_COMMAND_PLAN, 'base64'));
+          assert.equal(plan.stopOnInputClose, true);
+          assert.equal(plan.allowNaturalExit, true);
+          assert.equal(plan.retainOnFailure, false);
+          adapter.stdin.once('finish', () => {
+            if (scenario === 'failed-owner') setImmediate(() => adapter.emit('close', 1));
+            if (scenario === 'control-error') setImmediate(() => adapter.stdin.emit('error', Error('closed control')));
+          });
+          return adapter;
         },
       }),
       /process-tree shutdown is unconfirmed/,
     );
     assert.ok(Date.now() - started < 1_000, scenario);
-    assert.equal(adapter.unrefed, true, scenario);
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1], { command: 'taskkill.exe', args: ['/PID', '12345', '/T', '/F'] });
-    assert.deepEqual(helper.kills, scenario === 'hung-helper' ? ['SIGKILL'] : [], scenario);
-    assert.deepEqual(adapter.kills, scenario === 'failed-fallback' ? ['SIGKILL'] : [], scenario);
+    assert.equal(adapter.stdin.ended, true, scenario);
+    assert.equal(adapter.stdin.destroyed, true, scenario);
+    assert.equal(calls.length, 1, 'Shutdown must not depend on a taskkill/WMI helper');
+    assert.equal(calls[0].command, 'powershell.exe');
+    if (scenario !== 'failed-owner') {
+      assert.equal(adapter.unrefed, true, scenario);
+      assert.deepEqual(adapter.kills, ['SIGKILL'], scenario);
+    }
   }
 });
 
-test('parent close alone cannot confirm shutdown before the taskkill result', async (t) => {
+test('requesting EOF cannot release recovery before successful job-owner settlement', async (t) => {
   const state = await fixture(t);
   const adapter = simulatedChild(12345);
-  const helper = simulatedChild(12346);
   let calls = 0;
   let settled = false;
   const running = executeMaintenanceBackupAdapter('fixture.mjs', 'request', 'receipt', {
@@ -1067,19 +1089,19 @@ test('parent close alone cannot confirm shutdown before the taskkill result', as
     shutdownTimeoutMs: 500,
     platform: 'win32',
     spawnProcess: () => {
-      if (++calls === 1) return adapter;
-      setImmediate(() => adapter.emit('close', 1));
-      return helper;
+      calls++;
+      return adapter;
     },
   }).finally(() => {
     settled = true;
   });
   const rejection = assert.rejects(running, /did not complete successfully/);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
+  assert.equal(adapter.stdin.ended, true);
   assert.equal(settled, false);
-  helper.emit('close', 0);
+  adapter.emit('close', 0);
   await rejection;
-  assert.deepEqual(helper.kills, []);
+  assert.deepEqual(adapter.kills, []);
 });
 // test-style: fixture-read: Inspect only generated maintenance plans, backup receipts and adapter execution artifacts.

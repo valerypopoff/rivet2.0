@@ -287,6 +287,7 @@ function createCoordinator(
   pool: CapturePool,
   store: { getCalls: number },
   config: Partial<HostedEvaluationsCoordinatorConfig> = {},
+  acquireExecution?: ConstructorParameters<typeof HostedEvaluationCoordinator>[0]['acquireExecution'],
 ) {
   return new HostedEvaluationCoordinator({
     pool: pool as unknown as Pool,
@@ -309,8 +310,47 @@ function createCoordinator(
     runGraph: async () => {
       throw new Error('The worker is deliberately disabled in this persistence test.');
     },
+    acquireExecution,
   });
 }
+
+void test('full execution capacity leaves evaluation jobs unclaimed and empty claims release their reservation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pool = new CapturePool();
+  let capacity = false,
+    acquisitions = 0,
+    releases = 0;
+  const coordinator = createCoordinator(pool, { getCalls: 0 }, { workerEnabled: true }, () => {
+    acquisitions++;
+    return capacity
+      ? {
+          runGraph: async () => {
+            throw new Error('An empty claim must not execute.');
+          },
+          release() {
+            releases++;
+          },
+        }
+      : undefined;
+  });
+  try {
+    coordinator.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(acquisitions, 1);
+    assert.equal(
+      pool.queries.some((query) => query.sql.includes('WITH candidate AS')),
+      false,
+    );
+    capacity = true;
+    t.mock.timers.tick(250);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(acquisitions, 2);
+    assert.equal(pool.queries.filter((query) => query.sql.includes('WITH candidate AS')).length, 1);
+    assert.equal(releases, 1);
+  } finally {
+    await coordinator.stop();
+  }
+});
 
 function queryIndex(queries: readonly Query[], fragment: string): number {
   const index = queries.findIndex((query) => query.sql.includes(fragment));

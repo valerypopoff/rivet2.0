@@ -1,6 +1,6 @@
 {{- define "rivet.haRoleCommand" -}}
 {{- if .root.Values.ha.enabled }}
-command: ["node", "/opt/rivet/backend-supervisor.mjs"]
+command: ["/sbin/tini", "-s", "--", "node", "/opt/rivet/backend-supervisor.mjs"]
 {{- end }}
 {{- end -}}
 

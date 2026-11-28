@@ -16,8 +16,9 @@ import { isWorkflowCapacityCapabilityValid } from '../../workflow-capacity-capab
 import { resolveLatestExecutionProject, resolvePublishedExecutionTarget } from './storage-backend.js';
 import { getWorkflowExecutionRecorderOptions, isWorkflowRecordingEnabled } from './recordings-config.js';
 import type { WorkflowRecordingExecutionIdentity } from '@valerypopoff/rivet-studio-server-shared/workflow-recording-types.js';
-import { createHostedProcessor } from './hosted-processor.js';
+import { createHostedProcessor, type HostedProcessorInput } from './hosted-processor.js';
 import { ExecutionSession } from './execution-session.js';
+import { workflowResponsePayload } from './workflow-response.js';
 import { executionRunEvidenceInput, beginRunEvidence } from './run-evidence.js';
 import {
   type WorkflowExecutionContext,
@@ -55,13 +56,19 @@ export {
   createWebAppActionRecordingIdentity,
 } from './web-app-execution.js';
 
-export const publishedWorkflowsRouter = Router();
-
-export const internalPublishedWorkflowsRouter = Router();
-
-export const latestWorkflowsRouter = Router();
-
-export const internalLatestWorkflowsRouter = Router();
+/** Server composition selects the isolated session. Explicit library/test
+ * callers may use the direct session; requests cannot select an implementation. */
+export type WorkflowEndpointSessionFactory = (
+  input: HostedProcessorInput,
+  readOptions: () => ConstructorParameters<typeof ExecutionSession>[1],
+) => Promise<
+  | Pick<ExecutionSession, 'run'>
+  | {
+      runEncoded(
+        onForeground: (response: { json: string | undefined; durationMs: number }) => void,
+      ): Promise<Awaited<ReturnType<ExecutionSession['run']>>>;
+    }
+>;
 
 const WORKFLOW_JSON_BODY_LIMIT_BYTES = 100 * 1024 * 1024;
 
@@ -91,15 +98,6 @@ function getWorkflowRequestInputs(req: Request): Record<string, { type: 'any'; v
       value: req.body,
     },
   };
-}
-
-function getWorkflowResponsePayload(outputs: Record<string, { type?: string; value?: unknown }>): unknown {
-  const outputValue = outputs.output;
-  if (outputValue?.type !== 'any') {
-    return outputs;
-  }
-
-  return outputValue.value ?? null;
 }
 
 function getBearerToken(req: Request): string | null {
@@ -203,17 +201,25 @@ async function executeWorkflowEndpoint(
     runKind: 'published' | 'latest';
     debuggerChannel?: string | null;
   },
+  createSession?: WorkflowEndpointSessionFactory,
 ): Promise<void> {
   const { project, datasetProvider, projectVirtualPath } = executionProject;
   const remoteDebugger = getLatestRemoteDebuggerForExecution(options);
   const codeRunnerTelemetry = shouldCollectCodeRunnerTelemetry() ? createManagedCodeRunnerTelemetry() : null;
   const executionIdentity = createWorkflowEndpointRecordingIdentity(executionProject, getRequestCorrelationId(req));
-  const processor = await createHostedProcessor({
+  const input: HostedProcessorInput = {
     project,
     datasetProvider,
     frozenReferences: 'frozenReferences' in executionProject ? executionProject.frozenReferences : undefined,
     projectPath: projectVirtualPath,
     earlyOutputs: true,
+    ...(createSession
+      ? {
+          definitionKey: `${projectVirtualPath}\n${executionProject.revisionKey}`,
+          executionScope: options.runKind === 'published' ? 'published' : 'control',
+          requestStartedNs: process.hrtime.bigint() - BigInt(Math.round((performance.now() - requestStartedAt) * 1e6)),
+        }
+      : {}),
     abortSignal: options.abortSignal,
     telemetry: codeRunnerTelemetry,
     recording: isWorkflowRecordingEnabled(),
@@ -221,25 +227,47 @@ async function executeWorkflowEndpoint(
     remoteDebugger,
     context: getWorkflowExecutionContext(req),
     inputs: getWorkflowRequestInputs(req),
-  });
-  const session = new ExecutionSession(processor, {
+  };
+  const readSessionOptions = (): ConstructorParameters<typeof ExecutionSession>[1] => ({
     recording: isWorkflowRecordingEnabled(),
     recorderOptions: getWorkflowExecutionRecorderOptions(),
     evidence: executionRunEvidenceInput(executionProject, executionIdentity, options.endpointName, options.runKind),
     beginEvidence: beginRunEvidence,
   });
+  let session: Awaited<ReturnType<WorkflowEndpointSessionFactory>>;
+  if (createSession) session = await createSession(input, readSessionOptions);
+  else {
+    const processor = await createHostedProcessor(input);
+    session = new ExecutionSession(processor, readSessionOptions());
+  }
   const executionStartedAt = performance.now();
-  const snapshot = await session.run((outputs) => {
-    const responsePayload = getWorkflowResponsePayload(outputs);
+  const sendHeaders = () => {
     setWorkflowExecutionDebugHeaders(res, executionProject, performance.now() - executionStartedAt);
     setCodeRunnerTelemetryHeaders(res, codeRunnerTelemetry);
-    if (!res.destroyed && !res.writableEnded) sendJsonWithDuration(res, 200, responsePayload, requestStartedAt);
-  });
+  };
+  const snapshot =
+    'runEncoded' in session
+      ? await session.runEncoded((response) => {
+          sendHeaders();
+          if (!res.destroyed && !res.writableEnded) {
+            res.set('x-duration-ms', String(response.durationMs));
+            res.status(200).type('application/json').send(response.json);
+          }
+        })
+      : await session.run((outputs) => {
+          const responsePayload = workflowResponsePayload(outputs);
+          sendHeaders();
+          if (!res.destroyed && !res.writableEnded) sendJsonWithDuration(res, 200, responsePayload, requestStartedAt);
+        });
   const failure = snapshot.failure;
   const executionDurationMs = snapshot.durationMs;
   // Keep the execution permit while completed-response I/O gets a turn before
   // the settled capture is inspected and admitted to the persistence queue.
-  if (snapshot.recorder && !snapshot.recorder.captureDiscarded && res.writableEnded && !res.destroyed)
+  if (
+    ((snapshot.recorder && !snapshot.recorder.captureDiscarded) || snapshot.encodedRecording) &&
+    res.writableEnded &&
+    !res.destroyed
+  )
     await yieldToIo();
   enqueueExecutionRecording(executionProject, snapshot, {
     endpointName: options.endpointName,
@@ -267,6 +295,7 @@ async function handlePublishedWorkflowRequest(
   req: Request,
   res: Response,
   options: { internalRoute: boolean },
+  createSession?: WorkflowEndpointSessionFactory,
 ): Promise<void> {
   const requestStartedAt = performance.now();
 
@@ -296,12 +325,19 @@ async function handlePublishedWorkflowRequest(
           return;
         }
         activeExecution.signal.throwIfAborted();
-        await executeWorkflowEndpoint(executionProject, requestStartedAt, req, res, {
-          abortSignal: activeExecution.signal,
-          enableRemoteDebugger: false,
-          endpointName,
-          runKind: 'published',
-        });
+        await executeWorkflowEndpoint(
+          executionProject,
+          requestStartedAt,
+          req,
+          res,
+          {
+            abortSignal: activeExecution.signal,
+            enableRemoteDebugger: false,
+            endpointName,
+            runKind: 'published',
+          },
+          createSession,
+        );
       } finally {
         activeExecution.release();
       }
@@ -313,24 +349,12 @@ async function handlePublishedWorkflowRequest(
   }
 }
 
-publishedWorkflowsRouter.post(
-  '/:endpointName',
-  authorizePublishedWorkflowBeforeBody,
-  createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
-  asyncHandler(async (req, res) => {
-    await handlePublishedWorkflowRequest(req, res, { internalRoute: false });
-  }),
-);
-
-internalPublishedWorkflowsRouter.post(
-  '/:endpointName',
-  createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
-  asyncHandler(async (req, res) => {
-    await handlePublishedWorkflowRequest(req, res, { internalRoute: true });
-  }),
-);
-
-async function handleLatestWorkflowRequest(req: Request, res: Response, internalRoute: boolean): Promise<void> {
+async function handleLatestWorkflowRequest(
+  req: Request,
+  res: Response,
+  internalRoute: boolean,
+  createSession?: WorkflowEndpointSessionFactory,
+): Promise<void> {
   const requestStartedAt = performance.now();
 
   try {
@@ -347,13 +371,20 @@ async function handleLatestWorkflowRequest(req: Request, res: Response, internal
 
     const activeExecution = registerActiveHttpExecution();
     try {
-      await executeWorkflowEndpoint(executionProject, requestStartedAt, req, res, {
-        abortSignal: activeExecution.signal,
-        enableRemoteDebugger: true,
-        debuggerChannel: channel,
-        endpointName,
-        runKind: 'latest',
-      });
+      await executeWorkflowEndpoint(
+        executionProject,
+        requestStartedAt,
+        req,
+        res,
+        {
+          abortSignal: activeExecution.signal,
+          enableRemoteDebugger: true,
+          debuggerChannel: channel,
+          endpointName,
+          runKind: 'latest',
+        },
+        createSession,
+      );
     } finally {
       activeExecution.release();
     }
@@ -376,17 +407,46 @@ function getLatestRequestBinding(req: Request) {
   }
 }
 
-latestWorkflowsRouter.post(
-  '/:endpointName',
-  authorizeLatestWorkflowBeforeBody,
-  createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
-  asyncHandler(async (req, res) => handleLatestWorkflowRequest(req, res, false)),
-);
+export function createWorkflowExecutionRouters(createSession?: WorkflowEndpointSessionFactory) {
+  const publishedWorkflowsRouter = Router();
+  const internalPublishedWorkflowsRouter = Router();
+  const latestWorkflowsRouter = Router();
+  const internalLatestWorkflowsRouter = Router();
+  publishedWorkflowsRouter.post(
+    '/:endpointName',
+    authorizePublishedWorkflowBeforeBody,
+    createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
+    asyncHandler(async (req, res) => handlePublishedWorkflowRequest(req, res, { internalRoute: false }, createSession)),
+  );
+  internalPublishedWorkflowsRouter.post(
+    '/:endpointName',
+    createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
+    asyncHandler(async (req, res) => handlePublishedWorkflowRequest(req, res, { internalRoute: true }, createSession)),
+  );
+  latestWorkflowsRouter.post(
+    '/:endpointName',
+    authorizeLatestWorkflowBeforeBody,
+    createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
+    asyncHandler(async (req, res) => handleLatestWorkflowRequest(req, res, false, createSession)),
+  );
+  internalLatestWorkflowsRouter.post(
+    '/:endpointName',
+    createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
+    asyncHandler(async (req, res) => handleLatestWorkflowRequest(req, res, true, createSession)),
+  );
+  return {
+    publishedWorkflowsRouter,
+    internalPublishedWorkflowsRouter,
+    latestWorkflowsRouter,
+    internalLatestWorkflowsRouter,
+  };
+}
 
-internalLatestWorkflowsRouter.post(
-  '/:endpointName',
-  createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
-  asyncHandler(async (req, res) => handleLatestWorkflowRequest(req, res, true)),
-);
+export const {
+  publishedWorkflowsRouter,
+  internalPublishedWorkflowsRouter,
+  latestWorkflowsRouter,
+  internalLatestWorkflowsRouter,
+} = createWorkflowExecutionRouters();
 
 export { publishedWebAppsRouter, latestWebAppsRouter } from './web-app-http.js';

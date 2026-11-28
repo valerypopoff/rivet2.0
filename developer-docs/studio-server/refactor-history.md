@@ -4,6 +4,49 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-11-28 - Hosted Execution Process Ownership
+
+Hosted workflow execution now has one supervised process boundary for endpoints,
+web-app actions, scheduled runs and hosted Evaluations. Authored synchronous Code
+can no longer monopolize its owning API event loop. The API retains fresh access
+checks, service capabilities, admission and durable evidence; child processes
+retain the whole graph and its intermediate values. There is no automatic direct
+execution fallback. The shared response encoder and Code runtime separate wire
+compatibility from transport and repository-owned library preparation.
+
+Two exact deep imports are recorded in the boundary inventory: the worker uses
+the pure shared recording-time helper through the existing compiled-tree layout,
+and managed workflow composition reads the dependency-free serving registration.
+The shared package has no runtime export for that helper. Do not route either
+through a larger facade that loads storage services into execution workers.
+
+Keep accepted writes, recording bytes and child metadata owned through actual
+settlement. Cancellation or a terminal journal entry cannot release capacity
+while the worker or an accepted operation is still alive. Windows Job Objects,
+the Linux subreaper and container init establish process-tree ownership. Preserve
+the real-process, lost-acknowledgement, shutdown, debugger and recording tests;
+unit stand-ins do not replace those boundaries.
+
+The local qualification used a two-CPU, 8-GiB, 32-worker execution target and
+passed 320,000 measured requests and 264,000 recording checks. The earlier 4-GiB
+maximum-body failure remains recorded. The user accepted the measured recorded
+Subgraph p99 bounds of about 3.25 ms combined and 3.54 ms fresh-only; the original
+strict analysis remains unchanged. See the
+[implementation report](hosted-execution-isolation-candidate.md),
+[qualification and acceptance](hosted-execution-isolation-qualification.md) and
+[release gates](hosted-execution-isolation-plan.md). Installation sizing, release
+CI, staging and guarded production rollout remain separate requirements.
+
+## 2026-11-28 - Bounded Resource History Reads
+
+Seven-day resource history uses bounded sequential queries within one read-only
+repeatable-read snapshot. The global session selection stays fixed across chunks;
+chart bins remain whole and weighted distributions merge before computing p95.
+This reduces the PostgreSQL working set without changing retention, per-pass
+authorization, capture cadence or historical statistics. Keep the real
+PostgreSQL parity, concurrent-write, boundary and timeout cases described in
+[resource monitoring](resource-monitoring.md).
+
 ## 2026-11-26 - Recording Display Evidence and Playback Ownership
 
 External Subgraph labels now come from optional display snapshots captured in

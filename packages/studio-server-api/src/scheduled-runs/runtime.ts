@@ -21,6 +21,8 @@ import { settleBeforeDeadline } from '../shutdown-deadline.js';
 import { getScheduledRunScope } from '../ha-control-plane.js';
 import { getApiRuntimeProfile } from '../runtime-profile.js';
 import { getPublishedExecutionAdmission } from '../published-execution-admission.js';
+import { getServingHostedExecutionRuntime } from '../hosted-execution/serving-runtime.js';
+import type { ScheduledExecutionPermit } from './service.js';
 
 let service: ScheduledRunService | undefined;
 let stopping = false;
@@ -146,9 +148,48 @@ async function initializeStore() {
     deferInitialization();
     return;
   }
+  const executionRuntime = getServingHostedExecutionRuntime();
+  let preferred: 'published' | 'latest' = 'published';
+  const publishedPermit = () => {
+    const admission = getPublishedExecutionAdmission();
+    const snapshot = admission.getSnapshot();
+    if (snapshot.draining || (snapshot.mode !== 'disabled' && snapshot.activeRuns >= snapshot.maxActiveRuns - 1))
+      return undefined;
+    const result = admission.acquire('scheduled-run');
+    return result.kind === 'accepted' ? result.permit : undefined;
+  };
+  const acquireExecution = (): ScheduledExecutionPermit | undefined => {
+    const choices =
+      scope === 'all' ? ([preferred, preferred === 'published' ? 'latest' : 'published'] as const) : [scope];
+    for (const choice of choices) {
+      const published = choice === 'published' ? publishedPermit() : undefined;
+      if (choice === 'published' && !published) continue;
+      let execution;
+      try {
+        execution = executionRuntime!.tryReserveLease(choice === 'published' ? 'published' : 'control');
+      } catch (error) {
+        published?.release();
+        throw error;
+      }
+      if (!execution) {
+        published?.release();
+        continue;
+      }
+      preferred = choice === 'published' ? 'latest' : 'published';
+      return {
+        scope: choice,
+        execution,
+        release() {
+          execution.dispose();
+          published?.release();
+        },
+      };
+    }
+    return undefined;
+  };
   service = new ScheduledRunService(
     store,
-    (job, owner, signal) => runScheduledGraph(job, store, owner, signal),
+    (job, owner, signal, execution) => runScheduledGraph(job, store, owner, signal, execution),
     () => {
       try {
         assertScheduleWritesAllowed();
@@ -160,23 +201,13 @@ async function initializeStore() {
     maxConcurrent,
     {
       scope,
-      ...(scope === 'published'
-        ? {
-            acquirePermit() {
-              const admission = getPublishedExecutionAdmission();
-              const snapshot = admission.getSnapshot();
-              // Schedules never bypass the public budget, even in observe mode;
-              // leave one slot for request traffic. No permit means no durable claim.
-              if (
-                snapshot.draining ||
-                (snapshot.mode !== 'disabled' && snapshot.activeRuns >= snapshot.maxActiveRuns - 1)
-              )
-                return undefined;
-              const result = admission.acquire('scheduled-run');
-              return result.kind === 'accepted' ? result.permit : undefined;
-            },
-          }
-        : {}),
+      ...(executionRuntime
+        ? { acquirePermit: acquireExecution }
+        : scope === 'published'
+          ? {
+              acquirePermit: publishedPermit,
+            }
+          : {}),
     },
   );
   if (draining) service.beginDrain();

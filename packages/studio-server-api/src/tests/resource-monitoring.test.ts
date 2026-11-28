@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import express from 'express';
+import type { Pool } from 'pg';
 import { listenTestServer } from './helpers/http-server-harness.js';
 import { createResourceReportRouter } from '../resource-monitoring/routes.js';
 import { getExpectedExecutorAuthToken } from '../auth.js';
@@ -13,7 +14,8 @@ import {
   unavailableResourceHistory,
   validateResourceReport,
 } from '../resource-monitoring/service.js';
-import { resourceStatistics, fillResourceHistory } from '../resource-monitoring/history.js';
+import { resourceStatistics, fillResourceHistory, mergeResourceStatistics } from '../resource-monitoring/history.js';
+import { ResourceMonitoringStore } from '../resource-monitoring/store.js';
 import type {
   ResourceReport,
   ResourceInstanceHistory,
@@ -51,7 +53,7 @@ function report(at: number, id = 'worker'): ResourceReport {
   };
 }
 
-test('cgroup resolution follows real controller roots and rejects inaccessible ancestors', () => {
+void test('cgroup resolution follows real controller roots and rejects inaccessible ancestors', () => {
   assert.deepEqual(
     resolveCgroupPaths('0::/tenant/container', '1 0 0:1 /tenant /sys/fs/cgroup rw - cgroup2 cgroup rw'),
     [
@@ -76,7 +78,7 @@ test('cgroup resolution follows real controller roots and rejects inaccessible a
   );
 });
 
-test('v2 reports charged memory, estimated working set, quota and lifetime peak separately', async () => {
+void test('v2 reports charged memory, estimated working set, quota and lifetime peak separately', async () => {
   const files: Record<string, string> = {
     '/proc/self/cgroup': '0::/',
     '/proc/self/mountinfo': '1 0 0:1 / /cg rw - cgroup2 cgroup rw',
@@ -106,7 +108,7 @@ test('v2 reports charged memory, estimated working set, quota and lifetime peak 
   });
 });
 
-test('v1 counters retain precision after long CPU lifetimes; non-container fallback never reads host cgroups', async () => {
+void test('v1 counters retain precision after long CPU lifetimes; non-container fallback never reads host cgroups', async () => {
   const files: Record<string, string> = {
     '/proc/self/cgroup': '1:cpu,cpuacct:/one\n2:memory:/one',
     '/proc/self/mountinfo':
@@ -137,7 +139,7 @@ test('v1 counters retain precision after long CPU lifetimes; non-container fallb
   assert.equal((await fallback.read()).workingSetBytes, null);
 });
 
-test('sampler uses real elapsed time, resets CPU baselines and bounds outage buffers and reporting', async (t) => {
+void test('sampler uses real elapsed time, resets CPU baselines and bounds outage buffers and reporting', async (t) => {
   let at = Math.floor(Date.now() / 60000) * 60000 + 1000,
     cpu = 1000,
     active = 3,
@@ -225,7 +227,7 @@ test('sampler uses real elapsed time, resets CPU baselines and bounds outage buf
   sampler.stop();
 });
 
-test('duration-weighted percentiles and missing chart intervals retain their meaning', () => {
+void test('duration-weighted percentiles and missing chart intervals retain their meaning', () => {
   const stats = resourceStatistics({ sum: 1090, weight: 100, peak: 100, histogram: { '10': 99, '100': 1 } });
   assert.equal(stats.average, 10.9);
   assert.equal(stats.p95, 10);
@@ -239,9 +241,87 @@ test('duration-weighted percentiles and missing chart intervals retain their mea
   });
   assert.equal(fillResourceHistory([], 0, 120000, 60000).length, 3);
   assert.equal(fillResourceHistory([], 0, 120000, 60000)[1]!.cpuMillicores, null);
+
+  const majority = { sum: 990, weight: 99, peak: 10, histogram: { '10': 99 } };
+  const outlier = { sum: 100, weight: 1, peak: 100, histogram: { '100': 1 } };
+  assert.deepEqual(resourceStatistics(mergeResourceStatistics([majority, undefined, outlier])), stats);
+  const gauge = { sum: 0, weight: 0, peak: 1000, histogram: { '1000': 0 } };
+  assert.deepEqual(resourceStatistics(mergeResourceStatistics([majority, gauge, outlier])), { ...stats, peak: 1000 });
+  assert.deepEqual(resourceStatistics(mergeResourceStatistics([])), resourceStatistics());
+  assert.deepEqual(majority.histogram, { '10': 99 }, 'Merging does not mutate a cached chunk');
 });
 
-test('samplers share five-second boundaries without duplicating timers', async (t) => {
+void test('long history reads discard partial results at their overall deadline and settle their connection', async () => {
+  const source = report(Date.now());
+  const sample = source.buckets[0]!.samples[0]!;
+  const instance = {
+    identity: source.identity,
+    allocation: source.allocation,
+    firstSampleAt: sample.at,
+    lastSampleAt: sample.at,
+    latest: sample,
+    droppedSamples: 0,
+    stats: {},
+    points: [],
+  };
+  for (const failedRollback of [false, true]) {
+    let elapsed = 0,
+      reads = 0,
+      released: boolean | undefined;
+    let recovering = false;
+    let lateCommit = false;
+    const commands: string[] = [];
+    const client = {
+      query: async ({ text }: { text: string }) => {
+        commands.push(text);
+        if (text === 'COMMIT' && lateCommit) elapsed = 8001;
+        if (text === 'ROLLBACK' && failedRollback) throw Error('Rollback unavailable');
+        if (text.startsWith('WITH selected AS MATERIALIZED')) {
+          reads++;
+          if (recovering) return { rows: [{ data: { instances: [], pools: [], omittedInstances: 0 } }] };
+          elapsed += 3000;
+          return { rows: [{ data: { instances: [instance], pools: [], omittedInstances: 0 } }] };
+        }
+        return { rows: [] };
+      },
+      release: (discard: boolean) => {
+        released = discard;
+      },
+    };
+    const pool = { connect: async () => client } as unknown as Pool;
+    const store = new ResourceMonitoringStore(pool, 'test/rivet', () => elapsed);
+    await assert.rejects(store.history('7d', Date.now()), /Resource history read exceeded its budget/);
+    assert.equal(reads, 3, 'An expired read must not issue another history query');
+    assert.ok(commands.includes('ROLLBACK'));
+    assert.equal(released, failedRollback, 'An unconfirmed rollback discards its connection');
+    const deadlines = commands.flatMap((text) => {
+      const match = /^SET LOCAL statement_timeout='(\d+)ms'$/.exec(text);
+      return match ? [Number(match[1])] : [];
+    });
+    assert.ok(deadlines.every((milliseconds) => milliseconds > 0 && milliseconds <= 5000));
+    assert.ok(deadlines.at(-1)! < deadlines[0]!, 'The final statement is bounded by the remaining overall budget');
+    if (!failedRollback) {
+      recovering = true;
+      reads = 0;
+      elapsed = 0;
+      commands.length = 0;
+      const empty = await store.history('7d', Date.now());
+      assert.equal(empty.available, true);
+      assert.deepEqual(empty.instances, []);
+      assert.equal(reads, 1, 'An empty global selection must not issue the remaining batch queries');
+      assert.ok(commands.includes('COMMIT'));
+      lateCommit = true;
+      elapsed = 0;
+      commands.length = 0;
+      await assert.rejects(store.history('7d', Date.now()), /Resource history read exceeded its budget/);
+      assert.ok(commands.includes('COMMIT'));
+      assert.ok(!commands.includes('ROLLBACK'), 'A confirmed read-only commit has already settled the connection');
+      assert.equal(released, false);
+    }
+  }
+});
+
+void test('samplers share five-second boundaries without duplicating timers', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1001 });
   let reads = 0;
   const sampler = createResourceSampler({
@@ -281,7 +361,7 @@ test('samplers share five-second boundaries without duplicating timers', async (
   assert.equal(reads, 2);
 });
 
-test('internal resource reports authenticate before parsing and never admit browser credentials', async () => {
+void test('internal resource reports authenticate before parsing and never admit browser credentials', async () => {
   const previous = process.env.RIVET_KEY;
   process.env.RIVET_KEY = 'resource-monitoring-local-test';
   const app = express();
@@ -315,7 +395,8 @@ test('internal resource reports authenticate before parsing and never admit brow
   }
 });
 
-test('history requests share cached work, including outages; reports are scoped and idempotently batched', async () => {
+void test('history requests share cached work, including outages; reports are scoped and idempotently batched', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
   let at = Date.now(),
     reads = 0,
     writes = 0,
@@ -330,7 +411,7 @@ test('history requests share cached work, including outages; reports are scoped 
       history: async (period, now) => {
         reads++;
         await setImmediate();
-        if (fail) throw Error('offline');
+        if (fail) throw Object.assign(Error('private connection detail'), { code: '57014' });
         return { ...unavailableResourceHistory(period, now), available: true, error: null };
       },
     },
@@ -348,6 +429,8 @@ test('history requests share cached work, including outages; reports are scoped 
   await hub.history('1h');
   await hub.history('1h');
   assert.equal(reads, 2);
+  assert.equal(warnings.mock.callCount(), 1, 'Cached failures do not repeat diagnostics');
+  assert.deepEqual(warnings.mock.calls[0]!.arguments, ['[resource-monitoring] 1h history read unavailable (57014).']);
   assert.throws(() =>
     validateResourceReport(
       { ...report(at), identity: { ...report(at).identity, installation: 'another/installation' } },
@@ -375,7 +458,7 @@ test('history requests share cached work, including outages; reports are scoped 
   hub.stop();
 });
 
-test('reports arriving during a write preserve newer minutes without starving other workers', async () => {
+void test('reports arriving during a write preserve newer minutes without starving other workers', async () => {
   let at = Date.now();
   let release!: () => void;
   const batches: string[][] = [];
@@ -414,7 +497,7 @@ test('reports arriving during a write preserve newer minutes without starving ot
   hub.stop();
 });
 
-test('retention failure never backs off successful resource writes', async () => {
+void test('retention failure never backs off successful resource writes', async () => {
   let at = Date.now(),
     writes = 0,
     cleanups = 0;
@@ -443,7 +526,7 @@ test('retention failure never backs off successful resource writes', async () =>
   hub.stop();
 });
 
-test('bounded history does not double-count omitted cached instances', async () => {
+void test('bounded history does not double-count omitted cached instances', async () => {
   const at = Date.now(),
     source = report(at),
     stats = resourceStatistics();

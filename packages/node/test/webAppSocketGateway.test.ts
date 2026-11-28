@@ -259,6 +259,7 @@ void describe('Rivet web app WebSocket gateway', () => {
     await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
   });
   void it('does not replay a local run after publication access is revoked during its durable catch-up read', async () => {
+    const held = makeHeldAction();
     const baseStore = createInMemoryRivetWebAppRunStore();
     let resumedRunId: string | undefined;
     let resumedRunReads = 0;
@@ -283,10 +284,11 @@ void describe('Rivet web app WebSocket gateway', () => {
       },
     };
     let notifyPolicyRevocation: (() => void) | undefined;
-    const harness = await createHarness(makeWebAppProject({ delay: 2_000 }), undefined, {
+    const harness = await createHarness(held.project, undefined, {
       hostId: 'local-host',
       runStore: delayedStore,
     }, {
+      createProcessorOptions: held.options,
       onPolicyRevoked(listener) {
         notifyPolicyRevocation = listener;
         return () => {
@@ -297,36 +299,43 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('local-replay-revocation-race')));
-    const accepted = await messages.next('action.accepted');
-    resumedRunId = accepted.runId;
-    client.send(JSON.stringify({ type: 'run.resume', runId: accepted.runId, lastSequence: 0 }));
-    await messages.next('action.accepted');
-    await catchUpReadStartedPromise;
+    try {
+      client.send(JSON.stringify(makeStartMessage('local-replay-revocation-race')));
+      const accepted = await messages.next('action.accepted');
+      await held.started;
+      resumedRunId = accepted.runId;
+      client.send(JSON.stringify({ type: 'run.resume', runId: accepted.runId, lastSequence: 0 }));
+      await messages.next('action.accepted');
+      await catchUpReadStartedPromise;
 
-    const running = await baseStore.getRun(accepted.runId);
-    assert.ok(running);
-    assert.ok(notifyPolicyRevocation);
-    notifyPolicyRevocation();
-    releaseCatchUpRead({
-      ...running,
-      events: [
-        ...running.events,
-        {
-          type: 'action.progress',
-          progress: { percent: 50 },
-          requestId: accepted.requestId,
-          runId: accepted.runId,
-          sequence: running.lastSequence + 1,
-        },
-      ],
-      lastSequence: running.lastSequence + 1,
-    });
+      const running = await baseStore.getRun(accepted.runId);
+      assert.ok(running);
+      assert.ok(notifyPolicyRevocation);
+      notifyPolicyRevocation();
+      releaseCatchUpRead({
+        ...running,
+        events: [
+          ...running.events,
+          {
+            type: 'action.progress',
+            progress: { percent: 50 },
+            requestId: accepted.requestId,
+            runId: accepted.runId,
+            sequence: running.lastSequence + 1,
+          },
+        ],
+        lastSequence: running.lastSequence + 1,
+      });
 
-    await assert.rejects(() => messages.next('action.progress', 50), /Timed out waiting/);
-    await harness.gateway.dispose();
+      await assert.rejects(() => messages.next('action.progress', 50), /Timed out waiting/);
+    } finally {
+      releaseCatchUpRead(undefined);
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
   void it('does not replay a local terminal result after publication access is revoked during resume lookup', async () => {
+    const held = makeHeldAction();
     const baseStore = createInMemoryRivetWebAppRunStore();
     const replayRunId = 'local-terminal-replay-revocation-race';
     await baseStore.createRun({
@@ -369,10 +378,11 @@ void describe('Rivet web app WebSocket gateway', () => {
     let notifyPolicyRevocation: (() => void) | undefined;
     // Keep a distinct accepted action active so policy revocation suppresses
     // the delayed replay without relying on socket closure as the assertion.
-    const harness = await createHarness(makeWebAppProject({ delay: 2_000 }), undefined, {
+    const harness = await createHarness(held.project, undefined, {
       hostId: 'local-host',
       runStore: delayedStore,
     }, {
+      createProcessorOptions: held.options,
       onPolicyRevoked(listener) {
         notifyPolicyRevocation = listener;
         return () => {
@@ -383,18 +393,25 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-local-terminal-socket-open')));
-    await messages.next('action.accepted');
-    client.send(JSON.stringify({ type: 'run.resume', runId: replayRunId, lastSequence: 0 }));
-    await lookupStartedPromise;
-    assert.ok(notifyPolicyRevocation);
-    notifyPolicyRevocation();
-    releaseLookup(await baseStore.getRun(replayRunId));
+    try {
+      client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-local-terminal-socket-open')));
+      await messages.next('action.accepted');
+      await held.started;
+      client.send(JSON.stringify({ type: 'run.resume', runId: replayRunId, lastSequence: 0 }));
+      await lookupStartedPromise;
+      assert.ok(notifyPolicyRevocation);
+      notifyPolicyRevocation();
+      releaseLookup(await baseStore.getRun(replayRunId));
 
-    await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
-    await harness.gateway.dispose();
+      await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
+    } finally {
+      releaseLookup(undefined);
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
   void it('does not attach an existing idempotent action after publication access is revoked during its lookup', async () => {
+    const held = makeHeldAction();
     const baseStore = createInMemoryRivetWebAppRunStore();
     const requestId = 'duplicate-request-revocation-race';
     await baseStore.createRun({
@@ -435,10 +452,11 @@ void describe('Rivet web app WebSocket gateway', () => {
       },
     };
     let notifyPolicyRevocation: (() => void) | undefined;
-    const harness = await createHarness(makeWebAppProject({ delay: 2_000 }), undefined, {
+    const harness = await createHarness(held.project, undefined, {
       hostId: 'local-host',
       runStore: delayedStore,
     }, {
+      createProcessorOptions: held.options,
       onPolicyRevoked(listener) {
         notifyPolicyRevocation = listener;
         return () => {
@@ -449,18 +467,25 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-duplicate-socket-open')));
-    await messages.next('action.accepted');
-    client.send(JSON.stringify(makeStartMessage(requestId)));
-    await lookupStartedPromise;
-    assert.ok(notifyPolicyRevocation);
-    notifyPolicyRevocation();
-    releaseLookup(await baseStore.getRunByRequestId('user:project:app:revision', requestId));
+    try {
+      client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-duplicate-socket-open')));
+      await messages.next('action.accepted');
+      await held.started;
+      client.send(JSON.stringify(makeStartMessage(requestId)));
+      await lookupStartedPromise;
+      assert.ok(notifyPolicyRevocation);
+      notifyPolicyRevocation();
+      releaseLookup(await baseStore.getRunByRequestId('user:project:app:revision', requestId));
 
-    await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
-    await harness.gateway.dispose();
+      await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
+    } finally {
+      releaseLookup(undefined);
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
   void it('does not forward a cross-host catch-up replay after publication access is revoked', async () => {
+    const held = makeHeldAction();
     const baseStore = createInMemoryRivetWebAppRunStore();
     const remoteRunId = 'remote-replay-revocation-race';
     await baseStore.createRun({
@@ -539,11 +564,12 @@ void describe('Rivet web app WebSocket gateway', () => {
       },
     };
     let notifyPolicyRevocation: (() => void) | undefined;
-    const harness = await createHarness(makeWebAppProject({ delay: 2_000 }), undefined, {
+    const harness = await createHarness(held.project, undefined, {
       hostId: 'local-host',
       runCoordinator: coordinator,
       runStore: delayedStore,
     }, {
+      createProcessorOptions: held.options,
       onPolicyRevoked(listener) {
         notifyPolicyRevocation = listener;
         return () => {
@@ -554,27 +580,34 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    // Keep this socket open after revocation so the test exercises delivery
-    // suppression, rather than merely relying on a closed transport.
-    client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-socket-open')));
-    await messages.next('action.accepted');
-    client.send(JSON.stringify({ type: 'run.resume', runId: remoteRunId, lastSequence: 0 }));
-    await messages.next('action.accepted');
-    await delay(0);
-    assert.ok(remoteSubscription);
-    remoteSubscription.onEvent(remoteLatest.events.at(-1)!);
-    await gapReadStartedPromise;
+    try {
+      // Keep this socket open after revocation so the test exercises delivery
+      // suppression, rather than merely relying on a closed transport.
+      client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-socket-open')));
+      await messages.next('action.accepted');
+      await held.started;
+      client.send(JSON.stringify({ type: 'run.resume', runId: remoteRunId, lastSequence: 0 }));
+      await messages.next('action.accepted');
+      await delay(0);
+      assert.ok(remoteSubscription);
+      remoteSubscription.onEvent(remoteLatest.events.at(-1)!);
+      await gapReadStartedPromise;
 
-    assert.ok(notifyPolicyRevocation);
-    notifyPolicyRevocation();
-    releaseGapRead(remoteLatest);
+      assert.ok(notifyPolicyRevocation);
+      notifyPolicyRevocation();
+      releaseGapRead(remoteLatest);
 
-    await assert.rejects(() => messages.next('action.progress', 50), /Timed out waiting/);
-    await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
-    assert.equal(disposedRemoteSubscriptions, 1);
-    await harness.gateway.dispose();
+      await assert.rejects(() => messages.next('action.progress', 50), /Timed out waiting/);
+      await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
+      assert.equal(disposedRemoteSubscriptions, 1);
+    } finally {
+      releaseGapRead(remoteLatest);
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
   void it('does not replay a remote terminal result after revocation during its post-subscription read', async () => {
+    const held = makeHeldAction();
     const baseStore = createInMemoryRivetWebAppRunStore();
     const remoteRunId = 'remote-initial-replay-revocation-race';
     await baseStore.createRun({
@@ -638,11 +671,12 @@ void describe('Rivet web app WebSocket gateway', () => {
       },
     };
     let notifyPolicyRevocation: (() => void) | undefined;
-    const harness = await createHarness(makeWebAppProject({ delay: 2_000 }), undefined, {
+    const harness = await createHarness(held.project, undefined, {
       hostId: 'local-host',
       runCoordinator: coordinator,
       runStore: delayedStore,
     }, {
+      createProcessorOptions: held.options,
       onPolicyRevoked(listener) {
         notifyPolicyRevocation = listener;
         return () => {
@@ -653,20 +687,27 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-remote-initial-socket-open')));
-    await messages.next('action.accepted');
-    client.send(JSON.stringify({ type: 'run.resume', runId: remoteRunId, lastSequence: 0 }));
-    await messages.next('action.accepted');
-    await initialReadStartedPromise;
-    assert.ok(notifyPolicyRevocation);
-    notifyPolicyRevocation();
-    releaseInitialRead(remoteTerminal);
+    try {
+      client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-remote-initial-socket-open')));
+      await messages.next('action.accepted');
+      await held.started;
+      client.send(JSON.stringify({ type: 'run.resume', runId: remoteRunId, lastSequence: 0 }));
+      await messages.next('action.accepted');
+      await initialReadStartedPromise;
+      assert.ok(notifyPolicyRevocation);
+      notifyPolicyRevocation();
+      releaseInitialRead(remoteTerminal);
 
-    await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
-    assert.equal(disposed, 1);
-    await harness.gateway.dispose();
+      await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
+      assert.equal(disposed, 1);
+    } finally {
+      releaseInitialRead(remoteTerminal);
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
   void it('does not replay a cancellation result after publication access is revoked during its terminal lookup', async () => {
+    const held = makeHeldAction();
     const baseStore = createInMemoryRivetWebAppRunStore();
     const remoteRunId = 'remote-cancel-revocation-race';
     await baseStore.createRun({
@@ -705,10 +746,11 @@ void describe('Rivet web app WebSocket gateway', () => {
       },
     };
     let notifyPolicyRevocation: (() => void) | undefined;
-    const harness = await createHarness(makeWebAppProject({ delay: 2_000 }), undefined, {
+    const harness = await createHarness(held.project, undefined, {
       hostId: 'local-host',
       runStore: delayedStore,
     }, {
+      createProcessorOptions: held.options,
       onPolicyRevoked(listener) {
         notifyPolicyRevocation = listener;
         return () => {
@@ -719,23 +761,29 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-cancel-socket-open')));
-    await messages.next('action.accepted');
-    client.send(JSON.stringify({ type: 'action.cancel', runId: remoteRunId }));
-    await terminalReadStartedPromise;
-    assert.ok(notifyPolicyRevocation);
-    notifyPolicyRevocation();
-    assert.ok(await baseStore.appendEvent(remoteRunId, TEST_LEASE_ID, {
-      type: 'action.completed',
-      requestId: remoteRunId,
-      runId: remoteRunId,
-      statePatch: { result: 'must never be replayed after cancellation' },
-    }));
-    releaseTerminalRead(await baseStore.getRun(remoteRunId));
+    try {
+      client.send(JSON.stringify(makeStartMessage('accepted-action-keeps-cancel-socket-open')));
+      await messages.next('action.accepted');
+      await held.started;
+      client.send(JSON.stringify({ type: 'action.cancel', runId: remoteRunId }));
+      await terminalReadStartedPromise;
+      assert.ok(notifyPolicyRevocation);
+      notifyPolicyRevocation();
+      assert.ok(await baseStore.appendEvent(remoteRunId, TEST_LEASE_ID, {
+        type: 'action.completed',
+        requestId: remoteRunId,
+        runId: remoteRunId,
+        statePatch: { result: 'must never be replayed after cancellation' },
+      }));
+      releaseTerminalRead(await baseStore.getRun(remoteRunId));
 
-    await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
-    await assert.rejects(() => messages.next('action.cancelled', 50), /Timed out waiting/);
-    await harness.gateway.dispose();
+      await assert.rejects(() => messages.next('action.completed', 50), /Timed out waiting/);
+      await assert.rejects(() => messages.next('action.cancelled', 50), /Timed out waiting/);
+    } finally {
+      releaseTerminalRead(undefined);
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
   void it('keeps a newer remote attachment when an older attachment settles late', async () => {
     const store = createInMemoryRivetWebAppRunStore();
@@ -1295,31 +1343,30 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('request-async-result')));
-    await messages.next('action.accepted');
-    await branchStarted;
-    const completed = await messages.next('action.completed');
-    completedRunId = completed.runId;
+    try {
+      client.send(JSON.stringify(makeStartMessage('request-async-result')));
+      await messages.next('action.accepted');
+      await branchStarted;
+      const completed = await messages.next('action.completed');
+      completedRunId = completed.runId;
 
-    assert.deepEqual(completed.statePatch, { result: 'Hello' });
-    assert.equal(processor?.isRunning, true);
-    assert.equal(harness.gateway.getActiveRunCount(), 1);
-    assert.equal(runFinished, false);
+      assert.deepEqual(completed.statePatch, { result: 'Hello' });
+      assert.equal(processor?.isRunning, true);
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+      assert.equal(runFinished, false);
 
-    await Promise.race([
-      postCompletionLeasePass,
-      delay(1_000).then(() => {
-        throw new Error('Timed out waiting for the post-completion lease pass.');
-      }),
-    ]);
-    assert.equal(processor?.isRunning, true);
-    assert.equal(harness.gateway.getActiveRunCount(), 1);
+      await waitForCondition(() => leasePassObserved);
+      await postCompletionLeasePass;
+      assert.equal(processor?.isRunning, true);
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
 
-    releaseBranch();
-    await processor?.waitForRunCompletion();
-    await delay(0);
-    assert.equal(harness.gateway.getActiveRunCount(), 0);
-    assert.equal(runFinished, true);
+      releaseBranch();
+      await waitForCondition(() => harness.gateway.getActiveRunCount() === 0);
+      assert.equal(runFinished, true);
+    } finally {
+      releaseBranch();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
 
   void it('returns web-app storage changes through replayable WebSocket completion events', async () => {
@@ -1492,7 +1539,7 @@ void describe('Rivet web app WebSocket gateway', () => {
     ]);
   });
 
-  void it('waits for asynchronous recorder attachment before reporting a pending run cancellation', async () => {
+  void it('retains a cancelled run through asynchronous recorder attachment and terminal cleanup', async () => {
     let finishPreparation!: () => void;
     const preparationStarted = new Promise<void>((resolve) => {
       finishPreparation = resolve;
@@ -1502,8 +1549,9 @@ void describe('Rivet web app WebSocket gateway', () => {
     const terminalReported = new Promise<void>((resolve) => {
       reportTerminal = resolve;
     });
+    const terminalCleanup = createDeferred<void>();
     const harness = await createHarness(
-      makeProject(100),
+      makeProject(),
       undefined,
       {},
       {
@@ -1511,24 +1559,39 @@ void describe('Rivet web app WebSocket gateway', () => {
           await preparationStarted;
           recorderAttached = true;
         },
-        onRunFailed({ outcome }) {
+        async onRunFailed({ outcome }) {
           assert.equal(outcome, 'cancelled');
           assert.equal(recorderAttached, true);
           reportTerminal();
+          await terminalCleanup.promise;
         },
       },
     );
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('request-cancel-during-preparation')));
-    const accepted = await messages.next('action.accepted');
-    client.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
-    await messages.next('action.cancelled');
+    try {
+      client.send(JSON.stringify(makeStartMessage('request-cancel-during-preparation')));
+      const accepted = await messages.next('action.accepted');
+      client.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
+      await messages.next('action.cancelled');
 
-    finishPreparation();
-    await terminalReported;
-    assert.equal(harness.gateway.getActiveRunCount(), 0);
+      assert.equal(harness.gateway.getActiveRunCount(), 1, 'Pending preparation still owns its run slot');
+      finishPreparation();
+      await terminalReported;
+      assert.equal(harness.gateway.getActiveRunCount(), 1, 'Terminal cleanup still owns its run slot');
+      let disposed = false;
+      const disposal = harness.gateway.dispose({ interrupt: true }).then(() => { disposed = true; });
+      await messages.next('server.draining');
+      assert.equal(disposed, false);
+      terminalCleanup.resolve();
+      await disposal;
+      assert.equal(harness.gateway.getActiveRunCount(), 0);
+    } finally {
+      finishPreparation();
+      terminalCleanup.resolve();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
 
   void it('isolates terminal-hook failures from the stored action outcome', async () => {
@@ -1641,19 +1704,27 @@ void describe('Rivet web app WebSocket gateway', () => {
   });
 
   void it('closes draining client sockets without interrupting accepted graph runs', async () => {
-    const harness = await createHarness(makeProject(500));
+    const held = makeHeldAction();
+    const harness = await createHarness(held.project, undefined, {}, { createProcessorOptions: held.options });
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('request-close-draining-client')));
-    await messages.next('action.accepted');
-    const closed = waitForClose(client);
-    harness.gateway.drain({ closeConnections: true });
+    try {
+      client.send(JSON.stringify(makeStartMessage('request-close-draining-client')));
+      await messages.next('action.accepted');
+      await held.started;
+      const closed = waitForClose(client);
+      harness.gateway.drain({ closeConnections: true });
 
-    assert.equal((await closed).code, 1012);
-    assert.equal(harness.gateway.getActiveRunCount(), 1);
-    await delay(550);
-    assert.equal(harness.gateway.getActiveRunCount(), 0);
+      assert.equal((await closed).code, 1012);
+      assert.equal(held.signal?.aborted, false);
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+      held.release();
+      await waitForCondition(() => harness.gateway.getActiveRunCount() === 0);
+    } finally {
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
   void it('does not start an action that loses the race with gateway draining', async () => {
     const baseStore = createInMemoryRivetWebAppRunStore();
@@ -2097,11 +2168,12 @@ void describe('Rivet web app WebSocket gateway', () => {
   void it('forwards cancellation from a reconnecting gateway to the live owner', async () => {
     const runStore = createInMemoryRivetWebAppRunStore();
     const runCoordinator = createInMemoryRivetWebAppRunCoordinator();
-    const owner = await createHarness(makeProject(2_000), undefined, {
+    const held = makeHeldAction();
+    const owner = await createHarness(held.project, undefined, {
       hostId: 'host-a',
       runCoordinator,
       runStore,
-    });
+    }, { createProcessorOptions: held.options });
     const reconnect = await createHarness(makeProject(), undefined, {
       hostId: 'host-b',
       runCoordinator,
@@ -2110,26 +2182,33 @@ void describe('Rivet web app WebSocket gateway', () => {
     const firstClient = await owner.connect();
     const firstMessages = collectMessages(firstClient);
 
-    firstClient.send(JSON.stringify(makeStartMessage('request-cross-host-cancel')));
-    const accepted = await firstMessages.next('action.accepted');
-    firstClient.close();
-    await waitForClose(firstClient);
+    try {
+      firstClient.send(JSON.stringify(makeStartMessage('request-cross-host-cancel')));
+      const accepted = await firstMessages.next('action.accepted');
+      await held.started;
+      firstClient.close();
+      await waitForClose(firstClient);
 
-    const resumedClient = await reconnect.connect();
-    const resumedMessages = collectMessages(resumedClient);
-    resumedClient.send(JSON.stringify({ type: 'run.resume', runId: accepted.runId, lastSequence: 1 }));
-    await resumedMessages.next('action.progress');
-    resumedClient.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
-    const cancelled = await resumedMessages.next('action.cancelled');
+      const resumedClient = await reconnect.connect();
+      const resumedMessages = collectMessages(resumedClient);
+      resumedClient.send(JSON.stringify({ type: 'run.resume', runId: accepted.runId, lastSequence: 0 }));
+      await resumedMessages.next('action.accepted');
+      resumedClient.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
+      const cancelled = await resumedMessages.next('action.cancelled');
 
-    assert.equal(cancelled.runId, accepted.runId);
-    assert.equal(owner.gateway.getActiveRunCount(), 0);
-
-    await owner.gateway.dispose();
-    await reconnect.gateway.dispose();
+      assert.equal(cancelled.runId, accepted.runId);
+      assert.equal(owner.gateway.getActiveRunCount(), 1);
+      held.release();
+      await waitForCondition(() => owner.gateway.getActiveRunCount() === 0);
+    } finally {
+      held.release();
+      await owner.gateway.dispose({ interrupt: true });
+      await reconnect.gateway.dispose();
+    }
   });
 
-  void it('settles a reconnected client after a replacement worker recovers an expired owner lease', async () => {
+  void it('settles a reconnected client after a replacement worker recovers an expired owner lease', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const runStore = createInMemoryRivetWebAppRunStore();
     const runCoordinator = createInMemoryRivetWebAppRunCoordinator();
     const created = await runStore.createRun({
@@ -2163,7 +2242,7 @@ void describe('Rivet web app WebSocket gateway', () => {
 
     client.send(JSON.stringify({ type: 'run.resume', runId: 'run-deleted-pod', lastSequence: 0 }));
     await messages.next('action.accepted');
-    await delay(Math.max(0, leaseExpiresAt - Date.now()) + 5);
+    t.mock.timers.tick(leaseExpiresAt - Date.now() + 1);
     const recovered = await Promise.all([
       firstReplacement.gateway.recoverInterruptedRuns(),
       secondReplacement.gateway.recoverInterruptedRuns(),
@@ -2286,14 +2365,17 @@ void describe('Rivet web app WebSocket gateway', () => {
     assert.equal(rejected.code, 'run_unavailable');
   });
 
-  void it('cancels an accepted run without waiting for the graph to finish or retaining its admission permit', async () => {
+  void it('acknowledges cancellation promptly but retains capacity until the graph physically settles', async () => {
     let permitReleases = 0;
-    const project = makeProject(2_000);
+    const held = makeHeldAction();
+    let processor: GraphProcessor | undefined;
     const harness = await createHarness(
-      project,
+      held.project,
       undefined,
-      {},
+      { maxActiveRunsPerScope: 1 },
       {
+        createProcessorOptions: held.options,
+        onProcessorPrepared(context) { processor = context.processor; },
         acquireRunPermit() {
           return { release: () => permitReleases++ };
         },
@@ -2302,14 +2384,121 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('request-cancel')));
-    const accepted = await messages.next('action.accepted');
-    client.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
-    const cancelled = await messages.next('action.cancelled');
+    try {
+      client.send(JSON.stringify(makeStartMessage('request-cancel')));
+      const accepted = await messages.next('action.accepted');
+      await held.started;
+      client.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
+      const cancelled = await messages.next('action.cancelled');
 
-    assert.equal(cancelled.runId, accepted.runId);
-    assert.equal(harness.gateway.getActiveRunCount(), 0);
-    assert.equal(permitReleases, 1);
+      assert.equal(cancelled.runId, accepted.runId);
+      assert.equal(processor?.isRunning, true);
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+      assert.equal(permitReleases, 0);
+      client.send(JSON.stringify(makeStartMessage('cannot-replace-unsettled-run')));
+      await messages.next('action.rejected');
+
+      let disposed = false;
+      const disposal = harness.gateway.dispose({ interrupt: true }).then(() => { disposed = true; });
+      await messages.next('server.draining');
+      assert.equal(disposed, false, 'Disposal must retain ownership of the cancelled graph');
+      held.release();
+      await disposal;
+      assert.equal(harness.gateway.getActiveRunCount(), 0);
+      assert.equal(permitReleases, 1);
+    } finally {
+      held.release();
+      await processor?.waitForRunCompletion().catch(() => {});
+      await harness.gateway.dispose({ interrupt: true });
+    }
+  });
+
+  void it('aborts before expiry recovery and retains capacity until non-cooperative work settles', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const held = makeHeldAction();
+    const recovery = createDeferred<void>();
+    const baseStore = createInMemoryRivetWebAppRunStore();
+    let blockRecovery = false;
+    let recovering = false;
+    let permitReleases = 0;
+    const harness = await createHarness(held.project, undefined, {
+      maxActiveRunsPerScope: 1,
+      leaseRenewIntervalMs: 10,
+      runStore: {
+        ...baseStore,
+        async interruptExpiredRuns(error) {
+          if (blockRecovery) {
+            recovering = true;
+            await recovery.promise;
+          }
+          return baseStore.interruptExpiredRuns(error);
+        },
+      },
+    }, {
+      createProcessorOptions: held.options,
+      acquireRunPermit() { return { release() { permitReleases++; } }; },
+    });
+    const client = await harness.connect();
+    const messages = collectMessages(client);
+    try {
+      client.send(JSON.stringify(makeStartMessage('lost-lease-blocked-recovery')));
+      const accepted = await messages.next('action.accepted');
+      await held.started;
+      blockRecovery = true;
+      const interruption = messages.next('action.interrupted');
+      t.mock.timers.tick(61_000);
+      await waitForCondition(() => recovering);
+      assert.equal(held.signal?.aborted, true, 'A failed renewal must fence execution before recovery can block');
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+      assert.equal(permitReleases, 0);
+      recovery.resolve();
+      assert.equal((await interruption).runId, accepted.runId);
+      client.send(JSON.stringify(makeStartMessage('cannot-replace-expired-execution')));
+      const rejected = await messages.next('action.rejected');
+      assert.equal(rejected.requestId, 'cannot-replace-expired-execution');
+      assert.equal(rejected.error, 'Too many active web app actions.');
+      held.release();
+      await waitForCondition(() => harness.gateway.getActiveRunCount() === 0);
+      assert.equal(permitReleases, 1);
+    } finally {
+      recovery.resolve();
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
+  });
+
+  void it('aborts recovered local runs before awaiting their terminal callbacks', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const held = makeHeldAction();
+    const callback = createDeferred<void>();
+    let callbackStarted = false;
+    let recovery: Promise<number> | undefined;
+    const harness = await createHarness(held.project, undefined, { leaseRenewIntervalMs: 30_000 }, {
+      createProcessorOptions: held.options,
+      async onRunFailed() {
+        callbackStarted = true;
+        await callback.promise;
+      },
+    });
+    const client = await harness.connect();
+    const messages = collectMessages(client);
+    try {
+      client.send(JSON.stringify(makeStartMessage('expired-lease-blocked-callback')));
+      await messages.next('action.accepted');
+      await held.started;
+      t.mock.timers.tick(61_000);
+      recovery = harness.gateway.recoverInterruptedRuns();
+      await waitForCondition(() => callbackStarted);
+      assert.equal(held.signal?.aborted, true, 'Recovery must fence local execution before notifying observers');
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+      callback.resolve();
+      assert.equal(await recovery, 1);
+    } finally {
+      callback.resolve();
+      held.release();
+      await recovery?.catch(() => {});
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
 
   void it('does not let another owner scope resume or cancel a run', async () => {
@@ -2657,7 +2846,8 @@ void describe('Rivet web app WebSocket gateway', () => {
     assert.equal((await store.getRun('run-host-b'))?.status, 'running');
   });
 
-  void it('renews only live matching leases and atomically recovers expired Deployment owners', async () => {
+  void it('renews only live matching leases and atomically recovers expired Deployment owners', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const store = createInMemoryRivetWebAppRunStore();
     const live = await store.createRun({
       componentId: 'button',
@@ -2690,7 +2880,7 @@ void describe('Rivet web app WebSocket gateway', () => {
       runId: 'run-expired',
     });
 
-    await delay(2);
+    t.mock.timers.tick(2);
     assert.deepEqual(await store.renewRunLeases('old-pod-lease', ['run-live'], 120_000), ['run-live']);
     assert.deepEqual(await store.renewRunLeases('expired-pod-lease', ['run-expired'], 120_000), []);
     assert.ok((await store.getRun('run-live'))!.leaseExpiresAt > live.run.leaseExpiresAt);
@@ -2806,19 +2996,14 @@ void describe('Rivet web app WebSocket gateway', () => {
   });
 
   void it('interrupts active runs and closes owned sockets when disposed', async () => {
-    let processorPrepared!: () => void;
-    const prepared = new Promise<void>((resolve) => {
-      processorPrepared = resolve;
-    });
+    const held = makeHeldAction();
     const failedRuns: Array<{ outcome: string; requestId: string; runId: string }> = [];
     const harness = await createHarness(
-      makeProject(2_000),
+      held.project,
       undefined,
       {},
       {
-        onProcessorPrepared() {
-          processorPrepared();
-        },
+        createProcessorOptions: held.options,
         onRunFailed({ outcome, requestId, runId }) {
           failedRuns.push({ outcome, requestId, runId });
         },
@@ -2827,40 +3012,76 @@ void describe('Rivet web app WebSocket gateway', () => {
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('request-dispose')));
-    const accepted = await messages.next('action.accepted');
-    await prepared;
-    const closePromise = waitForClose(client);
-    await harness.gateway.dispose({ interrupt: true });
-    const interrupted = await messages.next('action.interrupted');
-    const close = await closePromise;
+    try {
+      client.send(JSON.stringify(makeStartMessage('request-dispose')));
+      const accepted = await messages.next('action.accepted');
+      await held.started;
+      const closePromise = waitForClose(client);
+      const disposal = harness.gateway.dispose({ interrupt: true });
+      const interrupted = await messages.next('action.interrupted');
 
-    assert.match(interrupted.error, /server stopped/);
-    assert.equal(close.code, 1012);
-    assert.equal(harness.gateway.getActiveRunCount(), 0);
-    assert.deepEqual(failedRuns, [
-      {
-        outcome: 'interrupted',
-        requestId: 'request-dispose',
-        runId: accepted.runId,
-      },
-    ]);
+      assert.match(interrupted.error, /server stopped/);
+      assert.equal(held.signal?.aborted, true);
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+      held.release();
+      await disposal;
+      assert.equal((await closePromise).code, 1012);
+      assert.equal(harness.gateway.getActiveRunCount(), 0);
+      assert.deepEqual(failedRuns, [
+        {
+          outcome: 'interrupted',
+          requestId: 'request-dispose',
+          runId: accepted.runId,
+        },
+      ]);
+    } finally {
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
 
-  void it('closes owned sockets even when durable interruption persistence fails', async () => {
+  void it('retries failed interruption persistence while retaining unsettled work', async () => {
     const baseStore = createInMemoryRivetWebAppRunStore();
+    let attempts = 0;
     const failingStore = {
       ...baseStore,
-      async interruptRunsByLease() {
-        throw new Error('Interruption persistence failed.');
+      async interruptRunsByLease(...args: Parameters<typeof baseStore.interruptRunsByLease>) {
+        if (++attempts === 1) throw new Error('Interruption persistence failed.');
+        return baseStore.interruptRunsByLease(...args);
       },
     };
-    const harness = await createHarness(makeProject(), undefined, { runStore: failingStore });
+    const held = makeHeldAction();
+    const harness = await createHarness(held.project, undefined, { runStore: failingStore }, {
+      createProcessorOptions: held.options,
+    });
     const client = await harness.connect();
-    const closePromise = waitForClose(client);
+    const messages = collectMessages(client);
 
-    await assert.rejects(() => harness.gateway.dispose({ interrupt: true }), /Interruption persistence failed/);
-    assert.equal((await closePromise).code, 1012);
+    try {
+      client.send(JSON.stringify(makeStartMessage('request-disposal-retry')));
+      await messages.next('action.accepted');
+      await held.started;
+      const closePromise = waitForClose(client);
+      const failed = harness.gateway.dispose({ interrupt: true });
+      assert.equal(harness.gateway.dispose({ interrupt: true }), failed, 'Concurrent callers must join one disposal');
+      await assert.rejects(failed, /Interruption persistence failed/);
+      assert.equal((await closePromise).code, 1012);
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+
+      let disposed = false;
+      const retry = harness.gateway.dispose({ interrupt: true });
+      void retry.then(() => { disposed = true; }, () => {});
+      assert.notEqual(retry, failed, 'A rejected disposal must not poison later cleanup');
+      await waitForCondition(() => attempts === 2);
+      assert.equal(disposed, false);
+      held.release();
+      await retry;
+      assert.equal(attempts, 2);
+      assert.equal(harness.gateway.getActiveRunCount(), 0);
+    } finally {
+      held.release();
+      await harness.gateway.dispose({ interrupt: true }).catch(() => {});
+    }
   });
 
   void it('rejects connections made after disposal without starting heartbeat ownership', async () => {
@@ -2896,7 +3117,7 @@ void describe('Rivet web app WebSocket gateway', () => {
     assert.equal((await closePromise).code, 1011);
   });
 
-  void it('releases and aborts a run even when cancellation persistence fails', async () => {
+  void it('aborts on cancellation persistence failure and releases capacity only after settlement', async () => {
     const baseStore = createInMemoryRivetWebAppRunStore();
     const failingStore = {
       ...baseStore,
@@ -2905,21 +3126,58 @@ void describe('Rivet web app WebSocket gateway', () => {
         return baseStore.appendEvent(...args);
       },
     };
-    const harness = await createHarness(makeProject(2_000), undefined, { runStore: failingStore });
+    const held = makeHeldAction();
+    const harness = await createHarness(held.project, undefined, { runStore: failingStore }, {
+      createProcessorOptions: held.options,
+    });
     const client = await harness.connect();
     const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('request-cancel-store-failure')));
-    const accepted = await messages.next('action.accepted');
-    const closePromise = waitForClose(client);
-    client.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
+    try {
+      client.send(JSON.stringify(makeStartMessage('request-cancel-store-failure')));
+      const accepted = await messages.next('action.accepted');
+      await held.started;
+      const closePromise = waitForClose(client);
+      client.send(JSON.stringify({ type: 'action.cancel', runId: accepted.runId }));
 
-    assert.equal((await closePromise).code, 1011);
-    assert.equal(harness.gateway.getActiveRunCount(), 0);
+      assert.equal((await closePromise).code, 1011);
+      assert.equal(held.signal?.aborted, true);
+      assert.equal(harness.gateway.getActiveRunCount(), 1);
+      held.release();
+      await waitForCondition(() => harness.gateway.getActiveRunCount() === 0);
+    } finally {
+      held.release();
+      await harness.gateway.dispose({ interrupt: true });
+    }
   });
 });
 
 const makeProject = (delay = 0): Project => makeWebAppProject({ delay, includeProgress: true });
+
+function makeHeldAction() {
+  const started = createDeferred<void>();
+  const completion = createDeferred<void>();
+  let signal: AbortSignal | undefined;
+  const project = makeExternalStatusProject();
+  const node = project.graphs[project.metadata.mainGraphId!]!.nodes.find((candidate) => candidate.type === 'externalCall')!;
+  (node.data as { functionName: string }).functionName = 'holdAction';
+  return {
+    project,
+    get signal() { return signal; },
+    started: started.promise,
+    release: () => completion.resolve(),
+    options: {
+      externalFunctions: {
+        async holdAction(context: unknown, value: unknown) {
+          signal = (context as { signal: AbortSignal }).signal;
+          started.resolve();
+          await completion.promise;
+          return { type: 'string' as const, value: String(value) };
+        },
+      },
+    },
+  };
+}
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -2936,9 +3194,9 @@ function createDeferred<T>() {
 }
 
 async function waitForCondition(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('Timed out waiting for condition.');
+    if (performance.now() >= deadline) throw new Error('Timed out waiting for condition.');
     await delay(0);
   }
 }

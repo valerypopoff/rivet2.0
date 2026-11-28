@@ -786,7 +786,10 @@ for (const jobName of ['api-tests', 'web-tests', 'editor-regression', 'deploymen
     'Verify restored compiled workspace dependencies',
     `${jobName} job`,
   );
-  assert.equal(restoredStudioArtifactVerification.run, 'yarn check:compiled-workspace-exports');
+  assert.equal(
+    restoredStudioArtifactVerification.run.trim(),
+    'node deploy/studio-server/scripts/build-execution-owner.mjs --restore\nyarn check:compiled-workspace-exports',
+  );
   assert.ok(
     studioJobs[jobName].steps.indexOf(compiledStudioArtifactDownload) <
       studioJobs[jobName].steps.indexOf(restoredStudioArtifactVerification),

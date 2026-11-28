@@ -1,4 +1,4 @@
-import { stopOwnedCommandTree as stopAdapterTree, tryKill } from './owned-command-tree.mjs';
+import { spawnOwnedWindowsCommand, stopOwnedCommandTree as stopAdapterTree, tryKill } from './owned-command-tree.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -513,14 +513,20 @@ export async function executeMaintenanceBackupAdapter(
   const output = await fs.open(path.join(directory, 'adapter-private.log'), 'wx', 0o600);
   try {
     await new Promise((resolve, reject) => {
-      const child = spawnProcess(process.execPath, [script, '--request', request, '--receipt', receipt], {
-        // A private process group lets a timed-out POSIX adapter's capture or
-        // local-restore children be stopped together, without host-wide kills.
-        shell: false,
-        windowsHide: true,
-        detached: platform !== 'win32',
-        stdio: ['ignore', output.fd, output.fd],
-      });
+      const windowsJob = platform === 'win32';
+      const child = (windowsJob ? spawnOwnedWindowsCommand : spawnProcess)(
+        process.execPath,
+        [script, '--request', request, '--receipt', receipt],
+        {
+          // A private process group lets a timed-out POSIX adapter's capture or
+          // local-restore children be stopped together, without host-wide kills.
+          shell: false,
+          windowsHide: true,
+          detached: platform !== 'win32',
+          stdio: [windowsJob ? 'pipe' : 'ignore', output.fd, output.fd],
+          ...(windowsJob ? { stopOnInputClose: true, allowNaturalExit: true, spawnProcess } : {}),
+        },
+      );
       let timedOut = false;
       let settled = false;
       let childClosed = false;
@@ -552,7 +558,11 @@ export async function executeMaintenanceBackupAdapter(
           helper.stdout?.destroy?.();
           helper.unref();
         }
-        if (!childClosed) child.unref();
+        if (!childClosed) {
+          if (windowsJob) tryKill(child); // Closing the owner also closes its KILL_ON_JOB_CLOSE job.
+          child.unref();
+        }
+        child.stdin?.destroy();
         finish(
           new Error(
             'Frozen backup adapter timed out and its process-tree shutdown is unconfirmed. Inspect its private local log and settle its children before recovery.',
@@ -562,6 +572,17 @@ export async function executeMaintenanceBackupAdapter(
       const timer = setTimeout(() => {
         timedOut = true;
         shutdownTimer = setTimeout(unconfirmed, shutdownTimeoutMs);
+        if (windowsJob) {
+          // The process tree entered its kernel job before any adapter code ran.
+          // EOF requests termination; owner exit zero proves job active-count 0.
+          // Do not replace that proof with a WMI/taskkill process inventory.
+          try {
+            child.stdin.end();
+          } catch {
+            unconfirmed();
+          }
+          return;
+        }
         stopAdapterTree(child, {
           spawnProcess,
           platform,
@@ -585,10 +606,16 @@ export async function executeMaintenanceBackupAdapter(
         if (timedOut) unconfirmed();
         else finish(error);
       });
+      child.stdin?.once('error', () => {
+        if (timedOut) unconfirmed();
+      });
       child.once('close', (code) => {
         childClosed = true;
         if (timedOut) {
-          if (treeStopped) failed();
+          if (windowsJob) {
+            if (code === 0) failed();
+            else unconfirmed();
+          } else if (treeStopped) failed();
         } else if (code === 0) finish();
         else failed();
       });

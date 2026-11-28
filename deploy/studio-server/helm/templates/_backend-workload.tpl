@@ -117,7 +117,7 @@ spec:
           image: {{ include "rivet.image" (dict "root" . "image" .Values.images.api) }}
           imagePullPolicy: {{ .Values.images.api.pullPolicy }}
           {{- include "rivet.pod.containerSecurityContext" . | nindent 10 }}
-          command: ["node", "/opt/rivet/backend-supervisor.mjs"]
+          command: ["/sbin/tini", "-s", "--", "node", "/opt/rivet/backend-supervisor.mjs"]
           ports:
             - name: api-http
               containerPort: {{ .Values.service.api.targetPort }}

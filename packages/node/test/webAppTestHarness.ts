@@ -89,8 +89,8 @@ export function collectWebAppSocketMessages(socket: WebSocket) {
   });
 
   const nextOf = async <Type extends RivetWebAppServerMessage['type']>(types: Type[], timeoutMs = 3_000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
       const index = received.findIndex((message) => types.includes(message.type as Type));
       if (index >= 0) {
         return received.splice(index, 1)[0] as Extract<RivetWebAppServerMessage, { type: Type }>;
@@ -137,7 +137,7 @@ function waitForMessage(waiters: Set<() => void>, deadline: number): Promise<voi
         waiters.delete(wake);
         reject(new Error('Timed out waiting for a WebSocket message.'));
       },
-      Math.max(1, deadline - Date.now()),
+      Math.max(1, deadline - performance.now()),
     );
     waiters.add(wake);
   });

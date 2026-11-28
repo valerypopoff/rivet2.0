@@ -134,13 +134,23 @@ jobs:
           # remain at packages/<name>/dist.
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Run API test shard
         run: node deploy/studio-server/scripts/run-api-tests.mjs --shard-index ${{ matrix.shard }} --shard-count 4
         env:
           # Rehearsal subprocesses consume this verified same-commit tsc build,
           # avoiding hundreds of repeated source transformations across restarts.
           RIVET_API_TEST_RUNTIME: prebuilt
+      - name: Verify hosted process execution contracts
+        if: matrix.shard == 0
+        run: |
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/qualification-analysis.js --self-test
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/candidate-contracts.js
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/candidate-web-apps.js
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/endpoint-pilot.js --production
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/parent-loss.js --detached
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "API tests ${{ matrix.label }}/4"
@@ -169,7 +179,9 @@ jobs:
           # See the API shard restore above: preserve package-defined export paths.
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Run pure web tests
         run: yarn studio-server:verify:web-pure
       - name: Verify hosted executor Subgraph loader
@@ -228,7 +240,9 @@ jobs:
           name: studio-server-build-${{ github.sha }}
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Prepare browser runtime
         id: browser-runtime
         timeout-minutes: 4
@@ -405,7 +419,9 @@ jobs:
           # See the API shard restore above: preserve package-defined export paths.
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Set Up Kubernetes Tools
         if: matrix.lane == 'deployment'
         run: yarn studio-server:setup:k8s-tools

@@ -18,6 +18,7 @@ import {
 } from './storage-backend.js';
 import { getWorkflowExecutionRecorderOptions } from './recordings-config.js';
 import { enqueueSubgraphProjectRecording } from './subgraph-recordings.js';
+import type { HostedRunServices } from '../../hosted-execution/run-services.js';
 
 /** Common server runtime policy. Request transport and durable scheduling are
  * callers; neither may invent alternate credentials, datasets or child loaders. */
@@ -34,14 +35,20 @@ export type HostedProcessorInput = {
   remoteDebugger?: NodeCreateProcessorOptions['remoteDebugger'];
   telemetry?: ManagedCodeRunnerTelemetry | null;
   earlyOutputs?: boolean;
+  /** Immutable resolved revision identity; absent for callers without a snapshot cache. */
+  definitionKey?: string;
+  requestStartedNs?: bigint;
+  executionScope?: 'published' | 'control';
 };
 const servingRuntimeDependencies: HostedRuntimeDependencies = {
   createProjectReferenceLoader: createExecutionProjectReferenceLoader,
   createSubgraphProjectLoader: createExecutionSubgraphProjectLoader,
   getProfileHealth: getLLMProfileHealthStore,
 };
-export function createServingRuntimeOptions(input: HostedRuntimeInput & { recording: boolean }) {
-  return createHostedRuntimeOptions(
+export async function createServingRuntimeOptions(
+  input: HostedRuntimeInput & { recording: boolean },
+): Promise<HostedRunServices> {
+  const runtime = await createHostedRuntimeOptions(
     {
       ...input,
       childRecording: input.recording
@@ -53,6 +60,7 @@ export function createServingRuntimeOptions(input: HostedRuntimeInput & { record
     },
     servingRuntimeDependencies,
   );
+  return { ...runtime, ...(input.recording ? { onEncodedSubgraphProjectRun: enqueueSubgraphProjectRecording } : {}) };
 }
 export async function createHostedProcessor(input: HostedProcessorInput) {
   const runtime = await createServingRuntimeOptions(input);

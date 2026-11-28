@@ -7,21 +7,10 @@ import type { ChartNode, DataId, PortId } from '@valerypopoff/rivet2-node';
 import type { seedHostedSubgraphFixture } from './hosted-subgraph-fixture.js';
 
 if (!process.send || !process.env.RIVET_ASYNC_TEST_ROOT) throw new Error('Requires the isolated async test harness');
+// A preload may disconnect the owning test before this module begins. Do not
+// create storage or child processes after their fixture owner has gone away.
+if (!process.connected) process.exit(0);
 const root = process.env.RIVET_ASYNC_TEST_ROOT;
-if (process.env.RIVET_ASYNC_TEST_COST_PROVIDER_URL) {
-  const providerUrl = new URL(process.env.RIVET_ASYNC_TEST_COST_PROVIDER_URL);
-  if (providerUrl.protocol !== 'http:' || providerUrl.hostname !== '127.0.0.1')
-    throw new Error('Requires local cost provider');
-  const nativeFetch = globalThis.fetch;
-  globalThis.fetch = (input, init) => {
-    // Test-only URL redirection; preserve the actual HTTP client and adapter.
-    if (String(input) === 'https://api.typesafe.ai/v1/systemone')
-      return nativeFetch(`${providerUrl.href.replace(/\/$/, '')}/v1/systemone`, init);
-    if (String(input) === 'https://openrouter.ai/api/v1/chat/completions')
-      return nativeFetch(`${providerUrl.href.replace(/\/$/, '')}/v1/chat/completions`, init);
-    return nativeFetch(input, init);
-  };
-}
 const endpointName = process.env.RIVET_ASYNC_TEST_ENDPOINT_NAME || 'async-acceptance';
 await fs.mkdir(path.join(root, 'app', 'settings'), { recursive: true });
 await fs.mkdir(path.join(root, 'workflows'), { recursive: true });
@@ -175,11 +164,11 @@ if (!resume) {
 }
 if (process.env.RIVET_ASYNC_TEST_FAILURE === 'serialization') {
   const { default: express } = await import('express');
-  const json = express.response.json;
-  express.response.json = function (body) {
+  const send = express.response.send;
+  express.response.send = function (body) {
     if (this.statusCode === 200 && this.req.originalUrl.startsWith('/workflows/'))
       throw new Error('response fixture failure');
-    return json.call(this, body);
+    return send.call(this, body);
   };
 }
 await import('../../server.js');

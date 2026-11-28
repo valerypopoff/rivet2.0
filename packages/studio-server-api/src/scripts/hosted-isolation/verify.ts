@@ -102,9 +102,9 @@ async function fixtures(): Promise<PrototypeDefinition> {
 }
 
 async function waitFor(condition: () => boolean, description: string): Promise<void> {
-  const deadline = Date.now() + 5000;
+  const deadline = performance.now() + 5000;
   while (!condition()) {
-    assert.ok(Date.now() < deadline, description);
+    assert.ok(performance.now() < deadline, description);
     await delay(10);
   }
 }
@@ -575,7 +575,8 @@ async function verify() {
         checks,
         timings,
         durationMs: performance.now() - startedAt,
-        scope: 'Gate A only: no serving routes, live adapters or production socket protocol changed.',
+        scope:
+          'Thread prototype only: serving routes, live adapters and production sockets require separate qualification.',
       },
       null,
       2,

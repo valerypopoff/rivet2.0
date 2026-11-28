@@ -46,7 +46,7 @@ export class ParentStoredValues {
       this.#closed ||
       request.rootId !== this.rootId ||
       !Number.isSafeInteger(request.operationId) ||
-      request.operationId !== this.#lastId + 1 ||
+      request.operationId <= this.#lastId ||
       this.#pending.size >= MAX_PENDING ||
       (request.method !== 'get' && request.method !== 'set') ||
       typeof request.key !== 'string'
@@ -54,12 +54,22 @@ export class ParentStoredValues {
       reply({ ...identity, failure: prototypeFailure(new Error('Host-store operation is not admitted.')) });
       return;
     }
+    // A request rejected by structured cloning never reaches this port and
+    // can leave an ID gap. Only duplicate/older admitted IDs indicate replay.
     this.#lastId = request.operationId;
     // Schedule invocation only after it enters the parent's drain inventory.
     const operation = Promise.resolve()
       .then(() => this.#invoke(request))
       .then(
-        (value) => reply({ ...identity, value }),
+        (value) => {
+          try {
+            reply({ ...identity, value });
+          } catch (error) {
+            // Cloning a store result can fail while the channel is still live.
+            // Report that failure; never repeat the accepted store operation.
+            reply({ ...identity, failure: prototypeFailure(error) });
+          }
+        },
         (error) => reply({ ...identity, failure: prototypeFailure(error) }),
       )
       // A lost worker/reply cannot turn a committed write into a retry.

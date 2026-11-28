@@ -1,17 +1,42 @@
-import type { GraphProcessor, GraphExecutionMetadata, RemoteRunRequestId } from '@valerypopoff/rivet2-core';
+import type { GraphExecutionMetadata, RemoteRunRequestId, ProcessEvents } from '@valerypopoff/rivet2-core';
+import Emittery from 'emittery';
+import type { DebuggerProcessor } from './debugger.js';
+
+/** Remote hosts provide controls while retaining the debugger's listener and
+ * terminal-cleanup contract, without constructing a local GraphProcessor. */
+export function createDebuggerProcessorProxy(controls: Omit<DebuggerProcessor, 'on' | 'off'>): {
+  processor: DebuggerProcessor;
+  emit<K extends keyof ProcessEvents>(name: K, value: ProcessEvents[K]): Promise<void>;
+  settled(): Promise<void>;
+} {
+  const events = new Emittery<ProcessEvents>();
+  return {
+    processor: { ...controls, on: events.on.bind(events), off: events.off.bind(events) } satisfies DebuggerProcessor,
+    emit<K extends keyof ProcessEvents>(name: K, value: ProcessEvents[K]) {
+      return events.emit(name, value);
+    },
+    async settled() {
+      try {
+        await events.emit('finish', undefined);
+      } finally {
+        events.clearListeners();
+      }
+    },
+  };
+}
 
 export type DebuggerProcessorBroadcast = (
-  processor: GraphProcessor,
+  processor: DebuggerProcessor,
   message: string,
   data: unknown,
   requestId?: RemoteRunRequestId,
 ) => void;
 
 export type DebuggerProcessorAttachments = {
-  attach(processor: GraphProcessor, requestId?: RemoteRunRequestId): void;
-  detach(processor: GraphProcessor): void;
-  getAttachedProcessors(): GraphProcessor[];
-  getRequestId(processor: GraphProcessor): RemoteRunRequestId | undefined;
+  attach(processor: DebuggerProcessor, requestId?: RemoteRunRequestId): void;
+  detach(processor: DebuggerProcessor): void;
+  getAttachedProcessors(): DebuggerProcessor[];
+  getRequestId(processor: DebuggerProcessor): RemoteRunRequestId | undefined;
 };
 
 export function createDebuggerProcessorAttachments(options: {
@@ -19,7 +44,7 @@ export function createDebuggerProcessorAttachments(options: {
   emitError: (error: unknown) => void;
   throttlePartialOutputs: number;
 }): DebuggerProcessorAttachments {
-  const attachedProcessors: GraphProcessor[] = [];
+  const attachedProcessors: DebuggerProcessor[] = [];
   const requestIdsByProcessorId = new Map<string, RemoteRunRequestId | undefined>();
   const processorEventCleanupsByProcessorId = new Map<string, Array<() => void>>();
 

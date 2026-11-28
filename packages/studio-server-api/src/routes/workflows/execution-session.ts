@@ -6,13 +6,14 @@ import type {
 } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
 import {
   completeRunEvidence,
+  startExecutionEvidence,
   type BeginExecutionEvidence,
   type ExecutionEvidenceOwner,
 } from './execution-evidence-owner.js';
 import { deferEvidenceWork } from './recording-evidence-work.js';
-import { reportRecordingFailure } from './recording-diagnostics.js';
-import { recordingMemory } from './recording-memory.js';
+import { recordingMemory, type EncodedRecordingCapture } from './recording-memory.js';
 type ExecutionRunCost = ReturnType<NodeCreatedProcessor['processor']['getRunCostSnapshot']>;
+export type ExecutionSessionProcessor = Pick<NodeCreatedProcessor, 'processor' | 'run' | 'dispose'>;
 
 export type ExecutionSessionResult = {
   invoked: boolean;
@@ -20,6 +21,7 @@ export type ExecutionSessionResult = {
   evidenceCompletion?: Promise<void>;
   createdAt: string;
   recorder: ExecutionRecorder | null;
+  encodedRecording?: EncodedRecordingCapture;
   outputs?: Record<string, DataValue>;
   status: 'succeeded' | 'failed' | 'suspicious';
   durationMs: number;
@@ -82,7 +84,7 @@ export function getExecutionOutputStatus(
 ): 'succeeded' | 'suspicious' {
   return outputs.output?.type === 'control-flow-excluded' ? 'suspicious' : 'succeeded';
 }
-function disposeProcessor(processor: NodeCreatedProcessor): void {
+function disposeProcessor(processor: ExecutionSessionProcessor): void {
   try {
     processor.dispose();
   } catch {
@@ -102,7 +104,7 @@ export class ExecutionSession {
   readonly recorder: ExecutionRecorder | null = null;
   #started = false;
   constructor(
-    readonly processor: NodeCreatedProcessor,
+    readonly processor: ExecutionSessionProcessor,
     options: {
       recording: boolean;
       recorderOptions?: ConstructorParameters<typeof ExecutionRecorder>[0];
@@ -137,12 +139,7 @@ export class ExecutionSession {
     let evidence: ExecutionEvidenceOwner | undefined;
     try {
       if (this.#evidence) {
-        try {
-          if (!this.#beginEvidence) throw new Error('Recorded execution admission is not configured.');
-          evidence = this.#beginEvidence({ ...this.#evidence, createdAt: result.createdAt });
-        } catch (error) {
-          reportRecordingFailure(error, { projectId: this.#evidence.projectId, phase: 'admission' });
-        }
+        evidence = startExecutionEvidence(this.#evidence, this.#beginEvidence, result.createdAt);
         result.evidenceHandle = evidence?.handle;
       }
       result.invoked = true;

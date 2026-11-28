@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 type AsyncWorkflowOptions = {
   apiProfile?: 'combined' | 'control' | 'execution';
+  admissionMode?: 'enforce' | 'disabled';
   hostedEvaluations?: boolean;
   endpointBearerAuth?: boolean;
   benchmarkHelper?: string;
@@ -65,6 +66,7 @@ async function startOwnedProcess(
   options: AsyncWorkflowOptions,
   resume: boolean,
 ): Promise<AsyncWorkflowProcess> {
+  const compiled = import.meta.url.endsWith('.js');
   const maxActiveRuns = options.maxActiveRuns ?? 4;
   const reservation = net.createServer();
   await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
@@ -97,13 +99,13 @@ async function startOwnedProcess(
     ...(options.workflowMaintenance === false ? { RIVET_MANAGED_MAINTENANCE_ENABLED: 'false' } : {}),
     ...(options.holdRecordingWork ? { RIVET_ASYNC_TEST_HOLD_RECORDING_WORK: 'true' } : {}),
     RIVET_SHUTDOWN_GRACE_SECONDS: String(options.graceSeconds ?? 2),
-    RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE: 'enforce',
+    RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE: options.admissionMode ?? 'enforce',
     RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: String(maxActiveRuns),
     ...(options.liveExecutionPolicy || options.resourceMonitoring
       ? {
           RIVET_LEGACY_RESTORE_INSTALLATION: 'fixture/async',
           RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({
-            mode: 'enforce',
+            mode: options.admissionMode ?? 'enforce',
             maxActiveRunsPerPod: maxActiveRuns,
           }),
         }
@@ -128,7 +130,10 @@ async function startOwnedProcess(
       ? { RIVET_ASYNC_TEST_PROJECT_BYTES: String(options.projectPayloadBytes) }
       : {}),
   });
-  const compiled = import.meta.url.endsWith('.js');
+  if (options.costProviderUrl) {
+    const shim = new URL(compiled ? './cost-provider-shim.mjs' : './cost-provider-shim.mts', import.meta.url);
+    env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${shim.href}`].filter(Boolean).join(' ');
+  }
   const child = fork(
     new URL(compiled ? './workflow-async-server.mjs' : './workflow-async-server.mts', import.meta.url),
     [],

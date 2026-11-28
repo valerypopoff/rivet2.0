@@ -3,6 +3,7 @@ import type {
   RunEvidenceRepository,
   RunEvidenceInput,
   RunEvidenceOutcome,
+  RecordingUnavailableReason,
 } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
 import { reportRecordingFailure } from './recording-diagnostics.js';
 import { deferEvidenceWork } from './recording-evidence-work.js';
@@ -14,6 +15,21 @@ export type ExecutionEvidenceOwner = {
   incompleteChildren?: boolean;
 };
 export type BeginExecutionEvidence = (input: RunEvidenceInput) => ExecutionEvidenceOwner | undefined;
+/** Shared admission for local and isolated execution sessions. */
+export function startExecutionEvidence(
+  input: RunEvidenceInput | undefined,
+  begin: BeginExecutionEvidence | undefined,
+  createdAt: string,
+): ExecutionEvidenceOwner | undefined {
+  if (!input) return undefined;
+  try {
+    if (!begin) throw new Error('Recorded execution admission is not configured.');
+    return begin({ ...input, createdAt });
+  } catch (error) {
+    reportRecordingFailure(error, { projectId: input.projectId, phase: 'admission' });
+    return undefined;
+  }
+}
 export async function registeredEvidenceRepository(owner: ExecutionEvidenceOwner): Promise<RunEvidenceRepository> {
   await owner.registration;
   if (!owner.repository) throw new Error('Recording registration did not complete.');
@@ -38,12 +54,18 @@ export async function completeRunEvidence(
   owner: ExecutionEvidenceOwner | undefined,
   outcome: RunEvidenceOutcome,
   correlationId?: string,
+  unavailableReason?: RecordingUnavailableReason,
 ): Promise<void> {
   if (!owner) return;
   try {
     const repository = await registeredEvidenceRepository(owner);
-    await repository.outcome(owner.handle, outcome, owner.incompleteChildren === true);
-    if (outcome.state === 'unknown') await repository.unavailable(owner.handle, 'capture_incomplete');
+    try {
+      await repository.outcome(owner.handle, outcome, owner.incompleteChildren === true);
+    } catch (error) {
+      reportRecordingFailure(error, { recordingId: owner.handle.id, phase: 'persistence' });
+    }
+    if (unavailableReason || outcome.state === 'unknown')
+      await repository.unavailable(owner.handle, unavailableReason ?? 'capture_incomplete');
   } catch (error) {
     reportRecordingFailure(error, { recordingId: owner.handle.id, phase: 'persistence' });
   } finally {

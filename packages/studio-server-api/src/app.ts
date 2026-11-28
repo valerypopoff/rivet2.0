@@ -13,6 +13,9 @@ import {
   getHousekeepingAdmissionState,
 } from './housekeeping-owner.js';
 import { asyncHandler } from './utils/asyncHandler.js';
+import { createWorkflowExecutionRouters, type WorkflowEndpointSessionFactory } from './routes/workflows/execution.js';
+import { createWebAppRouters } from './routes/workflows/web-app-http.js';
+import type { HostedExecutionRuntime } from './hosted-execution/runtime.js';
 import { getLocalMetadataServingSelection } from './local-metadata/serving-selection.js';
 import { localUpgradeFailure } from './local-metadata/upgrade-diagnostics.js';
 
@@ -80,6 +83,7 @@ import { legacyRestoreRouter } from './legacy-restore/router.js';
 import { sendRejectedBodyResponse, getHttpBodyAdmissionSnapshot } from './middleware/body-admission.js';
 import { getManagedPostgresPoolMetrics } from './managed-postgres-pool.js';
 import { getStudioMetrics, type MetricsHttpRoute, type StudioMetrics } from './metrics.js';
+import { getExecutionTransportReservedBytes } from './hosted-execution/message-sender.js';
 import { getWorkflowExecutionRecordingPersistenceMetrics } from './routes/workflows/recordings.js';
 import {
   createRequestCorrelationMiddleware,
@@ -92,6 +96,8 @@ type RuntimeExpressRouter = {
 };
 
 type ApiAppOptions = {
+  executionRuntime?: HostedExecutionRuntime;
+  workflowSessionFactory?: WorkflowEndpointSessionFactory;
   health?: RuntimeHealthReader;
   metrics?: StudioMetrics;
   requestWork?: AcceptedWork;
@@ -148,7 +154,12 @@ function collectMetricsSnapshot(collect: () => void): void {
   }
 }
 
-function sendMetrics(metrics: StudioMetrics, health: RuntimeHealthReader, res: Response): void {
+function sendMetrics(
+  metrics: StudioMetrics,
+  health: RuntimeHealthReader,
+  res: Response,
+  runtime?: HostedExecutionRuntime,
+): void {
   collectMetricsSnapshot(() => metrics.setRuntimeHealth(health.getLiveness(), health.getReadiness()));
   collectMetricsSnapshot(() => metrics.setPostgresPool(getManagedPostgresPoolMetrics()));
   collectMetricsSnapshot(() => metrics.setEndpointLookupState(getPublicEndpointLookups().snapshot));
@@ -156,6 +167,10 @@ function sendMetrics(metrics: StudioMetrics, health: RuntimeHealthReader, res: R
     metrics.setWorkflowRecordingPersistence(getWorkflowExecutionRecordingPersistenceMetrics()),
   );
   collectMetricsSnapshot(() => metrics.setHttpBodyAdmission(getHttpBodyAdmissionSnapshot()));
+  collectMetricsSnapshot(() => {
+    for (const { pool, stats } of runtime?.snapshot() ?? []) metrics.setHostedExecutionPool(pool, stats);
+    metrics.setHostedExecutionTransport(getExecutionTransportReservedBytes());
+  });
 
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
@@ -325,7 +340,13 @@ function dispatchDynamicBasePath(getBasePath: () => string, router: ExpressRoute
   };
 }
 
-function mountControlPlaneRoutes(app: Express, profile: ApiRuntimeProfile, health: RuntimeHealthReader): void {
+function mountControlPlaneRoutes(
+  app: Express,
+  profile: ApiRuntimeProfile,
+  health: RuntimeHealthReader,
+  executionRouters?: ReturnType<typeof createWorkflowExecutionRouters>,
+  webAppRouters?: ReturnType<typeof createWebAppRouters>,
+): void {
   app.use('/internal/resource-monitoring', createResourceReportRouter());
   app.get('/internal/executor-runtime-config', (req, res) => {
     const address = req.socket.remoteAddress;
@@ -373,9 +394,17 @@ function mountControlPlaneRoutes(app: Express, profile: ApiRuntimeProfile, healt
     });
   });
   app.use('/', uiAuthRouter);
-  app.use(dispatchDynamicBasePath(getLatestWorkflowsBasePath, latestWorkflowsRouter));
-  app.use('/internal/workflows-latest', internalLatestWorkflowsRouter);
-  app.use(dispatchDynamicBasePath(getLatestWebAppsBasePath, latestWebAppsRouter));
+  app.use(
+    dispatchDynamicBasePath(
+      getLatestWorkflowsBasePath,
+      executionRouters?.latestWorkflowsRouter ?? latestWorkflowsRouter,
+    ),
+  );
+  app.use(
+    '/internal/workflows-latest',
+    executionRouters?.internalLatestWorkflowsRouter ?? internalLatestWorkflowsRouter,
+  );
+  app.use(dispatchDynamicBasePath(getLatestWebAppsBasePath, webAppRouters?.latestWebAppsRouter ?? latestWebAppsRouter));
   // Authenticate the control-plane boundary before individual routers parse
   // their own request bodies. Unknown routes and unsupported methods never
   // enter a body parser.
@@ -408,15 +437,35 @@ function mountControlPlaneRoutes(app: Express, profile: ApiRuntimeProfile, healt
   app.use('/api', configRouter);
 }
 
-function mountPublishedExecutionRoutes(app: Express): void {
-  app.use(dispatchDynamicBasePath(getPublishedWorkflowsBasePath, publishedWorkflowsRouter));
-  app.use(dispatchDynamicBasePath(getPublishedWebAppsBasePath, publishedWebAppsRouter));
-  app.use('/internal/workflows', internalPublishedWorkflowsRouter);
+function mountPublishedExecutionRoutes(
+  app: Express,
+  executionRouters?: ReturnType<typeof createWorkflowExecutionRouters>,
+  webAppRouters?: ReturnType<typeof createWebAppRouters>,
+): void {
+  app.use(
+    dispatchDynamicBasePath(
+      getPublishedWorkflowsBasePath,
+      executionRouters?.publishedWorkflowsRouter ?? publishedWorkflowsRouter,
+    ),
+  );
+  app.use(
+    dispatchDynamicBasePath(
+      getPublishedWebAppsBasePath,
+      webAppRouters?.publishedWebAppsRouter ?? publishedWebAppsRouter,
+    ),
+  );
+  app.use(
+    '/internal/workflows',
+    executionRouters?.internalPublishedWorkflowsRouter ?? internalPublishedWorkflowsRouter,
+  );
 }
 
 export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOptions = {}): Express {
   const app = express();
   const metrics = options.metrics ?? getStudioMetrics();
+  const sessionFactory = options.executionRuntime?.sessionFactory ?? options.workflowSessionFactory;
+  const executionRouters = sessionFactory ? createWorkflowExecutionRouters(sessionFactory) : undefined;
+  const webAppRouters = options.executionRuntime ? createWebAppRouters(options.executionRuntime) : undefined;
 
   const fallbackHealth: RuntimeHealthReader = {
     getLiveness: () => ({ ok: true, profile, state: 'ready', checkedAt: null, checks: [] }),
@@ -436,7 +485,7 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
   app.use(createRequestCorrelationMiddleware());
 
   if (metrics.enabled) {
-    app.get('/metrics', (_req, res) => sendMetrics(metrics, health, res));
+    app.get('/metrics', (_req, res) => sendMetrics(metrics, health, res, options.executionRuntime));
   }
 
   app.get('/healthz', (_req, res) => {
@@ -570,11 +619,11 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
   }
 
   if (isControlPlaneApiProfile(profile)) {
-    mountControlPlaneRoutes(app, profile, health);
+    mountControlPlaneRoutes(app, profile, health, executionRouters, webAppRouters);
   }
 
   if (isPublishedExecutionApiProfile(profile)) {
-    mountPublishedExecutionRoutes(app);
+    mountPublishedExecutionRoutes(app, executionRouters, webAppRouters);
   }
 
   app.use((_req: Request, res: Response) => {

@@ -27,7 +27,7 @@ import { enqueueWorkflowExecutionRecordingPersistence } from './recordings.js';
 import { getWorkflowRecordingCreatedAt } from '../../../../studio-server-shared/workflow-recording-time.js';
 import type { RunEvidenceHandle } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
 import { unavailableRunEvidence } from './run-evidence.js';
-import { recordingMemory, isRecordingMemoryCapacityError } from './recording-memory.js';
+import { recordingMemory, isRecordingMemoryCapacityError, EncodedRecordingCapture } from './recording-memory.js';
 import { deferEvidenceWork } from './recording-evidence-work.js';
 import { trackLLMProfileHealthRecordingOutcome } from '../../llm-profile-health/recording-outcomes.js';
 import {
@@ -219,6 +219,7 @@ export type WorkflowExecutionRecordingSnapshot = {
   evidenceCompletion?: Promise<void>;
   createdAt?: string;
   recorder: ExecutionRecorder | null;
+  encodedRecording?: EncodedRecordingCapture;
   status: 'succeeded' | 'failed' | 'suspicious';
   durationMs: number;
   cost?: WorkflowRunCost;
@@ -456,7 +457,7 @@ export function enqueueExecutionRecording(
   },
 ): void {
   const { project, attachedData, datasetProvider, projectVirtualPath } = executionProject;
-  const recorder = recording.recorder;
+  const recorder = recording.encodedRecording ?? recording.recorder;
   // Do not retain the caller's larger session result (outputs/failure/processor).
   const { evidenceHandle, evidenceCompletion, status, durationMs, cost, errorMessage } = recording;
 
@@ -476,7 +477,9 @@ export function enqueueExecutionRecording(
     return;
   }
 
-  const createdAt = recording.createdAt ?? getWorkflowRecordingCreatedAt(recorder.events);
+  const createdAt =
+    recording.createdAt ??
+    (recorder instanceof EncodedRecordingCapture ? recorder.createdAt : getWorkflowRecordingCreatedAt(recorder.events));
   const diagnostic: RecordingDiagnosticContext = {
     projectId: project.metadata.id,
     graphId: options.executionIdentity?.graphId,
@@ -556,7 +559,7 @@ export function enqueueExecutionRecording(
 
 export function enqueueWebAppActionRecording(
   executionProject: WorkflowExecutionProject,
-  recorder: ExecutionRecorder | null,
+  recorder: ExecutionRecorder | EncodedRecordingCapture | null,
   durationMs: number,
   status: 'succeeded' | 'failed' | 'suspicious',
   errorMessage: string | undefined,
@@ -572,7 +575,8 @@ export function enqueueWebAppActionRecording(
   enqueueExecutionRecording(
     executionProject,
     {
-      recorder,
+      recorder: recorder instanceof EncodedRecordingCapture ? null : recorder,
+      ...(recorder instanceof EncodedRecordingCapture ? { encodedRecording: recorder } : {}),
       durationMs,
       status,
       errorMessage,

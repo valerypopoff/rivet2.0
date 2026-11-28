@@ -48,6 +48,18 @@ test('failed, timed out or unlaunchable probes still remove their own container'
     });
 });
 
+test('init probe starts under the packaged reaper without broadcasting shutdown to descendants', () => {
+  let command;
+  runRuntimeProbe('fixture:local', [], ['/probe.mjs'], {
+    init: true,
+    spawn(_program, args) {
+      if (args[0] === 'run') command = args.slice(args.indexOf('--entrypoint'));
+      return { status: 0 };
+    },
+  });
+  assert.deepEqual(command, ['--entrypoint', '/sbin/tini', 'fixture:local', '-s', '--', 'node', '/probe.mjs']);
+});
+
 test('cleanup failure cannot become a passing probe or replace its primary failure', () => {
   for (const failedProbe of [false, true]) {
     const primary = new Error('fixture probe failure');

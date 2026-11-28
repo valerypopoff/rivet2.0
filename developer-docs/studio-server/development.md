@@ -327,23 +327,65 @@ Kubernetes rehearsal or a new browser run.
 ## Extending serving services
 
 The [hosted execution isolation plan](./hosted-execution-isolation-plan.md)
-tracks the Code-family event-loop blocking problem and unfinished production
-integration. The prototype under `src/scripts/hosted-isolation/` is excluded from
-production compiler inputs; serving defaults are unchanged. The accepted latency
-budget is 1 ms added p95 on small fixtures, with a separate frozen 5 ms bound on
-the local 8 MiB fixture. These workload checks do not qualify capacity or serving
-integration. The [local Gate A results](./hosted-execution-isolation-gate-a.md)
-record functional/performance evidence, limits and reproduction commands.
+tracks implementation separately from release qualification. Normal server
+composition now uses `src/hosted-execution/` for API-owned endpoint, web-app,
+debugger, scheduled and Evaluation roots. The earlier prototypes under
+`src/scripts/hosted-isolation/` are diagnostic tools, excluded from production
+compiler inputs; they are not a fallback serving path. The already separate
+editor executor and standalone Node/Desktop retain their existing execution.
 
-`hosted-isolation:test` runs fast input/limit contracts in ordinary API CI without
-bootstrapping the graph engine. `hosted-isolation:verify` builds current sources
-and exercises real workers, prepared actions, held background work, cancellation,
-replacement and cleanup. Its narrow parent host-store proof preserves accepting
-request context and tracks accepted writes through worker exit/drain without
-replay. Benchmarks accept a sample only after its root/capture settles successfully,
-report nearest-rank p95 against frozen additive limits, and distinguish insufficient
-samples from meeting a workload budget. Production socket/debugger integration remains planned;
-retain the existing Node handler/gateway suites as the transport coverage owner.
+The user approved four control workers and a small measured latency increase
+on 2026-11-27. Published execution retains its configured admission limit.
+The [implementation and qualification report](./hosted-execution-isolation-candidate.md)
+records exact measurements, failed screens and remaining release gates. Do not
+describe this as zero-overhead isolation or a completed production rollout.
+The earlier [thread experiment](./hosted-execution-isolation-gate-a.md) and
+[endpoint pilot](./hosted-execution-isolation-endpoint-pilot.md) remain historical
+evidence, including their capacity and Node API failures.
+
+Keep graph execution and intermediate values in the child. Parent capabilities
+own datasets, reference loading, runtime-library selection, accepted writes and
+recording persistence. Bind each capability to its accepting run and request
+context. The process owner must confirm tree exit and accepted-operation
+settlement before releasing capacity; response delivery, cancellation and a
+terminal database row do not prove physical completion. Failed roots and
+uncertain writes are never automatically replayed.
+
+Root and child captures share the existing byte/count budget. The bounded
+capture-transfer turn limits temporary raw/serialized/IPC overlap; it does not
+serialize graph execution. Preserve its begin/reserve/accept/end custody and
+cancellation rules. A real 32-root test exposed missing recordings before this
+coordination was added; checking only successful HTTP responses would miss that
+regression. Qualification must read all expected recordings and measure kernel
+peak memory, including process startup and replacement.
+
+Linux builds require `cc` for the native descendant owner; Windows uses kernel
+Job Objects. Bootstrap waits for OS ownership before importing the runtime.
+The API image ships `tini`; Helm retains it explicitly, and Compose/restored-host
+rehearsals request Docker init. Keep the backend supervisor's existing shutdown
+order and exact old/new launcher checks during online editor adoption. These
+mechanisms bound ordinary failure cleanup, not arbitrary malicious native code.
+
+Use `hosted-isolation:candidate:verify`, `hosted-isolation:candidate:web-apps`
+and `hosted-isolation:candidate:contracts` for current-driver checks. The candidate
+benchmark runs API and load generation in separate processes and verifies
+recording retention. Its opt-in `--profile` instrumentation is diagnostic only.
+Run builds, heavy tests and benchmarks sequentially, and preserve unfavorable
+results. The current tiny-endpoint medians added 0.34–0.94 ms; the stricter
+1-ms tail screen failed for trivial Code and must not be reported as passed.
+Local measurements do not establish hosted CI timing or production behavior.
+
+Fast worker/service/custody tests are selected by the ordinary API manifest.
+Real source and compiled process checks cover cancellation, replacement and
+cleanup; the packaged Linux checks additionally verify init and detached-child
+parent loss. Keep the Node handler/gateway suites as the transport coverage owner.
+`workflow-async-managed.integration.ts` checks real PostgreSQL lease expiry while
+non-cooperative Code retains the only execution permit, uncertain acknowledgements,
+and terminal recording persistence.
+`web-app-physical-ownership.spec.ts` checks prompt browser cancellation, rejection of premature
+replacement work and successful admission after physical settlement using a
+real local gateway. It is included in the standard editor CI selection; its
+five-second allocation is a local estimate, not a hosted timing claim.
 
 Runtime-library preparation returns a verified physical snapshot. API and editor
 root runs retain that binding through later nodes, Subgraphs and background work;
@@ -614,6 +656,36 @@ stopwatch comparisons. Legacy replay and filesystem storage remain supported, so
 their distinct compatibility tests must stay even when the managed path passes.
 
 ## Serving-path regression checks
+
+Normal API startup prepares `hosted-execution/` after settings, storage and runtime
+libraries, before readiness and durable-job producers. Authored graphs execute
+in owned processes; transport, fresh access decisions, datasets and persistence
+stay in the API. Control-side runs share four slots; excess interactive requests
+receive a retryable busy response, while schedules/Evaluations keep their existing
+queues. Published execution uses its configured limit and preserves accepted work
+while a live limit change prewarms or retires workers. An unconfigured combined
+development server shares its four control workers across both URL families.
+An execution-only deployment uses its explicitly declared worker count even when
+the separate HTTP admission gate is disabled. Do not infer that a disabled gate
+means the Helm worker-count declaration is absent; the default local chart uses
+that combination.
+
+Linux source/build use requires `cc` for the small process owner; Windows uses
+kernel Job Objects. The worker bootstrap establishes OS ownership before loading
+runtime packages or the development compiler. Image startup retains the init
+reaper. Do not remove either layer or release a slot on response delivery alone.
+Cancellation closes business operations but retains the accepted recording's
+bounded handoff until terminal settlement. No failed root is replayed automatically.
+Replacement timers belong to individual pool slots. Removing an idle slot must
+cancel its queued replacement, while an already accepted durable lease can still
+need a replacement outside the new steady limit. Launching a worker supersedes
+the slot's older timer; otherwise overlapping shrink/grow operations can leave an
+untracked live process. The real-process candidate contracts cover both boundaries.
+The shared Linux process reader handles both `ENOENT` and an `ESRCH` from an
+in-progress `/proc` read when a process exits. Other errors still fail closed;
+an absent leader never replaces the guardian's process-group settlement check.
+See [isolation qualification](hosted-execution-isolation-candidate.md) for current
+evidence and open release gates.
 
 Catalog serving uses `worker: true`; direct adapters remain useful for stopped
 migrations and verification. Await initialization and disposal. Only serializable

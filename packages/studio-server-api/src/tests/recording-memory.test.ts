@@ -3,6 +3,163 @@ import test from 'node:test';
 import { ExecutionRecorder, type GraphProcessor, type PortId } from '@valerypopoff/rivet2-core';
 import { RecordingMemoryBudget, RecordingMemoryCapacityError } from '../routes/workflows/recording-memory.js';
 
+void test('remote captures and parent persistence share one budget and release independently', async () => {
+  const parent = new RecordingMemoryBudget({ bytes: 10_000 });
+  const leases = [parent.createCreditLease(), parent.createCreditLease()];
+  const children = leases.map((lease) => {
+    const child = new RecordingMemoryBudget({ bytes: 10_000 });
+    child.setExternalBudget((bytes) => lease.resize(bytes));
+    return child;
+  });
+  await children[0]!.workspace(6000, async () => {
+    assert.equal(parent.snapshot().estimatedBytes, 6000);
+    await assert.rejects(
+      children[1]!.workspace(5000, async () => assert.fail('Over-budget work must not start.')),
+      RecordingMemoryCapacityError,
+    );
+    assert.throws(() => parent.reserveEncodedCapture(1, '2026-01-02T03:04:05Z'), RecordingMemoryCapacityError);
+    await children[1]!.workspace(3000, async () => assert.equal(parent.snapshot().estimatedBytes, 9000));
+    assert.equal(parent.snapshot().estimatedBytes, 6000);
+  });
+  assert.equal(parent.snapshot().estimatedBytes, 0);
+  for (const lease of leases) {
+    lease.release();
+    lease.release();
+    assert.equal(lease.resize(1), false);
+  }
+  assert.equal(parent.snapshot().captures, 0);
+});
+
+void test('an unavailable remote budget rejects growth without preventing capture cleanup', async () => {
+  const budget = new RecordingMemoryBudget({ bytes: 100 });
+  let available = true;
+  budget.setExternalBudget(() => {
+    if (!available) throw new Error('Credit owner lost');
+    return true;
+  });
+  await budget.workspace(50, async () => {
+    available = false;
+    await assert.rejects(
+      budget.workspace(1, async () => assert.fail()),
+      RecordingMemoryCapacityError,
+    );
+  });
+  assert.equal(budget.snapshot().estimatedBytes, 0);
+});
+
+void test('remote recording counts cannot multiply the server capture limit', () => {
+  const parent = new RecordingMemoryBudget({ captures: 1 });
+  const children = [0, 1].map(() => {
+    const lease = parent.createCreditLease();
+    const child = new RecordingMemoryBudget();
+    child.setExternalBudget((bytes, captures) => lease.resize(bytes, captures));
+    return child;
+  });
+  const first = new ExecutionRecorder({ createCapturePolicy: children[0]!.createCapturePolicy });
+  const rejected = new ExecutionRecorder({ createCapturePolicy: children[1]!.createCapturePolicy });
+  assert.equal(first.captureDiscarded, false);
+  assert.equal(rejected.captureDiscarded, true);
+  assert.equal(parent.snapshot().captures, 1);
+  children[0]!.discard(first);
+  const next = new ExecutionRecorder({ createCapturePolicy: children[1]!.createCapturePolicy });
+  assert.equal(next.captureDiscarded, false);
+  children[1]!.discard(next);
+  assert.equal(parent.snapshot().captures, 0);
+});
+
+void test('encoded handoff reserves before receipt and keeps one lease through persistence', async () => {
+  const budget = new RecordingMemoryBudget({ bytes: 30_000, captures: 1 });
+  const serialized = 'original recording'.repeat(100);
+  const incoming = budget.reserveEncodedCapture(serialized.length, '2026-01-02T03:04:05Z');
+  const offered = budget.snapshot().estimatedBytes;
+  assert.ok(offered >= serialized.length * 4);
+  assert.throws(() => budget.reserveEncodedCapture(1, '2026-01-02T03:04:05Z'), RecordingMemoryCapacityError);
+  assert.throws(() => budget.acceptEncodedCapture(incoming, 'wrong'), /does not match/);
+  budget.acceptEncodedCapture(incoming, serialized);
+  assert.equal(Reflect.set(incoming, 'serialized', 'unaccounted replacement'), false);
+  assert.equal(Reflect.set(incoming, 'characters', 1), false);
+  assert.throws(() => budget.acceptEncodedCapture(incoming, serialized), /does not match/);
+  assert.equal(budget.retain(incoming, { project: 'snapshot' }), true);
+  assert.equal(budget.serialize(incoming, [{ project: 'snapshot', datasets: [] }]), serialized);
+  await assert.rejects(
+    budget.prepared(
+      [],
+      async () => {
+        assert.equal(budget.snapshot().captures, 1);
+        assert.ok(budget.snapshot().estimatedBytes >= serialized.length * 4);
+        throw new Error('persistence failed');
+      },
+      incoming,
+    ),
+    /persistence failed/,
+  );
+  budget.discard(incoming);
+  budget.discard(incoming);
+  assert.equal(budget.snapshot().estimatedBytes, 0);
+  assert.equal(budget.snapshot().captures, 0);
+  await assert.rejects(
+    budget.prepared([], async () => 'unreachable', incoming),
+    RecordingMemoryCapacityError,
+  );
+});
+
+void test('unclaimed and over-budget encoded transfers do not leak capacity', () => {
+  const budget = new RecordingMemoryBudget({ bytes: 4096 });
+  assert.throws(() => budget.reserveEncodedCapture(4096, '2026-01-02T03:04:05Z'), RecordingMemoryCapacityError);
+  assert.equal(budget.snapshot().captures, 0);
+  const abandoned = budget.reserveEncodedCapture(1, '2026-01-02T03:04:05Z');
+  assert.equal(budget.retain(abandoned, {}), false);
+  assert.equal(budget.snapshot().estimatedBytes, 0);
+  const queued = budget.reserveEncodedCapture(1, '2026-01-02T03:04:05Z');
+  budget.acceptEncodedCapture(queued, 'x');
+  assert.equal(budget.retain(queued, 'x'.repeat(4096)), false);
+  assert.equal(budget.snapshot().captures, 0);
+  assert.equal(budget.snapshot().estimatedBytes, 0);
+});
+
+void test('encoded persistence reserves the string and concurrent UTF-8 codec buffers before writing', async () => {
+  const budget = new RecordingMemoryBudget({ bytes: 20_000 });
+  const serialized = '漢'.repeat(1000);
+  const capture = budget.reserveEncodedCapture(serialized.length, '2026-01-02T03:04:05Z');
+  budget.acceptEncodedCapture(capture, serialized);
+  budget.serialize(capture);
+  try {
+    await budget.prepared(
+      [],
+      async () => {
+        // Original UTF-16 string plus decoded and encoded UTF-8 buffers can coexist.
+        assert.ok(budget.snapshot().estimatedBytes >= serialized.length * 2 + Buffer.byteLength(serialized) * 2);
+      },
+      capture,
+    );
+  } finally {
+    budget.discard(capture);
+  }
+  assert.equal(budget.snapshot().estimatedBytes, 0);
+
+  const tight = new RecordingMemoryBudget({ bytes: 6000 });
+  const limited = tight.reserveEncodedCapture(serialized.length, '2026-01-02T03:04:05Z');
+  tight.acceptEncodedCapture(limited, serialized);
+  tight.serialize(limited);
+  let wrote = false;
+  try {
+    await assert.rejects(
+      tight.prepared(
+        [],
+        async () => {
+          wrote = true;
+        },
+        limited,
+      ),
+      RecordingMemoryCapacityError,
+    );
+    assert.equal(wrote, false, 'Reject before allocating persistence buffers.');
+  } finally {
+    tight.discard(limited);
+  }
+  assert.equal(tight.snapshot().estimatedBytes, 0);
+});
+
 void test('native codec workspace shares the byte limit and is released after failure', async () => {
   const budget = new RecordingMemoryBudget({ bytes: 32 });
   await budget.workspace(24, async () => {

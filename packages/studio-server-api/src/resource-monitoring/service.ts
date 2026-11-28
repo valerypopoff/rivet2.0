@@ -6,7 +6,7 @@ import type {
 } from '@valerypopoff/rivet-studio-server-shared/resource-monitoring-types.js';
 import { RESOURCE_PERIODS, fillResourceHistory, resourceStatistics } from './history.js';
 import { RESOURCE_REPORT_MS, RESOURCE_SAMPLE_MS, RESOURCE_STALE_MS } from './sampler.js';
-import { RESOURCE_MAX_INSTANCES, RESOURCE_RETENTION_MS, ResourceMonitoringStore } from './store.js';
+import { RESOURCE_MAX_INSTANCES, RESOURCE_RETENTION_MS, type ResourceMonitoringStore } from './store.js';
 import { isInstallationIdentity } from '../installation-identity.js';
 
 const identifier = /^[a-zA-Z0-9_.-]{1,128}$/;
@@ -212,7 +212,15 @@ export class ResourceMonitoringHub {
           this.cache.set(period, { at: this.now(), data });
           return data;
         })
-        .catch(() => {
+        .catch((error: unknown) => {
+          const code = (error as { code?: unknown } | null)?.code;
+          try {
+            console.warn(
+              `[resource-monitoring] ${period} history read unavailable (${typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'history_read_failed'}).`,
+            );
+          } catch {
+            // Optional diagnostics cannot prevent the cached/live fallback.
+          }
           const data = cached
             ? {
                 ...cached.data,

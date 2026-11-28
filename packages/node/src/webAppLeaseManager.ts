@@ -5,6 +5,8 @@ export function createWebAppLeaseManager(options: {
   leaseDurationMs: number;
   leaseId: string;
   leaseRenewIntervalMs: number;
+  /** Synchronously fence local execution; do not wait for recovery or observers. */
+  onLeaseInvalidated(runId: string): void;
   onLeaseLost(runId: string, recoveredAsInterrupted: boolean): Promise<void> | void;
   recoverExpiredRuns(error: string): Promise<RivetWebAppStoredRun[]>;
   reportError(error: unknown): void;
@@ -25,14 +27,19 @@ export function createWebAppLeaseManager(options: {
         );
         if (disposed) return;
 
+        const lostRunIds = expectedRunIds.filter((runId) => !renewedRunIds.has(runId));
+        // A confirmed failed renewal fences execution before any further
+        // database work or terminal callback can delay cancellation.
+        for (const runId of lostRunIds) options.onLeaseInvalidated(runId);
+
         const interruptedRuns = await options.recoverExpiredRuns(
           'Web app action owner lease expired before completion.',
         );
         if (disposed) return;
 
         const interruptedRunIds = new Set(interruptedRuns.map((run) => run.runId));
-        for (const runId of expectedRunIds) {
-          if (!renewedRunIds.has(runId)) await options.onLeaseLost(runId, interruptedRunIds.has(runId));
+        for (const runId of lostRunIds) {
+          await options.onLeaseLost(runId, interruptedRunIds.has(runId));
         }
       } catch (error) {
         if (!disposed) options.reportError(error);

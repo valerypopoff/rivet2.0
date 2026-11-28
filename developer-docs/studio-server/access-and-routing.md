@@ -200,6 +200,26 @@ Those executor websocket responsibilities are separate from the dashboard/editor
 
 Newly rendered web-app pages use `${RIVET_PUBLISHED_APPS_BASE_PATH}/:slug/actions/ws` or `${RIVET_LATEST_APPS_BASE_PATH}/:slug/actions/ws`. The upstream client performs the protocol handshake, starts actions idempotently, streams `Report Progress` events, reconnects, resumes by durable sequence number, and can cancel an accepted run. The existing `POST .../actions/run` routes remain mounted for pages rendered by older Rivet builds; the generated client deliberately does not retry a WebSocket action through HTTP because that could duplicate side effects.
 
+A cancellation or expired ownership lease can make an action terminal before
+its JavaScript or asynchronous tail physically stops. The gateway acknowledges
+cancellation promptly but retains its local scope slot, published-execution
+permit and shutdown ownership until preparation, graph execution and terminal
+callbacks settle. Deferred recorder attachment and cleanup remain owned too.
+New actions may therefore receive the existing capacity rejection while cancelled
+non-cooperative work is still running. Disposal joins these tasks before downstream
+stores close; terminal outcomes do not authorize replay. Normal hosted server
+composition now runs authored graphs in the shared execution-process runtime;
+standalone Node callers retain their existing local processor. Process isolation
+does not replace this transport and physical-ownership contract.
+Concurrent disposal callers join one attempt. If persistence or cleanup fails,
+admission stays fenced and a later disposal call can retry; a rejected attempt
+must not permanently poison the server resource lifecycle.
+An unsuccessful lease renewal now signals cancellation before expired-run
+recovery or terminal callbacks can block. Explicit recovery likewise fences a
+recovered local execution before notifying its observers. The durable terminal
+event and physical settlement remain separate: signalling cancellation never
+releases the execution permit early.
+
 The wrapper authorizes an upgrade before resolving the project. It requires a same-origin `Origin` header even for `No gate` and trusted-client web apps, then applies the same UI-key or OAuth policy and per-app OAuth email allowlist as the HTML route. Its owner scope includes the route kind, app slug, pinned revision, and an HMAC-derived OAuth user key when OAuth is active. A socket can therefore resume or cancel only runs in its own authorization scope.
 
 If a public deployment puts another nginx, load balancer, or CDN in front of the wrapper proxy, that outer layer must preserve HTTP/1.1 WebSocket upgrades for the web-app route families. The outer proxy must also allow long-lived idle connections; Cloudflare deployments must have WebSockets enabled. When the wrapper works at `localhost` but web-app buttons reconnect forever through a public hostname, inspect this outer hop before changing API or web-app code.

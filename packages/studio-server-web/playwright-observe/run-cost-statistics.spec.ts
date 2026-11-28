@@ -25,19 +25,22 @@ const { WebSocket: DebuggerSocket } = createRequire(
 
 test('real bundle costs survive recording, failed background work and a statistics UI reload', async ({ page }) => {
   test.setTimeout(180_000);
-  const configured = process.env.RIVET_TEST_COST_PROVIDER_URL;
+  const configured = process.env.RIVET_TEST_COST_PROVIDER_URL?.trim() || undefined;
   if (configured) {
     const url = new URL(configured);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Cost fixture must remain local');
   }
   const provider = configured ? undefined : await listenTestServer(createCostProviderServer());
   const providerUrl = configured ?? provider!.baseUrl;
-  const reset = await page.request.post(`${providerUrl}/__reset`);
-  expect(reset.ok()).toBe(true);
-  const storage = await startRunCostStorage().catch(async (error) => {
+  let storage: Awaited<ReturnType<typeof startRunCostStorage>>;
+  try {
+    const reset = await page.request.post(`${providerUrl}/__reset`);
+    expect(reset.ok()).toBe(true);
+    storage = await startRunCostStorage();
+  } catch (error) {
     await provider?.close();
     throw error;
-  });
+  }
   const api = await startAsyncWorkflowProcess({ costProviderUrl: providerUrl, storage: storage.settings }).catch(
     async (error) => {
       await provider?.close();
@@ -295,6 +298,9 @@ test('real bundle costs survive recording, failed background work and a statisti
       observers.forEach(closeWebSocket);
       await observations?.catch(() => {}); // Settle owned waiters without replacing the primary failure.
     }
+  } catch (error) {
+    await test.info().attach('owned-api-log', { body: api.logs, contentType: 'text/plain' });
+    throw error;
   } finally {
     retiringRoutes = true;
     // Stop dashboard polling and settle intercepted requests before its API disappears.

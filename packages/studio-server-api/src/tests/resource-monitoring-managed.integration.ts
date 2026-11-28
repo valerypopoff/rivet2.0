@@ -21,6 +21,10 @@ const docker = (...args: string[]) =>
   }).trim();
 const name = `rivet-resource-${randomUUID()}`;
 const [port] = await allocateDistinctTestPorts(1);
+const measure = process.argv.includes('--measure');
+const measuredWorkers = Number(
+  process.argv.find((arg) => arg.startsWith('--workers='))?.slice('--workers='.length) ?? 2,
+);
 let pool: Pool | undefined;
 try {
   docker(
@@ -30,6 +34,7 @@ try {
     name,
     '--label',
     'rivet.dev/test=resource-monitoring',
+    ...(measure ? ['--cpus=2', '--memory=1g'] : []),
     '-p',
     `127.0.0.1:${port}:5432`,
     '-e',
@@ -56,7 +61,8 @@ try {
   }
   await migrateManagedWorkflowSchema(pool);
   await verifyManagedWorkflowSchema(pool);
-  const minute = Math.floor(Date.now() / 60000) * 60000,
+  // Put observations on both sides of a long-history chunk boundary.
+  const minute = Math.floor(Date.now() / (6 * 3600000)) * 6 * 3600000,
     now = minute + 25000;
   const make = (id: string, values: number[]): ResourceReport => ({
     identity: { installation: 'test/rivet', incarnation: id, name: id, source: 'cgroup-v2', role: 'execution' },
@@ -112,6 +118,10 @@ try {
   archived.buckets[0]!.samples[0]!.cpuMillicores = null;
   archived.buckets[0]!.samples[0]!.memoryBytes = 10_000_000;
   await store.write([archived]);
+  const prior = make('a', [200, 200, 200]);
+  prior.buckets[0]!.at -= 120000;
+  for (const sample of prior.buckets[0]!.samples) sample.at -= 120000;
+  await store.write([prior]);
   const archivedHistory = await store.history('1h', now);
   const summarized = archivedHistory.instances.find((i) => i.identity.incarnation === 'archived')!;
   assert.equal(summarized.memory.peak, 10_000_000, 'An initial gauge can be a peak without known time coverage');
@@ -122,6 +132,29 @@ try {
   assert.equal(mixedInterval.memoryBytes, 250 * 1024);
   assert.equal(controlTotal.cpu.average, summarized.cpu.average, 'One-session totals can match individual statistics');
   assert.equal(controlTotal.memory.average, summarized.memory.average);
+  const weekly = await store.history('7d', now);
+  for (const instance of archivedHistory.instances) {
+    const weeklyInstance = weekly.instances.find(
+      (item) => item.identity.incarnation === instance.identity.incarnation,
+    )!;
+    for (const field of ['cpu', 'memory', 'workingSet'] as const)
+      assert.deepEqual(weeklyInstance[field], instance[field]);
+    assert.deepEqual(weeklyInstance.latest, instance.latest);
+    assert.deepEqual(
+      weeklyInstance.points.filter((point) => point.memoryBytes !== null).map((point) => point.memoryBytes),
+      instance.points.filter((point) => point.memoryBytes !== null).map((point) => point.memoryBytes),
+    );
+  }
+  for (const total of archivedHistory.pools) {
+    const weeklyTotal = weekly.pools.find((item) => item.scope === total.scope && item.role === total.role)!;
+    assert.deepEqual(weeklyTotal.cpu, total.cpu);
+    assert.deepEqual(weeklyTotal.memory, total.memory);
+    assert.deepEqual(weeklyTotal.latest, total.latest);
+    assert.deepEqual(
+      weeklyTotal.points.filter((point) => point.memoryBytes !== null).map((point) => point.memoryBytes),
+      total.points.filter((point) => point.memoryBytes !== null).map((point) => point.memoryBytes),
+    );
+  }
   const invalidOnly = make('invalid-only', [999]);
   invalidOnly.identity.installation = 'test/invalid-only';
   invalidOnly.buckets[0]!.samples[0]!.durationMs = 0;
@@ -176,9 +209,94 @@ try {
     await blockedWrite;
   }
   await store.write([newer]);
+  const snapshotPool = new Pool({
+    connectionString: `postgresql://postgres@127.0.0.1:${port}/rivet_resources`,
+    connectionTimeoutMillis: 1000,
+    max: 1,
+  });
+  let changedDuringRead = false;
+  snapshotPool.on('connect', (client) => {
+    const query = client.query;
+    client.query = function (this: typeof client, ...args: unknown[]) {
+      const result = Reflect.apply(query, this, args);
+      const text = (args[0] as { text?: string })?.text;
+      if (!changedDuringRead && text?.startsWith('WITH selected AS MATERIALIZED')) {
+        changedDuringRead = true;
+        return (result as Promise<unknown>).then(async (rows) => {
+          const changed = make('b', [900, 900, 900]);
+          changed.buckets[0]!.revision = 5;
+          await store.write([changed]);
+          return rows;
+        });
+      }
+      return result;
+    } as typeof query;
+  });
+  try {
+    const snapshot = await new ResourceMonitoringStore(snapshotPool, 'test/rivet').history('7d', now);
+    assert.equal(changedDuringRead, true, 'The concurrent write must commit between history batches');
+    assert.equal(snapshot.instances.find((item) => item.identity.incarnation === 'b')!.cpu.average, 400);
+    assert.equal(
+      (await store.history('1h', now)).instances.find((item) => item.identity.incarnation === 'b')!.cpu.average,
+      900,
+    );
+  } finally {
+    await snapshotPool.end();
+  }
+  const capacityStore = new ResourceMonitoringStore(pool, 'test/capacity');
+  const capacityReports = Array.from({ length: 65 }, (_, index) => {
+    const value = make(`capacity-${String(index).padStart(3, '0')}`, [index + 1, index + 1]);
+    value.identity.installation = 'test/capacity';
+    value.identity.role = index % 2 === 0 ? 'control' : 'execution';
+    value.identity.source = index % 4 < 2 ? 'cgroup-v2' : 'node-process';
+    return value;
+  });
+  for (let index = 0; index < capacityReports.length; index += 32)
+    await capacityStore.write(capacityReports.slice(index, index + 32));
+  const capacityHistory = await capacityStore.history('7d', now);
+  assert.equal(capacityHistory.instances.length, 64, 'The session limit is global across batches and pools');
+  assert.equal(capacityHistory.omittedInstances, 1, 'Repeated batch omission counts must not be summed');
+  assert.equal(capacityHistory.pools.length, 4, 'Both roles and both measurement scopes remain separate');
+  assert.ok(!capacityHistory.instances.some((item) => item.identity.incarnation === 'capacity-064'));
+  const transitionStore = new ResourceMonitoringStore(pool, 'test/transitions');
+  const ending = make('ending', [100, 200, 900]);
+  ending.identity.installation = 'test/transitions';
+  ending.buckets[0]!.at -= 60000;
+  ending.buckets[0]!.samples.forEach((sample, index) => {
+    sample.at = minute - 11000 + index * 5000;
+  });
+  const starting = make('starting', [400, 500, 600]);
+  starting.identity.installation = 'test/transitions';
+  starting.buckets[0]!.samples.forEach((sample, index) => {
+    sample.at = minute + index * 5000;
+  });
+  starting.buckets[0]!.samples[0]!.durationMs = 0;
+  await transitionStore.write([ending, starting]);
+  const transitionHour = await transitionStore.history('1h', now);
+  const transitionWeek = await transitionStore.history('7d', now);
+  assert.deepEqual(transitionWeek.pools[0]!.cpu, transitionHour.pools[0]!.cpu);
+  assert.equal(transitionWeek.pools[0]!.cpu.average, 350);
+  assert.equal(
+    transitionWeek.pools[0]!.cpu.peak,
+    600,
+    'A session starting exactly at the next batch boundary still makes the previous raw slot incomplete',
+  );
+  assert.equal(transitionWeek.pools[0]!.cpu.coverageMs, 20000);
+  const terminal = make('terminal', [777]);
+  terminal.identity.installation = 'test/terminal';
+  terminal.buckets[0]!.samples[0]!.at = minute;
+  const terminalStore = new ResourceMonitoringStore(pool, 'test/terminal');
+  await terminalStore.write([terminal]);
+  const terminalWeek = await terminalStore.history('7d', now);
+  assert.equal(
+    terminalWeek.pools[0]!.cpu.peak,
+    777,
+    'A session ending exactly at the batch start remains a member of that raw slot',
+  );
+  assert.equal(terminalWeek.pools[0]!.latest!.complete, true);
   const times: Record<string, number> = {};
-  if (process.argv.includes('--measure')) {
-    const workers = Number(process.argv.find((arg) => arg.startsWith('--workers='))?.slice('--workers='.length) ?? 2);
+  if (measure) {
+    const workers = measuredWorkers;
     assert.ok(Number.isInteger(workers) && workers >= 2 && workers <= 16, 'Use --workers=2..16 for the local fixture');
     await pool.query(
       `INSERT INTO resource_monitoring_instances
@@ -199,7 +317,7 @@ try {
         CASE WHEN owner='a' THEN $3::jsonb ELSE $4::jsonb END
       FROM generate_series(1,10080) n CROSS JOIN
         (SELECT CASE WHEN x=1 THEN 'a' WHEN x=2 THEN 'b' ELSE 'worker-'||x END AS owner FROM generate_series(1,$2::int) x) v
-      ON CONFLICT(installation,incarnation,bucket_at) DO UPDATE SET samples=EXCLUDED.samples,revision=EXCLUDED.revision`,
+      ON CONFLICT(installation,incarnation,bucket_at) DO UPDATE SET samples=EXCLUDED.samples,revision=EXCLUDED.revision,summary=EXCLUDED.summary`,
       [
         minute,
         workers,
@@ -217,9 +335,43 @@ try {
         ),
       ],
     );
-    await pool.query("UPDATE resource_monitoring_instances SET first_at=$1 WHERE installation='test/rivet'", [
-      minute - 10080 * 60000,
-    ]);
+    await pool.query(
+      "UPDATE resource_monitoring_instances SET role='control' WHERE installation='test/rivet' AND incarnation='a'",
+    );
+    // Keep the same concurrent reporters but rotate their process identities.
+    // Real histories contain restarts; a single lifetime per worker hides the
+    // cost of repeatedly scanning unrelated historical sessions.
+    const owners = Array.from({ length: workers }, (_, index) =>
+      index === 0 ? 'a' : index === 1 ? 'b' : `worker-${index + 1}`,
+    );
+    const epochMs = 60 * 3600000;
+    await pool.query(
+      `WITH epochs AS (
+      SELECT installation,incarnation AS old_id,
+        incarnation||'-epoch-'||floor(($1::bigint-bucket_at)/$2::numeric)::text AS incarnation,
+        min(bucket_at) AS first_bucket,max(bucket_at) AS last_bucket
+      FROM resource_monitoring_minutes WHERE installation='test/rivet' AND incarnation=ANY($3::text[])
+      GROUP BY 1,2,3
+    ) INSERT INTO resource_monitoring_instances
+      SELECT e.installation,e.incarnation,i.role,i.name,i.source,i.allocation,
+        (first_b.samples->0->>'at')::bigint,
+        (last_b.samples->(jsonb_array_length(last_b.samples)-1)->>'at')::bigint,
+        last_b.samples->(jsonb_array_length(last_b.samples)-1),i.dropped_samples
+      FROM epochs e JOIN resource_monitoring_instances i ON i.installation=e.installation AND i.incarnation=e.old_id
+      JOIN resource_monitoring_minutes first_b ON first_b.installation=e.installation AND first_b.incarnation=e.old_id AND first_b.bucket_at=e.first_bucket
+      JOIN resource_monitoring_minutes last_b ON last_b.installation=e.installation AND last_b.incarnation=e.old_id AND last_b.bucket_at=e.last_bucket`,
+      [minute, epochMs, owners],
+    );
+    await pool.query(
+      `UPDATE resource_monitoring_minutes
+      SET incarnation=incarnation||'-epoch-'||floor(($1::bigint-bucket_at)/$2::numeric)::text
+      WHERE installation='test/rivet' AND incarnation=ANY($3::text[])`,
+      [minute, epochMs, owners],
+    );
+    await pool.query(
+      "DELETE FROM resource_monitoring_instances WHERE installation='test/rivet' AND incarnation=ANY($1::text[])",
+      [owners],
+    );
   }
   for (const period of ['1h', '24h', '7d'] as const) {
     const start = performance.now();
@@ -227,6 +379,18 @@ try {
     times[period] = performance.now() - start;
     assert.ok(view.instances.every((i) => i.points.length <= 338));
     assert.ok(JSON.stringify(view).length < 5 * 1024 * 1024, 'Historical response exceeded its bounded budget');
+    if (measure && period === '7d') {
+      assert.equal(
+        view.instances.length,
+        measuredWorkers * 3 + 1,
+        'The full-week fixture retains all restarted sessions',
+      );
+      assert.equal(view.pools.length, 2);
+      for (const total of view.pools) {
+        assert.ok(total.cpu.coverageMs > 6 * 86400000, `${total.role} CPU totals must cover the week`);
+        assert.ok(total.memory.coverageMs > 6 * 86400000, `${total.role} RAM totals must cover the week`);
+      }
+    }
   }
   console.log(
     JSON.stringify({
