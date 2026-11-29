@@ -1,9 +1,6 @@
-import {
-  deserializeDatasets,
-  deserializeProject,
-  validateUiGraphActionBindings,
-  type GraphId,
-} from '@valerypopoff/rivet2-node';
+import { deserializeDatasets, deserializeProject } from '@valerypopoff/rivet2-core/serialization';
+import { validateUiGraphActionBindings } from '@valerypopoff/rivet2-core/project-references';
+import type { GraphId } from '@valerypopoff/rivet2-node';
 import { listEndpointGraphCalls } from './endpoint-release-graphs.js';
 import { badRequest } from '../../utils/httpError.js';
 

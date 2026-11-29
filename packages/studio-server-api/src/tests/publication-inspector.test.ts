@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
+import { execFileSync } from 'node:child_process';
 import { serializeProject, TextNodeImpl, type GraphId, type ProjectId } from '@valerypopoff/rivet2-node';
 import {
   acquirePublicationInspector,
@@ -9,6 +10,7 @@ import {
   queuedPublicationCommand,
 } from '../routes/workflows/publication-inspector.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
+import { runtimeTestEntry } from './helpers/runtime-test-entry.js';
 
 const contents = () =>
   serializeProject({
@@ -22,6 +24,31 @@ const contents = () =>
     },
   }) as string;
 const deferred = () => createDeferred<void>();
+
+void test('compiled publication inspection loads without execution or provider SDKs', () => {
+  const output = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+      import { registerHooks } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      const blocked = new Set(['@valerypopoff/rivet2-node', '@valerypopoff/rivet2-core', 'openai', '@anthropic-ai/sdk', '@google/genai']);
+      registerHooks({ resolve(specifier, context, next) {
+        if (blocked.has(specifier)) throw new Error('Publication inspection loaded runtime SDK: ' + specifier);
+        return next(specifier, context);
+      }});
+      const { inspectPublicationContents } = await import(pathToFileURL(process.argv[1]).href);
+      console.log(JSON.stringify(inspectPublicationContents(process.argv[2])));
+    `,
+      runtimeTestEntry('routes/workflows/publication-inspection.js', 'prebuilt')[0]!,
+      contents(),
+    ],
+    { encoding: 'utf8', timeout: 15_000 },
+  );
+  assert.equal(JSON.parse(output).metadata.id, 'project');
+});
 
 void test('inspection rejects canceled work, bounds its queue, and recovers after worker retirement', async (t) => {
   const firstOwner = acquirePublicationInspector();

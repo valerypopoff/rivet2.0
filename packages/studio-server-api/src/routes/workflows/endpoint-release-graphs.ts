@@ -1,18 +1,20 @@
 import {
   compileDataBusTopology,
   DELEGATE_TOOL_CALL_INPUT_ID,
-  deserializeDatasets,
   inspectNodePrefabInstance,
   resolveNodePrefabInstances,
   resolveToolContinuationConnections,
-  type ChartNode,
-  type DelegateFunctionCallNode,
-  type GraphId,
-  type GraphReferenceNode,
-  type LLMChatV2NodeData,
-  type NodeConnection,
-  type NodeId,
-  type Project,
+} from '@valerypopoff/rivet2-core/project-references';
+import { deserializeDatasets } from '@valerypopoff/rivet2-core/serialization';
+import type {
+  ChartNode,
+  DelegateFunctionCallNode,
+  GraphId,
+  GraphReferenceNode,
+  LLMChatV2NodeData,
+  NodeConnection,
+  NodeId,
+  Project,
 } from '@valerypopoff/rivet2-node';
 import { badRequest, conflict, createHttpError } from '../../utils/httpError.js';
 

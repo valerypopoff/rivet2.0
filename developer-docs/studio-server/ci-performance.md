@@ -27,6 +27,26 @@ fixture. All 13 change-policy cases pass without weakening shallow-history,
 missing-object or exact-commit assertions. This is a fixture portability repair,
 not a claim of faster hosted workflows.
 
+The first connection-map push also exposed a stale exact-menu expectation in
+the Bundle Merge browser suite: the implemented **Project connections** action
+was missing from its expected Bundle actions list. The regression now includes
+that item in its actual position, retaining the complete menu order, separators
+and both source/destination bundle checks.
+
+That run also reproduced the 45-second API-fixture startup failure in API shard
+2 and editor shards 1, 3 and 5. Local startup phase receipts showed the fixture spending
+time in publication preparation before starting the actual API. The publication
+parser and graph-call inspector imported the full Node SDK even though their
+operations are pure. They now import the same authoritative functions through
+Core's lightweight serialization/reference entrypoints. A subprocess regression
+forbids loading the root execution SDK or provider SDKs during compiled publication
+inspection. Library, Data Bus, continuation, graph and dataset checks are retained.
+
+One local cold-import comparison fell from 5,904 ms to 1,240 ms. This is diagnostic
+evidence, not a hosted startup or endpoint-performance qualification. The fixture
+now reports its startup phase on timeout; its 45-second deadline, runtime worker
+counts, native process ownership and all production safeguards remain unchanged.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source

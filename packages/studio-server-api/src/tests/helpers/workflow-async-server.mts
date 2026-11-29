@@ -11,6 +11,10 @@ if (!process.send || !process.env.RIVET_ASYNC_TEST_ROOT) throw new Error('Requir
 // create storage or child processes after their fixture owner has gone away.
 if (!process.connected) process.exit(0);
 const root = process.env.RIVET_ASYNC_TEST_ROOT;
+const startupBegan = performance.now();
+const startupPhase = (phase: string) =>
+  console.log(`[async-test-startup] ${phase} after ${Math.round(performance.now() - startupBegan)}ms`);
+startupPhase('configure settings');
 const endpointName = process.env.RIVET_ASYNC_TEST_ENDPOINT_NAME || 'async-acceptance';
 await fs.mkdir(path.join(root, 'app', 'settings'), { recursive: true });
 await fs.mkdir(path.join(root, 'workflows'), { recursive: true });
@@ -31,8 +35,11 @@ const storage = await import('../../routes/workflows/storage-backend.js');
 const rivet = await import('@valerypopoff/rivet2-node');
 const { ManagedRecordingEvidence } = await import('../../routes/workflows/managed/recording-evidence.js');
 const canShareReplayProject = ManagedRecordingEvidence.prototype.canShareReplayProject;
+startupPhase('initialize settings repositories');
 await settings.initializeAppSettingsRepositories();
+startupPhase('initialize workflow storage');
 await storage.initializeWorkflowStorage();
+startupPhase('prepare fixture project');
 if (process.env.RIVET_ASYNC_TEST_BENCHMARK === 'true') {
   const { writeRunRecordingsSettings } = await import('../../routes/workflows/recordings-config.js');
   await writeRunRecordingsSettings({
@@ -158,6 +165,7 @@ if (!resume) {
   if (typeof contents !== 'string') throw new Error('Expected serialized project');
   await storage.saveHostedProject({ projectPath: created.absolutePath, contents, datasetsContents: null });
   const reviewed = await storage.listWorkflowProjectWebAppsWithBackend(created.relativePath);
+  startupPhase('publish fixture endpoint');
   await storage.executeWorkflowPublicationCommandWithBackend({
     kind: 'publish-endpoint',
     relativePath: created.relativePath,
@@ -179,6 +187,7 @@ if (process.env.RIVET_ASYNC_TEST_FAILURE === 'serialization') {
     return send.call(this, body);
   };
 }
+startupPhase('start API');
 await import('../../server.js');
 const baseUrl = `http://127.0.0.1:${process.env.PORT}`;
 for (let attempt = 0; ; attempt++) {
@@ -188,6 +197,7 @@ for (let attempt = 0; ; attempt++) {
   if (attempt === 300) throw new Error('Test API did not become ready');
   await delay(100);
 }
+startupPhase('API ready');
 let hostedSubgraphFixture: Awaited<ReturnType<typeof seedHostedSubgraphFixture>> | undefined;
 const benchmarkHelpers = process.env.RIVET_ASYNC_TEST_BENCHMARK_HELPER
   ? await import(process.env.RIVET_ASYNC_TEST_BENCHMARK_HELPER)

@@ -1148,6 +1148,7 @@ test('bundle menus separate creation actions and group bundle operations', async
         ),
     ).toEqual([
       'Download bundle',
+      'Project connections',
       'Duplicate bundle',
       'Convert to ordinary folder',
       'separator',
