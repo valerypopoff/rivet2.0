@@ -1437,24 +1437,52 @@ test.describe('Workflow library layout', () => {
     expect(Math.abs(statusDotBox!.y + statusDotBox!.height / 2 - (sidebarBox!.y + 18.5))).toBeLessThan(2);
   });
 
-  test('renders publication states with separate Settings and reference-details actions', async ({ page }) => {
+  test('renders publication states with separate Settings and reference-details actions', async ({
+    page,
+  }, testInfo) => {
     const cases = [
-      { key: 'local', own: 'unpublished_changes', text: 'Unpublished changes', tone: 'unpublished_changes', refs: 0 },
+      {
+        key: 'local',
+        own: 'unpublished_changes',
+        text: 'Unpublished changes and contributes to published',
+        tone: 'unpublished_changes',
+        refs: 0,
+      },
       {
         key: 'references',
         own: 'published',
-        text: 'Unpublished changes in 3 referenced projects',
+        text: 'Unpublished changes in 3 referenced projects and contributes to published',
         tone: 'unpublished_changes',
         refs: 3,
       },
       {
         key: 'both',
         own: 'unpublished_changes',
-        text: 'Unpublished changes here and in 3 referenced projects',
+        text: 'Unpublished changes here and in 3 referenced projects and contributes to published',
         tone: 'unpublished_changes',
         refs: 3,
       },
-      { key: 'published', own: 'published', text: 'Published', tone: 'published', refs: 0 },
+      {
+        key: 'published',
+        own: 'published',
+        text: 'Published and contributes to published',
+        tone: 'published',
+        refs: 0,
+      },
+      {
+        key: 'published-changed-contributor',
+        own: 'published',
+        text: 'Published and contributes to unpublished changes',
+        tone: 'published',
+        refs: 0,
+      },
+      {
+        key: 'both-changed-contributor',
+        own: 'unpublished_changes',
+        text: 'Unpublished changes here and in 3 referenced projects and contributes to unpublished changes',
+        tone: 'unpublished_changes',
+        refs: 3,
+      },
       { key: 'contributor', own: 'unpublished', text: 'Contributes to published', tone: 'published', refs: 0 },
       {
         key: 'changed-contributor',
@@ -1475,6 +1503,7 @@ test.describe('Workflow library layout', () => {
       project.revisionId = 'revision-1';
       project.settings.publicationVersion = '0';
       project.settings.endpointName = `${key}-endpoint`;
+      project.bundleId = 'summary-bundle';
       return project;
     };
     const projects = cases.map((item) => makeProject(item.key, item.own));
@@ -1491,6 +1520,7 @@ test.describe('Workflow library layout', () => {
     ];
     const owner = makeProject('owner', 'published');
     const appOwner = makeProject('app-owner', 'unpublished');
+    appOwner.bundleId = 'external-bundle';
     for (const project of [owner, appOwner]) {
       project.settings.publishedWebApps = [
         {
@@ -1526,12 +1556,16 @@ test.describe('Workflow library layout', () => {
         unavailable: false,
       },
       ...cases
-        .filter((item) => ['published', 'references', 'both'].includes(item.key))
+        .filter((item) =>
+          ['published', 'references', 'both', 'published-changed-contributor', 'both-changed-contributor'].includes(
+            item.key,
+          ),
+        )
         .map((item) => ({
           projectId: `summary-${item.key}`,
           name: `Summary ${item.key}`,
           relativePath: `${item.key}.rivet-project`,
-          changed: false,
+          changed: item.key.endsWith('changed-contributor'),
           unavailable: false,
         })),
     ];
@@ -1539,6 +1573,7 @@ test.describe('Workflow library layout', () => {
     await installProjectSettingsRoutes(page, projects, trackers);
     let referenceOverviewComplete = true;
     let ownerReferencesComplete = true;
+    let savedReferencesAvailable = true;
     await installProjectWebAppsRoute(page, projects, {
       [local.relativePath]: [
         {
@@ -1558,18 +1593,23 @@ test.describe('Workflow library layout', () => {
           complete: referenceOverviewComplete && ownerReferencesComplete,
           publicationsComplete: referenceOverviewComplete,
           bundles: [],
-          savedProjects: cases.map((item) => ({
-            projectId: `summary-${item.key}`,
-            revisionId: 'revision-1',
-            complete: true,
-            projects: (item.key === 'contributor' ? [] : item.key === 'unpublished' ? [owner] : [owner, appOwner]).map(
-              (target) => ({
-                projectId: target.projectMetadataId,
-                name: target.name,
-                relativePath: target.relativePath,
-              }),
-            ),
-          })),
+          savedProjects: savedReferencesAvailable
+            ? cases.map((item) => ({
+                projectId: `summary-${item.key}`,
+                revisionId: 'revision-1',
+                complete: true,
+                projects: (item.key === 'contributor'
+                  ? []
+                  : item.key === 'unpublished'
+                    ? [owner]
+                    : [owner, appOwner]
+                ).map((target) => ({
+                  projectId: target.projectMetadataId,
+                  name: target.name,
+                  relativePath: target.relativePath,
+                })),
+              }))
+            : undefined,
           endpoints: [
             ...cases
               .filter((item) => item.own !== 'unpublished')
@@ -1624,6 +1664,23 @@ test.describe('Workflow library layout', () => {
       const strip = summary.locator('.project-summary-settings-strip');
       const settingsButton = strip.getByRole('button', { name: 'Settings', exact: true });
       await expect(summary.locator('.project-summary-status-text')).toHaveText(item.text);
+      await expect(settingsButton).toHaveAccessibleDescription(item.text);
+      expect(
+        await strip.evaluate((element) => {
+          const text = element.querySelector('.project-summary-status-text')!;
+          const gear = element.querySelector('.project-summary-settings-icon')!;
+          return (
+            text.scrollWidth <= text.clientWidth + 1 &&
+            text.getBoundingClientRect().right <= gear.getBoundingClientRect().left
+          );
+        }),
+      ).toBe(true);
+      if (item.key === 'both-changed-contributor') {
+        await strip.screenshot({ path: testInfo.outputPath('combined-status-header.png') });
+      }
+      await expect(summary.locator('.active-project-details')).not.toContainText(/Contributes to (?:un)?published/);
+      await expect(summary.locator('.project-summary-relationship-links')).toHaveCSS('border-top-width', '1px');
+      await expect(summary.locator('.project-summary-relationship-links')).toHaveCSS('border-top-style', 'solid');
       const menu = page.getByRole('menu', { name: `Actions for Summary ${item.key}`, exact: true });
       await expect(menu).toHaveCSS('width', '274px');
       await expect(settingsButton).toHaveAttribute('title', 'Project settings');
@@ -1659,9 +1716,15 @@ test.describe('Workflow library layout', () => {
         await contributionLink.click();
         await expect(menu).toBeHidden();
         const details = page.getByTestId('workflow-reference-details-modal');
-        await expect(
-          details.getByText(`Summary ${item.key} contributes to these projects`, { exact: true }),
-        ).toBeVisible();
+        await expect(details.getByText(`Summary ${item.key}: project relationships`, { exact: true })).toBeVisible();
+        const switcher = details.getByRole('group', { name: 'Project relationships', exact: true });
+        const contributesOption = switcher.getByRole('button', { name: `Contributes to ${count}`, exact: true });
+        const referencesOption = switcher.getByRole('button', {
+          name: `References ${item.key === 'contributor' ? 0 : 2}`,
+          exact: true,
+        });
+        await expect(contributesOption).toHaveAttribute('aria-pressed', 'true');
+        await expect(referencesOption).toHaveAttribute('aria-pressed', 'false');
         await expect(details.locator('.workflow-reference-details-title')).toHaveCSS('white-space', 'normal');
         await expect(
           details.getByText('Some publication references could not be verified. This list may be incomplete.'),
@@ -1670,6 +1733,30 @@ test.describe('Workflow library layout', () => {
           count === 1 ? [owner.name] : [appOwner.name, owner.name],
         );
         await expect(details).not.toContainText('.rivet-project');
+        if (item.key === 'local' || item.key === 'contributor') {
+          await referencesOption.click();
+          await expect(referencesOption).toHaveAttribute('aria-pressed', 'true');
+          await expect(contributesOption).toHaveAttribute('aria-pressed', 'false');
+          if (item.key === 'contributor') {
+            await expect(details.getByText('No referenced projects.', { exact: true })).toBeVisible();
+          } else {
+            await expect(details.locator('.workflow-changed-reference-group h3')).toHaveText([
+              'In the same bundle',
+              'External references',
+            ]);
+            await expect(details.locator('.workflow-reference-project-heading h4')).toHaveText([
+              owner.name,
+              appOwner.name,
+            ]);
+            await details.screenshot({ path: testInfo.outputPath('project-relationships.png') });
+          }
+          await contributesOption.focus();
+          await contributesOption.press('Enter');
+          await expect(contributesOption).toHaveAttribute('aria-pressed', 'true');
+          await expect(details.locator('.workflow-reference-project-heading h4')).toHaveText(
+            count === 1 ? [owner.name] : [appOwner.name, owner.name],
+          );
+        }
         await details.getByRole('button', { name: 'Close reference details' }).click();
       } else await expect(contributionLink).toHaveCount(0);
       await openProjectContextMenu(page, `Summary ${item.key}`);
@@ -1687,12 +1774,33 @@ test.describe('Workflow library layout', () => {
         );
         await outgoingLink.click();
         const details = page.getByTestId('workflow-reference-details-modal');
-        await expect(details.getByText(`Summary ${item.key} references these projects`, { exact: true })).toBeVisible();
+        await expect(details.getByText(`Summary ${item.key}: project relationships`, { exact: true })).toBeVisible();
+        const switcher = details.getByRole('group', { name: 'Project relationships', exact: true });
+        await expect(switcher.getByRole('button', { name: `References ${count}`, exact: true })).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        );
+        const contributesOption = switcher.getByRole('button', {
+          name: `Contributes to ${item.key === 'unpublished' ? 0 : 2}`,
+          exact: true,
+        });
+        await expect(contributesOption).toHaveAttribute('aria-pressed', 'false');
+        const groups = details.locator('.workflow-changed-reference-group');
+        await expect(groups.locator('h3')).toHaveText(
+          count === 1 ? ['In the same bundle'] : ['In the same bundle', 'External references'],
+        );
         await expect(details.locator('.workflow-reference-project-heading h4')).toHaveText(
-          count === 1 ? [owner.name] : [appOwner.name, owner.name],
+          count === 1 ? [owner.name] : [owner.name, appOwner.name],
         );
         await expect(details.getByRole('button', { name: 'Open project', exact: true })).toHaveCount(count);
         await expect(details).not.toContainText('.rivet-project');
+        if (item.key === 'unpublished') {
+          await contributesOption.click();
+          await expect(
+            details.getByText('No published projects are currently known to use this project.', { exact: true }),
+          ).toBeVisible();
+          await expect(details.locator('.workflow-project-bundle-card')).toHaveCount(0);
+        }
         await details.getByRole('button', { name: 'Close reference details' }).click();
       }
     }
@@ -1732,7 +1840,9 @@ test.describe('Workflow library layout', () => {
       page.frameLocator('iframe.dashboard-editor-frame').locator('.projects-container .project.active:not(.opening)'),
     ).toContainText(appOwner.fileName.replace(/\.rivet-project$/i, ''));
     await openProjectContextMenu(page, local.name);
-    await summary.locator('.project-summary-settings-strip').click({ position: { x: 3, y: 3 } });
+    const wrappedStrip = summary.locator('.project-summary-settings-strip');
+    const wrappedStripBox = await wrappedStrip.boundingBox();
+    await wrappedStrip.click({ position: { x: 20, y: wrappedStripBox!.height - 9 } });
     const settings = page.getByTestId('workflow-project-settings-modal');
     await expect(settings.locator('.project-settings-modal-title')).toHaveText('local');
     await settings.getByRole('button', { name: 'Close project settings' }).click();
@@ -1781,6 +1891,47 @@ test.describe('Workflow library layout', () => {
       appOwner.name,
       owner.name,
     ]);
+    await contributionDetails.getByRole('button', { name: 'Close reference details' }).click();
+    savedReferencesAvailable = false;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, 'Summary changed-contributor');
+    await summary.getByRole('button', { name: 'Contributes to 2 projects', exact: true }).click();
+    await contributionDetails.getByRole('button', { name: 'References unavailable', exact: true }).click();
+    await expect(contributionDetails.getByRole('status')).toHaveText('Saved project references are unavailable.');
+    await expect(contributionDetails.getByText('No referenced projects.', { exact: true })).toHaveCount(0);
+    await expect(contributionDetails.locator('.workflow-project-bundle-card')).toHaveCount(0);
+    savedReferencesAvailable = true;
+    referenceOverviewComplete = true;
+    ownerReferencesComplete = true;
+    const refreshedProject = projects.find((project) => project.id === 'summary-changed-contributor')!;
+    refreshedProject.name = 'Refreshed relationship project';
+    await page.evaluate((path) => {
+      const editor = document.querySelector<HTMLIFrameElement>('.dashboard-editor-frame')!;
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'project-saved', path },
+          origin: location.origin,
+          source: editor.contentWindow,
+        }),
+      );
+    }, refreshedProject.absolutePath);
+    await expect(contributionDetails.locator('.workflow-reference-details-title')).toHaveText(
+      'Refreshed relationship project: project relationships',
+    );
+    await expect(contributionDetails.getByRole('button', { name: 'References 2', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(contributionDetails.getByRole('button', { name: 'Contributes to 2', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(contributionDetails.locator('.workflow-reference-project-heading h4')).toHaveText([
+      owner.name,
+      appOwner.name,
+    ]);
+    await expect(contributionDetails.getByRole('status')).toHaveCount(0);
     await contributionDetails.getByRole('button', { name: 'Close reference details' }).click();
   });
 

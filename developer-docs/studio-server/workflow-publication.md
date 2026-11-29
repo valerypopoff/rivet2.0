@@ -1031,8 +1031,14 @@ own endpoint shows the contribution pill in place of **Unpublished**; the endpoi
 note and Publish controls still reflect its unpublished endpoint. When a project
 also has its own endpoint publication, both statuses remain visible. Contribution
 statuses do not change publication eligibility or access checks. In the context
-menu, contribution-only summaries use an outlined strip and body, while projects
-with their own publication retain a secondary contribution line. The project name uses
+menu, contribution-only summaries use an outlined strip and body. Projects with
+their own publication combine both statuses in the header, with the publication
+first: **Published and contributes to published**, or **Unpublished changes here
+and in 3 referenced projects and contributes to unpublished changes**, for example.
+The publication status controls the header and body colors even when the
+contribution status differs. Wrapped headers retain the full **Settings** click
+target and accessible status description; the referenced-project count remains
+an independent link to **Changes in referenced projects**. The project name uses
 the same color as its hollow circle. The editor tracks unsaved work for
 the Save controls and the publish review guard. Saving a selected dependency
 refreshes the reference overview even when the caller's saved revision stays
@@ -1056,10 +1062,14 @@ Every project context-menu summary can show **Contributes to N projects** and
 **References N projects**, in that order below its name and any API/APP lines.
 Each link is hidden when its count is zero, regardless of the project's status.
 They look like ordinary text, with an underline on hover or keyboard focus.
-A divider separates them from existing API/APP rows; projects without those
-rows need no divider. The contribution link opens
-**`<project name>` contributes to these projects**, using the current project name and wrapping long
-headings. It lists published projects that depend on it, directly or through other
+A divider sits above every nonempty relationship block, including projects
+without API/APP rows. Both links open **`<project name>`: project relationships**
+with the matching **Contributes to N / References N** option selected. The
+switcher changes the list in the same modal without fetching again. Zero-count
+options remain selectable; missing reference data is shown as unavailable rather
+than as zero. Refreshing reference data or the project name keeps the selected
+view. The title uses the current project name and wraps long headings.
+The **Contributes to N** view lists published projects that depend on it, directly or through other
 referenced projects. Each project appears once, even when both its
 endpoint and several web apps use the dependency. The list uses current project
 names and paths without the project-file extension, and offers **Open project**.
@@ -1078,9 +1088,11 @@ that reverse list. Other unverified callers, truncated publication inventories
 and older incomplete responses still produce the warning. This distinction does
 not relax the caller's own dependency or release-verification warning.
 
-**References N projects** opens **`<project name>` references these projects**.
-It lists distinct direct references in Saved latest, including unpublished work;
-indirect dependencies and a publication's older captured references do not add
+The **References N** view lists distinct direct references in Saved latest, including unpublished work
+and projects in the same bundle. The count includes both **In the same bundle** and
+**External references**, which appear as separate groups in the modal. Grouping
+uses current bundle identities; it does not remove same-bundle projects from the count.
+Indirect dependencies and a publication's older captured references do not add
 to this count. It reuses the project list/open action and omits the file extension
 from displayed paths. The reference overview carries bounded advisory metadata
 from current revision indexes, without reading project bodies or changing the
@@ -1090,6 +1102,8 @@ status, contribution semantics and access checks remain authoritative as before.
 The metadata read is capped at 1,000 source projects and 12 MiB of summaries
 within the overview's existing read-only transaction and statement deadline.
 Missing or incomplete summaries never become an asserted zero-reference result.
+The focused `check:project-publication` command includes the relationships modal
+and summary components, using the same SVG component types as the Vite build.
 
 For example, a saved project containing a missing library-node definition has
 incomplete project-wide reference metadata. If that project is already a
@@ -1197,7 +1211,7 @@ A missing saved revision keeps the member in its bundle and marks coverage
 incomplete. A published project whose dependency check is unavailable displays
 **Dependencies unverified**. When Update can capture a legacy endpoint, the
 status instead prompts the developer to update it. The changed-projects dialog
-groups current bundle members under **In this bundle** and lists other targets
+groups current bundle members under **In the same bundle** and lists other targets
 under **External references**. It shows the active revision and saved selection
 for each selector and updates when the saved status changes. Backfill can
 rebuild current-format summaries with a damaged identity or missing or
@@ -1236,6 +1250,55 @@ The history is keyed by the stable workflow/project ID, not the display name, so
 For projects that were already published before the history feature existed, the API exposes the current published snapshot/revision as a single legacy history entry when the stored published pointer still exists. If the user publishes again, the API first backfills that legacy entry where possible, then writes the new version entry, so the previous current publish is not lost from history. New publish events use explicit history metadata/version rows.
 
 Unpublishing clears the current published pointer but keeps history rows/snapshots. Deleting a project removes the project's history along with the live project, sidecars, and recording history.
+
+### Bundle project connections
+
+**Bundle actions → Project connections** opens a clustered map of Saved latest
+references. It includes every bundle member, including isolated projects, and
+the connected external projects in both directions. Arrows point from the
+referencing project to the referenced project. These are declared saved
+references, not a trace of a particular execution or a frozen publication.
+
+Separate labeled outlines identify **Bundle projects** and **External projects**;
+each project appears once. Cards show the name and aggregate publication status
+(endpoint and web apps). External cards also show the full extension-free path,
+wrapped beneath the name. Cards grow to fit it and the layout routes around their
+actual dimensions. Bundle-member cards omit the path. No project card has a hover
+tooltip; hovering still highlights connections. Clicking a card opens the project
+through the normal editor flow. Missing projects retain a known reference path
+when available, while their Open action remains disabled.
+Hovering or focusing a card highlights its direct connections. The modal contains
+the standard titled modal header/backdrop and a natively scrolling map, without a
+search toolbar, zoom controls or a detail panel. Arrowheads use fixed SVG user-space
+dimensions, so increasing the highlighted line width does not enlarge its arrowhead.
+
+[ELK Layered](https://eclipse.dev/elk/reference/algorithms/org-eclipse-elk-layered.html),
+via the EPL-2.0-licensed `elkjs`, places projects in a top-to-bottom dependency
+flow. Its compound-graph layout keeps membership groups together, reorders nodes
+to reduce crossings and routes orthogonal edges around cards; feedback edges retain
+their direction through cycles. Reference counts alone do not determine positions.
+This reduces clutter but does not promise a crossing-free drawing for every graph.
+Layout runs in a browser worker, terminated on close or replacement. Late results
+cannot overwrite a newer graph. Input order and the layout seed are deterministic.
+Network-simplex node placement and a crossing-search thoroughness of 50 apply to
+both the root and each cluster. See the [layout study](bundle-project-connections-layout.md)
+for measured results and rejected alternatives; the view performs one layout run,
+not a candidate search on every open.
+
+The map never silently treats missing metadata as no references. Missing target
+projects remain visible with a disabled Open button, and incomplete metadata
+carries a warning. Layout failures, including worker load errors, offer an explicit
+retry. The view reuses the accepted reference overview and adds no project-body
+reads or endpoint work. Closing returns focus to the bundle;
+opening a project leaves focus to the normal editor flow.
+
+`tests/bundle-project-connections.test.ts` covers component membership, duplicate
+references, cycles, missing targets, separate groups and edge/card geometry with
+the real layout engine. The required editor browser selection includes
+`bundle-project-connections.spec.ts` for a densely connected graph, worker-load recovery,
+keyboard highlighting, focus return, narrow-screen scrolling and
+opening projects through the existing editor action. It also checks the standard
+modal theme/backdrop and unchanged arrowhead dimensions during highlighting.
 
 ## Endpoint resolution
 

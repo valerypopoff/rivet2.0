@@ -9920,6 +9920,7 @@ __metadata:
     csv-stringify: "npm:^6.4.4"
     dictionary-en: "npm:^4.0.0"
     dompurify: "npm:^3.4.17"
+    elkjs: "npm:0.12.2"
     emittery: "npm:^1.0.3"
     emittery-0-13: "npm:emittery@^0.13.1"
     fake-indexeddb: "npm:^6.2.5"
@@ -13545,6 +13546,13 @@ __metadata:
   version: 1.5.420
   resolution: "electron-to-chromium@npm:1.5.420"
   checksum: 10/9abf7840d9c954c754f3d59c6d1b59437aca9a634012cc63939f45376384b897649cdbd9c6102bde9471ea5f45dece13e28c03b693195a2afc383a0c7c9168a3
+  languageName: node
+  linkType: hard
+
+"elkjs@npm:0.12.2":
+  version: 0.12.2
+  resolution: "elkjs@npm:0.12.2"
+  checksum: 10/f668ae3e1b2314819cd50ef0aae1d0489fd0f4f47466eb7b7c15760fc47ec93d159e11667a13c1ffb6d7bdc741a65bc42dc5389d6d6583a428af104e95a39e72
   languageName: node
   linkType: hard
 

@@ -312,6 +312,11 @@ The six `dev|staging|prod` × `local-storage|external-storage` commands share
 staging consumes immutable candidates; both production choices require promoted
 release evidence and exact installation confirmation. The same managed API roles,
 SQL/S3, schema tools and restore coordinator run in Docker and Kubernetes.
+The development web source watcher does not update the compiled API image. If a
+new UI field is absent from local API responses (for example, `savedProjects` in
+the reference overview), refresh the local installation with
+`yarn studio-server:dev`; a browser refresh alone cannot update that image. This
+uses the existing launcher checks and preserves the PostgreSQL/MinIO data.
 Explicit Kubernetes rehearsal/release commands retain their own reader guards.
 After chart or
 launcher changes run `studio-server:verify:kubernetes` and, for one-pod/restore

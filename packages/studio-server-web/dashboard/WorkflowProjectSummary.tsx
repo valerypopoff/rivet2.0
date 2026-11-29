@@ -123,15 +123,10 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
         </button>
         <span id={statusId} className="project-summary-status-text">
           <WorkflowPublicationStatusText project={project} status={status} onOpenReferences={onCloseMenu} />
+          {status.secondaryContribution ? ` and ${status.secondaryContribution.label.toLowerCase()}` : null}
         </span>
       </div>
       <div className="active-project-details">
-        {status.secondaryContribution ? (
-          <div className="project-summary-contribution-note">
-            <span className={`reference-project-marker ${status.secondaryContribution.status}`} aria-hidden="true" />
-            {status.secondaryContribution.label}
-          </div>
-        ) : null}
         <div className="active-project-name-row" title={project.name}>
           <span className="active-project-name">{project.name}</span>
         </div>
@@ -183,14 +178,14 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
           </div>
         ) : null}
         {contributionCount > 0 || referencedProjectCount > 0 ? (
-          <div className={`project-summary-relationship-links${hasRoutes ? ' with-routes' : ''}`}>
+          <div className="project-summary-relationship-links">
             {contributionCount > 0 && (
               <button
                 type="button"
                 className="active-project-link project-summary-contributors-link"
                 aria-haspopup="dialog"
                 onClick={() => {
-                  references?.open({ dependencyId: referenceProjectId });
+                  references?.open({ projectId: referenceProjectId, view: 'contributes' });
                   onCloseMenu();
                 }}
               >
@@ -205,7 +200,7 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
                 className="active-project-link project-summary-references-link"
                 aria-haspopup="dialog"
                 onClick={() => {
-                  references?.open({ savedProjectId: referenceProjectId });
+                  references?.open({ projectId: referenceProjectId, view: 'references' });
                   onCloseMenu();
                 }}
               >

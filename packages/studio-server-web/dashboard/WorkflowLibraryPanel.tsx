@@ -35,6 +35,7 @@ import type {
 import { useWorkflowBundleComparison } from './useWorkflowBundleComparison';
 import { WorkflowBundleComparisonTree } from './WorkflowBundleComparisonTree';
 import { WorkflowHistoryPreviewPanel } from './WorkflowHistoryPreviewPanel';
+import { WorkflowBundleConnectionsModal } from './WorkflowBundleConnectionsModal';
 import type { HistoryPreviewSession } from './useWorkflowHistoryPreview';
 import {
   useWorkflowReferenceOverview,
@@ -157,6 +158,7 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
     return () => onBundleComparisonNavigator?.(null);
   }, [comparison.navigate, onBundleComparisonNavigator]);
   const [scheduledRunsOpen, setScheduledRunsOpen] = useState(false);
+  const [connectionsBundle, setConnectionsBundle] = useState<{ id: string; opener?: HTMLElement } | null>(null);
   const [enabledScheduleCount, setEnabledScheduleCount] = useState<number | null>(null);
   useEffect(() => {
     if (scheduledRunsOpen) return;
@@ -525,6 +527,20 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
           </div>
 
           <ModalTransition>
+            {connectionsBundle && (
+              <WorkflowBundleConnectionsModal
+                key={connectionsBundle.id}
+                bundleId={connectionsBundle.id}
+                bundle={controller.bundleFolders.find((folder) => folder.bundleId === connectionsBundle.id)}
+                projects={controller.allProjects}
+                returnFocusTo={connectionsBundle.opener}
+                onClose={() => setConnectionsBundle(null)}
+                onOpen={(project) => {
+                  setConnectionsBundle(null);
+                  onProjectPersistentOpen(project);
+                }}
+              />
+            )}
             {references.dialog && (
               <WorkflowReferenceDetailsModal
                 key={
@@ -532,7 +548,7 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
                     ? references.dialog.bundle.bundleId
                     : 'callerId' in references.dialog
                       ? references.dialog.callerId
-                      : `dependency:${references.dialog.dependencyId}`
+                      : `project:${references.dialog.projectId}`
                 }
                 dialog={references.dialog}
                 projects={controller.allProjects}
@@ -547,6 +563,7 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
             openedProjectPath={openedProjectPath}
             hasUnsavedChanges={activeProjectHasUnsavedChanges}
             onSave={onSaveProject}
+            onShowBundleConnections={(id, opener) => setConnectionsBundle({ id, opener })}
             onCompareBundle={(bundleId, opener) => {
               onExitHistoryPreview();
               comparison.begin(bundleId, opener);

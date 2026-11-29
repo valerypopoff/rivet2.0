@@ -903,7 +903,7 @@ test.describe('Published endpoint revision history', () => {
     );
     await projectSettings.getByRole('button', { name: '1 referenced project', exact: true }).click();
     const changed = page.getByRole('dialog', { name: 'Changes in referenced projects' });
-    const inBundleGroup = changed.getByRole('heading', { name: 'In this bundle', exact: true }).locator('..');
+    const inBundleGroup = changed.getByRole('heading', { name: 'In the same bundle', exact: true }).locator('..');
     const externalHeading = changed.getByRole('heading', { name: 'External references', exact: true });
     await expect(inBundleGroup.getByRole('heading', { level: 4 })).toHaveText(helper.name);
     await expect(inBundleGroup).toContainText('Bundle/bundle-helper');

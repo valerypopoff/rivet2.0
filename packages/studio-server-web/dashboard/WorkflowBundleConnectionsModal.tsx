@@ -1,0 +1,270 @@
+import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import ELK, { type ELK as LayoutEngine } from 'elkjs/lib/elk-api';
+import layoutWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
+import type {
+  WorkflowFolderItem,
+  WorkflowProjectItem,
+  WorkflowSavedProjectReferences,
+} from '../../studio-server-shared/workflow-types';
+import { useWorkflowPublicationReferences } from './WorkflowPublicationReferences';
+import { getWorkflowProjectPublicationStatus } from './workflowProjectPublicationStatus';
+import { getWorkflowProjectStatusLabel } from './projectSettingsForm';
+import { buildBundleProjectConnections } from './bundleProjectConnections';
+import {
+  createProjectConnectionsLayoutInput,
+  getConnectionProjectPath,
+  readProjectConnectionsLayout,
+  CONNECTION_PATH_FONT,
+  CONNECTION_PATH_LINE_HEIGHT,
+  type ProjectConnectionsLayout,
+} from './bundleProjectConnectionsLayout';
+import './WorkflowBundleConnectionsModal.css';
+
+const EMPTY_REFERENCES = new Map<string, WorkflowSavedProjectReferences>();
+
+export function WorkflowBundleConnectionsModal({
+  bundleId,
+  bundle,
+  projects,
+  returnFocusTo,
+  onClose,
+  onOpen,
+}: {
+  bundleId: string;
+  bundle?: WorkflowFolderItem;
+  projects: WorkflowProjectItem[];
+  returnFocusTo?: HTMLElement;
+  onClose(): void;
+  onOpen(project: WorkflowProjectItem): void;
+}) {
+  const references = useWorkflowPublicationReferences();
+  const saved = references?.savedReferencesByProject ?? EMPTY_REFERENCES;
+  const graph = useMemo(
+    () => buildBundleProjectConnections(bundleId, bundle ? projects : [], saved),
+    [bundleId, bundle, projects, saved],
+  );
+  const [arrangement, setArrangement] = useState<{
+    graph: typeof graph;
+    layout?: ProjectConnectionsLayout;
+    error?: boolean;
+  }>();
+  const [retry, setRetry] = useState(0);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const openingProject = useRef(false);
+  const arrowId = useId().replace(/:/g, '');
+  useEffect(() => {
+    if (!graph.nodes.length) return;
+    let current = true;
+    let engine: LayoutEngine | undefined;
+    const failed = () => {
+      if (current) {
+        engine?.terminateWorker();
+        setArrangement({ graph, error: true });
+      }
+    };
+    try {
+      const text = document.createElement('canvas').getContext('2d');
+      if (text) text.font = CONNECTION_PATH_FONT;
+      engine = new ELK({
+        workerFactory: () => {
+          const worker = new Worker(layoutWorkerUrl);
+          worker.addEventListener('error', failed);
+          worker.addEventListener('messageerror', failed);
+          return worker;
+        },
+      });
+      void engine
+        .layout(
+          createProjectConnectionsLayoutInput(
+            graph,
+            text ? (character) => text.measureText(character).width : undefined,
+          ),
+        )
+        .then((result) => {
+          if (current) setArrangement({ graph, layout: readProjectConnectionsLayout(graph, result) });
+        })
+        .catch(failed);
+    } catch {
+      failed();
+    }
+    return () => {
+      current = false;
+      engine?.terminateWorker();
+    };
+  }, [graph, retry]);
+  const layout = arrangement?.graph === graph ? arrangement.layout : undefined;
+  const failed = arrangement?.graph === graph && arrangement.error;
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const activeId = byId.has(focusedId ?? '') ? focusedId : byId.has(hoveredId ?? '') ? hoveredId : null;
+  const neighbors = new Set([activeId]);
+  for (const edge of graph.edges) {
+    if (edge.from === activeId) neighbors.add(edge.to);
+    if (edge.to === activeId) neighbors.add(edge.from);
+  }
+  return (
+    <ModalDialog
+      testId="bundle-project-connections-modal"
+      label={`${bundle?.name ?? 'Bundle'}: project connections`}
+      onClose={onClose}
+      shouldReturnFocus={false}
+      onCloseComplete={() => {
+        // The outer focus lock is released after the exit callback.
+        requestAnimationFrame(() => {
+          if (!openingProject.current && returnFocusTo?.isConnected) returnFocusTo.focus({ preventScroll: true });
+        });
+      }}
+    >
+      <ModalBody>
+        <div className="bundle-connections">
+          <div className="project-settings-modal-header-row">
+            <h2 className="project-settings-modal-title workflow-reference-details-title">
+              {bundle?.name ?? 'Bundle'}: project connections
+            </h2>
+            <button
+              type="button"
+              className="project-settings-close-button"
+              aria-label="Close project connections"
+              onClick={onClose}
+            >
+              ×
+            </button>
+          </div>
+          {!bundle ? (
+            <p role="status" className="connections-notice">
+              This bundle is no longer available.
+            </p>
+          ) : !graph.nodes.length ? (
+            <p className="connections-notice">This bundle has no projects yet.</p>
+          ) : failed ? (
+            <p role="alert" className="connections-notice">
+              Could not arrange project connections.{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setArrangement(undefined);
+                  setRetry((value) => value + 1);
+                }}
+              >
+                Retry
+              </button>
+            </p>
+          ) : !layout ? (
+            <p role="status" className="connections-notice">
+              Arranging project connections…
+            </p>
+          ) : (
+            <div className="connections-scroll" aria-label="Project connections map" role="group">
+              <div className="connections-surface" style={{ width: layout.width, height: layout.height }}>
+                <svg width={layout.width} height={layout.height} aria-hidden="true" className="connections-lines">
+                  <defs>
+                    {['normal', 'active', 'muted'].map((state) => (
+                      <marker
+                        key={state}
+                        id={`${arrowId}-${state}`}
+                        viewBox="0 0 10 10"
+                        refX="9"
+                        refY="5"
+                        markerWidth="9"
+                        markerHeight="9"
+                        markerUnits="userSpaceOnUse"
+                        orient="auto-start-reverse"
+                      >
+                        <path d="M 0 0 L 10 5 L 0 10 z" className={`connection-arrow ${state}`} />
+                      </marker>
+                    ))}
+                  </defs>
+                  {layout.groups.map((group) => (
+                    <rect
+                      key={group.id}
+                      x={group.x}
+                      y={group.y}
+                      width={group.width}
+                      height={group.height}
+                      rx="12"
+                      className={`connection-cluster ${group.id}`}
+                    />
+                  ))}
+                  {layout.edges.flatMap((edge) => {
+                    const state = !activeId
+                      ? 'normal'
+                      : edge.from === activeId || edge.to === activeId
+                        ? 'active'
+                        : 'muted';
+                    return edge.sections.map((section, index) => (
+                      <path
+                        key={`${edge.from}:${edge.to}:${index}`}
+                        data-connection-from={edge.from}
+                        data-connection-to={edge.to}
+                        d={section.points.map((point, i) => `${i ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ')}
+                        className={`connection-line ${state}`}
+                        markerEnd={section.end ? `url(#${arrowId}-${state})` : undefined}
+                      />
+                    ));
+                  })}
+                </svg>
+                {layout.groups.map((group) => (
+                  <section
+                    key={group.id}
+                    aria-label={group.id === 'bundle' ? 'Bundle projects' : 'External projects'}
+                    className={`connection-group ${group.id}`}
+                    style={{ left: group.x, top: group.y, width: group.width, height: group.height }}
+                  >
+                    <h3>{group.id === 'bundle' ? 'Bundle projects' : 'External projects'}</h3>
+                    {group.nodes.map((position) => {
+                      const node = byId.get(position.id)!;
+                      const path = !node.member ? getConnectionProjectPath(node) : null;
+                      const status = node.project
+                        ? getWorkflowProjectPublicationStatus(node.project, references)
+                        : null;
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          data-project-node={node.id}
+                          aria-label={`Open project ${node.name}`}
+                          disabled={!node.project}
+                          className={`connection-card ${node.member ? 'member' : ''}${node.id === activeId ? ' active' : ''}${activeId && !neighbors.has(node.id) ? ' muted' : ''}`}
+                          style={{ left: position.x, top: position.y, width: position.width, height: position.height }}
+                          onMouseEnter={() => setHoveredId(node.id)}
+                          onMouseLeave={() => setHoveredId(null)}
+                          onFocus={() => setFocusedId(node.id)}
+                          onBlur={() => setFocusedId(null)}
+                          onClick={() => {
+                            if (node.project) {
+                              openingProject.current = true;
+                              onOpen(node.project);
+                            }
+                          }}
+                        >
+                          <span className={`connection-publication ${status ?? 'unavailable'}`}>
+                            {status ? getWorkflowProjectStatusLabel(status) : 'Unavailable'}
+                          </span>
+                          <strong>{node.name}</strong>
+                          {path && (
+                            <span
+                              className="connection-card-path"
+                              style={{ font: CONNECTION_PATH_FONT, lineHeight: `${CONNECTION_PATH_LINE_HEIGHT}px` }}
+                            >
+                              {path}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </section>
+                ))}
+              </div>
+            </div>
+          )}
+          {bundle && graph.incomplete && (
+            <p role="status" className="connections-notice">
+              Some project references are unavailable. This map may be incomplete.
+            </p>
+          )}
+        </div>
+      </ModalBody>
+    </ModalDialog>
+  );
+}

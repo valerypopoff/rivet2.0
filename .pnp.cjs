@@ -16792,6 +16792,7 @@ const RAW_RUNTIME_STATE =
           ["csv-stringify", "npm:6.4.4"],\
           ["dictionary-en", "npm:4.0.0"],\
           ["dompurify", "npm:3.4.17"],\
+          ["elkjs", "npm:0.12.2"],\
           ["emittery", "npm:1.0.3"],\
           ["emittery-0-13", [\
             "emittery",\
@@ -21224,6 +21225,15 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/electron-to-chromium-npm-1.5.420-97a9f6fc38-9abf7840d9.zip/node_modules/electron-to-chromium/",\
         "packageDependencies": [\
           ["electron-to-chromium", "npm:1.5.420"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["elkjs", [\
+      ["npm:0.12.2", {\
+        "packageLocation": "./.yarn/cache/elkjs-npm-0.12.2-b754ad349e-f668ae3e1b.zip/node_modules/elkjs/",\
+        "packageDependencies": [\
+          ["elkjs", "npm:0.12.2"]\
         ],\
         "linkType": "HARD"\
       }]\

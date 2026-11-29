@@ -588,7 +588,7 @@ test('observer uses the remote browser without installing a host Chromium and pr
 });
 
 test('balanced editor shards cover every selected spec exactly once and reject invalid selection', () => {
-  assert.equal(editorCiSpecs.length, 50);
+  assert.equal(editorCiSpecs.length, 51);
   assert.ok(editorCiSpecs.includes('graph-cross-project-clipboard.spec.ts'));
   assert.ok(editorCiSpecs.includes('node-library-references.spec.ts'));
   assert.ok(editorCiSpecs.includes('storage-retirement.spec.ts'));
@@ -600,6 +600,7 @@ test('balanced editor shards cover every selected spec exactly once and reject i
   assert.ok(editorCiSpecs.includes('web-app-physical-ownership.spec.ts'));
   assert.ok(editorCiSpecs.includes('bundle-merge.spec.ts'));
   assert.ok(editorCiSpecs.includes('bundle-comparison.spec.ts'));
+  assert.ok(editorCiSpecs.includes('bundle-project-connections.spec.ts'));
   assert.ok(editorCiSpecs.includes('published-revision-history.spec.ts'));
   assert.ok(editorCiSpecs.includes('project-settings-modal.spec.ts'));
   assert.ok(editorCiSpecs.includes('workflow-library-layout.spec.ts'));
