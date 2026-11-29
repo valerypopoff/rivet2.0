@@ -21,8 +21,8 @@ export function runtimeTestEntry(
     runtimeTestRepo,
     'packages/studio-server-api',
     mode === 'prebuilt' ? 'dist/studio-server-api/src' : 'src',
-    mode === 'prebuilt' ? relativePath : relativePath.replace(/\.js$/, '.ts'),
+    mode === 'prebuilt' ? relativePath : relativePath.replace(/\.(m?)js$/, '.$1ts'),
   );
   if (!existsSync(entry)) throw new Error(`Missing ${mode} API test entry: ${entry}. Build Studio Server first.`);
-  return mode === 'prebuilt' ? [entry] : ['--import', 'tsx', entry];
+  return mode === 'prebuilt' ? [entry] : ['--import', import.meta.resolve('tsx'), entry];
 }

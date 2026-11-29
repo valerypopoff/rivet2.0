@@ -17,6 +17,46 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Verification fixture repairs: November 29, 2026
+
+The first develop verification after the version bump (`46251930923`, source
+`904be93e573566644749cb2630f004ec7be62c8b`) exposed fixture setup gaps. The main
+Build and Developer Desktop Release workflows passed independently.
+
+- The isolated-endpoint contract must explicitly disable bearer authentication
+  before its parity requests. The production default remains authenticated;
+  the later real 401 check still proves rejection happens before dispatch.
+- Managed async acceptance seeds settings with the same explicit encryption
+  key used by its child APIs. A developer's ambient key must not mask a mismatch.
+- The run-cost fixture migrates its owned PostgreSQL database before starting
+  the API, which verifies the existing schema. Externally supplied fixture
+  storage remains the caller's responsibility to provision.
+- Mock workflow-tree projects include the required `publishedWebApps` array,
+  including projects with no apps. Omitting it crashed publication-status
+  calculation before the streaming-node assertions could run.
+- The real scheduled-run browser journey seeds, edits, deletes and restores its
+  projects through authenticated, guarded managed APIs. File writes no longer
+  populate the retired local catalog. Its identity assertions follow the managed
+  tree contract; lost acknowledgements, missing targets, retry and cancellation
+  checks remain in the same journey.
+- Editor CI and managed async acceptance select `RIVET_API_TEST_RUNTIME=prebuilt`
+  for API fixtures from the verified, same-commit build they already download.
+  The async fixture honors that selection for startup, restarts and its
+  cost-provider preload. Missing
+  compiled entries fail explicitly. Source mode remains available locally;
+  repeated source transformations in API and execution-worker startup are
+  unnecessary in CI. The 30-second worker deadline, 45-second API startup
+  deadline, browser expectations and 12-minute editor step limit are retained.
+
+Before repushing, local validation passed the repository style/CI contracts,
+`actionlint`, API compilation, the production-runtime endpoint contract, full
+managed async acceptance in source mode, and 18 headless browser cases across
+the hosted Subgraph, run-cost, scheduled-run and streaming-node suites. The
+scheduled-run journey was rerun after replacing its retired filesystem setup.
+Fresh npm and Rust audits passed the existing policies. Hosted completion and
+queueing must still be assessed from the replacement workflow's exact source
+SHA; these local results are not a hosted timing measurement.
+
 ## Storage retirement: November 29, 2026
 
 SQLite/file serving and its online conversion UI are retired. The API selection

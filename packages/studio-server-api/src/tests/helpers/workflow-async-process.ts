@@ -1,6 +1,5 @@
 import { fork } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
 import { startManagedHistoryStorage } from './managed-history-storage.js';
+import { runtimeTestEntry } from './runtime-test-entry.js';
 
 type AsyncWorkflowOptions = {
   apiProfile?: 'combined' | 'control' | 'execution';
@@ -101,7 +101,11 @@ async function startOwnedProcess(
   resume: boolean,
   closeStorage: () => Promise<void>,
 ): Promise<AsyncWorkflowProcess> {
-  const compiled = import.meta.url.endsWith('.js');
+  const entry = runtimeTestEntry(
+    'tests/helpers/workflow-async-server.mjs',
+    import.meta.url.endsWith('.js') ? 'prebuilt' : undefined,
+  );
+  const compiled = entry.length === 1;
   const maxActiveRuns = options.maxActiveRuns ?? 4;
   const reservation = net.createServer();
   await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
@@ -166,15 +170,18 @@ async function startOwnedProcess(
       : {}),
   });
   if (options.costProviderUrl) {
-    const shim = new URL(compiled ? './cost-provider-shim.mjs' : './cost-provider-shim.mts', import.meta.url);
+    const shim = new URL(
+      compiled ? './cost-provider-shim.mjs' : './cost-provider-shim.mts',
+      pathToFileURL(entry.at(-1)!),
+    );
     env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${shim.href}`].filter(Boolean).join(' ');
   }
   const child = fork(
-    new URL(compiled ? './workflow-async-server.mjs' : './workflow-async-server.mts', import.meta.url),
+    entry.at(-1)!,
     [],
     {
       env,
-      execArgv: compiled ? [] : ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href],
+      execArgv: entry.slice(0, -1),
       silent: true,
     },
   );

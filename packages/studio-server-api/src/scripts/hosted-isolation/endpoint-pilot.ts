@@ -129,6 +129,7 @@ function recordingFailures() {
 }
 
 try {
+  await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
   await child.prepare();
   const valuesProject = await publish(
     'pilot-values',

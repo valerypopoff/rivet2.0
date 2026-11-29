@@ -1,7 +1,5 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -12,7 +10,10 @@ import {
 } from '../../studio-server-api/src/tests/helpers/workflow-async-process';
 import { projectBundleFixture } from '../../studio-server-api/src/tests/helpers/project-bundle-fixture';
 import type { ScheduledRunList } from '../../studio-server-shared/scheduled-run-types';
-import type { WorkflowTreeResponse } from '../../studio-server-shared/workflow-types';
+import {
+  getManagedWorkflowVirtualProjectPath,
+  type WorkflowTreeResponse,
+} from '../../studio-server-shared/workflow-types';
 import { mockHostedEditorBootstrap, authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { expectStudioModalSizing } from './helpers/modalSizing';
 import {
@@ -168,10 +169,45 @@ test('scheduled UI uses authenticated real API, survives lost acknowledgements a
   });
   try {
     const fixture = projectBundleFixture();
-    await fs.writeFile(path.join(api.root, 'workflows', 'root.rivet-project'), fixture.root.projectContents);
-    await fs.writeFile(path.join(api.root, 'workflows', 'child.rivet-project'), fixture.child.projectContents);
-    // Use the real local tree contract: row IDs are paths, not runtime IDs.
-    // The former fixture used metadata IDs for both and masked failed saves.
+    const fixtureRequest = async <T>(route: string, body?: unknown): Promise<T> => {
+      const response = await fetch(api.baseUrl + route, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', 'X-Rivet-Namespace-Intent': '1' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const result = await response.json();
+      expect(response.status, `${route}: ${JSON.stringify(result)}`).toBe(200);
+      return result;
+    };
+    const readTree = () => fixtureRequest<WorkflowTreeResponse>('/api/workflows/tree');
+    const mutation = () => ({ operationId: randomUUID(), expiresAt: new Date(Date.now() + 600_000).toISOString() });
+    const saveFixtureProject = async (relativePath: string, contents: string) => {
+      const previous = (await readTree()).projects.find((item) => item.relativePath === relativePath);
+      await fixtureRequest('/api/projects/save', {
+        path: getManagedWorkflowVirtualProjectPath(relativePath),
+        contents,
+        datasetsContents: null,
+        expectedRevisionId: previous?.revisionId ?? null,
+        saveIntent: 'save-as',
+        mutation: {
+          ...mutation(),
+          expectedDestinationId: null,
+          expectedDestinationPath: '',
+          ...(previous ? { expectedSource: { id: previous.projectMetadataId, revisionId: previous.revisionId } } : {}),
+        },
+      });
+    };
+    const removeFixtureProject = async (relativePath: string) => {
+      const previous = (await readTree()).projects.find((item) => item.relativePath === relativePath)!;
+      await fixtureRequest('/api/workflows/namespace/mutate', {
+        ...mutation(),
+        command: { kind: 'delete', itemType: 'project', relativePath },
+        expectedSource: { id: previous.projectMetadataId, revisionId: previous.revisionId },
+      });
+    };
+    await saveFixtureProject('child.rivet-project', fixture.child.projectContents);
+    await saveFixtureProject('root.rivet-project', fixture.root.projectContents);
+    // Managed tree rows use the stable runtime project identity, not file paths.
     const treeResponse = await fetch(api.baseUrl + '/api/workflows/tree', { headers });
     expect(treeResponse.status).toBe(200);
     const tree = (await treeResponse.json()) as WorkflowTreeResponse;
@@ -180,7 +216,7 @@ test('scheduled UI uses authenticated real API, survives lost acknowledgements a
       name: 'Scheduled fixture',
     };
     expect(project.projectMetadataId).toBe(fixture.root.project.metadata.id);
-    expect(project.id).not.toBe(project.projectMetadataId);
+    expect(project.id).toBe(project.projectMetadataId);
     expect((await fetch(api.baseUrl + base)).status).toBe(403);
     let loseCreateResponse = true,
       loseRunResponse = true,
@@ -720,10 +756,10 @@ test('scheduled UI uses authenticated real API, survives lost acknowledgements a
     // remain idempotent even when its successful acknowledgement is lost.
     await expect(history).not.toHaveAttribute('open');
     await historyToggle.click();
-    await fs.unlink(path.join(api.root, 'workflows', 'child.rivet-project'));
+    await removeFixtureProject('child.rivet-project');
     await modal.getByRole('button', { name: 'Run now', exact: true }).click();
     await expect(modal.getByRole('button', { name: 'Retry run', exact: true })).toHaveCount(1);
-    await fs.writeFile(path.join(api.root, 'workflows', 'child.rivet-project'), fixture.child.projectContents);
+    await saveFixtureProject('child.rivet-project', fixture.child.projectContents);
     page.once('dialog', (dialog) => dialog.accept());
     await modal.getByRole('button', { name: 'Retry run', exact: true }).click();
     await expect(modal.getByRole('alert')).toBeVisible();
@@ -737,7 +773,7 @@ test('scheduled UI uses authenticated real API, survives lost acknowledgements a
     http.data.url = `http://127.0.0.1:${(waiting.address() as AddressInfo).port}/waiting`;
     blocked.graphs[blocked.metadata.mainGraphId!]!.nodes = [http];
     blocked.graphs[blocked.metadata.mainGraphId!]!.connections = [];
-    await fs.writeFile(path.join(api.root, 'workflows', 'root.rivet-project'), serializeProject(blocked) as string);
+    await saveFixtureProject('root.rivet-project', serializeProject(blocked) as string);
     await modal.getByRole('button', { name: 'Run now', exact: true }).click();
     await withAsyncDeadline(requestReceived, 'scheduled HTTP node to start', 15_000);
     await expect(modal.getByRole('button', { name: 'Cancel run', exact: true })).toBeVisible();
@@ -746,7 +782,7 @@ test('scheduled UI uses authenticated real API, survives lost acknowledgements a
       .poll(async () => (await read()).history.some((r) => r.status === 'interrupted'), { timeout: 15_000 })
       .toBe(true);
     await expect(modal.getByRole('button', { name: 'Cancel run', exact: true })).toHaveCount(0);
-    await fs.writeFile(path.join(api.root, 'workflows', 'root.rivet-project'), fixture.root.projectContents);
+    await saveFixtureProject('root.rivet-project', fixture.root.projectContents);
     expect((await read()).history).toHaveLength(4);
 
     // Accepted mutation + a failed list refresh is not a failed mutation.

@@ -575,6 +575,16 @@ assert.equal(
   findStep(studioJobs['api-tests'], 'Run API test shard', 'API tests').env?.RIVET_API_TEST_RUNTIME,
   'prebuilt',
 );
+assert.equal(
+  findStep(studioJobs['editor-regression'], 'Run hosted editor regressions', 'Editor regressions').env
+    ?.RIVET_API_TEST_RUNTIME,
+  'prebuilt',
+);
+assert.equal(
+  findStep(studioJobs['deployment-contracts'], 'Verify async endpoint completion with managed storage', 'Managed contracts')
+    .env?.RIVET_API_TEST_RUNTIME,
+  'prebuilt',
+);
 assert.deepEqual(asArray(studioJobs['build-studio-server'].needs), ['changes', 'source-contracts']);
 assert.deepEqual(asArray(studioJobs['api-tests'].needs), ['changes', 'build-studio-server']);
 assert.deepEqual(asArray(studioJobs['web-tests'].needs), ['changes', 'build-studio-server']);

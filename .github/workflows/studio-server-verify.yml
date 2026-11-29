@@ -280,6 +280,7 @@ jobs:
           PLAYWRIGHT_HEADLESS: 1
           PLAYWRIGHT_SLOW_MO: 0
           RIVET_EDITOR_TEST_SHARD: ${{ matrix.shard }}
+          RIVET_API_TEST_RUNTIME: prebuilt
         run: yarn studio-server:ui:ci
       - name: Upload Playwright failure artifacts
         if: ${{ !cancelled() }}
@@ -440,6 +441,8 @@ jobs:
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:endpoint-releases-managed
       - name: Verify async endpoint completion with managed storage
         if: matrix.lane == 'managed'
+        env:
+          RIVET_API_TEST_RUNTIME: prebuilt
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:async-managed
       - name: Verify managed scheduler claims and safe schedule import
         if: matrix.lane == 'managed'

@@ -132,6 +132,7 @@ try {
     RIVET_DEPLOYMENT_STORAGE_SEED_MISSING: '1',
     RIVET_APP_DATA_ROOT: settingsRoot,
     RIVET_KEY: 'async-fixture-settings-key',
+    RIVET_APP_SETTINGS_ENCRYPTION_KEY: 'async-fixture-key',
     RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING: databaseConnectionString,
     RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'disable',
     RIVET_DEPLOYMENT_STORAGE_MODE: 'managed',

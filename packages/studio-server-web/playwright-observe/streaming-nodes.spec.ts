@@ -172,7 +172,7 @@ for (const streamable of [true, false]) {
         id: 'external-project',
         name: 'External',
         relativePath: 'External.rivet-project',
-        settings: { status: 'unpublished' },
+        settings: { status: 'unpublished', publishedWebApps: [] },
       },
     ]);
     await page.route('**/api/workflows/subgraph-projects/external-project/preview?version=latest*', async (route) => {
