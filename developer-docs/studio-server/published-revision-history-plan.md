@@ -1,9 +1,40 @@
-# Published revision history and frozen endpoint dependencies
+# Published endpoint revision history and frozen endpoint dependencies
 
 The implementation covers published workflow endpoints and their project
 dependencies. It uses the existing project tree, Project Settings and editor.
 [Workflow Publication](workflow-publication.md#frozen-endpoint-releases)
 documents the schema 22 upgrade and rollback requirements.
+
+## Future work: captured web apps (deferred)
+
+Agreed on 2026-11-29; planned for a future change, not implemented or activated.
+Published web apps currently freeze their own project revision, but their
+dependencies can still follow live Saved latest selections.
+
+- Extend captured releases to each published web app's UI, reachable action
+  graphs, transitive project dependencies and matching saved datasets. Resolve
+  Saved latest at publication time. Later dependency edits or deletion must not
+  change that app's captured release; retain its required artifacts.
+- Keep the project's endpoint and each individual web app independently
+  publishable. Each publication needs its own current release and history.
+  Publishing selected apps must not update other apps or the endpoint.
+- Present future histories in one shared history section with a selector for
+  the endpoint or an individual app. Preview, download and restore operate on
+  that selection. Restore changes the selected live publication and never
+  recreates deleted projects or overwrites the editable project tree.
+- Keep Saved latest development routes live. Reflect saved dependency changes
+  in publication status, and adopt new captured dependencies through republishing.
+  Existing app publications need explicit republishing to establish a capture;
+  do not invent historical dependency versions that were never recorded.
+- Keep app sessions consistent with their selected release while preserving
+  fresh authorization, access revocation, cancellation and shutdown safeguards.
+  Reuse the existing release preparation, loaders and artifact-retention owners.
+  Keep discovery/validation at publication time and verify startup/action latency
+  and unchanged endpoint performance before release.
+
+Until this future work is implemented, Project Settings exposes **Published
+endpoint revision history**, which covers endpoint releases only. Captured web-app
+releases/history are separate from the archived continuous save-enforcement work.
 
 ## 1. Product behavior
 
@@ -15,12 +46,17 @@ active release. Open editor tabs track unsaved work separately. The same rule
 applies to a single project, a project in a bundle and a project that uses an
 external dependency.
 
-Rename **Published version history** to **Published revision history** in Project
-Settings and related labels. Keep timestamps, stars, comments, the **Current**
+Project Settings uses **Published endpoint revision history** for the existing
+endpoint-only history. Keep timestamps, stars, comments, the **Current**
 marker and the **Preview**, **Restore** and **Download** actions. Keep the history
 attached to the project’s stable ID. A project revision is an immutable saved
 project and its data. An endpoint release is the exact set of revisions and
 bindings captured by Publish. A history row records when a release became live.
+
+The label clarification was verified on 2026-11-29 with six headless browser
+journeys covering history actions, publication controls and responsive Settings.
+Endpoint-tab test locators use exact names because the history label also
+contains "endpoint". Web-app capture/history remains deferred as described above.
 
 **Restore** makes a historical release live at the endpoint’s current address
 and access policy. The confirmation says, for example, “Serve this revision at
@@ -409,7 +445,7 @@ The endpoint graph unit test is included in the default API CI manifest. Run
 `yarn test:style` to check that CI covers the new test and that the reviewed
 shared-contract, HTTP-error and editor imports match the exact file-tree inventory.
 
-The Playwright published revision history spec covers history navigation, frozen
+The Playwright published endpoint revision history spec covers history navigation, frozen
 Subgraph ports, Page Up/Down, and exiting during a delayed artifact read. It
 verifies legacy capture, live-only Restore at the freshly reviewed address,
 recovery from lost or incomplete publication responses, same-path project
@@ -536,7 +572,7 @@ timings and storage calls for standalone and nested endpoints and a larger catal
 Run the local integration commands after `yarn test:style` finishes. The
 Graph Builder checks rebuild the Core output those tests import.
 
-The [Published revision history browser spec](../../packages/studio-server-web/playwright-observe/published-revision-history.spec.ts)
+The [Published endpoint revision history browser spec](../../packages/studio-server-web/playwright-observe/published-revision-history.spec.ts)
 shares the project settings route fixture. It runs in the local Playwright
 runner and the [editor CI shards](../../scripts/ci/editor-test-shards.mjs). It
 covers read-only navigation for saved latest and published

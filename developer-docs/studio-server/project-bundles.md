@@ -6,7 +6,7 @@ the referring projects, graph calls and source revision save times.
 **Open project** uses the normal editable editor tab.
 The shared bundle icon is an outlined box with a plain top face and inherits the surrounding text color.
 
-[Published revision history](workflow-publication.md#published-revision-history)
+[Published endpoint revision history](workflow-publication.md#published-endpoint-revision-history)
 opens a history tree with the root and captured dependencies, including
 outside projects. It keeps their recorded folder paths and opens the frozen
 revisions.

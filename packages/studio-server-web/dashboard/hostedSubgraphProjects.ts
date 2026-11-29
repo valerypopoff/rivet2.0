@@ -107,7 +107,7 @@ export const hostedSubgraphProjectCatalog: SubgraphProjectCatalogProvider = {
     if (getWorkflowPublishedVersionPreviewFromVirtualProjectPath(target.callerProjectId ?? '')) {
       void resolveHistoricalSubgraph({ ...target, version: target.version ?? 'latest', targetGraphId: graphId })
         .then((matched) => {
-          if (!matched?.source.sessionId) throw new Error('Open the revision from Published revision history.');
+          if (!matched?.source.sessionId) throw new Error('Open the revision from Published endpoint revision history.');
           const previewPath = getWorkflowPublishedVersionPreviewVirtualProjectPath(
             matched.source.relativePath,
             matched.source.versionId,

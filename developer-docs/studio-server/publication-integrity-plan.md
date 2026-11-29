@@ -38,6 +38,10 @@ zero integrity findings. This historical receipt is not a guarantee about later 
 
 ## Explicitly deferred
 
+Captured web-app releases and independent per-app history are agreed future work,
+not part of the implemented change. See the
+[deferred web-app capture scope](published-revision-history-plan.md#future-work-captured-web-apps-deferred).
+
 Ordinary saves can still change a live Saved latest dependency. This patch does
 not promise continuous dependency validity or repair previously damaged files.
 It adds no policy table, database writer trigger, schema version, resource default,

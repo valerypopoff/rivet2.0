@@ -763,7 +763,7 @@ test.describe('Project settings modal', () => {
       allowedEmails: ['colleague@example.com'],
     };
     project.settings.publicationVersion = '1';
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
     await modal.getByRole('button', { name: 'Internal network only', exact: true }).click();
     await expect(modal.getByRole('button', { name: 'Review latest' })).toBeVisible();
     await modal.getByRole('button', { name: 'Review latest' }).click();
@@ -986,7 +986,7 @@ test.describe('Project settings modal', () => {
     expect(second.y).toBeGreaterThan(first.y + first.height);
     expect(second.x).toBeCloseTo(first.x);
     expect(second.width).toBeCloseTo(first.width);
-    await expect(projectSettingsSections.getByRole('tab', { name: 'Endpoint' })).toHaveAttribute(
+    await expect(projectSettingsSections.getByRole('tab', { name: 'Endpoint', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
     );
@@ -1008,7 +1008,7 @@ test.describe('Project settings modal', () => {
     await modal.getByRole('tab', { name: 'Web apps' }).click();
     await expect(modal).toContainText('No web apps in the project.');
     await expect(deleteButton).toHaveCount(0);
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
     await expect(deleteButton).toHaveCount(0);
 
     const endpointInput = modal.locator('#workflow-project-endpoint-name');
@@ -1070,7 +1070,7 @@ test.describe('Project settings modal', () => {
     await modal.getByRole('tab', { name: 'Danger zone' }).click();
     await expect(deleteButton).toBeVisible();
     await expect(deleteButton).toBeDisabled();
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
 
     page.once('dialog', (dialog) => dialog.accept());
     await modal.getByRole('button', { name: 'Unpublish' }).click();
@@ -1196,7 +1196,7 @@ test.describe('Project settings modal', () => {
 
     const { modal } = await openProjectSettingsModal(page, project);
     await expect(page.locator('.workflow-project-context-menu')).toHaveCount(0);
-    await expect(modal.getByRole('tab', { name: 'Endpoint' })).toHaveAttribute('aria-selected', 'true');
+    await expect(modal.getByRole('tab', { name: 'Endpoint', exact: true })).toHaveAttribute('aria-selected', 'true');
     await modal.getByRole('tab', { name: 'Web apps' }).click();
     await expect(modal.getByRole('tab', { name: 'Web apps' })).toHaveAttribute('aria-selected', 'true');
     const deleteButton = modal.getByRole('button', { name: 'Delete project' });

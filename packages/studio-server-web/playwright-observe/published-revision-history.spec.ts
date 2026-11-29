@@ -48,7 +48,7 @@ async function expectHistoryReadCancelled(
   }
 }
 
-test.describe('Published revision history', () => {
+test.describe('Published endpoint revision history', () => {
   test('published app references drive contribution circles and reference diagnostics without an endpoint', async ({
     page,
   }) => {
@@ -231,8 +231,8 @@ test.describe('Published revision history', () => {
         if (readSource === 'manual') await modal.getByRole('button', { name: 'Review latest', exact: true }).click();
         const request = await heldRead.promise;
         project.revisionId = 'reviewed-before-restore';
-        await modal.getByRole('tab', { name: 'Published revision history' }).click();
-        const history = modal.getByRole('tabpanel', { name: 'Published revision history' });
+        await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
+        const history = modal.getByRole('tabpanel', { name: 'Published endpoint revision history' });
         page.once('dialog', (dialog) => dialog.accept());
         await history.getByRole('button', { name: 'Restore', exact: true }).first().click();
         if (outcome === 'confirmed') {
@@ -291,8 +291,8 @@ test.describe('Published revision history', () => {
     const trackers = createProjectSettingsRouteTrackers();
     await installProjectSettingsRoutes(page, project, trackers);
     const { modal } = await openProjectSettingsModal(page, project);
-    await modal.getByRole('tab', { name: 'Published revision history' }).click();
-    const history = modal.getByRole('tabpanel', { name: 'Published revision history' });
+    await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
+    const history = modal.getByRole('tabpanel', { name: 'Published endpoint revision history' });
 
     const star = Promise.withResolvers<void>();
     await page.route(
@@ -430,8 +430,8 @@ test.describe('Published revision history', () => {
     // The history tab reviews the latest route and version even if the tree is older.
     project.settings.publishedEndpointName = 'current-live-address';
     project.settings.publicationVersion = '1';
-    await modal.getByRole('tab', { name: 'Published revision history' }).click();
-    const history = modal.getByRole('tabpanel', { name: 'Published revision history' });
+    await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
+    const history = modal.getByRole('tabpanel', { name: 'Published endpoint revision history' });
     let confirmation = '';
     page.once('dialog', async (dialog) => {
       confirmation = dialog.message();
@@ -1072,7 +1072,7 @@ test.describe('Published revision history', () => {
     });
     const { modal } = await openProjectSettingsModal(page, root);
     const startPreview = async () => {
-      await modal.getByRole('tab', { name: 'Published revision history' }).click();
+      await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
       await modal.getByRole('button', { name: 'Preview' }).first().click();
     };
     const preview = page.getByRole('region', { name: 'History preview' });
@@ -1223,7 +1223,7 @@ test.describe('Published revision history', () => {
     });
 
     const { modal } = await openProjectSettingsModal(page, owner);
-    await modal.getByRole('tab', { name: 'Published revision history' }).click();
+    await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
     await modal.getByRole('button', { name: 'Preview' }).first().click();
     const preview = page.getByRole('region', { name: 'History preview' });
     await expect(preview.getByText('Dependencies weren’t saved with this revision.')).toBeVisible();
@@ -1237,7 +1237,7 @@ test.describe('Published revision history', () => {
     expect(liveReads).toBe(0);
   });
 
-  test('published revision history paginates, stars, previews, and restores versions', async ({ page }) => {
+  test('published endpoint revision history paginates, stars, previews, and restores versions', async ({ page }) => {
     test.slow();
 
     const unique = 'codex-project-settings-history';
@@ -1255,8 +1255,8 @@ test.describe('Published revision history', () => {
     const { modal, projectRow } = await openProjectSettingsModal(page, project);
 
     await expect(modal.locator('.project-status-badge.published')).toBeVisible({ timeout: 30_000 });
-    await modal.getByRole('tab', { name: 'Published revision history' }).click();
-    const historyModal = modal.getByRole('tabpanel', { name: 'Published revision history' });
+    await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
+    const historyModal = modal.getByRole('tabpanel', { name: 'Published endpoint revision history' });
     await expect(historyModal).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(1);
     await expect(historyModal).toContainText(endpointName);
@@ -1317,9 +1317,9 @@ test.describe('Published revision history', () => {
     await expect(firstCommentInput).toHaveCount(0);
     await expect(savedComment).toHaveText('Launch baseline');
     await expect.poll(() => routeTrackers.publishedVersionCommentRequests.length).toBe(1);
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
     await expect(historyModal).toHaveCount(0);
-    await modal.getByRole('tab', { name: 'Published revision history' }).click();
+    await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
     await expect(historyModal.getByRole('button', { name: 'Unstar published version' })).toHaveCount(1);
     await expect(
       historyModal.getByRole('button', {
@@ -1366,7 +1366,7 @@ test.describe('Published revision history', () => {
     await expect(modal).toBeVisible();
     await expect(modal.locator('.project-status-badge.published')).toBeVisible({ timeout: 30_000 });
 
-    await modal.getByRole('tab', { name: 'Published revision history' }).click();
+    await modal.getByRole('tab', { name: 'Published endpoint revision history' }).click();
     await expect(historyModal).toBeVisible();
     page.once('dialog', async (dialog) => {
       expect(dialog.message()).toContain('Drafts stay in the project tree');
@@ -1390,7 +1390,7 @@ test.describe('Published revision history', () => {
     await expect(historyModal.getByRole('listitem').first()).toContainText('Current');
     await expect(historyModal.getByText('Page 1 of 2')).toBeVisible();
     expect(routeTrackers.projectLoadRequests).toHaveLength(1);
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
     await expect(modal.locator('.project-status-badge.published')).toBeVisible();
     await modal.getByRole('button', { name: 'Close project settings' }).click();
     await expect(modal).toHaveCount(0);

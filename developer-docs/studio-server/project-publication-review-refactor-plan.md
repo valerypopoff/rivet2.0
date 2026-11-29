@@ -16,7 +16,7 @@ publication transaction, stored format, recording behavior or execution path.
 
 The governing references are [Refactor baseline and verification](../REFACTOR-BASELINE.md),
 [Workflow publication](workflow-publication.md) and
-[Published revision history](published-revision-history-plan.md).
+[Published endpoint revision history](published-revision-history-plan.md).
 The earlier [HTTP separation](publication-http-separation-plan.md) is complete;
 its backend ownership is not reopened here.
 
