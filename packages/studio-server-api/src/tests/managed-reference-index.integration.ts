@@ -21,6 +21,7 @@ import {
 import { createManagedWorkflowRevisionFactory } from '../routes/workflows/managed/revision-factory.js';
 import { readIndexedProjectReferences, INCOMING_REFERENCE_SQL } from '../routes/workflows/managed/reference-index.js';
 import { queryReferences } from '../routes/workflows/managed/reference-query.js';
+import { readSavedProjectReferenceOverview } from '../routes/workflows/managed/saved-project-reference-overview.js';
 import {
   readLivePublicationReferenceOverview,
   LIVE_PUBLICATION_REFERENCE_REVISIONS_SQL,
@@ -213,6 +214,15 @@ try {
       { source: { kind: 'published-endpoint', label: 'caller-endpoint' }, contents: serialized(published) },
       { source: { kind: 'published-web-app', label: 'caller-app' }, contents: serialized(published) },
     );
+  const savedReferences = await readSavedProjectReferenceOverview(pool);
+  const savedCaller = savedReferences.find((item) => item.projectId === 'caller')!;
+  assert.equal(savedCaller.revisionId, draft.revision_id);
+  assert.equal(savedCaller.complete, true);
+  assert.deepEqual(savedCaller.projects.map((item) => item.projectId).sort(), ['other', 'target']);
+  assert.equal(savedCaller.projects.find((item) => item.projectId === 'target')?.relativePath, 'target.rivet-project');
+  assert.equal(savedCaller.projects.find((item) => item.projectId === 'other')?.relativePath, null);
+  assert.deepEqual(savedReferences.find((item) => item.projectId === 'target')?.projects, []);
+  assert.equal(reads.length, 0, 'Saved reference metadata must not read project artifacts.');
   for (let i = 0; i < 320; i++) await add(project(`unrelated-${String(i).padStart(3, '0')}`, Array(200).fill('other')));
   // Historic revisions are intentionally irrelevant to live dependency checks.
   await pool.query(
@@ -282,6 +292,9 @@ try {
     true,
   );
   assert.equal((await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal })).complete, false);
+  const incompleteSaved = (await readSavedProjectReferenceOverview(pool)).find((item) => item.projectId === 'caller')!;
+  assert.equal(incompleteSaved.complete, false);
+  assert.deepEqual(incompleteSaved.projects, []);
   await pool.query('UPDATE workflow_revisions SET reference_summary = $1::jsonb WHERE revision_id = $2', [
     JSON.stringify(draft.reference_summary),
     draft.revision_id,

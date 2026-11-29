@@ -11,6 +11,7 @@ import { indexEndpointReleaseTargets, parseEndpointReleaseManifest } from './end
 import { readDependencyPointers, selectDependencyRevision } from './endpoint-release-selection.js';
 import { isSubgraphReferenceInScope } from './subgraph-access.js';
 import { readLivePublicationReferenceOverview } from './web-app-reference-overview.js';
+import { readSavedProjectReferenceOverview } from './saved-project-reference-overview.js';
 
 const BUNDLE_REFERENCES_SQL = `
 WITH bundle_members AS (
@@ -161,6 +162,7 @@ export async function readWorkflowReferenceOverview(
       });
     }
     return {
+      savedProjects: await readSavedProjectReferenceOverview(client),
       bundles: bundles.rows,
       endpoints,
       webApps: live.webApps,

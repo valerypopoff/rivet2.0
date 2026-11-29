@@ -397,7 +397,16 @@ export type WorkflowReleaseDependencyStatus = {
   }>;
 };
 
+export type WorkflowSavedProjectReferences = {
+  projectId: string;
+  revisionId: string | null;
+  complete: boolean;
+  projects: Array<Pick<WorkflowReleaseDependencyStatus, 'projectId' | 'name' | 'relativePath'>>;
+};
+
 export type WorkflowReferenceOverview = {
+  /** Direct references in Saved latest, independent of endpoint/app publication. */
+  savedProjects?: WorkflowSavedProjectReferences[];
   endpoints: Array<{
     projectId: string;
     coverage: 'complete' | 'project-only';

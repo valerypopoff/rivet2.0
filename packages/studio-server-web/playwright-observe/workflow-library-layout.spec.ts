@@ -1525,6 +1525,15 @@ test.describe('Workflow library layout', () => {
         changed: false,
         unavailable: false,
       },
+      ...cases
+        .filter((item) => ['published', 'references', 'both'].includes(item.key))
+        .map((item) => ({
+          projectId: `summary-${item.key}`,
+          name: `Summary ${item.key}`,
+          relativePath: `${item.key}.rivet-project`,
+          changed: false,
+          unavailable: false,
+        })),
     ];
     const trackers = createProjectSettingsRouteTrackers();
     await installProjectSettingsRoutes(page, projects, trackers);
@@ -1549,6 +1558,18 @@ test.describe('Workflow library layout', () => {
           complete: referenceOverviewComplete && ownerReferencesComplete,
           publicationsComplete: referenceOverviewComplete,
           bundles: [],
+          savedProjects: cases.map((item) => ({
+            projectId: `summary-${item.key}`,
+            revisionId: 'revision-1',
+            complete: true,
+            projects: (item.key === 'contributor' ? [] : item.key === 'unpublished' ? [owner] : [owner, appOwner]).map(
+              (target) => ({
+                projectId: target.projectMetadataId,
+                name: target.name,
+                relativePath: target.relativePath,
+              }),
+            ),
+          })),
           endpoints: [
             ...cases
               .filter((item) => item.own !== 'unpublished')
@@ -1628,7 +1649,7 @@ test.describe('Workflow library layout', () => {
         expect((await strip.boundingBox())!.height).toBeGreaterThan(30);
       } else await expect(summary.locator('.publication-reference-link')).toHaveCount(0);
       const contributionLink = summary.locator('.project-summary-contributors-link');
-      if (contributionOnly) {
+      if (item.key !== 'unpublished') {
         const count = item.key === 'contributor' ? 1 : 2;
         await expect(contributionLink).toHaveText(`Contributes to ${count} project${count === 1 ? '' : 's'}`);
         const text = contributionLink.locator('.project-summary-route-text');
@@ -1650,7 +1671,30 @@ test.describe('Workflow library layout', () => {
         );
         await expect(details).not.toContainText('.rivet-project');
         await details.getByRole('button', { name: 'Close reference details' }).click();
-      } else if (item.key !== 'local') await expect(contributionLink).toHaveCount(0);
+      } else await expect(contributionLink).toHaveCount(0);
+      await openProjectContextMenu(page, `Summary ${item.key}`);
+      const outgoingLink = summary.locator('.project-summary-references-link');
+      if (item.key === 'contributor') {
+        await expect(outgoingLink).toHaveCount(0);
+      } else {
+        const count = item.key === 'unpublished' ? 1 : 2;
+        await expect(outgoingLink).toHaveText(`References ${count} project${count === 1 ? '' : 's'}`);
+        await expect(outgoingLink.locator('.project-summary-route-text')).toHaveCSS('text-decoration-line', 'none');
+        await outgoingLink.hover();
+        await expect(outgoingLink.locator('.project-summary-route-text')).toHaveCSS(
+          'text-decoration-line',
+          'underline',
+        );
+        await outgoingLink.click();
+        const details = page.getByTestId('workflow-reference-details-modal');
+        await expect(details.getByText(`Summary ${item.key} references these projects`, { exact: true })).toBeVisible();
+        await expect(details.locator('.workflow-reference-project-heading h4')).toHaveText(
+          count === 1 ? [owner.name] : [appOwner.name, owner.name],
+        );
+        await expect(details.getByRole('button', { name: 'Open project', exact: true })).toHaveCount(count);
+        await expect(details).not.toContainText('.rivet-project');
+        await details.getByRole('button', { name: 'Close reference details' }).click();
+      }
     }
     await openProjectContextMenu(page, local.name);
     await expect(summary.locator('.project-summary-route-badge')).toHaveText(['API', 'APP']);
@@ -1658,6 +1702,7 @@ test.describe('Workflow library layout', () => {
       `workflows/${local.settings.endpointName}`,
       'apps/live-app',
       'Contributes to 2 projects',
+      'References 2 projects',
     ]);
     const contributionLink = summary.getByRole('button', { name: 'Contributes to 2 projects', exact: true });
     expect(

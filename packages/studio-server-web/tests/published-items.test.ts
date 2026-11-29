@@ -22,6 +22,31 @@ const routeConfig: HostedRouteConfig = {
   webAppsAuthMode: 'none',
 };
 
+void test('saved reference lists are revision-bound, deduplicated, and independent of publication state', () => {
+  for (const status of ['unpublished', 'published', 'unpublished_changes'] as const) {
+    const owner = project('owner', 'Owner', { status, endpointName: '', lastPublishedAt: null, publishedWebApps: [] });
+    owner.revisionId = 'saved-current';
+    const dependency = { projectId: 'target', name: 'Target', relativePath: 'Target.rivet-project' };
+    const overview = {
+      complete: true,
+      endpoints: [],
+      bundles: [],
+      savedProjects: [
+        { projectId: 'owner', revisionId: 'saved-current', complete: true, projects: [dependency, dependency] },
+      ],
+    };
+    assert.deepEqual(
+      buildWorkflowPublicationReferences([owner], overview, false).savedReferencesByProject.get('owner')?.projects,
+      [dependency],
+    );
+    owner.revisionId = 'replacement';
+    assert.equal(
+      buildWorkflowPublicationReferences([owner], overview, false).savedReferencesByProject.has('owner'),
+      false,
+    );
+  }
+});
+
 void test('published apps contribute independently of endpoints and merge reference diagnostics by project', () => {
   const owner = project('app-owner', 'App owner', {
     status: 'unpublished',

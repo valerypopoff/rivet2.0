@@ -22,6 +22,7 @@ const projectPath = (value: string) => value.replace(/\.rivet-project$/i, '');
 type ReferenceDialog =
   | { bundle: WorkflowFolderItem }
   | { callerId: string; endpointOnly?: boolean }
+  | { savedProjectId: string }
   | { dependencyId: string };
 type ReferenceTarget = Pick<WorkflowReleaseDependencyStatus, 'projectId' | 'name' | 'relativePath'>;
 type BundleReferenceSource = {
@@ -171,12 +172,22 @@ export function WorkflowReferenceDetailsModal({
   const context = useWorkflowPublicationReferences();
   const byId = new Map(projects.map((project) => [getWorkflowReferenceProjectId(project), project]));
   const contributionProject = 'dependencyId' in dialog ? byId.get(dialog.dependencyId) : undefined;
+  const savedProject = 'savedProjectId' in dialog ? byId.get(dialog.savedProjectId) : undefined;
+  const savedReferences =
+    'savedProjectId' in dialog ? context?.savedReferencesByProject.get(dialog.savedProjectId) : undefined;
+  const referencedProjects = savedReferences?.projects.toSorted(
+    (left, right) =>
+      (byId.get(left.projectId)?.name ?? left.name).localeCompare(byId.get(right.projectId)?.name ?? right.name) ||
+      left.projectId.localeCompare(right.projectId),
+  );
   const title =
     'bundle' in dialog
       ? 'External references'
       : 'dependencyId' in dialog
         ? `${contributionProject?.name ?? 'This project'} contributes to these projects`
-        : 'Changes in referenced projects';
+        : 'savedProjectId' in dialog
+          ? `${savedProject?.name ?? 'This project'} references these projects`
+          : 'Changes in referenced projects';
   const endpointOnly = 'callerId' in dialog && dialog.endpointOnly;
   const unverified = endpointOnly ? context?.unverifiedByEndpoint : context?.unverifiedByCaller;
   const changes = endpointOnly ? context?.changedByEndpoint : context?.changedByCaller;
@@ -205,7 +216,9 @@ export function WorkflowReferenceDetailsModal({
       ? !sources
       : 'dependencyId' in dialog
         ? !context || (context.checking && !contributingProjects?.length)
-        : !changedDependencies;
+        : 'savedProjectId' in dialog
+          ? !savedReferences && !!context?.checking
+          : !changedDependencies;
   const callerBundleId = 'callerId' in dialog ? byId.get(dialog.callerId)?.bundleId : undefined;
   const inBundle: WorkflowPublicationDependencyChange[] = [];
   const external: WorkflowPublicationDependencyChange[] = [];
@@ -258,6 +271,18 @@ export function WorkflowReferenceDetailsModal({
             </button>
           </div>
           <div className="project-settings-modal-content workflow-project-bundle-content">
+            {'savedProjectId' in dialog && (
+              <>
+                <p className="project-settings-help">
+                  Direct references in the Saved latest version of{' '}
+                  <strong>{savedProject?.name ?? 'this project'}</strong>, including unpublished work.
+                </p>
+                {!loading && !savedReferences && <div role="status">Saved project references are unavailable.</div>}
+                {savedReferences && !savedReferences.complete && (
+                  <div role="status">Some saved references could not be verified. This list may be incomplete.</div>
+                )}
+              </>
+            )}
             {'dependencyId' in dialog && (
               <>
                 <p className="project-settings-help">
@@ -316,6 +341,16 @@ export function WorkflowReferenceDetailsModal({
                       name: project.name,
                       relativePath: project.relativePath,
                     })}
+                  </article>
+                ))}
+              </section>
+            )}
+            {referencedProjects && (
+              <section className="workflow-changed-reference-group">
+                {referencedProjects.length === 0 && savedReferences?.complete && <div>No referenced projects.</div>}
+                {referencedProjects.map((project) => (
+                  <article key={project.projectId} className="workflow-project-bundle-card">
+                    {renderProjectHeading(project)}
                   </article>
                 ))}
               </section>

@@ -90,6 +90,18 @@ export function buildWorkflowPublicationReferences(
   const canCaptureRelease = new Set<string>();
   const markerByProject = new Map<string, 'changed' | 'published'>();
   const callersByDependency = new Map<string, Set<string>>();
+  const savedReferencesByProject = new Map(
+    (overview?.savedProjects ?? []).flatMap((saved) => {
+      const owner = byProject.get(saved.projectId);
+      if (!owner || (owner.revisionId ?? null) !== saved.revisionId) return [];
+      return [
+        [
+          saved.projectId,
+          { ...saved, projects: [...new Map(saved.projects.map((item) => [item.projectId, item])).values()] },
+        ] as const,
+      ];
+    }),
+  );
   const checkedEndpoints = new Set<string>();
   const checkedWebApps = new Set<string>();
   const incompleteContributionCallers = new Set<string>();
@@ -172,6 +184,7 @@ export function buildWorkflowPublicationReferences(
     byBundle: new Map(overview?.bundles.map((row) => [row.bundleId, row])),
     markerByProject,
     callersByDependency,
+    savedReferencesByProject,
     // A partial caller already known to use this project cannot add another
     // distinct caller to its reverse list. Other partial callers still can.
     isContributionListIncomplete: (projectId: string) =>

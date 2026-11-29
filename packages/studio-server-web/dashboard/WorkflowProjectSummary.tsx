@@ -89,10 +89,10 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
   const showWebAppPlaceholder = hasPublishedWebApps && !currentWebApps?.webApps;
   const endpoint = getPublishedEndpoint(project, routeConfig, references ?? undefined);
   const status = getWorkflowProjectSummaryStatus(project, references);
-  const contributionCount =
-    status.contributionOnly || status.secondaryContribution
-      ? references?.callersByDependency.get(getWorkflowReferenceProjectId(project))?.size ?? 0
-      : 0;
+  const referenceProjectId = getWorkflowReferenceProjectId(project);
+  const contributionCount = references?.callersByDependency.get(referenceProjectId)?.size ?? 0;
+  const referencedProjectCount = references?.savedReferencesByProject.get(referenceProjectId)?.projects.length ?? 0;
+  const hasRoutes = !!endpoint || publishedWebApps.length > 0 || showWebAppPlaceholder;
 
   const copyEndpoint = async () => {
     if (!endpoint) return;
@@ -135,7 +135,7 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
         <div className="active-project-name-row" title={project.name}>
           <span className="active-project-name">{project.name}</span>
         </div>
-        {endpoint || publishedWebApps.length > 0 || showWebAppPlaceholder ? (
+        {hasRoutes ? (
           <div className="active-project-status-list">
             {endpoint ? (
               <button
@@ -182,20 +182,39 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
             ) : null}
           </div>
         ) : null}
-        {contributionCount > 0 ? (
-          <button
-            type="button"
-            className="active-project-link project-summary-contributors-link"
-            aria-haspopup="dialog"
-            onClick={() => {
-              references?.open({ dependencyId: getWorkflowReferenceProjectId(project) });
-              onCloseMenu();
-            }}
-          >
-            <span className="project-summary-route-text">
-              Contributes to {contributionCount} project{contributionCount === 1 ? '' : 's'}
-            </span>
-          </button>
+        {contributionCount > 0 || referencedProjectCount > 0 ? (
+          <div className={`project-summary-relationship-links${hasRoutes ? ' with-routes' : ''}`}>
+            {contributionCount > 0 && (
+              <button
+                type="button"
+                className="active-project-link project-summary-contributors-link"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  references?.open({ dependencyId: referenceProjectId });
+                  onCloseMenu();
+                }}
+              >
+                <span className="project-summary-route-text">
+                  Contributes to {contributionCount} project{contributionCount === 1 ? '' : 's'}
+                </span>
+              </button>
+            )}
+            {referencedProjectCount > 0 && (
+              <button
+                type="button"
+                className="active-project-link project-summary-references-link"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  references?.open({ savedProjectId: referenceProjectId });
+                  onCloseMenu();
+                }}
+              >
+                <span className="project-summary-route-text">
+                  References {referencedProjectCount} project{referencedProjectCount === 1 ? '' : 's'}
+                </span>
+              </button>
+            )}
+          </div>
         ) : null}
         {status.notice ? <div className="project-summary-notice">{status.notice}</div> : null}
         {isCurrentlyOpen && hasUnsavedChanges ? (

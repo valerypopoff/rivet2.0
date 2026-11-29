@@ -1052,9 +1052,12 @@ Background refreshes from opening or closing tabs keep the
 last reference indicators visible until the current request finishes. Only
 the latest tree generation's response can replace them.
 
-The project context-menu summary shows **Contributes to N projects** below its
-name and any API/APP lines whenever it has a contribution status. The text is a
-button with an underline on hover or keyboard focus. It opens
+Every project context-menu summary can show **Contributes to N projects** and
+**References N projects**, in that order below its name and any API/APP lines.
+Each link is hidden when its count is zero, regardless of the project's status.
+They look like ordinary text, with an underline on hover or keyboard focus.
+A divider separates them from existing API/APP rows; projects without those
+rows need no divider. The contribution link opens
 **`<project name>` contributes to these projects**, using the current project name and wrapping long
 headings. It lists published projects that depend on it, directly or through other
 referenced projects. Each project appears once, even when both its
@@ -1074,6 +1077,19 @@ confirmed to use the selected project cannot add another distinct project to
 that reverse list. Other unverified callers, truncated publication inventories
 and older incomplete responses still produce the warning. This distinction does
 not relax the caller's own dependency or release-verification warning.
+
+**References N projects** opens **`<project name>` references these projects**.
+It lists distinct direct references in Saved latest, including unpublished work;
+indirect dependencies and a publication's older captured references do not add
+to this count. It reuses the project list/open action and omits the file extension
+from displayed paths. The reference overview carries bounded advisory metadata
+from current revision indexes, without reading project bodies or changing the
+endpoint execution path. The UI accepts saved-reference data only when the
+project identity and draft revision still match the current tree. Publication
+status, contribution semantics and access checks remain authoritative as before.
+The metadata read is capped at 1,000 source projects and 12 MiB of summaries
+within the overview's existing read-only transaction and statement deadline.
+Missing or incomplete summaries never become an asserted zero-reference result.
 
 For example, a saved project containing a missing library-node definition has
 incomplete project-wide reference metadata. If that project is already a
