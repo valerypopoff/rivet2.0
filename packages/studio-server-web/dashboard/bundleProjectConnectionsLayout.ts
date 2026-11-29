@@ -1,7 +1,8 @@
 import type { ElkNode, ElkPoint } from 'elkjs/lib/elk-api';
 import type { BundleProjectConnections, ConnectionProject, ProjectConnection } from './bundleProjectConnections';
+import { simplifyProjectConnectionRoutes } from './bundleProjectConnectionsRoutes';
 
-export const CONNECTION_CARD_WIDTH = 230;
+const CONNECTION_CARD_MAX_WIDTH = 230;
 export const CONNECTION_CARD_HEIGHT = 66;
 export const CONNECTION_PATH_FONT = '11px monospace';
 export const CONNECTION_PATH_LINE_HEIGHT = 14;
@@ -13,34 +14,41 @@ const nodeKey = (id: string) => `project:${id}`;
 // Apply these to both hierarchy levels: root-only options do not refine each cluster.
 const placementOptions = {
   'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+  'elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default': 'PORT_POSITION',
   'elk.layered.thoroughness': '50',
 };
 
 export function createProjectConnectionsLayoutInput(
   graph: BundleProjectConnections,
-  measureCharacter: (character: string) => number = () => 11,
+  measureText: (text: string, kind: 'name' | 'path') => number = (text, kind) =>
+    Array.from(text).length * (kind === 'name' ? 8 : 11),
 ): ElkNode {
   const widths = new Map<string, number>();
-  const cardHeight = (node: ConnectionProject) => {
-    const path = getConnectionProjectPath(node);
-    if (node.member || !path) return CONNECTION_CARD_HEIGHT;
+  const cardSize = (node: ConnectionProject) => {
+    const path = !node.member ? getConnectionProjectPath(node) : null;
+    const nameWidth = measureText(node.name, 'name');
+    // Short names need no full-width obstacle; external paths retain a readable minimum.
+    const width = Math.min(CONNECTION_CARD_MAX_WIDTH, Math.max(path ? 160 : 132, Math.ceil(nameWidth) + 27));
+    // Match the card's 12px padding and 1px border, allowing for pixel rounding.
+    const availableWidth = width - 2 * (12 + 1) - 1;
+    // Two title lines need 30px, plus padding, the status label and their gap.
+    const height = Math.max(CONNECTION_CARD_HEIGHT, 38 + (nameWidth > availableWidth ? 30 : 15));
+    if (!path) return { width, height };
     let lines = 1,
       lineWidth = 0;
-    // Match the card's 12px padding and 1px border, allowing for pixel rounding.
-    const availableWidth = CONNECTION_CARD_WIDTH - 2 * (12 + 1) - 1;
     for (const character of path) {
-      let width = widths.get(character);
-      if (width === undefined) {
-        width = measureCharacter(character);
-        widths.set(character, width);
+      let characterWidth = widths.get(character);
+      if (characterWidth === undefined) {
+        characterWidth = measureText(character, 'path');
+        widths.set(character, characterWidth);
       }
-      if (lineWidth && lineWidth + width > availableWidth) {
+      if (lineWidth && lineWidth + characterWidth > availableWidth) {
         lines++;
         lineWidth = 0;
       }
-      lineWidth += width;
+      lineWidth += characterWidth;
     }
-    return CONNECTION_CARD_HEIGHT + 4 + lines * CONNECTION_PATH_LINE_HEIGHT;
+    return { width, height: height + 4 + lines * CONNECTION_PATH_LINE_HEIGHT };
   };
   const members = new Set(graph.nodes.filter((node) => node.member).map((node) => node.id));
   const groups = [true, false]
@@ -51,8 +59,7 @@ export function createProjectConnectionsLayoutInput(
         .filter((node) => node.member === member)
         .map((node) => ({
           id: nodeKey(node.id),
-          width: CONNECTION_CARD_WIDTH,
-          height: cardHeight(node),
+          ...cardSize(node),
         })),
       edges: [] as NonNullable<ElkNode['edges']>,
     }))
@@ -136,5 +143,5 @@ export function readProjectConnectionsLayout(
     groups.reduce((count, group) => count + group.nodes.length, 0) !== graph.nodes.length
   )
     throw new Error('Incomplete project layout');
-  return { width: box(result).width, height: box(result).height, groups, edges };
+  return simplifyProjectConnectionRoutes({ width: box(result).width, height: box(result).height, groups, edges });
 }

@@ -398,6 +398,22 @@ export async function readWorkflowReferenceOverviewWithBackend() {
   return withWorkflowPublicationRepository(async (backend) => backend.readWorkflowReferenceOverview?.() ?? null);
 }
 
+export async function recoverWorkflowReferencesWithBackend(
+  scope: import('../../../../studio-server-shared/workflow-types.js').WorkflowReferenceRecoveryScope,
+  signal: AbortSignal,
+  authorized: () => boolean,
+) {
+  return withWorkflowPublicationRepository(
+    async (backend) =>
+      backend.recoverProjectReferences?.(scope, signal, authorized) ?? {
+        scope,
+        status: 'unavailable' as const,
+        sources: [],
+        repaired: 0,
+      },
+  );
+}
+
 export async function readWorkflowBundleReferenceDetailsWithBackend(bundleId: string) {
   return withWorkflowPublicationRepository(
     async (backend) => backend.readWorkflowBundleReferenceDetails?.(bundleId) ?? null,

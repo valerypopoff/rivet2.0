@@ -20,15 +20,20 @@ import {
   type ProjectConnectionsLayout,
 } from './bundleProjectConnectionsLayout';
 import './WorkflowBundleConnectionsModal.css';
+import { useWorkflowReferenceRecovery } from './useWorkflowReferenceRecovery';
+import { WorkflowReferenceDiagnostics } from './WorkflowReferenceDiagnostics';
+import { overlayRecoveredReferences, type ReferenceRecoveryCache } from './workflowReferenceRecovery';
 
 const EMPTY_REFERENCES = new Map<string, WorkflowSavedProjectReferences>();
+const EMPTY_RECOVERY_CACHE: ReferenceRecoveryCache = new Map();
+const NO_REFRESH = () => {};
 
 export function WorkflowBundleConnectionsModal({
   bundleId,
   bundle,
   projects,
   returnFocusTo,
-  onClose,
+  onClose: finishClose,
   onOpen,
 }: {
   bundleId: string;
@@ -40,9 +45,26 @@ export function WorkflowBundleConnectionsModal({
 }) {
   const references = useWorkflowPublicationReferences();
   const saved = references?.savedReferencesByProject ?? EMPTY_REFERENCES;
+  const recovery = useWorkflowReferenceRecovery({
+    scope: bundle ? { kind: 'bundle', bundleId } : undefined,
+    overview: references?.overview,
+    checking: references?.checking ?? true,
+    needed: projects.some((project) => !saved.get(project.projectMetadataId ?? project.id)?.complete),
+    projects,
+    cache: references?.recoveryCache ?? EMPTY_RECOVERY_CACHE,
+    refresh: references?.refresh ?? NO_REFRESH,
+  });
+  const onClose = () => {
+    recovery.cancel();
+    finishClose();
+  };
+  const recovered = useMemo(
+    () => overlayRecoveredReferences(saved, recovery.sources, projects),
+    [saved, recovery.sources, projects],
+  );
   const graph = useMemo(
-    () => buildBundleProjectConnections(bundleId, bundle ? projects : [], saved),
-    [bundleId, bundle, projects, saved],
+    () => buildBundleProjectConnections(bundleId, bundle ? projects : [], recovered),
+    [bundleId, bundle, projects, recovered],
   );
   const [arrangement, setArrangement] = useState<{
     graph: typeof graph;
@@ -53,6 +75,7 @@ export function WorkflowBundleConnectionsModal({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const openingProject = useRef(false);
+  const shell = useRef<HTMLDivElement>(null);
   const arrowId = useId().replace(/:/g, '');
   useEffect(() => {
     if (!graph.nodes.length) return;
@@ -66,7 +89,10 @@ export function WorkflowBundleConnectionsModal({
     };
     try {
       const text = document.createElement('canvas').getContext('2d');
-      if (text) text.font = CONNECTION_PATH_FONT;
+      const fonts = {
+        name: `700 13px ${shell.current ? getComputedStyle(shell.current).fontFamily : 'sans-serif'}`,
+        path: CONNECTION_PATH_FONT,
+      };
       engine = new ELK({
         workerFactory: () => {
           const worker = new Worker(layoutWorkerUrl);
@@ -79,7 +105,12 @@ export function WorkflowBundleConnectionsModal({
         .layout(
           createProjectConnectionsLayoutInput(
             graph,
-            text ? (character) => text.measureText(character).width : undefined,
+            text
+              ? (value, kind) => {
+                  text.font = fonts[kind];
+                  return text.measureText(value).width;
+                }
+              : undefined,
           ),
         )
         .then((result) => {
@@ -117,7 +148,7 @@ export function WorkflowBundleConnectionsModal({
       }}
     >
       <ModalBody>
-        <div className="bundle-connections">
+        <div className="bundle-connections" ref={shell}>
           <div className="project-settings-modal-header-row">
             <h2 className="project-settings-modal-title workflow-reference-details-title">
               {bundle?.name ?? 'Bundle'}: project connections
@@ -234,6 +265,7 @@ export function WorkflowBundleConnectionsModal({
                           onClick={() => {
                             if (node.project) {
                               openingProject.current = true;
+                              recovery.cancel();
                               onOpen(node.project);
                             }
                           }}
@@ -259,9 +291,20 @@ export function WorkflowBundleConnectionsModal({
             </div>
           )}
           {bundle && graph.incomplete && (
-            <p role="status" className="connections-notice">
-              Some project references are unavailable. This map may be incomplete.
-            </p>
+            <>
+              <p role="status" className="connections-notice">
+                Some project references are unavailable. This map may be incomplete.
+              </p>
+              <WorkflowReferenceDiagnostics
+                recovery={recovery}
+                projects={projects}
+                onOpen={(project) => {
+                  openingProject.current = true;
+                  recovery.cancel();
+                  onOpen(project);
+                }}
+              />
+            </>
           )}
         </div>
       </ModalBody>

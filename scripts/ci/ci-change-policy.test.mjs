@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { classifyChangedPaths, listChangedPaths, ensureDiffCommits } from './ci-change-policy.mjs';
 
@@ -50,7 +51,17 @@ test('shallow classification fetches exact distant endpoints without downloading
       git(origin, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', `fixture ${index}`);
       commits.push(git(origin, 'rev-parse', 'HEAD'));
     }
-    git(root, 'clone', '--quiet', '--no-local', '--no-checkout', '--depth=1', '--filter=blob:none', origin, checkout);
+    git(
+      root,
+      'clone',
+      '--quiet',
+      '--no-local',
+      '--no-checkout',
+      '--depth=1',
+      '--filter=blob:none',
+      pathToFileURL(origin).href,
+      checkout,
+    );
     git(checkout, 'sparse-checkout', 'set', '--no-cone', '/fixture-4.txt');
     git(checkout, 'checkout', '--quiet', 'HEAD');
     assert.equal(fs.existsSync(path.join(checkout, 'fixture-1.txt')), false);

@@ -4,6 +4,10 @@ The map uses `elkjs` 0.12.2 with ELK Layered, compound bundle/external groups,
 top-to-bottom flow, and orthogonal routes. It preserves the accepted Saved latest
 reference graph; layout choices never remove edges, change membership or claim
 that a publication uses the current saved dependency.
+Only declared direct references become edges. Connected-component discovery adds
+nodes to the map, not transitive edges; a genuine direct edge is retained when
+another multi-hop path connects the same projects. Unit and browser checks compare
+the full arrow set with the declared references.
 
 ## Layout study, 29 November 2026
 
@@ -57,6 +61,47 @@ Crossing minimization is heuristic. These results are not a guarantee of an opti
 or crossing-free drawing for every bundle. Recheck graph preservation, card/route
 geometry and readability when updating ELK or changing layout parameters.
 
+## Removing detours and sizing cards
+
+Cards now use measured name widths, with 132–230px bounds. External cards with
+paths retain a 160px minimum. The same browser font used for the title supplies
+the width measurement; path wrapping and the possible second title line determine
+height before ELK runs. This avoids reserving 230px for every short name while
+keeping status labels and complete external paths readable. Overall map width
+still depends on topology and can increase in exchange for straighter routes.
+
+Network-simplex `nodeFlexibility.default=PORT_POSITION` applies at both hierarchy
+levels. Attachment points may slide along their assigned side, preserving their
+order, so nearby cards can connect vertically without tiny offset doglegs. Node
+size flexibility remains disabled: ELK does not enlarge the measured cards.
+
+Compound-graph routing can still overshoot a destination at a cluster boundary
+and return to it. `bundleProjectConnectionsRoutes.ts` removes these local detours
+after coordinate flattening. It considers one-corner replacements of three-segment
+subpaths and accepts only fewer bends with no extra length. Endpoints, the outward
+source direction, inward target direction and arrowheads remain unchanged.
+Candidates must clear every card and the reserved cluster-title area, retain
+clearance around other cards, and introduce no new wire overlaps or ambiguous
+touches. Crossings with each other connection, including self-intersections, may
+not increase. Multi-section routes retain their original junction topology.
+
+Cleanup has a shared budget of 100,000 geometry checks. On exhaustion, accepted
+safe shortcuts remain and all remaining ELK routes are retained. It never omits
+edges or starts a second layout search. The endpoint execution path is unchanged.
+
+A controlled comparison of the local nine-project/19-edge sample used estimated
+name widths without external path blocks, isolating routing from text rendering:
+
+| Configuration | Bends | Manhattan route length | Proper crossings | Card hits / wire overlaps |
+| --- | --- | --- | --- | --- |
+| Original fixed-width layout | 42 | 6,000 | 4 | 0 / 0 |
+| Measured-width policy and movable attachment points | 26 | 4,349 | 4 | 0 / 0 |
+| With guarded detour cleanup | 22 | 4,091 | 4 | 0 / 0 |
+
+The marked return loop changes from four bends to two. These are graph-specific
+geometric results, not a guarantee that every bundle becomes smaller or bend-free.
+Browser coverage separately checks real font measurement and wrapped paths.
+
 ## Regression ownership
 
 `tests/bundle-project-connections.test.ts` checks grouping and every retained edge,
@@ -64,12 +109,16 @@ cycles within and across clusters, isolated nodes, non-overlapping cards and
 orthogonal routes outside unrelated cards. A dense fixture compares the selected
 refinement with the previous configuration, checking shorter routes without
 additional proper crossings.
+Shortcut cases cover the hierarchy return loop, unchanged port direction, card
+and title obstacles, crossing/overlap/touch rejection, junction preservation and
+complete connection retention when the cleanup budget is exhausted.
 
 `playwright-observe/bundle-project-connections.spec.ts` verifies real worker loading,
 retry after a worker-load failure, worker termination on close, focus return, project
 opening, the shared modal theme/backdrop, and fixed-size arrowheads during hover.
 It also checks tooltip removal and full wrapped external paths within card bounds,
 including Cyrillic/CJK path text and a two-line project name.
+It also checks narrower short-name cards and status-label fit.
 The incomplete-metadata warning remains visible independently of layout success.
 
 The review on 29 November 2026 ran the maintained frontend test selection (299 TypeScript tests
@@ -86,5 +135,6 @@ this records selection coverage, not a claim that the full browser suite ran loc
 - [ELK Layered phases and configuration](https://eclipse.dev/elk/blog/posts/2025/25-08-21-layered.html)
 - [Hierarchical greedy switching](https://eclipse.dev/elk/reference/options/org-eclipse-elk-layered-crossingMinimization-greedySwitchHierarchical-type.html)
 - [Node placement strategies](https://eclipse.dev/elk/reference/options/org-eclipse-elk-layered-nodePlacement-strategy.html)
+- [Movable port positions](https://eclipse.dev/elk/reference/options/org-eclipse-elk-layered-nodePlacement-networkSimplex-nodeFlexibility.html)
 - [Search thoroughness](https://eclipse.dev/elk/reference/options/org-eclipse-elk-layered-thoroughness.html)
 - [Edge merging semantics](https://eclipse.dev/elk/reference/options/org-eclipse-elk-layered-mergeEdges.html)

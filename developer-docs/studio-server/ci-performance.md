@@ -17,6 +17,16 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Windows shallow-checkout fixture: November 30, 2026
+
+The local root style gate reproduced a Windows-only lazy-fetch failure in the
+change-classification fixture. Cloning its temporary origin through a native
+Windows path left Git unable to fetch a promised blob during sparse checkout.
+The fixture now uses an explicit file URL, matching the existing migration-history
+fixture. All 13 change-policy cases pass without weakening shallow-history,
+missing-object or exact-commit assertions. This is a fixture portability repair,
+not a claim of faster hosted workflows.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source

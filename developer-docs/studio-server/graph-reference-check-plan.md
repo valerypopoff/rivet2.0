@@ -134,6 +134,15 @@ rebuild its summary. General object damage belongs to storage health checks.
 
 This runbook is not authorization to run against production.
 
+The optional [automatic reference recovery](reference-recovery-plan.md) is a
+separate, viewer-owned operation for project relationships and bundle maps. It
+defaults off pending performance qualification; enabled passes inspect at most
+20 revisions in 20 seconds on a dedicated control API. Their nonblocking session
+advisory lock uses namespace/key `(8071, 24028)`, separate from recording-storage
+coordination. It neither starts at API startup nor runs on endpoint requests.
+Use this operator runbook for an explicitly authorized larger backfill; opening a
+modal never launches the operator scan.
+
 1. Deploy the schema-19 expansion through the existing release procedure before
    starting new writers. Missing summaries produce immediate partial reviews;
    neither API startup nor Delete Graph waits for a backfill.

@@ -110,7 +110,8 @@
 .connection-card strong {
   max-width: 100%;
   font-size: 13px;
-  line-height: 1.15;
+  font-weight: 700;
+  line-height: 15px;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;

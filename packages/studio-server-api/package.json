@@ -43,7 +43,7 @@
     "test:files": "tsx --test --test-concurrency=1",
     "test:storage-managed": "tsx src/tests/managed-storage-retirement.integration.ts",
     "test:endpoint-releases-managed": "tsx src/tests/frozen-endpoint-releases.integration.ts",
-    "test:references-managed": "tsx src/tests/managed-reference-index.integration.ts",
+    "test:references-managed": "tsx src/tests/managed-reference-index.integration.ts && tsx src/tests/reference-recovery-managed.integration.ts",
     "test:async-managed": "tsx src/tests/workflow-async-managed.integration.ts",
     "test:scheduled-managed": "tsx src/tests/scheduled-runs-managed.integration.ts",
     "test:published-execution-managed": "tsx src/tests/published-execution-managed.integration.ts",

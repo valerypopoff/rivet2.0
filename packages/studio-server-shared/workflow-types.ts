@@ -405,10 +405,12 @@ export type WorkflowSavedProjectReferences = {
 };
 
 export type WorkflowReferenceOverview = {
+  referenceRecovery?: WorkflowReferenceRecoveryCapability;
   /** Direct references in Saved latest, independent of endpoint/app publication. */
   savedProjects?: WorkflowSavedProjectReferences[];
   endpoints: Array<{
     projectId: string;
+    rootRevisionId?: string | null;
     coverage: 'complete' | 'project-only';
     /** Live dependency coverage can be complete before a legacy endpoint captures a release. */
     referenceCoverage?: 'complete' | 'project-only';
@@ -417,6 +419,7 @@ export type WorkflowReferenceOverview = {
   }>;
   webApps?: Array<{
     projectId: string;
+    rootRevisionId?: string | null;
     uiGraphId: string;
     coverage: 'complete' | 'project-only';
     dependencies: WorkflowReleaseDependencyStatus[];
@@ -425,6 +428,59 @@ export type WorkflowReferenceOverview = {
   /** Every active publication is listed, even if some dependency lists are incomplete. */
   publicationsComplete?: boolean;
   complete: boolean;
+};
+
+export type WorkflowReferenceRecoveryCapability = {
+  protocol: 1;
+  available: boolean;
+  reason?: 'separate-control-required' | 'not-enabled' | 'unavailable';
+};
+export type WorkflowReferenceRecoveryScope =
+  | { kind: 'bundle'; bundleId: string }
+  | { kind: 'references'; projectId: string; revisionId: string }
+  | { kind: 'contributes'; projectId: string };
+export type WorkflowReferenceIssue = {
+  code:
+    | 'missing-library-id'
+    | 'missing-library-definition'
+    | 'invalid-library-definition'
+    | 'invalid-target'
+    | 'missing-target-project'
+    | 'invalid-artifact'
+    | 'identity-mismatch'
+    | 'unreadable-artifact'
+    | 'output-limit'
+    | 'work-limit'
+    | 'unsupported-format'
+    | 'missing-summary'
+    | 'incomplete-summary'
+    | 'release-unavailable';
+  component: 'project-targets' | 'graph-calls' | 'artifact' | 'metadata';
+  graphId?: string;
+  graphName?: string;
+  nodeId?: string;
+  nodeTitle?: string;
+  targetProjectId?: string;
+};
+export type WorkflowReferenceRecoverySource = {
+  projectId: string;
+  revisionId: string;
+  role: 'saved' | 'publication';
+  analysisVersion: 1;
+  /** Intrinsic, direct facts only. Never used to authorize publication/deletion. */
+  targets: string[];
+  complete: boolean;
+  issues: WorkflowReferenceIssue[];
+  truncated: boolean;
+};
+export type WorkflowReferenceRecoveryResponse = {
+  scope: WorkflowReferenceRecoveryScope;
+  status: 'checked' | 'partial' | 'busy' | 'cooldown' | 'unavailable' | 'changed';
+  sources: WorkflowReferenceRecoverySource[];
+  repaired: number;
+  /** Bounded lower bound, not a claim to know the complete remaining inventory. */
+  remaining?: number;
+  retryAfterSeconds?: number;
 };
 
 export type WorkflowBundleReferenceDetails = {

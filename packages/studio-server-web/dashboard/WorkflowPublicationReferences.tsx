@@ -1,6 +1,6 @@
 import Button from '@atlaskit/button';
 import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getWorkflowReleaseSelectorLabel } from '../../studio-server-shared/workflow-types';
 import type {
   WorkflowBundleReferenceDetails,
@@ -11,6 +11,9 @@ import type {
 } from '../../studio-server-shared/workflow-types';
 import { fetchWorkflowBundleReferenceDetails, fetchWorkflowReferenceOverview } from './workflowApi';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
+import { useWorkflowReferenceRecovery } from './useWorkflowReferenceRecovery';
+import { WorkflowReferenceDiagnostics } from './WorkflowReferenceDiagnostics';
+import { overlayRecoveredReferences, type ReferenceRecoveryCache } from './workflowReferenceRecovery';
 import {
   buildWorkflowPublicationReferences,
   getWorkflowReferenceProjectId,
@@ -19,6 +22,8 @@ import {
 } from './workflowProjectPublicationStatus';
 
 const projectPath = (value: string) => value.replace(/\.rivet-project$/i, '');
+const EMPTY_RECOVERY_CACHE: ReferenceRecoveryCache = new Map();
+const NO_REFRESH = () => {};
 type ReferenceDialog =
   | { bundle: WorkflowFolderItem }
   | { callerId: string; endpointOnly?: boolean }
@@ -73,6 +78,9 @@ function groupBundleReferences(projects: WorkflowBundleReferenceDetails['project
 
 type ReferenceUI = ReturnType<typeof buildWorkflowPublicationReferences> & {
   checking: boolean;
+  overview?: WorkflowReferenceOverview | null;
+  recoveryCache: ReferenceRecoveryCache;
+  refresh(): void;
   open(dialog: ReferenceDialog): void;
 };
 
@@ -80,31 +88,66 @@ export const WorkflowPublicationReferenceContext = createContext<ReferenceUI | n
 export const useWorkflowPublicationReferences = () => useContext(WorkflowPublicationReferenceContext);
 
 export function useWorkflowReferenceOverview(projects: WorkflowProjectItem[], treeGeneration: unknown) {
-  const [response, setResponse] = useState<{ generation: unknown; overview?: WorkflowReferenceOverview | null }>();
+  const [reload, setReload] = useState(0);
+  const refresh = useCallback(() => setReload((n) => n + 1), []);
+  const recoveryCache = useRef<ReferenceRecoveryCache>(new Map()).current;
+  const [response, setResponse] = useState<{
+    generation: unknown;
+    reload: number;
+    failed?: boolean;
+    overview?: WorkflowReferenceOverview | null;
+  }>();
   const [dialog, setDialog] = useState<ReferenceDialog | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     void fetchWorkflowReferenceOverview(controller.signal).then(
       (overview) => {
-        if (!controller.signal.aborted) setResponse({ generation: treeGeneration, overview });
+        if (!controller.signal.aborted) setResponse({ generation: treeGeneration, reload, overview });
       },
       () => {
-        if (!controller.signal.aborted) setResponse({ generation: treeGeneration });
+        if (!controller.signal.aborted)
+          setResponse((previous) => ({
+            generation: treeGeneration,
+            reload,
+            failed: true,
+            overview: previous?.overview,
+          }));
       },
     );
     return () => controller.abort();
-  }, [treeGeneration]);
+  }, [treeGeneration, reload]);
   // Keep accepted reference indicators visible while a background read replaces them.
   const overview = response?.overview;
-  const checking = response?.generation !== treeGeneration;
-  const incomplete = !checking && (overview === undefined || overview?.complete === false);
+  const displayOverview = useMemo(
+    () =>
+      response?.failed && overview
+        ? {
+            ...overview,
+            complete: false,
+            publicationsComplete: false,
+            endpoints: overview.endpoints.map((entry) => ({
+              ...entry,
+              coverage: 'project-only' as const,
+              referenceCoverage: 'project-only' as const,
+              canCaptureRelease: false,
+            })),
+            webApps: overview.webApps?.map((entry) => ({ ...entry, coverage: 'project-only' as const })),
+          }
+        : overview,
+    [overview, response?.failed],
+  );
+  const checking = response?.generation !== treeGeneration || response?.reload !== reload;
+  const incomplete = !checking && (response?.failed || overview === undefined || overview?.complete === false);
   const value = useMemo<ReferenceUI>(
     () => ({
-      ...buildWorkflowPublicationReferences(projects, overview, incomplete),
+      ...buildWorkflowPublicationReferences(projects, displayOverview, incomplete),
       checking,
+      overview: response?.failed ? undefined : overview,
+      refresh,
+      recoveryCache,
       open: setDialog,
     }),
-    [projects, overview, checking, incomplete],
+    [projects, overview, displayOverview, checking, incomplete, refresh, recoveryCache, response?.failed],
   );
   return { value, dialog, close: () => setDialog(null) };
 }
@@ -160,7 +203,7 @@ export function WorkflowReferenceDetailsModal({
   dialog,
   projects,
   onOpen,
-  onClose,
+  onClose: finishClose,
 }: {
   dialog: ReferenceDialog;
   projects: WorkflowProjectItem[];
@@ -192,7 +235,35 @@ export function WorkflowReferenceDetailsModal({
   const relationshipProject = relationshipId ? byId.get(relationshipId) : undefined;
   const showingContributions = 'projectId' in dialog && dialog.view === 'contributes';
   const showingReferences = 'projectId' in dialog && dialog.view === 'references';
-  const savedReferences = relationshipId ? context?.savedReferencesByProject.get(relationshipId) : undefined;
+  const originalSavedReferences = relationshipId ? context?.savedReferencesByProject.get(relationshipId) : undefined;
+  const recovery = useWorkflowReferenceRecovery({
+    scope:
+      relationshipId && relationshipProject
+        ? showingContributions
+          ? { kind: 'contributes', projectId: relationshipId }
+          : relationshipProject.revisionId
+            ? { kind: 'references', projectId: relationshipId, revisionId: relationshipProject.revisionId }
+            : undefined
+        : undefined,
+    overview: context?.overview,
+    checking: context?.checking ?? true,
+    needed: showingContributions
+      ? !!context?.isContributionListIncomplete(relationshipId!)
+      : !originalSavedReferences?.complete,
+    projects,
+    cache: context?.recoveryCache ?? EMPTY_RECOVERY_CACHE,
+    refresh: context?.refresh ?? NO_REFRESH,
+  });
+  const onClose = () => {
+    recovery.cancel();
+    finishClose();
+  };
+  const recoveredSaved = overlayRecoveredReferences(
+    context?.savedReferencesByProject ?? new Map(),
+    recovery.sources,
+    projects,
+  );
+  const savedReferences = relationshipId ? recoveredSaved.get(relationshipId) : undefined;
   const referencedProjects = savedReferences?.projects.toSorted(
     (left, right) =>
       (byId.get(left.projectId)?.name ?? left.name).localeCompare(byId.get(right.projectId)?.name ?? right.name) ||
@@ -296,13 +367,19 @@ export function WorkflowReferenceDetailsModal({
               <SegmentedControl label="Project relationships" className="workflow-project-relationship-switcher">
                 <SegmentedControlButton
                   selected={showingContributions}
-                  onClick={() => context?.open({ projectId: relationshipId, view: 'contributes' })}
+                  onClick={() => {
+                    recovery.cancel();
+                    context?.open({ projectId: relationshipId, view: 'contributes' });
+                  }}
                 >
                   Contributes to {contributionLabel}
                 </SegmentedControlButton>
                 <SegmentedControlButton
                   selected={showingReferences}
-                  onClick={() => context?.open({ projectId: relationshipId, view: 'references' })}
+                  onClick={() => {
+                    recovery.cancel();
+                    context?.open({ projectId: relationshipId, view: 'references' });
+                  }}
                 >
                   References {referenceCount}
                 </SegmentedControlButton>
@@ -332,6 +409,16 @@ export function WorkflowReferenceDetailsModal({
                   </div>
                 )}
               </>
+            )}
+            {relationshipId && (showingContributions ? contributionIncomplete : !savedReferences?.complete) && (
+              <WorkflowReferenceDiagnostics
+                recovery={recovery}
+                projects={projects}
+                onOpen={(project) => {
+                  onClose();
+                  onOpen(project);
+                }}
+              />
             )}
             {error && (
               <p className="workflow-project-bundle-error" role="alert">

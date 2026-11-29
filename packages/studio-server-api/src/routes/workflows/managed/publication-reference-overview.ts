@@ -155,6 +155,7 @@ export async function readWorkflowReferenceOverview(
       }
       endpoints.push({
         projectId: entry.workflow_id,
+        rootRevisionId: entry.rootRevisionId,
         coverage: release || (entry.uncaptured && entry.standalone) ? 'complete' : 'project-only',
         ...(liveEndpoint ? { referenceCoverage: liveEndpoint.coverage } : {}),
         ...(entry.uncaptured ? { canCaptureRelease: true } : {}),

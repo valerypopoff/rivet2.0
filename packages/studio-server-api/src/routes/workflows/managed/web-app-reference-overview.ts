@@ -178,6 +178,7 @@ export async function readLivePublicationReferenceOverview(
     dependenciesReturned += dependencies.size;
     const entry: WorkflowReferenceOverview['endpoints'][number] = {
       projectId: publication.workflow_id,
+      rootRevisionId: publication.revision_id,
       coverage: covered ? 'complete' : 'project-only',
       dependencies: [...dependencies.values()],
     };

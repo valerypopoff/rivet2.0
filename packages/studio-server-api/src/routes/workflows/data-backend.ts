@@ -173,15 +173,26 @@ export interface WorkflowProjectRepository {
   deleteWorkflowProjectItem(relativePath: string): Promise<string | null>;
 }
 export interface WorkflowPublicationRepository {
-  readWorkflowReferenceOverview?(): Promise<import('../../../../studio-server-shared/workflow-types.js').WorkflowReferenceOverview>;
-  readWorkflowBundleReferenceDetails?(bundleId: string): Promise<import('../../../../studio-server-shared/workflow-types.js').WorkflowBundleReferenceDetails>;
+  recoverProjectReferences?(
+    scope: import('../../../../studio-server-shared/workflow-types.js').WorkflowReferenceRecoveryScope,
+    signal: AbortSignal,
+    authorized: () => boolean,
+  ): Promise<import('../../../../studio-server-shared/workflow-types.js').WorkflowReferenceRecoveryResponse>;
+  readWorkflowReferenceOverview?(): Promise<
+    import('../../../../studio-server-shared/workflow-types.js').WorkflowReferenceOverview
+  >;
+  readWorkflowBundleReferenceDetails?(
+    bundleId: string,
+  ): Promise<import('../../../../studio-server-shared/workflow-types.js').WorkflowBundleReferenceDetails>;
   listWorkflowPublishedVersions(relativePath: string): Promise<WorkflowPublishedVersionsResponse>;
   reviewEndpointRelease?(
     relativePath: string,
     preconditions: WorkflowDraftPublicationPreconditions,
   ): Promise<import('../../../../studio-server-shared/workflow-types.js').WorkflowEndpointReleaseReview | null>;
   readWorkflowHistoryPreview?(
-    relativePath: string, versionId: string, ownerId?: string,
+    relativePath: string,
+    versionId: string,
+    ownerId?: string,
   ): Promise<import('../../../../studio-server-shared/workflow-types.js').WorkflowHistoryPreview>;
   readWorkflowPublishedVersionDownload(
     relativePath: string,

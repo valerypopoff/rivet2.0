@@ -55,6 +55,8 @@ export function buildBundleProjectConnections(
       }
     }
   }
+  // Reachability selects projects only. Arrows above remain the declared direct references;
+  // never add transitive arrows or remove a direct edge because another path also exists.
   const pending = [...nodes.values()].filter((node) => node.member).map((node) => node.id);
   const connected = new Set(pending);
   for (let i = 0; i < pending.length; i++) {

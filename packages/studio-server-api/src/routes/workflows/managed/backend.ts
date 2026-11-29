@@ -5,6 +5,7 @@ import { importManagedProjectBundle } from './bundle-import.js';
 import { createManagedBundleService } from './bundles.js';
 import { validateManagedSubgraphTarget } from './subgraph-access.js';
 import { isLegacyRestorePaused } from '../../../legacy-restore/service.js';
+import { readReferenceRecoveryCapability } from '../reference-recovery-capability.js';
 import { createManagedProject } from './project-creation.js';
 import { recoverMutationByHash } from './namespace-receipts.js';
 import { prepareProjectBundleImport } from '../project-bundle-import.js';
@@ -25,6 +26,8 @@ import type {
   WorkflowPublishedVersionRestoreResponse,
   WorkflowPublishedVersionSummary,
   WorkflowPublishedVersionsResponse,
+  WorkflowReferenceRecoveryScope,
+  WorkflowReferenceRecoveryResponse,
 } from '../../../../../studio-server-shared/workflow-types.js';
 import type {
   WorkflowRecordingRunsPageResponse,
@@ -89,12 +92,17 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
   #initializing?: Promise<void>;
   #draining?: Promise<void>;
   #disposing?: Promise<void>;
+  #referenceRecovery?: import('./reference-recovery.js').ManagedReferenceRecovery;
+  readonly #recoveryConfig: ManagedWorkflowStorageConfig;
+  readonly #supportsReferenceRecovery: boolean;
 
   constructor(
     config: ManagedWorkflowStorageConfig,
     blobStore?: ManagedWorkflowBlobStore,
     options?: { migrationMode?: 'copy' | 'verify' | 'restore'; createOperations?: ManagedWorkflowOperationsFactory },
   ) {
+    this.#recoveryConfig = { ...config };
+    this.#supportsReferenceRecovery = blobStore === undefined && options?.migrationMode === undefined;
     this.#runBackgroundTasks = options?.migrationMode === undefined && !isLegacyRestorePaused();
     this.#context = createManagedWorkflowContext(config, blobStore, options);
     this.bundles = createManagedBundleService(this.#context);
@@ -175,6 +183,7 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
   async drain(): Promise<void> {
     this.#phase = this.#phase === 'closed' ? 'closed' : 'draining';
     return (this.#draining ??= (async () => {
+      await this.#referenceRecovery?.dispose();
       await this.#initializing?.catch(() => undefined);
       await this.#operations?.coordinator?.stop();
     })());
@@ -416,12 +425,48 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
     return this.#publication.readWorkflowPublishedVersionDownload(relativePath, versionId);
   }
 
-  async readWorkflowPublishedVersionPreview(relativePath: string, versionId: string, artifactId?: string, ownerId?: string) {
+  async readWorkflowPublishedVersionPreview(
+    relativePath: string,
+    versionId: string,
+    artifactId?: string,
+    ownerId?: string,
+  ) {
     return this.#publication.readWorkflowPublishedVersionPreview(relativePath, versionId, artifactId, ownerId);
   }
 
   async readWorkflowReferenceOverview() {
-    return readWorkflowReferenceOverview(this.#context);
+    const overview = await readWorkflowReferenceOverview(this.#context);
+    return {
+      ...overview,
+      referenceRecovery: readReferenceRecoveryCapability(
+        this.#supportsReferenceRecovery &&
+          !this.#retiring &&
+          this.#phase === 'open' &&
+          this.#referenceRecovery?.isAvailable !== false,
+      ),
+    };
+  }
+
+  async recoverProjectReferences(
+    scope: WorkflowReferenceRecoveryScope,
+    signal: AbortSignal,
+    authorized: () => boolean,
+  ): Promise<WorkflowReferenceRecoveryResponse> {
+    const allowed = () =>
+      this.#phase === 'open' &&
+      !this.#retiring &&
+      this.#supportsReferenceRecovery &&
+      this.#runBackgroundTasks &&
+      !isLegacyRestorePaused() &&
+      readReferenceRecoveryCapability().available &&
+      authorized();
+    if (!allowed()) return { scope, status: 'unavailable', sources: [], repaired: 0 };
+    await this.initialize();
+    // Lazy and control-only: ordinary overviews/execution never load this owner.
+    const { ManagedReferenceRecovery } = await import('./reference-recovery.js');
+    if (!allowed()) return { scope, status: 'unavailable', sources: [], repaired: 0 };
+    this.#referenceRecovery ??= new ManagedReferenceRecovery(this.#recoveryConfig);
+    return this.#referenceRecovery.run(scope, signal, allowed);
   }
 
   async readWorkflowBundleReferenceDetails(bundleId: string) {

@@ -701,10 +701,15 @@ export async function fetchWorkflowPublishedVersionPreview(
   return workflowJsonResponse<WorkflowPublishedVersionPreviewResponse>(response);
 }
 
-export async function fetchWorkflowHistoryPreview(relativePath: string, versionId: string, options: { ownerId?: string; signal?: AbortSignal } = {}) {
+export async function fetchWorkflowHistoryPreview(
+  relativePath: string,
+  versionId: string,
+  options: { ownerId?: string; signal?: AbortSignal } = {},
+) {
   return workflowJsonResponse<import('../../studio-server-shared/workflow-types').WorkflowHistoryPreview>(
     await fetch(`${API}/workflows/projects/published-versions/preview-tree`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ relativePath, versionId, ownerId: options.ownerId }),
       signal: options.signal,
     }),
@@ -717,9 +722,9 @@ export async function reviewEndpointRelease(relativePath: string, preconditions:
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ relativePath, preconditions }),
   });
-  const review = await workflowJsonResponse<import('../../studio-server-shared/workflow-types').WorkflowEndpointReleaseReview | null>(
-    response,
-  );
+  const review = await workflowJsonResponse<
+    import('../../studio-server-shared/workflow-types').WorkflowEndpointReleaseReview | null
+  >(response);
   if (
     review !== null &&
     (typeof review?.token !== 'string' ||
@@ -750,9 +755,28 @@ export async function fetchWorkflowReferenceOverview(signal: AbortSignal) {
   );
 }
 
+export async function recoverWorkflowReferences(
+  scope: import('../../studio-server-shared/workflow-types').WorkflowReferenceRecoveryScope,
+  signal: AbortSignal,
+) {
+  return workflowJsonResponse<import('../../studio-server-shared/workflow-types').WorkflowReferenceRecoveryResponse>(
+    await fetch(`${API}/workflows/projects/reference-recovery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(scope),
+      signal,
+    }),
+  );
+}
+
 export async function fetchWorkflowBundleReferenceDetails(bundleId: string, signal: AbortSignal) {
-  return workflowJsonResponse<import('../../studio-server-shared/workflow-types').WorkflowBundleReferenceDetails | null>(
-    await fetch(`${API}/workflows/bundles/${encodeURIComponent(bundleId)}/external-references`, { cache: 'no-store', signal }),
+  return workflowJsonResponse<
+    import('../../studio-server-shared/workflow-types').WorkflowBundleReferenceDetails | null
+  >(
+    await fetch(`${API}/workflows/bundles/${encodeURIComponent(bundleId)}/external-references`, {
+      cache: 'no-store',
+      signal,
+    }),
   );
 }
 

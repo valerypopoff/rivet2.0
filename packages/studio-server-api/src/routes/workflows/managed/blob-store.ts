@@ -43,7 +43,7 @@ export interface ManagedWorkflowBlobStore {
    * The extractor copies exactly these bytes before transferring them, so a
    * provider-owned allocation is never detached.
    */
-  getBytes?(key: string, options?: { signal?: AbortSignal }): Promise<Uint8Array>;
+  getBytes?(key: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<Uint8Array>;
   /**
    * Reconciliation uses this cheap metadata operation instead of downloading
    * project or recording payloads merely to prove that a referenced object is
@@ -95,7 +95,7 @@ export function createManagedWorkflowBlobKey(...segments: string[]): string {
     .join('/');
 }
 
-type ManagedWorkflowObjectStorageConfig = Pick<
+export type ManagedWorkflowObjectStorageConfig = Pick<
   ManagedWorkflowStorageConfig,
   | 'objectStorageBucket'
   | 'objectStorageEndpoint'
@@ -161,8 +161,12 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
   readonly #metricsDomain;
   readonly #bucketCreation;
 
-  constructor(config: ManagedWorkflowObjectStorageConfig, metricsDomain: MetricsObjectStorageDomain = 'workflows') {
-    this.#client = new S3Client(createManagedWorkflowS3ClientConfig(config));
+  constructor(
+    config: ManagedWorkflowObjectStorageConfig,
+    metricsDomain: MetricsObjectStorageDomain = 'workflows',
+    options?: { maxAttempts: 1 },
+  ) {
+    this.#client = new S3Client({ ...createManagedWorkflowS3ClientConfig(config), ...options });
     this.#bucket = config.objectStorageBucket;
     this.#bucketCreation = createManagedBucketCommand(config);
     this.#prefix = normalizeKeyPrefix(config.objectStoragePrefix);
@@ -239,7 +243,9 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
     const descriptor = parseManagedArtifactDescriptor(key);
     if (options?.maxBytes !== undefined && descriptor && descriptor.decodedBytes > options.maxBytes)
       throw new Error('Publication artifact exceeds the remaining size budget.');
-    const bytes = await this.getBytes(key, options);
+    // getText's optional ceiling is decoded text; compressed framing can be
+    // larger than tiny plaintext. getBytes separately bounds stored bytes.
+    const bytes = await this.getBytes(key, descriptor ? { signal: options?.signal } : options);
     const text = await decodeManagedArtifact(bytes, descriptor);
     if (options?.maxBytes !== undefined && Buffer.byteLength(text) > options.maxBytes)
       throw new Error('Publication artifact exceeds the remaining size budget.');
@@ -282,6 +288,13 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
 
   async getBytes(key: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<Uint8Array> {
     const descriptor = parseManagedArtifactDescriptor(key);
+    const limit = Math.min(
+      MAX_MANAGED_ARTIFACT_BYTES,
+      options?.maxBytes ?? MAX_MANAGED_ARTIFACT_BYTES,
+      descriptor?.storedBytes ?? MAX_MANAGED_ARTIFACT_BYTES,
+    );
+    if (!Number.isSafeInteger(limit) || limit < 0 || (descriptor && descriptor.storedBytes > limit))
+      throw new ManagedArtifactIntegrityError('Managed artifact exceeds the requested size.');
     const deadline = AbortSignal.timeout(300_000);
     const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     return observeObjectStorageOperation(this.#metricsDomain, 'get', async () => {
@@ -297,9 +310,6 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
         throw new Error(`Object body missing for key ${key}`);
       }
 
-      const limit =
-        descriptor?.storedBytes ??
-        Math.min(MAX_MANAGED_ARTIFACT_BYTES, options?.maxBytes ?? MAX_MANAGED_ARTIFACT_BYTES);
       const body = response.Body as AsyncIterable<Uint8Array> & { destroy?(error?: Error): void };
       const abort = () =>
         body.destroy?.(signal.reason instanceof Error ? signal.reason : new Error('Artifact read aborted.'));

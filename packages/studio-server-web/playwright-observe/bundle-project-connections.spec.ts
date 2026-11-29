@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { WorkflowProjectItem, WorkflowProjectStatus } from '../../studio-server-shared/workflow-types';
 import { authenticateIfNeeded, openBundleActions, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { createProjectSettingsRouteTrackers, installProjectSettingsRoutes } from './helpers/projectSettingsObserve';
@@ -41,6 +41,31 @@ function arrowGeometry(arrow: Locator) {
   });
 }
 
+async function installConnectionTree(page: Page, projects: WorkflowProjectItem[]) {
+  await page.route('**/api/workflows/tree', (route) =>
+    route.fulfill({
+      json: {
+        root: '/managed/workflows',
+        sync: { epoch: 'connections', revision: 0 },
+        capabilities: { explicitBundles: true },
+        folders: [
+          {
+            id: 'Pipeline',
+            name: 'Pipeline',
+            bundleId: 'pipeline',
+            relativePath: 'Pipeline',
+            absolutePath: '/managed/workflows/Pipeline',
+            updatedAt: '',
+            folders: [],
+            projects: projects.filter((p) => p.bundleId),
+          },
+        ],
+        projects: projects.filter((p) => !p.bundleId),
+      },
+    }),
+  );
+}
+
 test('bundle project connections shows the full neighborhood and opens a selected project', async ({
   page,
 }, testInfo) => {
@@ -68,28 +93,7 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   };
   const trackers = createProjectSettingsRouteTrackers();
   await installProjectSettingsRoutes(page, projects, trackers);
-  await page.route('**/api/workflows/tree', (route) =>
-    route.fulfill({
-      json: {
-        root: '/managed/workflows',
-        sync: { epoch: 'connections', revision: 0 },
-        capabilities: { explicitBundles: true },
-        folders: [
-          {
-            id: 'Pipeline',
-            name: 'Pipeline',
-            bundleId: 'pipeline',
-            relativePath: 'Pipeline',
-            absolutePath: '/managed/workflows/Pipeline',
-            updatedAt: '',
-            folders: [],
-            projects: projects.filter((item) => item.bundleId),
-          },
-        ],
-        projects: projects.filter((item) => !item.bundleId),
-      },
-    }),
-  );
+  await installConnectionTree(page, projects);
   let reads = 0;
   await page.route('**/api/workflows/projects/reference-overview', (route) => {
     reads++;
@@ -141,6 +145,28 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   const external = map.getByRole('region', { name: 'External projects', exact: true });
   await expect(members.getByRole('button')).toHaveCount(7);
   await expect(external.getByRole('button')).toHaveCount(2);
+  const cardWidths = await map
+    .locator('.connection-card')
+    .evaluateAll((cards) =>
+      Object.fromEntries(
+        cards.map((card) => [card.getAttribute('data-project-node'), card.getBoundingClientRect().width]),
+      ),
+    );
+  expect(cardWidths.root).toBeLessThan(180);
+  expect(cardWidths.root).toBeLessThan(cardWidths.config!);
+  expect(cardWidths.ai).toBeLessThan(cardWidths.llm!);
+  expect(
+    await map
+      .locator('.connection-publication')
+      .evaluateAll((labels) =>
+        labels.every(
+          (label) =>
+            label.scrollWidth <= label.clientWidth + 1 &&
+            label.getBoundingClientRect().right <=
+              label.closest('.connection-card')!.getBoundingClientRect().right - 12,
+        ),
+      ),
+  ).toBe(true);
   await expect(map.locator('.connection-card[title], .connection-card [title]')).toHaveCount(0);
   await expect(members.locator('.connection-card-path')).toHaveCount(0);
   const externalPath = external.locator('[data-project-node="llm"] .connection-card-path');
@@ -151,7 +177,21 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   await expect(members.locator('[data-project-node="root"]')).toContainText('Published');
   await expect(members.locator('[data-project-node="story"]')).toContainText('Unpublished');
   await expect(external.locator('[data-project-node="ai"]')).toContainText('Unpublished changes');
-  await expect(modal.locator('.connections-scroll svg path[marker-end]')).toHaveCount(21);
+  const arrows = modal.locator('.connections-scroll svg path[marker-end]');
+  await expect(arrows).toHaveCount(21);
+  expect(
+    await arrows.evaluateAll((paths) =>
+      paths
+        .map((path) =>
+          JSON.stringify([path.getAttribute('data-connection-from'), path.getAttribute('data-connection-to')]),
+        )
+        .sort(),
+    ),
+  ).toEqual(
+    Object.entries(targets)
+      .flatMap(([from, projects]) => projects.map((to) => JSON.stringify([from, to])))
+      .sort(),
+  );
   await modal.getByRole('heading', { name: 'Pipeline: project connections', exact: true }).hover();
   const arrow = modal.locator('[data-connection-from="root"][data-connection-to="story"]');
   const normalArrow = await arrowGeometry(arrow);
@@ -213,4 +253,179 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   await expect(page.frameLocator('iframe.dashboard-editor-frame').locator('.project-tree-header-title')).toHaveText(
     llm.name,
   );
+});
+
+test('reference recovery keeps the known map, locates failures, caches direct facts and cancels on close', async ({
+  page,
+}) => {
+  const projects = [
+    project('root', 'Root', 'published', true),
+    project('target', 'Target', 'unpublished', true),
+    project('broken', 'Broken library', 'unpublished'),
+  ];
+  await installProjectSettingsRoutes(page, projects, createProjectSettingsRouteTrackers());
+  await installConnectionTree(page, projects);
+  let available = true;
+  let failOverview = false;
+  let overviewReads = 0;
+  await page.route('**/api/workflows/projects/reference-overview', (route) => {
+    overviewReads++;
+    if (failOverview) return route.fulfill({ status: 503, json: { error: 'temporary overview failure' } });
+    return route.fulfill({
+      json: {
+        referenceRecovery: { protocol: 1, available, ...(!available ? { reason: 'separate-control-required' } : {}) },
+        complete: true,
+        publicationsComplete: true,
+        endpoints: [{ projectId: 'root', rootRevisionId: 'published-root', coverage: 'complete', dependencies: [] }],
+        bundles: [],
+        savedProjects: projects.map((p) => ({
+          projectId: p.id,
+          revisionId: p.revisionId,
+          complete: p.id !== 'broken',
+          projects:
+            p.id === 'root' ? [{ projectId: 'target', name: 'Target', relativePath: projects[1]!.relativePath }] : [],
+        })),
+      },
+    });
+  });
+  let attempts = 0;
+  const gates: Array<() => void> = [];
+  await page.route('**/api/workflows/projects/reference-recovery', async (route) => {
+    attempts++;
+    const attempt = attempts;
+    if (attempt === 2)
+      return route.fulfill({
+        json: {
+          scope: route.request().postDataJSON(),
+          status: 'cooldown',
+          sources: [],
+          repaired: 0,
+          retryAfterSeconds: 60,
+        },
+      });
+    if (attempt === 3)
+      return route.fulfill({
+        json: {
+          scope: route.request().postDataJSON(),
+          status: 'partial',
+          repaired: 0,
+          sources: [
+            {
+              projectId: 'broken',
+              revisionId: 'revision-1',
+              role: 'saved',
+              analysisVersion: 1,
+              targets: [],
+              complete: false,
+              truncated: false,
+              issues: [{ code: 'work-limit', component: 'artifact' }],
+            },
+          ],
+        },
+      });
+    await new Promise<void>((resolve) => {
+      gates.push(resolve);
+    });
+    await route
+      .fulfill({
+        json: {
+          scope: route.request().postDataJSON(),
+          status: 'partial',
+          repaired: 0,
+          remaining: 0,
+          sources: [
+            {
+              projectId: 'broken',
+              revisionId: 'revision-1',
+              role: 'saved',
+              analysisVersion: 1,
+              targets: attempt === 1 ? ['root'] : ['target'],
+              complete: false,
+              truncated: false,
+              issues: [
+                {
+                  code: 'missing-library-definition',
+                  component: 'project-targets',
+                  graphId: 'main',
+                  graphName: 'streaming/Extract',
+                  nodeId: 'code',
+                  nodeTitle: 'Code - extract',
+                },
+              ],
+            },
+          ],
+        },
+      })
+      .catch(() => {});
+  });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await authenticateIfNeeded(page);
+  await waitForDashboardReady(page);
+  const bundle = page.getByRole('button', { name: 'Expand Pipeline bundle', exact: true });
+  const open = async () => {
+    await bundle.click({ button: 'right' });
+    await openBundleActions(page);
+    await page.getByRole('menuitem', { name: 'Project connections', exact: true }).click();
+  };
+  const modal = page.getByTestId('bundle-project-connections-modal');
+  try {
+    await open();
+    await expect.poll(() => attempts).toBe(1);
+    await expect(modal.getByText('Checking missing references…', { exact: true })).toBeVisible();
+    await expect(modal.locator('[data-project-node]')).toHaveCount(2);
+    const readsBefore = overviewReads;
+    failOverview = true;
+    gates[0]!();
+    await expect.poll(() => overviewReads).toBeGreaterThan(readsBefore);
+    await expect(modal.locator('[data-project-node]')).toHaveCount(3);
+    await expect(modal.locator('[data-connection-from="root"][data-connection-to="target"]')).toHaveCount(1);
+    failOverview = false;
+    await modal.getByRole('button', { name: 'Refresh reference metadata', exact: true }).click();
+    await expect(modal.getByRole('button', { name: 'Check again', exact: true })).toBeVisible();
+    expect(attempts).toBe(1, 'A failed metadata refresh must not repeat the artifact request');
+    await modal.getByRole('button', { name: 'Check again', exact: true }).click();
+    await expect(modal.getByText('Reference checking is busy. Check again later.', { exact: true })).toBeVisible();
+    await expect(modal.locator('[data-project-node]')).toHaveCount(3);
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
+    await modal.locator('summary').filter({ hasText: 'Reference details' }).click();
+    await expect(modal.getByRole('region', { name: 'Reference diagnostics' })).toContainText(
+      'streaming/Extract / Code - extract',
+    );
+    await expect(modal.getByRole('region', { name: 'Reference diagnostics' })).toContainText(
+      'missing this library definition',
+    );
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
+    await modal.getByRole('button', { name: 'Check again', exact: true }).click();
+    await expect(modal.getByRole('region', { name: 'Reference diagnostics' })).toContainText(
+      'deferred by a work limit',
+    );
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
+    await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
+    await expect(modal).toBeHidden();
+    await open();
+    await expect(modal.locator('[data-project-node]')).toHaveCount(3);
+    expect(attempts).toBe(3, 'Reopening reuses revision-bound diagnostics without an automatic retry');
+    await modal.getByRole('button', { name: 'Check again', exact: true }).click();
+    await expect.poll(() => attempts).toBe(4);
+    const cancelled = page.waitForEvent('requestfailed', (request) =>
+      request.url().endsWith('/projects/reference-recovery'),
+    );
+    await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
+    await cancelled;
+    gates[1]!();
+    await expect(modal).toBeHidden();
+    await open();
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="target"]')).toHaveCount(0);
+    await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
+    available = false;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForDashboardReady(page);
+    await open();
+    await expect(modal).toContainText('Automatic inspection requires an available separate control service.');
+    await expect(modal.getByRole('button', { name: 'Check again', exact: true })).toHaveCount(0);
+    expect(attempts).toBe(4);
+  } finally {
+    for (const release of gates) release();
+  }
 });

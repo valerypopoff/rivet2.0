@@ -4,6 +4,28 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-11-30 - Bounded reference recovery and project connections
+
+Project relationship views can request a bounded inspection of exact saved
+revisions when reference metadata is missing or incomplete. A dedicated control
+owner manages its database session, parser worker, cancellation and cache;
+ordinary catalog reads and endpoint execution do not inspect project artifacts.
+A lightweight Core entry exposes reference extraction without loading execution
+or provider runtimes. Only canonical results can repair the index through exact
+revision/blob/previous-value guards; partial facts remain advisory.
+
+Keep the real PostgreSQL/MinIO repair, stale-selection and cache-expiry checks,
+source/compiled worker retirement tests, and browser recheck/close/reopen coverage.
+Timeouts identify the affected project, and failed rechecks retain already
+verified direct edges without renewing their expiry. The diagram uses variable
+card widths and guarded route simplification without inventing transitive edges.
+
+Automatic inspection defaults off behind `RIVET_REFERENCE_RECOVERY_ENABLED=1`.
+Endpoint latency, concurrent control-memory headroom and staging qualification
+remain unfinished; passing correctness tests does not close those gates. See the
+[recovery plan](reference-recovery-plan.md) and
+[layout record](bundle-project-connections-layout.md).
+
 ## 2026-11-29 - Managed storage and publication integrity
 
 Serving now has one PostgreSQL/object-storage owner in development and deployed

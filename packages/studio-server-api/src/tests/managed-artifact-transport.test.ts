@@ -235,6 +235,29 @@ test('bucket listing GETs do not opt into response compression', async (t) => {
   assert.deepEqual(f.requests, [{ method: 'GET', encoding: undefined }]);
 });
 
+test('stored-byte ceilings apply before descriptor GETs and recovery uses one SDK attempt', async (t) => {
+  const f = await fixture(t);
+  const artifact = await prepareManagedTextArtifact('bounded-project', 'x', true);
+  await f.store.putArtifact(artifact.descriptor, artifact.bytes);
+  const before = f.requests.length;
+  await assert.rejects(
+    f.store.getBytes(artifact.descriptor.key, { maxBytes: artifact.descriptor.storedBytes - 1 }),
+    /requested size/,
+  );
+  assert.equal(f.requests.length, before);
+  // A decoded-text budget must still allow compressed framing larger than tiny plaintext.
+  assert.equal(await f.store.getText(artifact.descriptor.key, { maxBytes: 1 }), 'x');
+  const recoveryStore = new S3ManagedWorkflowBlobStore(f.config, 'workflows', { maxAttempts: 1 });
+  try {
+    f.setMode('retry');
+    const start = f.requests.length;
+    await assert.rejects(recoveryStore.getBytes(artifact.descriptor.key));
+    assert.equal(f.requests.length - start, 1);
+  } finally {
+    recoveryStore.dispose();
+  }
+});
+
 test('cancellation during local decoding cannot turn an object read into success', async (t) => {
   const f = await fixture(t);
   const artifact = await prepareManagedTextArtifact(

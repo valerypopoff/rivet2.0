@@ -50,6 +50,8 @@ test.after(async () => {
 
 const relevantEnvKeys = [
   'RIVET_KEY',
+  'RIVET_API_PROFILE',
+  'RIVET_REFERENCE_RECOVERY_ENABLED',
   'RIVET_CORS_ALLOWED_ORIGINS',
   'RIVET_WORKFLOWS_ROOT',
   'RIVET_WORKFLOW_RECORDINGS_ROOT',
@@ -232,6 +234,7 @@ for (const profile of ['control', 'combined', 'execution', 'evaluation'] as cons
           ['/projects/web-apps', 'GET', undefined, 400, 'Missing relativePath'],
           ['/projects/web-apps/publish', 'POST', '{', 400, undefined],
           ['/projects/publish', 'POST', '{', 400, undefined],
+          ['/projects/reference-recovery', 'POST', '{', 400, undefined],
           ['/evaluation-runs?projectId=project-a', 'GET', undefined, 200, undefined],
           ['/evaluation-runs/history', 'GET', undefined, 400, 'Invalid evaluation history query.'],
           ['/evaluation-runs/hosted', 'POST', '{', 400, undefined],
@@ -1286,4 +1289,97 @@ test('recording uploads reject oversized Content-Length before receiving the bod
       await server.close();
     }
   });
+});
+
+test('reference recovery uses the authenticated control facade and refuses combined inspection', async (t) => {
+  await withApiEnv(
+    { RIVET_SERVER_UI_AUTH_MODE: 'key', RIVET_API_PROFILE: 'control', RIVET_REFERENCE_RECOVERY_ENABLED: '1' },
+    async () => {
+      const item = await managedFixture.workflowMutations.createWorkflowProjectItem(
+        '',
+        `Reference recovery ${Date.now()}`,
+      );
+      const { Pool } = await import('pg');
+      const { getManagedWorkflowStorageConfig } = await import('../routes/workflows/storage-config.js');
+      const { ReferenceInspector } = await import('../routes/workflows/reference-inspector.js');
+      const pool = new Pool({ connectionString: getManagedWorkflowStorageConfig().databaseUrl, max: 1 });
+      let starts = 0;
+      const initialize = ReferenceInspector.prototype.initialize;
+      t.mock.method(
+        ReferenceInspector.prototype,
+        'initialize',
+        async function (this: InstanceType<typeof ReferenceInspector>, ...args: Parameters<typeof initialize>) {
+          starts++;
+          return initialize.apply(this, args);
+        },
+      );
+      const server = await startServer('control');
+      const operator = { ...trustedProxyHeaders(), cookie: `rivet_ui_token=${getExpectedUiSessionToken()}` };
+      const scope = { kind: 'references', projectId: item.projectMetadataId, revisionId: item.revisionId };
+      try {
+        delete process.env.RIVET_REFERENCE_RECOVERY_ENABLED;
+        const disabledOverview = await fetch(`${server.baseUrl}/api/workflows/projects/reference-overview`, {
+          headers: operator,
+        });
+        assert.deepEqual((await disabledOverview.json()).referenceRecovery, {
+          protocol: 1,
+          available: false,
+          reason: 'not-enabled',
+        });
+        const disabled = await fetch(`${server.baseUrl}/api/workflows/projects/reference-recovery`, {
+          method: 'POST',
+          headers: { ...operator, 'content-type': 'application/json' },
+          body: JSON.stringify(scope),
+        });
+        assert.equal((await disabled.json()).status, 'unavailable');
+        assert.equal(starts, 0);
+        process.env.RIVET_REFERENCE_RECOVERY_ENABLED = '1';
+        await pool.query('UPDATE workflow_revisions SET reference_summary=NULL WHERE revision_id=$1', [
+          item.revisionId,
+        ]);
+        const before = await fetch(`${server.baseUrl}/api/workflows/projects/reference-overview`, {
+          headers: operator,
+        });
+        assert.equal((await before.json()).referenceRecovery.available, true);
+        assert.equal(starts, 0);
+        const checked = await fetch(`${server.baseUrl}/api/workflows/projects/reference-recovery`, {
+          method: 'POST',
+          headers: { ...operator, 'content-type': 'application/json' },
+          body: JSON.stringify(scope),
+        });
+        assert.equal(checked.status, 200);
+        const result = await checked.json();
+        assert.equal(result.repaired, 1);
+        assert.equal(result.sources[0].revisionId, item.revisionId);
+        assert.equal(starts, 1);
+        const refreshed = await fetch(`${server.baseUrl}/api/workflows/projects/reference-overview`, {
+          headers: operator,
+        });
+        assert.equal(
+          (await refreshed.json()).savedProjects.find(
+            (source: { projectId: string }) => source.projectId === item.projectMetadataId,
+          ).complete,
+          true,
+        );
+        const oversized = await fetch(`${server.baseUrl}/api/workflows/projects/reference-recovery`, {
+          method: 'POST',
+          headers: { ...operator, 'content-type': 'application/json' },
+          body: JSON.stringify({ ...scope, padding: 'x'.repeat(4096) }),
+        });
+        assert.equal(oversized.status, 413);
+        assert.equal(starts, 1);
+        process.env.RIVET_API_PROFILE = 'combined';
+        const declined = await fetch(`${server.baseUrl}/api/workflows/projects/reference-recovery`, {
+          method: 'POST',
+          headers: { ...operator, 'content-type': 'application/json' },
+          body: JSON.stringify(scope),
+        });
+        assert.equal((await declined.json()).status, 'unavailable');
+        assert.equal(starts, 1);
+      } finally {
+        await server.close();
+        await pool.end();
+      }
+    },
+  );
 });

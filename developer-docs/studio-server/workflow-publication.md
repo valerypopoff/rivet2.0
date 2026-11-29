@@ -1258,12 +1258,16 @@ references. It includes every bundle member, including isolated projects, and
 the connected external projects in both directions. Arrows point from the
 referencing project to the referenced project. These are declared saved
 references, not a trace of a particular execution or a frozen publication.
+Every arrow is a direct reference: `A → B → C` does not add `A → C`. If A also
+declares C directly, that arrow remains even though an indirect path also exists.
+Following connections selects the visible projects without inventing extra arrows.
 
 Separate labeled outlines identify **Bundle projects** and **External projects**;
 each project appears once. Cards show the name and aggregate publication status
 (endpoint and web apps). External cards also show the full extension-free path,
 wrapped beneath the name. Cards grow to fit it and the layout routes around their
-actual dimensions. Bundle-member cards omit the path. No project card has a hover
+actual dimensions. Short names use narrower cards instead of a fixed width;
+external paths retain a readable minimum width. Bundle-member cards omit the path. No project card has a hover
 tooltip; hovering still highlights connections. Clicking a card opens the project
 through the normal editor flow. Missing projects retain a known reference path
 when available, while their Open action remains disabled.
@@ -1281,16 +1285,50 @@ This reduces clutter but does not promise a crossing-free drawing for every grap
 Layout runs in a browser worker, terminated on close or replacement. Late results
 cannot overwrite a newer graph. Input order and the layout seed are deterministic.
 Network-simplex node placement and a crossing-search thoroughness of 50 apply to
-both the root and each cluster. See the [layout study](bundle-project-connections-layout.md)
+both the root and each cluster. Movable attachment positions reduce small offset
+bends. A bounded cleanup removes unnecessary local return detours only when it
+preserves ports and direction, clears cards and titles, and adds no crossings,
+wire overlaps or ambiguous junctions. See the [layout study](bundle-project-connections-layout.md)
 for measured results and rejected alternatives; the view performs one layout run,
 not a candidate search on every open.
 
 The map never silently treats missing metadata as no references. Missing target
 projects remain visible with a disabled Open button, and incomplete metadata
 carries a warning. Layout failures, including worker load errors, offer an explicit
-retry. The view reuses the accepted reference overview and adds no project-body
-reads or endpoint work. Closing returns focus to the bundle;
+retry. Drawing the map reuses the accepted reference overview; optional recovery
+owns the separate bounded artifact reads described below. Endpoint execution
+does no recovery work. Closing returns focus to the bundle;
 opening a project leaves focus to the normal editor flow.
+
+When an affected map or relationship view opens, automatic reference recovery can
+inspect exact saved artifacts on the separate control service when explicitly
+enabled with `RIVET_REFERENCE_RECOVERY_ENABLED=1`. It defaults off pending endpoint
+latency, concurrent control-memory and staging qualification. Known direct
+connections remain visible during the check; unresolved projects, graphs and nodes
+appear in expandable **Reference details**, with the existing **Open project** action.
+Missing library definitions cannot be recreated from a file that no longer contains them.
+Published diagnostics identify the inspected revision; Open project opens current Saved latest.
+Parent-enforced inspection timeouts also identify the affected project instead
+of falling back to an unexplained generic warning. Cached failures retain their
+original expiry, so repeated checks cannot keep a resolved storage failure hidden.
+Failed rechecks preserve already verified direct connections for the same current
+revision while showing the new diagnostic. They neither extend the retained
+observations' lifetime nor carry them across changed revisions/publications.
+
+Ordinary overview reads remain metadata-only. Recovery uses one request-owned
+database session and parser worker, a 20-second work deadline, 20 revisions and
+32 MiB each of stored/decoded attempted bytes per pass. A 60-second process start
+limit and installation advisory lock prevent overlapping passes. Closing, switching
+views, revocation and backend shutdown cancel owned work. Combined/execution/evaluation
+profiles do not inspect artifacts; an older API has no implicit browser-side fallback.
+Partial map facts remain separate from strict publication/deletion checks and
+contribution status. Only canonical extraction can repair the strict index, with
+exact revision/blob/old-JSONB and active-pointer checks. No save-time extraction,
+schema change, endpoint cache eviction or execution-worker work was added.
+
+The [reference recovery plan](reference-recovery-plan.md) records the resource,
+validation and release gates. Implementation presence does not establish endpoint
+latency or control-memory qualification; production release requires that evidence.
 
 `tests/bundle-project-connections.test.ts` covers component membership, duplicate
 references, cycles, missing targets, separate groups and edge/card geometry with
