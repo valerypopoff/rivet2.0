@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import { statSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
-import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 import {
   deriveManagedSettingsEncryptionKey,
   encryptManagedSettingsValue,
@@ -16,10 +15,7 @@ import {
   disposeAppSettingsRepositories,
   VersionedSettingsRepository,
 } from '../app-settings/settings-repository.js';
-
-const { assertSettingsBackupSchema } = await import(
-  new URL('../../../../deploy/studio-server/scripts/local-upgrade-backup.mjs', import.meta.url).href
-);
+import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 
 // test-style: fixture-read: reads only generated retained settings JSON and temporary encrypted database fixtures.
 
@@ -186,7 +182,7 @@ test('SQLite App Settings persist plaintext revisions without a key and reject s
     assert.equal(updated?.revision, 2n);
     const backupReader = new DatabaseSync(databasePath, { readOnly: true });
     try {
-      assert.equal(assertSettingsBackupSchema(backupReader), 2);
+      assert.equal(backupReader.prepare('PRAGMA user_version').get()!.user_version, 2);
     } finally {
       backupReader.close();
     }
@@ -595,7 +591,6 @@ test('failed encrypted-to-plaintext conversion rolls back the complete schema an
     const raw = new DatabaseSync(databasePath, { readOnly: true });
     assert.equal(raw.prepare('PRAGMA user_version').get()!.user_version, 1);
     assert.equal(raw.prepare('SELECT revision FROM app_settings').get()!.revision, 7);
-    assert.equal(assertSettingsBackupSchema(raw), 1);
     assert.equal(raw.prepare("SELECT name FROM sqlite_master WHERE name = 'legacy_app_settings'").get(), undefined);
     raw.close();
     await backend.initialize();

@@ -1,5 +1,7 @@
 # Local metadata storage upgrade
 
+> Historical reference (2026-11-29): the live SQLite/file backend and its upgrade UI have been retired. Use PostgreSQL and S3-compatible storage, including local PostgreSQL/MinIO. Only offline source-format readers and guarded import/recovery remain supported. See [the retirement record](local-storage-retirement.md).
+
 Scheduled-run definitions/history are an additional operational domain in
 `scheduled-runs.sqlite`. Fresh initialization and local copy create and certify
 it; earlier certificates without this optional domain remain readable. Existing

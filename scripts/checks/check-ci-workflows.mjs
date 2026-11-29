@@ -979,10 +979,14 @@ assert.equal(
   imageJobs['fast-container-smoke'].env.STUDIO_SERVER_CANDIDATE_MANIFEST,
   'artifacts/studio-server-release-manifest/candidate-release-manifest.json',
 );
-for (const [id, before] of [
-  ['fast-container-smoke', 'Exercise Candidate Image Set'],
-  ['managed-kubernetes-release-gate', 'Create Disposable Kind Cluster'],
-]) {
+// Candidate smoke uses HTTP/WebSockets; its old browser consumer was the retired SQLite rehearsal.
+assert.equal(imageJobs['fast-container-smoke'].container, undefined, 'Candidate smoke needs host Docker access.');
+assert.equal(
+  imageJobs['fast-container-smoke'].steps.some((step) => step.id === 'browser-runtime'),
+  false,
+  'Do not provision an unused browser runtime for the HTTP/WebSocket image smoke.',
+);
+for (const [id, before] of [['managed-kubernetes-release-gate', 'Create Disposable Kind Cluster']]) {
   const job = id === 'managed-kubernetes-release-gate' ? haScenario : imageJobs[id];
   for (const key of [
     'RIVET_CI_BROWSER_IMAGE',

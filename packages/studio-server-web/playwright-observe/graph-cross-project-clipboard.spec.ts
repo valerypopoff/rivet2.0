@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { deserializeProject, serializeProject, type ChartNode, type GraphId, type Project, type ProjectId } from '@valerypopoff/rivet2-core';
+import { deserializeGraph, deserializeProject, resolveNodePrefabInstance, serializeGraph, serializeProject, type ChartNode, type GraphId, type NodePrefabId, type Project, type ProjectId } from '@valerypopoff/rivet2-core';
 import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 
@@ -14,6 +14,10 @@ test('copies a graph and folder across hosted projects, saves them, and reopens 
   const nestedGraphId = 'graph-copy-nested-graph' as GraphId;
   const destinationGraphId = 'graph-copy-destination-graph' as GraphId;
   const destinationExistingId = 'graph-copy-destination-existing' as GraphId;
+  const libraryId = 'copied-library' as NodePrefabId;
+  const librarySource = { id: 'library-source', type: 'text', title: 'Copied library',
+    data: { text: 'Copy-time library contents' }, visualData: { x: 0, y: 0, width: 240 } } as ChartNode;
+  const linked = (id: string) => ({ ...librarySource, id, type: 'nodePrefabInstance', data: { prefabId: libraryId } }) as ChartNode;
   const sourceNode = {
     id: 'graph-copy-input',
     type: 'graphInput',
@@ -22,21 +26,23 @@ test('copies a graph and folder across hosted projects, saves them, and reopens 
     data: { id: 'input', dataType: 'string', useDefaultValueInput: false },
   } as ChartNode;
   const source: Project = {
-    metadata: { id: sourceId, title: 'Graph Copy Source', mainGraphId: sourceGraphId },
+    metadata: { id: sourceId, title: 'Graph Copy Source', description: '', mainGraphId: sourceGraphId },
     graphs: {
       [sourceGraphId]: { metadata: { id: sourceGraphId, name: 'Main Graph' }, nodes: [sourceNode], connections: [] },
-      [copiedGraphId]: { metadata: { id: copiedGraphId, name: 'Source/Item' }, nodes: [], connections: [] },
-      [nestedGraphId]: { metadata: { id: nestedGraphId, name: 'Source/Nested/Deep' }, nodes: [], connections: [] },
+      [copiedGraphId]: { metadata: { id: copiedGraphId, name: 'Source/Item' }, nodes: [linked('item-linked')], connections: [] },
+      [nestedGraphId]: { metadata: { id: nestedGraphId, name: 'Source/Nested/Deep' }, nodes: [linked('deep-linked')], connections: [] },
     },
+    nodePrefabs: { [libraryId]: { id: libraryId, sourceNode: librarySource } },
     plugins: [],
   } as Project;
   const destination: Project = {
-    metadata: { id: destinationId, title: 'Graph Copy Destination', mainGraphId: destinationGraphId },
+    metadata: { id: destinationId, title: 'Graph Copy Destination', description: '', mainGraphId: destinationGraphId },
     graphs: {
       [destinationGraphId]: { metadata: { id: destinationGraphId, name: 'Main Graph' }, nodes: [], connections: [] },
       [destinationExistingId]: { metadata: { id: destinationExistingId, name: 'Target/Existing' }, nodes: [], connections: [] },
     },
     plugins: [],
+    nodePrefabs: { [libraryId]: { id: libraryId, sourceNode: { ...librarySource, data: { text: 'Destination definition' } } } },
   } as Project;
   const contents = new Map([
     [sourcePath, serializeProject(source) as string],
@@ -48,7 +54,8 @@ test('copies a graph and folder across hosted projects, saves them, and reopens 
 
   await seedHostedEditorProject(page, {
     extraOpenedProjects: [{ graphId: destinationGraphId, projectId: destinationId, projectPath: destinationPath, title: 'Graph Copy Destination' }],
-    extraGraphs: [{ id: copiedGraphId, name: 'Source/Item' }, { id: nestedGraphId, name: 'Source/Nested/Deep' }],
+    extraGraphs: [{ id: copiedGraphId, name: 'Source/Item', nodes: source.graphs[copiedGraphId]!.nodes }, { id: nestedGraphId, name: 'Source/Nested/Deep', nodes: source.graphs[nestedGraphId]!.nodes }],
+    nodePrefabs: source.nodePrefabs,
     graph: { nodes: [sourceNode] },
     graphId: sourceGraphId,
     loaded: true,
@@ -136,6 +143,8 @@ test('copies a graph and folder across hosted projects, saves them, and reopens 
   expect(savedDestination?.metadata.mainGraphId).toBe(destinationGraphId);
   const pasted = Object.values(savedDestination!.graphs).find((graph) => graph.metadata?.name === 'Item');
   expect(pasted?.metadata?.id).not.toBe(copiedGraphId);
+  expect(resolveNodePrefabInstance(savedDestination!, pasted!.nodes[0]!).data).toEqual(librarySource.data);
+  expect(savedDestination!.nodePrefabs![libraryId]!.sourceNode.data).toEqual({ text: 'Destination definition' });
 
   await editor.locator('.projects-container .project').filter({ hasText: 'Graph Copy Source' }).click();
   await expect(editor.locator('.project-tree-header-title')).toHaveText('Graph Copy Source');
@@ -162,4 +171,57 @@ test('copies a graph and folder across hosted projects, saves them, and reopens 
   await expect(editor.locator('.project-tree-header-title')).toHaveText('Graph Copy Destination');
   await expect(editor.locator('[data-folderpath="Target/Source"]')).toBeVisible();
   await expect(editor.locator('.graph-item[data-folderpath="Item"]')).toBeVisible();
+  await editor.locator('.graph-item[data-folderpath="Item"]').click();
+  await expect(editor.getByText('Copied library', { exact: true })).toBeVisible();
+
+  // Exercise the real export/import commands while controlling only the native
+  // picker boundary. A standalone graph must not depend on the destination library.
+  await editor.locator('body').evaluate(() => {
+    const state = window as Window & { exportedGraph?: string };
+    Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: async () => ({
+      createWritable: async () => ({ write: async (contents: string) => { state.exportedGraph = contents; }, close: async () => {} }),
+    }) });
+  });
+  const fileCommand = async (name: string) => {
+    await editor.getByRole('button', { name: 'Menu', exact: true }).click();
+    await editor.getByRole('menuitem', { name, exact: true }).click();
+  };
+  await fileCommand('Export graph');
+  await expect.poll(() => editor.locator('body').evaluate(() => (window as Window & { exportedGraph?: string }).exportedGraph)).toBeTruthy();
+  const exported = await editor.locator('body').evaluate(() => (window as Window & { exportedGraph?: string }).exportedGraph!);
+  const portableGraph = deserializeGraph(exported);
+  expect(portableGraph.nodes[0]?.type).toBe('text');
+  expect(portableGraph.nodes[0]?.data).toEqual(librarySource.data);
+  const choose = async (contents: string | null) => editor.locator('body').evaluate((_element, contents) => {
+    Object.defineProperty(window, 'showOpenFilePicker', { configurable: true, value: async () => {
+      if (contents === null) throw new DOMException('Canceled', 'AbortError');
+      return [{ getFile: async () => new File([contents], 'portable.rivet-graph') }];
+    } });
+  }, contents);
+  const beforeImportNodeId = await editor.locator('.node').first().getAttribute('data-nodeid');
+  await choose(exported);
+  await fileCommand('Import graph');
+  await expect.poll(async () => {
+    const nodeId = await editor.locator('.node').first().getAttribute('data-nodeid');
+    return !!nodeId && nodeId !== beforeImportNodeId;
+  }).toBe(true);
+  await editor.locator('.node-canvas').click({ position: { x: 500, y: 200 } });
+  await editor.locator('.node-canvas').press('Control+S');
+  await expect.poll(() => Object.values(savedDestination!.graphs).length).toBe(6);
+  expect(Object.values(savedDestination!.graphs).filter(graph => graph.nodes.some(node => node.type === 'text'))).toHaveLength(1);
+  const savedGraphsBeforeRejection = structuredClone(savedDestination!.graphs);
+  const selectedGraph = editor.locator('.graph-item.selected');
+  const selectedGraphBeforeRejection = await selectedGraph.getAttribute('data-graphid');
+  expect(selectedGraphBeforeRejection).toBeTruthy();
+  await choose(serializeGraph(source.graphs[copiedGraphId]!) as string);
+  await fileCommand('Import graph');
+  await expect(editor.getByText(/Library node.*unavailable/)).toBeVisible();
+  await expect(selectedGraph).toHaveAttribute('data-graphid', selectedGraphBeforeRejection!);
+  await choose(null);
+  await fileCommand('Import graph');
+  await expect(selectedGraph).toHaveAttribute('data-graphid', selectedGraphBeforeRejection!);
+  const savesBeforeRejectionCheck = saveSequence;
+  await editor.locator('.node-canvas').press('Control+S');
+  await expect.poll(() => saveSequence).toBeGreaterThan(savesBeforeRejectionCheck);
+  expect(savedDestination!.graphs).toEqual(savedGraphsBeforeRejection);
 });

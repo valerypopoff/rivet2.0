@@ -25,7 +25,10 @@ import {
 } from '@valerypopoff/rivet2-node';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import { createManagedWorkflowQueries } from '../routes/workflows/managed/db.js';
-import { prepareEndpointRelease, validatePreparedEndpointReleases } from '../routes/workflows/managed/endpoint-releases.js';
+import {
+  prepareEndpointRelease,
+  validatePreparedEndpointReleases,
+} from '../routes/workflows/managed/endpoint-releases.js';
 import { getManagedWorkflowProjectVirtualPath } from '../routes/workflows/virtual-paths.js';
 import { getWorkflowTreeSyncState } from '../routes/workflows/workflow-tree-events.js';
 import { backfillProjectReferences } from '../routes/workflows/managed/reference-backfill.js';
@@ -130,12 +133,7 @@ const dataset = (owner: Project, value: string) =>
       data: { id: datasetId, rows: [{ id: 'row', data: [value] }] },
     },
   ]);
-const put = (
-  value: Project,
-  relativePath: string,
-  datasetsContents: string | null = null,
-  legacyEndpointName = '',
-) => {
+const put = (value: Project, relativePath: string, datasetsContents: string | null = null, legacyEndpointName = '') => {
   const contents = serializeProject(value) as string;
   return writer.importWorkflow({
     workflowId: value.metadata.id,
@@ -227,15 +225,29 @@ try {
   // Import the live snapshots a pre-capture server would have left behind.
   let a = await put(a1, 'Experiment/a.rivet-project', null, 'endpoint-a');
   let b = await put(b1, 'b.rivet-project');
-  let standalone = await put(project('standalone', 'standalone'), 'standalone.rivet-project', null, 'standalone-endpoint');
+  let standalone = await put(
+    project('standalone', 'standalone'),
+    'standalone.rivet-project',
+    null,
+    'standalone-endpoint',
+  );
   let legacy = await put(project('legacy', c1), 'legacy.rivet-project', null, 'legacy-endpoint');
   const bundleId = randomUUID();
   await fresh.query("UPDATE workflow_folders SET bundle_id = $1 WHERE relative_path = 'Experiment'", [bundleId]);
   const floatingStandalone = await profileEndpoint('standalone-endpoint', false);
   const floatingBundle = await profileEndpoint('endpoint-a', false);
-  const readyToCapture = await writer.readWorkflowReferenceOverview();
+  const { result: readyToCapture, objects: legacyOverviewReads } = await measureIo(() =>
+    writer.readWorkflowReferenceOverview(),
+  );
+  assert.equal(legacyOverviewReads, 0, 'Legacy reference discovery uses metadata without loading artifacts.');
+  assert.equal(readyToCapture.publicationsComplete, true);
   const legacyBundle = readyToCapture.endpoints.find((item) => item.projectId === a.projectMetadataId);
   assert.equal(legacyBundle?.coverage, 'project-only');
+  assert.equal(legacyBundle?.referenceCoverage, 'complete');
+  assert.deepEqual(
+    legacyBundle?.dependencies.map((item) => item.projectId).sort(),
+    [c.projectMetadataId, helper.projectMetadataId].sort(),
+  );
   assert.equal(legacyBundle?.canCaptureRelease, true);
   assert.ok(
     readyToCapture.endpoints.find((item) => item.projectId === standalone.projectMetadataId)?.canCaptureRelease,
@@ -268,7 +280,8 @@ try {
       const [before, after] = await Promise.all([
         original,
         queued,
-        fresh.query(statement, [change === 'private' ? 'internal' : false, standalone.projectMetadataId])
+        fresh
+          .query(statement, [change === 'private' ? 'internal' : false, standalone.projectMetadataId])
           .finally(() => release.resolve()),
       ]);
       assert.equal(before?.endpointAccess, 'public');
@@ -285,34 +298,49 @@ try {
     [floatingBundle, frozenBundle],
   ] as const) {
     assert.equal(floating.publicLookup.result, frozen.publicLookup.result);
-    assert.ok(frozen.cold.queries > 0 && frozen.cold.objects > 0, 'A cold release must exercise both storage counters.');
+    assert.ok(
+      frozen.cold.queries > 0 && frozen.cold.objects > 0,
+      'A cold release must exercise both storage counters.',
+    );
     assert.ok(frozen.publicLookup.queries <= 1, 'Warm public requests need at most the fresh endpoint lookup.');
     assert.equal(frozen.internalLookup.queries, 0, 'Warm internal requests reuse the endpoint and release.');
-    assert.equal(frozen.publicLookup.objects + frozen.internalLookup.objects, 0, 'Warm requests reuse captured artifacts.');
+    assert.equal(
+      frozen.publicLookup.objects + frozen.internalLookup.objects,
+      0,
+      'Warm requests reuse captured artifacts.',
+    );
   }
   if (measure)
     console.log(
       'Endpoint profiles',
       JSON.stringify({ floatingStandalone, frozenStandalone, floatingBundle, frozenBundle }),
     );
-  const { result: currentReferences, objects: overviewReads } = await measureIo(() => writer.readWorkflowReferenceOverview());
+  const { result: currentReferences, objects: overviewReads } = await measureIo(() =>
+    writer.readWorkflowReferenceOverview(),
+  );
   assert.equal(overviewReads, 0, 'The reference overview must use saved metadata without reading project artifacts.');
   assert.ok(
     !currentReferences.endpoints.find((item) => item.projectId === standalone.projectMetadataId)?.canCaptureRelease,
   );
   const standaloneHistory = (await writer.listWorkflowPublishedVersions(standalone.relativePath)).versions[0]!;
-  const setStandaloneHistory = (versionId: string) => fresh.query(
-    'UPDATE workflows SET published_version_id = $1 WHERE workflow_id = $2',
-    [versionId, standalone.projectMetadataId],
-  );
+  const setStandaloneHistory = (versionId: string) =>
+    fresh.query('UPDATE workflows SET published_version_id = $1 WHERE workflow_id = $2', [
+      versionId,
+      standalone.projectMetadataId,
+    ]);
   await setStandaloneHistory('missing-active-history');
   try {
     const db = createManagedWorkflowQueries(fresh);
     const lookup = (name: string) => db.resolveExecutionPointerFromDatabase(fresh, 'published', name, true);
-    const burst = await measureIo(() => Promise.all([
-      lookup('endpoint-a'), lookup('endpoint-b'), lookup('missing'), lookup('endpoint-a'),
-      assert.rejects(lookup('standalone-endpoint'), { status: 503 }),
-    ]));
+    const burst = await measureIo(() =>
+      Promise.all([
+        lookup('endpoint-a'),
+        lookup('endpoint-b'),
+        lookup('missing'),
+        lookup('endpoint-a'),
+        assert.rejects(lookup('standalone-endpoint'), { status: 503 }),
+      ]),
+    );
     assert.equal(burst.queries, 2, 'One immediate read and one multi-name read serve the burst.');
     const [first, second, missing, repeated] = burst.result;
     assert.equal(first?.pointer.workflowId, a.projectMetadataId);
@@ -323,9 +351,11 @@ try {
       status: 503,
       message: /active endpoint revision is missing from history/i,
     });
-    const entry = (await writer.readWorkflowReferenceOverview()).endpoints
-      .find((item) => item.projectId === standalone.projectMetadataId);
+    const entry = (await writer.readWorkflowReferenceOverview()).endpoints.find(
+      (item) => item.projectId === standalone.projectMetadataId,
+    );
     assert.equal(entry?.coverage, 'project-only', 'A missing active version must not be treated as legacy history.');
+    assert.equal(entry?.referenceCoverage, undefined, 'Invalid history must not enable live reference fallback.');
     assert.equal(entry?.canCaptureRelease, undefined);
     const history = await writer.listWorkflowPublishedVersions(standalone.relativePath);
     const review = await writer.reviewEndpointRelease(standalone.relativePath, reviewed(standalone));
@@ -708,18 +738,29 @@ try {
   await assert.rejects(restoreMixed(), /captured endpoint revision is unavailable/i);
   await changePin(rootArtifact.project_blob_key, multiple.rootArtifactId);
 
-  const originalManifest = await fresh.query<{ manifest: { projects: typeof multiple.projects; references: typeof multiple.references } }>(
-    'SELECT manifest FROM workflow_endpoint_releases WHERE release_id = $1',
-    [rootArtifact.release_id],
-  );
+  const originalManifest = await fresh.query<{
+    manifest: { entryGraphId: string; projects: typeof multiple.projects; references: typeof multiple.references };
+  }>('SELECT manifest FROM workflow_endpoint_releases WHERE release_id = $1', [rootArtifact.release_id]);
   const manifest = originalManifest.rows[0]!.manifest;
   const changeManifest = (value: typeof manifest) =>
     fresh.query('UPDATE workflow_endpoint_releases SET manifest = $1 WHERE release_id = $2', [
       value,
       rootArtifact.release_id,
     ]);
-  const mixedCoverage = async () => (await writer.readWorkflowReferenceOverview())
-    .endpoints.find((entry) => entry.projectId === mixed.projectMetadataId)?.coverage;
+  const mixedCoverage = async () => {
+    const entry = (await writer.readWorkflowReferenceOverview()).endpoints.find(
+      (item) => item.projectId === mixed.projectMetadataId,
+    );
+    assert.equal(entry?.referenceCoverage, undefined, 'Captured releases must not use live reference fallback.');
+    return entry?.coverage;
+  };
+  await changeManifest({ ...manifest, entryGraphId: 'missing-entry-graph' });
+  await assert.rejects(restoreMixed(), /captured endpoint entry graph does not match/i);
+  await changeManifest({
+    ...manifest,
+    references: manifest.references.map((edge, index) => index === 0 ? { ...edge, targetGraphId: 'missing-captured-graph' } : edge),
+  });
+  await assert.rejects(restoreMixed(), /graph in the captured revision is unavailable/i);
   await changeManifest({
     ...manifest,
     references: manifest.references.map((edge) => ({ ...edge, selector: 'latest' })),

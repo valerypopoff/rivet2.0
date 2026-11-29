@@ -11,7 +11,7 @@ interface RuntimeLibrariesJobPanelProps {
   isStalled: boolean;
   nowMs: number;
   cancellingJob: boolean;
-  logPanelRef: RefObject<HTMLDivElement | null>;
+  logPanelRef: RefObject<HTMLDivElement>;
   onCancel: () => void;
 }
 
@@ -52,29 +52,27 @@ export const RuntimeLibrariesJobPanel: FC<RuntimeLibrariesJobPanelProps> = ({
   }
 
   const lastProgressAtMs = displayedJob?.lastProgressAt ? new Date(displayedJob.lastProgressAt).getTime() : null;
-  const phaseLabel = displayedJob ? (
-    displayedJob.status === 'queued' ? 'Queued' :
-      displayedJob.status === 'running' ? 'Installing dependencies' :
-        displayedJob.status === 'validating' ? 'Validating release' :
-          displayedJob.status === 'activating' ? 'Activating release' :
-            displayedJob.status === 'succeeded' ? 'Completed' : 'Failed'
-  ) : null;
+  const phaseLabel = displayedJob
+    ? displayedJob.status === 'queued'
+      ? 'Queued'
+      : displayedJob.status === 'running'
+        ? 'Installing dependencies'
+        : displayedJob.status === 'validating'
+          ? 'Validating release'
+          : displayedJob.status === 'activating'
+            ? 'Activating release'
+            : displayedJob.status === 'succeeded'
+              ? 'Completed'
+              : 'Failed'
+    : null;
   const elapsedMs = displayedJob
     ? Math.max(0, nowMs - new Date(displayedJob.startedAt ?? displayedJob.createdAt).getTime())
     : 0;
-  const statusToneClass = jobResult
-    ? jobResult.status
-    : isStalled
-      ? 'warning'
-      : isJobActive
-        ? 'running'
-        : 'idle';
+  const statusToneClass = jobResult ? jobResult.status : isStalled ? 'warning' : isJobActive ? 'running' : 'idle';
 
   return (
     <div className="project-settings-field runtime-libraries-section">
-      <label className="project-settings-label">
-        {displayedJob?.type === 'remove' ? 'Remove job' : 'Install job'}
-      </label>
+      <label className="project-settings-label">{displayedJob?.type === 'remove' ? 'Remove job' : 'Install job'}</label>
 
       {isJobActive ? (
         <>
@@ -109,7 +107,9 @@ export const RuntimeLibrariesJobPanel: FC<RuntimeLibrariesJobPanelProps> = ({
 
       {jobResult ? (
         <div className={`runtime-libraries-status ${jobResult.status}`}>
-          {jobResult.status === 'succeeded' ? 'Completed successfully' : `Failed: ${jobResult.error ?? 'Unknown error'}`}
+          {jobResult.status === 'succeeded'
+            ? 'Completed successfully'
+            : `Failed: ${jobResult.error ?? 'Unknown error'}`}
         </div>
       ) : null}
 

@@ -3,9 +3,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import type { AddressInfo } from 'node:net';
 import type { HostedExecutionSupervisor } from '../../hosted-execution/supervisor.js';
 import type { WorkflowEndpointSessionFactory } from '../../routes/workflows/execution.js';
 import { percentile } from './latency-budget.js';
@@ -27,25 +27,25 @@ async function serve(): Promise<void> {
   process.env.RIVET_RECORDINGS_ENABLED = process.argv.includes('--recordings') ? 'true' : 'false';
   process.env.RIVET_METRICS_ENABLED = 'true';
   process.env.RIVET_KEY = 'owned-isolation-benchmark';
-  const { createFilesystemWorkflowSuiteHarness } = await import(
-    '../../tests/helpers/workflow-filesystem-suite-harness.js'
-  );
+  const { createManagedWorkflowSuiteHarness } = await import('../../tests/helpers/managed-workflow-suite-harness.js');
   const { createWorkflowExecutionServerHarness } = await import('../../tests/helpers/workflow-api-harness.js');
   const { getActiveHttpExecutionCount } = await import('../../active-http-executions.js');
-  const { flushWorkflowExecutionRecordingPersistence } = await import('../../routes/workflows/recordings.js');
+  const { flushWorkflowExecutionRecordingPersistence } = await import(
+    '../../routes/workflows/recording-persistence.js'
+  );
   const { recordingMemory } = await import('../../routes/workflows/recording-memory.js');
   const { getStudioMetrics } = await import('../../metrics.js');
   const { isolationFixture, IDENTITY_CODE } = await import('./fixtures.js');
   const { serializeProject } = await import('@valerypopoff/rivet2-node');
-  const suite = await createFilesystemWorkflowSuiteHarness();
+  const suite = await createManagedWorkflowSuiteHarness();
   process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
-  await suite.resetAndEnsureWorkflowsRoot();
+  await suite.initialize();
   if (process.argv.includes('--recordings')) {
     const { writeRunRecordingsSettings } = await import('../../routes/workflows/recordings-config.js');
     await writeRunRecordingsSettings({ maxRunsPerEndpoint: count + 100, retentionDays: 1 });
   }
   const storage = await import('../../routes/workflows/storage-config.js');
-  assert.equal(storage.getWorkflowStorageBackendMode(), 'filesystem');
+  assert.equal(storage.getWorkflowStorageBackendMode(), 'managed');
   let supervisor: HostedExecutionSupervisor | undefined;
   let session: WorkflowEndpointSessionFactory | undefined;
   let profile: Record<string, number> | undefined;

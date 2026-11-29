@@ -1,26 +1,22 @@
+import { ExecutionRecorder, SubGraphNodeImpl, getGraphBoundary, serializeProject } from '@valerypopoff/rivet2-node';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ExecutionRecorder, SubGraphNodeImpl, getGraphBoundary, serializeProject } from '@valerypopoff/rivet2-node';
-import { HostedExecutionRuntime } from '../../hosted-execution/runtime.js';
-import { createFilesystemWorkflowSuiteHarness } from '../../tests/helpers/workflow-filesystem-suite-harness.js';
-import { createWorkflowExecutionServerHarness } from '../../tests/helpers/workflow-api-harness.js';
 import { getActiveHttpExecutionCount } from '../../active-http-executions.js';
-import { configureStudioMetrics, getStudioMetrics } from '../../metrics.js';
-import { recordingMemory } from '../../routes/workflows/recording-memory.js';
-import { flushEvidenceWork } from '../../routes/workflows/recording-evidence-work.js';
-import { getWorkflowExecutionRecordingPersistenceMetrics } from '../../routes/workflows/recordings.js';
-import { createResourceCounterReader, resolveCgroupPaths } from '../../resource-monitoring/counters.js';
-import { disposeRuntimeLibrariesBackend } from '../../runtime-libraries/backend.js';
-import { getManagedPostgresPoolMetrics } from '../../managed-postgres-pool.js';
-import {
-  disposeAppSettingsRepositories,
-  invalidateAppSettingsRepositories,
-} from '../../app-settings/settings-repository.js';
+import { disposeAppSettingsRepositories } from '../../app-settings/settings-repository.js';
 import type { DeploymentStorageRuntimeSettings } from '../../deployment-storage-settings.js';
-import path from 'node:path';
-import { addIsolationStoredValue, addIsolationTail, isolationFixture, IDENTITY_CODE } from './fixtures.js';
+import { HostedExecutionRuntime } from '../../hosted-execution/runtime.js';
+import { getManagedPostgresPoolMetrics } from '../../managed-postgres-pool.js';
+import { configureStudioMetrics, getStudioMetrics } from '../../metrics.js';
+import { createResourceCounterReader, resolveCgroupPaths } from '../../resource-monitoring/counters.js';
+import { flushEvidenceWork } from '../../routes/workflows/recording-evidence-work.js';
+import { recordingMemory } from '../../routes/workflows/recording-memory.js';
+import { getWorkflowExecutionRecordingPersistenceMetrics } from '../../routes/workflows/recording-persistence.js';
+import { disposeRuntimeLibrariesBackend } from '../../runtime-libraries/backend.js';
+import { createManagedWorkflowSuiteHarness } from '../../tests/helpers/managed-workflow-suite-harness.js';
+import { createWorkflowExecutionServerHarness } from '../../tests/helpers/workflow-api-harness.js';
+import { IDENTITY_CODE, addIsolationStoredValue, addIsolationTail, isolationFixture } from './fixtures.js';
 import { readQualificationMemoryMiB } from './qualification-profile.js';
 
 // The generator runs in a different cgroup, sharing only this container's
@@ -41,16 +37,23 @@ process.env.RIVET_METRICS_ENABLED = 'true';
 process.env.RIVET_RECORDINGS_ENABLED = 'false';
 process.env.RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE = 'enforce';
 process.env.RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS = String(workers);
-process.env.RIVET_API_PROFILE = arg('managed-settings') ? 'execution' : 'combined';
-configureStudioMetrics(arg('managed-settings') ? 'execution' : 'combined');
-const suite = await createFilesystemWorkflowSuiteHarness();
+assert.ok(
+  arg('managed-settings'),
+  'Qualification requires private PostgreSQL/MinIO settings. The filesystem pilot is retired.',
+);
+process.env.RIVET_API_PROFILE = 'execution';
+configureStudioMetrics('execution');
+const storageSettings = JSON.parse(
+  await fs.readFile(arg('managed-settings')!, 'utf8'),
+) as DeploymentStorageRuntimeSettings;
+const suite = await createManagedWorkflowSuiteHarness(storageSettings);
 process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
 const runtime = new HostedExecutionRuntime('execution', workers);
 const report: Record<string, unknown> = {
   mode,
   workers,
   runtime: process.version,
-  storage: arg('managed-settings') ? 'managed' : 'filesystem',
+  storage: 'managed',
   productionQualified: false,
   expectedCapacityUnavailable,
 };
@@ -217,55 +220,7 @@ const control = http.createServer((req, res) => {
   });
 });
 try {
-  await suite.resetAndEnsureWorkflowsRoot();
-  if (arg('managed-settings')) {
-    const settings = JSON.parse(
-      await fs.readFile(arg('managed-settings')!, 'utf8'),
-    ) as DeploymentStorageRuntimeSettings;
-    // The orchestrator creates these private-network services. Never accept a
-    // deployment or Internet address in this destructive qualification fixture.
-    assert.equal(new URL(settings.databaseConnectionString).hostname, 'pg');
-    assert.equal(new URL(settings.objectStorageEndpoint).hostname, 'objectstore');
-    const { Pool } = await import('pg');
-    const { S3Client, CreateBucketCommand } = await import('@aws-sdk/client-s3');
-    const { migrateManagedWorkflowSchema } = await import('../../routes/workflows/managed/schema-migrations.js');
-    const pool = new Pool({ connectionString: settings.databaseConnectionString, connectionTimeoutMillis: 1000 });
-    const deadline = performance.now() + 30_000;
-    try {
-      for (;;) {
-        try {
-          await pool.query('SELECT 1');
-          assert.ok(
-            (await fetch(`${settings.objectStorageEndpoint}/minio/health/ready`, { signal: AbortSignal.timeout(1000) }))
-              .ok,
-          );
-          break;
-        } catch (error) {
-          if (performance.now() > deadline) throw error;
-          await delay(100);
-        }
-      }
-      await migrateManagedWorkflowSchema(pool);
-    } finally {
-      await pool.end();
-    }
-    const s3 = new S3Client({
-      endpoint: settings.objectStorageEndpoint,
-      region: settings.objectStorageRegion,
-      forcePathStyle: true,
-      credentials: { accessKeyId: settings.storageAccessKeyId, secretAccessKey: settings.storageAccessKey },
-    });
-    try {
-      await s3.send(new CreateBucketCommand({ Bucket: settings.objectStorageBucket }));
-    } finally {
-      s3.destroy();
-    }
-    await suite.workflowStorageBackend.disposeWorkflowStorage();
-    await fs.mkdir(path.join(suite.appDataRoot, 'settings'), { recursive: true });
-    await fs.writeFile(path.join(suite.appDataRoot, 'settings', 'deployment-storage.json'), JSON.stringify(settings));
-    invalidateAppSettingsRepositories();
-    await suite.workflowStorageBackend.initializeWorkflowStorage();
-  }
+  await suite.initialize();
   const { writeRunRecordingsSettings } = await import('../../routes/workflows/recordings-config.js');
   await writeRunRecordingsSettings({ maxRunsPerEndpoint: 100000, retentionDays: 1 });
   async function publish(name: string, code: string | undefined, nodes = 1) {

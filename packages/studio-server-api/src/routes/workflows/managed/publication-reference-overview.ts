@@ -10,7 +10,7 @@ import type { ManagedWorkflowContext } from './context.js';
 import { indexEndpointReleaseTargets, parseEndpointReleaseManifest } from './endpoint-release-manifest.js';
 import { readDependencyPointers, selectDependencyRevision } from './endpoint-release-selection.js';
 import { isSubgraphReferenceInScope } from './subgraph-access.js';
-import { readWebAppReferenceOverview } from './web-app-reference-overview.js';
+import { readLivePublicationReferenceOverview } from './web-app-reference-overview.js';
 
 const BUNDLE_REFERENCES_SQL = `
 WITH bundle_members AS (
@@ -95,8 +95,18 @@ export async function readWorkflowReferenceOverview(
     );
     const scoped = active.rows.slice(0, 1000).map(({ manifest, root_revision_id, ...entry }) => ({
       ...entry,
+      rootRevisionId: root_revision_id,
       release: readReferenceManifest(manifest, entry.workflow_id, root_revision_id),
     }));
+    const live = await readLivePublicationReferenceOverview(
+      client,
+      scoped.flatMap((entry) =>
+        entry.uncaptured && !entry.release && !entry.standalone && entry.rootRevisionId
+          ? [{ projectId: entry.workflow_id, revisionId: entry.rootRevisionId }]
+          : [],
+      ),
+    );
+    const liveEndpoints = new Map(live.endpoints.map((entry) => [entry.projectId, entry]));
     let available = active.rows.length <= scoped.length && !scoped.some((entry) => entry.omitted);
     const targets = new Set<string>();
     for (const entry of scoped) {
@@ -108,6 +118,7 @@ export async function readWorkflowReferenceOverview(
     for (const entry of scoped) {
       const dependencies = new Map<string, WorkflowReleaseDependencyStatus>();
       const release = entry.release;
+      const liveEndpoint = liveEndpoints.get(entry.workflow_id);
       if (release) {
         for (const { artifactId, callerProjectIds, selector } of release.targets.values()) {
           const target = release.projects.get(artifactId)!;
@@ -115,8 +126,12 @@ export async function readWorkflowReferenceOverview(
           const pointer = pointers.get(target.projectId);
           const current = selectDependencyRevision(pointer, selector);
           const targetBundleId = pointer?.bundle_id;
-          const scopeChanged = selector !== 'project-reference' && !!targetBundleId &&
-            [...callerProjectIds].some((id) => !isSubgraphReferenceInScope(pointers.get(id)?.bundle_id, targetBundleId));
+          const scopeChanged =
+            selector !== 'project-reference' &&
+            !!targetBundleId &&
+            [...callerProjectIds].some(
+              (id) => !isSubgraphReferenceInScope(pointers.get(id)?.bundle_id, targetBundleId),
+            );
           const existing = dependencies.get(target.projectId);
           const revisions = existing?.revisions ?? [];
           revisions.push({ selector, activeRevisionId: artifactId, savedRevisionId: current });
@@ -129,6 +144,8 @@ export async function readWorkflowReferenceOverview(
             revisions,
           });
         }
+      } else if (liveEndpoint) {
+        for (const dependency of liveEndpoint.dependencies) dependencies.set(dependency.projectId, dependency);
       }
       dependencyCount += dependencies.size;
       if (dependencyCount > 12_000) {
@@ -138,12 +155,18 @@ export async function readWorkflowReferenceOverview(
       endpoints.push({
         projectId: entry.workflow_id,
         coverage: release || (entry.uncaptured && entry.standalone) ? 'complete' : 'project-only',
+        ...(liveEndpoint ? { referenceCoverage: liveEndpoint.coverage } : {}),
         ...(entry.uncaptured ? { canCaptureRelease: true } : {}),
         dependencies: [...dependencies.values()],
       });
     }
-    const apps = await readWebAppReferenceOverview(client);
-    return { bundles: bundles.rows, endpoints, webApps: apps.webApps, complete: available && apps.complete };
+    return {
+      bundles: bundles.rows,
+      endpoints,
+      webApps: live.webApps,
+      publicationsComplete: endpoints.length === active.rows.length && live.publicationsComplete,
+      complete: available && live.complete,
+    };
   });
 }
 

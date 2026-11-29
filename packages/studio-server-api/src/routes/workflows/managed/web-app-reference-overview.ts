@@ -13,10 +13,13 @@ const MAX_DEPENDENCIES = 12_000;
 const MAX_METADATA_BYTES = 12 * 1024 * 1024;
 const MAX_TRAVERSAL_EDGES = 60_000;
 type Revision = { workflow_id: string; revision_id: string; summary: unknown; omitted: boolean };
+export type LegacyEndpointReferenceRoot = { projectId: string; revisionId: string };
 
-export const WEB_APP_REFERENCE_REVISIONS_SQL = `
+export const LIVE_PUBLICATION_REFERENCE_REVISIONS_SQL = `
   WITH RECURSIVE roots AS (
-    SELECT workflow_id, revision_id FROM workflow_web_apps ORDER BY workflow_id, ui_graph_id LIMIT ${MAX_APPS}
+    (SELECT workflow_id, revision_id FROM workflow_web_apps ORDER BY workflow_id, ui_graph_id LIMIT ${MAX_APPS})
+    UNION
+    SELECT * FROM unnest($2::text[], $3::text[]) AS legacy(workflow_id, revision_id)
   ), reachable AS (
     SELECT DISTINCT workflow_id, revision_id FROM roots
     UNION
@@ -59,17 +62,27 @@ export const WEB_APP_REFERENCE_REVISIONS_SQL = `
     bytes > ${MAX_METADATA_BYTES} AS omitted FROM budgeted ORDER BY workflow_id, revision_id
 `;
 
-/** Web apps retain their root revision; referenced projects use live version selectors. */
-export async function readWebAppReferenceOverview(client: ManagedWorkflowDbClient) {
+/** Web apps and uncaptured endpoints retain their root revision and resolve references live. */
+export async function readLivePublicationReferenceOverview(
+  client: ManagedWorkflowDbClient,
+  legacyEndpoints: readonly LegacyEndpointReferenceRoot[] = [],
+) {
   const apps = await client.query<{ workflow_id: string; ui_graph_id: string; revision_id: string }>(`
     SELECT workflow_id, ui_graph_id, revision_id FROM workflow_web_apps
     ORDER BY workflow_id, ui_graph_id LIMIT ${MAX_APPS + 1}
   `);
   const webApps: NonNullable<WorkflowReferenceOverview['webApps']> = [];
-  if (!apps.rows.length) return { webApps, complete: true };
-  // Read only revisions reachable from active app publications. UNION deduplicates
+  const endpoints: WorkflowReferenceOverview['endpoints'] = [];
+  if (!apps.rows.length && !legacyEndpoints.length)
+    return { webApps, endpoints, complete: true, publicationsComplete: true };
+  const endpointRoots = legacyEndpoints.slice(0, MAX_APPS);
+  // Read only revisions reachable from active publications. UNION deduplicates
   // cycles; unrelated drafts and archived history never enter the metadata budget.
-  const result = await client.query<Revision>(WEB_APP_REFERENCE_REVISIONS_SQL, [PROJECT_REFERENCE_SUMMARY_VERSION]);
+  const result = await client.query<Revision>(LIVE_PUBLICATION_REFERENCE_REVISIONS_SQL, [
+    PROJECT_REFERENCE_SUMMARY_VERSION,
+    endpointRoots.map((root) => root.projectId),
+    endpointRoots.map((root) => root.revisionId),
+  ]);
   const admitted = result.rows.slice(0, MAX_REVISIONS);
   const revisions = new Map(admitted.map((row) => [row.revision_id, row]));
   const projectIds = new Set(admitted.map((row) => row.workflow_id));
@@ -86,11 +99,15 @@ export async function readWebAppReferenceOverview(client: ManagedWorkflowDbClien
     result.rows.length <= MAX_REVISIONS &&
     !result.rows.some((row) => row.omitted) &&
     projectIds.size <= MAX_DEPENDENCIES;
-  let complete = apps.rows.length <= MAX_APPS && inventoryComplete;
+  let complete = apps.rows.length <= MAX_APPS && legacyEndpoints.length <= MAX_APPS && inventoryComplete;
   let dependenciesReturned = 0;
   let edgesChecked = 0;
-  for (const app of apps.rows.slice(0, MAX_APPS)) {
-    const pending = [{ projectId: app.workflow_id, revisionId: app.revision_id }];
+  const publications: Array<{ workflow_id: string; revision_id: string; ui_graph_id?: string }> = [
+    ...apps.rows.slice(0, MAX_APPS),
+    ...endpointRoots.map((root) => ({ workflow_id: root.projectId, revision_id: root.revisionId })),
+  ];
+  for (const publication of publications) {
+    const pending = [{ projectId: publication.workflow_id, revisionId: publication.revision_id }];
     const visited = new Set<string>();
     const dependencies = new Map<string, WorkflowReleaseDependencyStatus>();
     let covered = true;
@@ -139,7 +156,7 @@ export async function readWebAppReferenceOverview(client: ManagedWorkflowDbClien
           selector === 'project-reference' ||
           isSubgraphReferenceInScope(pointers.get(node.projectId)?.bundle_id, pointer?.bundle_id);
         const unavailable = !selected || !inScope || revisions.get(selected)?.workflow_id !== target.projectId;
-        if (target.projectId !== app.workflow_id) {
+        if (target.projectId !== publication.workflow_id) {
           const existing = dependencies.get(target.projectId);
           dependencies.set(target.projectId, {
             projectId: target.projectId,
@@ -159,13 +176,18 @@ export async function readWebAppReferenceOverview(client: ManagedWorkflowDbClien
       break;
     }
     dependenciesReturned += dependencies.size;
-    webApps.push({
-      projectId: app.workflow_id,
-      uiGraphId: app.ui_graph_id,
+    const entry: WorkflowReferenceOverview['endpoints'][number] = {
+      projectId: publication.workflow_id,
       coverage: covered ? 'complete' : 'project-only',
       dependencies: [...dependencies.values()],
-    });
+    };
+    if (publication.ui_graph_id !== undefined) webApps.push({ ...entry, uiGraphId: publication.ui_graph_id });
+    else endpoints.push(entry);
     if (!covered) complete = false;
   }
-  return { webApps, complete };
+  const publicationsComplete =
+    apps.rows.length <= MAX_APPS &&
+    legacyEndpoints.length <= MAX_APPS &&
+    webApps.length + endpoints.length === publications.length;
+  return { webApps, endpoints, complete, publicationsComplete };
 }

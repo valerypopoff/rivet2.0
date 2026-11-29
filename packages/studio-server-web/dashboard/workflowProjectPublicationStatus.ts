@@ -89,13 +89,27 @@ export function buildWorkflowPublicationReferences(
   const unverifiedByEndpoint = new Set<string>();
   const canCaptureRelease = new Set<string>();
   const markerByProject = new Map<string, 'changed' | 'published'>();
+  const callersByDependency = new Map<string, Set<string>>();
+  const checkedEndpoints = new Set<string>();
+  const checkedWebApps = new Set<string>();
+  const incompleteContributionCallers = new Set<string>();
+  let contributionInventoryIncomplete =
+    !overview || ((incomplete || !overview.complete) && overview.publicationsComplete !== true);
   const addPublication = (publication: WorkflowReferenceOverview['endpoints'][number]) => {
     const changed: WorkflowReleaseDependencyStatus[] = [];
     for (const dependency of publication.dependencies) {
+      if (dependency.projectId !== publication.projectId) {
+        const callers = callersByDependency.get(dependency.projectId) ?? new Set<string>();
+        callers.add(publication.projectId);
+        callersByDependency.set(dependency.projectId, callers);
+      }
       if (dependency.changed) {
         changed.push(dependency);
         markerByProject.set(dependency.projectId, 'changed');
-      } else if (publication.coverage === 'complete' && !markerByProject.has(dependency.projectId)) {
+      } else if (
+        (publication.referenceCoverage ?? publication.coverage) === 'complete' &&
+        !markerByProject.has(dependency.projectId)
+      ) {
         markerByProject.set(dependency.projectId, 'published');
       }
     }
@@ -121,6 +135,9 @@ export function buildWorkflowPublicationReferences(
   for (const endpoint of overview?.endpoints ?? []) {
     const owner = byProject.get(endpoint.projectId);
     if (!owner || owner.settings.status === 'unpublished') continue;
+    checkedEndpoints.add(endpoint.projectId);
+    if ((endpoint.referenceCoverage ?? endpoint.coverage) !== 'complete')
+      incompleteContributionCallers.add(endpoint.projectId);
     const changed = addPublication(endpoint);
     if (changed.length) changedByEndpoint.set(endpoint.projectId, changed);
     if (endpoint.coverage === 'project-only') unverifiedByEndpoint.add(endpoint.projectId);
@@ -129,6 +146,8 @@ export function buildWorkflowPublicationReferences(
   for (const app of overview?.webApps ?? []) {
     const owner = byProject.get(app.projectId);
     if (!owner?.settings.publishedWebApps.some((item) => item.uiGraphId === app.uiGraphId)) continue;
+    checkedWebApps.add(JSON.stringify([app.projectId, app.uiGraphId]));
+    if (app.coverage !== 'complete') incompleteContributionCallers.add(app.projectId);
     const changed = addPublication(app);
     if (changed.length) {
       const apps = changedByWebApp.get(app.projectId) ?? new Map<string, WorkflowReleaseDependencyStatus[]>();
@@ -136,24 +155,28 @@ export function buildWorkflowPublicationReferences(
       changedByWebApp.set(app.projectId, apps);
     }
   }
-  if (incomplete) {
-    const checked = new Set(overview?.endpoints.map((endpoint) => endpoint.projectId));
-    for (const [id, project] of byProject) {
-      if (project.settings.status !== 'unpublished' && !checked.has(id)) {
+  for (const [id, project] of byProject) {
+    if (project.settings.status !== 'unpublished' && !checkedEndpoints.has(id)) {
+      contributionInventoryIncomplete = true;
+      if (incomplete) {
         unverifiedByCaller.add(id);
         unverifiedByEndpoint.add(id);
       }
-      if (
-        project.settings.publishedWebApps.some(
-          (app) => !overview?.webApps?.some((row) => row.projectId === id && row.uiGraphId === app.uiGraphId),
-        )
-      )
-        unverifiedByCaller.add(id);
+    }
+    if (project.settings.publishedWebApps.some((app) => !checkedWebApps.has(JSON.stringify([id, app.uiGraphId])))) {
+      contributionInventoryIncomplete = true;
+      if (incomplete) unverifiedByCaller.add(id);
     }
   }
   return {
     byBundle: new Map(overview?.bundles.map((row) => [row.bundleId, row])),
     markerByProject,
+    callersByDependency,
+    // A partial caller already known to use this project cannot add another
+    // distinct caller to its reverse list. Other partial callers still can.
+    isContributionListIncomplete: (projectId: string) =>
+      contributionInventoryIncomplete ||
+      [...incompleteContributionCallers].some((caller) => !callersByDependency.get(projectId)?.has(caller)),
     changedByCaller: new Map([...changedProjectsByCaller].map(([id, projects]) => [id, [...projects.values()]])),
     changedByEndpoint,
     changedByWebApp,

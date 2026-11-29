@@ -60,6 +60,7 @@ void test('published apps contribute independently of endpoints and merge refere
   let references = buildWorkflowPublicationReferences([owner, target], overview, false);
   assert.equal(getWorkflowProjectContribution(target, references)?.status, 'published');
   assert.equal(getWorkflowProjectSummaryStatus(target, references).text, 'Contributes to published');
+  assert.deepEqual(references.callersByDependency.get('target'), new Set([owner.id]));
   assert.equal(getWorkflowProjectPublicationStatus(owner, references), 'published');
   overview.webApps[0]!.dependencies = [{ ...dependency, changed: true, unavailable: true }];
   references = buildWorkflowPublicationReferences([owner, target], overview, false);
@@ -88,6 +89,7 @@ void test('published apps contribute independently of endpoints and merge refere
     false,
   );
   assert.equal(getWorkflowProjectContribution(target, endpointChanges)?.status, 'changed');
+  assert.deepEqual(endpointChanges.callersByDependency.get('target'), new Set([owner.id]));
   assert.equal(getWorkflowProjectEndpointStatus(owner, endpointChanges), 'unpublished_changes');
   assert.ok(
     getPublishedItems([owner], routeConfig, endpointChanges)
@@ -100,6 +102,126 @@ void test('published apps contribute independently of endpoints and merge refere
     getWorkflowProjectContribution(target, references),
     null,
     'A stale overview cannot revive an unpublished app.',
+  );
+  assert.equal(references.callersByDependency.has('target'), false);
+});
+
+void test('complete live legacy references do not bypass capture safeguards or warn that consumers are missing', () => {
+  const owner = project('legacy-owner', 'Legacy owner', {
+    status: 'published',
+    endpointName: 'legacy',
+    lastPublishedAt: null,
+    publishedWebApps: [],
+  });
+  const dependency = {
+    projectId: 'target',
+    name: 'Target',
+    relativePath: 'target.rivet-project',
+    changed: false,
+    unavailable: false,
+  };
+  const endpoint = {
+    projectId: owner.id,
+    coverage: 'project-only' as const,
+    referenceCoverage: 'complete' as const,
+    canCaptureRelease: true,
+    dependencies: [dependency],
+  };
+  const overview = { complete: true, bundles: [], endpoints: [endpoint], webApps: [] };
+  const references = buildWorkflowPublicationReferences([owner], overview, false);
+  assert.equal(references.isContributionListIncomplete('target'), false);
+  assert.deepEqual(references.callersByDependency.get('target'), new Set([owner.id]));
+  assert.equal(references.markerByProject.get('target'), 'published');
+  assert.equal(getWorkflowProjectSummaryStatus(owner, references).notice, 'Update this endpoint to track dependencies');
+  assert.equal(references.unverifiedByEndpoint.has(owner.id), true);
+  assert.equal(
+    buildWorkflowPublicationReferences(
+      [owner],
+      {
+        ...overview,
+        endpoints: [{ ...endpoint, referenceCoverage: undefined, dependencies: [] }],
+      },
+      false,
+    ).isContributionListIncomplete('target'),
+    true,
+  );
+  owner.settings.publishedWebApps = [
+    {
+      uiGraphId: 'app',
+      uiGraphName: 'App',
+      slug: 'app',
+      publishedAt: '',
+      allowedEmails: [],
+    },
+  ];
+  assert.equal(
+    buildWorkflowPublicationReferences([owner], overview, false).isContributionListIncomplete('target'),
+    true,
+    'An older API that omits an active app must not advertise a complete consumer list.',
+  );
+});
+
+void test('consumer-list completeness is scoped to the target without hiding unknown callers or publication limits', () => {
+  const owner = project('owner', 'Owner', {
+    status: 'published',
+    endpointName: 'owner',
+    lastPublishedAt: null,
+    publishedWebApps: [],
+  });
+  const appOwner = project('app-owner', 'App owner', {
+    status: 'unpublished',
+    endpointName: '',
+    lastPublishedAt: null,
+    publishedWebApps: [{ uiGraphId: 'app', uiGraphName: 'App', slug: 'app', publishedAt: '', allowedEmails: [] }],
+  });
+  const dependency = { projectId: 'target', name: 'Target', relativePath: null, changed: false, unavailable: false };
+  const endpoint = { projectId: owner.id, coverage: 'project-only' as const, dependencies: [dependency] };
+  const app = { projectId: appOwner.id, uiGraphId: 'app', coverage: 'complete' as const, dependencies: [] };
+  const projects = [owner, appOwner];
+  const overview = { complete: false, publicationsComplete: true, bundles: [], endpoints: [endpoint], webApps: [app] };
+  const knownCaller = buildWorkflowPublicationReferences(projects, overview, true);
+  assert.equal(knownCaller.isContributionListIncomplete('target'), false);
+  assert.equal(knownCaller.isContributionListIncomplete('another-target'), true);
+  assert.equal(knownCaller.unverifiedByEndpoint.has(owner.id), true, 'Publication verification stays independent.');
+  const unknownApp = { ...app, coverage: 'project-only' as const };
+  assert.equal(
+    buildWorkflowPublicationReferences(
+      projects,
+      { ...overview, webApps: [unknownApp] },
+      true,
+    ).isContributionListIncomplete('target'),
+    true,
+    'An unverified app could add another owning project.',
+  );
+  assert.equal(
+    buildWorkflowPublicationReferences(
+      projects,
+      {
+        ...overview,
+        webApps: [{ ...unknownApp, dependencies: [dependency] }],
+      },
+      true,
+    ).isContributionListIncomplete('target'),
+    false,
+    'Every unverified owner is already a confirmed consumer.',
+  );
+  for (const publicationsComplete of [false, undefined]) {
+    assert.equal(
+      buildWorkflowPublicationReferences(
+        projects,
+        { ...overview, publicationsComplete },
+        true,
+      ).isContributionListIncomplete('target'),
+      true,
+      'Truncated or older incomplete responses cannot establish a complete list.',
+    );
+  }
+  assert.equal(
+    buildWorkflowPublicationReferences(projects, { ...overview, webApps: [] }, true).isContributionListIncomplete(
+      'target',
+    ),
+    true,
+    'A missing active app still invalidates the reported inventory.',
   );
 });
 
@@ -132,6 +254,7 @@ void test('unverified apps do not manufacture green markers or endpoint capture 
     true,
   );
   assert.equal(references.markerByProject.size, 0);
+  assert.equal(references.isContributionListIncomplete('target'), true);
   assert.equal(getWorkflowProjectSummaryStatus(owner, references).notice, 'Dependencies unverified');
   assert.equal(getWorkflowProjectEndpointStatus(owner, references), 'published');
 });
@@ -208,17 +331,25 @@ void test('one endpoint preserves a changed selection when another selector is u
       {
         complete: true,
         bundles: [],
-        endpoints: [{
-          projectId: owner.id,
-          coverage: 'complete',
-          dependencies: [{
-            projectId: 'shared', name: 'Shared', relativePath: 'shared.rivet-project', changed: true, unavailable: true,
-            revisions: [
-              { selector: 'latest', activeRevisionId: 'captured-latest', savedRevisionId },
-              { selector: 'published', activeRevisionId: 'captured-published', savedRevisionId: null },
+        endpoints: [
+          {
+            projectId: owner.id,
+            coverage: 'complete',
+            dependencies: [
+              {
+                projectId: 'shared',
+                name: 'Shared',
+                relativePath: 'shared.rivet-project',
+                changed: true,
+                unavailable: true,
+                revisions: [
+                  { selector: 'latest', activeRevisionId: 'captured-latest', savedRevisionId },
+                  { selector: 'published', activeRevisionId: 'captured-published', savedRevisionId: null },
+                ],
+              },
             ],
-          }],
-        }],
+          },
+        ],
       },
       false,
     );
@@ -393,6 +524,7 @@ void test('projects share saved dependency status without changing their catalog
   const overview = {
     complete: true,
     bundles: [],
+    webApps: [{ projectId: 'caller-id', uiGraphId: 'app', coverage: 'complete' as const, dependencies: [] }],
     endpoints: [
       {
         projectId: 'caller-id',
@@ -416,6 +548,9 @@ void test('projects share saved dependency status without changing their catalog
   assert.equal(getWorkflowProjectPublicationStatus(caller, references), 'unpublished_changes');
   assert.equal(references.markerByProject.get('shared'), 'changed');
   assert.equal(references.markerByProject.get('unchanged'), 'published');
+  assert.deepEqual(references.callersByDependency.get('shared'), new Set(['caller-id', 'peer']));
+  assert.deepEqual(references.callersByDependency.get('unchanged'), new Set(['peer']));
+  assert.equal(references.isContributionListIncomplete('shared'), false);
   const shared = { ...peer, projectMetadataId: 'shared' };
   assert.deepEqual(getWorkflowProjectContribution(shared, references), {
     status: 'changed',
@@ -436,6 +571,12 @@ void test('projects share saved dependency status without changing their catalog
     ],
   );
   assert.equal(caller.settings.status, 'published');
+  assert.equal(buildWorkflowPublicationReferences([], overview, false).callersByDependency.size, 0);
+  peer.settings.status = 'unpublished';
+  assert.deepEqual(
+    buildWorkflowPublicationReferences(projects, overview, false).callersByDependency.get('shared'),
+    new Set(['caller-id']),
+  );
 });
 
 void test('lists every published endpoint and web app with its owning project and route', () => {

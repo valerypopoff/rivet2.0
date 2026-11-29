@@ -1,5 +1,32 @@
 # Workflow Publication
 
+Current serving uses PostgreSQL and S3-compatible object storage only, including
+local PostgreSQL/MinIO development. The filesystem/SQLite mode descriptions
+retained in this document describe legacy formats and retired behavior; they
+are not selectable serving modes. See [storage retirement](local-storage-retirement.md)
+for the current boundary and verification record.
+
+The [focused publication plan](publication-integrity-plan.md) covers reference-list
+accuracy, Node Library transfers and validation when activating publications.
+Missing or invalid linked library definitions in reachable graphs are rejected
+before publishing endpoints or selected web-app actions. Captured endpoint
+history is validated using its original bindings. Preparation uses a bounded
+parser worker outside execution paths and releases metadata leases before object
+IO or parsing; the existing review and commit-time selection checks still apply.
+
+This change does not enforce validity after later edits to live Saved latest
+dependencies. That broader work is preserved separately, without a schema change,
+activation command, resource increase or production rollout in this patch.
+
+Graph/folder clipboard copies include only the library definitions they use.
+Conflicting destination IDs are remapped without overwriting the destination
+library. Standalone graph exports and cross-project node pastes contain concrete
+snapshots of linked nodes; their source projects retain their original links.
+Malformed standalone graph imports are rejected before changing the open project.
+Returning from Node Library to the same graph restores that graph's saved viewport;
+reselecting an already visible graph still centers it. The browser regression
+waits for the committed recovery checkpoint before reloading the page.
+
 Project Settings uses the same sidebar navigation pattern as Rivet Server
 settings. Endpoint, Web apps, profile suspension, history and Danger zone stay
 in a vertical tab list with their existing actions and busy locks. Separators
@@ -1020,6 +1047,49 @@ Background refreshes from opening or closing tabs keep the
 last reference indicators visible until the current request finishes. Only
 the latest tree generation's response can replace them.
 
+The project context-menu summary shows **Contributes to N projects** below its
+name and any API/APP lines whenever it has a contribution status. The text is a
+button with an underline on hover or keyboard focus. It opens
+**`<project name>` contributes to these projects**, using the current project name and wrapping long
+headings. It lists published projects that depend on it, directly or through other
+referenced projects. Each project appears once, even when both its
+endpoint and several web apps use the dependency. The list uses current project
+names and paths without the project-file extension, and offers **Open project**.
+
+This reverse lookup comes from the same accepted publication overview as the
+contribution indicators. It includes published web apps independently of the
+owning project's endpoint, excludes removed/unpublished publications, and makes
+no extra request when the dialog opens. Partial coverage is disclosed when it
+could add a missing consumer; known consumers remain visible.
+Missing overview entries for an active endpoint or web app also count as partial
+coverage, including when an older API omits the web-app overview entirely.
+The API reports `publicationsComplete` separately from dependency coverage. When
+every active publication is present, an incompletely indexed caller already
+confirmed to use the selected project cannot add another distinct project to
+that reverse list. Other unverified callers, truncated publication inventories
+and older incomplete responses still produce the warning. This distinction does
+not relax the caller's own dependency or release-verification warning.
+
+For example, a saved project containing a missing library-node definition has
+incomplete project-wide reference metadata. If that project is already a
+confirmed consumer of the selected dependency, its missing metadata cannot
+increase the count of distinct consumers. The overview does not invent or
+restore library definitions and does not mark that saved project fully verified.
+
+Publication validation and transfer preservation are documented in the
+[focused plan](publication-integrity-plan.md). Continuous protection of live
+Saved latest dependencies is deferred; the contribution list does not claim it.
+
+Legacy endpoints without a captured release are included by following their
+published root's live reference selectors, just as execution does. Their
+`referenceCoverage` describes dependency discovery separately from `coverage`,
+which still describes frozen-release capture. Complete live discovery can show
+all contributing projects without implying that a release has been captured.
+The existing capture warning and explicit update action remain in place; reading
+the overview never republishes a project or creates a release. Missing reference
+metadata remains unverified. Invalid captured manifests or history bindings do
+not fall back to live discovery.
+
 Published web apps also contribute to the reference overview, even when their
 project has no published endpoint. The reader starts from each app's active
 published root revision and follows nested references using the same live
@@ -1050,11 +1120,12 @@ does not count as a confirmed edit. When partial coverage leaves some known
 results, reference details display those results with an explicit incomplete
 verification notice; displaying results does not imply full coverage.
 
-The app overview reads reachable revision summaries and current selection
-pointers in the existing read-only snapshot, without loading project artifacts
-or executing graphs. It retains the five-second SQL timeout and bounds published
-apps, reachable revisions, metadata bytes, returned dependencies, and traversal
-work. This dashboard read adds no work to workflow execution or endpoint lookup.
+The live publication overview reads reachable revision summaries and current
+selection pointers in the existing read-only snapshot, without loading project
+artifacts or executing graphs. It retains the five-second SQL timeout and bounds
+published apps and legacy endpoint roots, reachable revisions, metadata bytes,
+returned dependencies, and traversal work. This dashboard read adds no work to
+workflow execution or endpoint lookup.
 The SQL node budget applies before sorting and metadata aggregation, so a large
 reachable graph cannot force a complete traversal merely to return a bounded
 response. Selector metadata must contain an exact supported string; malformed
@@ -1063,13 +1134,16 @@ Forbidden Subgraph branches are reported at their boundary and are not traversed
 declared project references retain their existing cross-bundle selection rules.
 
 Regression coverage lives in the managed `test:references-managed` suite,
-`tests/published-items.test.ts` and `playwright-observe/published-revision-history.spec.ts`.
-The PostgreSQL suite verifies active app roots, live selectors, cycles, invalid
-metadata and forbidden branches without reading project blobs. Its 5,000-project
-fixture checks the actual recursive SQL plan against the 4,001-node sentinel
-budget. Unit and browser checks cover green/yellow contributions, independent
-endpoint and app statuses, mixed changed/unavailable selections, partial coverage,
-failed reads and unpublishing. These checks establish local correctness; hosted
+`tests/published-items.test.ts`, `playwright-observe/published-revision-history.spec.ts`
+and the publication-state case in `playwright-observe/workflow-library-layout.spec.ts`.
+The PostgreSQL suites verify active app and uncaptured endpoint roots, live
+selectors, cycles, invalid metadata and forbidden branches without reading
+project blobs. The 5,000-project fixture checks the actual recursive SQL plan
+against the 4,001-node sentinel budget, and a separate fixture checks publication
+inventory truncation. Unit and browser checks cover green/yellow contributions,
+independent endpoint and app statuses, mixed changed/unavailable selections,
+target-specific completeness, unknown callers, partial coverage, failed reads
+and unpublishing. These checks establish local correctness; hosted
 latency and production behavior require separate release evidence.
 
 The context-menu Settings strip distinguishes saved local changes from changes
@@ -1975,9 +2049,11 @@ The workflow-publication UI now follows the same controller-versus-view split as
 ## Key files
 
 - `packages/studio-server-api/src/routes/workflows/endpoint-names.ts` - shared endpoint-name validation and case-insensitive lookup normalization
-- `packages/studio-server-api/src/routes/workflows/publication.ts` - filesystem publication logic, status derivation, and endpoint lookup
-- `packages/studio-server-api/src/routes/workflows/web-app-publication.ts` - filesystem web-app publication, republish, and per-app unpublish mutations
-- `packages/studio-server-api/src/routes/workflows/web-app-publication-drafts.ts` - web-app slug, selection, and allowed-email validation shared by both storage backends
+- `packages/studio-server-api/src/routes/workflows/publication.ts` - retained legacy publication utilities; live activation is owned by the managed service
+- `packages/studio-server-api/src/routes/workflows/web-app-publication.ts` - retained legacy web-app format operations, outside serving
+- `packages/studio-server-api/src/routes/workflows/web-app-publication-drafts.ts` - web-app slug, selection, and allowed-email validation
+- `packages/studio-server-api/src/routes/workflows/publication-inspector.ts` - bounded publication preparation/parser lifetime, outside endpoint execution
+- `packages/studio-server-api/src/routes/workflows/publication-graph-walk.ts` - shared reachable-graph and dependency inspection
 - `packages/studio-server-api/src/routes/workflows/publication-command.ts` - exhaustive reviewed-state requirements for active-publication commands
 - `packages/studio-server-api/src/routes/workflows/filesystem-project-move-transactions.ts` - crash-safe project-and-sidecar moves and restart recovery
 - `packages/studio-server-api/src/routes/workflows/filesystem-transaction-primitives.ts` - shared durable filesystem transaction operations
@@ -1985,7 +2061,7 @@ The workflow-publication UI now follows the same controller-versus-view split as
 - `packages/studio-server-api/src/routes/workflows/published-versions.ts` - filesystem published-version history metadata, star state, listing, download, preview, restore, and cleanup
 - `packages/studio-server-api/src/routes/workflows/execution.ts` - public/latest/internal execution handlers and recording enqueue path
 - `packages/studio-server-api/src/routes/workflows/hosted-project-contents.ts` - hosted project content normalization shared by filesystem and managed saves
-- `packages/studio-server-api/src/routes/workflows/storage-backend.ts` - explicit filesystem-versus-managed dispatch for hosted workflow operations
+- `packages/studio-server-api/src/routes/workflows/storage-backend.ts` - managed-only hosted workflow facade; no local storage fallback
 - `packages/studio-server-api/src/routes/workflows/managed/backend.ts` - managed workflow facade/composition root
 - `packages/studio-server-api/src/routes/workflows/managed/context.ts` - managed initialization/disposal ordering and shared dependency container
 - `packages/studio-server-api/src/routes/workflows/managed/db.ts` - managed DB retry/query helpers
@@ -2000,18 +2076,20 @@ The workflow-publication UI now follows the same controller-versus-view split as
 - `packages/studio-server-api/src/routes/workflows/managed/execution-cache.ts` - managed endpoint-pointer and immutable revision-payload caches
 - `packages/studio-server-api/src/routes/workflows/managed/execution-invalidation.ts` - managed execution invalidation listener lifecycle and degraded-mode handling
 - `packages/studio-server-api/src/routes/workflows/managed/execution-service.ts` - managed published/latest execution loading and debug info production
-- `packages/studio-server-api/src/routes/workflows/recordings.ts` - filesystem recording orchestrator
+- `packages/studio-server-api/src/routes/workflows/recording-persistence.ts` - process-owned live recording queue and policy binding
+- `packages/studio-server-api/src/routes/workflows/recording-persistence-queue.ts` - shared bounded persistence sequencing
+- `packages/studio-server-api/src/routes/workflows/recordings.ts` - offline legacy recording-format orchestrator
 - `packages/studio-server-api/src/routes/workflows/recordings-artifacts.ts` - filesystem recording artifact path/read/write helpers
 - `packages/studio-server-api/src/routes/workflows/recordings-metadata.ts` - filesystem recording metadata normalization and legacy metadata reads
 - `packages/studio-server-api/src/routes/workflows/recordings-maintenance.ts` - filesystem retention cleanup, index rebuild, and run deletion helpers
-- `packages/studio-server-api/src/routes/workflows/recordings-store.ts` - filesystem recording queue/readiness/cleanup state owner
+- `packages/studio-server-api/src/routes/workflows/recordings-store.ts` - offline recording-index readiness/cleanup owner
 - `packages/studio-server-api/src/routes/workflows/recordings-config.ts` - recording env/app-settings parsing and defaults
-- `packages/studio-server-api/src/routes/workflows/recordings-db.ts` - SQLite recording index
+- `packages/studio-server-api/src/routes/workflows/recordings-db.ts` - SQLite index for offline legacy recording compatibility
 - `packages/studio-server-api/src/routes/workflows/workflow-mutations.ts` - duplicate, upload, publish, unpublish, rename, move, and delete orchestration
 - `packages/studio-server-api/src/routes/workflows/workflow-download.ts` - project-download resolution and attachment filename generation
 - `packages/studio-server-api/src/routes/workflows/workflow-query.ts` - workflow tree and hosted-project query helpers
 - `packages/studio-server-api/src/routes/workflows/managed-virtual-io.ts` - managed virtual-path helpers used by hosted native IO
-- `packages/studio-server-api/src/scripts/measure-workflow-execution.ts` - read-only filesystem/managed endpoint measurement helper for route-timing diagnosis
+- `packages/studio-server-api/src/scripts/measure-workflow-execution.ts` - read-only endpoint measurement helper for route-timing diagnosis
 - `packages/studio-server-web/dashboard/useWorkflowLibraryController.ts` - workflow-tree controller
 - `packages/studio-server-web/dashboard/useWorkflowLibraryTree.ts` - workflow-tree loading and expansion state
 - `packages/studio-server-web/dashboard/useWorkflowLibrarySelection.ts` - project selection and preview-open lifecycle

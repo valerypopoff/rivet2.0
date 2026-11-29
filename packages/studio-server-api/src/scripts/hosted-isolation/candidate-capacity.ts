@@ -1,15 +1,15 @@
+import { ExecutionRecorder, serializeProject } from '@valerypopoff/rivet2-node';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ExecutionRecorder, serializeProject } from '@valerypopoff/rivet2-node';
-import { HostedExecutionRuntime } from '../../hosted-execution/runtime.js';
-import { createFilesystemWorkflowSuiteHarness } from '../../tests/helpers/workflow-filesystem-suite-harness.js';
-import { createWorkflowExecutionServerHarness } from '../../tests/helpers/workflow-api-harness.js';
 import { abortActiveHttpExecutions, getActiveHttpExecutionCount } from '../../active-http-executions.js';
-import { recordingMemory } from '../../routes/workflows/recording-memory.js';
-import { isolationFixture } from './fixtures.js';
 import { getExpectedProxyAuthToken } from '../../auth.js';
+import { HostedExecutionRuntime } from '../../hosted-execution/runtime.js';
+import { recordingMemory } from '../../routes/workflows/recording-memory.js';
+import { createManagedWorkflowSuiteHarness } from '../../tests/helpers/managed-workflow-suite-harness.js';
+import { createWorkflowExecutionServerHarness } from '../../tests/helpers/workflow-api-harness.js';
+import { isolationFixture } from './fixtures.js';
 
 // A bounded real-endpoint capacity screen; never a release qualification by itself.
 const arg = (name: string) => process.argv.find((value) => value.startsWith(`--${name}=`))?.slice(name.length + 3);
@@ -33,7 +33,7 @@ process.env.RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE = 'enforce';
 process.env.RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS = String(workers);
 process.env.RIVET_RECORDINGS_ENABLED = 'true';
 process.env.RIVET_KEY = 'owned-capacity-screen';
-const suite = await createFilesystemWorkflowSuiteHarness();
+const suite = await createManagedWorkflowSuiteHarness();
 process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
 const supervisor = new HostedExecutionRuntime(scope === 'published' ? 'execution' : 'control', workers);
 const release = path.join(suite.tempRoot, 'release');
@@ -95,7 +95,7 @@ const until = async (predicate: () => Promise<boolean> | boolean, draining = fal
   }
 };
 try {
-  await suite.resetAndEnsureWorkflowsRoot();
+  await suite.initialize();
   const created = await suite.workflowMutations.createWorkflowProjectItem('', 'capacity');
   const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
   const project = isolationFixture(

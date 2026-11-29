@@ -109,6 +109,12 @@
   opacity: 0.8;
 }
 
+.project-settings-modal-title.workflow-reference-details-title {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .workflow-reference-project-heading {
   display: flex;
   flex-wrap: wrap;

@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
+import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 import { localMetadataGenerationPaths } from '../local-metadata/serving-selection.js';
 import { localMetadataSourceIdentity, type LocalMetadataSourceRoots } from '../local-metadata/source-identity.js';
-import { LocalWorkflowCatalog } from '../local-metadata/workflow-catalog.js';
-import { SqliteWorkflowBackend } from '../local-metadata/sqlite-workflow-backend.js';
-import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 import { inspectLocalSqliteSnapshot } from '../local-metadata/sqlite-snapshot.js';
+import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
+import { LocalWorkflowCatalog } from '../local-metadata/workflow-catalog.js';
 import { syncDirectory, writeDurableExclusive } from '../routes/workflows/filesystem-transaction-primitives.js';
+import { LegacySqliteWorkflowReader } from './legacy-sqlite-workflow-reader.js';
 
 async function assertRealDirectories(directories: string[]): Promise<void> {
   for (const directory of directories) {
@@ -23,7 +23,7 @@ async function assertRealDirectories(directories: string[]): Promise<void> {
  * rewritten, expanded on disk, or upgraded while taking the source snapshot. */
 export class SqliteMigrationSource {
   readonly catalog: LocalWorkflowCatalog;
-  readonly workflows: SqliteWorkflowBackend;
+  readonly workflows: LegacySqliteWorkflowReader;
   readonly settings: SqliteAppSettingsBackend;
   readonly paths: ReturnType<typeof localMetadataGenerationPaths>;
   readonly #journal: LocalMetadataTransitionJournal;
@@ -69,14 +69,7 @@ export class SqliteMigrationSource {
       databasePath: this.paths.catalogDatabasePath,
       artifactRoot: this.paths.artifactRoot,
     });
-    this.workflows = new SqliteWorkflowBackend({
-      databasePath: this.paths.catalogDatabasePath,
-      artifactRoot: this.paths.artifactRoot,
-      virtualRoot: roots.workflows,
-      withWrite: async () => {
-        throw new Error('Migration source is read-only.');
-      },
-    });
+    this.workflows = new LegacySqliteWorkflowReader(this.catalog, roots.workflows);
     this.settings = new SqliteAppSettingsBackend({
       databasePath: this.paths.settingsDatabasePath,
       requireExisting: true,
@@ -108,7 +101,6 @@ export class SqliteMigrationSource {
       ]);
       if (!options.inspection) await source.assertFrozen();
       source.catalog.initialize({ verifyOnly: true, requireExisting: true });
-      source.workflows.initialize({ readOnly: true });
       await source.settings.initialize({ readOnly: true });
       return source;
     } catch (error) {
@@ -217,7 +209,6 @@ export class SqliteMigrationSource {
   }
 
   async dispose(): Promise<void> {
-    this.workflows.close();
     this.catalog.close();
     this.#journal.close();
     await this.settings.dispose();

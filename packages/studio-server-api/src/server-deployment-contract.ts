@@ -17,6 +17,9 @@ export function assertServerDeploymentContract(env: NodeJS.ProcessEnv = process.
       );
     }
   }
+  if (read('RIVET_WORKFLOW_STORAGE_BACKEND') && read('RIVET_WORKFLOW_STORAGE_BACKEND') !== 'managed') {
+    throw new Error('RIVET_WORKFLOW_STORAGE_BACKEND selects retired local storage. Existing data was not changed.');
+  }
   if (!['control', 'execution', 'evaluation'].includes(read('RIVET_API_PROFILE') ?? '')) {
     throw new Error(
       'Rivet Server requires an explicit control, execution or evaluation API profile. Combined single-host serving is retired.',

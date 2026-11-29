@@ -125,6 +125,7 @@ export function createGraphSwitchTransition(options: {
   pushHistory?: boolean;
   previousNavigationStack: GraphNavigationStack;
   nextGraphView?: GraphViewContext;
+  restoreSavedViewport?: boolean;
 }): GraphSwitchTransition {
   const graphChanged = options.currentGraph.metadata?.id !== options.graphToLoad.metadata?.id;
   const lastSavedPosition = options.lastSavedPositions[options.graphToLoad.metadata!.id!];
@@ -145,7 +146,11 @@ export function createGraphSwitchTransition(options: {
     resetHistoricalGraph: true,
     resetReadOnlyGraph: true,
     selectedNodes: [],
-    viewport: resolveViewportStrategy(graphChanged, options.graphToLoad, lastSavedPosition),
+    viewport: resolveViewportStrategy(
+      graphChanged || options.restoreSavedViewport === true,
+      options.graphToLoad,
+      lastSavedPosition,
+    ),
   };
 }
 

@@ -102,8 +102,7 @@ The selected project's ancestors expand on opening. Dropdown project rows have i
 visible filenames. The closed field shows only the icon and project name on one
 line (ellipsis for long names); its tooltip retains the full relative path.
 Search matches project names and paths; identical display names retain separate
-metadata IDs (`projectMetadataId`), never tree row IDs (`id`, which are paths in
-filesystem/SQLite mode). Default selection, lookup, list labels and saved payloads
+metadata IDs (`projectMetadataId`), never tree row IDs (`id`). Default selection, lookup, list labels and saved payloads
 use that same immutable identity. Missing metadata IDs are not runnable choices;
 never fall back to a path. Search reveals matching descendants of collapsed folders without
 altering persistent expansion state. The picker retains an
@@ -142,14 +141,13 @@ silently rebound: edit and reselect the intended project to repair the target.
   Wall-clock fields require strings before parsing (malformed JSON shapes return
   400, not a coercion exception). Latest-occurrence lookup never returns a future
   one-time run.
-- `store.ts`: queue decisions are transactional. SQLite uses WAL, FULL synchronization,
-  a shared per-file in-process queue and `BEGIN IMMEDIATE`. PostgreSQL uses a
+- `store.ts`: queue decisions are transactional. PostgreSQL uses a
   transaction advisory lock and database time. No external IO occurs in transactions.
   Due occurrence IDs include schedule ID/revision/instant; manual runs/retries get
   fresh IDs. Edits/deletion require revision preconditions and cancel queued/claimed
   work, not already-running graphs. Missing projects can still be paused/deleted.
 - Create, Run now and Retry require a UUID `requestId`. Intent fingerprints and
-  successful response receipts commit atomically with the action, in SQLite and
+  successful response receipts commit atomically with the action in
   PostgreSQL. Repeated requests return the original acknowledgement even after
   completion/deletion; a different intent using the same ID gets 409. Receipts
   survive restart/import and last at least 24 hours (active occurrences retain
@@ -266,38 +264,16 @@ after durable ownership loss.
 Expired queued work is also retired while capacity is full, rather than appearing
 pending indefinitely or blocking subsequent due occurrences.
 
-Local state is `scheduled-runs.sqlite` in selected operational storage or legacy
-app data. Existing authority is checked before DDL. SQLite schema version 1 adds
-the request-receipt ledger. The exact original unversioned three-table schema
-upgrades automatically on writable startup; unmarked four-table databases are
-adopted without replacing their receipts. The DDL and `user_version=1` marker
-commit together under `BEGIN IMMEDIATE`, preserving schedules, history and the
-installation binding. Unsupported versions, unrelated tables, incomplete base
-schemas and missing tables in marked databases fail closed without repair.
-Read-only backup/copy verification recognizes the original schema without
-modifying a frozen source; upgrade happens only when normal writable serving
-opens its selected copy. Unversioned files cannot distinguish an original
-three-table database from one whose newer receipt table was removed; the version
-marker makes that distinction reliable after adoption. Never delete a scheduler
-database to fix a startup schema error.
-Fresh initialization/local copy
-create and certify this domain. Capacity/source fingerprints include existing
-schedule databases while absent databases preserve old fingerprint compatibility.
-Certificates accept the optional new domain without rewriting older certificates.
-Coordinated backups must include this database and WAL. Managed schema migration
-**14** (the unreleased scheduled-runs migration) adds the tables/indexes, request
-receipts and recording identity column; serving never performs
-PostgreSQL DDL. Initialization probes all four schedule tables, including the
-acknowledgement ledger, before starting work. Helm compatibility is 14. SQLite-to-managed import preserves history
-but disables schedules and retires queued/running work; verification compares this
-intentional safe transformation.
+All serving schedule state is in PostgreSQL, including local development with
+PostgreSQL/MinIO. Managed schema migration 14 introduced the scheduling tables;
+the current deployment schema contract remains authoritative. Serving verifies
+the tables and never performs DDL.
 
-An independent local control identity binds the schedule DB. Restoring app data
-under a new control identity pauses schedules. UI-managed roots reuse their UUID
-(hashed legacy key for old configurations); manual roots own `scheduler-installation-id`.
-A clone containing the **same control identity** cannot be distinguished from its
-original: keep clones offline and pause schedules before starting them. This is not
-fencing between independent databases. Review and enable restored schedules manually.
+SQLite schedule files remain an offline legacy import format. Import preserves
+history and request receipts, disables schedules and retires queued/running work.
+Read-only verification must not modify a frozen source. Unsupported schemas fail
+closed; do not delete source files to repair an import. Review and enable restored
+schedules manually. See [storage retirement](local-storage-retirement.md).
 
 ## Verification
 

@@ -2,12 +2,12 @@ import { chmodSync, closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import type { AppSettingsBackend, ManagedSettingsRecord, ManagedSettingsWrite } from './managed-settings-store.js';
 import {
   decryptManagedSettingsValue,
   deriveManagedSettingsEncryptionKey,
   type ManagedSettingsEncryptionKey,
 } from './managed-settings-crypto.js';
+import type { AppSettingsBackend, ManagedSettingsRecord, ManagedSettingsWrite } from './managed-settings-store.js';
 
 type SqliteSettingsRow = {
   setting_key: string;
@@ -44,8 +44,9 @@ const APP_SETTINGS_TABLE_SQL = `CREATE TABLE app_settings (
 )`;
 
 /**
- * Candidate local metadata backend. It is intentionally not selected by the
- * serving API until the complete local-metadata cutover can be verified.
+ * Legacy backup format adapter. Serving repositories never select this class;
+ * offline import opens existing databases read-only. Write support is retained
+ * only for constructing and validating historical backup fixtures.
  */
 export class SqliteAppSettingsBackend implements AppSettingsBackend {
   readonly #databasePath: string;

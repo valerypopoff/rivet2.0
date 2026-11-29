@@ -4,6 +4,28 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-11-29 - Managed storage and publication integrity
+
+Serving now has one PostgreSQL/object-storage owner in development and deployed
+installations. SQLite and filesystem serving, their online upgrade screens and
+their obsolete CI fixtures are retired. Explicit offline import and backup
+readers remain available for recovery compatibility. Recording persistence owns
+its queue independently of the offline file index; startup, fresh access checks,
+accepted-work drain and deployment transition guards remain authoritative.
+
+Publication preparation validates reachable graph calls and Node Library
+definitions in a bounded worker before activation. It does not add validation
+to endpoint execution. Editor graph/node transfers preserve used definitions or
+materialize standalone nodes, and contribution discovery includes published
+web apps. Ordinary saves can still invalidate live Saved latest dependencies;
+continuous enforcement remains a separate, deferred change.
+
+Keep the real PostgreSQL/MinIO publication and recording checks, legacy import
+and supervised restore cases, process lifecycle tests and headless Settings and
+editor transfer checks. The [retirement record](local-storage-retirement.md) and
+[publication plan](publication-integrity-plan.md) distinguish local evidence from
+pending hosted image/release qualification and historical investigation limits.
+
 ## 2026-11-28 - Hosted Execution Process Ownership
 
 Hosted workflow execution now has one supervised process boundary for endpoints,

@@ -1,29 +1,22 @@
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ownerModulePath } from './recover-local-metadata.js';
+import { fileURLToPath } from 'node:url';
+import { inspectLocalCopyCapacity } from '../local-metadata/copy-capacity.js';
 import {
   assertLocalControlPaths,
   localMetadataControlRoot,
   localMetadataSourceRoots,
-  provisionLocalMetadataControl,
 } from '../local-metadata/runtime-control.js';
-import { fingerprintVmMigrationSource } from './vm-migration-source-manifest.js';
-import { inspectLocalCopyCapacity } from '../local-metadata/copy-capacity.js';
 import { localUpgradeFailure } from '../local-metadata/upgrade-diagnostics.js';
+import { fingerprintVmMigrationSource } from './vm-migration-source-manifest.js';
 
 async function main(): Promise<void> {
   if (process.argv[2] === '--help') {
     console.log(
-      'Usage: local-metadata-control --provision | --fingerprint | --capacity | --check-workflows\nProvision only with the entire combined backend stopped and a new persistent control volume. Read-only checks require four explicit absolute source-root environment paths. Capacity also needs an existing control root and refuses unsafe overlap. Workflow checks validate source parsing, identities and publication evidence only; they do not certify a candidate or backup. Never reset an established transition journal.',
+      'Usage: local-metadata-control --fingerprint | --capacity | --check-workflows\nRead-only inspection of an offline legacy backup. Requires four explicit absolute source roots. No serving, upgrade, initialization or rollback is supported.',
     );
     return;
   }
-  if (
-    process.argv.length !== 3 ||
-    !['--provision', '--initialize-empty', '--fingerprint', '--capacity', '--check-workflows'].includes(
-      process.argv[2]!,
-    )
-  )
+  if (process.argv.length !== 3 || !['--fingerprint', '--capacity', '--check-workflows'].includes(process.argv[2]!))
     throw new Error('Unsupported local metadata control command.');
   for (const key of [
     'RIVET_WORKFLOWS_ROOT',
@@ -59,22 +52,6 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(capacity));
     if (!capacity.fits) process.exitCode = 2;
     return;
-  }
-  const { acquireLocalMetadataOwnerLease } = (await import(pathToFileURL(ownerModulePath()).href)) as {
-    acquireLocalMetadataOwnerLease(root: string): { release(): void };
-  };
-  const lease = acquireLocalMetadataOwnerLease(root);
-  try {
-    if (process.argv[2] === '--initialize-empty') {
-      const { initializeEmptyLocalInstallation } = await import('../local-metadata/initialize-empty-installation.js');
-      await initializeEmptyLocalInstallation(root, source);
-      console.log('Empty local installation initialized with SQLite metadata and file artifacts.');
-      return;
-    }
-    await provisionLocalMetadataControl(root, source);
-    console.log('Local metadata control provisioned with legacy selected. No source data was changed.');
-  } finally {
-    lease.release();
   }
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]))

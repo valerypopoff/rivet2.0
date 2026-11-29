@@ -1,14 +1,14 @@
 import type {
-  NodeCreateProcessorOptions,
   DatasetProvider,
+  NodeCreateProcessorOptions,
   ProjectReferenceLoader,
   SubgraphProjectLoader,
 } from '@valerypopoff/rivet2-node';
-import { ManagedCodeRunner, type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
-import { getRootPath } from '../../runtime-libraries/manifest.js';
-import { createLocalCatalogNativeApi } from '../../local-metadata/execution-io.js';
+import { NodeNativeApi } from '@valerypopoff/rivet2-node';
 import { readExecutionEnvironmentVariables } from '../../environment-variable-settings.js';
 import type { RivetStudioLLMProfileHealthStore } from '../../llm-profile-health/store.js';
+import { ManagedCodeRunner, type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
+import { getRootPath } from '../../runtime-libraries/manifest.js';
 
 export type HostedRuntimeDependencies = {
   createProjectReferenceLoader(projectPath: string): Promise<ProjectReferenceLoader>;
@@ -37,7 +37,9 @@ export async function createHostedRuntimeOptions(
   signal?.throwIfAborted();
   const executionEnvironment = { ...(await (dependencies.readEnvironment ?? readExecutionEnvironmentVariables)()) };
   signal?.throwIfAborted();
-  const projectReferenceLoader = input.frozenReferences?.projectReferenceLoader ?? await dependencies.createProjectReferenceLoader(input.projectPath);
+  const projectReferenceLoader =
+    input.frozenReferences?.projectReferenceLoader ??
+    (await dependencies.createProjectReferenceLoader(input.projectPath));
   signal?.throwIfAborted();
   const llmProfileHealthStore = await dependencies.getProfileHealth();
   signal?.throwIfAborted();
@@ -50,9 +52,10 @@ export async function createHostedRuntimeOptions(
     executionEnvironment,
     projectPath: input.projectPath,
     datasetProvider: input.datasetProvider,
-    nativeApi: createLocalCatalogNativeApi(),
+    nativeApi: new NodeNativeApi(),
     projectReferenceLoader,
-    subgraphProjectLoader: input.frozenReferences?.subgraphProjectLoader ?? dependencies.createSubgraphProjectLoader?.(),
+    subgraphProjectLoader:
+      input.frozenReferences?.subgraphProjectLoader ?? dependencies.createSubgraphProjectLoader?.(),
     llmProfileHealthStore,
     llmProfileHealthExecutionCorrelationId: input.correlationId,
     remoteDebugger: input.remoteDebugger,

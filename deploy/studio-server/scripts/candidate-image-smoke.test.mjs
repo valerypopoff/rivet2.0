@@ -1,9 +1,66 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createStudioServerReleaseManifest } from './lib/studio-server-release-manifest.mjs';
 
-import { createCandidateWorkflowRequestBody, extractCandidateWorkflowValue } from './candidate-image-smoke.mjs';
+import {
+  createCandidateSmokeCompose,
+  createCandidateWorkflowRequestBody,
+  extractCandidateWorkflowValue,
+  selectCandidateSmokeImages,
+} from './candidate-image-smoke.mjs';
 import { pullImageWithRetry } from './lib/docker-image-pull.mjs';
-import { run as runRehearsalCommand } from './local-upgrade-image-rehearsal.mjs';
+import { runFixtureCommand as runRehearsalCommand } from './fixtures/run-command.mjs';
+
+test('candidate smoke selects immutable manifest images and rejects foreign source or repositories', () => {
+  const namespace = 'example.test/rivet';
+  const sha = 'a'.repeat(40);
+  const manifest = createStudioServerReleaseManifest({
+    rootDir: fileURLToPath(new URL('../../../', import.meta.url)),
+    source: { repository: 'valerypopoff/rivet2.0', ref: 'refs/heads/develop', sha },
+    candidateEvidence: { workflow: 'Build Images', runId: '123', runAttempt: 1 },
+    images: Object.fromEntries(
+      ['api', 'web', 'proxy', 'executor'].map((service) => [
+        service,
+        {
+          repository: `${namespace}/${service}`,
+          digest: `sha256:${'a'.repeat(64)}`,
+        },
+      ]),
+    ),
+  });
+  const images = selectCandidateSmokeImages(manifest, namespace, sha);
+  assert.equal(images.api, `${namespace}/api@sha256:${'a'.repeat(64)}`);
+  assert.throws(() => selectCandidateSmokeImages(manifest, namespace, 'b'.repeat(40)));
+  assert.throws(() => selectCandidateSmokeImages(manifest, 'other.test/rivet', sha), /namespace/);
+  assert.throws(() => selectCandidateSmokeImages({ ...manifest, images: {} }, namespace, sha));
+});
+
+test('candidate smoke uses the supported managed deployment with separate execution and no serving override', () => {
+  const { config, model } = createCandidateSmokeCompose({
+    projectName: 'rivet-smoke-test',
+    port: 18080,
+    key: 'fixture-key-'.repeat(4),
+    images: { api: 'fixture/api:exact', web: 'fixture/web:exact', proxy: 'fixture/proxy:exact' },
+  });
+  assert.equal(config.local, true);
+  for (const [name, profile] of [
+    ['backend', 'control'],
+    ['execution', 'execution'],
+  ]) {
+    assert.equal(model.services[name].environment.RIVET_APP_SETTINGS_BACKEND, 'postgres');
+    assert.equal(model.services[name].environment.RIVET_DEPLOYMENT_STORAGE_MODE, 'managed');
+    assert.equal(model.services[name].environment.RIVET_API_PROFILE, profile);
+    assert.equal(model.services[name].environment.RIVET_MANAGED_WORKFLOW_SCHEMA_MODE, 'verify');
+    assert.equal(model.services[name].environment.RIVET_METRICS_ENABLED, 'true');
+  }
+  assert.equal(model.services.backend.image, 'fixture/api:exact');
+  assert.ok(model.services.migrate.command[0].includes('prepare-container-startup'));
+  assert.ok(model.services.postgres);
+  assert.ok(model.services.minio);
+  assert.equal(model.services.proxy.environment.RIVET_EXECUTION_UPSTREAM_HOST, 'execution');
+  assert.equal(model.services.proxy.environment.RIVET_METRICS_ENABLED, undefined);
+});
 
 test('candidate smoke sends a direct JSON value to a single Graph Input', () => {
   assert.equal(createCandidateWorkflowRequestBody(), '"candidate-ok"');

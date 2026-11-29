@@ -10,7 +10,11 @@ import {
   openProjectContextMenu,
   waitForDashboardReady,
 } from './helpers/hostedEditorObserve';
-import { createProjectWebAppsResponse } from './helpers/projectSettingsObserve';
+import {
+  createProjectSettingsRouteTrackers,
+  createProjectWebAppsResponse,
+  installProjectSettingsRoutes,
+} from './helpers/projectSettingsObserve';
 
 const STATUS_DOT_BACKGROUND: Record<WorkflowProjectStatus, string> = {
   unpublished: 'rgb(187, 187, 187)',
@@ -1486,8 +1490,46 @@ test.describe('Workflow library layout', () => {
       },
     ];
     const owner = makeProject('owner', 'published');
-    projects.push(owner);
-    await installStatusDotTreeRoute(page, projects);
+    const appOwner = makeProject('app-owner', 'unpublished');
+    for (const project of [owner, appOwner]) {
+      project.settings.publishedWebApps = [
+        {
+          uiGraphId: 'consumer-app',
+          uiGraphName: 'Consumer app',
+          slug: `${project.id}-app`,
+          publishedAt: '2026-05-15T09:00:00.000Z',
+          allowedEmails: [],
+        },
+      ];
+    }
+    projects.push(owner, appOwner);
+    const contributionDependencies = [
+      {
+        projectId: 'summary-contributor',
+        name: 'Contributor',
+        relativePath: 'contributor.rivet-project',
+        changed: false,
+        unavailable: false,
+      },
+      {
+        projectId: 'summary-changed-contributor',
+        name: 'Changed contributor',
+        relativePath: 'changed-contributor.rivet-project',
+        changed: true,
+        unavailable: false,
+      },
+      {
+        projectId: local.projectMetadataId,
+        name: local.name,
+        relativePath: local.relativePath,
+        changed: false,
+        unavailable: false,
+      },
+    ];
+    const trackers = createProjectSettingsRouteTrackers();
+    await installProjectSettingsRoutes(page, projects, trackers);
+    let referenceOverviewComplete = true;
+    let ownerReferencesComplete = true;
     await installProjectWebAppsRoute(page, projects, {
       [local.relativePath]: [
         {
@@ -1504,11 +1546,12 @@ test.describe('Workflow library layout', () => {
     await page.route('**/api/workflows/projects/reference-overview', (route) =>
       route.fulfill({
         json: {
-          complete: true,
+          complete: referenceOverviewComplete && ownerReferencesComplete,
+          publicationsComplete: referenceOverviewComplete,
           bundles: [],
           endpoints: [
             ...cases
-              .filter((item) => item.refs > 0)
+              .filter((item) => item.own !== 'unpublished')
               .map((item) => ({
                 projectId: `summary-${item.key}`,
                 coverage: 'complete',
@@ -1522,23 +1565,30 @@ test.describe('Workflow library layout', () => {
               })),
             {
               projectId: owner.projectMetadataId,
+              coverage: 'project-only',
+              referenceCoverage: ownerReferencesComplete ? 'complete' : 'project-only',
+              canCaptureRelease: true,
+              dependencies: contributionDependencies,
+            },
+          ],
+          webApps: [
+            {
+              projectId: local.projectMetadataId,
+              uiGraphId: 'app',
               coverage: 'complete',
-              dependencies: [
-                {
-                  projectId: 'summary-contributor',
-                  name: 'Contributor',
-                  relativePath: 'contributor.rivet-project',
-                  changed: false,
-                  unavailable: false,
-                },
-                {
-                  projectId: 'summary-changed-contributor',
-                  name: 'Changed contributor',
-                  relativePath: 'changed-contributor.rivet-project',
-                  changed: true,
-                  unavailable: false,
-                },
-              ],
+              dependencies: [],
+            },
+            {
+              projectId: owner.projectMetadataId,
+              uiGraphId: 'consumer-app',
+              coverage: 'complete',
+              dependencies: contributionDependencies,
+            },
+            {
+              projectId: appOwner.projectMetadataId,
+              uiGraphId: 'consumer-app',
+              coverage: 'complete',
+              dependencies: contributionDependencies.slice(1),
             },
           ],
         },
@@ -1577,13 +1627,66 @@ test.describe('Workflow library layout', () => {
         await expect(summary.locator('.publication-reference-link')).toHaveText('3 referenced projects');
         expect((await strip.boundingBox())!.height).toBeGreaterThan(30);
       } else await expect(summary.locator('.publication-reference-link')).toHaveCount(0);
+      const contributionLink = summary.locator('.project-summary-contributors-link');
+      if (contributionOnly) {
+        const count = item.key === 'contributor' ? 1 : 2;
+        await expect(contributionLink).toHaveText(`Contributes to ${count} project${count === 1 ? '' : 's'}`);
+        const text = contributionLink.locator('.project-summary-route-text');
+        await expect(text).toHaveCSS('text-decoration-line', 'none');
+        await contributionLink.hover();
+        await expect(text).toHaveCSS('text-decoration-line', 'underline');
+        await contributionLink.click();
+        await expect(menu).toBeHidden();
+        const details = page.getByTestId('workflow-reference-details-modal');
+        await expect(
+          details.getByText(`Summary ${item.key} contributes to these projects`, { exact: true }),
+        ).toBeVisible();
+        await expect(details.locator('.workflow-reference-details-title')).toHaveCSS('white-space', 'normal');
+        await expect(
+          details.getByText('Some publication references could not be verified. This list may be incomplete.'),
+        ).toHaveCount(0);
+        await expect(details.locator('.workflow-reference-project-heading h4')).toHaveText(
+          count === 1 ? [owner.name] : [appOwner.name, owner.name],
+        );
+        await expect(details).not.toContainText('.rivet-project');
+        await details.getByRole('button', { name: 'Close reference details' }).click();
+      } else if (item.key !== 'local') await expect(contributionLink).toHaveCount(0);
     }
     await openProjectContextMenu(page, local.name);
     await expect(summary.locator('.project-summary-route-badge')).toHaveText(['API', 'APP']);
     await expect(summary.locator('.project-summary-route-text')).toHaveText([
       `workflows/${local.settings.endpointName}`,
       'apps/live-app',
+      'Contributes to 2 projects',
     ]);
+    const contributionLink = summary.getByRole('button', { name: 'Contributes to 2 projects', exact: true });
+    expect(
+      await summary.evaluate((element) => {
+        const name = element.querySelector('.active-project-name-row')!;
+        const routes = element.querySelector('.active-project-status-list')!;
+        const contribution = element.querySelector('.project-summary-contributors-link')!;
+        return (
+          name.compareDocumentPosition(routes) === Node.DOCUMENT_POSITION_FOLLOWING &&
+          routes.compareDocumentPosition(contribution) === Node.DOCUMENT_POSITION_FOLLOWING
+        );
+      }),
+    ).toBe(true);
+    await contributionLink.focus();
+    await contributionLink.press('Enter');
+    const contributionDetails = page.getByTestId('workflow-reference-details-modal');
+    const appOwnerCard = contributionDetails.locator('.workflow-project-bundle-card', {
+      has: page.getByRole('heading', { name: appOwner.name, exact: true }),
+    });
+    await expect(appOwnerCard).toContainText('app-owner');
+    await appOwnerCard.getByRole('button', { name: 'Open project', exact: true }).click();
+    await expect(contributionDetails).toBeHidden();
+    await expect
+      .poll(() => trackers.projectLoadRequests.map((request) => request.path))
+      .toContain(appOwner.absolutePath);
+    await expect(
+      page.frameLocator('iframe.dashboard-editor-frame').locator('.projects-container .project.active:not(.opening)'),
+    ).toContainText(appOwner.fileName.replace(/\.rivet-project$/i, ''));
+    await openProjectContextMenu(page, local.name);
     await summary.locator('.project-summary-settings-strip').click({ position: { x: 3, y: 3 } });
     const settings = page.getByTestId('workflow-project-settings-modal');
     await expect(settings.locator('.project-settings-modal-title')).toHaveText('local');
@@ -1611,6 +1714,29 @@ test.describe('Workflow library layout', () => {
     await page.getByRole('button', { name: 'Settings', exact: true }).focus();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'Expand folders pane', exact: true })).toBeVisible();
+    ownerReferencesComplete = false;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, 'Summary changed-contributor');
+    await summary.getByRole('button', { name: 'Contributes to 2 projects', exact: true }).click();
+    await expect(contributionDetails).toBeVisible();
+    await expect(
+      contributionDetails.getByText('Some publication references could not be verified. This list may be incomplete.'),
+    ).toHaveCount(0);
+    await contributionDetails.getByRole('button', { name: 'Close reference details' }).click();
+    referenceOverviewComplete = false;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, 'Summary changed-contributor');
+    await summary.getByRole('button', { name: 'Contributes to 2 projects', exact: true }).click();
+    await expect(contributionDetails.getByRole('status')).toHaveText(
+      'Some publication references could not be verified. This list may be incomplete.',
+    );
+    await expect(contributionDetails.locator('.workflow-reference-project-heading h4')).toHaveText([
+      appOwner.name,
+      owner.name,
+    ]);
+    await contributionDetails.getByRole('button', { name: 'Close reference details' }).click();
   });
 
   test('shows project details in the context menu with publication fills and no outline', async ({ page }) => {

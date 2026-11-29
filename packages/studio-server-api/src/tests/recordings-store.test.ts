@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
-import { createWorkflowRecordingStore as createStore } from '../routes/workflows/recordings-store.js';
-import {
-  RUN_RECORDINGS_SETTINGS_RELATIVE_PATH,
-  readWorkflowRecordingLimitSettings,
-} from '../routes/workflows/recordings-config.js';
-import { withScopedEnv } from './helpers/runtime-library-harness.js';
+import { configureAppSettingsBackendForTests } from '../app-settings/settings-repository.js';
 import { reportRecordingFailure } from '../routes/workflows/recording-diagnostics.js';
+import {
+  readWorkflowRecordingLimitSettings,
+  runRecordingsSettingsRepository,
+} from '../routes/workflows/recordings-config.js';
+import { createWorkflowRecordingStore as createStore } from '../routes/workflows/recordings-store.js';
+import { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
 
 const recordingEnvKeys = [
   'RIVET_RECORDINGS_ENABLED',
@@ -85,32 +83,17 @@ function waitForImmediate(): Promise<void> {
 }
 
 async function withRunRecordingsAppSettings(settings: { maxPendingWrites: number }, run: () => Promise<void> | void) {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-recording-settings-'));
-  const settingsPath = path.join(tempRoot, RUN_RECORDINGS_SETTINGS_RELATIVE_PATH);
-
+  const backend = new InMemoryAppSettingsBackend();
+  await configureAppSettingsBackendForTests(backend);
   try {
-    await fs.mkdir(path.dirname(settingsPath), { recursive: true });
-    await fs.writeFile(
-      settingsPath,
-      JSON.stringify({
-        version: 1,
-        maxPendingWrites: settings.maxPendingWrites,
-        maxRunsPerEndpoint: 100,
-        retentionDays: 14,
-      }),
-    );
-
-    await withScopedEnv(
-      recordingEnvKeys,
-      {
-        RIVET_RECORDINGS_ENABLED: 'true',
-        RIVET_RECORDINGS_MAX_PENDING_WRITES: '1',
-        RIVET_APP_DATA_ROOT: tempRoot,
-      },
-      run,
-    );
+    await runRecordingsSettingsRepository.initialize();
+    await runRecordingsSettingsRepository.update((value) => ({
+      ...value,
+      maxPendingWrites: settings.maxPendingWrites,
+    }));
+    await run();
   } finally {
-    await fs.rm(tempRoot, { recursive: true, force: true });
+    await configureAppSettingsBackendForTests(null);
   }
 }
 

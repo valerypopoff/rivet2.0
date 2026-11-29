@@ -1,31 +1,31 @@
-import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import { writeFileSync } from 'node:fs';
-import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
-  InMemoryDatasetProvider,
   ExecutionRecorder,
-  UserInputNodeImpl,
+  InMemoryDatasetProvider,
   SubGraphNodeImpl,
+  UserInputNodeImpl,
   getGraphBoundary,
   serializeProject,
 } from '@valerypopoff/rivet2-node';
-import { HostedExecutionSupervisor, ExecutionWorker } from '../../hosted-execution/supervisor.js';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { HostedExecutionCapacityError } from '../../hosted-execution/capacity-error.js';
-import { runIsolatedSession } from '../../hosted-execution/session.js';
-import type { ExecutionInput } from '../../hosted-execution/protocol.js';
-import { recordingMemory } from '../../routes/workflows/recording-memory.js';
-import { createFilesystemWorkflowSuiteHarness } from '../../tests/helpers/workflow-filesystem-suite-harness.js';
-import { isolationFixture } from './fixtures.js';
 import { IsolatedDebugger } from '../../hosted-execution/debugger.js';
+import type { ExecutionInput } from '../../hosted-execution/protocol.js';
+import { runIsolatedSession } from '../../hosted-execution/session.js';
+import { ExecutionWorker, HostedExecutionSupervisor } from '../../hosted-execution/supervisor.js';
+import { recordingMemory } from '../../routes/workflows/recording-memory.js';
 import type { EncodedSubgraphProjectRun } from '../../routes/workflows/subgraph-recordings.js';
+import { createManagedWorkflowSuiteHarness } from '../../tests/helpers/managed-workflow-suite-harness.js';
+import { isolationFixture } from './fixtures.js';
 
-const suite = await createFilesystemWorkflowSuiteHarness();
+const suite = await createManagedWorkflowSuiteHarness();
 process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
 const pool = new HostedExecutionSupervisor({ size: 1, semiSpaceSizeMb: 8 });
 try {
-  await suite.resetAndEnsureWorkflowsRoot();
+  await suite.initialize();
   await pool.prepare();
   const lease = pool.reserveLease();
   try {

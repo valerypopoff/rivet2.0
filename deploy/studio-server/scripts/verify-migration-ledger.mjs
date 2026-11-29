@@ -74,6 +74,38 @@ const rootDestinations = new Map([
  */
 const currentDestinationSuccessors = new Map([
   [
+    'deploy/studio-server/scripts/verify-compatibility.mjs',
+    {
+      path: 'packages/studio-server-api/src/tests/managed-storage-retirement.integration.ts',
+      reason:
+        'Filesystem serving and the obsolete launcher-profile scenarios were retired; the managed integration now verifies the supported PostgreSQL/object-storage lifecycle.',
+    },
+  ],
+  ...[
+    ['routes/workflows/filesystem-execution-cache.ts', 'routes/workflows/managed/execution-cache.ts'],
+    ['routes/workflows/filesystem-execution-source.ts', 'routes/workflows/managed/execution-service.ts'],
+    ['runtime-libraries/filesystem-backend.ts', 'runtime-libraries/managed/backend.ts'],
+    ['runtime-libraries/job-runner.ts', 'runtime-libraries/managed/job-worker.ts'],
+    ['scripts/benchmark-graph-fixture.ts', 'scripts/hosted-isolation/qualification-server.ts'],
+    ['tests/evaluation-runs-filesystem.test.ts', 'tests/evaluation-runs.test.ts'],
+    ['tests/filesystem-execution-cache.test.ts', 'tests/managed-execution-cache.test.ts'],
+    ['tests/filesystem-execution-source.test.ts', 'tests/managed-execution-service.test.ts'],
+    ['tests/helpers/workflow-filesystem-suite-harness.ts', 'tests/helpers/managed-workflow-suite-harness.ts'],
+    ['tests/workflow-execution-filesystem.test.ts', 'tests/managed-storage-retirement.integration.ts'],
+    ['tests/workflow-filesystem-tree.test.ts', 'tests/managed-catalog.test.ts'],
+    ['tests/workflow-publication-filesystem.test.ts', 'tests/managed-publication-history.test.ts'],
+    ['tests/workflow-published-history-filesystem.test.ts', 'tests/managed-publication-history.test.ts'],
+    ['tests/workflow-recordings-http.test.ts', 'tests/managed-recordings.test.ts'],
+    ['tests/workflow-web-apps-filesystem.test.ts', 'tests/managed-publication-history.test.ts'],
+  ].map(([previous, successor]) => [
+    `packages/studio-server-api/src/${previous}`,
+    {
+      path: `packages/studio-server-api/src/${successor}`,
+      reason:
+        'SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks.',
+    },
+  ]),
+  [
     'packages/studio-server-web/dashboard/ActiveProjectSection.tsx',
     {
       path: 'packages/studio-server-web/dashboard/WorkflowProjectSummary.tsx',

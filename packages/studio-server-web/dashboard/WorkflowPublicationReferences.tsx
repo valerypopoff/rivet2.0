@@ -19,7 +19,10 @@ import {
 } from './workflowProjectPublicationStatus';
 
 const projectPath = (value: string) => value.replace(/\.rivet-project$/i, '');
-type ReferenceDialog = { bundle: WorkflowFolderItem } | { callerId: string; endpointOnly?: boolean };
+type ReferenceDialog =
+  | { bundle: WorkflowFolderItem }
+  | { callerId: string; endpointOnly?: boolean }
+  | { dependencyId: string };
 type ReferenceTarget = Pick<WorkflowReleaseDependencyStatus, 'projectId' | 'name' | 'relativePath'>;
 type BundleReferenceSource = {
   name: string;
@@ -166,7 +169,14 @@ export function WorkflowReferenceDetailsModal({
     return () => controller.abort();
   }, [bundleId]);
   const context = useWorkflowPublicationReferences();
-  const title = 'bundle' in dialog ? 'External references' : 'Changes in referenced projects';
+  const byId = new Map(projects.map((project) => [getWorkflowReferenceProjectId(project), project]));
+  const contributionProject = 'dependencyId' in dialog ? byId.get(dialog.dependencyId) : undefined;
+  const title =
+    'bundle' in dialog
+      ? 'External references'
+      : 'dependencyId' in dialog
+        ? `${contributionProject?.name ?? 'This project'} contributes to these projects`
+        : 'Changes in referenced projects';
   const endpointOnly = 'callerId' in dialog && dialog.endpointOnly;
   const unverified = endpointOnly ? context?.unverifiedByEndpoint : context?.unverifiedByCaller;
   const changes = endpointOnly ? context?.changedByEndpoint : context?.changedByCaller;
@@ -179,8 +189,23 @@ export function WorkflowReferenceDetailsModal({
     () => (bundleId && details ? groupBundleReferences(details.projects) : undefined),
     [bundleId, details],
   );
-  const loading = 'bundle' in dialog ? !sources : !changedDependencies;
-  const byId = new Map(projects.map((project) => [getWorkflowReferenceProjectId(project), project]));
+  const contributingProjects =
+    'dependencyId' in dialog
+      ? [...(context?.callersByDependency.get(dialog.dependencyId) ?? [])]
+          .flatMap((id) => {
+            const project = byId.get(id);
+            return project ? [project] : [];
+          })
+          .sort(
+            (left, right) => left.name.localeCompare(right.name) || left.relativePath.localeCompare(right.relativePath),
+          )
+      : undefined;
+  const loading =
+    'bundle' in dialog
+      ? !sources
+      : 'dependencyId' in dialog
+        ? !context || (context.checking && !contributingProjects?.length)
+        : !changedDependencies;
   const callerBundleId = 'callerId' in dialog ? byId.get(dialog.callerId)?.bundleId : undefined;
   const inBundle: WorkflowPublicationDependencyChange[] = [];
   const external: WorkflowPublicationDependencyChange[] = [];
@@ -222,7 +247,7 @@ export function WorkflowReferenceDetailsModal({
       <ModalBody>
         <div className="project-settings-modal-shell workflow-project-bundle-shell">
           <div className="project-settings-modal-header-row">
-            <div className="project-settings-modal-title">{title}</div>
+            <div className="project-settings-modal-title workflow-reference-details-title">{title}</div>
             <button
               className="project-settings-close-button"
               type="button"
@@ -233,6 +258,19 @@ export function WorkflowReferenceDetailsModal({
             </button>
           </div>
           <div className="project-settings-modal-content workflow-project-bundle-content">
+            {'dependencyId' in dialog && (
+              <>
+                <p className="project-settings-help">
+                  Projects whose published endpoints or web apps use{' '}
+                  <strong>{contributionProject?.name ?? 'this project'}</strong>, directly or through other projects.
+                </p>
+                {context?.isContributionListIncomplete(dialog.dependencyId) && (
+                  <div role="status">
+                    Some publication references could not be verified. This list may be incomplete.
+                  </div>
+                )}
+              </>
+            )}
             {error && (
               <p className="workflow-project-bundle-error" role="alert">
                 {error}
@@ -266,6 +304,22 @@ export function WorkflowReferenceDetailsModal({
               </section>
             ))}
             {changedDependencies?.length === 0 && <div>No changed referenced projects.</div>}
+            {contributingProjects?.length === 0 && !loading && (
+              <div>No published projects are currently known to use this project.</div>
+            )}
+            {contributingProjects && contributingProjects.length > 0 && (
+              <section className="workflow-changed-reference-group">
+                {contributingProjects.map((project) => (
+                  <article key={getWorkflowReferenceProjectId(project)} className="workflow-project-bundle-card">
+                    {renderProjectHeading({
+                      projectId: getWorkflowReferenceProjectId(project),
+                      name: project.name,
+                      relativePath: project.relativePath,
+                    })}
+                  </article>
+                ))}
+              </section>
+            )}
             {changedGroups.map((group) => (
               <section key={group.title} className="workflow-changed-reference-group">
                 <h3>{group.title}</h3>

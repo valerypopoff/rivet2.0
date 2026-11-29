@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readIndexedProjectReferences, type ProjectReferenceQuery } from './reference-index.js';
 
+import type { StructuralMutation } from '../../../../../studio-server-shared/workflow-mutation-contract.js';
+import type { WorkflowNamespaceCommand } from '../../../../../studio-server-shared/workflow-namespace-types.js';
 import type {
   WorkflowFolderItem,
   WorkflowProjectDownloadVersion,
@@ -8,18 +10,10 @@ import type {
   WorkflowProjectStats,
 } from '../../../../../studio-server-shared/workflow-types.js';
 import { badRequest, conflict, createHttpError } from '../../../utils/httpError.js';
-import { captureOperation } from './namespace-receipts.js';
-import { createManagedProject } from './project-creation.js';
-import type { StructuralMutation } from '../../../../../studio-server-shared/workflow-mutation-contract.js';
-import { structuralTransaction, assertFolderIdentity, withCatalogTransaction } from './structural-admission.js';
-import { createManagedCatalogMutations } from './catalog-mutations.js';
-import type { WorkflowNamespaceCommand } from '../../../../../studio-server-shared/workflow-namespace-types.js';
 import { sanitizeWorkflowName } from '../fs-helpers.js';
-import { getWorkflowProjectStatsFromContents } from '../project-stats.js';
-import { getWorkflowDownloadFileName } from '../workflow-project-naming.js';
+import { getWorkflowProjectIndexDataFromContents } from '../project-index.js';
 import type { WorkflowProjectReferenceSnapshot } from '../project-reference-snapshots.js';
 import {
-  getManagedWorkflowFolderVirtualPath,
   getManagedWorkflowProjectVirtualPath,
   getManagedWorkflowVirtualRoot,
   getProjectRelativePathFromDatasetVirtualPath,
@@ -28,7 +22,12 @@ import {
   parseManagedWorkflowProjectVirtualPath,
   resolveManagedWorkflowRelativeReference,
 } from '../virtual-paths.js';
+import { getWorkflowDownloadFileName } from '../workflow-project-naming.js';
+import { createManagedCatalogMutations } from './catalog-mutations.js';
 import type { ManagedWorkflowContext } from './context.js';
+import { captureOperation } from './namespace-receipts.js';
+import { createManagedProject } from './project-creation.js';
+import { assertFolderIdentity, structuralTransaction, withCatalogTransaction } from './structural-admission.js';
 import type { RevisionRow, WebAppPublicationRow, WorkflowRow } from './types.js';
 
 type ManagedWorkflowCatalogServiceDependencies = {
@@ -65,7 +64,7 @@ export function createManagedWorkflowCatalogService(options: ManagedWorkflowCata
       options.context.executionInvalidationController,
     ),
     workflowColumnsQualified: options.context.mappers.WORKFLOW_COLUMNS_QUALIFIED,
-    getWorkflowProjectStatsFromContents,
+    getWorkflowProjectStatsFromContents: (contents: string) => getWorkflowProjectIndexDataFromContents(contents).stats,
   };
   const emptyProjectStats = {
     graphCount: 0,

@@ -616,6 +616,29 @@ test.describe('Project settings modal', () => {
     expect(trackers.endpointPublishRequests[1]?.preconditions?.expectedDraftRevisionId).toBe('revision-2');
   });
 
+  test('a rejected publication preserves the edited endpoint and requires a fresh review', async ({ page }) => {
+    const project = createProjectSettingsFixture('library-validation');
+    const trackers = createProjectSettingsRouteTrackers();
+    await installProjectSettingsRoutes(page, project, trackers);
+    const { modal } = await openProjectSettingsModal(page, project);
+    const endpoint = modal.locator('input').first();
+    await endpoint.fill('my-reviewed-endpoint');
+    const message = 'This change would break the published web app in Book reader. Library node missing-source is unavailable.';
+    await page.route('**/api/workflows/projects/publish', route => route.fulfill({
+      status: 409, json: { error: message, code: 'publication_dependency_invalid' },
+    }), { times: 1 });
+    const publish = modal.getByRole('button', { name: 'Publish', exact: true });
+    await publish.click();
+    await expect(page.getByText(message, { exact: false })).toBeVisible();
+    await expect(endpoint).toHaveValue('my-reviewed-endpoint');
+    await expect(publish).toBeDisabled();
+    await modal.getByRole('button', { name: 'Review latest' }).click();
+    await expect(endpoint).toHaveValue('my-reviewed-endpoint');
+    await publish.click();
+    await expect(modal.locator('.project-status-badge.published')).toBeVisible();
+    expect(trackers.endpointPublishRequests).toHaveLength(1);
+  });
+
   test('a newer publication found after web-app publish requires review', async ({ page }) => {
     const project = createProjectSettingsFixture('codex-web-app-post-publish-race');
     project.webApps = [

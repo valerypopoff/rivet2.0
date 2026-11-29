@@ -4,6 +4,9 @@ import { useStore } from 'jotai';
 import { usePasteNodesCommand } from '../commands/pasteNodesCommand.js';
 import { canvasPositionState } from '../state/graphBuilder.js';
 import { dataBusFullRowCountState, uiFontSizeState } from '../state/ui.js';
+import { materializeGraphLibraryNodes, assertGraphLibraryDefinitions } from '@valerypopoff/rivet2-core';
+import { projectState } from '../state/savedGraphs.js';
+import { toast } from 'react-toastify';
 
 export function usePasteNodes() {
   const store = useStore();
@@ -20,11 +23,19 @@ export function usePasteNodes() {
       getCanvasClientOffset(store.get(dataBusFullRowCountState), store.get(uiFontSizeState)),
     )(mousePosition.x, mousePosition.y);
 
-    pasteNodesCommand({
-      nodes: clipboard.nodes,
-      connections: clipboard.connections,
-      position: canvasPosition,
-    });
+    try {
+      const project = store.get(projectState);
+      const graph = { nodes: clipboard.nodes, connections: clipboard.connections };
+      let nodes = clipboard.nodes;
+      if (nodes.some((node) => node.type === 'nodePrefabInstance')) {
+        if (!clipboard.sourceProjectId) throw new Error('Copy these nodes again to include their library definitions.');
+        if (clipboard.sourceProjectId === project.metadata.id) assertGraphLibraryDefinitions(project, graph);
+        else nodes = materializeGraphLibraryNodes({ ...project, nodePrefabs: clipboard.nodePrefabs }, graph).nodes;
+      }
+      pasteNodesCommand({ nodes, connections: clipboard.connections, position: canvasPosition });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not paste nodes');
+    }
   };
 
   return pasteNodes;

@@ -2,6 +2,7 @@ import {
   compileDataBusTopology,
   DELEGATE_TOOL_CALL_INPUT_ID,
   deserializeDatasets,
+  inspectNodePrefabInstance,
   resolveNodePrefabInstances,
   resolveToolContinuationConnections,
   type ChartNode,
@@ -37,6 +38,14 @@ export function listEndpointGraphCalls(project: Project, graphId: GraphId) {
   if (!graph)
     throw badRequest(`Graph ${graphId} is missing from project ${project.metadata.title || project.metadata.id}.`);
   const graphName = graph.metadata?.name ?? graphId;
+  for (const node of graph.nodes) {
+    const issue = inspectNodePrefabInstance(project, node);
+    // An unresolved instance retains its authored disabled state in the runtime.
+    if (issue && !node.disabled)
+      throw badRequest(
+        `${project.metadata.title || project.metadata.id} / ${graphName} / ${node.title || node.id}: Library node ${issue.prefabId ?? '(none selected)'} is unavailable (${issue.code}; node ${node.id}).`,
+      );
+  }
   const { executionNodes, connections } = (() => {
     try {
       return compileDataBusTopology({

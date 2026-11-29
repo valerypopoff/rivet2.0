@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
-import { withScopedEnv } from './helpers/runtime-library-harness.js';
+import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 import { repoRoot } from './helpers/repo-contract-helpers.js';
+import { withScopedEnv } from './helpers/runtime-library-harness.js';
+import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
 
 // test-style: fixture-read: Inspect only the temporary bootstrap/settings JSON produced by this test.
 
@@ -114,7 +115,9 @@ async function withEmptyDeploymentStorageEnv(
   const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-workflow-storage-empty-'));
 
   try {
-    await withManagedEnv({ ...overrides, RIVET_APP_DATA_ROOT: appDataRoot }, run);
+    await withManagedEnv({ ...overrides, RIVET_APP_DATA_ROOT: appDataRoot }, () =>
+      withMemoryAppSettings(async () => run()),
+    );
   } finally {
     fs.rmSync(appDataRoot, { recursive: true, force: true });
   }
@@ -147,31 +150,6 @@ test('managed storage config accepts saved DigitalOcean-style storage URLs', asy
   );
 });
 
-test('a pre-upgrade version-1 settings file keeps its original workflow object location', async () => {
-  await withEmptyDeploymentStorageEnv({}, () => {
-    const settingsPath = deploymentStorageSettings.getDeploymentStorageSettingsPath();
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(
-      settingsPath,
-      JSON.stringify({
-        version: 1,
-        storageMode: 'managed',
-        databaseMode: 'managed',
-        databaseSslMode: 'require',
-        databaseConnectionString: 'postgresql://user:pass@db.example.test/rivet',
-        storageUrl: 'https://legacy-bucket.sfo3.digitaloceanspaces.com',
-        storageAccessKeyId: 'access',
-        storageAccessKey: 'secret',
-      }),
-    );
-    const config = storageConfig.getManagedWorkflowStorageConfig();
-    assert.equal(config.objectStorageBucket, 'legacy-bucket');
-    assert.equal(config.objectStorageRegion, 'sfo3');
-    assert.equal(config.objectStoragePrefix, 'workflows/');
-    assert.equal(config.objectStorageEndpoint, 'https://sfo3.digitaloceanspaces.com');
-  });
-});
-
 test('storage backend selection ignores storage-mode environment variables', async () => {
   await withEmptyDeploymentStorageEnv(
     {
@@ -179,8 +157,8 @@ test('storage backend selection ignores storage-mode environment variables', asy
       RIVET_DATABASE_MODE: 'managed',
     },
     () => {
-      assert.equal(storageConfig.getWorkflowStorageBackendMode(), 'filesystem');
-      assert.equal(storageConfig.isManagedWorkflowStorageEnabled(), false);
+      assert.equal(storageConfig.getWorkflowStorageBackendMode(), 'managed');
+      assert.equal(storageConfig.isManagedWorkflowStorageEnabled(), true);
     },
   );
 });
@@ -310,52 +288,69 @@ test('deployment bootstrap persists Helm S3 fields without relying on URL infere
 test('managed Kubernetes storage bootstrap is validated in memory without a settings file', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-in-memory-bootstrap-'));
   try {
-    await withScopedEnv([
-      'RIVET_APP_DATA_ROOT', 'RIVET_DEPLOYMENT_STORAGE_MODE', 'RIVET_DEPLOYMENT_DATABASE_MODE',
-      'RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING', 'RIVET_DEPLOYMENT_DATABASE_SSL_MODE',
-      'RIVET_DEPLOYMENT_STORAGE_BUCKET', 'RIVET_DEPLOYMENT_STORAGE_ENDPOINT',
-      'RIVET_DEPLOYMENT_STORAGE_REGION', 'RIVET_DEPLOYMENT_STORAGE_PREFIX',
-      'RIVET_DEPLOYMENT_STORAGE_FORCE_PATH_STYLE', 'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID',
-      'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY', 'RIVET_DEPLOYMENT_STORAGE_URL',
-    ] as const, {
-      RIVET_APP_DATA_ROOT: root,
-      RIVET_DEPLOYMENT_STORAGE_MODE: 'managed',
-      RIVET_DEPLOYMENT_DATABASE_MODE: 'managed',
-      RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING: 'postgresql://user:pass@db.example.test/rivet',
-      RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'require',
-      RIVET_DEPLOYMENT_STORAGE_BUCKET: 'custom-bucket',
-      RIVET_DEPLOYMENT_STORAGE_ENDPOINT: 'https://objects.example.test:9443',
-      RIVET_DEPLOYMENT_STORAGE_REGION: 'custom-region-7',
-      RIVET_DEPLOYMENT_STORAGE_PREFIX: 'tenant/workflows/',
-      RIVET_DEPLOYMENT_STORAGE_FORCE_PATH_STYLE: 'true',
-      RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID: 'access',
-      RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY: 'secret',
-    }, () => {
-      const settings = deploymentStorageSettings.readDeploymentStorageBootstrapSettings();
-      assert.equal(settings.objectStoragePrefix, 'tenant/workflows/');
-      assert.equal(settings.objectStorageRegion, 'custom-region-7');
-      assert.equal(settings.databaseConnectionString, 'postgresql://user:pass@db.example.test/rivet');
-      assert.deepEqual(deploymentStorageSettings.getDeploymentStorageBootstrapDrift(settings), []);
-      const drift = deploymentStorageSettings.getDeploymentStorageBootstrapDrift({
-        ...settings,
-        databaseConnectionString: 'postgresql://user:old-secret@db.example.test/rivet',
-        objectStoragePrefix: 'previous/workflows/',
-        storageAccessKey: 'old-object-secret',
-      });
-      assert.deepEqual(drift, [
-        'PostgreSQL connection or credentials',
-        'object storage prefix',
-        'object storage credentials',
-      ]);
-      assert.doesNotMatch(drift.join(','), /old-secret|old-object-secret|pass/);
-      assert.equal(fs.existsSync(path.join(root, 'settings', 'deployment-storage.json')), false);
-      process.env.RIVET_DEPLOYMENT_STORAGE_URL = 'https://wrong.example.test';
-      assert.throws(() => deploymentStorageSettings.readDeploymentStorageBootstrapSettings(), /conflicts with the chart-owned bucket/);
-      delete process.env.RIVET_DEPLOYMENT_STORAGE_URL;
-      process.env.RIVET_DEPLOYMENT_STORAGE_REGION = '';
-      assert.throws(() => deploymentStorageSettings.readDeploymentStorageBootstrapSettings(), /Object storage region/);
-      assert.equal(fs.existsSync(path.join(root, 'settings')), false);
-    });
+    await withScopedEnv(
+      [
+        'RIVET_APP_DATA_ROOT',
+        'RIVET_DEPLOYMENT_STORAGE_MODE',
+        'RIVET_DEPLOYMENT_DATABASE_MODE',
+        'RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING',
+        'RIVET_DEPLOYMENT_DATABASE_SSL_MODE',
+        'RIVET_DEPLOYMENT_STORAGE_BUCKET',
+        'RIVET_DEPLOYMENT_STORAGE_ENDPOINT',
+        'RIVET_DEPLOYMENT_STORAGE_REGION',
+        'RIVET_DEPLOYMENT_STORAGE_PREFIX',
+        'RIVET_DEPLOYMENT_STORAGE_FORCE_PATH_STYLE',
+        'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID',
+        'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY',
+        'RIVET_DEPLOYMENT_STORAGE_URL',
+      ] as const,
+      {
+        RIVET_APP_DATA_ROOT: root,
+        RIVET_DEPLOYMENT_STORAGE_MODE: 'managed',
+        RIVET_DEPLOYMENT_DATABASE_MODE: 'managed',
+        RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING: 'postgresql://user:pass@db.example.test/rivet',
+        RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'require',
+        RIVET_DEPLOYMENT_STORAGE_BUCKET: 'custom-bucket',
+        RIVET_DEPLOYMENT_STORAGE_ENDPOINT: 'https://objects.example.test:9443',
+        RIVET_DEPLOYMENT_STORAGE_REGION: 'custom-region-7',
+        RIVET_DEPLOYMENT_STORAGE_PREFIX: 'tenant/workflows/',
+        RIVET_DEPLOYMENT_STORAGE_FORCE_PATH_STYLE: 'true',
+        RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID: 'access',
+        RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY: 'secret',
+      },
+      () => {
+        const settings = deploymentStorageSettings.readDeploymentStorageBootstrapSettings();
+        assert.equal(settings.objectStoragePrefix, 'tenant/workflows/');
+        assert.equal(settings.objectStorageRegion, 'custom-region-7');
+        assert.equal(settings.databaseConnectionString, 'postgresql://user:pass@db.example.test/rivet');
+        assert.deepEqual(deploymentStorageSettings.getDeploymentStorageBootstrapDrift(settings), []);
+        const drift = deploymentStorageSettings.getDeploymentStorageBootstrapDrift({
+          ...settings,
+          databaseConnectionString: 'postgresql://user:old-secret@db.example.test/rivet',
+          objectStoragePrefix: 'previous/workflows/',
+          storageAccessKey: 'old-object-secret',
+        });
+        assert.deepEqual(drift, [
+          'PostgreSQL connection or credentials',
+          'object storage prefix',
+          'object storage credentials',
+        ]);
+        assert.doesNotMatch(drift.join(','), /old-secret|old-object-secret|pass/);
+        assert.equal(fs.existsSync(path.join(root, 'settings', 'deployment-storage.json')), false);
+        process.env.RIVET_DEPLOYMENT_STORAGE_URL = 'https://wrong.example.test';
+        assert.throws(
+          () => deploymentStorageSettings.readDeploymentStorageBootstrapSettings(),
+          /conflicts with the chart-owned bucket/,
+        );
+        delete process.env.RIVET_DEPLOYMENT_STORAGE_URL;
+        process.env.RIVET_DEPLOYMENT_STORAGE_REGION = '';
+        assert.throws(
+          () => deploymentStorageSettings.readDeploymentStorageBootstrapSettings(),
+          /Object storage region/,
+        );
+        assert.equal(fs.existsSync(path.join(root, 'settings')), false);
+      },
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -479,13 +474,14 @@ test('established object storage cannot change location or take an unverified fi
       assert.equal(storageConfig.getManagedWorkflowStorageConfig().objectStorageBucket, 'original');
       await assert.rejects(
         deploymentStorageSettings.writeDeploymentStorageSettings({ storageMode: 'filesystem' }),
-        /separate verified operator migration/,
+        /verified operator migration/,
       );
       assert.deepEqual(await deploymentStorageSettings.readDeploymentStorageSettings(), current);
       // An older installation might already have taken the formerly allowed
       // detour. Retained managed credentials still cannot authorize activation.
       await seedDeploymentStorageSettings({
-        ...deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(), storageMode: 'filesystem',
+        ...deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
+        storageMode: 'filesystem',
       });
       await assert.rejects(
         deploymentStorageSettings.writeDeploymentStorageSettings({
@@ -496,13 +492,13 @@ test('established object storage cannot change location or take an unverified fi
           objectStoragePrefix: current.objectStoragePrefix,
           objectStorageForcePathStyle: current.objectStorageForcePathStyle,
         }),
-        /files-to-SQLite/,
+        /verified operator migration/,
       );
       await assert.rejects(
         deploymentStorageSettings.writeDeploymentStorageSettings({ storageMode: 'managed' }),
-        /files-to-SQLite/,
+        /verified operator migration/,
       );
-      assert.equal(storageConfig.getWorkflowStorageBackendMode(), 'filesystem');
+      assert.throws(() => storageConfig.getWorkflowStorageBackendMode(), /retired/);
     },
   );
 });
@@ -585,7 +581,7 @@ test('managed storage config ignores retired alias env names', async () => {
       RIVET_WORKFLOWS_STORAGE_BACKEND: 'managed',
     },
     () => {
-      assert.equal(storageConfig.getWorkflowStorageBackendMode(), 'filesystem');
+      assert.equal(storageConfig.getWorkflowStorageBackendMode(), 'managed');
     },
   );
 });

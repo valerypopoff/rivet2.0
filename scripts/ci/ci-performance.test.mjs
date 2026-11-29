@@ -588,9 +588,14 @@ test('observer uses the remote browser without installing a host Chromium and pr
 });
 
 test('balanced editor shards cover every selected spec exactly once and reject invalid selection', () => {
-  assert.equal(editorCiSpecs.length, 49);
-  assert.ok(editorCiSpecs.includes('local-storage-upgrade.spec.ts'));
-  assert.ok(editorCiSpecs.includes('local-storage-upgrade-prompt.spec.ts'));
+  assert.equal(editorCiSpecs.length, 50);
+  assert.ok(editorCiSpecs.includes('graph-cross-project-clipboard.spec.ts'));
+  assert.ok(editorCiSpecs.includes('node-library-references.spec.ts'));
+  assert.ok(editorCiSpecs.includes('storage-retirement.spec.ts'));
+  assert.equal(
+    editorCiSpecs.some((spec) => spec.startsWith('local-storage-upgrade')),
+    false,
+  );
   assert.ok(editorCiSpecs.includes('oauth-mechanics.spec.ts'));
   assert.ok(editorCiSpecs.includes('web-app-physical-ownership.spec.ts'));
   assert.ok(editorCiSpecs.includes('bundle-merge.spec.ts'));

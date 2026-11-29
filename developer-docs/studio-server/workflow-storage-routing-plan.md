@@ -1,5 +1,9 @@
 # Workflow storage routing refactor
 
+> Historical refactor record. As of 2026-11-29, serving uses only PostgreSQL and
+> S3-compatible storage, including local PostgreSQL/MinIO. SQLite and filesystem
+> serving described below are retired; see [the retirement record](local-storage-retirement.md).
+
 Status: implemented and locally verified. The completion summary below records
 the final behavior, regression coverage and validation limits.
 Reviewed against `8b9f572aa282da5e063da856f614c44282b4105c` on 2026-11-14.

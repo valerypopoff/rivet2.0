@@ -59,7 +59,8 @@ export type WorkflowPublishedVersionPreviewReference = {
 };
 
 export function getWorkflowPublishedVersionPreviewVirtualProjectPath(
-  relativePath: string, versionId: string,
+  relativePath: string,
+  versionId: string,
   scope?: { ownerId: string; artifactId: string; sessionId: string },
 ): string {
   return [
@@ -67,7 +68,16 @@ export function getWorkflowPublishedVersionPreviewVirtualProjectPath(
     encodeURIComponent(normalizeWorkflowVirtualRelativePath(relativePath)),
     '/',
     encodeURIComponent(versionId),
-    ...(scope ? ['/', encodeURIComponent(scope.ownerId), '/', encodeURIComponent(scope.artifactId), '/', encodeURIComponent(scope.sessionId)] : []),
+    ...(scope
+      ? [
+          '/',
+          encodeURIComponent(scope.ownerId),
+          '/',
+          encodeURIComponent(scope.artifactId),
+          '/',
+          encodeURIComponent(scope.sessionId),
+        ]
+      : []),
     '/preview',
     WORKFLOW_PROJECT_EXTENSION,
   ].join('');
@@ -98,7 +108,11 @@ export function getWorkflowPublishedVersionPreviewFromVirtualProjectPath(
       return null;
     }
 
-    return { relativePath, versionId, ...(sessionId && ownerId && artifactId ? { ownerId, artifactId, sessionId } : {}) };
+    return {
+      relativePath,
+      versionId,
+      ...(sessionId && ownerId && artifactId ? { ownerId, artifactId, sessionId } : {}),
+    };
   } catch {
     return null;
   }
@@ -387,6 +401,8 @@ export type WorkflowReferenceOverview = {
   endpoints: Array<{
     projectId: string;
     coverage: 'complete' | 'project-only';
+    /** Live dependency coverage can be complete before a legacy endpoint captures a release. */
+    referenceCoverage?: 'complete' | 'project-only';
     canCaptureRelease?: boolean;
     dependencies: WorkflowReleaseDependencyStatus[];
   }>;
@@ -397,6 +413,8 @@ export type WorkflowReferenceOverview = {
     dependencies: WorkflowReleaseDependencyStatus[];
   }>;
   bundles: Array<{ bundleId: string; count: number; complete: boolean }>;
+  /** Every active publication is listed, even if some dependency lists are incomplete. */
+  publicationsComplete?: boolean;
   complete: boolean;
 };
 

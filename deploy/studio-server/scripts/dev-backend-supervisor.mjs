@@ -4,16 +4,8 @@ import { fileURLToPath } from 'node:url';
 export function devBackendSupervisorOptions(workspaceRoot = '/workspace', env = process.env) {
   const bootstrapOptions =
     `${env.NODE_OPTIONS ?? ''} --import=${workspaceRoot}/packages/studio-server-bootstrap/bootstrap.mjs`.trim();
-  const controlCommand = [
-    process.execPath,
-    '--import',
-    `${workspaceRoot}/node_modules/tsx/dist/loader.mjs`,
-    `${workspaceRoot}/packages/studio-server-api/src/scripts/local-metadata-control.ts`,
-  ];
 
   return {
-    localStorageInitializeCommand: [...controlCommand, '--initialize-empty'],
-    localUpgradeProvisionCommand: [...controlCommand, '--provision'],
     apiCommand: [
       process.execPath,
       `${workspaceRoot}/deploy/studio-server/scripts/watch-api-workspace-dependencies.mjs`,

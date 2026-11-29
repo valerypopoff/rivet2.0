@@ -19,8 +19,6 @@ export type AppSettingsTab =
   | 'general'
   | 'shell-execution'
   | 'storage'
-  | 'vm-migration'
-  | 'local-upgrade'
   | 'deployment-status'
   | 'resource-monitoring'
   | 'node-executor-proxy'

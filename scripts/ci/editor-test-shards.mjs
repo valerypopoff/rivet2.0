@@ -9,10 +9,8 @@ const weightedSpecs = [
   ['bundle-comparison.spec.ts', 295],
   ['modal-sizing.spec.ts', 25],
   ['deployment-status.spec.ts', 35],
-  // Initial local total case work on 2026-11-24, rounded up to five seconds:
-  // panel 450.7s, prompt 137.5s. Refresh with hosted evidence; no speed claim.
-  ['local-storage-upgrade.spec.ts', 455],
-  ['local-storage-upgrade-prompt.spec.ts', 140],
+  // Initial local observe run: 12.6s. Refresh the allocation with hosted evidence.
+  ['storage-retirement.spec.ts', 15],
   // Local 2026-11-25 case work: 97.5s in CI config, 87.0s in observe.
   // Includes held-request lifecycle cases; refresh with hosted evidence.
   ['scheduled-runs.spec.ts', 100],
@@ -51,6 +49,9 @@ const weightedSpecs = [
   ['ha-browser-contracts.spec.ts', 25],
   ['recording-playback-history.spec.ts', 90],
   ['graph-deletion-references.spec.ts', 90],
+  // Local 2026-11-28: 5.3s and 8.2s of case work, rounded up. No hosted speed claim.
+  ['graph-cross-project-clipboard.spec.ts', 10],
+  ['node-library-references.spec.ts', 10],
   ['published-revision-history.spec.ts', 90],
   // Local 2026-11-25 case work: 94.4s in CI, 102.9s with observe artifacts.
   // Keep the higher rounded hint; refresh with hosted evidence, not a speed claim.

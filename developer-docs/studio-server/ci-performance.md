@@ -17,6 +17,24 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Storage retirement: November 29, 2026
+
+SQLite/file serving and its online conversion UI are retired. The API selection
+no longer repeats the local-upgrade runtime suite, and the editor selection
+replaces the upgrade screens with the managed-only Settings check. Image smoke
+uses the supported PostgreSQL/MinIO Compose builder; the obsolete online SQLite
+conversion rehearsal is removed. Offline legacy import and supervised restore
+remain in the migration lane. HA, scan evidence and production transition gates
+are retained. These are coverage changes for a removed backend, not a measured
+hosted performance improvement. See [the retirement record](local-storage-retirement.md).
+
+The managed candidate-image smoke uses HTTP/WebSocket/API probes. Its unused
+Playwright server, browser-image download and empty browser artifact upload are
+removed with the retired upgrade rehearsal. Editor shards and the HA scenario
+retain their real browser checks and their pinned-runtime/cleanup policy.
+The metrics contract follows the smoke's `backend:8080` service, with behavioral
+Compose-model coverage for API-only metrics opt-in. No hosted saving is claimed.
+
 ## Current priorities: November 22, 2026
 
 Use this ranking for new performance work; later sections retain earlier evidence

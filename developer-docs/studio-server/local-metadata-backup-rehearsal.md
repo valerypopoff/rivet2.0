@@ -1,5 +1,7 @@
 # Local metadata backup and restored-copy rehearsal
 
+> Historical reference (2026-11-29): the live SQLite/file backend and its upgrade UI have been retired. Use PostgreSQL and S3-compatible storage, including local PostgreSQL/MinIO. Only offline source-format readers and guarded import/recovery remain supported. See [the retirement record](local-storage-retirement.md).
+
 These tools prepare the **legacy files-to-SQLite upgrade**, not a live cutover or the later S3/PostgreSQL migration. They never stop production automatically. A backup on the same VM is not sufficient protection against VM/disk loss. Keep an independently verified off-VM copy and separately preserved deployment secrets.
 
 ## Browser backup before activation

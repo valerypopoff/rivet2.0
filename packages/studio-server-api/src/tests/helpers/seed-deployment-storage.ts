@@ -1,12 +1,25 @@
-/** Model an already-provisioned installation, not a live Storage-tab switch.
- * Tests must scope RIVET_APP_DATA_ROOT to their disposable fixture first. */
+import {
+  configureAppSettingsBackendForTests,
+  getAppSettingsBackendKind,
+} from '../../app-settings/settings-repository.js';
+import { InMemoryAppSettingsBackend } from './memory-settings-backend.js';
+
+/** Explicitly seed the same database contract as a provisioned installation. */
 export async function seedDeploymentStorageSettings(settings: unknown) {
   const { deploymentStorageSettingsRepository, readDeploymentStorageSettings } = await import(
     '../../deployment-storage-settings.js'
   );
   const { toSettingsRecord } = await import('../../app-settings/schema.js');
-  await deploymentStorageSettingsRepository.update(() =>
-    deploymentStorageSettingsRepository.descriptor.parseStored(toSettingsRecord(settings)),
-  );
+  if (getAppSettingsBackendKind() === 'uninitialized')
+    await configureAppSettingsBackendForTests(new InMemoryAppSettingsBackend());
+  const next = deploymentStorageSettingsRepository.descriptor.parseStored(toSettingsRecord(settings));
+  const descriptor = deploymentStorageSettingsRepository.descriptor;
+  const bootstrap = descriptor.getManagedBootstrap;
+  descriptor.getManagedBootstrap = () => next;
+  try {
+    await deploymentStorageSettingsRepository.update(() => next);
+  } finally {
+    descriptor.getManagedBootstrap = bootstrap;
+  }
   return readDeploymentStorageSettings();
 }

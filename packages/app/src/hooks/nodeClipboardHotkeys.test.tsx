@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { createStore, getDefaultStore, Provider } from 'jotai';
-import { type ChartNode, type NodeId } from '@valerypopoff/rivet2-core';
+import { type ChartNode, type NodeId, type NodePrefabId } from '@valerypopoff/rivet2-core';
 import { HostUiConfigProvider, type RivetAppHostUiConfig } from '../providers/HostUiConfigContext.js';
 import { graphState, nodesState } from '../state/graph.js';
 import { projectState } from '../state/savedGraphs.js';
@@ -132,6 +132,37 @@ async function mount(t: TestContext, policy?: RivetAppHostUiConfig['nodeClipboar
     render,
   };
 }
+
+void test('copied library nodes keep their copy-time definition across a project replacement', async (t) => {
+  const { store, graph, copy, fire, undo, redo } = await mount(t);
+  const source = structuredClone(graph.nodes[0]!);
+  const id = 'copied-library' as NodePrefabId;
+  act(() => {
+    store.set(projectState, { ...store.get(projectState), nodePrefabs: { [id]: { id, sourceNode: source } } });
+    store.set(nodesState, [{ ...source, type: 'nodePrefabInstance', data: { prefabId: id } }]);
+    store.set(selectedNodesState, [source.id]);
+    copy();
+  });
+  const clipboard = store.get(clipboardState);
+  assert.ok(clipboard?.type === 'nodes');
+  assert.equal(clipboard.nodePrefabs?.[id]?.sourceNode.type, 'text');
+  const destination = createBlankProjectWithDefaultGraph();
+  act(() => {
+    store.set(projectState, destination);
+    store.set(graphState, destination.graphs[destination.metadata.mainGraphId!]!);
+  });
+  act(() => {
+    fire('v');
+  });
+  const pasted = store.get(nodesState).find((node) => node.type === 'text');
+  assert.ok(pasted);
+  assert.deepEqual(pasted.data, source.data);
+  assert.notEqual(pasted.id, source.id);
+  act(() => undo());
+  assert.equal(store.get(nodesState).length, 0);
+  act(() => redo());
+  assert.deepEqual(store.get(nodesState)[0]?.data, source.data);
+});
 
 for (const nativeEvents of [false, true]) {
   test(`clipboard uses current provider state, canvas coordinates and undo history (native=${nativeEvents})`, async (t) => {

@@ -4,6 +4,9 @@ import { selectedNodesState } from '../state/graphBuilder';
 import { connectionsState, nodesState } from '../state/graph';
 import { clipboardState } from '../state/clipboard';
 import { isNotNull } from '../utils/genericUtilFunctions';
+import { projectState } from '../state/savedGraphs.js';
+import { captureGraphLibrary } from '../domain/graphEditing/graphClipboardActions.js';
+import { toast } from 'react-toastify';
 
 export function useCopyNodes() {
   const store = useStore();
@@ -20,10 +23,18 @@ export function useCopyNodes() {
 
     const copiedConnections = connections.filter((c) => nodeIds.has(c.inputNodeId) && nodeIds.has(c.outputNodeId));
 
-    store.set(clipboardState, {
-      type: 'nodes',
-      nodes,
-      connections: copiedConnections,
-    });
+    try {
+      store.set(
+        clipboardState,
+        structuredClone({
+          type: 'nodes' as const,
+          nodes,
+          connections: copiedConnections,
+          ...captureGraphLibrary([{ nodes, connections: copiedConnections }], store.get(projectState)),
+        }),
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not copy nodes');
+    }
   };
 }

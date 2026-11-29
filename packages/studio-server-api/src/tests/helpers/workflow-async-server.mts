@@ -1,9 +1,9 @@
-import fs from 'node:fs/promises';
+import type { ChartNode, DataId, PortId } from '@valerypopoff/rivet2-node';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { monitorEventLoopDelay, performance, PerformanceObserver } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ChartNode, DataId, PortId } from '@valerypopoff/rivet2-node';
 import type { seedHostedSubgraphFixture } from './hosted-subgraph-fixture.js';
 
 if (!process.send || !process.env.RIVET_ASYNC_TEST_ROOT) throw new Error('Requires the isolated async test harness');
@@ -14,16 +14,25 @@ const root = process.env.RIVET_ASYNC_TEST_ROOT;
 const endpointName = process.env.RIVET_ASYNC_TEST_ENDPOINT_NAME || 'async-acceptance';
 await fs.mkdir(path.join(root, 'app', 'settings'), { recursive: true });
 await fs.mkdir(path.join(root, 'workflows'), { recursive: true });
-if (process.env.RIVET_ASYNC_TEST_STORAGE) {
-  await fs.writeFile(
-    path.join(root, 'app', 'settings', 'deployment-storage.json'),
-    process.env.RIVET_ASYNC_TEST_STORAGE,
-  );
-}
+if (!process.env.RIVET_ASYNC_TEST_STORAGE) throw new Error('Managed fixture storage is required.');
+const managedSettings = JSON.parse(process.env.RIVET_ASYNC_TEST_STORAGE);
+Object.assign(process.env, {
+  RIVET_APP_SETTINGS_BACKEND: 'postgres',
+  RIVET_APP_SETTINGS_DATABASE_URL: managedSettings.databaseConnectionString,
+  RIVET_DEPLOYMENT_DATABASE_SSL_MODE: managedSettings.databaseSslMode ?? 'disable',
+  RIVET_APP_SETTINGS_ENCRYPTION_KEY: 'async-fixture-key',
+  RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
+});
+const settings = await import('../../app-settings/settings-repository.js');
+await settings.configureAppSettingsBackendForTests(
+  (await import('../../app-settings/managed-settings-store.js')).createPostgresAppSettingsBackendFromEnv(),
+);
+await (await import('./seed-deployment-storage.js')).seedDeploymentStorageSettings(managedSettings);
 const storage = await import('../../routes/workflows/storage-backend.js');
 const rivet = await import('@valerypopoff/rivet2-node');
 const { ManagedRecordingEvidence } = await import('../../routes/workflows/managed/recording-evidence.js');
 const canShareReplayProject = ManagedRecordingEvidence.prototype.canShareReplayProject;
+await settings.initializeAppSettingsRepositories();
 await storage.initializeWorkflowStorage();
 if (process.env.RIVET_ASYNC_TEST_BENCHMARK === 'true') {
   const { writeRunRecordingsSettings } = await import('../../routes/workflows/recordings-config.js');

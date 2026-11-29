@@ -1,36 +1,38 @@
+import express, { type Request } from 'express';
 import { createHmac } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
-import express, { type Request } from 'express';
 
+import { disposeAppSettingsRepositories, runWithAppSettingsSnapshot } from '../../app-settings/settings-repository.js';
 import { createApiApp } from '../../app.js';
 import { getExpectedProxyAuthToken } from '../../auth.js';
 import { captureAppSettingsSnapshot } from '../../middleware/app-settings-snapshot.js';
-import { disposeAppSettingsRepositories, runWithAppSettingsSnapshot } from '../../app-settings/settings-repository.js';
-import { writeTrustedClientSettings } from '../../trusted-client-settings.js';
-import { readWebAppAuthSettingsSync, writeWebAppAuthSettings } from '../../web-app-auth-settings.js';
 import {
+  clearCookie,
   completeServerUiOAuthCallback,
   createCookie,
-  clearCookie,
   createServerUiOAuthAuthorizationRedirect,
   getServerUiOAuthSettingsVersion,
   isServerUiAuthRequestAllowed,
   readServerUiOAuthSession,
 } from '../../server-ui-auth.js';
+import { writeTrustedClientSettings } from '../../trusted-client-settings.js';
+import { watchAuthorization } from '../../watch-authorization.js';
+import { readWebAppAuthSettingsSync, writeWebAppAuthSettings } from '../../web-app-auth-settings.js';
 import {
   createWebAppOAuthAuthorizationRedirect,
   isWebAppOAuthSessionAllowed,
   readWebAppOAuthSession,
 } from '../../web-app-oauth.js';
-import { watchAuthorization } from '../../watch-authorization.js';
 import { listenTestServer } from './http-server-harness.js';
+import { initializeMemoryAppSettings } from './memory-app-settings.js';
 import type { OAuthProviderRequest } from './oauth-http-fixture.js';
 
 if (!process.send || !process.env.RIVET_OAUTH_TEST_ROOT) throw new Error('Owned OAuth test child required');
 const root = process.env.RIVET_OAUTH_TEST_ROOT;
 await fs.mkdir(path.join(root, 'app'), { recursive: true });
+await initializeMemoryAppSettings();
 await writeTrustedClientSettings({ trustedClients: [] });
 
 type Stage = 'token' | 'profile';

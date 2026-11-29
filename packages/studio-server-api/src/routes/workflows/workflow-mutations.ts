@@ -43,6 +43,7 @@ import {
   getCurrentPublishedWorkflowVersionMetadataChange,
 } from './published-versions.js';
 import { saveFilesystemPublicationTransaction } from './filesystem-publication-transactions.js';
+import { prepareFilesystemPublication } from './filesystem-publication-integrity.js';
 import { moveProjectWithSidecars } from './filesystem-project-move-transactions.js';
 import { assertFilesystemPublicationPreconditions } from './publication-preconditions.js';
 import { requireProjectMainGraphForEndpoint } from './main-graph.js';
@@ -462,6 +463,7 @@ export async function publishWorkflowProjectItem(relativePath: unknown, settings
     settings: existingSettings,
   });
   const snapshot = await createPublishedWorkflowSnapshotChanges(root, projectPath, publishedSnapshotId);
+  const validatePrepared = await prepareFilesystemPublication(path.relative(root, projectPath).replaceAll('\\', '/'), snapshot.contents);
   const publishedStateHash = createWorkflowPublicationStateHashFromContents(
     snapshot.contents,
     snapshot.datasetsContents,
@@ -478,6 +480,7 @@ export async function publishWorkflowProjectItem(relativePath: unknown, settings
   await saveFilesystemPublicationTransaction({
     root,
     projectPath,
+    validatePrepared,
     changes: [
       ...(legacyMetadataChange ? [legacyMetadataChange] : []),
       ...snapshot.changes,

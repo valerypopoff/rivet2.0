@@ -1,6 +1,5 @@
-import { lazy, Suspense, useState, type Dispatch, type FC, type SetStateAction } from 'react';
+import { lazy, Suspense, type Dispatch, type FC, type SetStateAction } from 'react';
 import { AppSettingsModal } from './AppSettingsModal';
-import { LocalStorageUpgradePrompt } from './LocalStorageUpgradePrompt';
 import { ProjectSettingsModal } from './ProjectSettingsModal';
 import { PublishedItemsModal } from './PublishedItemsModal';
 import { RunRecordingsModal } from './RunRecordingsModal';
@@ -37,12 +36,10 @@ function getProjectVersionActionLabel(mode: WorkflowLibraryController['projectMo
 export const WorkflowLibraryModals: FC<{
   controller: WorkflowLibraryController;
   getDirtyProjectIds(): readonly string[];
-  scheduledRunsOpen?: boolean;
   comparison?: ReturnType<typeof useWorkflowBundleComparison>;
   routeConfig: HostedRouteConfig;
   onRouteConfigChange?: Dispatch<SetStateAction<HostedRouteConfig>>;
-}> = ({ controller, getDirtyProjectIds, routeConfig, onRouteConfigChange, scheduledRunsOpen, comparison }) => {
-  const [upgradeTabRequested, setUpgradeTabRequested] = useState(false);
+}> = ({ controller, getDirtyProjectIds, routeConfig, onRouteConfigChange, comparison }) => {
   const {
     settingsModalOpen,
     settingsModalProject,
@@ -130,26 +127,7 @@ export const WorkflowLibraryModals: FC<{
           onClose={controller.closeBundleModal}
         />
       ) : null}
-      <LocalStorageUpgradePrompt
-        suppressed={
-          scheduledRunsOpen ||
-          controller.bundleDeleteFolder != null ||
-          controller.bundleMergeFolder != null ||
-          controller.bundleConversionFailure != null ||
-          controller.bundleOpen ||
-          controller.bundleUploadFolder != null ||
-          appSettingsOpen ||
-          settingsModalOpen ||
-          runRecordingsOpen ||
-          runStatisticsOpen ||
-          publishedItemsOpen ||
-          projectModalProject != null
-        }
-        onStart={() => {
-          setUpgradeTabRequested(true);
-          setAppSettingsOpen(true);
-        }}
-      />
+
       {settingsModalOpen && settingsModalProject ? (
         <ProjectSettingsModal
           key={settingsModalProject.id}
@@ -199,10 +177,9 @@ export const WorkflowLibraryModals: FC<{
       />
       <AppSettingsModal
         isOpen={appSettingsOpen}
-        initialTab={upgradeTabRequested ? 'local-upgrade' : 'general'}
+        initialTab="general"
         onClose={() => {
           setAppSettingsOpen(false);
-          setUpgradeTabRequested(false);
         }}
         routeConfig={routeConfig}
         onRouteConfigChange={onRouteConfigChange}

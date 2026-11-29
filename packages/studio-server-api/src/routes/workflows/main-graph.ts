@@ -1,9 +1,7 @@
-import type { Project } from '@valerypopoff/rivet2-node';
-
 import { WORKFLOW_ENDPOINT_MAIN_GRAPH_REQUIRED_MESSAGE } from '../../../../studio-server-shared/workflow-types.js';
 import { badRequest } from '../../utils/httpError.js';
 
-type ProjectWithGraphs = Pick<Project, 'graphs' | 'metadata'>;
+type ProjectWithGraphs = { graphs: Record<string, unknown>; metadata: { mainGraphId?: string } };
 
 export function hasProjectMainGraph(project: ProjectWithGraphs): boolean {
   const mainGraphId = project.metadata.mainGraphId;

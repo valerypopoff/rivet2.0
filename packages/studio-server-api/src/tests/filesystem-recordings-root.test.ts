@@ -3,8 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import test from 'node:test';
-import { createReviewedFilesystemMutationFixtures } from './helpers/reviewed-publication.js';
+import { configureAppSettingsBackendForTests } from '../app-settings/settings-repository.js';
 import { observeFileReads } from './helpers/file-reads.js';
+import { initializeMemoryAppSettings } from './helpers/memory-app-settings.js';
+import { createReviewedFilesystemMutationFixtures } from './helpers/reviewed-publication.js';
 import { createWorkflowTestRoots, resetWorkflowTestRoots } from './helpers/workflow-fixtures.js';
 
 // test-style: fixture-read: Reads generated index/project fixtures to exercise metadata errors and verify capture leaves source files unchanged.
@@ -47,11 +49,13 @@ async function resetFilesystemRoots(): Promise<void> {
 }
 
 test.beforeEach(async () => {
+  await initializeMemoryAppSettings();
   await resetFilesystemRoots();
 });
 
 test.after(async () => {
   await workflowRecordings.resetWorkflowRecordingStorageForTests();
+  await configureAppSettingsBackendForTests(null);
   await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 
   for (const key of envKeys) {

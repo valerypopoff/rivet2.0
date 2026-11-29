@@ -51,6 +51,7 @@ import { createManagedWorkflowTransactionRunner } from './transactions.js';
 import { createRecordingProjectSnapshotRetentionTask } from './recording-project-snapshots.js';
 import type { TransactionHooks } from './types.js';
 import { assertManagedSchemaMigrationSafe } from '../../../managed-schema-cutover.js';
+import { acquirePublicationInspector } from '../publication-inspector.js';
 
 export type ManagedWorkflowContext = {
   pool: Pool;
@@ -68,6 +69,7 @@ export type ManagedWorkflowContext = {
   queries: ManagedWorkflowQueries;
   revisions: ReturnType<typeof createManagedWorkflowRevisionFactory>;
   endpointSync: ReturnType<typeof createManagedWorkflowEndpointSync>;
+  publicationInspector?: ReturnType<typeof acquirePublicationInspector>;
   maintenance: ReturnType<typeof createManagedWorkflowMaintenance>;
   getReconciliationStatus(): ReturnType<typeof getManagedReconciliationStatus>;
   mappers: typeof mappers;
@@ -179,6 +181,7 @@ export function createManagedWorkflowContext(
     queueObjectDeletions: (domain, keys) => maintenance.queueObjectDeletions(domain, keys),
   });
   const endpointSync = createManagedWorkflowEndpointSync();
+  const publicationInspector = acquirePublicationInspector();
   let schemaReadyPromise: Promise<void> | null = null;
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
@@ -259,6 +262,11 @@ export function createManagedWorkflowContext(
       executionCache.clearRevisionMaterializations();
       const failures: unknown[] = [];
       try {
+        await publicationInspector.dispose();
+      } catch (error) {
+        failures.push(error);
+      }
+      try {
         await poolLease.release();
       } catch (error) {
         failures.push(error);
@@ -307,6 +315,7 @@ export function createManagedWorkflowContext(
     queries,
     revisions,
     endpointSync,
+    publicationInspector,
     maintenance,
     getReconciliationStatus: () => getManagedReconciliationStatus(pool),
     mappers,

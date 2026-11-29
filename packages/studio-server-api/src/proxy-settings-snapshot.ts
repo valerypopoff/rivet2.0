@@ -12,7 +12,7 @@ import { readRuntimeLimitSettingsSync, runtimeLimitSettingsRepository } from './
 
 export type ProxySettingsSnapshot = {
   revision: string;
-  backend: 'file' | 'postgres' | 'sqlite';
+  backend: 'uninitialized' | 'postgres';
   publishedWorkflowsBasePath: string;
   latestWorkflowsBasePath: string;
   publishedAppsBasePath: string;

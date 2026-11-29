@@ -1,5 +1,7 @@
 # Local storage upgrade screen refactor plan
 
+> Historical reference (2026-11-29): the live SQLite/file backend and its upgrade UI have been retired. Use PostgreSQL and S3-compatible storage, including local PostgreSQL/MinIO. Only offline source-format readers and guarded import/recovery remain supported. See [the retirement record](local-storage-retirement.md).
+
 Status: implementation and local verification are complete, including the
 preparation-read guard and test review on 2026-11-25. Hosted exact-commit CI and operational
 qualification remain separate.
@@ -17,7 +19,7 @@ Preserve functionality, compatibility, request sequences, timing, diagnostics,
 downloads, accessibility and recovery safeguards.
 
 The baseline owner was
-[`LocalStorageUpgradeSettingsTab.tsx`](../../packages/studio-server-web/dashboard/app-settings/tabs/LocalStorageUpgradeSettingsTab.tsx).
+`LocalStorageUpgradeSettingsTab.tsx` (removed by the storage retirement).
 It had 1,158 lines, 16 state hooks, eight refs and six effects. Those counts are
 investigation context, not reduction targets. The useful outcome is one place to
 review polling/actions and one place to review eligibility, without introducing

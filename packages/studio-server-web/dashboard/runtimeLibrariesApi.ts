@@ -5,6 +5,7 @@ import type {
   RuntimeLibraryEntry,
   RuntimeLibraryLogSource,
   RuntimeLibraryJobState,
+  RuntimeLibraryJobLogEntry,
   RuntimeLibraryReplicaReadinessState,
   RuntimeLibraryReplicaStatus,
   RuntimeLibraryReplicaTierState,
@@ -15,6 +16,7 @@ export type {
   RuntimeLibrariesState,
   RuntimeLibraryEntry,
   RuntimeLibraryJobState,
+  RuntimeLibraryJobLogEntry,
   JobStatus,
   RuntimeLibraryLogSource,
   RuntimeLibraryReplicaReadinessState,
@@ -26,26 +28,23 @@ const API = `${RIVET_API_BASE_URL}/runtime-libraries`;
 
 export type JobState = RuntimeLibraryJobState;
 
-export interface SSEEvent {
-  type: 'log' | 'status' | 'done';
+export type SSEEvent = ({ type: 'log' } | { type: 'status'; status: JobStatus } | { type: 'done' }) & {
   message?: string;
   status?: JobStatus;
   error?: string;
   createdAt?: string;
   source?: RuntimeLibraryLogSource;
   cancelRequestedAt?: string | null;
-}
+};
 
-const jsonResponse = <T,>(response: Response) => parseJsonResponse<T>(response);
+const jsonResponse = <T>(response: Response) => parseJsonResponse<T>(response);
 
 export async function fetchRuntimeLibraries(): Promise<RuntimeLibrariesState> {
   const response = await fetch(API);
   return jsonResponse<RuntimeLibrariesState>(response);
 }
 
-export async function installPackages(
-  packages: Array<{ name: string; version: string }>,
-): Promise<JobState> {
+export async function installPackages(packages: Array<{ name: string; version: string }>): Promise<JobState> {
   const response = await fetch(`${API}/install`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

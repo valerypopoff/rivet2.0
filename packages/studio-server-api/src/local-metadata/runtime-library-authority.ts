@@ -1,91 +1,14 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import { LocalWorkflowCatalog, type LocalRuntimeLibraryState } from './workflow-catalog.js';
-import type { LocalMetadataServingSelection } from './serving-selection.js';
-import { configureLocalRuntimeLibraryAuthority } from '../runtime-libraries/manifest.js';
-import { createRuntimeLibraryDirectoryArchive } from '../scripts/migrate-runtime-libraries.js';
 import {
   extractRuntimeLibraryArchive,
-  publishRuntimeLibraryCandidate,
   publishEmptyRuntimeRelease,
+  publishRuntimeLibraryCandidate,
   readRuntimeSnapshotLink,
   type RuntimeLibrarySnapshot,
 } from '@valerypopoff/rivet-studio-server-bootstrap/runtime-release-cache';
-
-/** Only a rebuildable package cache is extracted. The catalog's archive pointer
- * is authoritative; manifest.json is never read, rewritten or recreated here. */
-export async function initializeLocalRuntimeLibraryAuthority(
-  selection: LocalMetadataServingSelection,
-  assertWritable: () => void,
-): Promise<() => void> {
-  const catalog = new LocalWorkflowCatalog({
-    databasePath: selection.catalogDatabasePath,
-    artifactRoot: selection.artifactRoot,
-  });
-  catalog.initialize({ requireExisting: true });
-  let state: LocalRuntimeLibraryState | null = null;
-  let cacheReady = false;
-  let cacheRepair: Promise<RuntimeLibrarySnapshot> | null = null;
-  let snapshot: RuntimeLibrarySnapshot | undefined;
-  const repair = async () => {
-    if (cacheReady && snapshot) return snapshot;
-    cacheRepair ??= materializeLocalRuntimeLibraries(selection.runtimeCacheRoot, state!)
-      .then((prepared) => {
-        snapshot = prepared;
-        cacheReady = true;
-        return prepared;
-      })
-      .finally(() => {
-        cacheRepair = null;
-      });
-    return cacheRepair;
-  };
-  try {
-    state = await catalog.readRuntimeLibraryState();
-    if (!state) throw new Error('Selected generation has no runtime-library activation state.');
-    // An API-only restart may leave the separate executor using an older cache.
-    // Materialization must preserve every previously published directory.
-    snapshot = await materializeLocalRuntimeLibraries(selection.runtimeCacheRoot, state);
-    cacheReady = true;
-    configureLocalRuntimeLibraryAuthority({
-      read: () => {
-        if (!cacheReady) throw new Error('Runtime-library cache needs repair from the selected SQL archive.');
-        return state!.manifest;
-      },
-      prepare: repair,
-      activate: async (staging, manifest) => {
-        await repair();
-        assertWritable();
-        const archive = Object.keys(manifest.packages).length
-          ? await createRuntimeLibraryDirectoryArchive(staging)
-          : null;
-        assertWritable();
-        const next = {
-          manifest: {
-            ...manifest,
-            activeReleaseId: archive ? `local-${createHash('sha256').update(archive).digest('hex')}` : undefined,
-          },
-          archive,
-        };
-        // Commit the durable immutable package archive before changing caches.
-        // If cache promotion fails, startup/execution preparation must repair
-        // from SQL; never undo the committed pointer or report stale libraries.
-        await catalog.replaceRuntimeLibraryState(state!, next);
-        state = next;
-        cacheReady = false;
-        await repair();
-      },
-    });
-    return () => {
-      configureLocalRuntimeLibraryAuthority(null);
-      catalog.close();
-    };
-  } catch (error) {
-    catalog.close();
-    throw error;
-  }
-}
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { type LocalRuntimeLibraryState } from './workflow-catalog.js';
 
 export async function materializeLocalRuntimeLibraries(
   root: string,

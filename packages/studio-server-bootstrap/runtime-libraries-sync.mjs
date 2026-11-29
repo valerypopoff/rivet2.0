@@ -1,7 +1,5 @@
 import { isManagedRuntimeLibrariesEnabled } from './config.mjs';
 import { createManagedRuntimeLibrariesSyncController } from './sync.mjs';
-import { prepareFilesystemRuntimeSnapshot, readRuntimeSnapshotLink } from './runtime-release-cache.mjs';
-import { getRuntimeLibrariesRoot } from './state.mjs';
 
 const RETRYABLE_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH']);
 const SETUP_RETRY_DELAY_MS = 5_000;
@@ -42,12 +40,7 @@ function scheduleSetupRetry() {
 async function prepareManagedRuntimeLibraries(force = true) {
   if (disposed) throw new Error('Runtime-library preparation is shutting down.');
   if (!managedRuntimeEnabled()) {
-    if (process.env.RIVET_LOCAL_METADATA_BOOT_GENERATION) {
-      return readRuntimeSnapshotLink(getRuntimeLibrariesRoot());
-    }
-    return process.env.RIVET_RUNTIME_LIBRARIES_ROOT
-      ? prepareFilesystemRuntimeSnapshot(getRuntimeLibrariesRoot())
-      : null;
+    throw new Error('Runtime-library preparation requires initialized PostgreSQL/S3 settings.');
   }
 
   try {

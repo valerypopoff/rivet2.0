@@ -12,14 +12,6 @@ import {
   createApiRetirementParticipant,
   createExecutorRetirementParticipant,
 } from './backend-retirement.mjs';
-import { acquireLocalMetadataOwnerLease, assertLegacyLocalMetadataStartup } from './local-metadata-owner-lease.mjs';
-import {
-  loadUiUpgradeEnvironment,
-  prepareUiUpgrade,
-  uiPreparationAvailable,
-  rememberManualControlRoot,
-  initializeNewLocalStorage,
-} from './local-upgrade-ui.mjs';
 
 const API_ENTRYPOINT = '/opt/rivet/api-entrypoint.sh';
 const EXECUTOR_ENTRYPOINT = '/opt/rivet/executor-entrypoint.sh';
@@ -48,18 +40,13 @@ export function childEnvironments(env = process.env) {
   if (new Set([apiPort, executorPort, Number(env.RIVET_BACKEND_HEALTH_PORT)]).size !== 3) {
     throw new Error('Backend API, executor, and health ports must be distinct.');
   }
-  const topology = env.RIVET_DEPLOYMENT_TOPOLOGY || 'single-host';
-  if (topology === 'replicated') {
-    if (env.RIVET_RUNTIME_CONFIG_PROTOCOL !== '1') {
-      throw new Error('The combined replicated backend requires runtime configuration protocol 1.');
-    }
-    const expectedConfigUrl = `http://127.0.0.1:${apiPort}/internal/executor-runtime-config`;
-    if (env.RIVET_EXECUTOR_RUNTIME_CONFIG_URL !== expectedConfigUrl) {
-      throw new Error('The executor runtime configuration URL must target the co-located API loopback endpoint.');
-    }
-  } else if (topology !== 'single-host' || env.RIVET_EXECUTOR_RUNTIME_CONFIG_URL) {
-    throw new Error('The single-host backend must use local executor settings without a runtime configuration URL.');
-  }
+  const topology = env.RIVET_DEPLOYMENT_TOPOLOGY;
+  if (topology !== 'replicated')
+    throw new Error('Rivet Server requires a PostgreSQL/S3 managed deployment, including local development.');
+  if (env.RIVET_RUNTIME_CONFIG_PROTOCOL !== '1')
+    throw new Error('The combined replicated backend requires runtime configuration protocol 1.');
+  if (env.RIVET_EXECUTOR_RUNTIME_CONFIG_URL !== `http://127.0.0.1:${apiPort}/internal/executor-runtime-config`)
+    throw new Error('The executor runtime configuration URL must target the co-located API loopback endpoint.');
 
   const api = { ...env, PORT: String(apiPort), RIVET_RUNTIME_PROCESS_ROLE: 'api' };
   const executor = {
@@ -68,19 +55,13 @@ export function childEnvironments(env = process.env) {
     RIVET_EXECUTOR_PORT: String(executorPort),
     RIVET_EXECUTOR_HOST: '0.0.0.0',
     RIVET_RUNTIME_PROCESS_ROLE: 'executor',
+    RIVET_RUNTIME_CONFIG_PROTOCOL: '1',
+    RIVET_EXECUTOR_RUNTIME_CONFIG_URL: `http://127.0.0.1:${apiPort}/internal/executor-runtime-config`,
     RIVET_APP_DATA_ROOT: '/home/rivet/.local/share/com.valerypopoff.rivet2',
   };
-  if (topology === 'replicated') {
-    executor.RIVET_RUNTIME_LIBRARIES_REPLICA_TIER = 'editor';
-    delete executor.RIVET_LLM_PROFILE_HEALTH_API_URL;
-    delete executor.RIVET_EXECUTION_ENVIRONMENT_API_URL;
-  } else {
-    api.RIVET_VM_MIGRATION_EDITOR_CONTROL = '1';
-    delete executor.RIVET_RUNTIME_LIBRARIES_REPLICA_TIER;
-    executor.RIVET_VM_MIGRATION_CONTROL_ROOT = env.RIVET_APP_DATA_ROOT || '/data/rivet-app';
-    executor.RIVET_LLM_PROFILE_HEALTH_API_URL = `http://127.0.0.1:${apiPort}/api/workflows/llm-profile-health`;
-    executor.RIVET_EXECUTION_ENVIRONMENT_API_URL = `http://127.0.0.1:${apiPort}/api/workflows/execution-environment`;
-  }
+  executor.RIVET_RUNTIME_LIBRARIES_REPLICA_TIER = 'editor';
+  delete executor.RIVET_LLM_PROFILE_HEALTH_API_URL;
+  delete executor.RIVET_EXECUTION_ENVIRONMENT_API_URL;
   delete executor.RIVET_API_PROFILE;
   delete executor.RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN;
   delete executor.RIVET_LOCAL_METADATA_UI_PREPARE_AVAILABLE;
@@ -105,7 +86,6 @@ export async function startBackendSupervisor({
   const config = childEnvironments(env);
   const apiOnly = env.RIVET_HA_API_ONLY === '1';
   const overlap = env.RIVET_HA_CONTROL_PLANE_MODE === 'singleton-overlap' && !apiOnly;
-  const uiControl = (env.RIVET_DEPLOYMENT_TOPOLOGY || 'single-host') === 'single-host';
   const controlToken = randomBytes(32).toString('hex');
   const retirementEnabled = env.RIVET_ROLLING_RETIREMENT_PROTOCOL === '1';
   const incarnation = randomUUID();
@@ -132,58 +112,13 @@ export async function startBackendSupervisor({
     config.executor.RIVET_PROCESS_INCARNATION = incarnation;
   }
   delete config.executor.RIVET_ROLLING_RETIREMENT_TOKEN;
-  const canPrepare = uiControl && uiPreparationAvailable(env);
-  if (uiControl) {
-    config.api.RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN = controlToken;
-    config.api.RIVET_LOCAL_METADATA_UI_PREPARE_AVAILABLE = canPrepare ? '1' : '0';
-    config.api.RIVET_LOCAL_METADATA_UI_RESTART_AVAILABLE = '1';
-  }
-  if (!uiControl && env.RIVET_LEGACY_RESTORE_ENABLED === '1')
-    config.api.RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN = controlToken;
-  let localMetadataLease;
-  if (env.RIVET_LOCAL_METADATA_CONTROL_ROOT) {
-    if ((env.RIVET_DEPLOYMENT_TOPOLOGY || 'single-host') !== 'single-host')
-      throw new Error('Local metadata ownership is supported only on a single host.');
-    localMetadataLease = acquireLocalMetadataOwnerLease(env.RIVET_LOCAL_METADATA_CONTROL_ROOT);
-    try {
-      const selection = assertLegacyLocalMetadataStartup(
-        env.RIVET_LOCAL_METADATA_CONTROL_ROOT,
-        env.RIVET_APP_DATA_ROOT || '/data/rivet-app',
-        { allowSqlite: true },
-      );
-      rememberManualControlRoot(env);
-      for (const child of [config.api, config.executor]) {
-        child.RIVET_LOCAL_METADATA_SUPERVISED = '1';
-        child.RIVET_LOCAL_METADATA_BOOT_GENERATION = selection.generationId;
-        child.RIVET_LOCAL_METADATA_BOOT_REVISION = String(selection.revision);
-      }
-      if (selection.generationId) {
-        config.executor.RIVET_EXECUTOR_RUNTIME_CONFIG_URL = `http://127.0.0.1:${config.apiPort}/internal/executor-runtime-config`;
-        config.executor.RIVET_RUNTIME_CONFIG_PROTOCOL = '2';
-        config.executor.RIVET_RUNTIME_LIBRARIES_ROOT = path.join(
-          env.RIVET_LOCAL_METADATA_CONTROL_ROOT,
-          'generations',
-          selection.generationId,
-          'runtime-cache',
-        );
-        config.executor.RIVET_CODE_RUNNER_REQUIRE_ROOT = path.join(
-          config.executor.RIVET_RUNTIME_LIBRARIES_ROOT,
-          'current',
-          'node_modules',
-        );
-      }
-    } catch (error) {
-      localMetadataLease.release();
-      throw error;
-    }
-  }
+  if (env.RIVET_LEGACY_RESTORE_ENABLED === '1') config.api.RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN = controlToken;
   if (
     !Number.isFinite(apiStartupTimeoutMs) ||
     apiStartupTimeoutMs < 1_000 ||
     !Number.isFinite(shutdownTimeoutMs) ||
     shutdownTimeoutMs < 1_000
   ) {
-    localMetadataLease?.release();
     throw new Error('Backend startup and shutdown timeouts must be positive durations.');
   }
   let api;
@@ -272,16 +207,12 @@ export async function startBackendSupervisor({
   }
 
   const health = createServer(async (request, response) => {
-    if (
-      request.url === '/local-upgrade/prepare' ||
-      request.url === '/local-upgrade/restart' ||
-      request.url === '/legacy-restore/restart'
-    ) {
+    if (request.url === '/legacy-restore/restart') {
       const restoreRestart = request.url === '/legacy-restore/restart' && env.RIVET_LEGACY_RESTORE_ENABLED === '1';
       const supplied = Buffer.from(String(request.headers['x-rivet-supervisor-token'] || ''));
       const expected = Buffer.from(controlToken);
       if (
-        (!uiControl && !restoreRestart) ||
+        !restoreRestart ||
         request.method !== 'POST' ||
         request.headers.origin ||
         !['127.0.0.1', '::ffff:127.0.0.1', '::1'].includes(request.socket.remoteAddress) ||
@@ -291,11 +222,11 @@ export async function startBackendSupervisor({
         response.writeHead(403).end();
         return;
       }
-      if (stopping || requestedAction || (request.url.endsWith('/prepare') && !canPrepare)) {
+      if (stopping || requestedAction) {
         response.writeHead(409).end();
         return;
       }
-      requestedAction = request.url.endsWith('/prepare') ? 'prepare' : 'restart';
+      requestedAction = 'restart';
       restoreRestartRequested = restoreRestart;
       response.writeHead(202, { 'Cache-Control': 'no-store' }).end();
       // Let the API forward its acknowledgement before graceful shutdown.
@@ -407,7 +338,6 @@ export async function startBackendSupervisor({
   } catch (error) {
     if (retirementControl?.listening) retirementControl.close();
     health.close();
-    localMetadataLease?.release();
     throw error;
   }
 
@@ -433,7 +363,6 @@ export async function startBackendSupervisor({
       housekeeping?.stop({ restoreRestart: restoreRestartRequested }),
     ])
       .then(() => {
-        localMetadataLease?.release();
         finish(exitCode);
       })
       .catch((error) =>
@@ -623,69 +552,25 @@ export async function startBackendSupervisor({
   };
 }
 
-/** Restart both children in-process, including fresh journal selection and
- * owner lease. Never require Docker socket access or restart web/proxy. */
+/** A verified restore may request a complete consumer restart. */
 export async function runBackendSupervisor(options = {}) {
-  const originalEnv = options.env || process.env;
   const signals = options.signalSource || process;
-  const setupCancellation = new AbortController();
-  const setupOptions = {
-    signal: setupCancellation.signal,
-    shutdownTimeoutMs: options.shutdownTimeoutMs ?? Number(originalEnv.RIVET_BACKEND_SHUTDOWN_TIMEOUT_MS ?? 130_000),
-  };
   let stopped = false;
   const onSignal = () => {
     stopped = true;
-    setupCancellation.abort();
   };
   signals.on('SIGINT', onSignal);
   signals.on('SIGTERM', onSignal);
-  let uiVolumeLease;
   try {
-    let env = loadUiUpgradeEnvironment(originalEnv);
-    // Fence concurrent supported backends even before first UI opt-in. Keep
-    // this reserved-volume lease across child restarts and offline setup.
-    if (
-      originalEnv.RIVET_DEPLOYMENT_TOPOLOGY !== 'replicated' &&
-      originalEnv.RIVET_LOCAL_METADATA_UI_ROOT &&
-      (!env.RIVET_LOCAL_METADATA_CONTROL_ROOT ||
-        path.resolve(env.RIVET_LOCAL_METADATA_CONTROL_ROOT) !== path.resolve(originalEnv.RIVET_LOCAL_METADATA_UI_ROOT))
-    )
-      uiVolumeLease = acquireLocalMetadataOwnerLease(originalEnv.RIVET_LOCAL_METADATA_UI_ROOT);
-    env = await initializeNewLocalStorage(
-      originalEnv,
-      options.localStorageInitializeCommand || [
-        process.execPath,
-        '/app/packages/studio-server-api/dist/studio-server-api/src/scripts/local-metadata-control.js',
-        '--initialize-empty',
-      ],
-      setupOptions,
-    );
     while (!stopped) {
-      const supervisor = await startBackendSupervisor({ ...options, env });
-      // A signal can arrive while the health listener is opening, before the
-      // child supervisor has installed its own signal handlers.
+      const supervisor = await startBackendSupervisor(options);
+      // A signal may arrive before the child supervisor installs its handlers.
       if (stopped) await supervisor.stop();
       const code = await supervisor.completed;
       if (stopped || code !== 0 || !supervisor.requestedAction) return code;
-      if (supervisor.requestedAction === 'prepare') {
-        env = await prepareUiUpgrade(
-          originalEnv,
-          options.localUpgradeProvisionCommand || [
-            process.execPath,
-            '/app/packages/studio-server-api/dist/studio-server-api/src/scripts/local-metadata-control.js',
-            '--provision',
-          ],
-          setupOptions,
-        );
-      }
     }
     return 0;
-  } catch (error) {
-    if (error === setupCancellation.signal.reason && stopped) return 0;
-    throw error;
   } finally {
-    uiVolumeLease?.release();
     signals.off('SIGINT', onSignal);
     signals.off('SIGTERM', onSignal);
   }

@@ -214,6 +214,21 @@ test('real S3 transport preserves compressed bytes and signatures without changi
   assert.ok(f.requests.slice(start).every((request) => request.encoding === 'gzip'));
 });
 
+test('publication reads honor decoded and legacy byte budgets without changing ordinary reads', async (t) => {
+  const f = await fixture(t);
+  const text = 'library definition 🦊'.repeat(10);
+  const bytes = Buffer.byteLength(text);
+  const artifact = await prepareManagedTextArtifact('workflow/revision.rivet-project', text, true);
+  await f.store.putArtifact(artifact.descriptor, artifact.bytes);
+  const requests = f.requests.length;
+  await assert.rejects(f.store.getText(artifact.descriptor.key, { maxBytes: bytes - 1 }), /size budget/);
+  assert.equal(f.requests.length, requests, 'Reject oversized descriptors before downloading.');
+  assert.equal(await f.store.getText(artifact.descriptor.key, { maxBytes: bytes }), text);
+  await f.store.putText('legacy-budget', text);
+  await assert.rejects(f.store.getText('legacy-budget', { maxBytes: bytes - 1 }), /size|budget/);
+  assert.equal(await f.store.getText('legacy-budget'), text);
+});
+
 test('bucket listing GETs do not opt into response compression', async (t) => {
   const f = await fixture(t);
   assert.deepEqual(await f.store.listPage({ pageSize: 100 }), { objects: [] });

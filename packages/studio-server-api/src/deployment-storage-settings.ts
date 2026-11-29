@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { getLocalMetadataServingSelection } from './local-metadata/serving-selection.js';
 
 import type {
   AppSettingsSource,
@@ -10,15 +9,14 @@ import type {
   DeploymentStorageSettingsDraft,
 } from '../../studio-server-shared/app-settings-types.js';
 import { normalizeBoundedText, normalizeStrictEnumSetting, toSettingsRecord } from './app-settings/schema.js';
-import { getAppSettingsBackendKind, VersionedSettingsRepository } from './app-settings/settings-repository.js';
-import { writeJsonSettingsFile } from './settings-file-writer.js';
-import { getAppDataRoot } from './security.js';
+import { VersionedSettingsRepository } from './app-settings/settings-repository.js';
 import {
   buildLegacyStorageUrl,
   parseLegacyStorageUrl,
   validateObjectStorageLocation,
   type ObjectStorageLocation,
 } from './object-storage-location.js';
+import { getAppDataRoot } from './security.js';
 import { badRequest } from './utils/httpError.js';
 
 export const DEPLOYMENT_STORAGE_SETTINGS_RELATIVE_PATH = path.join('settings', 'deployment-storage.json');
@@ -82,7 +80,7 @@ function getNextDatabaseSslMode(
 
 function getDefaultSettings(source: AppSettingsSource = 'default'): DeploymentStorageRuntimeSettings {
   return {
-    storageMode: 'filesystem',
+    storageMode: 'managed',
     artifactsHostPath: '../',
     databaseMode: 'local-docker',
     databaseSslMode: 'disable',
@@ -315,12 +313,15 @@ function normalizeSettings(
   return settings;
 }
 
+/** Legacy files used filesystem as their implicit mode. This parser is for offline import only. */
+export function parseLegacyDeploymentStorageSettingsForMigration(
+  stored: Record<string, unknown>,
+): DeploymentStorageRuntimeSettings {
+  return normalizeSettings(stored, { ...getDefaultSettings(), storageMode: 'filesystem' });
+}
+
 function storageModeChangeBlockedReason(settings: DeploymentStorageRuntimeSettings): string {
-  if (getLocalMetadataServingSelection())
-    return 'This installation uses local SQLite metadata. Changing backend requires a separate verified managed migration, not a Storage-tab toggle.';
-  return settings.storageMode === 'filesystem'
-    ? 'Complete the local files-to-SQLite migration in the "Local storage upgrade" tab first. Switching to S3 + PostgreSQL requires a separate verified operator migration; a Storage-tab toggle does not transfer data.'
-    : 'Changing from S3 + PostgreSQL to local storage requires a separate verified operator migration; a Storage-tab toggle does not transfer data.';
+  return 'Rivet Server requires PostgreSQL and S3-compatible object storage. Connection changes require a verified operator migration and restart.';
 }
 
 function toPublicSettings(settings: DeploymentStorageRuntimeSettings): DeploymentStorageSettings {
@@ -361,7 +362,6 @@ export const deploymentStorageSettingsRepository = new VersionedSettingsReposito
   getPath: getDeploymentStorageSettingsPath,
   getDefault: getDefaultSettings,
   getManagedBootstrap: () => {
-    if (process.env.RIVET_DEPLOYMENT_TOPOLOGY !== 'replicated') return undefined;
     if (process.env.RIVET_DEPLOYMENT_STORAGE_SEED_MISSING !== '1') {
       throw new Error(
         'The authoritative deployment-storage settings row is missing. Run the deployment migration task before serving.',
@@ -387,21 +387,6 @@ export const deploymentStorageSettingsRepository = new VersionedSettingsReposito
     updatedAt: settings.updatedAt,
   }),
 });
-
-export async function projectDeploymentStorageSettings(): Promise<void> {
-  if (getAppSettingsBackendKind() !== 'postgres' || process.env.RIVET_DEPLOYMENT_TOPOLOGY === 'replicated') {
-    return;
-  }
-  const settings = deploymentStorageSettingsRepository.readSync().value;
-  await writeJsonSettingsFile(
-    getDeploymentStorageSettingsPath(),
-    {
-      version: 1,
-      ...deploymentStorageSettingsRepository.descriptor.serialize(settings),
-    },
-    0o600,
-  );
-}
 
 export function readDeploymentStorageRuntimeSettingsSync(): DeploymentStorageRuntimeSettings {
   return deploymentStorageSettingsRepository.readSync().value;
@@ -451,9 +436,3 @@ export async function writeDeploymentStorageSettings(
   }, expectedRevision);
   return toPublicSettings(saved.value);
 }
-
-deploymentStorageSettingsRepository.subscribe(() => {
-  void projectDeploymentStorageSettings().catch((error) => {
-    console.error('[deployment-storage] Failed to refresh the pod-local settings projection:', error);
-  });
-});

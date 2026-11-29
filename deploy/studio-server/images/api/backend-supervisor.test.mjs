@@ -12,35 +12,13 @@ import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 
 import { childEnvironments, startBackendSupervisor, runBackendSupervisor } from './backend-supervisor.mjs';
-import { acquireLocalMetadataOwnerLease } from './local-metadata-owner-lease.mjs';
 import { devBackendSupervisorOptions } from '../../scripts/dev-backend-supervisor.mjs';
 import { requestBackendRetirement, retireBackend } from './retire-backend.mjs';
 import { unusedLoopbackPorts } from './fixtures/loopback-ports.mjs';
 import { executionPolicySampleCommand } from '../../scripts/lib/execution-autoscaler-kubernetes.mjs';
 import { admissionPolicySample } from '../../scripts/lib/execution-autoscaler-admission.mjs';
 
-// test-style: fixture-read: reads only writer PID/configuration records generated in owned temporary fixtures.
-
-test('development first start and legacy preparation use the same current-source control command', () => {
-  const options = devBackendSupervisorOptions('/fixture-workspace', { NODE_OPTIONS: '--enable-source-maps' });
-  const control = [
-    process.execPath,
-    '--import',
-    '/fixture-workspace/node_modules/tsx/dist/loader.mjs',
-    '/fixture-workspace/packages/studio-server-api/src/scripts/local-metadata-control.ts',
-  ];
-  assert.deepEqual(options.localStorageInitializeCommand, [...control, '--initialize-empty']);
-  assert.deepEqual(options.localUpgradeProvisionCommand, [...control, '--provision']);
-  assert.equal(options.executorCwd, '/fixture-workspace');
-  assert.equal(
-    options.apiEnvOverrides.NODE_OPTIONS,
-    '--enable-source-maps --import=/fixture-workspace/packages/studio-server-bootstrap/bootstrap.mjs',
-  );
-  assert.deepEqual(options.executorEnvOverrides, {
-    NODE_OPTIONS: '',
-    RIVET_EXECUTOR_CHILD_NODE_OPTIONS: options.apiEnvOverrides.NODE_OPTIONS,
-  });
-});
+// test-style: fixture-read: reads only PID/configuration records generated in owned temporary fixtures.
 
 test(
   'pod-local retirement socket is private, incarnation fenced and removed on supervisor close',
@@ -235,187 +213,6 @@ test(
   },
 );
 
-test('failed automatic first start never launches serving children and releases its owner lease', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'rivet-first-start-fence-'));
-  const marker = join(root, 'child-started');
-  const env = {
-    ...process.env,
-    RIVET_DEPLOYMENT_TOPOLOGY: 'single-host',
-    RIVET_WORKFLOW_STORAGE_BACKEND: 'filesystem',
-    RIVET_DEPLOYMENT_STORAGE_MODE: '',
-    RIVET_LOCAL_METADATA_CONTROL_ROOT: '',
-    RIVET_LOCAL_METADATA_ENCRYPTION_KEY: '',
-    RIVET_LOCAL_METADATA_UI_ROOT: join(root, 'control'),
-    RIVET_APP_DATA_ROOT: join(root, 'app-data'),
-    RIVET_WORKFLOWS_ROOT: join(root, 'workflows'),
-    RIVET_WORKFLOW_RECORDINGS_ROOT: join(root, 'recordings'),
-    RIVET_RUNTIME_LIBRARIES_ROOT: join(root, 'libraries'),
-  };
-  try {
-    for (const directory of ['control', 'app-data', 'workflows', 'recordings', 'libraries'])
-      await mkdir(join(root, directory));
-    const childCommand = [
-      process.execPath,
-      '-e',
-      'require("node:fs").writeFileSync(process.argv[1], "started"); process.exit(99)',
-      marker,
-    ];
-    await assert.rejects(
-      runBackendSupervisor({
-        env,
-        signalSource: new EventEmitter(),
-        localStorageInitializeCommand: [process.execPath, '-e', 'process.exit(1)'],
-        apiCommand: childCommand,
-        executorCommand: childCommand,
-      }),
-      /provisioning failed/,
-    );
-    await assert.rejects(access(marker), { code: 'ENOENT' });
-    await writeFile(join(env.RIVET_LOCAL_METADATA_UI_ROOT, 'unexpected-entry'), 'retained');
-    await assert.rejects(
-      runBackendSupervisor({
-        env,
-        signalSource: new EventEmitter(),
-        localStorageInitializeCommand: [process.execPath, '-e', 'process.exit(0)'],
-        apiCommand: childCommand,
-        executorCommand: childCommand,
-      }),
-      /fresh or owned/,
-    );
-    await assert.rejects(access(marker), { code: 'ENOENT' });
-    const lease = acquireLocalMetadataOwnerLease(env.RIVET_LOCAL_METADATA_UI_ROOT);
-    lease.release();
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test(
-  'shutdown during first start closes the offline writer before releasing ownership',
-  { timeout: 15_000 },
-  async () => {
-    const root = await mkdtemp(join(tmpdir(), 'rivet-first-start-stop-'));
-    const env = {
-      ...process.env,
-      RIVET_DEPLOYMENT_TOPOLOGY: 'single-host',
-      RIVET_WORKFLOW_STORAGE_BACKEND: 'filesystem',
-      RIVET_DEPLOYMENT_STORAGE_MODE: '',
-      RIVET_LOCAL_METADATA_CONTROL_ROOT: '',
-      RIVET_LOCAL_METADATA_UI_ROOT: join(root, 'control'),
-      RIVET_APP_DATA_ROOT: join(root, 'app-data'),
-      RIVET_WORKFLOWS_ROOT: join(root, 'workflows'),
-      RIVET_WORKFLOW_RECORDINGS_ROOT: join(root, 'recordings'),
-      RIVET_RUNTIME_LIBRARIES_ROOT: join(root, 'libraries'),
-    };
-    const signals = new EventEmitter();
-    const pidFile = join(root, 'writer-pid');
-    let pending;
-    try {
-      for (const directory of ['control', 'app-data', 'workflows', 'recordings', 'libraries'])
-        await mkdir(join(root, directory));
-      pending = runBackendSupervisor({
-        env,
-        signalSource: signals,
-        shutdownTimeoutMs: 1000,
-        localStorageInitializeCommand: [
-          process.execPath,
-          '-e',
-          `
-        process.on('SIGTERM', () => {});
-        require('node:fs').writeFileSync(process.argv[1], String(process.pid));
-        setTimeout(() => process.exit(0), 5000);
-      `,
-          pidFile,
-        ],
-      });
-      const deadline = Date.now() + 5000;
-      let pid;
-      while (!pid) {
-        try {
-          pid = Number(await readFile(pidFile, 'utf8'));
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
-        assert.ok(Date.now() < deadline, 'offline writer did not start');
-        if (!pid) await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-      assert.throws(() => acquireLocalMetadataOwnerLease(env.RIVET_LOCAL_METADATA_UI_ROOT));
-      signals.emit('SIGTERM');
-      assert.equal(await pending, 0);
-      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-      const lease = acquireLocalMetadataOwnerLease(env.RIVET_LOCAL_METADATA_UI_ROOT);
-      lease.release();
-      assert.equal(signals.listenerCount('SIGTERM'), 0);
-      const configuration = JSON.parse(
-        await readFile(join(env.RIVET_LOCAL_METADATA_UI_ROOT, 'ui-managed', 'ui-configuration.json'), 'utf8'),
-      );
-      assert.equal(configuration.phase, 'initializing');
-    } finally {
-      signals.emit('SIGTERM');
-      await pending;
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);
-
-test(
-  'single-host dotenv cannot replace supervisor-owned selection or private UI capabilities',
-  { skip: process.platform === 'win32' },
-  async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'rivet-ui-dotenv-'));
-    const names = [
-      'RIVET_LOCAL_METADATA_CONTROL_ROOT',
-      'RIVET_LOCAL_METADATA_ENCRYPTION_KEY',
-      'RIVET_LOCAL_METADATA_UPGRADE_ENABLED',
-      'RIVET_LOCAL_METADATA_SUPERVISED',
-      'RIVET_LOCAL_METADATA_BOOT_GENERATION',
-      'RIVET_LOCAL_METADATA_BOOT_REVISION',
-      'RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN',
-      'RIVET_LOCAL_METADATA_UI_PREPARE_AVAILABLE',
-      'RIVET_LOCAL_METADATA_UI_RESTART_AVAILABLE',
-      'RIVET_ROLLING_RETIREMENT_PROTOCOL',
-      'RIVET_ROLLING_RETIREMENT_TOKEN',
-      'RIVET_PROCESS_INCARNATION',
-      'RIVET_HA_PROTOCOL',
-      'RIVET_POD_NAME',
-      'RIVET_HA_HEADLESS_SERVICE',
-      'RIVET_HA_BACKEND_NAME',
-      'RIVET_BACKEND_API_PORT',
-      'RIVET_BACKEND_EXECUTOR_PORT',
-    ];
-    const selection = Object.fromEntries(names.map((name) => [name, `fixture-${name}`]));
-    selection.RIVET_LOCAL_METADATA_UI_RESTART_AVAILABLE = '1';
-    const dotenv = join(dir, 'fixture.env');
-    try {
-      await writeFile(
-        dotenv,
-        `RIVET_DEPLOYMENT_TOPOLOGY=replicated\n${names.map((name) => `${name}=stale`).join('\n')}\n`,
-      );
-      const script =
-        '. "$1"; load_optional_dotenv_preserving_deployment_storage "$2"; "$3" -e \'console.log(JSON.stringify(Object.fromEntries(JSON.parse(process.argv[1]).map(k=>[k,process.env[k]]))))\' "$4"';
-      const output = execFileSync(
-        'sh',
-        [
-          '-c',
-          script,
-          'fixture',
-          fileURLToPath(new URL('../lib/load-env.sh', import.meta.url)),
-          dotenv,
-          process.execPath,
-          JSON.stringify([...names, 'RIVET_DEPLOYMENT_TOPOLOGY']),
-        ],
-        {
-          env: { ...process.env, ...selection, RIVET_DEPLOYMENT_TOPOLOGY: 'single-host' },
-          encoding: 'utf8',
-        },
-      );
-      assert.deepEqual(JSON.parse(output), { ...selection, RIVET_DEPLOYMENT_TOPOLOGY: 'single-host' });
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  },
-);
-
 test(
   'replicated dotenv cannot reopen release admission or retarget schema-reader inventory',
   { skip: process.platform === 'win32' },
@@ -567,84 +364,6 @@ async function waitForHealthStatus(port, status) {
   throw new Error(`Combined backend readiness did not become ${status}.`);
 }
 
-test('UI restart is private, stops both children and reloads the journal with a fresh capability', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'rivet-ui-restart-'));
-  legacyTransitionFixture(dir);
-  const apiScript = join(dir, 'api.mjs'),
-    executorScript = join(dir, 'executor.mjs');
-  await writeFile(
-    apiScript,
-    `import {createServer} from 'node:http';
-    const s=createServer((q,r)=>r.end(JSON.stringify({token:process.env.RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN, revision:process.env.RIVET_LOCAL_METADATA_BOOT_REVISION,pid:process.pid})));
-    s.listen(Number(process.env.PORT),'127.0.0.1'); process.on('SIGTERM',()=>s.close(()=>process.exit(0)));`,
-  );
-  await writeFile(
-    executorScript,
-    `import {createServer} from 'node:net';
-    if(process.env.RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN)process.exit(9);
-    const s=createServer(s=>s.end());s.listen(Number(process.env.PORT),'127.0.0.1',()=>process.send({type:'rivet-executor-ready'}));
-    process.on('SIGTERM',()=>s.close(()=>process.exit(0)));`,
-  );
-  const allocated = await ports();
-  const env = {
-    ...environment(allocated),
-    RIVET_DEPLOYMENT_TOPOLOGY: 'single-host',
-    RIVET_EXECUTOR_RUNTIME_CONFIG_URL: '',
-    RIVET_LOCAL_METADATA_CONTROL_ROOT: dir,
-    RIVET_APP_DATA_ROOT: dir,
-  };
-  const signals = new EventEmitter();
-  const completed = runBackendSupervisor({
-    env,
-    apiCommand: [process.execPath, apiScript],
-    executorCommand: [process.execPath, executorScript],
-    executorCwd: dir,
-    signalSource: signals,
-    apiStartupTimeoutMs: 5000,
-    shutdownTimeoutMs: 1000,
-  });
-  try {
-    await waitForReady(allocated.healthPort);
-    const old = await (await fetch(`http://127.0.0.1:${allocated.apiPort}`)).json();
-    const url = `http://127.0.0.1:${allocated.healthPort}/local-upgrade/restart`;
-    assert.equal((await fetch(url, { method: 'POST' })).status, 403);
-    assert.equal(
-      (
-        await fetch(url, {
-          method: 'POST',
-          headers: { 'X-Rivet-Supervisor-Token': old.token, Origin: 'http://evil.test' },
-        })
-      ).status,
-      403,
-    );
-    const db = new DatabaseSync(join(dir, 'transition.sqlite'));
-    db.exec('UPDATE transition_state SET revision = 2');
-    db.close();
-    assert.equal(
-      (await fetch(url, { method: 'POST', headers: { 'X-Rivet-Supervisor-Token': old.token } })).status,
-      202,
-    );
-    assert.equal(
-      (await fetch(url, { method: 'POST', headers: { 'X-Rivet-Supervisor-Token': old.token } })).status,
-      409,
-    );
-    await waitForHealthStatus(allocated.healthPort, 503);
-    await waitForReady(allocated.healthPort);
-    const next = await (await fetch(`http://127.0.0.1:${allocated.apiPort}`)).json();
-    assert.equal(next.revision, '2');
-    assert.notEqual(next.pid, old.pid);
-    assert.notEqual(next.token, old.token);
-    assert.equal(
-      (await fetch(url, { method: 'POST', headers: { 'X-Rivet-Supervisor-Token': old.token } })).status,
-      403,
-    );
-  } finally {
-    signals.emit('SIGTERM');
-    assert.equal(await completed, 0);
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test('combined backend keeps the child environments and loopback configuration separate', async () => {
   const env = environment(await ports());
   const children = childEnvironments(env);
@@ -674,114 +393,8 @@ test('combined backend keeps the child environments and loopback configuration s
   assert.throws(() => childEnvironments({ ...env, RIVET_RUNTIME_CONFIG_PROTOCOL: '0' }), /protocol 1/);
   assert.throws(
     () => childEnvironments({ ...env, RIVET_DEPLOYMENT_TOPOLOGY: 'single-host' }),
-    /local executor settings/,
+    /PostgreSQL.S3 managed deployment/,
   );
-});
-
-test('single-host backend keeps local executor configuration and shares only the loopback API', async () => {
-  const { apiPort, executorPort, healthPort } = await ports();
-  const env = {
-    ...process.env,
-    RIVET_DEPLOYMENT_TOPOLOGY: 'single-host',
-    RIVET_BACKEND_API_PORT: String(apiPort),
-    RIVET_BACKEND_EXECUTOR_PORT: String(executorPort),
-    RIVET_BACKEND_HEALTH_PORT: String(healthPort),
-    RIVET_APP_DATA_ROOT: '/data/rivet-app',
-  };
-  delete env.RIVET_EXECUTOR_RUNTIME_CONFIG_URL;
-  const children = childEnvironments(env);
-  assert.equal(children.api.PORT, String(apiPort));
-  assert.equal(children.api.RIVET_VM_MIGRATION_EDITOR_CONTROL, '1');
-  assert.equal(children.executor.PORT, String(executorPort));
-  assert.equal(children.executor.RIVET_VM_MIGRATION_CONTROL_ROOT, '/data/rivet-app');
-  assert.equal(children.executor.RIVET_EXECUTOR_RUNTIME_CONFIG_URL, undefined);
-  assert.equal(children.executor.RIVET_RUNTIME_LIBRARIES_REPLICA_TIER, undefined);
-  assert.equal(
-    children.executor.RIVET_LLM_PROFILE_HEALTH_API_URL,
-    `http://127.0.0.1:${apiPort}/api/workflows/llm-profile-health`,
-  );
-  assert.equal(
-    children.executor.RIVET_EXECUTION_ENVIRONMENT_API_URL,
-    `http://127.0.0.1:${apiPort}/api/workflows/execution-environment`,
-  );
-  assert.throws(
-    () =>
-      childEnvironments({
-        ...env,
-        RIVET_EXECUTOR_RUNTIME_CONFIG_URL: 'http://127.0.0.1:80/internal/executor-runtime-config',
-      }),
-    /local executor settings/,
-  );
-});
-
-test('single-host supervisor keeps its metadata owner lease until both children stop', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'rivet-backend-owner-'));
-  legacyTransitionFixture(dir);
-  const env = {
-    ...environment(await ports()),
-    RIVET_DEPLOYMENT_TOPOLOGY: 'single-host',
-    RIVET_APP_DATA_ROOT: dir,
-    RIVET_LOCAL_METADATA_CONTROL_ROOT: dir,
-  };
-  delete env.RIVET_EXECUTOR_RUNTIME_CONFIG_URL;
-  const apiScript = join(dir, 'api.mjs');
-  const executorScript = join(dir, 'executor.mjs');
-  await writeFile(
-    apiScript,
-    `import {createServer} from 'node:http';
-    const server = createServer((_request, response) => response.writeHead(200).end());
-    server.listen(Number(process.env.PORT), '127.0.0.1');
-    process.on('SIGTERM', () => server.close(() => process.exit(0)));`,
-  );
-  await writeFile(
-    executorScript,
-    `import {createServer} from 'node:net';
-    const server = createServer(socket => socket.end());
-    server.listen(Number(process.env.PORT), '127.0.0.1', () => process.send?.({type:'rivet-executor-ready'}));
-    process.on('SIGTERM', () => server.close(() => process.exit(0)));`,
-  );
-  let supervisor;
-  try {
-    supervisor = await startBackendSupervisor({
-      env,
-      apiCommand: [process.execPath, apiScript],
-      executorCommand: [process.execPath, executorScript],
-      executorCwd: dir,
-      apiStartupTimeoutMs: 5_000,
-      shutdownTimeoutMs: 1_000,
-    });
-    await waitForReady(Number(env.RIVET_BACKEND_HEALTH_PORT));
-    assert.throws(() => acquireLocalMetadataOwnerLease(dir), /Another backend/);
-    await supervisor.stop();
-    const lease = acquireLocalMetadataOwnerLease(dir, { requireExisting: true });
-    lease.release();
-  } finally {
-    await supervisor?.stop();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('supervisor releases the owner lease when its health listener fails before child launch', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'rivet-backend-owner-listener-'));
-  legacyTransitionFixture(dir);
-  const listener = createServer();
-  await new Promise((resolve) => listener.listen(0, '0.0.0.0', resolve));
-  const env = {
-    ...environment(await ports()),
-    RIVET_DEPLOYMENT_TOPOLOGY: 'single-host',
-    RIVET_LOCAL_METADATA_CONTROL_ROOT: dir,
-    RIVET_APP_DATA_ROOT: dir,
-    RIVET_BACKEND_HEALTH_PORT: String(listener.address().port),
-  };
-  delete env.RIVET_EXECUTOR_RUNTIME_CONFIG_URL;
-  try {
-    await assert.rejects(startBackendSupervisor({ env }), { code: 'EADDRINUSE' });
-    const lease = acquireLocalMetadataOwnerLease(dir, { requireExisting: true });
-    lease.release();
-  } finally {
-    await new Promise((resolve) => listener.close(resolve));
-    await rm(dir, { recursive: true, force: true });
-  }
 });
 
 test('combined backend becomes ready only after both children and exits when the executor fails', async () => {
@@ -1025,4 +638,13 @@ test('managed restore keeps control ready without an executor, warms consumers a
     if (supervisor) await supervisor.stop();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('development supervisor has no retired provisioning or upgrade commands', () => {
+  const options = devBackendSupervisorOptions('/fixture-workspace', { NODE_OPTIONS: '--enable-source-maps' });
+  assert.equal(options.localStorageInitializeCommand, undefined);
+  assert.equal(options.localUpgradeProvisionCommand, undefined);
+  assert.equal(options.executorCwd, '/fixture-workspace');
+  assert.match(options.apiEnvOverrides.NODE_OPTIONS, /bootstrap.mjs/);
+  assert.equal(options.executorEnvOverrides.RIVET_EXECUTOR_CHILD_NODE_OPTIONS, options.apiEnvOverrides.NODE_OPTIONS);
 });

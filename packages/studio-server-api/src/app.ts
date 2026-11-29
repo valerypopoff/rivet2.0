@@ -1,38 +1,67 @@
 import { performance } from 'node:perf_hooks';
-import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
-import type { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
 import type { PublishedExecutionPolicySnapshot } from '../../studio-server-shared/app-settings-types.js';
-import { createRequestWorkBarrier } from './request-work.js';
-import { createProcessRetirementRouter } from './process-retirement-http.js';
-import { isLatestDebuggerRelayReady } from './latestWorkflowRemoteDebugger.js';
+import type { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
 import { getHaControlPlaneMode, getHaRuntimeContract, ownsMaintenance } from './ha-control-plane.js';
-import { projectBundleJobs } from './routes/workflows/project-bundle-jobs.js';
+import type { HostedExecutionRuntime } from './hosted-execution/runtime.js';
 import {
-  requireHousekeepingIncarnation,
   closeHousekeepingAdmission,
   getHousekeepingAdmissionState,
+  requireHousekeepingIncarnation,
 } from './housekeeping-owner.js';
-import { asyncHandler } from './utils/asyncHandler.js';
-import { createWorkflowExecutionRouters, type WorkflowEndpointSessionFactory } from './routes/workflows/execution.js';
-import { createWebAppRouters } from './routes/workflows/web-app-http.js';
-import type { HostedExecutionRuntime } from './hosted-execution/runtime.js';
-import { getLocalMetadataServingSelection } from './local-metadata/serving-selection.js';
+import { isLatestDebuggerRelayReady } from './latestWorkflowRemoteDebugger.js';
 import { localUpgradeFailure } from './local-metadata/upgrade-diagnostics.js';
+import { createProcessRetirementRouter } from './process-retirement-http.js';
+import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
+import { createRequestWorkBarrier } from './request-work.js';
+import { createWorkflowExecutionRouters, type WorkflowEndpointSessionFactory } from './routes/workflows/execution.js';
+import { projectBundleJobs } from './routes/workflows/project-bundle-jobs.js';
+import { createWebAppRouters } from './routes/workflows/web-app-http.js';
+import { asyncHandler } from './utils/asyncHandler.js';
 
+import cors from 'cors';
 import express, {
   type Express,
+  type Router as ExpressRouter,
   type NextFunction,
   type Request,
   type RequestHandler,
   type Response,
-  type Router as ExpressRouter,
 } from 'express';
-import cors from 'cors';
 
+import { isTrustedExecutorRequest, isTrustedProxyRequest } from './auth.js';
+import { getDeploymentTopology } from './deployment-status.js';
+import { readDeploymentStorageRuntimeSettingsSync } from './deployment-storage-settings.js';
+import { getExecutionTransportReservedBytes } from './hosted-execution/message-sender.js';
+import { legacyRestoreRouter } from './legacy-restore/router.js';
+import {
+  getLegacyRestoreService,
+  isLegacyRestorePaused,
+  isLegacyRestoreWarmup,
+  legacyRestoreRequestBarrier,
+} from './legacy-restore/service.js';
+import { getManagedPostgresPoolMetrics } from './managed-postgres-pool.js';
+import { getStudioMetrics, type MetricsHttpRoute, type StudioMetrics } from './metrics.js';
+import { captureAppSettingsSnapshot } from './middleware/app-settings-snapshot.js';
+import { requireAuth, requireOperatorAuth } from './middleware/auth.js';
+import { getHttpBodyAdmissionSnapshot, sendRejectedBodyResponse } from './middleware/body-admission.js';
+import { nodeExecutorProxySettingsRepository } from './node-executor-proxy-settings.js';
+import { createProxySettingsSnapshot } from './proxy-settings-snapshot.js';
+import { releaseMaintenanceBarrier } from './release-maintenance.js';
+import {
+  createRequestCorrelationMiddleware,
+  getRequestCorrelationId,
+  RIVET_CORRELATION_HEADER,
+} from './request-correlation.js';
+import { createResourceHistoryRouter, createResourceReportRouter } from './resource-monitoring/routes.js';
+import { appSettingsRouter } from './routes/app-settings.js';
+import { configRouter } from './routes/config.js';
+import { createDeploymentStatusRouter } from './routes/deployment-status.js';
 import { nativeRouter } from './routes/native.js';
-import { shellRouter } from './routes/shell.js';
 import { pluginsRouter } from './routes/plugins.js';
 import { projectsRouter } from './routes/projects.js';
+import { runtimeLibrariesRouter } from './routes/runtime-libraries.js';
+import { shellRouter } from './routes/shell.js';
+import { uiAuthRouter } from './routes/ui-auth.js';
 import {
   internalLatestWorkflowsRouter,
   internalPublishedWorkflowsRouter,
@@ -42,54 +71,23 @@ import {
   publishedWorkflowsRouter,
   workflowsRouter,
 } from './routes/workflows/index.js';
-import { configRouter } from './routes/config.js';
-import { appSettingsRouter } from './routes/app-settings.js';
-import { uiAuthRouter } from './routes/ui-auth.js';
+import { getWorkflowExecutionRecordingPersistenceMetrics } from './routes/workflows/recording-persistence.js';
+import { getWorkflowStorageBackendMode } from './routes/workflows/storage-config.js';
+import type { RuntimeHealthReader } from './runtime-health.js';
+import {
+  getApiRuntimeProfile,
+  isControlPlaneApiProfile,
+  isPublishedExecutionApiProfile,
+  type ApiRuntimeProfile,
+} from './runtime-profile.js';
+import { vmMigrationRequestBarrier } from './vm-migration-maintenance.js';
 import { webAppOAuthRouter } from './web-app-oauth.js';
-import { runtimeLibrariesRouter } from './routes/runtime-libraries.js';
-import { createDeploymentStatusRouter } from './routes/deployment-status.js';
-import { createResourceHistoryRouter, createResourceReportRouter } from './resource-monitoring/routes.js';
-import { getDeploymentTopology } from './deployment-status.js';
 import {
   getLatestWebAppsBasePath,
   getLatestWorkflowsBasePath,
   getPublishedWebAppsBasePath,
   getPublishedWorkflowsBasePath,
 } from './workflowEndpointPaths.js';
-import { getWorkflowStorageBackendMode } from './routes/workflows/storage-config.js';
-import { requireAuth, requireOperatorAuth } from './middleware/auth.js';
-import { createProxySettingsSnapshot } from './proxy-settings-snapshot.js';
-import { isTrustedExecutorRequest, isTrustedProxyRequest } from './auth.js';
-import { readDeploymentStorageRuntimeSettingsSync } from './deployment-storage-settings.js';
-import { nodeExecutorProxySettingsRepository } from './node-executor-proxy-settings.js';
-import {
-  getApiRuntimeProfile,
-  isControlPlaneApiProfile,
-  isExecutionOnlyApiProfile,
-  isPublishedExecutionApiProfile,
-  type ApiRuntimeProfile,
-} from './runtime-profile.js';
-import type { RuntimeHealthReader } from './runtime-health.js';
-import { captureAppSettingsSnapshot } from './middleware/app-settings-snapshot.js';
-import { vmMigrationRequestBarrier } from './vm-migration-maintenance.js';
-import { releaseMaintenanceBarrier } from './release-maintenance.js';
-import {
-  getLegacyRestoreService,
-  legacyRestoreRequestBarrier,
-  isLegacyRestorePaused,
-  isLegacyRestoreWarmup,
-} from './legacy-restore/service.js';
-import { legacyRestoreRouter } from './legacy-restore/router.js';
-import { sendRejectedBodyResponse, getHttpBodyAdmissionSnapshot } from './middleware/body-admission.js';
-import { getManagedPostgresPoolMetrics } from './managed-postgres-pool.js';
-import { getStudioMetrics, type MetricsHttpRoute, type StudioMetrics } from './metrics.js';
-import { getExecutionTransportReservedBytes } from './hosted-execution/message-sender.js';
-import { getWorkflowExecutionRecordingPersistenceMetrics } from './routes/workflows/recordings.js';
-import {
-  createRequestCorrelationMiddleware,
-  getRequestCorrelationId,
-  RIVET_CORRELATION_HEADER,
-} from './request-correlation.js';
 
 type RuntimeExpressRouter = {
   handle: (req: Request, res: Response, next: NextFunction) => void;
@@ -309,9 +307,8 @@ export function assertApiRuntimeProfileStartupPreconditions(profile = getApiRunt
   getDeploymentTopology();
   getHaControlPlaneMode();
 
-  if (isExecutionOnlyApiProfile(profile) && getWorkflowStorageBackendMode() !== 'managed') {
-    throw new Error(`RIVET_API_PROFILE=${profile} requires Settings -> Storage to use Object storage`);
-  }
+  // No runtime profile may activate a retired local backend.
+  getWorkflowStorageBackendMode();
 }
 
 function dispatchDynamicBasePath(getBasePath: () => string, router: ExpressRouter): RequestHandler {
@@ -351,7 +348,7 @@ function mountControlPlaneRoutes(
   app.get('/internal/executor-runtime-config', (req, res) => {
     const address = req.socket.remoteAddress;
     if (
-      (process.env.RIVET_DEPLOYMENT_TOPOLOGY !== 'replicated' && !getLocalMetadataServingSelection()) ||
+      getWorkflowStorageBackendMode() !== 'managed' ||
       !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address ?? '') ||
       !isTrustedProxyRequest(req) ||
       !isTrustedExecutorRequest(req)
@@ -362,16 +359,6 @@ function mountControlPlaneRoutes(
     res.set('Cache-Control', 'no-store');
     const storage = readDeploymentStorageRuntimeSettingsSync();
     const proxy = nodeExecutorProxySettingsRepository.readSync().value;
-    const local = getLocalMetadataServingSelection();
-    if (local) {
-      res.json({
-        protocolVersion: 2,
-        generationId: local.generationId,
-        runtimeCacheRoot: local.runtimeCacheRoot,
-        proxy: { httpProxy: proxy.httpProxy, httpsProxy: proxy.httpsProxy, noProxy: proxy.noProxy },
-      });
-      return;
-    }
     res.json({
       protocolVersion: 1,
       storage: {
@@ -639,11 +626,7 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
     }
     const response = getApiErrorResponse(err);
     if (response.status >= 500) {
-      if (
-        matchesPath(req.path, '/api/app-settings/local-upgrade') ||
-        matchesPath(req.path, '/api/app-settings/vm-migration') ||
-        matchesPath(req.path, '/api/legacy-restore')
-      ) {
+      if (matchesPath(req.path, '/api/legacy-restore')) {
         // Parsers and storage drivers may embed source values, SQL or provider
         // credentials in errors. Keep operator diagnostics in fixed vocabulary
         // even when failure happens before the durable copy job starts.

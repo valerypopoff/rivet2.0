@@ -527,7 +527,13 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
           <ModalTransition>
             {references.dialog && (
               <WorkflowReferenceDetailsModal
-                key={'bundle' in references.dialog ? references.dialog.bundle.bundleId : references.dialog.callerId}
+                key={
+                  'bundle' in references.dialog
+                    ? references.dialog.bundle.bundleId
+                    : 'callerId' in references.dialog
+                      ? references.dialog.callerId
+                      : `dependency:${references.dialog.dependencyId}`
+                }
                 dialog={references.dialog}
                 projects={controller.allProjects}
                 onOpen={onProjectPersistentOpen}
@@ -549,7 +555,6 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
           <WorkflowBundleDragPreview preview={controller.dragPreview} />
           <WorkflowLibraryModals
             comparison={comparison}
-            scheduledRunsOpen={scheduledRunsOpen}
             controller={controller}
             getDirtyProjectIds={getDirtyProjectIds}
             routeConfig={routeConfig}

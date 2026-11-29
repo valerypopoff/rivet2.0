@@ -1413,7 +1413,9 @@
         {
           "path": "deploy/studio-server/scripts/verify-compatibility.mjs",
           "migrationMode": "100644",
-          "migrationBlob": "4a9713de99e2c7d85bf0eb739c4b17e0561b8595"
+          "migrationBlob": "4a9713de99e2c7d85bf0eb739c4b17e0561b8595",
+          "currentPath": "packages/studio-server-api/src/tests/managed-storage-retirement.integration.ts",
+          "currentReason": "Filesystem serving and the obsolete launcher-profile scenarios were retired; the managed integration now verifies the supported PostgreSQL/object-storage lifecycle."
         }
       ]
     },
@@ -1991,7 +1993,9 @@
         {
           "path": "packages/studio-server-api/src/routes/workflows/filesystem-execution-cache.ts",
           "migrationMode": "100644",
-          "migrationBlob": "55b676dcbcc3f52d21b33fda6b2430ac00d9fbc6"
+          "migrationBlob": "55b676dcbcc3f52d21b33fda6b2430ac00d9fbc6",
+          "currentPath": "packages/studio-server-api/src/routes/workflows/managed/execution-cache.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -2004,7 +2008,9 @@
         {
           "path": "packages/studio-server-api/src/routes/workflows/filesystem-execution-source.ts",
           "migrationMode": "100644",
-          "migrationBlob": "6c93a1241bc394eacbc497c82fff5c0b740bb547"
+          "migrationBlob": "6c93a1241bc394eacbc497c82fff5c0b740bb547",
+          "currentPath": "packages/studio-server-api/src/routes/workflows/managed/execution-service.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -2696,7 +2702,9 @@
         {
           "path": "packages/studio-server-api/src/runtime-libraries/filesystem-backend.ts",
           "migrationMode": "100644",
-          "migrationBlob": "ea77ec6157465c14cbc3c54a58308363a00034ee"
+          "migrationBlob": "ea77ec6157465c14cbc3c54a58308363a00034ee",
+          "currentPath": "packages/studio-server-api/src/runtime-libraries/managed/backend.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -2710,7 +2718,9 @@
         {
           "path": "packages/studio-server-api/src/runtime-libraries/job-runner.ts",
           "migrationMode": "100644",
-          "migrationBlob": "499f45c95c75a3253da608a20457639c0ec6b685"
+          "migrationBlob": "499f45c95c75a3253da608a20457639c0ec6b685",
+          "currentPath": "packages/studio-server-api/src/runtime-libraries/managed/job-worker.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -2983,7 +2993,9 @@
         {
           "path": "packages/studio-server-api/src/scripts/benchmark-graph-fixture.ts",
           "migrationMode": "100644",
-          "migrationBlob": "d5bb0d9f0389729dfe2e68bb0958e36c61bebf26"
+          "migrationBlob": "d5bb0d9f0389729dfe2e68bb0958e36c61bebf26",
+          "currentPath": "packages/studio-server-api/src/scripts/hosted-isolation/qualification-server.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3222,7 +3234,9 @@
         {
           "path": "packages/studio-server-api/src/tests/evaluation-runs-filesystem.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "d7743d9d36a43b9b730f225d3efc5f267e7a96eb"
+          "migrationBlob": "d7743d9d36a43b9b730f225d3efc5f267e7a96eb",
+          "currentPath": "packages/studio-server-api/src/tests/evaluation-runs.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3262,7 +3276,9 @@
         {
           "path": "packages/studio-server-api/src/tests/filesystem-execution-cache.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "83af652517695fab5d4ea2fda204e43fd410e31f"
+          "migrationBlob": "83af652517695fab5d4ea2fda204e43fd410e31f",
+          "currentPath": "packages/studio-server-api/src/tests/managed-execution-cache.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3275,7 +3291,9 @@
         {
           "path": "packages/studio-server-api/src/tests/filesystem-execution-source.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "a90fe5655c5b72de0f8584926424f9b593720a30"
+          "migrationBlob": "a90fe5655c5b72de0f8584926424f9b593720a30",
+          "currentPath": "packages/studio-server-api/src/tests/managed-execution-service.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3393,7 +3411,9 @@
         {
           "path": "packages/studio-server-api/src/tests/helpers/workflow-filesystem-suite-harness.ts",
           "migrationMode": "100644",
-          "migrationBlob": "4a151835c9cf6634a7e4c44c3bc115d01f717a45"
+          "migrationBlob": "4a151835c9cf6634a7e4c44c3bc115d01f717a45",
+          "currentPath": "packages/studio-server-api/src/tests/helpers/managed-workflow-suite-harness.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3931,7 +3951,9 @@
         {
           "path": "packages/studio-server-api/src/tests/workflow-execution-filesystem.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "422d7277873349eb40baa5131fd8018d796fe829"
+          "migrationBlob": "422d7277873349eb40baa5131fd8018d796fe829",
+          "currentPath": "packages/studio-server-api/src/tests/managed-storage-retirement.integration.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3944,7 +3966,9 @@
         {
           "path": "packages/studio-server-api/src/tests/workflow-filesystem-tree.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "2a4ae50fcc99f75828fa3d53c0709c47d4ed2010"
+          "migrationBlob": "2a4ae50fcc99f75828fa3d53c0709c47d4ed2010",
+          "currentPath": "packages/studio-server-api/src/tests/managed-catalog.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3958,7 +3982,9 @@
         {
           "path": "packages/studio-server-api/src/tests/workflow-publication-filesystem.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "f7aaacb1835a3e1240e557e19f180a0590bb2f39"
+          "migrationBlob": "f7aaacb1835a3e1240e557e19f180a0590bb2f39",
+          "currentPath": "packages/studio-server-api/src/tests/managed-publication-history.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3971,7 +3997,9 @@
         {
           "path": "packages/studio-server-api/src/tests/workflow-published-history-filesystem.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "b8eb3e1b928b6e98bda9fd16a1d2b7891963bb03"
+          "migrationBlob": "b8eb3e1b928b6e98bda9fd16a1d2b7891963bb03",
+          "currentPath": "packages/studio-server-api/src/tests/managed-publication-history.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -3984,7 +4012,9 @@
         {
           "path": "packages/studio-server-api/src/tests/workflow-recordings-http.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "a629c79bf4edb765492a8fc00c1b74d9dd2c7b33"
+          "migrationBlob": "a629c79bf4edb765492a8fc00c1b74d9dd2c7b33",
+          "currentPath": "packages/studio-server-api/src/tests/managed-recordings.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -4010,7 +4040,9 @@
         {
           "path": "packages/studio-server-api/src/tests/workflow-web-apps-filesystem.test.ts",
           "migrationMode": "100644",
-          "migrationBlob": "9e95d18dd37daac6c0421af6d3b8ae5181db350d"
+          "migrationBlob": "9e95d18dd37daac6c0421af6d3b8ae5181db350d",
+          "currentPath": "packages/studio-server-api/src/tests/managed-publication-history.test.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },

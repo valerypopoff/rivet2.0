@@ -135,16 +135,14 @@ export default [
     },
   },
 
-  // The hosted upgrade screen is outside the desktop app's TypeScript project.
+  // Hosted Settings has its own TypeScript project, separate from the desktop app.
   {
     files: [
-      'packages/studio-server-web/dashboard/app-settings/tabs/LocalStorageUpgradeSettingsTab.tsx',
-      'packages/studio-server-web/dashboard/app-settings/tabs/localStorageUpgradeModel.ts',
-      'packages/studio-server-web/dashboard/app-settings/tabs/useLocalStorageUpgradeController.ts',
-      'packages/studio-server-web/tests/local-storage-upgrade-model.test.ts',
+      'packages/studio-server-web/dashboard/AppSettingsModal.tsx',
+      'packages/studio-server-web/playwright-observe/storage-retirement.spec.ts',
     ],
     languageOptions: {
-      parserOptions: { project: ['./packages/studio-server-web/tsconfig.local-storage-upgrade.json'] },
+      parserOptions: { project: ['./packages/studio-server-web/tsconfig.storage-retirement.json'] },
     },
   },
 

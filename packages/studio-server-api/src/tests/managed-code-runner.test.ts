@@ -5,6 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  prepareFilesystemRuntimeSnapshot,
+  publishRuntimeLibraryCandidate,
+} from '@valerypopoff/rivet-studio-server-bootstrap/runtime-release-cache';
+import { CodeNodeImpl, createProcessor, StartBackgroundBranchNodeImpl, type PortId } from '@valerypopoff/rivet2-node';
+import {
   createManagedCodeRunnerTelemetry,
   getManagedCodeRunnerCacheSizeForTests,
   getManagedRequireCacheSizeForTests,
@@ -12,21 +17,8 @@ import {
   resetManagedCodeRunnerCacheForTests,
   setManagedCodeRunnerCacheLimitForTests,
 } from '../runtime-libraries/managed-code-runner.js';
-import { withScopedEnv } from './helpers/runtime-library-harness.js';
-import {
-  initializeLocalRuntimeLibraryAuthority,
-  materializeLocalRuntimeLibraries,
-} from '../local-metadata/runtime-library-authority.js';
-import { LocalWorkflowCatalog, type LocalRuntimeLibraryState } from '../local-metadata/workflow-catalog.js';
-import type { LocalMetadataServingSelection } from '../local-metadata/serving-selection.js';
-import { createRuntimeLibraryDirectoryArchive } from '../scripts/migrate-runtime-libraries.js';
-import {
-  prepareFilesystemRuntimeSnapshot,
-  publishRuntimeLibraryCandidate,
-  readRuntimeSnapshotLink,
-} from '@valerypopoff/rivet-studio-server-bootstrap/runtime-release-cache';
-import { CodeNodeImpl, StartBackgroundBranchNodeImpl, createProcessor, type PortId } from '@valerypopoff/rivet2-node';
 import { projectBundleFixture } from './helpers/project-bundle-fixture.js';
+import { withScopedEnv } from './helpers/runtime-library-harness.js';
 
 // test-style: fixture-read: reads only generated package-cache fixtures to verify activation and confined cleanup.
 
@@ -100,201 +92,6 @@ test('new physical releases stay isolated even without release IDs or changed ti
 function getOutputValue(output: Record<string, { value?: unknown }>): unknown {
   return output.output?.value;
 }
-
-test('SQLite authority restart preserves a surviving executor and reuses the unchanged active cache', async () => {
-  await withRunnerEnv({}, async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-library-restart-'));
-    const selection: LocalMetadataServingSelection = {
-      generationId: 'fixture',
-      source: {
-        workflows: path.join(root, 'workflows'),
-        recordings: path.join(root, 'recordings'),
-        appData: path.join(root, 'app-data'),
-        runtimeLibraries: path.join(root, 'legacy-libraries'),
-      },
-      catalogDatabasePath: path.join(root, 'catalog.sqlite'),
-      settingsDatabasePath: path.join(root, 'settings.sqlite'),
-      artifactRoot: path.join(root, 'objects'),
-      operationalRoot: path.join(root, 'operational'),
-      runtimeCacheRoot: path.join(root, 'cache'),
-    };
-    const catalog = new LocalWorkflowCatalog({
-      databasePath: selection.catalogDatabasePath,
-      artifactRoot: selection.artifactRoot,
-    });
-    let dispose: (() => void) | undefined;
-    try {
-      const release = async (version: string): Promise<LocalRuntimeLibraryState> => {
-        const stage = path.join(root, version);
-        const pkg = path.join(stage, 'node_modules', 'fixture-package');
-        await fs.mkdir(pkg, { recursive: true });
-        await fs.writeFile(path.join(stage, 'package.json'), '{"private":true}');
-        await fs.writeFile(path.join(pkg, 'index.js'), "module.exports=()=>require('./late.js');");
-        await fs.writeFile(path.join(pkg, 'late.js'), `module.exports=${JSON.stringify(version)};`);
-        return {
-          manifest: {
-            packages: { 'fixture-package': { name: 'fixture-package', version } },
-            updatedAt: '',
-            activeReleaseId: version,
-          },
-          archive: await createRuntimeLibraryDirectoryArchive(stage),
-        };
-      };
-      const first = await release('A');
-      const second = await release('B');
-      catalog.initialize();
-      await catalog.importRuntimeLibraryState(first);
-      dispose = await initializeLocalRuntimeLibraryAuthority(selection, () => {});
-      const { createRequire } = await import('node:module');
-      const oldSnapshot = readRuntimeSnapshotLink(selection.runtimeCacheRoot);
-      const oldModule = createRequire(oldSnapshot.requireAnchorPath)('fixture-package') as () => string;
-      dispose();
-      dispose = undefined;
-      await catalog.replaceRuntimeLibraryState(first, second);
-      dispose = await initializeLocalRuntimeLibraryAuthority(selection, () => {});
-      assert.equal(oldModule(), 'A', 'A surviving executor must be able to load a dependency after API restart.');
-      const active = readRuntimeSnapshotLink(selection.runtimeCacheRoot);
-      assert.equal(createRequire(active.requireAnchorPath)('fixture-package')(), 'B');
-      dispose();
-      dispose = await initializeLocalRuntimeLibraryAuthority(selection, () => {});
-      assert.equal(readRuntimeSnapshotLink(selection.runtimeCacheRoot).directory, active.directory);
-      assert.equal(
-        (await fs.readdir(selection.runtimeCacheRoot)).filter((name) => name.startsWith('cache-')).length,
-        2,
-      );
-      const markerFile = path.join(active.directory, '.rivet-runtime-release.json');
-      const marker = JSON.parse(await fs.readFile(markerFile, 'utf8'));
-      marker.packages = {};
-      await fs.writeFile(markerFile, JSON.stringify(marker));
-      dispose();
-      dispose = await initializeLocalRuntimeLibraryAuthority(selection, () => {});
-      const repaired = readRuntimeSnapshotLink(selection.runtimeCacheRoot);
-      assert.notEqual(repaired.directory, active.directory, 'A cache unreadable by the executor must be rebuilt.');
-      assert.equal(createRequire(repaired.requireAnchorPath)('fixture-package')(), 'B');
-    } finally {
-      dispose?.();
-      catalog.close();
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
-});
-
-test(
-  'SQLite cache link replacement is atomic and a failed promotion preserves the current release',
-  { skip: process.platform === 'win32' },
-  async (context) => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-atomic-cache-'));
-    const current = path.join(root, 'current');
-    const state = { manifest: { packages: {}, updatedAt: '' }, archive: null };
-    try {
-      await materializeLocalRuntimeLibraries(root, state);
-      const original = await fs.readlink(current);
-      const rename = fs.rename;
-      let replacements = 0;
-      context.mock.method(fs, 'rename', async (from: string, to: string) => {
-        assert.notEqual(
-          from,
-          current,
-          'Live activation cannot remove the current link before promoting the replacement.',
-        );
-        if (path.basename(from).startsWith('link-') && to === current) {
-          assert.equal(await fs.readlink(current), original);
-          await rename(from, to);
-          assert.notEqual(await fs.readlink(current), original);
-          replacements += 1;
-        } else await rename(from, to);
-      });
-      await materializeLocalRuntimeLibraries(root, {
-        ...state,
-        manifest: { ...state.manifest, activeReleaseId: 'second' },
-      });
-      assert.equal(replacements, 1);
-      context.mock.restoreAll();
-
-      const active = await fs.readlink(current);
-      context.mock.method(fs, 'rename', async (from: string, to: string) => {
-        if (path.basename(from).startsWith('link-') && to === current)
-          throw Object.assign(new Error('synthetic permission failure'), { code: 'EACCES' });
-        return rename(from, to);
-      });
-      await assert.rejects(
-        materializeLocalRuntimeLibraries(root, { ...state, manifest: { ...state.manifest, activeReleaseId: 'third' } }),
-        /synthetic permission failure/,
-      );
-      assert.equal(await fs.readlink(current), active);
-      assert.ok((await fs.stat(path.join(current, 'node_modules'))).isDirectory());
-      assert.equal((await fs.readdir(root)).filter((name) => name.startsWith('cache-')).length, 2);
-      assert.equal((await fs.readdir(root)).length, 4, 'Only completed caches, current and jobs remain.');
-    } finally {
-      context.mock.restoreAll();
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  },
-);
-
-test('SQLite package-cache activation refreshes main/exports and retains in-flight dependencies', async () => {
-  await withRunnerEnv({}, async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-versioned-cache-'));
-    const cache = path.join(root, 'cache');
-    let firstRequire: NodeRequire | undefined;
-    try {
-      for (const [name, value] of [
-        ['first', 84],
-        ['second', 42],
-      ] as const) {
-        const stage = path.join(root, name);
-        const pkg = path.join(stage, 'node_modules', 'fixture-package');
-        await fs.mkdir(pkg, { recursive: true });
-        await fs.writeFile(path.join(stage, 'package.json'), '{"private":true}');
-        await fs.writeFile(
-          path.join(pkg, 'package.json'),
-          JSON.stringify({ name: 'fixture-package', main: `${name}.cjs`, exports: { '.': `./${name}.cjs` } }),
-        );
-        await fs.writeFile(path.join(pkg, `${name}.cjs`), `module.exports=require('./value.cjs');`);
-        await fs.writeFile(path.join(pkg, 'value.cjs'), `module.exports=${value};`);
-        await materializeLocalRuntimeLibraries(cache, {
-          manifest: { packages: { 'fixture-package': { name: 'fixture-package', version: '1.0.0' } }, updatedAt: '' },
-          archive: await createRuntimeLibraryDirectoryArchive(stage),
-        });
-        const runner = new ManagedCodeRunner(cache, {
-          prepareRuntimeLibraries: async () => readRuntimeSnapshotLink(cache),
-        });
-        const output = await runner.runCode(
-          'return { output: { type: "number", value: require("fixture-package") } };',
-          {},
-          requireOptions,
-        );
-        assert.equal(getOutputValue(output), value);
-        if (name === 'first') {
-          const { createRequire } = await import('node:module');
-          firstRequire = createRequire(path.join(await fs.realpath(path.join(cache, 'current')), 'package.json'));
-        } else {
-          assert.equal(firstRequire!('fixture-package'), 84, 'An older workflow still loads its own dependencies.');
-        }
-        const entries = await fs.readdir(cache);
-        assert.equal(entries.filter((entry) => entry.startsWith('cache-')).length, name === 'first' ? 1 : 2);
-      }
-      await materializeLocalRuntimeLibraries(cache, { manifest: { packages: {}, updatedAt: '' }, archive: null });
-      assert.equal(
-        (await fs.readdir(cache)).filter((name) => name.startsWith('cache-')).length,
-        3,
-        'An empty activation also retains caches that an older executor may still need.',
-      );
-      const outside = path.join(root, 'unowned');
-      await fs.mkdir(outside);
-      await fs.writeFile(path.join(outside, 'keep'), 'untouched');
-      await fs.unlink(path.join(cache, 'current'));
-      await fs.symlink(outside, path.join(cache, 'current'), process.platform === 'win32' ? 'junction' : 'dir');
-      await assert.rejects(
-        materializeLocalRuntimeLibraries(cache, { manifest: { packages: {}, updatedAt: '' }, archive: null }),
-        /unexpected activation link/,
-      );
-      assert.equal(await fs.readFile(path.join(outside, 'keep'), 'utf8'), 'untouched');
-    } finally {
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
-});
 
 async function writeFixturePackage(runtimeLibrariesRoot: string, value: string): Promise<void> {
   const packageRoot = path.join(runtimeLibrariesRoot, 'current', 'node_modules', 'fixture-package');

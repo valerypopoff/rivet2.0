@@ -33,6 +33,7 @@ import type { StoredWorkflowPublishedWebApp } from './types.js';
 import { hasProjectMainGraph } from './main-graph.js';
 import { getWorkflowProject } from './workflow-query.js';
 import { listSavedLatestSubgraphProjectIds } from './subgraph-publication-dependencies.js';
+import { prepareFilesystemPublication } from './filesystem-publication-integrity.js';
 
 type UiGraphSummary = {
   uiGraphId: string;
@@ -246,9 +247,15 @@ export async function publishWorkflowProjectWebApps(
     endpointSnapshotId: existingSettings.publishedSnapshotId,
   });
   const snapshot = await createPublishedWorkflowSnapshotChanges(root, projectPath, publishedSnapshotId);
+  const validatePrepared = await prepareFilesystemPublication(
+    path.relative(root, projectPath).replaceAll('\\', '/'),
+    snapshot.contents,
+    normalizedPublications.map((item) => item.uiGraphId),
+  );
   await saveFilesystemPublicationTransaction({
     root,
     projectPath,
+    validatePrepared,
     changes: [
       ...snapshot.changes,
       createStoredWorkflowProjectSettingsChange(

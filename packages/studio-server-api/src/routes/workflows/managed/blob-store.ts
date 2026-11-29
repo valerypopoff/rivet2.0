@@ -37,7 +37,7 @@ export interface ManagedWorkflowBlobStore {
     contentType?: string,
     options?: { signal?: AbortSignal },
   ): Promise<void>;
-  getText(key: string, options?: { signal?: AbortSignal }): Promise<string>;
+  getText(key: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<string>;
   /**
    * Returns bytes which remain stable for bounded worker-side decoding.
    * The extractor copies exactly these bytes before transferring them, so a
@@ -235,9 +235,14 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
     );
   }
 
-  async getText(key: string, options?: { signal?: AbortSignal }): Promise<string> {
+  async getText(key: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<string> {
+    const descriptor = parseManagedArtifactDescriptor(key);
+    if (options?.maxBytes !== undefined && descriptor && descriptor.decodedBytes > options.maxBytes)
+      throw new Error('Publication artifact exceeds the remaining size budget.');
     const bytes = await this.getBytes(key, options);
-    const text = await decodeManagedArtifact(bytes, parseManagedArtifactDescriptor(key));
+    const text = await decodeManagedArtifact(bytes, descriptor);
+    if (options?.maxBytes !== undefined && Buffer.byteLength(text) > options.maxBytes)
+      throw new Error('Publication artifact exceeds the remaining size budget.');
     options?.signal?.throwIfAborted();
     return text;
   }
@@ -275,7 +280,7 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
     }
   }
 
-  async getBytes(key: string, options?: { signal?: AbortSignal }): Promise<Uint8Array> {
+  async getBytes(key: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<Uint8Array> {
     const descriptor = parseManagedArtifactDescriptor(key);
     const deadline = AbortSignal.timeout(300_000);
     const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
@@ -292,7 +297,9 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
         throw new Error(`Object body missing for key ${key}`);
       }
 
-      const limit = descriptor?.storedBytes ?? MAX_MANAGED_ARTIFACT_BYTES;
+      const limit =
+        descriptor?.storedBytes ??
+        Math.min(MAX_MANAGED_ARTIFACT_BYTES, options?.maxBytes ?? MAX_MANAGED_ARTIFACT_BYTES);
       const body = response.Body as AsyncIterable<Uint8Array> & { destroy?(error?: Error): void };
       const abort = () =>
         body.destroy?.(signal.reason instanceof Error ? signal.reason : new Error('Artifact read aborted.'));

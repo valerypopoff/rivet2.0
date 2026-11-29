@@ -1,5 +1,7 @@
 # Local metadata upgrade: completion and production qualification plan
 
+> Historical reference (2026-11-29): the live SQLite/file backend and its upgrade UI have been retired. Use PostgreSQL and S3-compatible storage, including local PostgreSQL/MinIO. Only offline source-format readers and guarded import/recovery remain supported. See [the retirement record](local-storage-retirement.md).
+
 ## Browser backup follow-up
 
 Fresh supported Compose installations now initialize the same SQLite/file layout

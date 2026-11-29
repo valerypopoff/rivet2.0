@@ -7,7 +7,7 @@ import { copyTextToClipboard } from './copyTextToClipboard';
 import { buildPublishedRoute, getPublishedEndpoint, getPublishedRouteLabel } from './publishedItems';
 import { fetchWorkflowProjectWebApps } from './workflowApi';
 import { useWorkflowPublicationReferences, WorkflowPublicationStatusText } from './WorkflowPublicationReferences';
-import { getWorkflowProjectSummaryStatus } from './workflowProjectPublicationStatus';
+import { getWorkflowProjectSummaryStatus, getWorkflowReferenceProjectId } from './workflowProjectPublicationStatus';
 import type { HostedRouteConfig, WorkflowProjectItem, WorkflowProjectWebAppSummary } from './types';
 
 type WorkflowProjectSummaryProps = {
@@ -89,6 +89,10 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
   const showWebAppPlaceholder = hasPublishedWebApps && !currentWebApps?.webApps;
   const endpoint = getPublishedEndpoint(project, routeConfig, references ?? undefined);
   const status = getWorkflowProjectSummaryStatus(project, references);
+  const contributionCount =
+    status.contributionOnly || status.secondaryContribution
+      ? references?.callersByDependency.get(getWorkflowReferenceProjectId(project))?.size ?? 0
+      : 0;
 
   const copyEndpoint = async () => {
     if (!endpoint) return;
@@ -177,6 +181,21 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
               </div>
             ) : null}
           </div>
+        ) : null}
+        {contributionCount > 0 ? (
+          <button
+            type="button"
+            className="active-project-link project-summary-contributors-link"
+            aria-haspopup="dialog"
+            onClick={() => {
+              references?.open({ dependencyId: getWorkflowReferenceProjectId(project) });
+              onCloseMenu();
+            }}
+          >
+            <span className="project-summary-route-text">
+              Contributes to {contributionCount} project{contributionCount === 1 ? '' : 's'}
+            </span>
+          </button>
         ) : null}
         {status.notice ? <div className="project-summary-notice">{status.notice}</div> : null}
         {isCurrentlyOpen && hasUnsavedChanges ? (

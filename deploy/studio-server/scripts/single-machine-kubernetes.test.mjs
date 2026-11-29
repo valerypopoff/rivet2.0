@@ -12,7 +12,6 @@ import {
   singleMachineValues,
   assertSingleMachineCluster,
 } from './lib/single-machine-kubernetes.mjs';
-import { legacyServingFixtureEntrypoint } from './lib/legacy-serving-fixture.mjs';
 
 const env = {
   RIVET_K8S_CONTEXT: 'test',
@@ -41,13 +40,44 @@ test('release CLI accepts the documented Yarn separator but rejects unknown and 
 });
 
 test('deployment timeout conversion rejects zero and timer overflow before release inputs are read', () => {
-  for (const [timeout, timeoutMs] of [['1s', 1000], ['15m', 900000], ['1h', 3600000], ['2147483s', 2147483000]])
+  for (const [timeout, timeoutMs] of [
+    ['1s', 1000],
+    ['15m', 900000],
+    ['1h', 3600000],
+    ['2147483s', 2147483000],
+  ])
     assert.deepEqual(parseDeploymentTimeout(timeout), { timeout, timeoutMs });
-  for (const timeout of ['0s', '00m', '2147484s', '1000h', '999999999999999999999999999999999999h', '-1s', '1.5m', '5ms', 'Infinityh'])
+  for (const timeout of [
+    '0s',
+    '00m',
+    '2147484s',
+    '1000h',
+    '999999999999999999999999999999999999h',
+    '-1s',
+    '1.5m',
+    '5ms',
+    'Infinityh',
+  ])
     assert.throws(() => parseDeploymentTimeout(timeout), /--timeout/);
   const cli = fileURLToPath(new URL('./deploy-kubernetes-release.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [cli, '--release', 'rivet', '--namespace', 'fixture', '--context', 'fixture',
-    '--values', 'artifacts/this-timeout-fixture-does-not-exist.yaml', '--timeout', '0s', '--dry-run'], { encoding: 'utf8', windowsHide: true });
+  const result = spawnSync(
+    process.execPath,
+    [
+      cli,
+      '--release',
+      'rivet',
+      '--namespace',
+      'fixture',
+      '--context',
+      'fixture',
+      '--values',
+      'artifacts/this-timeout-fixture-does-not-exist.yaml',
+      '--timeout',
+      '0s',
+      '--dry-run',
+    ],
+    { encoding: 'utf8', windowsHide: true },
+  );
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /--timeout/);
   assert.doesNotMatch(result.stderr, /ENOENT|manifest|Docker|kubectl/);
@@ -170,23 +200,6 @@ test('single-machine preflight accepts only one ready local K3s node without any
   ]) {
     await assert.rejects(assertSingleMachineCluster(config(), cluster(options).run));
   }
-});
-
-test('legacy fixture transformation changes only the explicit managed startup gate', () => {
-  const source = [
-    '#!/bin/sh',
-    'export PORT=8080',
-    'NODE_OPTIONS= node --input-type=module -e server-deployment-contract',
-    'append_proxy_bootstrap_node_options',
-    'exec node /app/packages/studio-server-api/dist/studio-server-api/src/serve.js',
-    '',
-  ].join('\r\n');
-  const fixture = legacyServingFixtureEntrypoint(source);
-  assert.equal(
-    fixture,
-    '#!/bin/sh\nexport PORT=8080\nappend_proxy_bootstrap_node_options\nexec node /app/packages/studio-server-api/dist/studio-server-api/src/server.js\n',
-  );
-  assert.throws(() => legacyServingFixtureEntrypoint('an unexpected entry point'));
 });
 
 test('retired public launchers reject without external tools or storage writes', () => {

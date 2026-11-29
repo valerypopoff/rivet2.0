@@ -1,90 +1,67 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mock } from 'node:test';
 import fs from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
-import type { AddressInfo } from 'node:net';
+import { mock } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createEmptyEvaluationLibrary, normalizeEvaluationRun } from '@valerypopoff/rivet2-evaluations';
-import { loadProjectFromFile, loadProjectAndAttachedDataFromString, serializeProject } from '@valerypopoff/rivet2-node';
+import { loadProjectAndAttachedDataFromString, loadProjectFromFile, serializeProject } from '@valerypopoff/rivet2-node';
 import { Pool } from 'pg';
 
-import { createBlankProjectFile } from '../routes/workflows/fs-helpers.js';
-import { listWorkflowFolders } from '../routes/workflows/workflow-query.js';
-import { LocalWorkflowCatalog } from '../local-metadata/workflow-catalog.js';
-import { SqliteWorkflowBackend } from '../local-metadata/sqlite-workflow-backend.js';
-import {
-  localMetadataGenerationPaths,
-  installLocalMetadataServingSelection,
-} from '../local-metadata/serving-selection.js';
-import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
-import { localMetadataSourceIdentity } from '../local-metadata/source-identity.js';
-import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
+import { GetObjectCommand, PutBucketVersioningCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import express from 'express';
+import { once } from 'node:events';
+import { createReadStream } from 'node:fs';
+import { createServer } from 'node:http';
+import { configureAppSettingsBackendForTests, installRestoreSettings } from '../app-settings/settings-repository.js';
 import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
+import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
 import { PostgresRivetEvaluationStore } from '../evaluation-runs/managed-store.js';
-import { collectSourceWorkflows } from '../local-metadata/filesystem-workflow-source.js';
-import { collectSourceAppSettings } from '../scripts/migrate-app-settings.js';
-import { createSourceArchive } from '../scripts/migrate-runtime-libraries.js';
-import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
-import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
-import { verifyRuntimeLibrarySchemaClaimConcurrency } from './helpers/runtime-library-schema-concurrency.js';
-import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
-import { SqliteMigrationSource } from '../scripts/sqlite-migration-source.js';
-import { createWorkflowProjectContentHash } from '../routes/workflows/publication.js';
-import { readWorkflowMigrationTargetConfig } from '../scripts/migrate-workflow-storage-lib.js';
-import { prepareLegacyRestoreSource, importLegacyRestoreSource } from '../scripts/migrate-workflow-storage.js';
+import { acquireRestoreServingLease, LegacyRestoreControl } from '../legacy-restore/control.js';
+import { legacyRestoreRouter } from '../legacy-restore/router.js';
 import {
   assertRestoreTableBoundary,
-  existingRestoreTables,
   captureRestoreObjects,
   clearRestoreObjects,
   clearRestoreTables,
+  existingRestoreTables,
   LEGACY_RESTORE_GUARDS,
 } from '../legacy-restore/scope.js';
-import { LegacyRestoreControl, acquireRestoreServingLease } from '../legacy-restore/control.js';
-import { resetWorkflowRecordingDatabaseForTests } from '../routes/workflows/recordings-db.js';
-import { S3Client, PutObjectCommand, GetObjectCommand, PutBucketVersioningCommand } from '@aws-sdk/client-s3';
-import express from 'express';
-import { createServer } from 'node:http';
-import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
-import { LegacyRestoreService, setLegacyRestoreService, setLegacyRestorePaused } from '../legacy-restore/service.js';
-import { legacyRestoreRouter } from '../legacy-restore/router.js';
-import { installRestoreSettings, configureAppSettingsBackendForTests } from '../app-settings/settings-repository.js';
-import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
-import { createBrowserBackupArchive, browserBackupDirectory } from '../local-metadata/browser-backup.js';
-import { fingerprintVmMigrationSource } from '../scripts/vm-migration-source-manifest.js';
+import { LegacyRestoreService, setLegacyRestorePaused, setLegacyRestoreService } from '../legacy-restore/service.js';
+import { browserBackupDirectory, createBrowserBackupArchive } from '../local-metadata/browser-backup.js';
+import { collectSourceWorkflows } from '../local-metadata/filesystem-workflow-source.js';
+import { localMetadataGenerationPaths } from '../local-metadata/serving-selection.js';
+import { localMetadataSourceIdentity } from '../local-metadata/source-identity.js';
+import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
+import { LocalWorkflowCatalog } from '../local-metadata/workflow-catalog.js';
+import { createBlankProjectFile } from '../routes/workflows/fs-helpers.js';
+import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import { createManagedWorkflowS3ClientConfig, createRevisionBlobKey } from '../routes/workflows/managed/blob-store.js';
-import {
-  leaveVmMigrationMode,
-  reviewVmMigrationDeployment,
-  testVmMigrationDatabase,
-  testVmMigrationObjectStorage,
-  getVmMigrationStatus,
-  getVmMigrationSourceInventory,
-  enterVmMigrationMode,
-  startVmMigration,
-  startVmMigrationPrecopy,
-} from '../vm-migration-service.js';
-import {
-  enterVmMigrationMaintenance,
-  isVmMigrationMaintenanceActive,
-  leaveVmMigrationMaintenance,
-} from '../vm-migration-maintenance.js';
+import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
+import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
+import { createWorkflowProjectContentHash } from '../routes/workflows/publication.js';
+import { resetWorkflowRecordingDatabaseForTests } from '../routes/workflows/recordings-db.js';
+import { listWorkflowFolders } from '../routes/workflows/workflow-query.js';
+import { collectSourceAppSettings } from '../scripts/migrate-app-settings.js';
+import { createSourceArchive } from '../scripts/migrate-runtime-libraries.js';
+import { readWorkflowMigrationTargetConfig } from '../scripts/migrate-workflow-storage-lib.js';
+import { importLegacyRestoreSource, prepareLegacyRestoreSource } from '../scripts/migrate-workflow-storage.js';
+import { fingerprintVmMigrationSource } from '../scripts/vm-migration-source-manifest.js';
 import {
   assertVmMigrationTargetMayServe,
+  beginVmMigrationTarget,
+  bindVmMigrationSourceManifest,
   invalidateVmMigrationTargetGate,
   migrationSourceIdentity,
   migrationTargetIdentity,
-  verifyVmMigrationTargetGate,
-  beginVmMigrationTarget,
-  bindVmMigrationSourceManifest,
 } from '../vm-migration-target-gate.js';
+import { verifyRuntimeLibrarySchemaClaimConcurrency } from './helpers/runtime-library-schema-concurrency.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 120_000 }).trim();
@@ -694,93 +671,11 @@ fixture: try {
     break fixture;
   }
 
-  const previousAppDataRoot = process.env.RIVET_APP_DATA_ROOT;
-  const previousEditorControl = process.env.RIVET_VM_MIGRATION_EDITOR_CONTROL;
-  const previousUiAuthMode = process.env.RIVET_SERVER_UI_AUTH_MODE;
-  const previousTopology = process.env.RIVET_DEPLOYMENT_TOPOLOGY;
-  process.env.RIVET_APP_DATA_ROOT = appDataRoot;
-  process.env.RIVET_VM_MIGRATION_EDITOR_CONTROL = '1';
-  process.env.RIVET_SERVER_UI_AUTH_MODE = 'key';
-  delete process.env.RIVET_DEPLOYMENT_TOPOLOGY;
-  try {
-    await testVmMigrationDatabase({ databaseUrl, databaseSslMode: 'disable' });
-    await testVmMigrationObjectStorage({
-      bucket: env.RIVET_MIGRATION_TARGET_S3_BUCKET,
-      endpoint: env.RIVET_MIGRATION_TARGET_S3_ENDPOINT,
-      region: env.RIVET_MIGRATION_TARGET_S3_REGION,
-      prefix: env.RIVET_MIGRATION_TARGET_S3_PREFIX,
-      forcePathStyle: true,
-      accessKeyId: env.RIVET_MIGRATION_TARGET_S3_ACCESS_KEY_ID,
-      secretAccessKey: env.RIVET_MIGRATION_TARGET_S3_SECRET_ACCESS_KEY,
-    });
-  } finally {
-    if (previousAppDataRoot === undefined) delete process.env.RIVET_APP_DATA_ROOT;
-    else process.env.RIVET_APP_DATA_ROOT = previousAppDataRoot;
-    if (previousEditorControl === undefined) delete process.env.RIVET_VM_MIGRATION_EDITOR_CONTROL;
-    else process.env.RIVET_VM_MIGRATION_EDITOR_CONTROL = previousEditorControl;
-    if (previousUiAuthMode === undefined) delete process.env.RIVET_SERVER_UI_AUTH_MODE;
-    else process.env.RIVET_SERVER_UI_AUTH_MODE = previousUiAuthMode;
-    if (previousTopology === undefined) delete process.env.RIVET_DEPLOYMENT_TOPOLOGY;
-    else process.env.RIVET_DEPLOYMENT_TOPOLOGY = previousTopology;
-  }
-  assert.equal(
-    (await pool.query("SELECT 1 FROM pg_class WHERE relname LIKE 'rivet_vm_migration_preflight_%' LIMIT 1")).rowCount,
-    0,
-  );
-
   await pool.query('CREATE TABLE workflow_folders (relative_path TEXT NOT NULL)');
   await pool.query("INSERT INTO workflow_folders (relative_path) VALUES ('occupied')");
   assert.throws(() => run('migrate'), /Destination contains existing workflow_folders data/);
   assert.equal((await pool.query("SELECT to_regclass('public.rivet_vm_migration_gate') AS gate")).rows[0]?.gate, null);
   await pool.query('DROP TABLE workflow_folders');
-
-  // A final-copy preflight failure happens before the importer creates any
-  // gate. The VM must be resumable without inventing a gate to close.
-  const preflightOriginalRoots = Object.fromEntries(
-    [
-      'RIVET_APP_DATA_ROOT',
-      'RIVET_WORKFLOWS_ROOT',
-      'RIVET_WORKFLOW_RECORDINGS_ROOT',
-      'RIVET_RUNTIME_LIBRARIES_ROOT',
-    ].map((key) => [key, process.env[key]]),
-  );
-  try {
-    process.env.RIVET_APP_DATA_ROOT = appDataRoot;
-    process.env.RIVET_WORKFLOWS_ROOT = workflowsRoot;
-    process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = recordingsRoot;
-    process.env.RIVET_RUNTIME_LIBRARIES_ROOT = runtimeRoot;
-    await enterVmMigrationMaintenance();
-    await fs.writeFile(
-      path.join(appDataRoot, 'vm-migration-job.json'),
-      JSON.stringify({
-        id: randomUUID(),
-        phase: 'failed',
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        message: null,
-        finalCopyStarted: true,
-        precopyCompleted: false,
-        targetIdentity: migrationTargetIdentity(readWorkflowMigrationTargetConfig(env)),
-      }),
-    );
-    const failedWithoutPrecopyJob = JSON.parse(
-      await fs.readFile(path.join(appDataRoot, 'vm-migration-job.json'), 'utf8'),
-    );
-    await fs.writeFile(
-      path.join(appDataRoot, 'vm-migration-job.json'),
-      JSON.stringify({ ...failedWithoutPrecopyJob, precopyCompleted: true }),
-    );
-    await assert.rejects(() => leaveVmMigrationMode(destination), /startup gate/);
-    assert.equal(isVmMigrationMaintenanceActive(), true);
-    await fs.writeFile(path.join(appDataRoot, 'vm-migration-job.json'), JSON.stringify(failedWithoutPrecopyJob));
-    await leaveVmMigrationMode(destination);
-    assert.equal(isVmMigrationMaintenanceActive(), false);
-  } finally {
-    for (const [key, value] of Object.entries(preflightOriginalRoots)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
 
   run('precopy');
   await assert.rejects(() => assertVmMigrationTargetMayServe(pool!), /migration target is incomplete/i);
@@ -1024,71 +919,6 @@ fixture: try {
   ]);
   run('verify');
   await assertVmMigrationTargetMayServe(pool!);
-  const reviewEnvNames = [
-    'RIVET_APP_DATA_ROOT',
-    'RIVET_WORKFLOWS_ROOT',
-    'RIVET_WORKFLOW_RECORDINGS_ROOT',
-    'RIVET_RUNTIME_LIBRARIES_ROOT',
-    'RIVET_VM_MIGRATION_EDITOR_CONTROL',
-    'RIVET_SERVER_UI_AUTH_MODE',
-    'RIVET_DEPLOYMENT_TOPOLOGY',
-  ];
-  const reviewPreviousEnv = Object.fromEntries(reviewEnvNames.map((name) => [name, process.env[name]]));
-  try {
-    process.env.RIVET_APP_DATA_ROOT = appDataRoot;
-    process.env.RIVET_WORKFLOWS_ROOT = workflowsRoot;
-    process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = recordingsRoot;
-    process.env.RIVET_RUNTIME_LIBRARIES_ROOT = runtimeRoot;
-    process.env.RIVET_VM_MIGRATION_EDITOR_CONTROL = '1';
-    process.env.RIVET_SERVER_UI_AUTH_MODE = 'key';
-    delete process.env.RIVET_DEPLOYMENT_TOPOLOGY;
-    await enterVmMigrationMaintenance();
-    await fs.writeFile(
-      path.join(appDataRoot, 'vm-migration-job.json'),
-      JSON.stringify({
-        id: randomUUID(),
-        phase: 'verified',
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        message: null,
-        finalCopyStarted: true,
-        targetIdentity: migrationTargetIdentity(readWorkflowMigrationTargetConfig(env)),
-        report,
-      }),
-    );
-    await pool.query(
-      `INSERT INTO evaluation_hosted_runs (project_id, run_id, status, snapshot_json)
-       VALUES ($1, $2, 'queued', '{}'::jsonb)`,
-      [projectId, evaluationRunId],
-    );
-    const admittedReview = await reviewVmMigrationDeployment(destination, {
-      backupCompleted: true,
-      deploymentSettingsMatch: true,
-      functionalRehearsalPassed: true,
-      externalDependenciesReviewed: true,
-      rollbackWindowUnderstood: true,
-    });
-    assert.equal(admittedReview.phase, 'verifying');
-    const reviewDeadline = Date.now() + 120_000;
-    while ((await getVmMigrationStatus()).job?.phase === 'verifying') {
-      if (Date.now() > reviewDeadline) throw new Error('Failed deployment review did not settle');
-      await delay(100);
-    }
-    const failedReview = JSON.parse(await fs.readFile(path.join(appDataRoot, 'vm-migration-job.json'), 'utf8'));
-    assert.equal(failedReview.phase, 'failed');
-    assert.match(failedReview.message, /destination gate is closed/);
-    await assert.rejects(() => assertVmMigrationTargetMayServe(pool!), /migration target is incomplete/i);
-    await pool.query('DELETE FROM evaluation_hosted_runs WHERE project_id = $1 AND run_id = $2', [
-      projectId,
-      evaluationRunId,
-    ]);
-    await leaveVmMigrationMode(destination);
-  } finally {
-    for (const [name, value] of Object.entries(reviewPreviousEnv)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
   run('verify');
   await assertVmMigrationTargetMayServe(pool!);
   const emptySourceRoot = path.join(root, 'empty-workflows');
@@ -1238,59 +1068,6 @@ fixture: try {
       'RIVET_RUNTIME_LIBRARIES_ROOT',
     ].map((key) => [key, process.env[key]]),
   );
-  try {
-    process.env.RIVET_APP_DATA_ROOT = appDataRoot;
-    process.env.RIVET_WORKFLOWS_ROOT = workflowsRoot;
-    process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = recordingsRoot;
-    process.env.RIVET_RUNTIME_LIBRARIES_ROOT = runtimeRoot;
-    await enterVmMigrationMaintenance();
-    await fs.writeFile(
-      path.join(appDataRoot, 'vm-migration-job.json'),
-      JSON.stringify({
-        id: randomUUID(),
-        phase: 'verified',
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        message: null,
-        precopyCompleted: true,
-        targetIdentity,
-      }),
-    );
-    await assert.rejects(() => leaveVmMigrationMode(), /re-enter its credentials/);
-    assert.equal(isVmMigrationMaintenanceActive(), true);
-    await leaveVmMigrationMode(destination);
-    assert.equal(isVmMigrationMaintenanceActive(), false);
-    assert.equal(
-      JSON.parse(await fs.readFile(path.join(appDataRoot, 'vm-migration-job.json'), 'utf8')).phase,
-      'invalidated',
-    );
-    // A final copy can run without pre-copy. If its verify child opens the
-    // gate and then fails, resuming the VM must still close that gate.
-    await verifyVmMigrationTargetGate(pool!, sourceIdentity, targetIdentity);
-    await enterVmMigrationMaintenance();
-    await fs.writeFile(
-      path.join(appDataRoot, 'vm-migration-job.json'),
-      JSON.stringify({
-        id: randomUUID(),
-        phase: 'failed',
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        message: null,
-        precopyCompleted: false,
-        finalCopyStarted: true,
-        targetIdentity,
-      }),
-    );
-    await assert.rejects(() => leaveVmMigrationMode(), /re-enter its credentials/);
-    assert.equal(isVmMigrationMaintenanceActive(), true);
-    await leaveVmMigrationMode(destination);
-    await assert.rejects(() => assertVmMigrationTargetMayServe(pool!), /migration target is incomplete/i);
-  } finally {
-    for (const [key, value] of Object.entries(originalRoots)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
   await invalidateVmMigrationTargetGate(pool!, sourceIdentity, targetIdentity);
   await invalidateVmMigrationTargetGate(pool!, sourceIdentity, targetIdentity); // Recovery after a VM crash is idempotent.
   await assert.rejects(() => assertVmMigrationTargetMayServe(pool!), /migration target is incomplete/i);
@@ -1311,12 +1088,6 @@ fixture: try {
     databasePath: paths.catalogDatabasePath,
     artifactRoot: paths.artifactRoot,
   });
-  const sourceBackend = new SqliteWorkflowBackend({
-    databasePath: paths.catalogDatabasePath,
-    artifactRoot: paths.artifactRoot,
-    virtualRoot: workflowsRoot,
-    withWrite: (operation) => operation(),
-  });
   const sourceSettings = new SqliteAppSettingsBackend({ databasePath: paths.settingsDatabasePath });
   const journal = new LocalMetadataTransitionJournal(path.join(controlRoot, 'transition.sqlite'));
   const nativeEnv = {
@@ -1335,7 +1106,6 @@ fixture: try {
   try {
     await fs.mkdir(paths.operationalRoot, { recursive: true });
     catalog.initialize();
-    await sourceBackend.initialize();
     await sourceSettings.initialize();
     const importFolders = (folders: Awaited<ReturnType<typeof listWorkflowFolders>>) => {
       for (const folder of folders) {
@@ -1345,31 +1115,22 @@ fixture: try {
     };
     importFolders(await listWorkflowFolders(workflowsRoot));
     for (const snapshot of await collectSourceWorkflows(workflowsRoot)) await catalog.importProject(snapshot);
-    const latest = await sourceBackend.loadHostedProject(projectPath);
+    const latest = (await catalog.readProject('fixture.rivet-project'))!;
     const [project, attached] = loadProjectAndAttachedDataFromString(latest.contents);
-    project.metadata.description = 'Changed after SQLite cutover; retained legacy file is stale.';
-    let liveContents = serializeProject(project, attached) as string;
-    await sourceBackend.saveHostedProject({
-      projectPath,
+    project.metadata.description = 'Changed after the old SQLite cutover; retained legacy file is stale.';
+    project.metadata.title = latest.name;
+    const liveContents = serializeProject(project, attached) as string;
+    // Seed an old source whose endpoint was unpublished while its web app stayed published.
+    await catalog.replaceProject(latest, {
+      ...latest,
       contents: liveContents,
-      datasetsContents: null,
-      expectedRevisionId: latest.revisionId,
+      endpointStatus: 'unpublished',
+      publishedEndpointName: '',
+      publishedVersionId: null,
+      publishedContents: null,
+      publishedDatasetsContents: null,
+      publicationVersion: String(Number(latest.publicationVersion) + 1),
     });
-    // Hosted saves normalize title to the catalog name. Transfer must preserve
-    // the actual durable source bytes, not the pre-normalization UI submission.
-    liveContents = (await sourceBackend.loadHostedProject(projectPath)).contents;
-    assert.equal(
-      loadProjectAndAttachedDataFromString(liveContents)[0].metadata.description,
-      project.metadata.description,
-    );
-    // Endpoint state must not inherit a still-published web app's aggregate state.
-    const publication = await sourceBackend.listWorkflowProjectWebApps('fixture.rivet-project');
-    const unpublished = await sourceBackend.unpublishWorkflowProjectItem('fixture.rivet-project', {
-      expectedProjectId: publication.projectId,
-      expectedPublicationVersion: publication.publicationVersion!,
-    });
-    assert.equal(unpublished.settings.status, 'unpublished');
-    assert.equal(unpublished.settings.publicationStatus, 'unpublished_changes');
     await catalog.importRecording({
       recordingId,
       workflowId: projectId,
@@ -1411,7 +1172,6 @@ fixture: try {
       selected = journal.selectSqliteForValidation(verified.revision, proof);
     const validated = journal.recordRuntimeValidation(selected.revision, 'sqlite', proof.id, '5'.repeat(64));
     const live = journal.resumeWrites(validated.revision, proof);
-    await sourceBackend.close();
     catalog.close();
     await sourceSettings.dispose();
     journal.close();
@@ -1442,180 +1202,7 @@ fixture: try {
     console.log(
       'Live SQLite-to-managed migration: live draft, history, recording, operational rows, settings and runtime release verified.',
     );
-
-    // Exercise the UI service with the serving selection installed, without
-    // offline STOPPED acknowledgements or a legacy pre-copy. Real child
-    // import/verify processes must transfer the live bytes and close the right gate.
-    const nativeGate = new Pool(getManagedDbPoolConfig(readWorkflowMigrationTargetConfig({ ...env, ...nativeEnv })));
-    try {
-      await invalidateVmMigrationTargetGate(
-        nativeGate,
-        SqliteMigrationSource.identity(controlRoot, 'native-live', sourceRoots),
-        migrationTargetIdentity(readWorkflowMigrationTargetConfig({ ...env, ...nativeEnv })),
-      );
-    } finally {
-      await nativeGate.end();
-    }
-    await fs.rm(path.join(appDataRoot, 'vm-migration-maintenance.json'));
-    await fs.rm(path.join(appDataRoot, 'vm-migration-job.json'), { force: true });
-    await pool!.query('CREATE DATABASE rivet_ui_native_migration');
-    const uiTargetEnv = {
-      ...env,
-      ...nativeEnv,
-      RIVET_MIGRATION_TARGET_DATABASE_URL: `postgres://postgres@127.0.0.1:${databasePort}/rivet_ui_native_migration`,
-      RIVET_MIGRATION_TARGET_S3_BUCKET: 'rivet-ui-native-migration-fixture',
-    };
-    const uiTarget = {
-      databaseUrl: uiTargetEnv.RIVET_MIGRATION_TARGET_DATABASE_URL,
-      databaseSslMode: env.RIVET_MIGRATION_TARGET_DATABASE_SSL_MODE,
-      bucket: uiTargetEnv.RIVET_MIGRATION_TARGET_S3_BUCKET,
-      endpoint: env.RIVET_MIGRATION_TARGET_S3_ENDPOINT,
-      region: env.RIVET_MIGRATION_TARGET_S3_REGION,
-      prefix: env.RIVET_MIGRATION_TARGET_S3_PREFIX,
-      forcePathStyle: true,
-      accessKeyId: env.RIVET_MIGRATION_TARGET_S3_ACCESS_KEY_ID,
-      secretAccessKey: env.RIVET_MIGRATION_TARGET_S3_SECRET_ACCESS_KEY,
-      settingsEncryptionKey: env.RIVET_MIGRATION_TARGET_SETTINGS_ENCRYPTION_KEY,
-      targetOffline: true,
-      runtimePlatformCompatible: true,
-    };
-    const uiEnv = {
-      RIVET_LOCAL_METADATA_CONTROL_ROOT: controlRoot,
-      RIVET_LOCAL_METADATA_BOOT_REVISION: String(live.revision),
-      RIVET_VM_MIGRATION_EDITOR_CONTROL: '1',
-      RIVET_SERVER_UI_AUTH_MODE: 'key',
-      RIVET_MIGRATION_SOURCE_STOPPED: '',
-      RIVET_MIGRATION_SOURCE_QUIESCED: '',
-    };
-    const previousUiEnv = Object.fromEntries(Object.keys(uiEnv).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, uiEnv);
-    installLocalMetadataServingSelection({ ...paths, generationId: 'native-live', source: sourceRoots });
-    try {
-      const status = await getVmMigrationStatus();
-      assert.equal(status.available, true);
-      assert.equal(status.sourceKind, 'sqlite');
-      assert.equal(status.precopyAvailable, false);
-      const inventory = await getVmMigrationSourceInventory();
-      assert.equal(inventory.recordingBundles, 1);
-      assert.match(inventory.sourceDatabaseAuthority, /Selected live SQLite/);
-      await assert.rejects(startVmMigrationPrecopy(uiTarget), /pre-copy is not needed/);
-      await testVmMigrationDatabase(uiTarget);
-      await testVmMigrationObjectStorage(uiTarget);
-      await enterVmMigrationMode();
-      await assert.rejects(leaveVmMigrationMaintenance(), /Migration recovery/);
-      await assert.rejects(
-        startVmMigration({ ...uiTarget, runtimePlatformCompatible: false }),
-        /platform compatibility/,
-      );
-      // A renamed terminal journal is visible before its directory sync has
-      // settled. Hold that exact window so status cannot unlock the next action.
-      let resolveTerminalRenamed!: () => void;
-      let rejectTerminalRenamed!: (error: Error) => void;
-      const terminalRenamed = new Promise<void>((resolve, reject) => {
-        resolveTerminalRenamed = resolve;
-        rejectTerminalRenamed = reject;
-      });
-      let finishTerminalWrite!: () => void;
-      const terminalWriteHeld = new Promise<void>((resolve) => {
-        finishTerminalWrite = resolve;
-      });
-      const originalRename = fs.rename.bind(fs);
-      let heldTerminalWrite = false;
-      const rename = mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
-        await originalRename(...args);
-        if (
-          !heldTerminalWrite &&
-          args[1] === path.join(appDataRoot, 'vm-migration-job.json') &&
-          JSON.parse(await fs.readFile(args[1], 'utf8')).phase === 'verified'
-        ) {
-          heldTerminalWrite = true;
-          resolveTerminalRenamed();
-          await terminalWriteHeld;
-        }
-      });
-      const deadline = setTimeout(
-        () => rejectTerminalRenamed(new Error('UI SQLite migration did not finish')),
-        120_000,
-      );
-      let statusRead: ReturnType<typeof getVmMigrationStatus> | undefined;
-      let result;
-      try {
-        await startVmMigration(uiTarget);
-        await terminalRenamed;
-        statusRead = getVmMigrationStatus();
-        assert.equal(
-          await Promise.race([statusRead.then(() => 'completed'), delay(200).then(() => 'pending')]),
-          'pending',
-          'Terminal migration status must wait for durable completion and release of the running job',
-        );
-        finishTerminalWrite();
-        result = await statusRead;
-        assert.equal(result.job?.phase, 'verified');
-      } finally {
-        clearTimeout(deadline);
-        finishTerminalWrite();
-        rename.mock.restore();
-        await statusRead;
-      }
-      assert.equal(result.job.report?.recordings, 1);
-      assert.equal(result.job.sourceIdentity, SqliteMigrationSource.identity(controlRoot, 'native-live', sourceRoots));
-      const review = await reviewVmMigrationDeployment(uiTarget, {
-        backupCompleted: true,
-        deploymentSettingsMatch: true,
-        functionalRehearsalPassed: true,
-        externalDependenciesReviewed: true,
-        rollbackWindowUnderstood: true,
-      });
-      assert.equal(review.phase, 'verifying');
-      await assert.rejects(leaveVmMigrationMode(uiTarget), /state is changing/);
-      await assert.rejects(
-        reviewVmMigrationDeployment(uiTarget, {
-          backupCompleted: true,
-          deploymentSettingsMatch: true,
-          functionalRehearsalPassed: true,
-          externalDependenciesReviewed: true,
-          rollbackWindowUnderstood: true,
-        }),
-        /state is changing/,
-      );
-      const reviewDeadline = Date.now() + 120_000;
-      do {
-        result = await getVmMigrationStatus();
-        if (result.job?.phase === 'failed') throw new Error(result.job.message ?? 'UI SQLite review failed');
-        if (Date.now() > reviewDeadline) throw new Error('UI SQLite review did not finish');
-        if (result.job?.phase !== 'verified') await delay(100);
-      } while (result.job?.phase !== 'verified');
-      assert.ok(result.job.deploymentReview?.reviewedAt);
-      const uiBackend = new ManagedWorkflowBackend(readWorkflowMigrationTargetConfig(uiTargetEnv), undefined, {
-        migrationMode: 'verify',
-      });
-      try {
-        await uiBackend.initialize();
-        assert.equal((await uiBackend.readWorkflowMigrationSnapshot('fixture.rivet-project'))?.contents, liveContents);
-        assert.equal(await uiBackend.readWorkflowRecordingArtifact(recordingId, 'recording'), recordingContents);
-      } finally {
-        await uiBackend.dispose();
-      }
-      await assert.rejects(leaveVmMigrationMode({ ...uiTarget, bucket: 'wrong-bucket' }), /Destination differs/);
-      assert.equal(isVmMigrationMaintenanceActive(), true);
-      await leaveVmMigrationMode(uiTarget);
-      assert.equal(isVmMigrationMaintenanceActive(), false);
-      const uiPool = new Pool(getManagedDbPoolConfig(readWorkflowMigrationTargetConfig(uiTargetEnv)));
-      try {
-        await assert.rejects(assertVmMigrationTargetMayServe(uiPool), /migration target is incomplete/i);
-      } finally {
-        await uiPool.end();
-      }
-      console.log('SQLite UI migration: inspection, pause/drain, real copy/verify, review and fenced recovery passed.');
-    } finally {
-      await disposeWorkflowStorage();
-      for (const [key, value] of Object.entries(previousUiEnv)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
   } finally {
-    await sourceBackend.close();
     catalog.close();
     await sourceSettings.dispose();
     journal.close();

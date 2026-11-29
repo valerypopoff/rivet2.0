@@ -15,12 +15,51 @@ import {
   type PortId,
   type Project,
   type ProjectId,
+  type NodePrefabId,
 } from '@valerypopoff/rivet2-node';
-import { assertLegacyEndpointCanBeRestored } from '../routes/workflows/endpoint-release-graphs.js';
+import {
+  assertLegacyEndpointCanBeRestored,
+  listEndpointGraphCalls,
+} from '../routes/workflows/endpoint-release-graphs.js';
 
 const main = 'main' as GraphId;
 const handler = 'handler' as GraphId;
 const unrelated = 'unrelated' as GraphId;
+
+void test('publication rejects an unresolved library instance in an executable graph', () => {
+  const linked: ChartNode = {
+    ...SubGraphNodeImpl.create(),
+    type: 'nodePrefabInstance',
+    data: { prefabId: 'missing-source' },
+  };
+  const project = fixture([linked], [], unrelated);
+  assert.throws(() => listEndpointGraphCalls(project, main), /library.*missing-source/i);
+  assert.doesNotThrow(
+    () => listEndpointGraphCalls(project, handler),
+    'Unused broken graphs do not block another entry.',
+  );
+});
+
+void test('library validation follows effective disabled state and rejects malformed sources', () => {
+  const source = SubGraphNodeImpl.create();
+  source.data.graphId = handler;
+  const linked: ChartNode = { ...source, type: 'nodePrefabInstance', disabled: true, data: { prefabId: 'library' } };
+  const project = fixture([linked], [], unrelated);
+  project.nodePrefabs = { ['library' as NodePrefabId]: { id: 'library' as NodePrefabId, sourceNode: source } };
+  assert.equal(
+    listEndpointGraphCalls(project, main).calls[0]?.targetGraphId,
+    handler,
+    'The source overrides the wrapper disabled state.',
+  );
+  source.disabled = true;
+  linked.disabled = false;
+  assert.equal(listEndpointGraphCalls(project, main).calls.length, 0);
+  project.nodePrefabs['library' as NodePrefabId]!.sourceNode = { ...source, type: 'nodePrefabInstance' };
+  assert.throws(() => listEndpointGraphCalls(project, main), /invalid-library-definition/);
+  delete project.nodePrefabs['library' as NodePrefabId];
+  linked.disabled = true;
+  assert.equal(listEndpointGraphCalls(project, main).calls.length, 0, 'An unresolved disabled node is not executed.');
+});
 
 function fixture(nodes: ChartNode[], connections: NodeConnection[], referencedGraph: GraphId): Project {
   const ref = SubGraphNodeImpl.create();

@@ -2,37 +2,42 @@ import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { publishedExecutionSettingsRepository } from '../published-execution-settings.js';
 import { Pool } from 'pg';
+import { publishedExecutionSettingsRepository } from '../published-execution-settings.js';
 
 import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
 import {
   parseSettingsTextForMigration,
   type SettingsRepositoryDescriptor,
 } from '../app-settings/settings-repository.js';
+import type { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 import {
   deploymentStorageSettingsRepository,
+  parseLegacyDeploymentStorageSettingsForMigration,
   type DeploymentStorageRuntimeSettings,
 } from '../deployment-storage-settings.js';
 import { environmentVariableSettingsRepository } from '../environment-variable-settings.js';
 import { executorUrlOverrideSettingsRepository } from '../executor-url-override-settings.js';
+import { chargeLocalSourceBytes, withLocalSourceBudget } from '../local-metadata/source-budget.js';
+import { LocalUpgradeDiagnosticError } from '../local-metadata/upgrade-diagnostics.js';
 import { nodeExecutorProxySettingsRepository } from '../node-executor-proxy-settings.js';
 import { buildLegacyStorageUrl } from '../object-storage-location.js';
 import { parseLegacyPublicRouteSettingsForMigration, publicRouteSettingsRepository } from '../public-route-settings.js';
+import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
+import { runRecordingsSettingsRepository } from '../routes/workflows/recordings-config.js';
+import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 import { runtimeLimitSettingsRepository } from '../runtime-limit-settings.js';
 import { trustedClientSettingsRepository } from '../trusted-client-settings.js';
 import { webAppAuthSettingsRepository } from '../web-app-auth-settings.js';
 import { workflowEndpointAuthSettingsRepository } from '../workflow-endpoint-auth-settings.js';
-import { runRecordingsSettingsRepository } from '../routes/workflows/recordings-config.js';
-import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
-import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 import { decodeMigrationSourceUtf8 } from './migration-source-utf8.js';
-import { chargeLocalSourceBytes, withLocalSourceBudget } from '../local-metadata/source-budget.js';
-import { LocalUpgradeDiagnosticError } from '../local-metadata/upgrade-diagnostics.js';
-import type { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 
 const descriptors: ReadonlyArray<SettingsRepositoryDescriptor<unknown>> = [
-  deploymentStorageSettingsRepository.descriptor,
+  {
+    ...deploymentStorageSettingsRepository.descriptor,
+    getDefault: () => ({ ...deploymentStorageSettingsRepository.descriptor.getDefault(), storageMode: 'filesystem' }),
+    parseStored: parseLegacyDeploymentStorageSettingsForMigration,
+  },
   environmentVariableSettingsRepository.descriptor,
   executorUrlOverrideSettingsRepository.descriptor,
   nodeExecutorProxySettingsRepository.descriptor,

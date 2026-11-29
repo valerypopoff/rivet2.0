@@ -5,8 +5,7 @@ import type {
   NodeExecutorProxySettingsDraft,
 } from '../../studio-server-shared/app-settings-types.js';
 import { hasSetting, normalizeBoundedSingleLineString, toSettingsRecord } from './app-settings/schema.js';
-import { getAppSettingsBackendKind, VersionedSettingsRepository } from './app-settings/settings-repository.js';
-import { writeJsonSettingsFile } from './settings-file-writer.js';
+import { VersionedSettingsRepository } from './app-settings/settings-repository.js';
 import { getAppDataRoot } from './security.js';
 import { badRequest } from './utils/httpError.js';
 
@@ -80,24 +79,6 @@ export async function readNodeExecutorProxySettings(): Promise<NodeExecutorProxy
   return (await nodeExecutorProxySettingsRepository.read()).value;
 }
 
-export async function projectNodeExecutorProxySettings(): Promise<void> {
-  if (getAppSettingsBackendKind() !== 'postgres' || process.env.RIVET_DEPLOYMENT_TOPOLOGY === 'replicated') {
-    return;
-  }
-  const settings = nodeExecutorProxySettingsRepository.readSync().value;
-  await writeJsonSettingsFile(
-    getNodeExecutorProxySettingsPath(),
-    {
-      version: 1,
-      httpProxy: settings.httpProxy,
-      httpsProxy: settings.httpsProxy,
-      noProxy: settings.noProxy,
-      updatedAt: settings.updatedAt,
-    },
-    0o600,
-  );
-}
-
 export async function writeNodeExecutorProxySettings(
   draft: unknown,
   expectedRevision?: string,
@@ -115,24 +96,17 @@ export async function writeNodeExecutorProxySettings(
       expectedRevision,
     )
   ).value;
-  await projectNodeExecutorProxySettings();
   return settings;
 }
 
 nodeExecutorProxySettingsRepository.subscribe(() => {
-  if (process.env.RIVET_DEPLOYMENT_TOPOLOGY === 'replicated' || getAppSettingsBackendKind() === 'sqlite') {
-    const apply = (
-      globalThis as typeof globalThis & {
-        __rivetApplyNodeExecutorProxySettings?: (settings: NodeExecutorProxySettings) => Promise<void>;
-      }
-    ).__rivetApplyNodeExecutorProxySettings;
-    if (apply)
-      void apply(nodeExecutorProxySettingsRepository.readSync().value).catch((error) => {
-        console.error('[node-executor-proxy] Failed to refresh in-memory proxy settings:', error);
-      });
-    return;
-  }
-  void projectNodeExecutorProxySettings().catch((error) => {
-    console.error('[node-executor-proxy] Failed to refresh the pod-local settings projection:', error);
-  });
+  const apply = (
+    globalThis as typeof globalThis & {
+      __rivetApplyNodeExecutorProxySettings?: (settings: NodeExecutorProxySettings) => Promise<void>;
+    }
+  ).__rivetApplyNodeExecutorProxySettings;
+  if (apply)
+    void apply(nodeExecutorProxySettingsRepository.readSync().value).catch((error) => {
+      console.error('[node-executor-proxy] Failed to refresh in-memory proxy settings:', error);
+    });
 });

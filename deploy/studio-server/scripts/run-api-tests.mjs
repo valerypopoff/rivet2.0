@@ -11,18 +11,8 @@ import {
 
 export { parseApiTestOptions, selectApiTestShard };
 
-const runtimeScenariosFile = 'src/tests/local-upgrade-runtime.test.ts';
-
 export function selectApiTestPlan(shardIndex, shardCount) {
-  const files = selectApiTestShard(defaultApiTestFiles, shardIndex, shardCount);
-  // The hosted matrix has four runners. Split the expensive scenarios across
-  // those runners without duplicating any other file. Arbitrary one-file/local
-  // partitions keep their existing semantics.
-  if (shardCount !== 4) return { files, runtimeShard: '' };
-  return {
-    files: [...files.filter((file) => file !== runtimeScenariosFile), runtimeScenariosFile],
-    runtimeShard: `${shardIndex + 1}/${shardCount}`,
-  };
+  return { files: selectApiTestShard(defaultApiTestFiles, shardIndex, shardCount) };
 }
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -69,7 +59,7 @@ export function verifyApiTestManifest() {
 
 export async function runApiTests({ shardIndex = 0, shardCount = 1 } = {}) {
   verifyApiTestManifest();
-  const { files: selectedFiles, runtimeShard } = selectApiTestPlan(shardIndex, shardCount);
+  const { files: selectedFiles } = selectApiTestPlan(shardIndex, shardCount);
   if (selectedFiles.length === 0) {
     throw new Error(`API test shard ${shardIndex + 1}/${shardCount} is empty.`);
   }
@@ -81,7 +71,7 @@ export async function runApiTests({ shardIndex = 0, shardCount = 1 } = {}) {
       [yarnPath, 'workspace', '@valerypopoff/rivet-studio-server-api', 'run', 'test:files', ...selectedFiles],
       {
         cwd: rootDir,
-        env: { ...process.env, RIVET_API_RUNTIME_SHARD: runtimeShard },
+        env: process.env,
         shell: false,
         stdio: 'inherit',
       },

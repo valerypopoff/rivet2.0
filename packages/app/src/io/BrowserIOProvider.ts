@@ -79,9 +79,10 @@ export class BrowserIOProvider implements IOProvider {
   }
 
   async saveGraphData(graphData: NodeGraph): Promise<void> {
+    const data = serializeGraph(graphData) as string;
     const fileHandle = await window.showSaveFilePicker();
     const writable = await fileHandle.createWritable();
-    await writable.write(serializeGraph(graphData) as string);
+    await writable.write(data);
     await writable.close();
   }
 

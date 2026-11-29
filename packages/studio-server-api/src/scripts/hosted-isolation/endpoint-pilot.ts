@@ -1,25 +1,25 @@
+import { ExecutionRecorder, getGraphBoundary, serializeProject, SubGraphNodeImpl } from '@valerypopoff/rivet2-node';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ExecutionRecorder, serializeProject, SubGraphNodeImpl, getGraphBoundary } from '@valerypopoff/rivet2-node';
-import { createFilesystemWorkflowSuiteHarness } from '../../tests/helpers/workflow-filesystem-suite-harness.js';
-import { createWorkflowExecutionServerHarness } from '../../tests/helpers/workflow-api-harness.js';
 import { abortActiveHttpExecutions, getActiveHttpExecutionCount } from '../../active-http-executions.js';
-import { getPublishedExecutionAdmission } from '../../published-execution-admission.js';
-import { writeWorkflowEndpointAuthSettings } from '../../workflow-endpoint-auth-settings.js';
 import { writeEnvironmentVariableSettings } from '../../environment-variable-settings.js';
-import { flushWorkflowExecutionRecordingPersistence } from '../../routes/workflows/recordings.js';
-import { recordingMemory } from '../../routes/workflows/recording-memory.js';
-import { getStudioMetrics } from '../../metrics.js';
-import { createEndpointPilotSession } from './endpoint-session.js';
 import { createIsolatedEndpointSession } from '../../hosted-execution/endpoint-session.js';
 import { HostedExecutionSupervisor } from '../../hosted-execution/supervisor.js';
-import { PrototypeProcess } from './process-pool.js';
-import { IDENTITY_CODE, isolationFixture, addIsolationTail } from './fixtures.js';
+import { getStudioMetrics } from '../../metrics.js';
+import { getPublishedExecutionAdmission } from '../../published-execution-admission.js';
+import { recordingMemory } from '../../routes/workflows/recording-memory.js';
+import { flushWorkflowExecutionRecordingPersistence } from '../../routes/workflows/recording-persistence.js';
+import { createManagedWorkflowSuiteHarness } from '../../tests/helpers/managed-workflow-suite-harness.js';
+import { createWorkflowExecutionServerHarness } from '../../tests/helpers/workflow-api-harness.js';
+import { writeWorkflowEndpointAuthSettings } from '../../workflow-endpoint-auth-settings.js';
+import { createEndpointPilotSession } from './endpoint-session.js';
+import { addIsolationTail, IDENTITY_CODE, isolationFixture } from './fixtures.js';
 import { percentile } from './latency-budget.js';
+import { PrototypeProcess } from './process-pool.js';
 
-// Owned filesystem fixtures and loopback HTTP only. This is an early rejection
+// Owned PostgreSQL/MinIO fixtures and loopback HTTP only. This is an early rejection
 // gate for process overhead, not the production capacity/release qualification.
 const measure = process.argv.includes('--measure');
 const productionRuntime = process.argv.includes('--production');
@@ -35,11 +35,11 @@ process.env.RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE = 'enforce';
 process.env.RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS = '1';
 process.env.RIVET_RECORDINGS_ENABLED = 'true';
 process.env.RIVET_KEY = 'isolation-pilot-not-a-secret';
-const suite = await createFilesystemWorkflowSuiteHarness();
+const suite = await createManagedWorkflowSuiteHarness();
 process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
-await suite.resetAndEnsureWorkflowsRoot();
+await suite.initialize();
 const storageMode = (await import('../../routes/workflows/storage-config.js')).getWorkflowStorageBackendMode();
-assert.equal(storageMode, 'filesystem', 'The pilot must never access managed storage.');
+assert.equal(storageMode, 'managed', 'The pilot must use its disposable PostgreSQL/S3 fixture.');
 const seed = {
   project: isolationFixture(IDENTITY_CODE),
   projectPath: path.join(suite.workflowsRoot, 'pilot.rivet-project'),

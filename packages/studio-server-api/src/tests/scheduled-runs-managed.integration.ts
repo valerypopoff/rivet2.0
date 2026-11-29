@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import { Pool } from 'pg';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Pool } from 'pg';
 import {
   migrateManagedWorkflowSchema,
   verifyManagedWorkflowSchema,
 } from '../routes/workflows/managed/schema-migrations.js';
 import { ScheduledRunStore } from '../scheduled-runs/store.js';
 import { migrateOperationalSqlite } from '../scripts/migrate-operational-sqlite.js';
+import { createLegacyScheduleFixture } from './helpers/legacy-schedule-fixture.js';
 
 // This integration gate owns its database; it never reads deployment credentials.
 const name = `rivet-schedules-${randomUUID()}`;
@@ -169,7 +170,7 @@ try {
   await a.delete(latestScope.id, latestScope.revision);
   await a.delete(publishedScope.id, publishedScope.revision);
   await pool.query('DELETE FROM rivet_schedule_runs');
-  const source = ScheduledRunStore.sqlite(path.join(root, 'scheduled-runs.sqlite'));
+  const source = createLegacyScheduleFixture(path.join(root, 'scheduled-runs.sqlite'));
   try {
     const imported = await source.save({ ...s, enabled: true }, undefined, 0, randomUUID());
     await source.runNow(imported.id, imported.revision, randomUUID());
