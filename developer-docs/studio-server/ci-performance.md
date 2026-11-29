@@ -57,6 +57,12 @@ Fresh npm and Rust audits passed the existing policies. Hosted completion and
 queueing must still be assessed from the replacement workflow's exact source
 SHA; these local results are not a hosted timing measurement.
 
+The replacement Build (`46258019657`) caught formatting in the added managed
+runtime guard. The follow-up applies Prettier to that guard and passes the exact
+`yarn prettier:check` command. A formatting-only follow-up can be classified as
+irrelevant to Studio Server, so manually dispatch full verification at the final
+develop SHA if its push cancels the preceding full run.
+
 ## Storage retirement: November 29, 2026
 
 SQLite/file serving and its online conversion UI are retired. The API selection

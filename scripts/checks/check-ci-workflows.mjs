@@ -581,8 +581,11 @@ assert.equal(
   'prebuilt',
 );
 assert.equal(
-  findStep(studioJobs['deployment-contracts'], 'Verify async endpoint completion with managed storage', 'Managed contracts')
-    .env?.RIVET_API_TEST_RUNTIME,
+  findStep(
+    studioJobs['deployment-contracts'],
+    'Verify async endpoint completion with managed storage',
+    'Managed contracts',
+  ).env?.RIVET_API_TEST_RUNTIME,
   'prebuilt',
 );
 assert.deepEqual(asArray(studioJobs['build-studio-server'].needs), ['changes', 'source-contracts']);
