@@ -2192,6 +2192,36 @@ version. It checks npm before publishing each package and skips package versions
 that are already present in the registry, so re-running the same main-branch
 workflow does not turn an already-published package into a hard failure.
 
+### Prepared release versions (2026-11-29)
+
+The [package review](PACKAGES.md#version-update-2026-11-29--execution-isolation-and-publication-reliability)
+covers changes through `f6322ce63`, using each track's actual last version bump.
+Prepare Studio Server `1.46.0`, public Core/Node/CLI/Evaluations `2.35.0`,
+Desktop `2.40.0`, App Executor `2.24.3` and Docs `2.33.2`. The App/Server features
+and additive public APIs warrant minor releases; the unchanged executor's
+compatible runtime rebuild and the user-guide label correction use patches.
+
+Keep all five private Server packages aligned. Sync Tauri/Cargo from the App
+manifest and the CLI Docker fallback from the public npm family. Validate the
+Desktop/public-package guards, immutable Yarn install, PnP freshness, repository
+structure, documentation links and relevant browser behavior. Before pushing,
+refresh the npm advisory audit and the unfiltered Rust report, validate the
+existing Rust exception policy, and run Cargo's configured audit without another
+fetch. Do not relax an audit exception or safety gate to prepare versions.
+
+The version update changes no dependency ranges, managed schema or Helm metadata.
+Captured web-app releases and per-app history remain documented future work.
+Source validation, hosted CI, publication and production rollout are separate
+states; preparing or pushing these versions does not establish release readiness.
+
+Local preparation passed immutable installation, Desktop/public-family version
+guards, PnP freshness, repository structure and documentation checks. Studio
+Server, Desktop frontend and CLI builds passed. A headless Settings check against
+the rebuilt frontend passed; its browser trace shows version `1.46.0` in Settings.
+The fresh npm audit passed under the existing policy; the unfiltered Rust report
+passed exception validation, and Cargo's configured `--no-fetch` audit passed.
+No dependency range or reviewed security exception was changed.
+
 ### Prepared release versions (2026-11-26)
 
 The review since version commit `aa50e6a79`, through `0c5068b89`, advances Studio

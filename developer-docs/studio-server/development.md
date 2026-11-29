@@ -1939,21 +1939,22 @@ committing or pushing the source never applies that recovery to a live cluster.
 
 The five private `@valerypopoff/rivet-studio-server-*` workspaces form one
 Studio Server product and use one lockstep package version. Their current
-version is `1.45.0`. `yarn studio-server:verify:repo-structure` rejects version
+version is `1.46.0`. `yarn studio-server:verify:repo-structure` rejects version
 drift between the API, web, executor, shared, and bootstrap manifests.
-This minor release includes Brotli recording storage and guarded recompression,
-bounded public endpoint admission, maintenance-lease and deployment repairs,
-and controller/OAuth reliability work. API, bootstrap, shared and web contain
-package-local changes; executor follows product lockstep.
+This minor release adds supervised hosted-execution isolation, recorded Subgraph
+names, recording diagnostics/sorting, richer publication/reference navigation
+and simpler fresh bundle downloads. It includes resource-history, playback,
+publication-validation and managed-only storage cleanup. All five workspaces
+contain package-local changes and keep the product version.
 The [recording latency assessment](recording-latency-repair-plan.md) retains the
-open performance gates; a version bump is not qualification evidence.
+recorded performance evidence; a version bump is not qualification evidence.
 Backend overlap was covered by `1.31.0`; compact HA/autoscaling by `1.30.0`.
 This version update does not enable optional rollout features or establish new
 GKE qualification; see the [performance implementation status](rolling-update-performance-plan.md).
 Bump all five manifests together even when only one workspace has runtime
 changes; run the repository-structure check before
 building a release candidate. See the prepared release matrix in
-[Build and CI](../BUILD-AND-CI.md#prepared-release-versions-2026-11-26) for the
+[Build and CI](../BUILD-AND-CI.md#prepared-release-versions-2026-11-29) for the
 separate desktop, sidecar, documentation and public runtime version decisions.
 
 These private package versions are release metadata, not npm publication or
