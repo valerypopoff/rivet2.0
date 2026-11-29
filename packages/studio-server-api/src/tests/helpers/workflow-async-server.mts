@@ -20,7 +20,6 @@ Object.assign(process.env, {
   RIVET_APP_SETTINGS_BACKEND: 'postgres',
   RIVET_APP_SETTINGS_DATABASE_URL: managedSettings.databaseConnectionString,
   RIVET_DEPLOYMENT_DATABASE_SSL_MODE: managedSettings.databaseSslMode ?? 'disable',
-  RIVET_APP_SETTINGS_ENCRYPTION_KEY: 'async-fixture-key',
   RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
 });
 const settings = await import('../../app-settings/settings-repository.js');

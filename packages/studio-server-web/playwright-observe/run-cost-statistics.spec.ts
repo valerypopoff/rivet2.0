@@ -41,13 +41,15 @@ test('real bundle costs survive recording, failed background work and a statisti
     await provider?.close();
     throw error;
   }
-  const api = await startAsyncWorkflowProcess({ costProviderUrl: providerUrl, storage: storage.settings }).catch(
-    async (error) => {
-      await provider?.close();
-      await storage.close();
-      throw error;
-    },
-  );
+  const api = await startAsyncWorkflowProcess({
+    costProviderUrl: providerUrl,
+    storage: storage.settings,
+    maxActiveRuns: 1,
+  }).catch(async (error) => {
+    await provider?.close();
+    await storage.close();
+    throw error;
+  });
   let retiringRoutes = false;
   try {
     const fixture = await api.command<{ workflowId: string; endpointName: string }>('seed-cost');

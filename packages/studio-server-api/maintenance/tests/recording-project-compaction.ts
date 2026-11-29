@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-core/serialization';
 import type { DataId, GraphId, Project } from '@valerypopoff/rivet2-core';
 import { createPostgresAppSettingsBackendFromEnv } from '../../src/app-settings/managed-settings-store.js';
-import { getDeploymentStorageSettingsPath } from '../../src/deployment-storage-settings.js';
 import { captureRestoreObjects, type RestoreObject } from '../../src/legacy-restore/scope.js';
 import { ManagedArtifactIntegrityError } from '../../src/routes/workflows/managed/artifact-descriptor.js';
 import { isRecordingProjectSnapshotKey } from '../../src/routes/workflows/managed/blob-store.js';
@@ -27,7 +24,7 @@ export async function verifyHistoricalRecordingCompaction(
   config: {
     baseUrl: string;
     headers: Record<string, string>;
-    storage: object;
+    appSettingsEncryptionKey: string;
     storageConfig: ManagedWorkflowStorageConfig;
     count: number;
     compiledCommand?: boolean;
@@ -44,32 +41,20 @@ export async function verifyHistoricalRecordingCompaction(
     graphs: { [graphId]: { metadata: { id: graphId, name: 'Main' }, nodes: [], connections: [] } },
     data: { ['fixture' as DataId]: 'snapshot data '.repeat(2048) },
   };
-  const files = getDeploymentStorageSettingsPath();
-  await fs.mkdir(path.dirname(files), { recursive: true });
-  await fs.writeFile(files, JSON.stringify(config.storage), { mode: 0o600 });
   const prefix = '000-history-';
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('RIVET_'))),
     RIVET_APP_DATA_ROOT: process.env.RIVET_APP_DATA_ROOT,
-  };
-  const postgresEnv = {
-    ...env,
-    RIVET_APP_DATA_ROOT: path.join(path.dirname(files), 'without-projected-settings'),
     RIVET_APP_SETTINGS_BACKEND: 'postgres',
     RIVET_APP_SETTINGS_DATABASE_URL: pool.options.connectionString,
     RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'disable',
-    RIVET_APP_SETTINGS_ENCRYPTION_KEY: 'historical-replay-fixture-key-123456',
+    RIVET_APP_SETTINGS_ENCRYPTION_KEY: config.appSettingsEncryptionKey,
   };
-  const settings = createPostgresAppSettingsBackendFromEnv(postgresEnv);
+  const settings = createPostgresAppSettingsBackendFromEnv(env);
   try {
-    assert.ok(
-      await settings.write({
-        key: 'deployment storage',
-        expectedRevision: null,
-        schemaVersion: 1,
-        value: { ...config.storage },
-      }),
-    );
+    const installed = await settings.read('deployment storage');
+    assert.ok(installed);
+    assert.equal(installed.value.databaseConnectionString, config.storageConfig.databaseUrl);
   } finally {
     await settings.dispose();
   }
@@ -315,7 +300,7 @@ export async function verifyHistoricalRecordingCompaction(
   });
   const baseline = await sampleTraffic();
   let batchComplete = false;
-  const runningBatch = runBatch(config.count, initial.nextAfter!, postgresEnv).finally(() => {
+  const runningBatch = runBatch(config.count, initial.nextAfter!).finally(() => {
     batchComplete = true;
   });
   void runningBatch.catch(() => undefined);

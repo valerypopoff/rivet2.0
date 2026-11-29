@@ -63,6 +63,46 @@ runtime guard. The follow-up applies Prettier to that guard and passes the exact
 irrelevant to Studio Server, so manually dispatch full verification at the final
 develop SHA if its push cancels the preceding full run.
 
+The full replacement verification (`46258436905`, source `3d63374503b3023976f16a676cad2873253bce11`)
+confirmed the endpoint/auth, async settings, managed scheduled-run setup and tree
+mock repairs. Build `46258415482` passed. Full verification still exposed separate
+follow-up failures:
+
+- The parent-loss proof must provision managed runtime-library settings before
+  entering its authored loop. Its observer now owns disposable PostgreSQL/MinIO
+  and passes the same encrypted settings to the process deliberately killed.
+  `--managed-settings=<private file>` supports the existing isolated `pg` and
+  `objectstore` qualification network. Process identities, activation, the
+  30-second authored-loop bound and 12-second reaping proof remain unchanged.
+- Recording maintenance journeys no longer assume the live API's settings table
+  is empty. The fixture seeds one explicit key for its API and operator children;
+  recompression and compaction read that same encrypted row, and transition
+  checks preserve it after their deliberate invalid-address case. No projected
+  local settings file or deletion of the API's settings row is needed. The full
+  managed recording suite passed locally, including real transition leases,
+  proxy ownership-loss settlement, reader gates, receipts and recovery.
+- Cold process startup exceeded the unchanged deadlines in the editor and
+  supervised-restore jobs. A separate two-CPU Linux native-filesystem probe
+  prepared the combined eight-worker fixture in 33.6 seconds; Windows bind-mount
+  probes exceeded 45 seconds and cannot establish hosted timing. The Subgraph
+  browser fixture now uses the control profile matching its separate editor
+  executor, avoiding an unused published pool. The sequential cost-statistics
+  journey uses one published worker and retains four control workers. Supervised
+  restore prepares control/editor, execution and evaluation in order on the
+  shared CI runner, retaining real peer restart loops throughout restore. This
+  changes test preparation, not production capacity or observation windows.
+- Concurrent startup-failure/shutdown cleanup could close the restore control
+  pool twice. Disposal now shares its original settlement and failure. The
+  focused regression passed for both successful and rejected cleanup.
+
+Hosted replacement conclusions remain required; passing local checks or reducing
+fixture work does not by itself establish a hosted reliability or speedup claim.
+Follow-up local validation passed all five real Subgraph/cost browser journeys,
+the complete managed recording durability lane, both supervised restore rounds
+(original and modified archive with explicit override), the shared-disposal
+regression, and the Linux authored-loop/detached-child reaping proof. These runs
+kept their existing startup, shutdown, observation and reaping deadlines.
+
 ## Storage retirement: November 29, 2026
 
 SQLite/file serving and its online conversion UI are retired. The API selection

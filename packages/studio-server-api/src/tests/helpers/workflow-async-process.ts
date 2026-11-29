@@ -27,6 +27,7 @@ type AsyncWorkflowOptions = {
   storage?: Record<string, unknown>;
   failure?: 'foreground' | 'serialization';
   requireUiAuth?: boolean;
+  appSettingsEncryptionKey?: string;
   costProviderUrl?: string;
   projectPayloadBytes?: number;
   workflowMaintenance?: boolean;
@@ -124,6 +125,7 @@ async function startOwnedProcess(
     RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'libraries'),
     RIVET_PROJECT_BUNDLE_SCRATCH_ROOT: path.join(root, 'exports'),
     RIVET_KEY: 'async-fixture-key',
+    RIVET_APP_SETTINGS_ENCRYPTION_KEY: options.appSettingsEncryptionKey ?? 'async-fixture-key',
     RIVET_REQUIRE_UI_GATE_KEY: options.requireUiAuth ? 'true' : 'false',
     RIVET_SERVER_UI_AUTH_MODE: options.requireUiAuth ? 'key' : 'none',
     RIVET_ENABLE_DEVELOPMENT_AUTH: 'false',
@@ -176,15 +178,11 @@ async function startOwnedProcess(
     );
     env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${shim.href}`].filter(Boolean).join(' ');
   }
-  const child = fork(
-    entry.at(-1)!,
-    [],
-    {
-      env,
-      execArgv: entry.slice(0, -1),
-      silent: true,
-    },
-  );
+  const child = fork(entry.at(-1)!, [], {
+    env,
+    execArgv: entry.slice(0, -1),
+    silent: true,
+  });
   let logs = '';
   child.stdout!.on('data', (chunk) => {
     logs += chunk;

@@ -243,6 +243,9 @@ schema and deployment binding initialize in one transaction on first install;
 complete existing control tables require only ownership validation.
 The deployment migrator holds that same restore coordinator across the ownership
 preflight, workflow DDL and initial binding; an unfinished restore blocks upgrade.
+Coordinator disposal shares one settlement promise across startup-failure and
+shutdown callers, including the original failure, so concurrent cleanup cannot
+close its PostgreSQL pool twice.
 This closes the first-install check/commit race without a second coordination
 system or changing normal read-only schema verification.
 Serving APIs and the editor executor hold shared PostgreSQL session leases; the restore worker

@@ -282,6 +282,12 @@ node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-studio-server-
 ```
 
 These commands use generated local projects and do not access production.
+The parent-loss observer provisions disposable PostgreSQL/MinIO settings before
+starting its kill target. In an isolated Linux image without Docker, pass
+`--managed-settings=<private file>` for fresh services on the qualification
+network (`pg` and `objectstore`); the observer retains cleanup ownership and the
+normal 30-second authored-loop and 12-second reaping deadlines. Import settings
+domains before initializing their repositories in the killed process.
 Keep builds, heavy tests and measurements sequential. The ignored evidence
 directory for this implementation is `artifacts/hosted-execution-production-20261127/`.
 

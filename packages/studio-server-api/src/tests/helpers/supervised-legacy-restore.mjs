@@ -286,10 +286,7 @@ export async function verifySupervisedLegacyRestore({
   };
   const peers = [];
   let stopping = false;
-  for (const [role, rolePort] of [
-    ['execution', executionPort],
-    ['evaluation', evaluationPort],
-  ]) {
+  const startPeer = (role, rolePort) => {
     const owner = { child: undefined, task: undefined, starts: 0 };
     owner.task = (async () => {
       while (!stopping) {
@@ -316,7 +313,7 @@ export async function verifySupervisedLegacyRestore({
       }
     })();
     peers.push(owner);
-  }
+  };
   const signals = new EventEmitter();
   const supervisor = runBackendSupervisor({
     env,
@@ -397,6 +394,23 @@ export async function verifySupervisedLegacyRestore({
       .catch(() => false);
   let acceptedId;
   try {
+    // Production profiles have separate CPU reservations. This fixture shares
+    // one CI runner: prepare each real process before cold-starting the next,
+    // while retaining all peer restart loops during the coordinated restore.
+    await eventually('initial control and editor readiness', async () => {
+      if (supervisorError) throw supervisorError;
+      return healthy(healthPort);
+    });
+    for (const [role, rolePort] of [
+      ['execution', executionPort],
+      ['evaluation', evaluationPort],
+    ]) {
+      startPeer(role, rolePort);
+      await eventually(`initial ${role} readiness`, async () => {
+        if (supervisorError) throw supervisorError;
+        return healthy(rolePort);
+      });
+    }
     await eventually('initial server and editor readiness', async () => {
       if (supervisorError) throw supervisorError;
       if (!(await healthy(healthPort)) || !(await healthy(executionPort)) || !(await healthy(evaluationPort)))

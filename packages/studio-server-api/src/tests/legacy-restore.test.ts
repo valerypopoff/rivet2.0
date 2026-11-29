@@ -177,6 +177,42 @@ test('restore warmup does not hide the authenticated ownership contract needed t
   }
 });
 
+test('restore coordinator disposal shares settlement and failure across startup/shutdown callers', async () => {
+  for (const failure of [undefined, new Error('pool disposal failed')]) {
+    const control = new LegacyRestoreControl({}, 'fixture');
+    let finish!: () => void;
+    const closed = new Promise<void>((resolve, reject) => {
+      finish = () => (failure ? reject(failure) : resolve());
+    });
+    const end = mock.method(control.pool, 'end', () => closed);
+    try {
+      const first = control.dispose();
+      const second = control.dispose();
+      assert.equal(first, second);
+      let settled = false;
+      void first.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await Promise.resolve();
+      assert.equal(end.mock.callCount(), 1);
+      assert.equal(settled, false);
+      finish();
+      if (failure) await assert.rejects(first, (error) => error === failure);
+      else await first;
+      assert.equal(control.dispose(), first);
+      assert.equal(end.mock.callCount(), 1);
+    } finally {
+      end.mock.restore();
+      await control.pool.end();
+    }
+  }
+});
+
 test('schema preparation checks existing installation ownership without changing DDL', async () => {
   for (const state of ['empty', 'owned', 'foreign', 'partial']) {
     const control = new LegacyRestoreControl({}, 'fixture');

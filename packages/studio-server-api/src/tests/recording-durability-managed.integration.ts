@@ -40,6 +40,7 @@ import { verifyRecordingStorageTransition } from '../../maintenance/tests/record
 import { parseManagedArtifactDescriptor } from '../routes/workflows/managed/artifact-descriptor.js';
 import { DEFAULT_MANAGED_RECORDING_ENCODING } from '@valerypopoff/rivet-studio-server-bootstrap/recording-storage.mjs';
 import http from 'node:http';
+import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
 
 const input = {
   projectId: 'durability-project',
@@ -703,6 +704,7 @@ async function main() {
     });
     await s3.send(new CreateBucketCommand({ Bucket: config.objectStorageBucket }));
     const apiOptions = {
+      appSettingsEncryptionKey: 'recording-durability-fixture-key',
       recordingDurability: true,
       workflowMaintenance: false,
       graceSeconds: 5,
@@ -722,6 +724,22 @@ async function main() {
         storageUrl: config.objectStorageEndpoint + '/' + config.objectStorageBucket,
       },
     };
+    const settings = new PostgresAppSettingsBackend({
+      poolConfig: { connectionString: config.databaseUrl, connectionTimeoutMillis: 1000 },
+      encryptionSecret: apiOptions.appSettingsEncryptionKey,
+    });
+    try {
+      assert.ok(
+        await settings.write({
+          key: 'deployment storage',
+          expectedRevision: null,
+          schemaVersion: 1,
+          value: apiOptions.storage,
+        }),
+      );
+    } finally {
+      await settings.dispose();
+    }
     if (process.argv.includes('--sharing-latency-only')) {
       await measureSnapshotSharing(apiOptions, pool);
       return;
@@ -755,8 +773,8 @@ async function main() {
       );
     };
     if (process.argv.includes('--recompression-only')) {
-      await verifyRecordingRecompression(context, config, copyBackup);
-      await verifyRecordingStorageTransition(pool, config);
+      await verifyRecordingRecompression(context, config, copyBackup, apiOptions.appSettingsEncryptionKey);
+      await verifyRecordingStorageTransition(pool, config, apiOptions.appSettingsEncryptionKey);
       return;
     }
     const evidence = new ManagedRecordingEvidence(context);
@@ -1444,17 +1462,18 @@ async function main() {
       context,
       config,
       copyBackup,
+      apiOptions.appSettingsEncryptionKey,
       async () => {
         await Promise.all(Array.from({ length: 4 }, timedRequest));
         await waitIdle();
       },
       readTraceFromApi,
     );
-    await verifyRecordingStorageTransition(pool, config);
+    await verifyRecordingStorageTransition(pool, config, apiOptions.appSettingsEncryptionKey);
     await verifyHistoricalRecordingCompaction(context, {
       baseUrl: api.baseUrl,
       headers: proxyHeaders,
-      storage: apiOptions.storage,
+      appSettingsEncryptionKey: apiOptions.appSettingsEncryptionKey,
       storageConfig: config,
       count: measurePerformance ? 128 : 6,
       compiledCommand: process.argv.includes('--compiled-compaction'),

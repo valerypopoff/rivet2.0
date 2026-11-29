@@ -32,6 +32,7 @@ export async function verifyRecordingRecompression(
   context: ManagedWorkflowContext,
   config: ManagedWorkflowStorageConfig,
   copyBackup: (objects: RestoreObject[]) => Promise<ManagedWorkflowContext>,
+  appSettingsEncryptionKey: string,
   runTraffic?: () => Promise<void>,
   readTrace?: (recordingId: string) => Promise<string>,
 ) {
@@ -307,7 +308,7 @@ export async function verifyRecordingRecompression(
   const cliWorkflow = 'brotli-cli-fixture';
   await seed('br-cli-01', 'gzip', text, cliWorkflow);
   await seed('br-cli-02', 'identity', text, cliWorkflow);
-  await verifyRecompressionCli(context, config, cliWorkflow);
+  await verifyRecompressionCli(context, config, cliWorkflow, appSettingsEncryptionKey);
   if (readTrace) for (const id of ['br-cli-01', 'br-cli-02']) assert.equal(await readTrace(id), text);
   console.log(
     'Brotli recompression: exact bytes, retained evidence, metadata, reader race, coordination and restored-copy playback passed.',
@@ -318,38 +319,21 @@ async function verifyRecompressionCli(
   context: ManagedWorkflowContext,
   config: ManagedWorkflowStorageConfig,
   workflowId: string,
+  appSettingsEncryptionKey: string,
 ) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-recompression-cli-'));
   const key = deploymentStorageSettingsRepository.descriptor.key;
-  const secret = 'recompression-cli-local-test-key';
   const settings = new PostgresAppSettingsBackend({
     poolConfig: getManagedDbPoolConfig(config),
-    encryptionSecret: secret,
+    encryptionSecret: appSettingsEncryptionKey,
   });
-  let settingsInserted = false;
   try {
-    await settings.initialize();
-    assert.equal((await context.pool.query('SELECT 1 FROM app_settings WHERE setting_key=$1', [key])).rowCount, 0);
-    await settings.write({
-      key,
-      expectedRevision: null,
-      schemaVersion: 1,
-      value: {
-        version: 1,
-        storageMode: 'managed',
-        databaseMode: 'managed',
-        databaseSslMode: 'disable',
-        databaseConnectionString: config.databaseUrl,
-        objectStorageBucket: config.objectStorageBucket,
-        objectStorageEndpoint: config.objectStorageEndpoint,
-        objectStorageRegion: config.objectStorageRegion,
-        objectStoragePrefix: config.objectStoragePrefix,
-        objectStorageForcePathStyle: config.objectStorageForcePathStyle,
-        storageAccessKeyId: config.objectStorageAccessKeyId,
-        storageAccessKey: config.objectStorageSecretAccessKey,
-      },
-    });
-    settingsInserted = true;
+    // The running API owns this row. Read the same encrypted settings rather
+    // than replacing or deleting its deployment configuration for the CLI.
+    const installed = await settings.read(key);
+    assert.ok(installed);
+    assert.equal(installed.value.databaseConnectionString, config.databaseUrl);
+    assert.equal(installed.value.objectStorageBucket, config.objectStorageBucket);
     await settings.dispose();
     const receipt = path.join(directory, 'receipt.json');
     const fixture = new URL(
@@ -377,7 +361,7 @@ async function verifyRecompressionCli(
           RIVET_APP_SETTINGS_BACKEND: 'postgres',
           RIVET_APP_SETTINGS_DATABASE_URL: config.databaseUrl,
           RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'disable',
-          RIVET_APP_SETTINGS_ENCRYPTION_KEY: secret,
+          RIVET_APP_SETTINGS_ENCRYPTION_KEY: appSettingsEncryptionKey,
           RIVET_RECOMPRESSION_CLI_FIXTURE: directory,
           ...(oldReader ? { RIVET_RECOMPRESSION_CLI_OLD_READER: '1' } : {}),
         });
@@ -442,7 +426,6 @@ async function verifyRecompressionCli(
     );
   } finally {
     await settings.dispose();
-    if (settingsInserted) await context.pool.query('DELETE FROM app_settings WHERE setting_key=$1', [key]);
     assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
     assert.ok(path.basename(directory).startsWith('rivet-recompression-cli-'));
     await fs.rm(directory, { recursive: true, force: true });
