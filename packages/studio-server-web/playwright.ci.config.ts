@@ -1,14 +1,15 @@
 import { defineConfig } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { selectEditorCiSpecs } from '../../scripts/ci/editor-test-shards.mjs';
+import { selectEditorCiShard } from '../../scripts/ci/editor-test-shards.mjs';
 
 const webRoot = path.dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = path.resolve(webRoot, '../..');
 const port = Number.parseInt(process.env.PLAYWRIGHT_CI_PORT ?? '5174', 10);
 const baseURL = `http://127.0.0.1:${Number.isFinite(port) ? port : 5174}`;
 const shard = process.env.RIVET_EDITOR_TEST_SHARD;
-const testMatch = [...selectEditorCiSpecs(shard)];
+const selected = selectEditorCiShard(shard);
+const testMatch = [...selected.specs];
 const suffix = shard === undefined ? '' : `-${shard[0]}`;
 
 export default defineConfig({
@@ -21,7 +22,7 @@ export default defineConfig({
   fullyParallel: false,
   // Preserve serial scenarios by default. Independently isolated suites, such
   // as Run recordings, opt into parallel cases to keep both workers occupied.
-  workers: 2,
+  workers: selected.workers,
   outputDir: `../../artifacts/playwright/ci-test-results${suffix}`,
   reporter: [['list'], ['html', { open: 'never', outputFolder: `../../artifacts/playwright/ci-report${suffix}` }]],
   use: {

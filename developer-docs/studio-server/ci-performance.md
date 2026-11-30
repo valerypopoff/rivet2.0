@@ -165,6 +165,23 @@ The actual CLI reproduced the obsolete-file failure against disposable
 PostgreSQL, passed with the managed environment and rejected an out-of-range
 schema. No serving startup, database migration or production setting changed.
 
+Develop verification `46346765635` passed all API and deployment lanes but the
+single-host Subgraph browser scenario exhausted the same 45-second API startup
+deadline. Its fixture spent 16.1 seconds preparing settings and a project before
+warming the four control workers, while another editor journey ran on the same
+runner. The complete Subgraph suite now has a dedicated sixth editor shard with
+one Playwright worker; the remaining files retain five balanced two-worker
+shards. All 51 files are selected exactly once. The ordinary four-worker API,
+both topology scenarios, authentication and live-policy checks, and the
+45-second API / 30-second worker / 12-minute browser-step limits are unchanged.
+This isolates test setup contention without changing serving code. It adds a
+standard hosted runner; assess queue time and full workflow completion separately
+from case-work estimates. A passing replacement hosted run is still required.
+The complete four-case Subgraph suite passed locally through the digest-pinned
+CI Chromium container in 4.7 minutes, including both topology variants and
+owned-fixture cleanup. The scheduling contracts, workflow policy, actionlint,
+formatting and fresh dependency audits also passed.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source
@@ -730,11 +747,11 @@ weights live in [editor-test-shards.mjs](../../scripts/ci/editor-test-shards.mjs
 Weights now use the highest total per-file case work from successful hosted runs
 `44964153448`, `45041549860` and `45045691893`, rounded up to five seconds.
 The renamed `ha-browser-contracts.spec.ts` adds the two Save checks; its 25-second
-hint retains headroom over their complete measured file work. Current combined
-work estimates are 1,075-1,080 seconds per shard, not measured elapsed times. The shard
-contract checks exact-once coverage, balanced weights and a
-75% work budget against the existing 12-minute/two-worker step limit (1,080
-seconds). This leaves room for setup, serial tails and runner variation; increasing
+hint retains headroom over their complete measured file work. The current shard
+contract checks exact-once coverage, balanced weights among shared lanes and a
+75% work budget against each lane's 12-minute step limit: 1,080 seconds for two
+workers or 540 seconds for the isolated one-worker Subgraph lane. These are work
+estimates, not measured elapsed times. This leaves room for setup, serial tails and runner variation; increasing
 the suite requires reviewing that headroom rather than merely keeping equal sums.
 The browser image, isolation, assertions, retry policy and timeouts stay unchanged.
 
@@ -1409,8 +1426,9 @@ promotion. It does not replace Yarn/Cargo audits or introduce a cloud rehearsal.
   mocks, temporary paths, assertions and retry policy are unchanged. Each shard
   has separate reports and failure artifacts. Executor-retirement verification
   runs exactly once in the web-tests job.
-  Set `RIVET_EDITOR_TEST_SHARD=1/5`, `2/5`, `3/5`, `4/5` or `5/5` before
-  `yarn studio-server:ui:ci` to reproduce a lane. Omit it to run the complete
+  Set `RIVET_EDITOR_TEST_SHARD=1/6` through `5/6` before
+  `yarn studio-server:ui:ci` to reproduce a shared lane, or `6/6` for the isolated
+  Subgraph lane with one worker. Omit it to run the complete
   selection; unknown shard values fail instead of silently dropping coverage.
   Locally, finish build-mutating checks (including `yarn test:style`) before
   starting browser lanes: their real-API fixtures consume Core's compiled exports.

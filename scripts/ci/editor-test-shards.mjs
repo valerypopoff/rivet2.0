@@ -77,25 +77,32 @@ const weightedSpecs = [
 ];
 
 export const editorCiSpecs = Object.freeze(weightedSpecs.map(([spec]) => spec));
-const groups = Array.from({ length: 5 }, () => ({ specs: [], seconds: 0 }));
-for (const [spec, seconds] of [...weightedSpecs].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+// This real PostgreSQL/MinIO/API/executor suite must not cold-start its four
+// control workers alongside a second browser journey on the same runner.
+const isolatedSpec = 'hosted-subgraph-auth.spec.ts';
+const groups = Array.from({ length: 5 }, () => ({ specs: [], seconds: 0, workers: 2 }));
+for (const [spec, seconds] of [...weightedSpecs]
+  .filter(([spec]) => spec !== isolatedSpec)
+  .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
   const group = groups.reduce((best, candidate) => (candidate.seconds < best.seconds ? candidate : best));
   group.specs.push(spec);
   group.seconds += seconds;
 }
+groups.push({ specs: [isolatedSpec], seconds: weightedSpecs.find(([spec]) => spec === isolatedSpec)[1], workers: 1 });
 export const editorCiShards = Object.freeze(
   groups.map((group) =>
     Object.freeze({
       specs: Object.freeze(group.specs.sort()),
       seconds: group.seconds,
+      workers: group.workers,
     }),
   ),
 );
 
 /** No shard means the complete CI suite, preserving local commands. */
-export function selectEditorCiSpecs(shard) {
-  if (shard === undefined) return editorCiSpecs;
-  const index = ['1/5', '2/5', '3/5', '4/5', '5/5'].indexOf(shard);
-  if (index < 0) throw Error('RIVET_EDITOR_TEST_SHARD must be 1/5, 2/5, 3/5, 4/5 or 5/5.');
-  return editorCiShards[index].specs;
+export function selectEditorCiShard(shard) {
+  if (shard === undefined) return { specs: editorCiSpecs, workers: 2 };
+  const index = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].indexOf(shard);
+  if (index < 0) throw Error('RIVET_EDITOR_TEST_SHARD must be 1/6, 2/6, 3/6, 4/6, 5/6 or 6/6.');
+  return editorCiShards[index];
 }
