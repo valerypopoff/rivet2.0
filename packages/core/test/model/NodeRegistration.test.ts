@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { NodeRegistration, NodeImpl, type PluginNodeImpl, type ChartNode, type NodeId } from '../../src/index.js';
+import {
+  NodeRegistration,
+  NodeImpl,
+  UnknownNodeTypeError,
+  type PluginNodeImpl,
+  type ChartNode,
+  type NodeId,
+} from '../../src/index.js';
 
 type FixtureNode = ChartNode<'registrationFixture', {}>;
 class FixtureImpl extends NodeImpl<FixtureNode> {
@@ -26,6 +33,26 @@ class FixtureImpl extends NodeImpl<FixtureNode> {
     return {};
   }
 }
+
+test('unknown node lookups expose their type without changing the public error contract', () => {
+  const registry = new NodeRegistration();
+  const type = 'unavailable-fixture';
+  for (const lookup of [
+    () => registry.createDynamic(type),
+    () => registry.createDynamicImpl({ ...FixtureImpl.create(), type }),
+    () => registry.getDynamicDisplayName(type),
+    () => registry.getPluginFor(type),
+  ]) {
+    assert.throws(
+      lookup,
+      (error) =>
+        error instanceof UnknownNodeTypeError &&
+        error.nodeType === type &&
+        error.name === 'Error' &&
+        error.message === `Unknown node type: ${type}`,
+    );
+  }
+});
 
 test('dynamic display labels preserve built-in/plugin, late registration and error semantics without a cache', () => {
   const registry = new NodeRegistration();

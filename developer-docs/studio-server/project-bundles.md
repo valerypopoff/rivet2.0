@@ -1,9 +1,15 @@
 # Project bundles
 
 The project tree shows an external reference count for a bundle with saved
-references outside it. The count groups by target project. The details show
-the referring projects, graph calls and source revision save times.
+references outside it. The count groups by target project. Clicking it opens
+the same **Project connections** diagram as the bundle menu, with bundle members
+and external projects grouped separately. The former external-reference list
+dialog has been removed. Closing the diagram returns focus to the opening link
+or menu target without expanding or collapsing the bundle.
 **Open project** uses the normal editable editor tab.
+`bundle-project-connections.spec.ts` verifies both diagram entry points and focus
+restoration. Keep the ordered Bundle actions assertions in `bundle-merge.spec.ts`
+and `bundle-comparison.spec.ts` aligned with the final Project connections action.
 The shared bundle icon is an outlined box with a plain top face and inherits the surrounding text color.
 
 [Published endpoint revision history](workflow-publication.md#published-endpoint-revision-history)
@@ -46,7 +52,7 @@ but bundles cannot nest. Existing folders are not converted automatically.
 Conversion back to an ordinary folder removes grouping only. Projects, references
 and publications survive. Ordinary folders must be empty to delete; bundles have
 a separate recursive deletion flow.
-The bundle context menu groups Download, Duplicate, conversion, Merge and Compare
+The bundle context menu groups Download, Duplicate, conversion, Merge, Compare and Project connections
 under **Bundle actions**, immediately after Rename bundle. The submenu opens
 with hover, click, Enter/Space or ArrowRight/ArrowDown. Keyboard opening focuses
 the first action; Escape/ArrowLeft returns to its trigger.
@@ -59,10 +65,15 @@ instead of flipping it to the left. Busy/capability guards apply to its actions.
 The main menu tracks its virtual anchor while open and shifts vertically as well
 as horizontally, including after window resizing or reopening at another location.
 Download, Duplicate and Convert to ordinary folder form the first submenu group,
-followed by separate Merge and Compare groups. Duplicate reuses the project
+followed by separate Merge and Compare groups, then **Project connections** as
+the final action. Duplicate reuses the project
 menu's copy icon; conversion to an ordinary folder uses the folder icon.
 Separators appear only before available groups. New folder retains its separate
 section in the main menu.
+The older-server compatibility case in `bundle-comparison.spec.ts` also checks
+the full action order: unavailable Merge/Compare actions stay hidden, while
+Project connections retains its own final group. This prevents legacy capability
+fixtures from enforcing the menu layout that preceded the connections action.
 
 ### Comparing bundles
 
@@ -1053,10 +1064,14 @@ destination folder identity (`null` means the library root). Project deletion
 checks the draft revision the user confirmed. Stale/replaced sources or targets
 return 409 without modifying data. Even an empty bundle must use the dedicated
 name-confirmed bundle deletion route, not ordinary folder deletion.
-Old path-only HTTP mutation routes return 428
-in managed serving mode with refresh guidance; filesystem migration/fixture paths
-retain their compatibility behavior. Offline/internal adapters remain explicit
-trusted calls rather than HTTP compatibility bypasses.
+Old path-only HTTP mutation routes return 428 with refresh guidance after their
+existing body validation. Folder/project creation, project copying and project
+upload call the guarded structural owner directly; there is no alternate HTTP
+write path or storage-mode selector. The old move, rename and delete handlers
+retain their parsers and schemas but contain only the compatibility rejection.
+Trusted internal catalog calls retain their explicit API. The
+[project-tree route cleanup record](project-tree-route-refactor-plan.md)
+documents the preserved admission, result and recovery contracts.
 
 One managed transaction owns the topology lock, receipt check, identity checks,
 catalog operation and durable result. The catalog reuses that transaction; it
@@ -1124,6 +1139,10 @@ wrappers. A committed result is returned even after later moves or deletion.
 Save As retains its ability to create missing folders: the browser captures the
 deepest existing ancestor identity and target revision. The writer verifies that
 ancestor and the still-missing chain before creating it under the topology lease.
+The browser uses the same shared virtual-path normalization as the API for this
+lookup. Accepted backslashes and trailing whitespace in the relative path must
+not make an existing folder appear missing. The original submitted path remains
+unchanged in the write and receipt hash.
 Ordinary saves remain immutable-project/revision-bound and do not take a global
 topology lock for content-only edits. A lost acknowledgement never reruns a save.
 This does not expose a new hosted File-menu action: hosted mode still hides Save
@@ -1347,6 +1366,11 @@ while the editor is unavailable, followed by a new authority capture/read when
 it becomes ready. `hosted-save-as.spec.ts` mounts the real workspace and
 `HostedIOProvider` against disposable PostgreSQL/MinIO: a fork opens a second tab,
 its next save updates the new identity, and the original revision stays intact.
+The same journey covers a mixed-separator Save As path into an existing folder
+and drops its committed response: receipt lookup recovers the new copy without
+repeating the write or changing either previously saved project.
+Run this source-host Save As check explicitly; the standard preview-based editor
+CI selection does not include it.
 The latter uses a source Vite host (like `desktop-project-bundle.spec.ts`), not the
 compiled preview profile; it also exercises the actual bundle upload/delete
 modals after target replacement, with committed and unknown acknowledgements.

@@ -7,7 +7,7 @@ export async function openExternalUrl(url: string): Promise<void> {
     return;
   }
 
-  const { open } = await import('@tauri-apps/api/shell');
+  const { open } = await import('@tauri-apps/plugin-shell');
   await open(url);
 }
 
@@ -20,8 +20,8 @@ export async function createNativeCommand(
     unsupported(`Command "${command}"`);
   }
 
-  const { Command } = await import('@tauri-apps/api/shell');
-  const tauriCommand = new Command(command, args, options) as unknown as CommandLike;
+  const { Command } = await import('@tauri-apps/plugin-shell');
+  const tauriCommand = Command.create(command, args, options) as unknown as CommandLike;
   return {
     execute: () => tauriCommand.execute(),
     spawn: () => tauriCommand.spawn(),
@@ -39,7 +39,7 @@ export async function createNativeSidecarCommand(
     unsupported(`Sidecar "${command}"`);
   }
 
-  const { Command } = await import('@tauri-apps/api/shell');
+  const { Command } = await import('@tauri-apps/plugin-shell');
   const tauriCommand = Command.sidecar(command, args, options) as unknown as CommandLike;
   return {
     execute: () => tauriCommand.execute(),

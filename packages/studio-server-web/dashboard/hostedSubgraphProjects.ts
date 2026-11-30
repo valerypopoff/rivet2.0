@@ -127,11 +127,13 @@ export const hostedSubgraphProjectCatalog: SubgraphProjectCatalogProvider = {
   async listTree() {
     return readJson(await fetch(`${RIVET_API_BASE_URL}/workflows/tree`, { cache: 'no-store' }));
   },
-  async preview(target) {
+  async preview(target, signal) {
+    signal?.throwIfAborted();
     const historical = await loadHistoricalSubgraph(target);
+    signal?.throwIfAborted();
     if (historical) return historical;
     const body = await readJson<{ project: Project; streamingOutputNodeIdsByGraph?: Record<string, string[]> }>(
-      await fetch(targetUrl(target, 'preview'), { cache: 'no-store' }),
+      await fetch(targetUrl(target, 'preview'), { cache: 'no-store', signal }),
     );
     if (body.project?.metadata?.id !== target.projectId) throw new Error('Subgraph preview project identity changed.');
     if (body.streamingOutputNodeIdsByGraph) {

@@ -11,30 +11,28 @@ export enum BaseDirectory {
   Config,
   Data,
   LocalData,
-  Desktop,
   Document,
   Download,
-  Executable,
-  Font,
-  Home,
   Picture,
   Public,
-  Runtime,
-  Template,
   Video,
   Resource,
-  App,
-  Log,
   Temp,
   AppConfig,
   AppData,
   AppLocalData,
   AppCache,
   AppLog,
+  Desktop,
+  Executable,
+  Font,
+  Home,
+  Runtime,
+  Template,
 }
 
 export interface FsOptions {
-  dir?: BaseDirectory;
+  baseDir?: BaseDirectory;
   recursive?: boolean;
 }
 
@@ -64,11 +62,9 @@ function joinEntryPath(basePath: string, relativePath: string): string {
 }
 
 function buildFileEntries(basePath: string, relativeEntries: string[]): FileEntry[] {
-  const normalizedEntries = Array.from(new Set(
-    relativeEntries
-      .map((entry) => normalizeRelativeEntryPath(entry))
-      .filter(Boolean),
-  ));
+  const normalizedEntries = Array.from(
+    new Set(relativeEntries.map((entry) => normalizeRelativeEntryPath(entry)).filter(Boolean)),
+  );
   const hasDescendants = new Set<string>();
 
   for (const entry of normalizedEntries) {
@@ -114,7 +110,6 @@ function buildFileEntries(basePath: string, relativeEntries: string[]): FileEntr
 function baseDirName(dir?: BaseDirectory): string | undefined {
   if (dir === undefined) return undefined;
   const map: Record<number, string> = {
-    [BaseDirectory.App]: 'app',
     [BaseDirectory.AppCache]: 'appCache',
     [BaseDirectory.AppConfig]: 'appConfig',
     [BaseDirectory.AppData]: 'appData',
@@ -131,7 +126,6 @@ function baseDirName(dir?: BaseDirectory): string | undefined {
     [BaseDirectory.Font]: 'font',
     [BaseDirectory.Home]: 'home',
     [BaseDirectory.LocalData]: 'localData',
-    [BaseDirectory.Log]: 'log',
     [BaseDirectory.Picture]: 'picture',
     [BaseDirectory.Public]: 'public',
     [BaseDirectory.Resource]: 'resource',
@@ -143,16 +137,13 @@ function baseDirName(dir?: BaseDirectory): string | undefined {
   return map[dir];
 }
 
-export async function readDir(
-  path: string,
-  options?: FsOptions,
-): Promise<FileEntry[]> {
+async function readLegacyDir(path: string, options?: FsOptions): Promise<FileEntry[]> {
   const resp = await fetch(`${API}/native/readdir`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       path,
-      baseDir: baseDirName(options?.dir),
+      baseDir: baseDirName(options?.baseDir),
       options: {
         recursive: options?.recursive ?? false,
         includeDirectories: true,
@@ -161,32 +152,26 @@ export async function readDir(
     }),
   });
   if (!resp.ok) throw new Error(`readDir failed: ${resp.statusText}`);
-  const entries = await resp.json() as string[];
+  const entries = (await resp.json()) as string[];
   return buildFileEntries(path, entries);
 }
 
-export async function readTextFile(
-  path: string,
-  options?: FsOptions,
-): Promise<string> {
+export async function readTextFile(path: string, options?: FsOptions): Promise<string> {
   const resp = await fetch(`${API}/native/read-text`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, baseDir: baseDirName(options?.dir) }),
+    body: JSON.stringify({ path, baseDir: baseDirName(options?.baseDir) }),
   });
   if (!resp.ok) throw new Error(`readTextFile failed: ${resp.statusText}`);
   const data = await resp.json();
   return data.contents;
 }
 
-export async function readBinaryFile(
-  path: string,
-  options?: FsOptions,
-): Promise<Uint8Array> {
+export async function readFile(path: string, options?: FsOptions): Promise<Uint8Array> {
   const resp = await fetch(`${API}/native/read-binary`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, baseDir: baseDirName(options?.dir) }),
+    body: JSON.stringify({ path, baseDir: baseDirName(options?.baseDir) }),
   });
   if (!resp.ok) throw new Error(`readBinaryFile failed: ${resp.statusText}`);
   const data = await resp.json();
@@ -198,7 +183,7 @@ export async function readBinaryFile(
   return bytes;
 }
 
-export async function writeFile(
+async function writeText(
   path: string | { path: string; contents: string },
   contents?: string | Uint8Array,
   options?: FsOptions,
@@ -210,11 +195,11 @@ export async function writeFile(
   if (typeof path === 'object') {
     filePath = path.path;
     fileContents = path.contents;
-    baseDir = baseDirName(options?.dir);
+    baseDir = baseDirName(options?.baseDir);
   } else {
     filePath = path;
     fileContents = contents as string;
-    baseDir = baseDirName(options?.dir);
+    baseDir = baseDirName(options?.baseDir);
   }
 
   const resp = await fetch(`${API}/native/write-text`, {
@@ -225,7 +210,7 @@ export async function writeFile(
   if (!resp.ok) throw new Error(`writeFile failed: ${resp.statusText}`);
 }
 
-export async function writeBinaryFile(
+export async function writeFile(
   path: string | { path: string; contents: Uint8Array },
   contents?: Uint8Array,
   options?: FsOptions,
@@ -237,11 +222,11 @@ export async function writeBinaryFile(
   if (typeof path === 'object') {
     filePath = path.path;
     fileContents = path.contents;
-    baseDir = baseDirName(options?.dir);
+    baseDir = baseDirName(options?.baseDir);
   } else {
     filePath = path;
     fileContents = contents as Uint8Array;
-    baseDir = baseDirName(options?.dir);
+    baseDir = baseDirName(options?.baseDir);
   }
 
   // Convert Uint8Array to base64
@@ -264,27 +249,21 @@ export async function writeTextFile(
   contents?: string,
   options?: FsOptions,
 ): Promise<void> {
-  return writeFile(path, contents, options);
+  return writeText(path, contents, options);
 }
 
-export async function exists(
-  path: string,
-  options?: FsOptions,
-): Promise<boolean> {
+export async function exists(path: string, options?: FsOptions): Promise<boolean> {
   const resp = await fetch(`${API}/native/exists`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, baseDir: baseDirName(options?.dir) }),
+    body: JSON.stringify({ path, baseDir: baseDirName(options?.baseDir) }),
   });
   if (!resp.ok) throw new Error(`exists failed: ${resp.statusText}`);
   const data = await resp.json();
   return data.exists;
 }
 
-export async function createDir(
-  path: string,
-  options?: FsOptions,
-): Promise<void> {
+export async function mkdir(path: string, options?: FsOptions): Promise<void> {
   const resp = await fetch(`${API}/native/mkdir`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -293,10 +272,7 @@ export async function createDir(
   if (!resp.ok) throw new Error(`createDir failed: ${resp.statusText}`);
 }
 
-export async function removeDir(
-  path: string,
-  options?: FsOptions,
-): Promise<void> {
+export async function remove(path: string, options?: FsOptions): Promise<void> {
   const resp = await fetch(`${API}/native/remove-dir`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -305,14 +281,21 @@ export async function removeDir(
   if (!resp.ok) throw new Error(`removeDir failed: ${resp.statusText}`);
 }
 
-export async function removeFile(
-  path: string,
-  options?: FsOptions,
-): Promise<void> {
+export async function removeFile(path: string, options?: FsOptions): Promise<void> {
   const resp = await fetch(`${API}/native/remove-file`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, baseDir: baseDirName(options?.dir) }),
+    body: JSON.stringify({ path, baseDir: baseDirName(options?.baseDir) }),
   });
   if (!resp.ok) throw new Error(`removeFile failed: ${resp.statusText}`);
+}
+
+export async function readDir(path: string, options?: FsOptions) {
+  const entries = await readLegacyDir(path, { ...options, recursive: false });
+  return entries.map((entry) => ({
+    name: entry.name ?? entry.path.split(/[\\/]/).pop()!,
+    isDirectory: entry.children !== undefined,
+    isFile: entry.children === undefined,
+    isSymlink: false,
+  }));
 }

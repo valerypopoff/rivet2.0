@@ -1,6 +1,8 @@
 import {
   clearUiGraphChatSearchMatches,
-  buildAgentProfileAttemptInspectorRows,
+  buildAgentProfileAttemptInspectorGroups,
+  getAgentTraceProviderLabel,
+  getAgentModelCallOutcomeTone,
   getClassifierRequestCount,
   formatClassifierRequestCount,
   getProfileAttemptOmissionNotice,
@@ -152,22 +154,41 @@ function createResponseInspectorElement(trace: AgentResponseTrace | null, onClos
             : [
                 createTraceDetails(
                   'Model calls',
-                  trace.modelCalls.map((call) =>
-                    createElement('article', {}, [
-                      createElement('strong', { text: formatTraceModelCallLabel(call) }),
-                      createElement('span', {
-                        text: `${call.outcome}${call.profileIndex == null ? '' : ` · profile ${call.profileIndex + 1}`} · round ${(call.roundIndex ?? 0) + 1} · attempt ${call.attemptIndex + 1}`,
-                      }),
+                  trace.modelCalls.map((call) => {
+                    const profileName = call.profileName?.trim();
+                    return createElement('article', { className: 'rivet-agent-response-inspector-profile' }, [
+                      ...(profileName || call.profileIndex != null
+                        ? [
+                            createElement('div', {}, [
+                              document.createTextNode('Profile: '),
+                              profileName
+                                ? createElement('code', { text: profileName })
+                                : document.createTextNode(String((call.profileIndex ?? 0) + 1)),
+                            ]),
+                          ]
+                        : []),
+                      createElement('div', { className: 'rivet-agent-response-inspector-profile-provider' }, [
+                        document.createTextNode(getAgentTraceProviderLabel(call) + ', model '),
+                        createElement('code', { text: call.model }),
+                      ]),
+                      createElement('span', {}, [
+                        document.createTextNode(`round ${(call.roundIndex ?? 0) + 1}, attempt ${call.attemptIndex + 1}: `),
+                        createElement('span', {
+                          className: `rivet-agent-response-inspector-outcome-${getAgentModelCallOutcomeTone(call.outcome)}`,
+                          text: call.outcome,
+                        }),
+                      ]),
                       createElement('span', {
                         text: `${formatTraceDuration(call.durationMs)} · ${formatTraceCallUsage(call.usage)} · ${call.pricing.status === 'known' && call.pricing.costUsd != null ? `$${call.pricing.costUsd.toFixed(6)}` : 'cost unknown'}`,
                       }),
                       ...(call.finishReason
                         ? [createElement('span', { text: `Finish reason: ${call.finishReason}` })]
                         : []),
-                    ]),
-                  ),
+                    ]);
+                  }),
                   trace.omittedModelCallCount,
                   'No provider requests recorded.',
+                  trace.modelCalls.length,
                 ),
               ]),
           ...(classifierRequestCount == null
@@ -175,16 +196,17 @@ function createResponseInspectorElement(trace: AgentResponseTrace | null, onClos
             : [
                 createTraceDetails(
                   'Decision AI requests',
-                  createProfileAttemptRows((trace.profileAttempts ?? []).filter(isClassifierRequest)),
+                  createProfileAttemptGroups((trace.profileAttempts ?? []).filter(isClassifierRequest)),
                   0,
                   'No Decision AI requests recorded.',
                 ),
               ]),
           createTraceDetails(
             'Profile attempts',
-            createProfileAttemptRows((trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt))),
+            createProfileAttemptGroups((trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt))),
             0,
             'No profile fallback or suspension decisions recorded.',
+            (trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt)).length,
           ),
           ...(getProfileAttemptOmissionNotice(trace)
             ? [createElement('p', { text: getProfileAttemptOmissionNotice(trace) })]
@@ -205,6 +227,7 @@ function createResponseInspectorElement(trace: AgentResponseTrace | null, onClos
                   ),
                   trace.omittedToolCallCount,
                   'No tool executions recorded.',
+                  trace.toolCalls.length,
                 ),
               ]),
         ]);
@@ -244,26 +267,51 @@ function createResponseInspectorElement(trace: AgentResponseTrace | null, onClos
   );
 }
 
-function formatTraceModelCallLabel(call: AgentResponseTrace['modelCalls'][number]): string {
-  const profileName = call.profileName?.trim();
-  return profileName
-    ? 'Profile: ' + profileName + ' · ' + call.provider + ' · ' + call.model
-    : call.provider + ' · ' + call.model;
-}
-
-function createProfileAttemptRows(attempts: NonNullable<AgentResponseTrace['profileAttempts']>): HTMLElement[] {
-  return buildAgentProfileAttemptInspectorRows(attempts).map((row) =>
-    createElement('article', {}, [
-      createElement('strong', { text: row.providerAndModel }),
-      createElement('span', { text: row.context }),
-      ...(row.error == null ? [] : [createElement('span', { text: row.error })]),
+function createProfileAttemptGroups(attempts: NonNullable<AgentResponseTrace['profileAttempts']>): HTMLElement[] {
+  return buildAgentProfileAttemptInspectorGroups(attempts).map((group) =>
+    createElement('article', { className: 'rivet-agent-response-inspector-profile' }, [
+      createElement('div', {}, [
+        document.createTextNode('Profile '),
+        group.profileName
+          ? createElement('code', { text: group.profileName })
+          : document.createTextNode(group.profileIndex == null ? '' : String(group.profileIndex + 1)),
+      ]),
+      createElement('div', { className: 'rivet-agent-response-inspector-profile-provider' }, [
+        document.createTextNode(group.provider + ', model '),
+        createElement('code', { text: group.model }),
+      ]),
+      ...group.rounds.map((round) =>
+        createElement('div', { className: 'rivet-agent-response-inspector-profile-round' }, [
+          ...(round.roundIndex == null ? [] : [createElement('div', { text: `Round ${round.roundIndex + 1}` })]),
+          ...round.events.map((event) =>
+            createElement('div', {}, [
+              createElement('strong', { text: event.label }),
+              document.createTextNode(event.attemptIndex == null ? ': ' : `: attempt ${event.attemptIndex + 1}, `),
+              createElement('span', {
+                className: `rivet-agent-response-inspector-outcome-${event.tone}`,
+                text: event.outcome,
+              }),
+              ...(event.details ? [document.createTextNode(', ' + event.details)] : []),
+              ...(event.error == null
+                ? []
+                : [createElement('div', { className: 'rivet-agent-response-inspector-profile-error', text: event.error })]),
+            ]),
+          ),
+        ]),
+      ),
     ]),
   );
 }
 
-function createTraceDetails(title: string, rows: HTMLElement[], omitted: number, empty: string): HTMLElement {
+function createTraceDetails(
+  title: string,
+  rows: HTMLElement[],
+  omitted: number,
+  empty: string,
+  count?: number,
+): HTMLElement {
   const details = createElement('details', { className: 'rivet-agent-response-inspector-section' }, [
-    createElement('summary', { text: title }),
+    createElement('summary', { text: count == null ? title : `${title} (${count})` }),
     createElement('div', {}, rows.length ? rows : [createElement('p', { text: empty })]),
     ...(omitted > 0 ? [createElement('p', { text: `${omitted} additional rows omitted by the trace limit.` })] : []),
   ]) as HTMLDetailsElement;

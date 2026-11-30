@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runMacDmgStaplerWithRetries, runStapler } from './staple-macos-dmg.mjs';
 
-/** Tauri v1 calls `xcrun stapler staple -v <app>` after accepted notarization.
+/** Tauri calls `xcrun stapler staple -v <app>` after accepted notarization.
  * Retry that exact command, not the encompassing build/sign/submit sequence. */
 export function runTauriAppStapler(args, { run = runStapler, ...options } = {}) {
   const valid =

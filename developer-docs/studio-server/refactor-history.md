@@ -4,6 +4,70 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-12-01 - Explicit Node Library operations and recoverable history
+
+`nodeLibraryOperations.ts` owns source creation, editing, canvas changes,
+deletion, duplication and paste. The state adapter checks the current owner and
+prepares all affected graphs before publishing changes. `NodeLibraryBuilder`
+keeps rendering, selection and notifications. The arbitrary mutation callback
+is removed.
+
+History preparation and connection-recovery helpers are independent of state;
+the state adapter supplies the live node registry. Completed edit and Graph
+Builder history entries require their library captures. Preserve their distinct
+restoration orders and the existing transfer policies. A failed restoration
+must preserve graph, selection, recovery wires and both history stacks.
+
+The accompanying integrity fixes protect inactive library selections, make
+failed Cut non-destructive and reject new broken links during managed saves.
+Keyboard input guards are shared across clipboard and canvas commands so a
+dialog cannot paste or delete nodes behind itself. Keep the focused state and
+history tests, real managed-save contracts and browser ownership journeys.
+No validation is added to endpoint execution; captured web-app dependencies
+remain separate future work.
+
+See the [ownership and qualification record](node-library-ownership-refactor-plan.md)
+and [integrity fixes](node-library-integrity-fix-plan.md). They retain the local
+performance evidence and the unresolved attribution of the original damaged files.
+
+## 2026-11-30 - Managed project-tree HTTP ownership
+
+The four creation routes now call the guarded structural owner directly. Five
+older path-only mutation routes retain body parsing, validation and their exact
+428 response; their unreachable writes are removed. The always-true managed
+selector and six unused facade helpers are gone. Used trusted catalog helpers,
+Save As admission, tree capabilities, storage ownership and transactions remain
+unchanged.
+
+The HTTP characterization in `api-profile.test.ts` was established before the
+cleanup. Keep its rejection precedence, unchanged-data, default-version and
+receipt/replay checks alongside the real PostgreSQL/MinIO smoke and browser
+authoring/move/Save As journeys. See the
+[implementation and validation record](project-tree-route-refactor-plan.md).
+
+The adjacent review also reproduced a Save As failure for accepted paths with
+backslashes or trailing whitespace. Its destination-identity lookup now uses
+the shared virtual-path parser while preserving the original request and
+receipt hash. The browser regression covers a committed write whose response
+is lost, then recovered without another write.
+
+## 2026-11-30 - Shared Response Inspector presentation
+
+Core owns adjacent profile-evidence grouping, provider labels and outcome classification
+for both the React inspector and generated web-app client. Grouping preserves
+event order and separates invocation, profile and consecutive-round boundaries;
+optional reliability keys do not split a request from its check/update evidence.
+Decision AI requests retain their numbered attempts without chat-round headings.
+Run Activity keeps its existing flat projection. Trace capture, persisted events,
+execution and retry policy are unchanged.
+
+Keep the projection tests for interleaved invocations, legacy metadata and health
+outcomes, the generated-client DOM checks, and the browser journeys for published
+web apps and recorded LLM/Decision AI responses. Those checks protect retained
+counts, original diagnostics, inline code/bold formatting and readable outcome
+colors. The [profile observability contract](../LLM-PROFILE-CIRCUIT-BREAKER.md#observability)
+describes the presentation; generated client freshness remains a required check.
+
 ## 2026-11-30 - Bounded reference recovery and project connections
 
 Project relationship views can request a bounded inspection of exact saved

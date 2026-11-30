@@ -769,17 +769,6 @@ export async function recoverWorkflowReferences(
   );
 }
 
-export async function fetchWorkflowBundleReferenceDetails(bundleId: string, signal: AbortSignal) {
-  return workflowJsonResponse<
-    import('../../studio-server-shared/workflow-types').WorkflowBundleReferenceDetails | null
-  >(
-    await fetch(`${API}/workflows/bundles/${encodeURIComponent(bundleId)}/external-references`, {
-      cache: 'no-store',
-      signal,
-    }),
-  );
-}
-
 export async function fetchCurrentWorkflowPublishedVersion(
   relativePath: string,
 ): Promise<WorkflowPublishedVersionSummary> {

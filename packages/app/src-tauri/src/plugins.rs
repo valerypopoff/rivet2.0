@@ -2,7 +2,7 @@ use flate2::read::GzDecoder;
 use std::fs::File;
 use std::path::Path;
 use tar::Archive;
-use tauri::InvokeError;
+use tauri::ipc::InvokeError;
 
 #[tauri::command]
 pub fn extract_package_plugin_tarball(path: &str) -> Result<(), InvokeError> {

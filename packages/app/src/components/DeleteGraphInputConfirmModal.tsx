@@ -38,9 +38,9 @@ export const DeleteGraphInputConfirmModalRenderer: FC = () => {
       return;
     }
 
-    const { nodeIds, target } = confirmState;
+    const { nodeIds, target, cutCapture } = confirmState;
     close();
-    deleteNodes({ nodeIds, skipGraphInputUsageConfirm: true, expectedTarget: target });
+    deleteNodes({ nodeIds, skipGraphInputUsageConfirm: true, expectedTarget: target, cutCapture });
   };
 
   const visibleUsages = confirmState?.usages.slice(0, 8) ?? [];

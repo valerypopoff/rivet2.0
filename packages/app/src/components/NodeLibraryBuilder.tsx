@@ -8,8 +8,6 @@ import {
   type NodeId,
   type NodePrefab,
   type NodePrefabId,
-  type CodeNewNode,
-  prepareCodeOutputEdit,
 } from '@valerypopoff/rivet2-core';
 import { NodeCanvas } from './NodeCanvas.js';
 import { NodeEditor, type NodeChanged } from './NodeEditor.js';
@@ -34,26 +32,19 @@ import {
   setProjectWorkspaceTargetState,
 } from '../state/workspaceTarget.js';
 import { settingsState, resolveEditorPreferences } from '../state/settings.js';
-import { leftSidebarLiveWidthState } from '../state/ui.js';
-import { createAddedNode, duplicateNodesWithConnections } from '../domain/graphEditing/nodeActions.js';
-import {
-  buildNodePrefab,
-  canUseNodeAsPrefabSource,
-  getNodePrefabUsage,
-  getNodePrefabUsageLabel,
-  getNodePrefabUsages,
-  type NodePrefabUsage,
-} from '../domain/nodeLibrary/nodePrefabs.js';
-import { createPastedNodeLibraryPrefabs } from '../domain/nodeLibrary/nodePrefabClipboard.js';
+import { leftSidebarLiveWidthState, overlayOpenState } from '../state/ui.js';
+import { createAddedNode } from '../domain/graphEditing/nodeActions.js';
+import { getNodePrefabUsages, type NodePrefabUsage } from '../domain/nodeLibrary/nodePrefabs.js';
+import type { NodeLibraryOperation } from '../domain/nodeLibrary/nodeLibraryOperations.js';
 import { isNotNull } from '../utils/genericUtilFunctions.js';
 import { handleError } from '../utils/errorHandling.js';
 import { useSetStaticData } from '../hooks/useSetStaticData.js';
 import type { ContextMenuContext } from './ContextMenu.js';
-import { updateNodeLibraryState } from '../state/nodeLibrary.js';
+import { applyNodeLibraryOperationState } from '../state/nodeLibrary.js';
 import { clipboardState } from '../state/clipboard.js';
 import { NodeLibraryReferencesContext } from './visualNode/NodeLibraryReferences.js';
 import { useGoToNode } from '../hooks/useGoToNode.js';
-import { mergeNodeEditorChange } from '../utils/nodeEditorSession.js';
+import { isEditorShortcutEventBlocked } from '../utils/editorInputLock.js';
 
 const Container = styled.div`
   position: relative;
@@ -200,34 +191,23 @@ export const NodeLibraryBuilder: FC = () => {
     [project.metadata.id, setNodeLibraryCanvasPositions],
   );
 
-  const updateProjectNodePrefabs = useStableCallback(
-    (update: (prefabs: Record<NodePrefabId, NodePrefab>) => void | false) =>
-      store.set(updateNodeLibraryState, {
-        projectId: project.metadata.id,
-        revision,
-        registry: projectNodeRegistry,
-        update,
-      }),
+  const applyLibraryOperation = useStableCallback((operation: NodeLibraryOperation) =>
+    store.set(applyNodeLibraryOperationState, {
+      projectId: project.metadata.id,
+      revision,
+      registry: projectNodeRegistry,
+      operation,
+    }),
   );
 
   const updatePrefabSource = useStableCallback(
     (prefabId: NodePrefabId, nextNode: ChartNode, newData?: Record<DataId, string>) => {
-      if (!canUseNodeAsPrefabSource(nextNode)) {
-        handleError(new Error(`"${nextNode.type}" cannot be a library node.`), 'Node library update failed');
+      const result = applyLibraryOperation({ type: 'update', prefabId, node: nextNode });
+      if (result.type === 'unsupported') {
+        handleError(new Error(`"${result.nodeType}" cannot be a library node.`), 'Node library update failed');
         return;
       }
-
-      const updated = updateProjectNodePrefabs((draftPrefabs) => {
-        const prefab = draftPrefabs[prefabId];
-        if (!prefab || prefab.sourceNode.id !== nextNode.id) return false;
-        prefab.sourceNode =
-          nextNode.type === 'codeNew' && prefab.sourceNode.type === 'codeNew'
-            ? {
-                ...nextNode,
-                data: prepareCodeOutputEdit((prefab.sourceNode as CodeNewNode).data, (nextNode as CodeNewNode).data),
-              }
-            : nextNode;
-      });
+      const updated = result.type === 'updated';
 
       if (updated && newData) {
         setStaticData(newData);
@@ -237,18 +217,7 @@ export const NodeLibraryBuilder: FC = () => {
   );
 
   const handleNodesChanged = useStableCallback((nextNodes: ChartNode[]) => {
-    updateProjectNodePrefabs((draftPrefabs) => {
-      for (const nextNode of nextNodes) {
-        const prefab = Object.values(draftPrefabs).find((entry) => entry.sourceNode.id === nextNode.id);
-        if (prefab) {
-          const rendered = nodes.find((entry) => entry.id === nextNode.id);
-          prefab.sourceNode = rendered ? mergeNodeEditorChange(prefab.sourceNode, rendered, nextNode) : nextNode;
-        } else if (canUseNodeAsPrefabSource(nextNode)) {
-          const nextPrefab = buildNodePrefab(nextNode);
-          draftPrefabs[nextPrefab.id] = nextPrefab;
-        }
-      }
-    });
+    applyLibraryOperation({ type: 'canvas', nodes: nextNodes, renderedNodes: nodes });
   });
 
   const handleNodeSelected = useStableCallback((node: ChartNode, multi: boolean) => {
@@ -273,60 +242,29 @@ export const NodeLibraryBuilder: FC = () => {
       applyDefaultColor: editorPreferences.applyDefaultNodeColors,
     });
 
-    if (!canUseNodeAsPrefabSource(newNode)) {
+    const result = applyLibraryOperation({ type: 'create', node: newNode });
+    if (result.type === 'unsupported') {
       toast.warn('This node type cannot be a library node.');
       return;
     }
 
-    const prefab = buildNodePrefab(newNode);
-    const updated = updateProjectNodePrefabs((draftPrefabs) => {
-      draftPrefabs[prefab.id] = prefab;
-    });
-    if (!updated) return;
+    if (result.type !== 'created') return;
+    const prefab = result.prefabs[0]!;
     setSelectedNodeIds([prefab.sourceNode.id]);
     setEditingPrefabId(editorPreferences.openNodeSettingsOnCreate ? prefab.id : undefined);
   });
 
   const deletePrefabSources = useStableCallback((sourceNodeIds: readonly NodeId[]) => {
     if (!isCurrent()) return;
-    const liveProject = store.get(projectState);
-    const liveGraph = store.get(graphState);
-    const prefabIdsToDelete: NodePrefabId[] = [];
-    const sourceNodeIdsToDelete = new Set<NodeId>();
-    const blockedUsageLabels: string[] = [];
-
-    for (const sourceNodeId of sourceNodeIds) {
-      const prefab = Object.values(liveProject.nodePrefabs ?? {}).find((entry) => entry.sourceNode.id === sourceNodeId);
-      if (!prefab) {
-        continue;
-      }
-
-      const usages = getNodePrefabUsage(liveProject, prefab.id, [liveGraph]);
-      if (usages.length > 0) {
-        blockedUsageLabels.push(...usages.map(getNodePrefabUsageLabel));
-        continue;
-      }
-
-      prefabIdsToDelete.push(prefab.id);
-      sourceNodeIdsToDelete.add(sourceNodeId);
-    }
-
-    if (blockedUsageLabels.length > 0) {
-      toast.warn(`Cannot delete a used library node. Linked from: ${blockedUsageLabels.join(', ')}`);
-    }
-
-    if (prefabIdsToDelete.length === 0) {
-      return;
-    }
-
-    const updated = updateProjectNodePrefabs((draftPrefabs) => {
-      for (const prefabId of prefabIdsToDelete) {
-        delete draftPrefabs[prefabId];
-      }
-    });
-    if (!updated) return;
-    setSelectedNodeIds((current) => current.filter((nodeId) => !sourceNodeIdsToDelete.has(nodeId)));
-    setEditingPrefabId((current) => (current && prefabIdsToDelete.includes(current) ? undefined : current));
+    const result = applyLibraryOperation({ type: 'delete', sourceNodeIds });
+    if (result.type !== 'deleted' && result.type !== 'delete-failed') return;
+    if (result.blockedUsageLabels.length > 0)
+      toast.warn(`Cannot delete a used library node. Linked from: ${result.blockedUsageLabels.join(', ')}`);
+    if (result.type === 'delete-failed') throw result.error;
+    if (result.prefabIds.length === 0) return;
+    const deletedSourceNodeIds = new Set(result.sourceNodeIds);
+    setSelectedNodeIds((current) => current.filter((nodeId) => !deletedSourceNodeIds.has(nodeId)));
+    setEditingPrefabId((current) => (current && result.prefabIds.includes(current) ? undefined : current));
   });
 
   const deletePrefabSource = useStableCallback((sourceNodeId: NodeId) => {
@@ -335,28 +273,14 @@ export const NodeLibraryBuilder: FC = () => {
 
   const duplicatePrefabSource = useStableCallback((sourceNodeId: NodeId) => {
     if (!isCurrent()) return;
-    const prefab = Object.values(store.get(projectState).nodePrefabs ?? {}).find(
-      (entry) => entry.sourceNode.id === sourceNodeId,
-    );
-    if (!prefab) {
-      return;
-    }
-
-    if (!canUseNodeAsPrefabSource(prefab.sourceNode)) {
+    const result = applyLibraryOperation({ type: 'duplicate', sourceNodeId });
+    if (result.type === 'unsupported') {
       toast.warn('This library node cannot be duplicated because its type is not supported.');
       return;
     }
 
-    const { newNodes } = duplicateNodesWithConnections({
-      nodes: [prefab.sourceNode],
-      nodeIds: [prefab.sourceNode.id],
-      connections: [],
-    });
-    const duplicate = buildNodePrefab(newNodes[0]!);
-    const updated = updateProjectNodePrefabs((draftPrefabs) => {
-      draftPrefabs[duplicate.id] = duplicate;
-    });
-    if (!updated) return;
+    if (result.type !== 'created') return;
+    const duplicate = result.prefabs[0]!;
     setSelectedNodeIds([duplicate.sourceNode.id]);
   });
 
@@ -365,39 +289,26 @@ export const NodeLibraryBuilder: FC = () => {
       return;
     }
 
-    const { prefabs: pastedPrefabs, skippedNodeCount } = createPastedNodeLibraryPrefabs({
-      nodes: clipboard.nodes,
-      position,
-    });
-
-    if (pastedPrefabs.length === 0) {
-      if (skippedNodeCount > 0) {
+    const result = applyLibraryOperation({ type: 'paste', nodes: clipboard.nodes, position });
+    if (result.type === 'empty-paste') {
+      if (result.skippedNodeCount > 0) {
         toast.warn('None of the copied nodes can become library nodes.');
       }
       return;
     }
 
-    const updated = updateProjectNodePrefabs((draftPrefabs) => {
-      for (const prefab of pastedPrefabs) {
-        draftPrefabs[prefab.id] = prefab;
-      }
-    });
-    if (!updated) return;
-    setSelectedNodeIds(pastedPrefabs.map((prefab) => prefab.sourceNode.id));
+    if (result.type !== 'created') return;
+    setSelectedNodeIds(result.prefabs.map((prefab) => prefab.sourceNode.id));
 
-    if (skippedNodeCount > 0) {
+    if (result.skippedNodeCount > 0) {
       toast.warn(
-        `${skippedNodeCount} copied node${skippedNodeCount === 1 ? '' : 's'} skipped because the node type cannot become a library node.`,
+        `${result.skippedNodeCount} copied node${result.skippedNodeCount === 1 ? '' : 's'} skipped because the node type cannot become a library node.`,
       );
     }
   });
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      const activeElement = document.activeElement;
-      const inputFocused =
-        activeElement instanceof HTMLElement &&
-        (['INPUT', 'TEXTAREA'].includes(activeElement.tagName) || activeElement.isContentEditable);
       const isPaste = matchesKeyboardShortcut(event, {
         altKey: false,
         codes: ['KeyV'],
@@ -406,7 +317,13 @@ export const NodeLibraryBuilder: FC = () => {
         shiftKey: false,
       });
 
-      if (!isPaste || inputFocused || editingPrefabId || clipboard?.type !== 'nodes') {
+      if (
+        !isPaste ||
+        isEditorShortcutEventBlocked(event, document) ||
+        store.get(overlayOpenState) !== undefined ||
+        editingPrefabId ||
+        clipboard?.type !== 'nodes'
+      ) {
         return;
       }
 
@@ -426,6 +343,7 @@ export const NodeLibraryBuilder: FC = () => {
     lastMousePosition.x,
     lastMousePosition.y,
     pastePrefabSources,
+    store,
   ]);
 
   const handleContextMenuItemSelected = useStableCallback(

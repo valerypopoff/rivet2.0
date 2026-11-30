@@ -1,18 +1,11 @@
 import { useLatest } from 'ahooks';
 import { useEffect } from 'react';
+import { useStore } from 'jotai';
+import { overlayOpenState } from '../state/ui.js';
+import { isEditorShortcutEventBlocked } from '../utils/editorInputLock.js';
 
 interface UseGlobalHotkeyOptions {
   notWhenInputFocused?: boolean;
-}
-
-function isTextEntryFocused(): boolean {
-  const activeElement = document.activeElement;
-
-  if (!(activeElement instanceof HTMLElement)) {
-    return false;
-  }
-
-  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName) || activeElement.isContentEditable;
 }
 
 export const useGlobalHotkey = (
@@ -20,12 +13,17 @@ export const useGlobalHotkey = (
   action: (event: KeyboardEvent) => void,
   options: UseGlobalHotkeyOptions = { notWhenInputFocused: false },
 ) => {
+  const store = useStore();
   const latestAction = useLatest(action);
   const notWhenInputFocused = options.notWhenInputFocused ?? false;
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === key && (!notWhenInputFocused || !isTextEntryFocused())) {
+      if (
+        e.code === key &&
+        !isEditorShortcutEventBlocked(e, document, notWhenInputFocused) &&
+        store.get(overlayOpenState) === undefined
+      ) {
         latestAction.current?.(e);
       }
     };
@@ -35,5 +33,5 @@ export const useGlobalHotkey = (
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [key, latestAction, notWhenInputFocused]);
+  }, [key, latestAction, notWhenInputFocused, store]);
 };

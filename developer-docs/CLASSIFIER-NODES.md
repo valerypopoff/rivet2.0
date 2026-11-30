@@ -326,7 +326,12 @@ category/reason, duration and reported usage. **Profile attempts** retains
 configuration, suspension, recovery, fail-open and unreached decisions. Chat
 rounds, tools and reasoning-token metrics are omitted from classifier-only views.
 Cache counters stay in native Usage; classifier receipts carry the adjusted
-cost rather than adding separate cache metrics to the trace. Mixed response traces retain both
+cost rather than adding separate cache metrics to the trace. Decision AI requests
+group adjacent retries from the same profile invocation beneath one profile name
+and provider/model heading. Numbered attempts retain bold stage labels, failure
+categories, HTTP status, timing, usage, cost and original error text. The shared
+Profile attempts section groups LLM and Decision AI decisions in the same way;
+chat-round headings apply to LLM evidence. Mixed response traces retain both
 families. Per-request duration covers transport, reading and validation, not
 retry waits; the whole-node duration includes preparation and waits.
 

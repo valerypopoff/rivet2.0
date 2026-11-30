@@ -1,18 +1,50 @@
 # Automatic reference recovery and diagnostics
 
-Status: correctness checks passed locally; automatic inspection defaults off,
-30 November 2026. Performance qualification is unfinished and deferred.
-Production qualification is not established. The existing diagram layout changes
-are separate work and must be preserved. The requirements below remain acceptance
+Status: correctness checks passed locally; local opt-in and next-release
+production configuration are wired, 30 November 2026. Performance qualification
+is unfinished and deferred. Production qualification is not established. The
+existing diagram layout changes are separate work and must be preserved. The requirements below remain acceptance
 criteria; implementation presence is not a passing performance gate.
 Reassessed against the current owners and pinned Node runtime on 30 November 2026.
 
 ## Current delivery evidence and activation
 
 Automatic inspection requires `RIVET_REFERENCE_RECOVERY_ENABLED=1` on a dedicated
-control API. The flag defaults off and never bypasses role, heap, authorization,
-admission, storage integrity or cancellation checks. It is not enabled in the
-deployment defaults. Healthy overview reads remain metadata-only in either mode.
+control API. The API itself still defaults off and never bypasses role, heap,
+authorization, admission, storage integrity or cancellation checks. Supported
+Compose commands now forward an explicit `RIVET_REFERENCE_RECOVERY_ENABLED`
+setting (or its tier override) only to control; execution receives `0`.
+The Helm production overlay prepares `referenceRecovery.enabled=true` for the
+next qualified rollout. Generic chart values remain off; execution/evaluation
+and maintenance-validation workloads receive `0`. This prepares release policy,
+not a live production change. Healthy overview reads remain metadata-only.
+
+Local activation on November 30 recreated only the owned control backend with
+its existing image; execution, PostgreSQL, MinIO, proxy and web identities stayed
+the same. The authenticated 126-project overview advertised protocol 1 available.
+A real bounded pass for the requested bundle inspected two sources and returned
+`partial` with `missing-library-definition`, repairing no metadata. Those missing
+definitions remain actionable diagnostics, rather than a disabled-feature warning.
+Enablement checks passed 35 launcher cases (the opt-in Docker lifecycle case
+was not selected), all 37 Helm contracts and both headless Project connections
+journeys. These checks establish activation/wiring, not performance qualification.
+Commit preparation also passed the combined launcher/server-mode suite (45
+passed, one opt-in Docker case skipped) and the complete 142-case Kubernetes
+contract suite. These results do not establish production runtime headroom.
+The broader local deployment-command run passed 1,402 cases, skipped four and
+failed one: the wrong-installation receipt case stopped in Helm lint before its
+intended assertion. That case passed unchanged in isolation; the lint failure's
+cause is unresolved. That Kubernetes verification attempt did not pass and
+is not a production qualification receipt. The November 30 follow-up fixed
+lost native-command diagnostics and repeated the case with the originally
+selected Helm version; see [the investigation](deployment-operations.md#windows-helm-lint-investigation-30-november-2026).
+The full follow-up Kubernetes verification passed (1,404 tests, four existing
+skips, and all lint/render checks). Passing reruns must not be described as a
+root-cause fix or production qualification.
+The chart includes the extra owned session for every serving control process
+and a possible editor surge in its PostgreSQL capacity guard. An installation
+that fit the previous budget exactly must supply verified headroom before
+activation; the change does not raise database capacity or reduce execution slots.
 
 Local checks passed: 84 focused API tests, the existing reference-index and new
 recovery PostgreSQL/MinIO integrations, source and compiled parser-worker tests,
@@ -45,11 +77,12 @@ not an observed production failure. The prototype and failed evidence are retain
 under the Git-ignored `artifacts/reference-recovery-deferred/` and
 `artifacts/reference-recovery-smoke.log`; the prototype is excluded from the API
 source/build and has no maintained package command. The broader benchmark campaign
-was not run. No production configuration or data was changed.
+was not run. No live production configuration or data was changed.
 
 Endpoint performance, representative concurrent control-work headroom and the
-staging smoke below remain open activation gates. Do not enable automatic
-inspection or mark this plan complete until those gates have evidence. Expanding
+staging smoke below remain open production activation gates. Local development
+can opt in for validation; do not activate production inspection or mark this
+plan complete until those gates have evidence. Expanding
 the benchmark is deferred; preserve these gaps instead of repeating expensive
 studies without a focused qualification decision.
 
@@ -60,7 +93,22 @@ After the normal reference-overview request succeeds, start one optional recover
 pass if its Saved latest reference metadata is missing, outdated or incomplete.
 Recreate recoverable metadata from the exact saved artifacts, refresh the normal
 overview, and merge any verified partial direct references into the advisory map.
-Explain unresolved project/graph/node problems in expandable details.
+Keep Project connections limited to the map, scoped warnings and inspection
+status. It does not show **Reference details** or **Check again**. Detailed
+project/graph/node diagnostics and explicit rechecking remain in Project relationships.
+
+Project connections warnings count unverified sources separately within the
+bundle, among its connected external projects (including unavailable targets),
+and elsewhere in the library. The last group warns about potentially unknown
+incoming connections without labeling the selected bundle's references broken.
+Classification uses the current displayed connections after recovery overlays;
+it does not change recovery scope, coverage requirements or the diagnostic data.
+The warning refinement passed all 12 connection-map unit tests, the publication
+TypeScript check and both headless Project connections journeys on 30 November
+2026. The recovery journey checks warning reclassification after a discovered
+incoming connection, bundle-local failure, cached facts, automatic inspection and
+cancellation. It also verifies that the removed controls stay absent. The shared
+diagnostics component retains both controls by default for Project relationships.
 
 Apply the same lifetime rules to the **Project relationships** modal. Its
 **References** view concerns the selected project's Saved latest revision. Its
@@ -70,8 +118,9 @@ draft is not a substitute for inspecting a different published revision.
 
 There is one automatic pass per scope/view in a modal session. Switching back to
 an already visited view, a tree refresh, completion of recovery, and the recovery's
-own catalog notification must not start another automatic pass. **Check again**
-is an explicit, separately bounded action. No startup scan, periodic repair loop,
+own catalog notification must not start another automatic pass. In Project
+relationships, **Check again** is an explicit, separately bounded action.
+Project connections has no manual artifact-recheck action. No startup scan, periodic repair loop,
 durable job queue or background work after its owning viewer leaves is introduced.
 
 ## Findings that govern the design
@@ -160,21 +209,21 @@ Put the limits in one recovery-specific constants owner. They are initial hard
 ceilings for implementation/qualification, not a reason to increase release
 resources or relax existing storage, request, deployment or observation limits.
 
-| Resource | Initial limit and exhaustion behavior |
-| --- | --- |
-| HTTP input | 4 KiB admitted JSON body with a strict scope schema; no caller-provided object keys or revision inventories. |
-| Admission | One request-owned pass per eligible control API process, no waiting queue or shared subscribers. Other requests return busy before candidate discovery or downloads. |
-| Start rate | At most one recovery pass per 60 seconds per control process, including manual and server-cache-only passes. With N eligible control replicas, the ceiling is N per minute; the installation lock serializes active work. Check/charge admission before opening a connection. The frontend can reuse accepted current cached details without another POST. Busy/cooldown responses never schedule an automatic retry. |
-| Installation concurrency | A dedicated, nonblocking PostgreSQL advisory lock admits one recovery pass across control replicas. A peer holding the lock produces busy/deferred, not a lock wait or retry loop. Register an unused lock namespace; never reuse recording-storage transition locks. |
-| Database | One short-lived owned `pg.Client` per pass, created from `getManagedDbConnectionConfig` with authoritative TLS. No shared pool or pool registry. Connection at most 500 ms, SQL statements at most 500 ms, driver watchdog at most 750 ms and row-lock waits at most 100 ms, clipped to the remaining deadline. Close the client after the pass. |
-| Processing lifetime | 20-second admission/work deadline including connection, lookup, worker startup, downloads, inspection and writes. Stop new work and return bounded partial/deferred results at expiry. The client watchdog is 25 seconds, not proof that cleanup has completed. Local admission stays occupied until worker exit and owned connection/I/O settlement are confirmed. |
-| Source work | At most 20 distinct immutable revisions, serially, per pass. Deduplicate revisions shared by several publication roles. |
-| Artifact bytes | At most 8 MiB stored and 8 MiB decoded per artifact; at most 32 MiB aggregate stored and 32 MiB aggregate decoded per pass. Check descriptors before downloading and enforce streamed limits for legacy keys. |
-| Network/CPU | Worker startup at most five seconds, each read at most five seconds, each CPU inspection at most two seconds; all share the pass deadline. A recovery-only S3 client uses one attempt per GET. The parent terminates a blocked parser; an in-worker timer is insufficient. |
-| Parser | One lazy thread with 256 MiB old-generation and 16 MiB young-generation limits, destroyed after the pass. Before downloading, a startup handshake must confirm a heap limit no greater than 320 MiB. Incompatible parent heap overrides disable inspection. Measure total control RSS/native memory; these flags are not a process memory ceiling. |
-| Metadata | Reuse each view's existing discovery limits: Saved latest uses 1,000 sources; live publication discovery retains its existing app/revision/edge bounds. A pass permits at most four discovery rounds, 2 MiB aggregate candidate/previous-summary text, 512 KiB per new canonical summary and 2 MiB aggregate canonical writes. Limits defer work, never establish completeness. |
-| Advisory output | At most 2,000 known direct targets per revision and 5,000 per pass, 64 issues per revision and 200 per pass, within a 512 KiB total response. Explicit truncation keeps coverage incomplete. |
-| Cache | At most 256 revision analyses and 4 MiB, keyed by storage identity, project/revision/exact blob identity and analysis version. Ten-minute expiry; transient failures have a five-minute automatic retry cooldown. Resolve mutable selection, names, paths, bundle membership, current summary and authorization again before use. |
+| Resource                 | Initial limit and exhaustion behavior                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP input               | 4 KiB admitted JSON body with a strict scope schema; no caller-provided object keys or revision inventories.                                                                                                                                                                                                                                                                                                          |
+| Admission                | One request-owned pass per eligible control API process, no waiting queue or shared subscribers. Other requests return busy before candidate discovery or downloads.                                                                                                                                                                                                                                                  |
+| Start rate               | At most one recovery pass per 60 seconds per control process, including manual and server-cache-only passes. With N eligible control replicas, the ceiling is N per minute; the installation lock serializes active work. Check/charge admission before opening a connection. The frontend can reuse accepted current cached details without another POST. Busy/cooldown responses never schedule an automatic retry. |
+| Installation concurrency | A dedicated, nonblocking PostgreSQL advisory lock admits one recovery pass across control replicas. A peer holding the lock produces busy/deferred, not a lock wait or retry loop. Register an unused lock namespace; never reuse recording-storage transition locks.                                                                                                                                                 |
+| Database                 | One short-lived owned `pg.Client` per pass, created from `getManagedDbConnectionConfig` with authoritative TLS. No shared pool or pool registry. Connection at most 500 ms, SQL statements at most 500 ms, driver watchdog at most 750 ms and row-lock waits at most 100 ms, clipped to the remaining deadline. Close the client after the pass.                                                                      |
+| Processing lifetime      | 20-second admission/work deadline including connection, lookup, worker startup, downloads, inspection and writes. Stop new work and return bounded partial/deferred results at expiry. The client watchdog is 25 seconds, not proof that cleanup has completed. Local admission stays occupied until worker exit and owned connection/I/O settlement are confirmed.                                                   |
+| Source work              | At most 20 distinct immutable revisions, serially, per pass. Deduplicate revisions shared by several publication roles.                                                                                                                                                                                                                                                                                               |
+| Artifact bytes           | At most 8 MiB stored and 8 MiB decoded per artifact; at most 32 MiB aggregate stored and 32 MiB aggregate decoded per pass. Check descriptors before downloading and enforce streamed limits for legacy keys.                                                                                                                                                                                                         |
+| Network/CPU              | Worker startup at most five seconds, each read at most five seconds, each CPU inspection at most two seconds; all share the pass deadline. A recovery-only S3 client uses one attempt per GET. The parent terminates a blocked parser; an in-worker timer is insufficient.                                                                                                                                            |
+| Parser                   | One lazy thread with 256 MiB old-generation and 16 MiB young-generation limits, destroyed after the pass. Before downloading, a startup handshake must confirm a heap limit no greater than 320 MiB. Incompatible parent heap overrides disable inspection. Measure total control RSS/native memory; these flags are not a process memory ceiling.                                                                    |
+| Metadata                 | Reuse each view's existing discovery limits: Saved latest uses 1,000 sources; live publication discovery retains its existing app/revision/edge bounds. A pass permits at most four discovery rounds, 2 MiB aggregate candidate/previous-summary text, 512 KiB per new canonical summary and 2 MiB aggregate canonical writes. Limits defer work, never establish completeness.                                       |
+| Advisory output          | At most 2,000 known direct targets per revision and 5,000 per pass, 64 issues per revision and 200 per pass, within a 512 KiB total response. Explicit truncation keeps coverage incomplete.                                                                                                                                                                                                                          |
+| Cache                    | At most 256 revision analyses and 4 MiB, keyed by storage identity, project/revision/exact blob identity and analysis version. Ten-minute expiry; transient failures have a five-minute automatic retry cooldown. Resolve mutable selection, names, paths, bundle membership, current summary and authorization again before use.                                                                                     |
 
 The cache suppresses repeated parsing while the same modal is used or reopened.
 It is not a durable promise to remember every failure forever. Eviction or a
@@ -496,16 +545,18 @@ Integrate with `WorkflowPublicationReferences.tsx`,
   do not create an alternate transitive publication calculation in the browser.
 - On completion or uncertain acknowledgement, refresh the normal overview once.
   Do not automatically repeat the POST. Limits/busy/errors leave a usable partial
-  view and an explicit **Check again** action, subject to server cooldowns.
+  view. Project relationships offers an explicit **Check again** action, subject
+  to server cooldowns; Project connections shows status without that control.
 - Returning to a visited view reuses accepted results. A new saved revision
   invalidates old facts/diagnostics; fresh normal metadata may resolve the issue
   without another scan. There is no automatic continuation until everything passes.
 
 ### 6. Make remaining problems actionable without cluttering the map
 
-Replace the lone generic warning with a short incomplete-coverage summary and
-expandable **Reference details**. Keep details outside the graph surface.
-Preserve a clear warning even when the details are collapsed.
+Replace the lone generic warning with a scoped incomplete-coverage summary.
+Project connections does not render diagnostic details or the manual recheck
+control. Project relationships retains expandable **Reference details** and
+**Check again**; these visibility choices do not change the recovered data.
 
 Group problems by source project and saved/publication role. Show current project
 name, extension-free path, the affected graph/node names where known, a plain
@@ -526,14 +577,14 @@ for this change and must not create a new editor-bridge protocol.
 
 ### Required behavioral tests
 
-| Boundary | Required evidence |
-| --- | --- |
-| Pure extraction | A bad node cannot erase valid direct references before or after it; versions, declared references, disabled/prefab behavior and strict component outputs remain correct. Healthy canonical targets avoid a second node walk. Current-format explicit failures remain diagnostic candidates; future formats are not inspected/overwritten. No guessed/transitive edges. |
-| Worker/transport | Real source and compiled workers; ready heap-limit check including inherited parent flags; identity check; all encodings; SDK attempts and failed-read byte accounting; byte/decode/output limits; blocked parser termination; abort during GET; stale/malformed replies; no inline fallback, credentials in output or local worker overlap. |
-| Admission | Only one request owns work; bursts of identical/different scopes and peers get busy; one-minute start cap, cache and transient cooldown; process restart/eviction; cancellation holds admission through settlement. |
-| PostgreSQL | Real owned clients prove exclusive nonblocking admission, statement/lock bounds, old JSONB comparison, concurrent save/repair/delete, active-revision versus view-selection changes, future versions, rollback, uncertain acknowledgement and connection loss. No shared-pool acquisition or long open transaction during reads. |
-| Runtime protection | Ordinary overview/indexed checks still read zero blobs and spawn zero recovery workers. Execution-only routes are absent and combined inspection is disabled. Recovery neither borrows execution/publication slots nor evicts execution caches or changes configured concurrency. |
-| UI | Known map first; healthy/unsupported no-op; recovery clears only resolved warnings; partial results survive a later source failure; named project/node problems; unknown incoming sources; exact direct arrows; frontier/output limits; busy/read failure; cache rebinding; immediate tab/close cancellation; stale draft/publication rejection; Open project with edited tabs. |
+| Boundary           | Required evidence                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pure extraction    | A bad node cannot erase valid direct references before or after it; versions, declared references, disabled/prefab behavior and strict component outputs remain correct. Healthy canonical targets avoid a second node walk. Current-format explicit failures remain diagnostic candidates; future formats are not inspected/overwritten. No guessed/transitive edges.          |
+| Worker/transport   | Real source and compiled workers; ready heap-limit check including inherited parent flags; identity check; all encodings; SDK attempts and failed-read byte accounting; byte/decode/output limits; blocked parser termination; abort during GET; stale/malformed replies; no inline fallback, credentials in output or local worker overlap.                                    |
+| Admission          | Only one request owns work; bursts of identical/different scopes and peers get busy; one-minute start cap, cache and transient cooldown; process restart/eviction; cancellation holds admission through settlement.                                                                                                                                                             |
+| PostgreSQL         | Real owned clients prove exclusive nonblocking admission, statement/lock bounds, old JSONB comparison, concurrent save/repair/delete, active-revision versus view-selection changes, future versions, rollback, uncertain acknowledgement and connection loss. No shared-pool acquisition or long open transaction during reads.                                                |
+| Runtime protection | Ordinary overview/indexed checks still read zero blobs and spawn zero recovery workers. Execution-only routes are absent and combined inspection is disabled. Recovery neither borrows execution/publication slots nor evicts execution caches or changes configured concurrency.                                                                                               |
+| UI                 | Known map first; healthy/unsupported no-op; recovery clears only resolved warnings; partial results survive a later source failure; named project/node problems; unknown incoming sources; exact direct arrows; frontier/output limits; busy/read failure; cache rebinding; immediate tab/close cancellation; stale draft/publication rejection; Open project with edited tabs. |
 
 Extend the existing tests instead of duplicating full suites:
 

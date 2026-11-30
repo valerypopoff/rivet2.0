@@ -27,6 +27,18 @@ Returning from Node Library to the same graph restores that graph's saved viewpo
 reselecting an already visible graph still centers it. The browser regression
 waits for the committed recovery checkpoint before reloading the page.
 
+Node Library integrity also has a separate [save/history safeguard](node-library-integrity-fix-plan.md).
+Usage and deletion protection include saved variants. Undo/Redo captures the
+definitions needed by restored nodes, without replacing newer valid definitions.
+Ordinary managed saves reject newly broken local library references, while
+allowing incremental repair of the current target's existing damage. The server
+uses the stored draft as its baseline and preserves conflicts and receipt replay.
+Duplicate or unnamed variant identities retain issue counts: removing an existing
+broken variant is a repair, while creating another broken occurrence is rejected.
+This check runs during saving, outside database locks; endpoint execution and
+publication reachability rules are unchanged. Raw legacy reads/imports remain
+tolerant and are not claimed to pass this save policy automatically.
+
 Project Settings uses the same sidebar navigation pattern as Rivet Server
 settings. Endpoint, Web apps, profile suspension, history and Danger zone stay
 in a vertical tab list with their existing actions and busy locks. Separators
@@ -1293,8 +1305,14 @@ for measured results and rejected alternatives; the view performs one layout run
 not a candidate search on every open.
 
 The map never silently treats missing metadata as no references. Missing target
-projects remain visible with a disabled Open button, and incomplete metadata
-carries a warning. Layout failures, including worker load errors, offer an explicit
+projects remain visible with a disabled Open button. Warnings distinguish
+unverified projects in the selected bundle, unverified connected external
+projects, and other projects that could contain unknown incoming connections.
+An incomplete project elsewhere in the library does not imply a problem in the
+selected bundle's own references. All three cases retain automatic inspection
+and its status. Project connections omits **Reference details** and **Check again**;
+the Project relationships modal still offers those controls.
+Layout failures, including worker load errors, offer an explicit
 retry. Drawing the map reuses the accepted reference overview; optional recovery
 owns the separate bounded artifact reads described below. Endpoint execution
 does no recovery work. Closing returns focus to the bundle;
@@ -1302,10 +1320,15 @@ opening a project leaves focus to the normal editor flow.
 
 When an affected map or relationship view opens, automatic reference recovery can
 inspect exact saved artifacts on the separate control service when explicitly
-enabled with `RIVET_REFERENCE_RECOVERY_ENABLED=1`. It defaults off pending endpoint
-latency, concurrent control-memory and staging qualification. Known direct
-connections remain visible during the check; unresolved projects, graphs and nodes
-appear in expandable **Reference details**, with the existing **Open project** action.
+enabled with `RIVET_REFERENCE_RECOVERY_ENABLED=1`. Supported Compose commands
+forward that setting (including a tier-specific override) only to control.
+The production Helm overlay selects `referenceRecovery.enabled=true` for the
+next qualified rollout; the base chart remains off and maintenance validation
+disables it. Endpoint-latency, concurrent control-memory and staging qualification
+remain required before production activation. Known direct
+connections remain visible during the check. In Project relationships, unresolved
+projects, graphs and nodes appear in expandable **Reference details**, with the
+existing **Open project** action.
 Missing library definitions cannot be recreated from a file that no longer contains them.
 Published diagnostics identify the inspected revision; Open project opens current Saved latest.
 Parent-enforced inspection timeouts also identify the affected project instead

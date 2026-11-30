@@ -124,3 +124,27 @@ test('Node Library usage detection prefers a live graph over a stale project gra
     ['live-instance'],
   );
 });
+
+test('library usage includes inactive variants once per node and definition', () => {
+  const id = 'alternate' as NodePrefabId;
+  const graphId = 'variants' as GraphId;
+  const linked = {
+    ...node('linked', 'nodePrefabInstance'),
+    data: { prefabId: 'current' },
+    disabled: true,
+    variants: [
+      { id: 'one', data: { prefabId: id } },
+      { id: 'two', data: { prefabId: id } },
+      { id: 'invalid', data: null },
+    ],
+  };
+  const project: Project = {
+    metadata: { id: 'project' as ProjectId, title: 'Project', description: '' },
+    graphs: { [graphId]: { metadata: { id: graphId, name: 'Variants' }, nodes: [linked], connections: [] } },
+  };
+  assert.deepEqual(
+    getNodePrefabUsage(project, id).map((usage) => usage.nodeId),
+    ['linked'],
+  );
+  assert.equal(getNodePrefabUsage(project, 'current' as NodePrefabId).length, 1);
+});

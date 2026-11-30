@@ -1,4 +1,10 @@
 {{- $kubernetesQuantityPattern := "^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+|[numkMGTPE]|[KMGTPE]i)?$" -}}
+{{- if not (kindIs "bool" .Values.referenceRecovery.enabled) -}}
+{{- fail "referenceRecovery.enabled must be a boolean" -}}
+{{- end -}}
+{{- if hasKey .Values.env "RIVET_REFERENCE_RECOVERY_ENABLED" -}}
+{{- fail "env.RIVET_REFERENCE_RECOVERY_ENABLED is chart-owned; use referenceRecovery.enabled" -}}
+{{- end -}}
 {{- if not (kindIs "bool" .Values.ha.stagingSingleExecution) -}}
 {{- fail "ha.stagingSingleExecution must be a boolean" -}}
 {{- end -}}
@@ -585,8 +591,20 @@
 {{- $restoreConnections = add (mul $apiPods 2) 3 (ternary 1 0 $serializedOverlap) -}}
 {{- $requiredPostgresConnections = add $requiredPostgresConnections $restoreConnections -}}
 {{- end -}}
+{{- $referenceRecoveryConnections := 0 -}}
+{{- $referenceRecoveryCapacityDetail := "" -}}
+{{- if and .Values.referenceRecovery.enabled (not .Values.workflowSchema.maintenanceValidation) -}}
+{{- /* One owned session per serving control process, including a possible editor
+      surge. The installation lock serializes work after connection admission. */ -}}
+{{- $referenceRecoveryConnections = $backendReplicas -}}
+{{- if and .Values.ha.enabled (ne .Values.ha.controlPlane.mode "singleton") -}}
+{{- $referenceRecoveryConnections = add $referenceRecoveryConnections 1 -}}
+{{- end -}}
+{{- $requiredPostgresConnections = add $requiredPostgresConnections $referenceRecoveryConnections -}}
+{{- $referenceRecoveryCapacityDetail = printf " + %d reference inspection" $referenceRecoveryConnections -}}
+{{- end -}}
 {{- if gt $requiredPostgresConnections $postgresMaxConnections -}}
-{{- fail (printf "PostgreSQL capacity is too small: the chart requires %d connections (%d reserved + %d API pods * (%d pooled + 3 LISTEN) + %d restore + %d scheduler%s), but postgres.maxConnections is %d; raise database capacity, lower postgres.poolMaxPerApiPod, lower execution autoscaling.maxReplicas, or lower replicaCount.evaluation" $requiredPostgresConnections $postgresReservedConnections $apiPods $poolMaxPerApiPod $restoreConnections $schedulerConnections $evaluationCapacityDetail $postgresMaxConnections) -}}
+{{- fail (printf "PostgreSQL capacity is too small: the chart requires %d connections (%d reserved + %d API pods * (%d pooled + 3 LISTEN) + %d restore + %d scheduler%s%s), but postgres.maxConnections is %d; raise database capacity, lower postgres.poolMaxPerApiPod, lower execution autoscaling.maxReplicas, or lower replicaCount.evaluation" $requiredPostgresConnections $postgresReservedConnections $apiPods $poolMaxPerApiPod $restoreConnections $schedulerConnections $referenceRecoveryCapacityDetail $evaluationCapacityDetail $postgresMaxConnections) -}}
 {{- end -}}
 
 {{- range $key := list "RIVET_MANAGED_MAINTENANCE_ENABLED" "RIVET_MANAGED_MAINTENANCE_INTERVAL_MS" "RIVET_MANAGED_MAINTENANCE_LEASE_MS" "RIVET_MANAGED_MAINTENANCE_BATCH_SIZE" -}}

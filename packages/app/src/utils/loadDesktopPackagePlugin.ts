@@ -1,6 +1,6 @@
 import { type PackagePluginLoadSpec, type RivetPlugin } from '@valerypopoff/rivet2-core';
 import * as Rivet from '@valerypopoff/rivet2-core';
-import semverGt from 'semver/functions/gt';
+import semverGt from 'semver/functions/gt.js';
 import { NativeResponseType, nativeFetch, nativeHttpClientGet } from './platform/http.js';
 import { invokeNative } from './platform/core.js';
 import {
@@ -86,13 +86,6 @@ export async function loadDesktopPackagePlugin(
   }
 
   if (needsReinstall) {
-    if (await nativeExists(pluginDir)) {
-      log(`Removing existing plugin: ${spec.package}@${spec.tag}\n`);
-      await nativeRemoveDir(pluginDir, {
-        recursive: true,
-      });
-    }
-
     log(`Plugin not found locally or needs reinstall: ${spec.package}@${spec.tag}, downloading from NPM...\n`);
 
     // Download from NPM and install to plugins directory
@@ -108,11 +101,22 @@ export async function loadDesktopPackagePlugin(
       },
       responseType: NativeResponseType.Binary,
     });
+    if (tarballData.status !== 200) {
+      throw new Error(`Error downloading plugin from NPM: ${spec.package}@${spec.tag} (HTTP ${tarballData.status})`);
+    }
 
     log(`Downloaded plugin tarball from NPM: ${tarball}\n`);
 
     const tarDestination = await nativeJoinPath(pluginDir, 'package.tgz');
     const data = new Uint8Array(tarballData.data as number[]);
+
+    // Keep the installed copy available if metadata or the download fails.
+    if (await nativeExists(pluginDir)) {
+      log(`Removing existing plugin: ${spec.package}@${spec.tag}\n`);
+      await nativeRemoveDir(pluginDir, {
+        recursive: true,
+      });
+    }
 
     await nativeCreateDir(pluginDir, {
       recursive: true,

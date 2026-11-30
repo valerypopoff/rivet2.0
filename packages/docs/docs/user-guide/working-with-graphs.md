@@ -20,6 +20,31 @@ After visiting more than one graph, use the previous and next graph buttons on t
 
 Rivet marks graphs as reachable from the project's Main Graph through supported static graph-call relationships, such as Subgraph nodes and static graph references. A graph directly called by a web-app Button or Chat also counts as reachable, along with its supported graph-call relationships. Rivet also scans enabled Tool-to-**Delegate Tool Call** paths: manual mode keeps the configured handler graph reachable, while Auto delegate keeps the graph selected by a connected Tool's stored name reachable. A graph with the broken-thread icon is still editable, but it is not called from any supported reachable graph flow, Tool delegation, or web-app action.
 
+## Searching a project
+
+Press **Ctrl+F** on Windows/Linux or **Cmd+F** on macOS while using the graph
+canvas. Search covers all graphs in the current project, including unopened
+graphs and the Node library. Results are grouped by graph; select a result to
+open its graph and locate the matching node.
+
+You can search graph and node names, node IDs (including partial IDs),
+descriptions, node types, and searchable editor content. Code, Code (legacy),
+Object JSON templates, and other searchable text fields are searched in full,
+including the end of a large value. The short excerpts in the results do not
+limit how much text is searched. Search is case-insensitive. Rivet prefers a
+whole-query match; when none exists, it shows results matching all the separate
+words and explains that fallback.
+
+Subgraph nodes also match their referenced **project name** and **graph name**,
+whether their source is **This project**, **Same bundle**, or **Other projects**.
+The result takes you to the calling node. For external projects, names follow
+that node's **Saved latest** or **Published** selection. If names cannot be loaded,
+Rivet reports it while keeping other search results available.
+
+When focus is inside a text/code editor or fullscreen output, **Ctrl+F / Cmd+F**
+belongs to that view's own search. Project-wide search finds authored project
+content, not the contents of past run outputs or recordings.
+
 ## Deleting a Graph
 
 To delete a graph, right click on it in the graph list in the sidebar and select "Delete". This removes the graph from the project and marks the project as having unsaved changes, so save the project to keep the deletion. Deleting another graph does not close or replace the graph you are currently editing. Rivet will not delete a graph (or a folder containing one) while it is running, or while another graph or web-app action targets it; stop the run and remove or retarget those references first. If you delete the configured Main Graph, Rivet clears that setting; choose a replacement in **Project settings** before running the project. (**Warning** there is no undo at this time!)

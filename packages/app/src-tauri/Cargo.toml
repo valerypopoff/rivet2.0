@@ -7,46 +7,27 @@ license = ""
 repository = ""
 default-run = "app"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.90"
+resolver = "3"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [build-dependencies]
-tauri-build = { version = "1.2.1", features = [] }
+tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 rusqlite = { version = "0.41.0", features = ["bundled"] }
-tauri = { version = "1.8.3", features = [
-  "process-relaunch",
-  "shell-execute",
-  "http-request",
-  "path-all",
-  "updater",
-  "shell-open",
-  "dialog-open",
-  "dialog-save",
-  "fs-read-dir",
-  "fs-read-file",
-  "fs-write-file",
-  "fs-create-dir",
-  "fs-remove-dir",
-  "fs-exists",
-  "global-shortcut-all",
-  "shell-sidecar",
-  "window-create",
-  "window-center",
-  "window-set-always-on-top",
-  "window-set-title",
-  "window-maximize",
-  "window-unmaximize",
-  "window-minimize",
-  "window-close",
-  "window-start-dragging",
-  "devtools",
-] }
-tauri-plugin-persisted-scope = { path = "vendor/tauri-plugin-persisted-scope" }
+tauri = { version = "=2.12.7", features = ["devtools"] }
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-fs = "2.7.1"
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-http = { version = "2.9.0", default-features = false, features = ["native-tls", "http2", "charset", "system-proxy"] }
+tauri-plugin-process = "2.4.0"
+tauri-plugin-shell = "2.6.0"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+tauri-plugin-persisted-scope = "2.4.3"
 tauri-plugin-window-state = { path = "vendor/tauri-plugin-window-state" }
 tar = "0.4.45"
 flate2 = "1.0.27"
@@ -54,8 +35,8 @@ fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }
 
 [features]
 # by default Tauri runs in production mode
-# when `tauri dev` runs it is executed with `cargo run --no-default-features` if `devPath` is an URL
+# when `tauri dev` runs it is executed with `cargo run --no-default-features`
 default = ["custom-protocol"]
-# this feature is used for production builds where `devPath` points to the filesystem
+# this feature is used for production builds where `frontendDist` points to the filesystem
 # DO NOT remove this
 custom-protocol = ["tauri/custom-protocol"]

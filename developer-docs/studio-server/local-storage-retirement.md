@@ -43,6 +43,12 @@ candidate-image, HA and release qualification remain release-time gates.
 
 ## Implementation and validation notes
 
+- The 2026-11-30 [project-tree route cleanup](project-tree-route-refactor-plan.md)
+  removes the always-managed selector and unreachable HTTP writes. Creation
+  calls the existing guarded owner directly; older path-only mutations still
+  validate and return 428. Save As admission and tree capabilities are unchanged.
+  Used trusted catalog helpers remain available; this adds no storage mode or
+  endpoint-execution work.
 - The supported launcher already enforced the managed deployment contract.
   This retirement also removes its unused fallback owners, upgrade UI/routes,
   supervisor provision/restart protocol, settings-file reads/projections and

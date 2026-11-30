@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { S3ManagedWorkflowBlobStore } from '../routes/workflows/managed/blob-store.js';
 import {
   createProcessor,
+  deserializeProject,
   getGraphBoundary,
   GraphOutputNodeImpl,
   LLMChatV2NodeImpl,
@@ -22,6 +23,7 @@ import {
   type PortId,
   type Project,
   type ProjectId,
+  type NodePrefabId,
 } from '@valerypopoff/rivet2-node';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import { createManagedWorkflowQueries } from '../routes/workflows/managed/db.js';
@@ -85,7 +87,8 @@ class MeasuredBlobStore extends S3ManagedWorkflowBlobStore {
   }
 }
 
-const writer = new ManagedWorkflowBackend(config, new MeasuredBlobStore(config));
+const writerStore = new MeasuredBlobStore(config);
+const writer = new ManagedWorkflowBackend(config, writerStore);
 const readerStore = new MeasuredBlobStore(config);
 const reader = new ManagedWorkflowBackend(config, readerStore);
 const fresh = new Pool({ connectionString: database.toString() });
@@ -146,9 +149,14 @@ const put = (value: Project, relativePath: string, datasetsContents: string | nu
     ...(legacyEndpointName && { publishedContents: contents, publishedDatasetsContents: datasetsContents }),
   });
 };
-const save = async (previous: WorkflowProjectItem, value: Project, datasetsContents: string | null = null) =>
+const save = async (
+  previous: WorkflowProjectItem,
+  value: Project,
+  datasetsContents: string | null = null,
+  instance = writer,
+) =>
   (
-    await writer.saveHostedProject({
+    await instance.saveHostedProject({
       projectPath: getManagedWorkflowProjectVirtualPath(previous.relativePath),
       projectId: previous.projectMetadataId,
       expectedRevisionId: previous.revisionId,
@@ -157,6 +165,39 @@ const save = async (previous: WorkflowProjectItem, value: Project, datasetsConte
       datasetsContents,
     })
   ).project!;
+
+/** Select the read deterministically, without sleeps or changing production hooks. */
+async function whileWriterReadPaused<T>(run: () => Promise<T>, concurrent: () => Promise<void>): Promise<T> {
+  const read = writerStore.getBytes;
+  const paused = createDeferred<void>();
+  const release = createDeferred<void>();
+  let selected = false;
+  writerStore.getBytes = async (...args) => {
+    const bytes = await read.apply(writerStore, args);
+    if (!selected) {
+      selected = true;
+      paused.resolve();
+      await release.promise;
+    }
+    return bytes;
+  };
+  const pending = Promise.resolve().then(run);
+  try {
+    await Promise.race([
+      paused.promise,
+      pending.then(() => {
+        throw new Error('Save completed without reaching the selected read');
+      }),
+    ]);
+    await concurrent();
+    release.resolve();
+    return await pending;
+  } finally {
+    release.resolve();
+    writerStore.getBytes = read;
+    await pending.catch(() => undefined);
+  }
+}
 const publish = (saved: WorkflowProjectItem, endpointName: string, releaseReviewToken?: string) =>
   writer.publishWorkflowProjectItem(saved.relativePath, { endpointName, releaseReviewToken }, reviewed(saved));
 const execute = async (name: string, instance = reader, { frozen = true, publicLookup = true } = {}) => {
@@ -180,14 +221,22 @@ const execute = async (name: string, instance = reader, { frozen = true, publicL
 const timings = async (sample: () => Promise<unknown>) => {
   for (let i = 0; i < 8; i++) await sample();
   const observations: number[] = [];
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 100; i++) {
     const started = performance.now();
     await sample();
     observations.push(performance.now() - started);
   }
-  observations.sort((a, b) => a - b);
-  return { p50: Number(observations[14]!.toFixed(2)), p95: Number(observations[28]!.toFixed(2)) };
+  return percentiles(observations);
 };
+
+function percentiles(observations: number[]) {
+  observations.sort((a, b) => a - b);
+  return {
+    p50: Number(observations[49]!.toFixed(2)),
+    p95: Number(observations[94]!.toFixed(2)),
+    p99: Number(observations[98]!.toFixed(2)),
+  };
+}
 
 const measure = process.argv.includes('--measure');
 async function measureIo<T>(run: () => Promise<T>) {
@@ -315,6 +364,26 @@ try {
       'Endpoint profiles',
       JSON.stringify({ floatingStandalone, frozenStandalone, floatingBundle, frozenBundle }),
     );
+  if (measure) {
+    let editable = await put(project('save-load', 'original'), 'save-load.rivet-project');
+    const editableProject = project('save-load', 'original');
+    let revision = 0;
+    const endpointSamples: number[] = [];
+    await timings(async () => {
+      editableProject.metadata.description = `Saved ${revision++}`;
+      const started = performance.now();
+      const [result, saved] = await Promise.all([
+        execute('endpoint-a', reader).then((value) => {
+          endpointSamples.push(performance.now() - started);
+          return value;
+        }),
+        save(editable, editableProject),
+      ]);
+      assert.equal(result, frozenBundle.publicLookup.result);
+      editable = saved;
+    });
+    console.log('Library save load profile', JSON.stringify(percentiles(endpointSamples.slice(8))));
+  }
   const { result: currentReferences, objects: overviewReads } = await measureIo(() =>
     writer.readWorkflowReferenceOverview(),
   );
@@ -758,7 +827,9 @@ try {
   await assert.rejects(restoreMixed(), /captured endpoint entry graph does not match/i);
   await changeManifest({
     ...manifest,
-    references: manifest.references.map((edge, index) => index === 0 ? { ...edge, targetGraphId: 'missing-captured-graph' } : edge),
+    references: manifest.references.map((edge, index) =>
+      index === 0 ? { ...edge, targetGraphId: 'missing-captured-graph' } : edge,
+    ),
   });
   await assert.rejects(restoreMixed(), /graph in the captured revision is unavailable/i);
   await changeManifest({
@@ -792,6 +863,159 @@ try {
   // A new reader must also refuse a protected release whose dependency artifact is missing.
   await changePin('missing-test-artifact', dependencyArtifactId);
   await assert.rejects(writer.loadPublishedExecutionProject('both-choices', true), { name: 'NoSuchKey' });
+  // Keep legacy damaged-data fixtures separate from the new-save acceptance checks.
+  {
+    const healthy = project('library-save-validation', 'healthy');
+    let saved = await put(healthy, 'library-save-validation.rivet-project');
+    const broken = structuredClone(healthy);
+    broken.graphs[main]!.nodes[0] = {
+      ...broken.graphs[main]!.nodes[0]!,
+      type: 'nodePrefabInstance',
+      data: { prefabId: 'lost-source' },
+    };
+    await assert.rejects(save(saved, broken), { status: 400 });
+    const rejectedOperationId = randomUUID();
+    await assert.rejects(
+      writer.saveHostedProject({
+        projectPath: getManagedWorkflowProjectVirtualPath('new-invalid-library.rivet-project'),
+        contents: serializeProject(broken) as string,
+        datasetsContents: null,
+        saveIntent: 'save-as',
+        structuralMutation: {
+          operationId: rejectedOperationId,
+          expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          expectedDestinationId: null,
+          expectedDestinationPath: '',
+        },
+      }),
+      { status: 400 },
+    );
+    assert.equal(
+      (await fresh.query('SELECT 1 FROM workflow_namespace_receipts WHERE operation_id=$1', [rejectedOperationId]))
+        .rowCount,
+      0,
+      'A rejected Save As must not commit a receipt',
+    );
+    assert.equal(
+      (await fresh.query('SELECT 1 FROM workflows WHERE relative_path=$1', ['new-invalid-library.rivet-project']))
+        .rowCount,
+      0,
+      'A rejected Save As must not create its target',
+    );
+    assert.equal(
+      (await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(saved.relativePath))).revisionId,
+      saved.revisionId,
+    );
+    const source = structuredClone(healthy.graphs[main]!.nodes[0]!);
+    const id = 'lost-source' as NodePrefabId;
+    broken.nodePrefabs = { [id]: { id, sourceNode: source } };
+    saved = await save(saved, broken);
+    const malformed = structuredClone(broken);
+    malformed.nodePrefabs![id]!.sourceNode.type = 'nodePrefabInstance';
+    await assert.rejects(save(saved, malformed), { status: 400 });
+    const badVariant = structuredClone(broken);
+    badVariant.graphs[main]!.nodes[0]!.variants = [{ id: 'missing', data: { prefabId: 'variant-source' } }];
+    await assert.rejects(save(saved, badVariant), { status: 400 });
+    delete broken.nodePrefabs;
+    await assert.rejects(save(saved, broken), { status: 400 });
+    broken.metadata.id = 'legacy-library-save' as ProjectId;
+    broken.graphs[main]!.nodes[0]!.variants = [
+      { id: 'duplicate', data: { prefabId: 'missing-a' } },
+      { id: 'duplicate', data: { prefabId: 'missing-b' } },
+    ];
+    const legacy = await put(broken, 'legacy-library-save.rivet-project');
+    broken.metadata.description = 'Unrelated repair work';
+    let edited = await save(legacy, broken);
+    broken.graphs[main]!.nodes[0]!.variants!.shift();
+    edited = await save(edited, broken);
+    const extraDamage = structuredClone(broken);
+    extraDamage.graphs[main]!.nodes[0]!.variants!.push(
+      structuredClone(extraDamage.graphs[main]!.nodes[0]!.variants![0]!),
+    );
+    await assert.rejects(save(edited, extraDamage), { status: 400 });
+    broken.graphs[main]!.nodes[0]!.data = { prefabId: 'different-lost-source' };
+    await assert.rejects(save(edited, broken), { status: 400 });
+    await assert.rejects(save(legacy, broken), { status: 409 });
+    broken.graphs[main]!.nodes[0]!.data = { prefabId: id };
+    const repaired = structuredClone(broken);
+    repaired.graphs[main]!.nodes[0] = source;
+    let repairResult!: WorkflowProjectItem;
+    await assert.rejects(
+      whileWriterReadPaused(
+        () => save(edited, broken),
+        async () => {
+          repairResult = await save(edited, repaired, null, reader);
+        },
+      ),
+      { status: 409 },
+    );
+    const afterRace = await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(edited.relativePath));
+    assert.equal(afterRace.revisionId, repairResult.revisionId);
+    const repairedNode = deserializeProject(afterRace.contents)[0].graphs[main]!.nodes.find(
+      (node) => node.id === source.id,
+    );
+    assert.equal(repairedNode?.type, source.type);
+    assert.deepEqual(repairedNode?.data, source.data);
+
+    const oldPublication = structuredClone(malformed);
+    oldPublication.metadata.id = 'legacy-published-library' as ProjectId;
+    const legacyPublished = await put(
+      oldPublication,
+      'legacy-published-library.rivet-project',
+      null,
+      'legacy-published-library',
+    );
+    const repairedPublication = structuredClone(oldPublication);
+    repairedPublication.graphs[main]!.nodes[0] = source;
+    const repairedSaved = await save(legacyPublished, repairedPublication);
+    await assert.rejects(save(repairedSaved, oldPublication), { status: 400 });
+
+    const receiptRequest = {
+      projectPath: getManagedWorkflowProjectVirtualPath(repairedSaved.relativePath),
+      projectId: repairedSaved.projectMetadataId,
+      expectedRevisionId: repairedSaved.revisionId,
+      contents: serializeProject({
+        ...repairedPublication,
+        metadata: { ...repairedPublication.metadata, description: 'Receipt winner' },
+      }) as string,
+      datasetsContents: null,
+      saveIntent: 'save-as' as const,
+      structuralMutation: {
+        operationId: randomUUID(),
+        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+        expectedSource: { id: repairedSaved.projectMetadataId!, revisionId: repairedSaved.revisionId },
+        expectedDestinationId: null,
+        expectedDestinationPath: '',
+      },
+    };
+    let winner!: Awaited<ReturnType<typeof writer.saveHostedProject>>;
+    const recovered = await whileWriterReadPaused(
+      () => writer.saveHostedProject(receiptRequest),
+      async () => {
+        winner = await reader.saveHostedProject(receiptRequest);
+      },
+    );
+    assert.deepEqual(recovered, winner, 'A receipt committed during preparation must win over the stale snapshot');
+    const later = await save(winner.project!, repairedPublication);
+    assert.deepEqual(
+      await writer.saveHostedProject(receiptRequest),
+      winner,
+      'Lost acknowledgements recover the original result',
+    );
+    assert.equal(
+      (await writer.loadHostedProject(receiptRequest.projectPath)).revisionId,
+      later.revisionId,
+      'Receipt recovery must not replay an old write over a later edit',
+    );
+    assert.equal(
+      (
+        await fresh.query('SELECT 1 FROM workflow_namespace_receipts WHERE operation_id=$1', [
+          receiptRequest.structuralMutation.operationId,
+        ])
+      ).rowCount,
+      1,
+    );
+  }
   console.log(
     'Frozen endpoint releases: atomic publication, warm storage budget, shared dependency and dataset restore, legacy capture, reference coverage, preview, archive, and retention passed.',
   );

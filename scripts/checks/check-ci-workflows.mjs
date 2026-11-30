@@ -437,6 +437,14 @@ assert.equal(
   'Build must not duplicate the graph asset check already owned by test:style.',
 );
 assert.equal(buildJobs['javascript-audit']['timeout-minutes'], 20, 'JavaScript audit must have a bounded job timeout.');
+const rustPolicyStep = findStep(buildJobs['rust-audit'], 'Verify current Rust audit exception policy', 'Rust audit');
+assert.equal(rustPolicyStep.shell, 'bash');
+assert.match(rustPolicyStep.run, /cargo audit --json --file packages\/app\/src-tauri\/Cargo\.lock\b/);
+assert.doesNotMatch(rustPolicyStep.run, /\|\|\s*(?:true\b|:)/, 'Rust audit must preserve unexpected process failures.');
+assert.match(rustPolicyStep.run, /node scripts\/checks\/check-rust-audit-exceptions\.mjs --audit-report/);
+const configuredRustAudit = findStep(buildJobs['rust-audit'], 'Audit Rust dependencies', 'Rust audit');
+assert.equal(configuredRustAudit['working-directory'], 'packages/app/src-tauri');
+assert.equal(configuredRustAudit.run, 'cargo audit --no-fetch');
 assert.equal(
   findStep(buildJobs['javascript-audit'], 'Audit JavaScript dependencies', 'JavaScript-audit job').run,
   'yarn security:audit',
@@ -2053,6 +2061,17 @@ assert.deepEqual(
   'Tagged desktop releases must build native Apple Silicon and Intel packages on matching runners.',
 );
 const taggedBuildStep = findStep(taggedReleaseJobs['build-release'], 'Build Tauri App', 'Tagged desktop release job');
+for (const [label, job] of [
+  ['Windows desktop', reusableJobs['build-windows']],
+  ['macOS desktop', reusableJobs['build-macos']],
+  ['tagged desktop', taggedReleaseJobs['build-release']],
+]) {
+  const nativeTests = findStep(job, 'Verify native desktop contracts', label);
+  assert.match(nativeTests.run, /cargo test --locked --release/);
+  assert.match(nativeTests.run, /-p app -p tauri-plugin-window-state/);
+}
+assert.equal(taggedBuildStep.env?.TAURI_SIGNING_PRIVATE_KEY, '${{ secrets.TAURI_PRIVATE_KEY }}');
+assert.equal(taggedBuildStep.env?.TAURI_SIGNING_PRIVATE_KEY_PASSWORD, '${{ secrets.TAURI_KEY_PASSWORD }}');
 assert.equal(
   taggedBuildStep.with?.includeUpdaterJson,
   false,

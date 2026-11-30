@@ -69,6 +69,10 @@ export function containerServerConfig(env, stage, storage, root = process.cwd())
   const recordingDurability = value(env, 'RIVET_RECORDING_DURABILITY_ENABLED') || 'true';
   if (!['true', 'false', '1', '0'].includes(recordingDurability))
     throw new Error('RIVET_RECORDING_DURABILITY_ENABLED must be true or false.');
+  const referenceRecovery =
+    value(env, prefix + 'REFERENCE_RECOVERY_ENABLED', env.RIVET_REFERENCE_RECOVERY_ENABLED) || '0';
+  if (!['true', 'false', '1', '0'].includes(referenceRecovery))
+    throw new Error('RIVET_REFERENCE_RECOVERY_ENABLED must be true, false, 1 or 0.');
   const external = (name, fallback) =>
     requireValue(env, prefix + name, stage === 'prod' ? value(env, `RIVET_K8S_${name}`, fallback) : fallback);
   const localCredentials = Object.fromEntries(containerCredentialDefaults(stage, storage, env));
@@ -180,6 +184,7 @@ export function containerServerConfig(env, stage, storage, root = process.cwd())
     port: Number(port),
     uiAuthMode,
     recordingDurabilityEnabled: recordingDurability === 'true' || recordingDurability === '1',
+    referenceRecoveryEnabled: referenceRecovery === 'true' || referenceRecovery === '1',
     password,
     database,
     sslMode,
@@ -296,6 +301,7 @@ export function createManagedCompose(
       ...common,
       PORT: '8080',
       RIVET_API_PROFILE: role,
+      RIVET_REFERENCE_RECOVERY_ENABLED: role === 'control' && config.referenceRecoveryEnabled ? '1' : '0',
       RIVET_DEPLOYMENT_RESOURCE_MONITORING: JSON.stringify({
         enabled: true,
         containerized: true,

@@ -1,6 +1,7 @@
+import { useRestoreNodeLibraryGraph } from '../state/nodeLibraryHistory.js';
 import { useSetAtom, useStore } from 'jotai';
 import { connectionsState, nodesState, removeGraphNodeStateFamilies } from '../state/graph';
-import { readGraphCommandState, useCommand } from './Command';
+import { readGraphCommandState, useCommand, type GraphCommandState } from './Command';
 import { editingNodeState, selectedNodesState, removeGraphBuilderNodeStateFamilies } from '../state/graphBuilder';
 import { type NodeConnection, type ChartNode, type NodeId } from '@valerypopoff/rivet2-core';
 import { frozenNodeOutputsState, removeExecutionNodeStateFamilies } from '../state/dataFlow';
@@ -14,12 +15,17 @@ import { useStableCallback } from '../hooks/useStableCallback';
 import { deleteGraphInputConfirmState, type GraphInputDeletionTarget } from '../state/ui';
 import { projectBindingRegistryState } from '../state/projectBindings.js';
 import { removeFrozenNodeOutputsForNodes } from '../utils/frozenNodeOutputs';
+import { clipboardState, type NodesClipboardItem } from '../state/clipboard.js';
+import deepEqual from 'fast-deep-equal';
+import { toast } from 'react-toastify';
+import { captureNodeLibrary, type NodeLibraryCapture } from '../domain/nodeLibrary/nodeLibraryHistory.js';
 
 type DeleteNodesCommandArgs = {
   nodeIds: NodeId[];
   skipGraphInputUsageConfirm?: boolean;
   /** Confirmation is valid only for the workspace/graph in which it was requested. */
   expectedTarget?: GraphInputDeletionTarget;
+  cutCapture?: NodesClipboardItem;
 };
 
 export const useDeleteNodesCommand = () => {
@@ -32,19 +38,34 @@ export const useDeleteNodesCommand = () => {
   const setRecoverableNodeConnections = useSetAtom(recoverableNodeConnectionsStatePerGraph);
   const setDeleteGraphInputConfirm = useSetAtom(deleteGraphInputConfirmState);
   const setFrozenNodeOutputs = useSetAtom(frozenNodeOutputsState);
+  const restore = useRestoreNodeLibraryGraph();
 
   const deleteNodesCommand = useCommand<
     DeleteNodesCommandArgs,
-    { removedNodes: ChartNode[]; removedConnections: NodeConnection[] }
+    {
+      removedNodes: ChartNode[];
+      removedConnections: NodeConnection[];
+      library: NodeLibraryCapture;
+      removedRecovery: GraphCommandState['recoverableNodeConnections'];
+    }
   >({
     type: 'deleteNode',
-    apply(args, _appliedData, currentState) {
+    apply(args, appliedData, currentState) {
       const nodeIds = [...new Set(args.nodeIds)];
       const { newNodes, newConnections, removedNodes, removedConnections } = deleteNodesFromGraph({
         nodeIds,
         nodes: currentState.nodes,
         connections: currentState.connections,
       });
+      const library = appliedData?.library ?? captureNodeLibrary(currentState.project, removedNodes);
+      const removedRecovery =
+        appliedData?.removedRecovery ??
+        Object.fromEntries(
+          removedNodes.flatMap((node) => {
+            const wires = currentState.recoverableNodeConnections[node.id];
+            return wires?.length ? [[node.id, structuredClone(wires)]] : [];
+          }),
+        );
 
       if (currentState.editingNodeId && nodeIds.includes(currentState.editingNodeId)) {
         setEditingNodeId(null);
@@ -66,14 +87,21 @@ export const useDeleteNodesCommand = () => {
       return {
         removedNodes,
         removedConnections,
+        library,
+        removedRecovery,
       };
     },
-    undo(_data, { removedNodes, removedConnections }, currentState) {
+    undo(_data, { removedNodes, removedConnections, library, removedRecovery }, currentState) {
       const newNodes = [...currentState.nodes, ...removedNodes];
       const newConnections = [...currentState.connections, ...removedConnections];
 
-      setNodes(newNodes);
-      setConnections(newConnections);
+      restore({
+        state: currentState,
+        nodes: newNodes,
+        connections: newConnections,
+        captured: library,
+        recoverable: { ...currentState.recoverableNodeConnections, ...removedRecovery },
+      });
     },
   });
 
@@ -96,11 +124,26 @@ export const useDeleteNodesCommand = () => {
         expected.bindingToken !== target.bindingToken)
     )
       return;
-    const nodeIds = args.skipGraphInputUsageConfirm
-      ? [...new Set(args.nodeIds)]
-      : selectedNodeIds.length > 0
-        ? [...new Set([...selectedNodeIds, ...args.nodeIds])]
-        : [...args.nodeIds];
+    if (
+      args.cutCapture &&
+      (store.get(clipboardState) !== args.cutCapture ||
+        args.cutCapture.nodes.some(
+          (captured) =>
+            !deepEqual(
+              captured,
+              nodes.find((node) => node.id === captured.id),
+            ),
+        ))
+    ) {
+      toast.error('Cut cancelled because the copied nodes or clipboard changed. Copy them again before cutting.');
+      return;
+    }
+    const nodeIds =
+      args.skipGraphInputUsageConfirm || args.cutCapture
+        ? [...new Set(args.nodeIds)]
+        : selectedNodeIds.length > 0
+          ? [...new Set([...selectedNodeIds, ...args.nodeIds])]
+          : [...args.nodeIds];
 
     if (args.skipGraphInputUsageConfirm) {
       deleteNodesCommand({ nodeIds });
@@ -119,6 +162,7 @@ export const useDeleteNodesCommand = () => {
         nodeIds,
         usages: graphInputUsages,
         target,
+        cutCapture: args.cutCapture,
       });
       return;
     }

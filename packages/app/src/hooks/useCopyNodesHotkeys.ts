@@ -11,18 +11,9 @@ import { nodesState } from '../state/graph.js';
 import { matchesKeyboardShortcut, type KeyboardShortcutEvent } from '../utils/keyboardShortcutMatcher.js';
 import { useRivetAppHostUiConfig } from '../providers/HostUiConfigContext.js';
 import { overlayOpenState } from '../state/ui.js';
-import { isEditorInputLocked } from '../utils/editorInputLock.js';
+import { isEditorShortcutEventBlocked } from '../utils/editorInputLock.js';
 
 export type NodeClipboardShortcut = 'copy' | 'cut' | 'duplicate' | 'paste';
-
-function isClipboardControl(element: EventTarget | null, owner: Document) {
-  const ElementType = owner.defaultView?.HTMLElement;
-  if (!ElementType || !(element instanceof ElementType)) return false;
-  return (
-    element.isContentEditable ||
-    !!element.closest('input, textarea, select, [role="textbox"], [role="dialog"], [role="alertdialog"], dialog[open]')
-  );
-}
 
 const NODE_CLIPBOARD_SHORTCUTS = {
   copy: { altKey: false, codes: ['KeyC'], commandModifier: 'any-command' as const, keys: ['c'], shiftKey: false },
@@ -47,15 +38,7 @@ export function useCopyNodesHotkeys() {
 
   const latestListener = useLatest((e: KeyboardEvent | ClipboardEvent, shortcut: NodeClipboardShortcut | undefined) => {
     const owner = document;
-    if (
-      !shortcut ||
-      e.defaultPrevented ||
-      ('isComposing' in e && e.isComposing) ||
-      isEditorInputLocked(owner) ||
-      store.get(overlayOpenState) !== undefined ||
-      isClipboardControl(owner.activeElement, owner) ||
-      e.composedPath().some((target) => isClipboardControl(target, owner))
-    ) {
+    if (!shortcut || isEditorShortcutEventBlocked(e, owner) || store.get(overlayOpenState) !== undefined) {
       return;
     }
     if (store.get(editingNodeState)) return;
@@ -84,10 +67,11 @@ export function useCopyNodesHotkeys() {
       case 'copy':
         copyNodes(selectedNodeIds.length === 0 ? fallbackNodeId : undefined);
         break;
-      case 'cut':
-        copyNodes();
-        deleteNodes({ nodeIds: selectedNodeIds });
+      case 'cut': {
+        const captured = copyNodes();
+        if (captured) deleteNodes({ nodeIds: captured.nodes.map((node) => node.id), cutCapture: captured });
         break;
+      }
       case 'paste':
         pasteNodes(store.get(lastMousePositionState));
         break;

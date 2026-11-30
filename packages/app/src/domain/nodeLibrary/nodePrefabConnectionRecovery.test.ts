@@ -122,18 +122,39 @@ function graphWithInstance(connections: NodeConnection[]) {
   };
 }
 
-test('linked nodes move hidden-port wires into recoverable connections', () => {
+for (const damage of ['missing definition', 'invalid definition', 'missing selection'] as const) {
+  test(`unresolved library ports preserve existing wires during source edits (${damage})`, () => {
+    const project = projectWithPrefabSource(true);
+    const graph = graphWithInstance([sourceConnection]);
+    if (damage === 'missing definition') delete project.nodePrefabs![prefabId];
+    if (damage === 'invalid definition') project.nodePrefabs![prefabId]!.sourceNode.type = 'graphInput';
+    if (damage === 'missing selection') graph.nodes[1]!.data = {};
+    const parked = { ...sourceConnection, inputId: 'old-input' as PortId };
+    const result = reconcileNodePrefabInstanceConnectionsInGraph({
+      graph,
+      project,
+      projectNodeRegistry: fakeRegistry,
+      recoverableConnections: { [instanceNodeId]: [parked] },
+      referencedProjects: {},
+    });
+    assert.deepEqual(result.graph.connections, [sourceConnection]);
+    assert.deepEqual(result.recoverableConnections, { [instanceNodeId]: [parked] });
+  });
+}
+
+test('linked nodes retire confirmed missing-port wires and retain existing recovery entries', () => {
+  const parked = { ...sourceConnection, inputId: 'old-input' as PortId };
   const result = reconcileNodePrefabInstanceConnectionsInGraph({
     graph: graphWithInstance([sourceConnection]),
     project: projectWithPrefabSource(false),
     projectNodeRegistry: fakeRegistry,
-    recoverableConnections: {},
+    recoverableConnections: { [instanceNodeId]: [parked] },
     referencedProjects: {},
   });
 
   assert.deepEqual(result.graph.connections, []);
   assert.deepEqual(result.recoverableConnections, {
-    [instanceNodeId]: [sourceConnection],
+    [instanceNodeId]: [parked, sourceConnection],
   });
 });
 

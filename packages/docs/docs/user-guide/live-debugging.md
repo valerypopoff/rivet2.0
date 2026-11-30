@@ -16,9 +16,14 @@ For each node, after its execution, the output of the node will be shown below t
 
 ### Execution Picker
 
-When a node is ran multiple times, such as during loop execution, or if a subgraph has been called multiple times, a numeric picker will appear above the output of the node. 1 indicates the first time the node was executed, 2 indicates the second time, and so on.
+When a node runs multiple times, such as during a loop or repeated Subgraph
+calls, use the numeric picker above its output to inspect each invocation.
 
-It is not yet possible to pick between executions of a whole graph, to see only the values that were output from a specific execution of a graph. All executions of a graph are merged together.
+For a larger run, open [Run Activity](./features/run-activity.md) and use a row's
+**Locate on canvas** action. It selects the exact graph run and node invocation
+represented by that row. A managed Studio Server [Remote Debugger](./remote-debugging.md)
+also lets you choose among its retained runs. Use [recordings](./recordings.md)
+for durable history after live execution data is no longer available.
 
 ## Pausing and Aborting
 

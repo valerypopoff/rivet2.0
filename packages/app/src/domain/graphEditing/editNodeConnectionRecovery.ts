@@ -10,6 +10,7 @@ import {
   type NodeInputDefinition,
   type SubGraphNode,
   isInterpolationInputDefinition,
+  inspectNodePrefabInstance,
   resolveNodePrefabInstance,
 } from '@valerypopoff/rivet2-core';
 import { hasSubGraphPortDefinitions } from './connectionValidation.js';
@@ -107,6 +108,9 @@ function resolveNodePortDefinitions({
   if (!updatedNode) {
     return undefined;
   }
+  // A missing library source leaves its ports unknown, not confirmed absent.
+  // Keep existing wires; only known ports may justify removal or restoration.
+  if (inspectNodePrefabInstance(project, updatedNode)) return undefined;
 
   const effectiveNodesById = Object.fromEntries(
     Object.entries(nodesById).map(([id, node]) => [id, resolveNodePrefabInstance(project, node)]),

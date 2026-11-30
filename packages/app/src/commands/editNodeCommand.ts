@@ -1,4 +1,5 @@
-import { useSetAtom } from 'jotai';
+import { useRestoreNodeLibraryGraph } from '../state/nodeLibraryHistory.js';
+import { useSetAtom, useStore } from 'jotai';
 import { type GraphCommandState, commandHistoryStackStatePerGraph, type CommandData, useCommand } from './Command';
 import {
   type NodeId,
@@ -10,14 +11,12 @@ import {
   type CodeNewNode,
   prepareCodeOutputEdit,
 } from '@valerypopoff/rivet2-core';
-import { nodesState, connectionsState } from '../state/graph';
 import { produce } from 'immer';
 import { useProjectNodeRegistry } from '../hooks/useProjectNodeRegistry';
 import { useStableCallback } from '../hooks/useStableCallback';
 import {
   getRecoverableNodeConnectionsForNode,
   recoverableNodeConnectionsStatePerGraph,
-  setRecoverableNodeConnectionsForGraphNode,
 } from '../state/recoverableNodeConnections';
 import { reconcileNodeEditConnections } from '../domain/graphEditing/editNodeConnectionRecovery';
 import {
@@ -29,7 +28,13 @@ import {
   rewriteSubGraphCallerGraphForGraphPortRename,
 } from '../domain/graphEditing/graphPortRenamePropagation';
 import { projectState } from '../state/savedGraphs';
+import { projectNodeRegistryState } from '../state/plugins.js';
 import { createContext, useContext } from 'react';
+import {
+  captureNodeLibrary,
+  prepareNodeLibraryGraph,
+  type NodeLibraryCapture,
+} from '../domain/nodeLibrary/nodeLibraryHistory.js';
 
 const MERGE_WINDOW_MS = 5000;
 
@@ -44,7 +49,7 @@ export type EditNodeCommand = (params: EditNodeParams) => unknown;
 
 export const EditNodeCommandOverrideContext = createContext<EditNodeCommand | null>(null);
 
-type EditNodeAppliedData = {
+type PreparedEditNodeData = {
   previousNode: Partial<ChartNode>;
   preparedNode?: Partial<ChartNode>;
   previousConnections: NodeConnection[];
@@ -55,6 +60,11 @@ type EditNodeAppliedData = {
   nextRecoverableConnections: NodeConnection[];
   currentGraphSnapshot?: CurrentGraphSnapshot;
   projectGraphSnapshots?: GraphPortRenameProjectGraphSnapshots;
+};
+
+type EditNodeAppliedData = PreparedEditNodeData & {
+  beforeLibrary: NodeLibraryCapture;
+  afterLibrary: NodeLibraryCapture;
 };
 
 type CurrentGraphSnapshot = {
@@ -403,7 +413,7 @@ export function buildEditNodeAppliedData({
   isMergedEdit?: boolean;
   previousProjectGraphSnapshots?: GraphPortRenameProjectGraphSnapshots;
   projectNodeRegistry: NodeRegistration<any, any>;
-}): EditNodeAppliedData {
+}): PreparedEditNodeData {
   const currentNode = currentState.nodes.find((node) => node.id === params.nodeId);
   const nextNodeType = params.newNode.type ?? currentNode?.type;
   const isCodeEdit = currentNode?.type === 'codeNew' && nextNodeType === 'codeNew' && params.newNode.data !== undefined;
@@ -513,43 +523,88 @@ export function buildEditNodeAppliedData({
 }
 
 function useDefaultEditNodeCommand() {
-  const setNodes = useSetAtom(nodesState);
-  const setConnections = useSetAtom(connectionsState);
-  const setProject = useSetAtom(projectState);
+  const store = useStore();
   const setCommandHistories = useSetAtom(commandHistoryStackStatePerGraph);
-  const setRecoverableNodeConnections = useSetAtom(recoverableNodeConnectionsStatePerGraph);
   const projectNodeRegistry = useProjectNodeRegistry();
+  const restore = useRestoreNodeLibraryGraph();
 
-  const applyNodeAndGraphState = (
+  const captureLibraries = (
     params: EditNodeParams,
-    nextConnections: readonly NodeConnection[],
-    nextRecoverableConnections: readonly NodeConnection[],
-    currentState: GraphCommandState,
-    appliedData?: EditNodeAppliedData,
-  ) => {
-    setNodes(
-      appliedData?.nextCurrentNodes ??
-        replaceNodeInGraph(currentState.nodes, params.nodeId, appliedData?.preparedNode ?? params.newNode),
-    );
-    setConnections(cloneConnections(nextConnections));
-    if (appliedData?.projectGraphSnapshots || appliedData?.currentGraphSnapshot) {
-      setProject((project) =>
-        getNextProjectFromRenameSnapshots({
-          project,
-          currentGraphSnapshot: appliedData.currentGraphSnapshot,
-          projectGraphSnapshots: appliedData.projectGraphSnapshots,
-          snapshotKey: 'nextGraph',
-        }),
-      );
-    }
-    setRecoverableNodeConnections((entries) =>
-      setRecoverableNodeConnectionsForGraphNode(
-        entries,
-        currentState.graphId,
-        params.nodeId,
-        nextRecoverableConnections,
+    data: PreparedEditNodeData,
+    state: GraphCommandState,
+    first?: NodeLibraryCapture,
+  ): EditNodeAppliedData => {
+    const currentNode = state.nodes.find((node) => node.id === params.nodeId)!;
+    const nodesFor = (before: boolean) => [
+      ...((before ? data.previousCurrentNodes : data.nextCurrentNodes) ?? [
+        { ...currentNode, ...(before ? data.previousNode : data.preparedNode ?? params.newNode) } as ChartNode,
+      ]),
+      ...Object.values(data.projectGraphSnapshots ?? {}).flatMap(
+        (snapshot) => snapshot[before ? 'previousGraph' : 'nextGraph'].nodes,
       ),
-    );
+      ...(data.currentGraphSnapshot?.[before ? 'previousGraph' : 'nextGraph'].nodes ?? []),
+    ];
+    const beforeLibrary = first ?? captureNodeLibrary(state.project, nodesFor(true));
+    return { ...data, beforeLibrary, afterLibrary: captureNodeLibrary(state.project, nodesFor(false), beforeLibrary) };
+  };
+
+  const applyHistory = (
+    params: EditNodeParams,
+    data: EditNodeAppliedData,
+    state: GraphCommandState,
+    before = false,
+  ) => {
+    const library = before ? data.beforeLibrary : data.afterLibrary;
+    const snapshotKey = before ? 'previousGraph' : 'nextGraph';
+    let project = getNextProjectFromRenameSnapshots({
+      project: state.project,
+      currentGraphSnapshot: data.currentGraphSnapshot,
+      projectGraphSnapshots: data.projectGraphSnapshots,
+      snapshotKey,
+    });
+    const relatedRecoverable: Record<string, GraphCommandState['recoverableNodeConnections']> = {};
+    const recoverableByGraph = store.get(recoverableNodeConnectionsStatePerGraph);
+    for (const [graphId, snapshot] of Object.entries(data.projectGraphSnapshots ?? {})) {
+      if (graphId === state.graphId) continue;
+      const graph = snapshot[snapshotKey];
+      const previous = state.project.graphs[graphId as GraphId];
+      const prepared = prepareNodeLibraryGraph({
+        state: {
+          ...state,
+          nodes: previous?.nodes ?? [],
+          graphId: graphId as GraphId,
+          recoverableNodeConnections: recoverableByGraph[graphId as GraphId] ?? {},
+        },
+        project,
+        nodes: graph.nodes,
+        connections: graph.connections,
+        captured: library,
+        registry: store.get(projectNodeRegistryState),
+      });
+      project = {
+        ...prepared.project,
+        graphs: {
+          ...prepared.project.graphs,
+          [graphId]: { ...graph, nodes: prepared.nodes, connections: prepared.connections },
+        },
+      };
+      relatedRecoverable[graphId] = prepared.recoverable;
+    }
+    const nodes = before
+      ? data.previousCurrentNodes ?? replaceNodeInGraph(state.nodes, params.nodeId, data.previousNode)
+      : data.nextCurrentNodes ?? replaceNodeInGraph(state.nodes, params.nodeId, data.preparedNode ?? params.newNode);
+    restore({
+      state,
+      project,
+      nodes,
+      connections: cloneConnections(before ? data.previousConnections : data.nextConnections),
+      captured: library,
+      relatedRecoverable,
+      recoverable: {
+        ...state.recoverableNodeConnections,
+        [params.nodeId]: before ? data.previousRecoverableConnections : data.nextRecoverableConnections,
+      },
+    });
   };
 
   return useCommand<EditNodeParams, EditNodeAppliedData>({
@@ -562,13 +617,7 @@ function useDefaultEditNodeCommand() {
       }
 
       if (appliedData) {
-        applyNodeAndGraphState(
-          params,
-          appliedData.nextConnections,
-          appliedData.nextRecoverableConnections,
-          currentState,
-          appliedData,
-        );
+        applyHistory(params, appliedData, currentState);
         return appliedData;
       }
 
@@ -580,88 +629,51 @@ function useDefaultEditNodeCommand() {
       const shouldMerge = params.mergeWithPrevious !== false && shouldMergeEditNodeCommand(lastCommand, params.nodeId);
 
       if (shouldMerge) {
-        setCommandHistories((stacks) => removeLastCommandHistoryEntryForGraph(stacks, currentState.graphId));
-
         const commandToMergeWith = lastCommand!;
-        const nextAppliedData = buildEditNodeAppliedData({
+        const nextAppliedData = captureLibraries(
           params,
+          buildEditNodeAppliedData({
+            params,
+            currentState,
+            previousNode: commandToMergeWith.appliedData.previousNode,
+            previousConnections: commandToMergeWith.appliedData.previousConnections,
+            previousCurrentNodes: commandToMergeWith.appliedData.previousCurrentNodes,
+            previousRecoverableConnections: commandToMergeWith.appliedData.previousRecoverableConnections,
+            currentRecoverableConnections,
+            isMergedEdit: true,
+            previousProjectGraphSnapshots: commandToMergeWith.appliedData.projectGraphSnapshots,
+            projectNodeRegistry,
+          }),
           currentState,
-          previousNode: commandToMergeWith.appliedData.previousNode,
-          previousConnections: commandToMergeWith.appliedData.previousConnections,
-          previousCurrentNodes: commandToMergeWith.appliedData.previousCurrentNodes,
-          previousRecoverableConnections: commandToMergeWith.appliedData.previousRecoverableConnections,
-          currentRecoverableConnections,
-          isMergedEdit: true,
-          previousProjectGraphSnapshots: commandToMergeWith.appliedData.projectGraphSnapshots,
-          projectNodeRegistry,
-        });
-
-        applyNodeAndGraphState(
-          params,
-          nextAppliedData.nextConnections,
-          nextAppliedData.nextRecoverableConnections,
-          currentState,
-          nextAppliedData,
+          commandToMergeWith.appliedData.beforeLibrary,
         );
+
+        applyHistory(params, nextAppliedData, currentState);
+        setCommandHistories((stacks) => removeLastCommandHistoryEntryForGraph(stacks, currentState.graphId));
 
         return nextAppliedData;
       }
 
-      const nextAppliedData = buildEditNodeAppliedData({
+      const nextAppliedData = captureLibraries(
         params,
+        buildEditNodeAppliedData({
+          params,
+          currentState,
+          previousNode: params.previousNodeOverride ?? nodeToEdit,
+          previousConnections: currentState.connections,
+          previousRecoverableConnections: currentRecoverableConnections,
+          currentRecoverableConnections,
+          projectNodeRegistry,
+        }),
         currentState,
-        previousNode: params.previousNodeOverride ?? nodeToEdit,
-        previousConnections: currentState.connections,
-        previousRecoverableConnections: currentRecoverableConnections,
-        currentRecoverableConnections,
-        projectNodeRegistry,
-      });
-
-      applyNodeAndGraphState(
-        params,
-        nextAppliedData.nextConnections,
-        nextAppliedData.nextRecoverableConnections,
-        currentState,
-        nextAppliedData,
       );
+
+      applyHistory(params, nextAppliedData, currentState);
 
       return nextAppliedData;
     },
     undo({ nodeId }, appliedData, currentState) {
-      setNodes(
-        appliedData.previousCurrentNodes ??
-          produce(currentState.nodes, (draft) => {
-            const index = draft.findIndex((node) => node.id === nodeId);
-
-            if (index < 0) {
-              throw new Error(`Node with id ${nodeId} not found`);
-            }
-
-            draft[index] = {
-              ...draft[index],
-              ...structuredClone(appliedData.previousNode),
-            } as ChartNode;
-          }),
-      );
-      setConnections(cloneConnections(appliedData.previousConnections));
-      if (appliedData.projectGraphSnapshots || appliedData.currentGraphSnapshot) {
-        setProject((project) =>
-          getNextProjectFromRenameSnapshots({
-            project,
-            currentGraphSnapshot: appliedData.currentGraphSnapshot,
-            projectGraphSnapshots: appliedData.projectGraphSnapshots,
-            snapshotKey: 'previousGraph',
-          }),
-        );
-      }
-      setRecoverableNodeConnections((entries) =>
-        setRecoverableNodeConnectionsForGraphNode(
-          entries,
-          currentState.graphId,
-          nodeId,
-          appliedData.previousRecoverableConnections,
-        ),
-      );
+      applyHistory({ nodeId, newNode: {} }, appliedData, currentState, true);
     },
   });
 }

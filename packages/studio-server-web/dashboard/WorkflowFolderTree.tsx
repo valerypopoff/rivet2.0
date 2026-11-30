@@ -88,6 +88,7 @@ type WorkflowFolderTreeProps = {
   onProjectPersistentOpen: (project: WorkflowProjectItem) => void;
   onProjectContextMenu: (project: WorkflowProjectItem, event: React.MouseEvent<HTMLElement>) => void;
   onFolderContextMenu: (folder: WorkflowFolderItem, event: React.MouseEvent<HTMLDivElement>) => void;
+  onShowBundleConnections: (bundleId: string, opener: HTMLElement) => void;
   onDragStart: (item: DraggedWorkflowItem) => (event: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onFolderClick: (folder: WorkflowFolderItem) => (event: React.MouseEvent<HTMLElement>) => void;
@@ -120,6 +121,7 @@ export const WorkflowFolderTree: FC<WorkflowFolderTreeProps> = ({
   onProjectPersistentOpen,
   onProjectContextMenu,
   onFolderContextMenu,
+  onShowBundleConnections,
   onDragStart,
   onDragEnd,
   onFolderClick,
@@ -217,7 +219,9 @@ export const WorkflowFolderTree: FC<WorkflowFolderTreeProps> = ({
             <button
               className="bundle-external-references"
               type="button"
-              onClick={() => references?.open({ bundle: folder })}
+              onClick={(event) => {
+                if (folder.bundleId) onShowBundleConnections(folder.bundleId, event.currentTarget);
+              }}
             >
               {visibleExternal.count > 0
                 ? `${visibleExternal.count}${visibleExternal.complete ? '' : '+'} external reference${visibleExternal.count === 1 ? '' : 's'}`

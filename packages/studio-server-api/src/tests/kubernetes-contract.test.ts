@@ -195,8 +195,47 @@ async function renderLocalKubernetesChartWithOverrides(overrides: string[]): Pro
   );
 }
 
+test('automatic reference inspection is chart-owned and enabled only on serving control APIs', async () => {
+  for (const { enabled, ha } of [
+    { enabled: false, ha: false },
+    { enabled: true, ha: false },
+    { enabled: true, ha: true },
+  ]) {
+    const resources = deploymentYaml
+      .parseAllDocuments(
+        await renderLocalKubernetesChartWithOverrides([
+          `referenceRecovery.enabled=${enabled}`,
+          ...(ha ? ['ha.enabled=true', 'replicaCount.backend=2', 'postgres.maxConnections=200'] : []),
+        ]),
+      )
+      .map((document) => document.toJS());
+    let controls = 0;
+    let maintenance = 0;
+    for (const resource of resources.filter((item) => ['Deployment', 'StatefulSet'].includes(item.kind))) {
+      for (const container of resource.spec!.template!.spec.containers) {
+        const env = new Map(container.env?.map((entry) => [entry.name, entry.value]));
+        const profile = env.get('RIVET_API_PROFILE');
+        if (!profile) continue;
+        const isMaintenance = env.get('RIVET_HA_MAINTENANCE') === '1';
+        if (isMaintenance) maintenance++;
+        if (profile === 'control') controls++;
+        assert.equal(
+          env.get('RIVET_REFERENCE_RECOVERY_ENABLED'),
+          enabled && profile === 'control' && !isMaintenance ? '1' : '0',
+        );
+      }
+    }
+    assert.ok(controls > 0);
+    if (ha) assert.ok(maintenance > 0);
+  }
+  assert.match(readRepoFile('deploy/studio-server/helm/overlays/prod.yaml'), /referenceRecovery:\s*\n\s*enabled: true/);
+  await assertHelmTemplateFails(['referenceRecovery.enabled="true"'], /referenceRecovery.enabled must be a boolean/);
+  await assertHelmTemplateFails(['env.RIVET_REFERENCE_RECOVERY_ENABLED=1'], /chart-owned/);
+});
+
 test('maintenance chart keeps validation reachable without admitting work, and guards reader inventory', async () => {
   const rendered = await renderLocalKubernetesChartWithOverrides([
+    'referenceRecovery.enabled=true',
     'workflowSchema.maintenanceValidation=true',
     'replicaCount.proxy=0',
     'replicaCount.web=0',
@@ -220,6 +259,7 @@ test('maintenance chart keeps validation reachable without admitting work, and g
     assert.equal(env.find((item) => item.name === 'RIVET_RELEASE_MAINTENANCE')?.value, 'true');
     assert.equal(env.find((item) => item.name === 'RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED')?.value, 'false');
     assert.equal(env.find((item) => item.name === 'RIVET_MANAGED_MAINTENANCE_ENABLED')?.value, 'false');
+    assert.equal(env.find((item) => item.name === 'RIVET_REFERENCE_RECOVERY_ENABLED')?.value, '0');
   }
   assert.ok(resources.some((resource) => resource.kind === 'Role'));
   assert.ok(resources.some((resource) => resource.kind === 'RoleBinding'));
@@ -1258,6 +1298,21 @@ test('chart budgets PostgreSQL connections against the maximum execution replica
   );
   await assertHelmTemplateFails(
     [
+      'postgres.maxConnections=200',
+      'autoscaling.execution.enabled=true',
+      'autoscaling.execution.maxReplicas=10',
+      'referenceRecovery.enabled=true',
+    ],
+    /requires 201 connections.*\+ 1 reference inspection/,
+  );
+  await renderLocalKubernetesChartWithOverrides([
+    'postgres.maxConnections=201',
+    'autoscaling.execution.enabled=true',
+    'autoscaling.execution.maxReplicas=10',
+    'referenceRecovery.enabled=true',
+  ]);
+  await assertHelmTemplateFails(
+    [
       'postgres.maxConnections=120',
       'autoscaling.execution.enabled=true',
       'autoscaling.execution.maxReplicas=4',
@@ -1445,6 +1500,8 @@ test('production rendering requires a fully identified digest-pinned release', a
     'images.api.repository=ghcr.io/example/api',
     '--set',
     'images.executor.repository=ghcr.io/example/executor',
+    '--set',
+    'postgres.maxConnections=201',
   ];
   const identifiedReleaseArgs = [
     '--set',

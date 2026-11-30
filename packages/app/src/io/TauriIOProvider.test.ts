@@ -14,64 +14,61 @@ function nativeFixture(t: TestContext, asBundle = false) {
   const dialogs: { cmd: string; options?: { filters?: { name: string; extensions: string[] }[] } }[] = [];
   let selectedPath: string | null = asBundle ? '/fixture/rivet-bundle.json' : '/fixture/project.rivet-project';
   let failWrite = false;
-  const runtime: Record<string, unknown> = { __TAURI__: {}, crypto: globalThis.crypto };
-  runtime.__TAURI_IPC__ = (request: {
-    callback: number;
-    error: number;
-    cmd?: string;
-    projectFilePath?: string;
-    bundleManifestPath?: string;
-    message?: { cmd: string; options?: { filters?: { name: string; extensions: string[] }[] } };
-  }) => {
-    const command = request.message?.cmd ?? request.cmd!;
-    calls.push(command);
-    if (command === 'read_project_bundle') bundleReads.push(request);
-    if (command === 'openDialog' || command === 'saveDialog') dialogs.push(request.message!);
-    const error = command === 'writeFile' && failWrite;
-    const callback = runtime[`_${error ? request.error : request.callback}`] as (value: unknown) => void;
-    callback(
-      error
-        ? 'native write failed'
-        : command === 'openDialog' || command === 'saveDialog'
-          ? selectedPath
-          : command === 'read_project_bundle' && asBundle
-            ? {
-                manifestPath: '/fixture/rivet-bundle.json',
-                selectedProjectPath: request.projectFilePath?.endsWith('rivet-bundle.json')
-                  ? null
-                  : '/fixture/projects/root.rivet-project',
-                manifestContents: JSON.stringify({
-                  format: 'rivet-project-bundle',
-                  schemaVersion: 1,
-                  requiredLoaderVersion: 2,
-                  exportingRuntimeVersion: 'fixture',
-                  rootArtifact: 'root',
-                  targets: [],
-                  references: [],
-                  plugins: [],
-                  artifacts: [
-                    {
-                      id: 'root',
-                      projectId: project.metadata.id,
-                      title: project.metadata.title,
-                      version: 'latest',
-                      revision: 'original',
-                      project: { path: 'projects/root.rivet-project' },
-                    },
-                  ],
-                }),
-                files: [
+  const runtime: Record<string, unknown> = {};
+  runtime.__TAURI_INTERNALS__ = {
+    invoke: async (
+      command: string,
+      request: {
+        projectFilePath?: string;
+        bundleManifestPath?: string;
+        options?: { filters?: { name: string; extensions: string[] }[] };
+      },
+    ) => {
+      calls.push(command);
+      if (command === 'read_project_bundle') bundleReads.push(request);
+      if (command === 'plugin:dialog|open' || command === 'plugin:dialog|save')
+        dialogs.push({ cmd: command, options: request.options });
+      if (command === 'plugin:fs|write_text_file' && failWrite) throw 'native write failed';
+      return command === 'plugin:dialog|open' || command === 'plugin:dialog|save'
+        ? selectedPath
+        : command === 'read_project_bundle' && asBundle
+          ? {
+              manifestPath: '/fixture/rivet-bundle.json',
+              selectedProjectPath: request.projectFilePath?.endsWith('rivet-bundle.json')
+                ? null
+                : '/fixture/projects/root.rivet-project',
+              manifestContents: JSON.stringify({
+                format: 'rivet-project-bundle',
+                schemaVersion: 1,
+                requiredLoaderVersion: 2,
+                exportingRuntimeVersion: 'fixture',
+                rootArtifact: 'root',
+                targets: [],
+                references: [],
+                plugins: [],
+                artifacts: [
                   {
-                    path: 'projects/root.rivet-project',
-                    sourceProjectPath: '/fixture/projects/root.rivet-project',
-                    contents: serializeProject(project),
+                    id: 'root',
+                    projectId: project.metadata.id,
+                    title: project.metadata.title,
+                    version: 'latest',
+                    revision: 'original',
+                    project: { path: 'projects/root.rivet-project' },
                   },
                 ],
-              }
-            : command === 'readTextFile'
-              ? serializeProject(project)
-              : false,
-    );
+              }),
+              files: [
+                {
+                  path: 'projects/root.rivet-project',
+                  sourceProjectPath: '/fixture/projects/root.rivet-project',
+                  contents: serializeProject(project),
+                },
+              ],
+            }
+          : command === 'plugin:fs|read_text_file'
+            ? new TextEncoder().encode(serializeProject(project) as string)
+            : false;
+    },
   };
   Object.defineProperty(globalThis, 'window', { configurable: true, value: runtime });
   t.after(() => {
@@ -116,7 +113,7 @@ test('native Open picker offers project and explicit bundle filters and opens a 
     { deferCommit: true },
   );
   assert.equal(loadedPath, '/fixture/projects/root.rivet-project');
-  assert.deepEqual(fixture.calls, ['openDialog', 'read_project_bundle']);
+  assert.deepEqual(fixture.calls, ['plugin:dialog|open', 'read_project_bundle']);
   assert.deepEqual(fixture.dialogs[0]?.options?.filters, [
     { name: 'Rivet Project or Bundle', extensions: ['rivet-project', 'json'] },
     { name: 'Rivet Bundle (rivet-bundle.json)', extensions: ['json'] },
@@ -128,7 +125,7 @@ test('cancelling the native Open picker performs no project reads or dataset imp
   const fixture = nativeFixture(t, true);
   fixture.cancelDialog();
   await fixture.provider.loadProjectData(() => assert.fail('Cancelled picker must not open a project'));
-  assert.deepEqual(fixture.calls, ['openDialog']);
+  assert.deepEqual(fixture.calls, ['plugin:dialog|open']);
   assert.equal(fixture.imports(), 0);
 });
 
@@ -137,7 +134,7 @@ test('native Save picker stays project-only', async (t) => {
   fixture.cancelDialog();
   await fixture.provider.saveProjectData(fixture.project);
   assert.deepEqual(fixture.dialogs[0]?.options?.filters, [{ name: 'Rivet Project', extensions: ['rivet-project'] }]);
-  assert.deepEqual(fixture.calls, ['saveDialog']);
+  assert.deepEqual(fixture.calls, ['plugin:dialog|save']);
 });
 
 test('native reads prepare datasets without side effects and honor guarded commit', async (t) => {
@@ -214,5 +211,5 @@ test('native save rejects a failed write instead of acknowledging persistence', 
     fixture.provider.saveProjectDataNoPrompt(fixture.project, 'fixture.rivet-project'),
     (error) => error === 'native write failed',
   );
-  assert.deepEqual(fixture.calls, ['writeFile']);
+  assert.deepEqual(fixture.calls, ['plugin:fs|write_text_file']);
 });

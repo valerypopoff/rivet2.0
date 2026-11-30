@@ -577,52 +577,85 @@ test('a Browser run in an inactive project blocks refresh without being cancelle
   await expect(editor.locator('.run-button.running')).toHaveCount(0);
 });
 
-test('backend outage preserves dirty edits; retry save permits safe bundle refresh', async ({ page }) => {
-  await prepare(page);
-  await seedProjects(page);
-  let unavailable = true;
-  let saves = 0;
-  await page.route('**/api/projects/save', async (route) => {
-    saves++;
-    if (unavailable) return route.fulfill({ status: 503, json: { error: 'Fixture backend temporarily unavailable' } });
-    return route.fulfill({ json: { path: route.request().postDataJSON().path, revisionId: 'retry-saved' } });
+for (const failure of [
+  {
+    status: 503,
+    title: 'backend outage preserves dirty edits; retry save permits safe bundle refresh',
+    message: 'Fixture backend temporarily unavailable',
+  },
+  {
+    status: 400,
+    title: 'library save rejection preserves dirty edits across tabs and permits repair',
+    message: 'Could not save project: new unresolved library reference. Repair the library links before saving.',
+  },
+]) {
+  test(failure.title, async ({ page }) => {
+    await prepare(page);
+    await seedProjects(page);
+    let unavailable = true;
+    let saves = 0;
+    await page.route('**/api/projects/save', async (route) => {
+      saves++;
+      if (unavailable) return route.fulfill({ status: failure.status, json: { error: failure.message } });
+      return route.fulfill({ json: { path: route.request().postDataJSON().path, revisionId: 'retry-saved' } });
+    });
+    await page.goto('/');
+    await waitForDashboardReady(page);
+    await page.locator('.project-row', { hasText: 'A' }).dblclick();
+    const editor = page.frameLocator('iframe.dashboard-editor-frame');
+    const title = editor.locator('.node[data-nodeid="prompt"] .node-title');
+    await expect(title).toBeVisible({ timeout: 120_000 });
+    const box = (await title.boundingBox())!;
+    await page.mouse.move(box.x + 30, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    const save = page.locator('.active-project-save-button');
+    await openProjectContextMenu(page);
+    await expect(save).toBeVisible();
+    await save.click();
+    await expect.poll(() => saves).toBe(1);
+    await expect(save).toBeEnabled();
+    if (failure.status === 400) {
+      const tabA = editor.locator('.projects-container .project:not(.opening)').filter({ hasText: 'A' });
+      await expect(tabA).toHaveClass(/unsaved/);
+      await page.locator('.project-row', { hasText: 'B' }).dblclick();
+      await expect(editor.locator('.projects-container .project:not(.opening)').filter({ hasText: 'B' })).toHaveClass(
+        /active/,
+      );
+      await expect(tabA).toHaveClass(/unsaved/);
+      await tabA.click();
+      unavailable = false;
+      await openProjectContextMenu(page);
+      await save.click();
+      await expect.poll(() => saves).toBe(2);
+      await expect(save).toHaveCount(0);
+      await expect(tabA).not.toHaveClass(/unsaved/);
+      return;
+    }
+    await page.evaluate(() => (window as any).__sendDevelopmentBuild('ready', crypto.randomUUID()));
+    await expect(
+      page.getByText('Frontend update ready. Save changes and finish running work before refreshing.'),
+    ).toBeVisible();
+    await expect(editor.locator('.projects-container .project').filter({ hasText: 'A' })).toHaveClass(/unsaved/);
+    unavailable = false;
+    await openProjectContextMenu(page);
+    await save.click();
+    await expect.poll(() => saves).toBe(2);
+    await expect(save).toHaveCount(0);
+    await waitForCheckpointedEditor(page);
+    const navigation = page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() });
+    await page.getByRole('button', { name: 'Refresh when safe' }).click();
+    await navigation;
+    await waitForDashboardReady(page);
+    await expect(
+      page
+        .frameLocator('iframe.dashboard-editor-frame')
+        .locator('.projects-container .project:not(.opening)')
+        .filter({ hasText: 'A' }),
+    ).toHaveClass(/active/);
   });
-  await page.goto('/');
-  await waitForDashboardReady(page);
-  await page.locator('.project-row', { hasText: 'A' }).dblclick();
-  const editor = page.frameLocator('iframe.dashboard-editor-frame');
-  const title = editor.locator('.node[data-nodeid="prompt"] .node-title');
-  await expect(title).toBeVisible({ timeout: 120_000 });
-  const box = (await title.boundingBox())!;
-  await page.mouse.move(box.x + 30, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 5 });
-  await page.mouse.up();
-  const save = page.locator('.active-project-save-button');
-  await openProjectContextMenu(page);
-  await expect(save).toBeVisible();
-  await save.click();
-  await expect.poll(() => saves).toBe(1);
-  await expect(save).toBeEnabled();
-  await page.evaluate(() => (window as any).__sendDevelopmentBuild('ready', crypto.randomUUID()));
-  await expect(
-    page.getByText('Frontend update ready. Save changes and finish running work before refreshing.'),
-  ).toBeVisible();
-  await expect(editor.locator('.projects-container .project').filter({ hasText: 'A' })).toHaveClass(/unsaved/);
-  unavailable = false;
-  await openProjectContextMenu(page);
-  await save.click();
-  await expect.poll(() => saves).toBe(2);
-  await expect(save).toHaveCount(0);
-  await waitForCheckpointedEditor(page);
-  const navigation = page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() });
-  await page.getByRole('button', { name: 'Refresh when safe' }).click();
-  await navigation;
-  await waitForDashboardReady(page);
-  await expect(
-    page.frameLocator('iframe.dashboard-editor-frame').locator('.projects-container .project').filter({ hasText: 'A' }),
-  ).toHaveClass(/active/);
-});
+}
 
 test('a live canvas drag prevents bundle refresh before its edit is committed', async ({ page }) => {
   await prepare(page);

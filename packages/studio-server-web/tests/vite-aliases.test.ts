@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { before } from 'node:test';
 import { loadConfigFromFile, type Plugin, type PluginOption, type UserConfig } from 'vite';
 
-import { createBrowserSubpathAliases, createModuleOverrideAliases } from '../vite-aliases';
+import { createBrowserSubpathAliases, createModuleOverrideAliases, createTauriShimAliases } from '../vite-aliases';
 
 const overrideDir = resolve('/repo/packages/studio-server-web/overrides');
+
+test('every native platform import has an explicit hosted browser shim', () => {
+  const platformDir = fileURLToPath(new URL('../../app/src/utils/platform/', import.meta.url));
+  const aliases = createTauriShimAliases(fileURLToPath(new URL('../shims/', import.meta.url)));
+  for (const file of readdirSync(platformDir).filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))) {
+    const source = readFileSync(resolve(platformDir, file), 'utf8');
+    for (const match of source.matchAll(/import\('(@tauri-apps\/[^']+)'\)/g)) {
+      const alias = aliases.find((alias) => alias.find === match[1]);
+      assert.ok(alias && existsSync(alias.replacement), `${file}: missing explicit shim for ${match[1]}`);
+    }
+  }
+});
 
 test('the shared preload helper cannot be assigned to a lazy editor chunk', () => {
   const output = viteConfig.build?.rollupOptions?.output;

@@ -1,13 +1,17 @@
 import { useAtom, useAtomValue } from 'jotai';
 import { useEffect, useMemo, useRef } from 'react';
-import type { ChartNode } from '@valerypopoff/rivet2-core';
-import { resolveNodePrefabInstance } from '@valerypopoff/rivet2-core';
+import type { ChartNode, GraphId, NodeGraph, SubGraphNode } from '@valerypopoff/rivet2-core';
+import { getSubgraphProjectKey, resolveNodePrefabInstance } from '@valerypopoff/rivet2-core';
 import { graphState } from '../state/graph';
 import { searchingGraphState } from '../state/graphBuilder';
 import { useNodeTypes } from './useNodeTypes';
 import { useDependsOnPlugins } from './useDependsOnPlugins';
 import { useProjectNodeRegistry } from './useProjectNodeRegistry';
-import { projectState } from '../state/savedGraphs';
+import { projectState, referencedProjectsState } from '../state/savedGraphs';
+import { isRecordingProjectState, recordedSubgraphTargetsState } from '../state/execution.js';
+import { getRecordedSubgraphTarget } from '../utils/recordedSubgraphTargets.js';
+import { useSubgraphSearch } from './useSubgraphSearch.js';
+import { subgraphSearchKey, subgraphSearchText } from './subgraphSearch.js';
 import {
   buildProjectGraphSearchItems,
   clampGraphSearchSelectedIndex,
@@ -21,6 +25,9 @@ import {
 export function useSearchGraph(enabled = true) {
   const project = useAtomValue(projectState);
   const currentGraph = useAtomValue(graphState);
+  const referencedProjects = useAtomValue(referencedProjectsState);
+  const recording = useAtomValue(isRecordingProjectState);
+  const recordedTargets = useAtomValue(recordedSubgraphTargetsState);
   const [searchState, setSearchState] = useAtom(searchingGraphState);
 
   useDependsOnPlugins();
@@ -29,9 +36,9 @@ export function useSearchGraph(enabled = true) {
   const previousQueryRef = useRef(searchState.query);
   const hasSearchQuery = enabled && searchState.searching && searchState.query.trim().length > 0;
 
-  const searchableNodes = useMemo(() => {
+  const searchableGraphs = useMemo<Record<GraphId, NodeGraph>>(() => {
     if (!hasSearchQuery) {
-      return [];
+      return {};
     }
 
     const graphs =
@@ -61,18 +68,62 @@ export function useSearchGraph(enabled = true) {
           }
         : {};
 
-    return buildProjectGraphSearchItems({ ...searchableGraphs, ...nodeLibraryGraph }, (node: ChartNode): GraphSearchNodeMetadata => {
+    return { ...searchableGraphs, ...nodeLibraryGraph };
+  }, [currentGraph, hasSearchQuery, project]);
+  const subgraphs = useSubgraphSearch(searchableGraphs, hasSearchQuery);
+
+  const searchableNodes = useMemo(() => {
+    return buildProjectGraphSearchItems(searchableGraphs, (node: ChartNode, graphId): GraphSearchNodeMetadata => {
       const nodeTypeLabel = node.type in nodeTypes ? projectNodeRegistry.getDynamicDisplayName(node.type) : node.type;
+      let additionalContent: string | undefined;
+      if (node.type === 'subGraph') {
+        const subgraph = node as SubGraphNode;
+        if (recording && subgraph.data.targetProjectId) {
+          const target = getRecordedSubgraphTarget(recordedTargets, graphId, subgraph);
+          additionalContent = [target?.projectName, target?.graphName].filter(Boolean).join(' / ');
+        } else {
+          const target = subgraph.data.targetProjectId
+            ? subgraphs.remote
+              ? subgraphs.projects?.get(subgraphSearchKey(subgraph, graphId, subgraphs.historical))
+              : referencedProjects[
+                  getSubgraphProjectKey({
+                    projectId: subgraph.data.targetProjectId,
+                    version: subgraph.data.targetVersion ?? 'latest',
+                  })
+                ]
+            : undefined;
+          additionalContent = subgraphSearchText(
+            node,
+            { metadata: project.metadata, graphs: searchableGraphs },
+            target,
+          );
+        }
+      }
 
       return {
         nodeTypeLabel,
         searchableContentKeys: getSearchableContentKeys(node, projectNodeRegistry),
+        additionalContent,
       };
     });
-  }, [currentGraph, hasSearchQuery, nodeTypes, project, projectNodeRegistry]);
+  }, [
+    searchableGraphs,
+    nodeTypes,
+    project.metadata,
+    projectNodeRegistry,
+    recording,
+    recordedTargets,
+    referencedProjects,
+    subgraphs.remote,
+    subgraphs.projects,
+    subgraphs.historical,
+  ]);
 
   const searchResult = useMemo(
-    () => (hasSearchQuery ? searchGraphNodesWithMode(searchableNodes, searchState.query) : { matches: [], fallbackToTerms: false }),
+    () =>
+      hasSearchQuery
+        ? searchGraphNodesWithMode(searchableNodes, searchState.query)
+        : { matches: [], fallbackToTerms: false },
     [hasSearchQuery, searchState.query, searchableNodes],
   );
 
@@ -90,15 +141,21 @@ export function useSearchGraph(enabled = true) {
       }
 
       if (!current.searching) {
-        return current.matches.length === 0 && current.selectedIndex === 0 && !current.fallbackToTerms
+        return current.matches.length === 0 &&
+          current.selectedIndex === 0 &&
+          !current.fallbackToTerms &&
+          !current.referenceStatus
           ? current
-          : { ...current, matches: [], fallbackToTerms: false, selectedIndex: 0 };
+          : { ...current, matches: [], fallbackToTerms: false, selectedIndex: 0, referenceStatus: undefined };
       }
 
-      const nextSelectedIndex = queryChanged ? 0 : clampGraphSearchSelectedIndex(current.selectedIndex, searchResult.matches.length);
+      const nextSelectedIndex = queryChanged
+        ? 0
+        : clampGraphSearchSelectedIndex(current.selectedIndex, searchResult.matches.length);
 
       if (
         current.selectedIndex === nextSelectedIndex &&
+        current.referenceStatus === subgraphs.status &&
         current.fallbackToTerms === searchResult.fallbackToTerms &&
         areGraphSearchMatchesEqual(current.matches, searchResult.matches)
       ) {
@@ -110,9 +167,10 @@ export function useSearchGraph(enabled = true) {
         matches: searchResult.matches,
         fallbackToTerms: searchResult.fallbackToTerms,
         selectedIndex: nextSelectedIndex,
+        referenceStatus: subgraphs.status,
       };
     });
-  }, [enabled, searchResult, searchState.query, searchState.searching, setSearchState]);
+  }, [enabled, searchResult, searchState.query, searchState.searching, setSearchState, subgraphs.status]);
 }
 
 function getSearchableContentKeys(

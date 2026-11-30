@@ -17,7 +17,13 @@ import {
   type CommandData,
   commandHistoryStackStatePerGraph,
   redoStackStatePerGraph,
+  type GraphCommandState,
 } from '../../commands/Command.js';
+import {
+  captureNodeLibrary,
+  prepareNodeLibraryGraph,
+  type NodeLibraryCapture,
+} from '../../domain/nodeLibrary/nodeLibraryHistory.js';
 import {
   canonicalGraphBuilderAuthoringStringify,
   graphBuilderStringTupleKey,
@@ -130,6 +136,7 @@ type GraphBuilderCommitLedgerEntry = {
 const MAX_GRAPH_BUILDER_COMMIT_LEDGER_ENTRIES = 64;
 
 export type GraphBuilderHistorySnapshot = {
+  library: NodeLibraryCapture;
   additionalGraphs?: Partial<Record<GraphId, GraphBuilderRelatedGraphHistorySnapshot>>;
   editingNodeId: NodeId | null;
   expandedOutputNodeIds: NodeId[];
@@ -164,7 +171,49 @@ export const publishGraphBuilderHistorySnapshotState = atom(
   (get, set, input: { activeGraphId: GraphId; snapshot: GraphBuilderHistorySnapshot }) => {
     const currentProject = get(projectState);
     const nextGraphs = { ...currentProject.graphs };
-    for (const [rawGraphId, graphSnapshot] of historyGraphSnapshots(input.activeGraphId, input.snapshot)) {
+    let preparedProject = currentProject;
+    let snapshot = { ...input.snapshot, additionalGraphs: { ...input.snapshot.additionalGraphs } };
+    const recoverableByGraph = get(recoverableNodeConnectionsStatePerGraph);
+    for (const [graphId, entry] of historyGraphSnapshots(input.activeGraphId, snapshot)) {
+      const graph = graphId === input.activeGraphId ? snapshot.graph : entry.persistedGraph;
+      if (!graph) continue;
+      const current = graphId === input.activeGraphId ? get(graphState) : currentProject.graphs[graphId];
+      const state: GraphCommandState = {
+        nodes: current?.nodes ?? [],
+        connections: current?.connections ?? [],
+        project: preparedProject,
+        graphId,
+        commandHistoryStack: [],
+        editingNodeId: null,
+        referencedProjects: get(referencedProjectsState),
+        recoverableNodeConnections: recoverableByGraph[graphId] ?? {},
+      };
+      const prepared = prepareNodeLibraryGraph({
+        state,
+        nodes: graph.nodes,
+        connections: graph.connections,
+        recoverable: entry.recoverableConnections,
+        captured: snapshot.library,
+        registry: get(projectNodeRegistryState),
+      });
+      preparedProject = prepared.project;
+      const restoredGraph = { ...graph, nodes: prepared.nodes, connections: prepared.connections };
+      if (graphId === input.activeGraphId) {
+        snapshot = {
+          ...snapshot,
+          graph: restoredGraph,
+          recoverableConnections: prepared.recoverable,
+          persistedGraph: snapshot.persistedGraph ? restoredGraph : undefined,
+        };
+      } else {
+        snapshot.additionalGraphs[graphId] = {
+          ...entry,
+          persistedGraph: restoredGraph,
+          recoverableConnections: prepared.recoverable,
+        };
+      }
+    }
+    for (const [rawGraphId, graphSnapshot] of historyGraphSnapshots(input.activeGraphId, snapshot)) {
       const graphId = rawGraphId as GraphId;
       if (graphSnapshot.persistedGraph) {
         nextGraphs[graphId] = cloneDeep(graphSnapshot.persistedGraph);
@@ -173,15 +222,15 @@ export const publishGraphBuilderHistorySnapshotState = atom(
       }
     }
 
-    set(projectState, replaceProjectGraphs(currentProject, nextGraphs, input.snapshot.mainGraphId));
-    set(graphState, cloneDeep(input.snapshot.graph));
-    set(selectedNodesState, [...input.snapshot.selectedNodeIds]);
-    set(editingNodeState, input.snapshot.editingNodeId);
-    set(fullscreenOutputNodeState, input.snapshot.fullscreenOutputNodeId);
-    set(expandedOutputNodeIdsState, [...input.snapshot.expandedOutputNodeIds]);
-    set(lastRunDataByNodeState, cloneDeep(input.snapshot.lastRunDataByNode));
-    set(selectedProcessPageNodesState, { ...input.snapshot.selectedProcessPages });
-    setGraphScopedHistoryEntries(get, set, input.activeGraphId, input.snapshot);
+    set(projectState, replaceProjectGraphs(preparedProject, nextGraphs, snapshot.mainGraphId));
+    set(graphState, cloneDeep(snapshot.graph));
+    set(selectedNodesState, [...snapshot.selectedNodeIds]);
+    set(editingNodeState, snapshot.editingNodeId);
+    set(fullscreenOutputNodeState, snapshot.fullscreenOutputNodeId);
+    set(expandedOutputNodeIdsState, [...snapshot.expandedOutputNodeIds]);
+    set(lastRunDataByNodeState, cloneDeep(snapshot.lastRunDataByNode));
+    set(selectedProcessPageNodesState, { ...snapshot.selectedProcessPages });
+    setGraphScopedHistoryEntries(get, set, input.activeGraphId, snapshot);
     set(graphBuilderEditorRevisionState, get(graphBuilderEditorRevisionState) + 1);
     set(
       projectUnsavedChangesState,
@@ -313,11 +362,22 @@ export const tryCommitGraphBuilderDraftState = atom(
         : undefined;
     const before = captureHistorySnapshot(get, activeGraphId, changedGraphIds);
     const activeGraphChanged = Object.hasOwn(nextGraphs, activeGraphId);
-    const after = activeGraphChanged
+    const afterBase = activeGraphChanged
       ? createPostCommitHistorySnapshot(before, nextGraphs[activeGraphId]!, nextMainGraphId)
       : { ...cloneDeep(before), mainGraphId: nextMainGraphId };
-    after.additionalGraphs = createPostCommitRelatedGraphSnapshots(before.additionalGraphs, nextGraphs, activeGraphId);
+    const additionalGraphs = createPostCommitRelatedGraphSnapshots(before.additionalGraphs, nextGraphs, activeGraphId);
     const nextProject = replaceProjectGraphs(currentProject, committedProjectGraphs, nextMainGraphId);
+    const after: GraphBuilderHistorySnapshot = {
+      ...afterBase,
+      additionalGraphs,
+      library: captureNodeLibrary(
+        nextProject,
+        [afterBase.graph, ...Object.values(additionalGraphs ?? {}).map((entry) => entry?.persistedGraph)].flatMap(
+          (graph) => graph?.nodes ?? [],
+        ),
+        before.library,
+      ),
+    };
     const historyData: GraphBuilderHistoryCommandData = {
       activeGraphId,
       before,
@@ -515,6 +575,12 @@ function captureHistorySnapshot(
   ) as Partial<Record<GraphId, GraphBuilderRelatedGraphHistorySnapshot>>;
 
   return {
+    library: captureNodeLibrary(
+      currentProject,
+      [get(graphState), ...Object.values(additionalGraphs).map((entry) => entry?.persistedGraph)].flatMap(
+        (graph) => graph?.nodes ?? [],
+      ),
+    ),
     ...(Object.keys(additionalGraphs).length > 0 ? { additionalGraphs } : {}),
     editingNodeId: get(editingNodeState),
     expandedOutputNodeIds: [...get(expandedOutputNodeIdsState)],
@@ -534,7 +600,7 @@ function createPostCommitHistorySnapshot(
   before: GraphBuilderHistorySnapshot,
   graph: NodeGraph,
   mainGraphId: GraphId | undefined,
-): GraphBuilderHistorySnapshot {
+): Omit<GraphBuilderHistorySnapshot, 'library'> {
   const survivingNodeIds = new Set(graph.nodes.map((node) => node.id));
   return {
     editingNodeId: before.editingNodeId && survivingNodeIds.has(before.editingNodeId) ? before.editingNodeId : null,

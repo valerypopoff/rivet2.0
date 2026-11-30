@@ -31,8 +31,6 @@ pub enum Error {
     #[error(transparent)]
     Tauri(#[from] tauri::Error),
     #[error(transparent)]
-    TauriApi(#[from] tauri::api::Error),
-    #[error(transparent)]
     Bincode(#[from] Box<bincode::ErrorKind>),
 }
 
@@ -108,6 +106,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_the_v1_window_state_file_format() {
+        let bytes = include_bytes!("../test-fixtures/window-state-v1.bin");
+        let states: HashMap<String, WindowState> = bincode::deserialize(bytes).unwrap();
+        let main = states.get("main").unwrap();
+        assert_eq!((main.width, main.height), (1200.0, 900.0));
+        assert_eq!(
+            (main.x, main.y, main.prev_x, main.prev_y),
+            (400, 300, 320, 240)
+        );
+        assert!(main.visible && main.decorated);
+        assert!(!main.maximized && !main.fullscreen);
+        assert_eq!(bincode::serialize(&states).unwrap(), bytes);
+    }
+
+    #[test]
     fn clamps_restored_main_window_size_to_minimum() {
         assert_eq!(
             clamp_restored_window_size(MAIN_WINDOW_LABEL, 30.0, 80.0),
@@ -142,13 +155,13 @@ pub trait AppHandleExt {
 
 impl<R: Runtime> AppHandleExt for tauri::AppHandle<R> {
     fn save_window_state(&self, flags: StateFlags) -> Result<()> {
-        if let Some(app_dir) = self.path_resolver().app_config_dir() {
+        if let Ok(app_dir) = self.path().app_config_dir() {
             let state_path = app_dir.join(STATE_FILENAME);
             let cache = self.state::<WindowStateCache>();
             let mut state = cache.0.lock().unwrap();
             for (label, s) in state.iter_mut() {
-                if let Some(window) = self.get_window(label) {
-                    window.update_state(s, flags)?;
+                if let Some(window) = self.get_webview_window(label) {
+                    window.as_ref().window().update_state(s, flags)?;
                 }
             }
 
@@ -364,15 +377,15 @@ impl Builder {
                 cmd::save_window_state,
                 cmd::restore_state
             ])
-            .setup(|app| {
-                let cache: Arc<Mutex<HashMap<String, WindowState>>> = if let Some(app_dir) =
-                    app.path_resolver().app_config_dir()
+            .setup(|app, _api| {
+                let cache: Arc<Mutex<HashMap<String, WindowState>>> = if let Ok(app_dir) =
+                    app.path().app_config_dir()
                 {
                     let state_path = app_dir.join(STATE_FILENAME);
                     if state_path.exists() {
                         Arc::new(Mutex::new(
-                            tauri::api::file::read_binary(state_path)
-                                .map_err(Error::TauriApi)
+                            std::fs::read(state_path)
+                                .map_err(Error::Io)
                                 .and_then(|state| bincode::deserialize(&state).map_err(Into::into))
                                 .unwrap_or_default(),
                         ))
@@ -385,7 +398,7 @@ impl Builder {
                 app.manage(WindowStateCache(cache));
                 Ok(())
             })
-            .on_webview_ready(move |window| {
+            .on_window_ready(move |window| {
                 if self.denylist.contains(window.label()) {
                     return;
                 }

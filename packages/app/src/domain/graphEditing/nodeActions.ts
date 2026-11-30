@@ -93,7 +93,7 @@ export function createAddedNode(options: {
     data.prefabId = nodePrefabId as NodePrefabId;
     newNode.title = options.project ? getNodePrefabDisplayName(options.project, data.prefabId) : newNode.title;
 
-    const sourceWidth = options.project?.nodePrefabs?.[data.prefabId]?.sourceNode.visualData.width;
+    const sourceWidth = options.project?.nodePrefabs?.[data.prefabId]?.sourceNode?.visualData?.width;
     if (sourceWidth !== undefined) {
       newNode.visualData.width = sourceWidth;
     }

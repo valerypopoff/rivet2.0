@@ -86,6 +86,7 @@ Thumbs.db
 
 packages/app/stats.html
 packages/app/desktop-web-artifact.json
+/packages/app/src-tauri/gen/
 packages/app/tmp-icon-test/
 packages/docs/.promo-dev/
 tmp-macos-signing-test/

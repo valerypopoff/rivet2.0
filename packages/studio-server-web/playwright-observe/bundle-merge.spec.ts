@@ -1148,11 +1148,12 @@ test('bundle menus separate creation actions and group bundle operations', async
         ),
     ).toEqual([
       'Download bundle',
-      'Project connections',
       'Duplicate bundle',
       'Convert to ordinary folder',
       'separator',
       'Merge into another bundle…',
+      'separator',
+      'Project connections',
     ]);
     await expect(
       menu.getByRole('menuitem', { name: 'Merge into another bundle…', exact: true }).locator('svg'),

@@ -110,7 +110,7 @@ void describe('agentTraceViewModel', () => {
     const legacyDom = new JSDOM(legacyHtml);
     const legacyText = legacyDom.window.document.body.textContent!;
     assert.match(legacyText, /Decision AI requests/);
-    assert.match(legacyText, /Profile: Legacy classifier/);
+    assert.match(legacyText, /Profile Legacy classifier/);
     assert.match(legacyText, /HTTP 401/);
     assert.match(legacyText, /0.25 sec/);
     assert.match(legacyText, /Authentication failed/);

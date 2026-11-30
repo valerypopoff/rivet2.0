@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChartNode, GraphId, NodeGraph, NodeId } from '@valerypopoff/rivet2-core';
+import { globalRivetNodeRegistry } from '@valerypopoff/rivet2-core';
 import {
   buildGraphSearchItems,
   buildProjectGraphSearchItems,
@@ -9,6 +10,7 @@ import {
   getGraphSearchStats,
   getSynchronousSearchableEditorDataKeys,
   groupGraphSearchMatches,
+  mapNormalizedSearchRanges,
   isNodeGraphSearchMatch,
   searchGraphNodes,
   searchGraphNodesWithMode,
@@ -100,6 +102,31 @@ test('buildGraphSearchItems indexes configured content fields and skips scalar s
   assert.deepEqual(matchNodeIds(searchGraphNodes(items, 'search-token ada')), [asNodeId('node-a')]);
   assert.equal(searchGraphNodes(items, 'search-token')[0]?.contentSnippets.length, 1);
   assert.deepEqual(matchNodeIds(searchGraphNodes(items, 'example users true 3')), []);
+});
+
+test('project search finds complete Code and Object text beyond the former cutoff', () => {
+  const text = `${'x'.repeat(11_996)}CrossBoundary ${'y'.repeat(12_000)}TailNeedle TailNeedle ${'z'.repeat(1_000)}LastToken`;
+  for (const type of ['codeNew', 'code', 'object'] as const) {
+    const node = globalRivetNodeRegistry.create(type);
+    const field = type === 'object' ? 'jsonTemplate' : 'code';
+    const value = type === 'object' ? JSON.stringify({ text }) : text;
+    Object.assign(node.data, { [field]: value });
+    const items = buildProjectGraphSearchItems({ [asGraphId('graph-a')]: createGraph({ nodes: [node] }) }, (item) => ({
+      searchableContentKeys: getSynchronousSearchableEditorDataKeys(() =>
+        globalRivetNodeRegistry.createDynamicImpl(item).getEditors(undefined as never),
+      ),
+    }));
+    for (const query of ['crossboundary', 'tailneedle', 'lasttoken']) {
+      const matches = searchGraphNodes(items, query);
+      assert.deepEqual(matchNodeIds(matches), [node.id], `${type}: ${query}`);
+      assert.ok(matches[0]!.contentSnippets.some((snippet) => snippet.toLowerCase().includes(query)));
+      assert.equal(matches[0]!.occurrenceCount, query === 'tailneedle' ? 2 : 1);
+    }
+    const separatedTerms = searchGraphNodesWithMode(items, 'TailNeedle LastToken');
+    assert.equal(separatedTerms.fallbackToTerms, true);
+    assert.deepEqual(matchNodeIds(separatedTerms.matches), [node.id]);
+    assert.equal(items.find((item) => item.kind === 'node')!.joinedData, value);
+  }
 });
 
 test('buildGraphSearchItems indexes explicitly searchable Set/Get Global ID settings', () => {
@@ -607,7 +634,7 @@ test('serializeGraphSearchValue handles throwing getters safely', () => {
   assert.equal(serializeGraphSearchValue(value), '[Unserializable Object]');
 });
 
-test('serializeGraphSearchValue bounds very large values', () => {
+test('serializeGraphSearchValue bounds very large structured values', () => {
   const serialized = serializeGraphSearchValue({ text: 'x'.repeat(20_000) });
 
   assert.equal(serialized.length <= 12_004, true);
@@ -668,6 +695,46 @@ test('getGraphSearchContentSnippets returns separate context snippets for separa
   assert.equal(
     snippets.every((snippet) => snippet.length < content.length),
     true,
+  );
+});
+
+test('getGraphSearchContentSnippets keeps dense matches in short, bounded previews', () => {
+  const content = 'needle '.repeat(20_000);
+  const items = buildGraphSearchItems(createGraph({ nodes: [createNode({ data: { text: content } })] }), () => ({
+    searchableContentKeys: ['text'],
+  }));
+  const [match] = searchGraphNodes(items, 'needle');
+  assert.equal(match?.occurrenceCount, 20_000);
+  const snippets = match!.contentSnippets;
+  assert.equal(snippets.length, 5);
+  assert.ok(snippets.every((snippet) => snippet.includes('needle') && snippet.length <= 306));
+  assert.ok(snippets.every((snippet) => snippet.endsWith('...')));
+});
+
+test('search snippets preserve source positions when case folding expands Unicode characters', () => {
+  const content = `${'İ'.repeat(600)}TailNeedle TailNeedle`;
+  const items = buildGraphSearchItems(createGraph({ nodes: [createNode({ data: { text: content } })] }), () => ({
+    searchableContentKeys: ['text'],
+  }));
+  const [match] = searchGraphNodes(items, 'tailneedle');
+  assert.equal(match?.occurrenceCount, 2);
+  assert.equal(match?.contentSnippets.length, 1);
+  assert.ok(match?.contentSnippets[0]?.endsWith('TailNeedle TailNeedle'));
+});
+
+test('normalized search boundaries round outward within an expanded Unicode character', () => {
+  const text = '😀İx';
+  assert.deepEqual(
+    mapNormalizedSearchRanges(text, text.toLowerCase(), [
+      { start: 4, end: 5 },
+      { start: 3, end: 4 },
+      { start: 2, end: 3 },
+    ]),
+    [
+      { start: 3, end: 4 },
+      { start: 2, end: 3 },
+      { start: 2, end: 3 },
+    ],
   );
 });
 

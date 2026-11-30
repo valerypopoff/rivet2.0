@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -6,11 +7,15 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { Pool } from 'pg';
+import { mutationRequestText } from '../../../studio-server-shared/workflow-mutation-contract.js';
+import type { WorkflowFolderItem } from '../../../studio-server-shared/workflow-types.js';
 import {
   readDeploymentStorageRuntimeSettingsSync,
   type DeploymentStorageRuntimeSettings,
 } from '../deployment-storage-settings.js';
 import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
+import { getWorkflowTreeSyncState } from '../routes/workflows/workflow-tree-events.js';
 import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 
@@ -216,6 +221,293 @@ function trustedProxyHeaders(): Record<string, string> {
     'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
   };
 }
+
+void test('project-tree HTTP preserves guarded writes, validation order, defaults and receipt recovery', async () => {
+  await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
+    const server = await startServer('control');
+    const pool = new Pool({ connectionString: fixtureStorage.databaseConnectionString });
+    const storage = managedFixture.workflowStorageBackend;
+    const operator = {
+      ...trustedProxyHeaders(),
+      cookie: `rivet_ui_token=${getExpectedUiSessionToken()}`,
+      'Content-Type': 'application/json',
+    };
+    const intent = { ...operator, 'X-Rivet-Namespace-Intent': '1' };
+    const admission = () => ({ operationId: randomUUID(), expiresAt: new Date(Date.now() + 600_000).toISOString() });
+    const projects = new Set<string>();
+    let folder: WorkflowFolderItem | undefined;
+    let publishedSource: string | undefined;
+    const send = async (
+      url: string,
+      body: unknown,
+      options: { method?: string; headers?: Record<string, string>; raw?: boolean } = {},
+    ) => {
+      const response = await fetch(server.baseUrl + url, {
+        method: options.method ?? 'POST',
+        headers: options.headers ?? operator,
+        body: options.raw ? String(body) : JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const snapshot = async () => ({
+      folders: (
+        await pool.query(
+          'SELECT relative_path, name, parent_relative_path, namespace_id FROM workflow_folders ORDER BY relative_path',
+        )
+      ).rows,
+      projects: (
+        await pool.query(`SELECT workflow_id, name, relative_path, folder_relative_path, current_draft_revision_id,
+          published_revision_id, publication_version, endpoint_name, published_endpoint_name
+          FROM workflows ORDER BY workflow_id`)
+      ).rows,
+      revisions: (
+        await pool.query(`SELECT revision_id, workflow_id, project_blob_key, dataset_blob_key
+          FROM workflow_revisions ORDER BY revision_id`)
+      ).rows,
+      receipts: (
+        await pool.query(
+          'SELECT operation_id, request_hash, result FROM workflow_namespace_receipts ORDER BY operation_id',
+        )
+      ).rows,
+    });
+    try {
+      const folderMutation = { ...admission(), expectedDestinationId: null };
+      const folderInput = { name: 'Tree route contract', mutation: folderMutation };
+      const created = await send('/api/workflows/folders', folderInput, { headers: intent });
+      assert.equal(created.status, 201);
+      folder = created.body.folder as WorkflowFolderItem;
+      assert.equal(folder.relativePath, folderInput.name, 'Omitted destination means the library root');
+      assert.ok(folder.namespaceId);
+
+      const originalState = await snapshot();
+      const originalSync = getWorkflowTreeSyncState();
+      assert.deepEqual(await send('/api/workflows/folders', folderInput, { headers: intent }), created);
+      assert.deepEqual(await snapshot(), originalState, 'Replaying an admitted creation cannot create another item');
+      assert.deepEqual(getWorkflowTreeSyncState(), { ...originalSync, revision: originalSync.revision + 1 });
+
+      const requestHash = createHash('sha256')
+        .update(
+          mutationRequestText(folderMutation, {
+            operation: 'create-folder',
+            input: { name: folderInput.name, parentRelativePath: '' },
+          }),
+        )
+        .digest('hex');
+      const receipt = { operationId: folderMutation.operationId, requestHash };
+      const beforeLookup = getWorkflowTreeSyncState();
+      assert.deepEqual(await send('/api/workflows/namespace/receipt', receipt, { headers: intent }), {
+        status: 200,
+        body: { state: 'committed', result: created.body },
+      });
+      const wrongHash = (requestHash[0] === '0' ? '1' : '0') + requestHash.slice(1);
+      assert.equal(
+        (await send('/api/workflows/namespace/receipt', { ...receipt, requestHash: wrongHash }, { headers: intent }))
+          .status,
+        409,
+      );
+      assert.deepEqual(
+        await send('/api/workflows/namespace/receipt', { ...receipt, operationId: randomUUID() }, { headers: intent }),
+        {
+          status: 200,
+          body: { state: 'unknown' },
+        },
+      );
+      assert.equal(
+        (
+          await send('/api/workflows/namespace/receipt', '{', {
+            headers: { ...operator, 'X-Rivet-Bundle-Intent': '1' },
+            raw: true,
+          })
+        ).status,
+        403,
+        'Receipt intent is checked before parsing, and requires the namespace header',
+      );
+      assert.deepEqual(await snapshot(), originalState);
+      assert.deepEqual(getWorkflowTreeSyncState(), beforeLookup, 'Receipt lookup is observational');
+
+      const source = await storage.createWorkflowProjectItemWithBackend(folder.relativePath, 'Source');
+      projects.add(source.relativePath);
+      const loaded = await storage.loadHostedProject(source.absolutePath);
+      await storage.publishWorkflowProjectItemWithBackend(source.relativePath, { endpointName: 'tree-route-contract' });
+      publishedSource = source.relativePath;
+      const published = (await snapshot()).projects.find((row) => row.workflow_id === source.projectMetadataId)!;
+      const draft = managedFixture.rivetNode.loadProjectFromString(loaded.contents);
+      draft.metadata.description = 'Saved latest route contract';
+      const saveInput = {
+        path: source.absolutePath,
+        projectId: source.projectMetadataId,
+        expectedRevisionId: loaded.revisionId,
+        contents: managedFixture.rivetNode.serializeProject(draft),
+        saveIntent: 'in-place',
+      };
+      const saved = await send('/api/projects/save', saveInput);
+      assert.equal(saved.status, 200, 'In-place saves do not require structural intent');
+      const beforeRejection = await snapshot();
+      const sourceAfterSave = beforeRejection.projects.find((row) => row.workflow_id === source.projectMetadataId)!;
+      assert.equal(sourceAfterSave.published_revision_id, published.published_revision_id);
+      assert.equal(sourceAfterSave.publication_version, published.publication_version);
+
+      const beforeRejectionSync = getWorkflowTreeSyncState();
+      const legacyError =
+        'Refresh Rivet before changing project locations. Identity-guarded namespace mutations are required.';
+      for (const [url, method, body, invalid] of [
+        [
+          '/move',
+          'POST',
+          { itemType: 'project', sourceRelativePath: source.relativePath, destinationFolderRelativePath: '' },
+          { itemType: 'invalid' },
+        ],
+        [
+          '/folders',
+          'PATCH',
+          { relativePath: folder.relativePath, newName: 'Renamed' },
+          { relativePath: '../outside', newName: 'Renamed' },
+        ],
+        ['/folders', 'DELETE', { relativePath: folder.relativePath }, { relativePath: '../outside' }],
+        [
+          '/projects',
+          'PATCH',
+          { relativePath: source.relativePath, newName: 'Renamed' },
+          { relativePath: '../outside', newName: 'Renamed' },
+        ],
+        ['/projects', 'DELETE', { relativePath: source.relativePath }, { relativePath: '../outside' }],
+      ] as const) {
+        assert.deepEqual(await send('/api/workflows' + url, body, { method }), {
+          status: 428,
+          body: { error: legacyError },
+        });
+        assert.equal(
+          (await send('/api/workflows' + url, invalid, { method })).status,
+          400,
+          `${method} ${url} validates first`,
+        );
+      }
+      assert.deepEqual(
+        await send('/api/workflows/projects', { relativePath: 'Absent.rivet-project' }, { method: 'DELETE' }),
+        {
+          status: 428,
+          body: { error: legacyError },
+        },
+      );
+      assert.equal((await send('/api/workflows/projects', '{', { method: 'DELETE', raw: true })).status, 400);
+      assert.equal(
+        (
+          await send('/api/workflows/projects', '{}', {
+            method: 'DELETE',
+            raw: true,
+            headers: { ...operator, 'Content-Type': 'text/plain' },
+          })
+        ).status,
+        415,
+      );
+
+      const guardedError = 'Refresh Rivet before changing projects or folders. A guarded operation is required.';
+      for (const [url, body] of [
+        ['/folders', { name: 'Rejected folder' }],
+        ['/projects', { name: 'Rejected project' }],
+        ['/projects/duplicate', { relativePath: source.relativePath }],
+        ['/projects/upload', { fileName: 'Rejected.rivet-project', contents: loaded.contents }],
+      ] as const) {
+        assert.deepEqual(await send('/api/workflows' + url, body, { headers: intent }), {
+          status: 428,
+          body: { error: guardedError },
+        });
+      }
+      const validMutation = { ...admission(), expectedDestinationId: null };
+      const invalidMutation = { ...validMutation, operationId: 'invalid' };
+      for (const [body, headers, status] of [
+        [{ name: 'Rejected' }, operator, 403],
+        [{ name: 'Rejected', mutation: validMutation }, { ...intent, 'Sec-Fetch-Site': 'cross-site' }, 403],
+        [{ name: 'Rejected', mutation: invalidMutation }, intent, 400],
+        [{ name: 'Rejected', mutation: invalidMutation }, operator, 400],
+      ] as const) {
+        assert.equal((await send('/api/workflows/folders', body, { headers })).status, status);
+      }
+      const { saveIntent: _saveIntent, ...saveAs } = saveInput;
+      assert.deepEqual(await send('/api/projects/save', saveAs, { headers: intent }), {
+        status: 428,
+        body: { error: guardedError },
+      });
+      assert.equal((await send('/api/projects/save', saveAs)).status, 403);
+      assert.equal((await send('/api/projects/save', { ...saveInput, mutation: invalidMutation })).status, 400);
+      assert.deepEqual(await snapshot(), beforeRejection, 'Rejected routes cannot change catalog or receipts');
+      assert.deepEqual(getWorkflowTreeSyncState(), beforeRejectionSync, 'Rejected routes cannot announce tree changes');
+
+      const defaultSaveAs = await send(
+        '/api/projects/save',
+        {
+          ...saveAs,
+          path: path.posix.join(path.posix.dirname(source.absolutePath), 'Default Save As.rivet-project'),
+          expectedRevisionId: null,
+          mutation: {
+            ...admission(),
+            expectedDestinationId: folder.namespaceId,
+            expectedDestinationPath: folder.relativePath,
+          },
+        },
+        { headers: intent },
+      );
+      assert.equal(defaultSaveAs.status, 200);
+      projects.add(defaultSaveAs.body.project.relativePath);
+      assert.equal(defaultSaveAs.body.created, true, 'Omitted saveIntent retains Save As behavior');
+      assert.notEqual(defaultSaveAs.body.project.projectMetadataId, source.projectMetadataId);
+      const savedCopy = await storage.loadHostedProject(defaultSaveAs.body.path);
+      assert.equal(
+        managedFixture.rivetNode.loadProjectFromString(savedCopy.contents).metadata.description,
+        draft.metadata.description,
+      );
+      assert.deepEqual(
+        (await snapshot()).projects.find((row) => row.workflow_id === source.projectMetadataId),
+        sourceAfterSave,
+        'Default Save As leaves the source and its publication untouched',
+      );
+
+      const copy = await send(
+        '/api/workflows/projects/duplicate',
+        {
+          relativePath: source.relativePath,
+          mutation: {
+            ...admission(),
+            expectedSource: { id: source.projectMetadataId, revisionId: saved.body.revisionId },
+          },
+        },
+        { headers: { ...operator, 'X-Rivet-Bundle-Intent': '1' } },
+      );
+      assert.equal(copy.status, 201);
+      projects.add(copy.body.project.relativePath);
+      const copied = await storage.loadHostedProject(copy.body.project.absolutePath);
+      assert.equal(
+        managedFixture.rivetNode.loadProjectFromString(copied.contents).metadata.description,
+        draft.metadata.description,
+        'Omitted copy version uses Saved latest, not the published revision',
+      );
+      const tree = await fetch(server.baseUrl + '/api/workflows/tree', { headers: operator });
+      assert.equal(tree.status, 200);
+      assert.deepEqual((await tree.json()).capabilities, {
+        explicitBundles: true,
+        namespaceMutations: true,
+        bundleMerge: true,
+        bundleCompare: true,
+      });
+    } finally {
+      try {
+        if (publishedSource) await storage.unpublishWorkflowProjectItemWithBackend(publishedSource);
+        for (const project of projects) await storage.deleteWorkflowProjectItemWithBackend(project);
+        if (folder?.namespaceId)
+          await storage.mutateWorkflowNamespaceWithBackend({
+            ...admission(),
+            command: { kind: 'delete', itemType: 'folder', relativePath: folder.relativePath },
+            expectedSource: { id: folder.namespaceId },
+          });
+      } finally {
+        await pool.end();
+        await server.close();
+        await disposeWorkflowStorage();
+      }
+    }
+  });
+});
 
 for (const profile of ['control', 'combined', 'execution', 'evaluation'] as const) {
   test(`${profile} preserves control-plane HTTP access and validation`, async (t) => {

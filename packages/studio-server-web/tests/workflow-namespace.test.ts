@@ -106,7 +106,11 @@ test('managed identity is immutable; missing managed identity does not fall back
 
 test('receipt recovery preserves admitted bytes across asynchronous digest and response boundaries', async (t) => {
   await t.test('a changed caller object cannot alter the write after its digest was captured', async (t) => {
-    const input = { parentRelativePath: '', fileName: 'Original.rivet-project', contents: 'original bytes' };
+    const input = {
+      parentRelativePath: '',
+      fileName: 'Original.rivet-project',
+      contents: 'private project bytes '.repeat(1000),
+    };
     const command = { operation: 'upload-project' as const, input };
     const original = structuredClone(command);
     const preconditions = { expectedDestinationId: null as string | null };
@@ -127,7 +131,7 @@ test('receipt recovery preserves admitted bytes across asynchronous digest and r
         header: new Headers(init.headers).get('X-Capture-Test'),
       });
       if (calls.length === 1) throw new Error('Lost acknowledgement');
-      return Response.json({ state: 'committed', result: { id: 'saved' } });
+      return Response.json({ state: 'committed', result: { project: { id: 'saved' } } });
     });
     const headers = { 'X-Capture-Test': 'admitted' };
     const options = { api: '/api', url: '/write', command, input, preconditions, headers };
@@ -139,15 +143,18 @@ test('receipt recovery preserves admitted bytes across asynchronous digest and r
     options.url = '/later-write';
     headers['X-Capture-Test'] = 'later';
     release();
-    assert.deepEqual(await saved, { id: 'saved' });
+    assert.deepEqual(await saved, { project: { id: 'saved' } });
     assert.equal(calls[0]!.input.fileName, original.input.fileName);
     assert.equal(calls[0]!.input.contents, original.input.contents);
     assert.equal(calls[0]!.input.mutation.expectedDestinationId, null);
-    assert.equal(
-      calls[1]!.input.requestHash,
-      createHash('sha256').update(mutationRequestText(calls[0]!.input.mutation, original)).digest('hex'),
-    );
+    assert.deepEqual(calls[1]!.input, {
+      operationId: calls[0]!.input.mutation.operationId,
+      requestHash: createHash('sha256').update(mutationRequestText(calls[0]!.input.mutation, original)).digest('hex'),
+    });
     assert.equal(calls.length, 2);
+    const lookup = JSON.stringify(calls[1]);
+    assert.ok(lookup.length < 300, 'Recovery sends only the operation ID and digest');
+    assert.ok(!lookup.includes('private project bytes'));
     assert.deepEqual(
       calls.map(({ url, header }) => ({ url, header })),
       [
@@ -174,39 +181,6 @@ test('receipt recovery preserves admitted bytes across asynchronous digest and r
     );
     assert.deepEqual(bodies, [original, original]);
   });
-});
-
-test('structural upload recovery sends only a digest and returns the exact committed HTTP envelope', async (t) => {
-  const calls: Array<{ url: string; input: any }> = [];
-  const contents = 'private project bytes '.repeat(1000);
-  const command = {
-    operation: 'upload-project' as const,
-    input: { parentRelativePath: '', fileName: 'Sample.rivet-project', contents },
-  };
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    const input = JSON.parse(String(init.body));
-    calls.push({ url, input });
-    if (calls.length === 1) throw new Error('Lost acknowledgement');
-    return Response.json({ state: 'committed', result: { project: { id: 'accepted' } } });
-  });
-  assert.deepEqual(
-    await requestStructuralMutation({
-      api: '/api',
-      url: '/write',
-      command,
-      input: command.input,
-      preconditions: { expectedDestinationId: null },
-    }),
-    { project: { id: 'accepted' } },
-  );
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1]!.url, '/api/workflows/namespace/receipt');
-  assert.deepEqual(calls[1]!.input, {
-    operationId: calls[0]!.input.mutation.operationId,
-    requestHash: createHash('sha256').update(mutationRequestText(calls[0]!.input.mutation, command)).digest('hex'),
-  });
-  assert.ok(JSON.stringify(calls[1]).length < 300);
-  assert.ok(!JSON.stringify(calls[1]).includes('private project bytes'));
 });
 
 test('one reconciliation policy preserves compatibility but avoids path-only rebinding for managed results', async () => {

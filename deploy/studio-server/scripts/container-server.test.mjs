@@ -189,6 +189,7 @@ test('the shared dotenv example declares the complete current launcher input con
     'RIVET_PORT',
     'RIVET_SERVER_UI_AUTH_MODE',
     'RIVET_RECORDING_DURABILITY_ENABLED',
+    'RIVET_REFERENCE_RECOVERY_ENABLED',
     'RIVET_LOCAL_POSTGRES_PASSWORD',
     'RIVET_LOCAL_S3_ACCESS_KEY_ID',
     'RIVET_LOCAL_S3_SECRET_ACCESS_KEY',
@@ -198,6 +199,7 @@ test('the shared dotenv example declares the complete current launcher input con
     'APP_SETTINGS_ENCRYPTION_KEY',
     'APP_SETTINGS_ENCRYPTION_KEY_PREVIOUS',
     'COMPOSE_PROJECT',
+    'REFERENCE_RECOVERY_ENABLED',
     'DATABASE_CONNECTION_STRING',
     'DATABASE_SSL_MODE',
     'STORAGE_ENDPOINT',
@@ -432,6 +434,40 @@ test('all six commands share one managed application model without Kubernetes ma
         assert.ok(commands.indexOf('/minio/health/ready') < commands.indexOf('HeadBucketCommand'));
         assert.ok(commands.indexOf('HeadBucketCommand') < commands.indexOf('migrate-managed-workflow-schema'));
       } else assert.ok(!commands.includes('CreateBucketCommand'));
+    }
+});
+
+test('reference inspection is opt-in, tier-selectable and confined to the control container', () => {
+  for (const stage of ['dev', 'staging', 'prod'])
+    for (const storage of ['local-storage', 'external-storage']) {
+      const env = environment(stage);
+      const identity = containerStorageIdentity(containerServerConfig(env, stage, storage));
+      for (const [setting, enabled] of [
+        [undefined, false],
+        ['', false],
+        ['0', false],
+        ['false', false],
+        ['1', true],
+        ['true', true],
+      ]) {
+        const config = containerServerConfig({ ...env, RIVET_REFERENCE_RECOVERY_ENABLED: setting }, stage, storage);
+        const model = createManagedCompose(config, images);
+        assert.equal(model.services.backend.environment.RIVET_REFERENCE_RECOVERY_ENABLED, enabled ? '1' : '0');
+        assert.equal(model.services.execution.environment.RIVET_REFERENCE_RECOVERY_ENABLED, '0');
+        assert.equal(model.services.migrate.environment.RIVET_REFERENCE_RECOVERY_ENABLED, undefined);
+        assert.equal(containerStorageIdentity(config), identity);
+      }
+      const tier = `RIVET_${stage.toUpperCase()}_REFERENCE_RECOVERY_ENABLED`;
+      const overridden = containerServerConfig(
+        { ...env, RIVET_REFERENCE_RECOVERY_ENABLED: '1', [tier]: '0' },
+        stage,
+        storage,
+      );
+      assert.equal(overridden.referenceRecoveryEnabled, false);
+      assert.throws(
+        () => containerServerConfig({ ...env, RIVET_REFERENCE_RECOVERY_ENABLED: 'invalid' }, stage, storage),
+        /RIVET_REFERENCE_RECOVERY_ENABLED/,
+      );
     }
 });
 

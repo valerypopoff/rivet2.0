@@ -98,7 +98,7 @@ export type SubgraphProjectCatalogProvider = {
     sourceGraphId?: GraphId;
     sourceNodeId?: string;
     targetGraphId?: GraphId;
-  }): Promise<Project>;
+  }, signal?: AbortSignal): Promise<Project>;
   openGraph(target: {
     projectId: ProjectId; graphId: GraphId;
     callerProjectId?: ProjectId; version?: 'latest' | 'published';

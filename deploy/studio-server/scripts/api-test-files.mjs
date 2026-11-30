@@ -107,6 +107,7 @@ export const defaultApiTestFiles = [
   'src/tests/migrate-workflow-storage.test.ts',
   'src/tests/native-io.test.ts',
   'src/tests/node-executor-proxy-settings.test.ts',
+  'src/tests/node-library-save.test.ts',
   'src/tests/normalize-base-path.test.ts',
   'src/tests/oauth-browser-state.test.ts',
   'src/tests/oauth-http.test.ts',

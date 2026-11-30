@@ -113,6 +113,7 @@ export type GraphSearchState = {
   selectedIndex: number;
   matches: GraphSearchMatch[];
   fallbackToTerms: boolean;
+  referenceStatus?: 'loading' | 'unavailable';
   focusRequestId: number;
   resultsScrollTop: number;
 };
@@ -147,6 +148,7 @@ export function clearGraphSearchQueryState(state: GraphSearchState): GraphSearch
     selectedIndex: 0,
     matches: [],
     fallbackToTerms: false,
+    referenceStatus: undefined,
     searching: true,
     panelOpen: true,
     resultsScrollTop: 0,

@@ -17,6 +17,8 @@ import {
   recoverableNodeConnectionsStatePerGraph,
 } from '../state/recoverableNodeConnections';
 import { isDetachedInspectionProject } from '../utils/projectComparisonDocument.js';
+import { NodeLibraryRestorationError } from '../domain/nodeLibrary/nodeLibraryHistory.js';
+import { toast } from 'react-toastify';
 
 export interface Command<T, U> {
   type: string;
@@ -108,7 +110,14 @@ export function useCommand<T, U>(command: Command<T, U>) {
     const currentState = readCurrentState();
     if (currentState.readOnly) return undefined;
     const graphId = currentState.graphId;
-    const appliedData = command.apply(data, undefined, currentState);
+    let appliedData: U;
+    try {
+      appliedData = command.apply(data, undefined, currentState);
+    } catch (error) {
+      if (!(error instanceof NodeLibraryRestorationError)) throw error;
+      toast.error(error.message);
+      return undefined;
+    }
 
     setCommandHistoryStacks((stacks) => {
       if (!graphId) {
@@ -193,7 +202,13 @@ export function useUndo() {
         return stacks;
       }
 
-      lastCommand.command.undo(lastCommand.data, lastCommand.appliedData, readCurrentState());
+      try {
+        lastCommand.command.undo(lastCommand.data, lastCommand.appliedData, readCurrentState());
+      } catch (error) {
+        if (!(error instanceof NodeLibraryRestorationError)) throw error;
+        toast.error(error.message);
+        return stacks;
+      }
 
       setRedoStacks((redoStacks) => {
         const redoStack = redoStacks[graphId] ?? [];
@@ -233,7 +248,13 @@ export function useRedo() {
         return stacks;
       }
 
-      lastCommand.command.apply(lastCommand.data, lastCommand.appliedData, readCurrentState());
+      try {
+        lastCommand.command.apply(lastCommand.data, lastCommand.appliedData, readCurrentState());
+      } catch (error) {
+        if (!(error instanceof NodeLibraryRestorationError)) throw error;
+        toast.error(error.message);
+        return stacks;
+      }
 
       setCommandHistoryStacks((commandHistoryStacks) => {
         const commandHistoryStack = commandHistoryStacks[graphId] ?? [];

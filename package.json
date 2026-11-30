@@ -166,6 +166,7 @@
     "zx": "^8.5.4"
   },
   "resolutions": {
+    "@tauri-apps/api@npm:^2.12.0": "2.12.5",
     "jest-mock": "^28.1.0",
     "@docusaurus/plugin-content-docs@npm:^2 || ^3": "3.10.1",
     "@docusaurus/theme-common@npm:^2 || ^3": "3.10.1",

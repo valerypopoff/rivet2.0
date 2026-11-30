@@ -134,14 +134,14 @@ async function readAppVersion() {
   const appPackage = JSON.parse(appPackageText);
   const tauriConfig = JSON.parse(tauriConfigText);
   const appVersion = appPackage?.version;
-  const tauriVersion = tauriConfig?.package?.version;
+  const tauriVersion = tauriConfig?.version;
 
   if (typeof appVersion !== 'string' || appVersion.length === 0) {
     throw new Error(`Could not read version from ${appPackagePath}`);
   }
 
   if (typeof tauriVersion !== 'string' || tauriVersion.length === 0) {
-    throw new Error(`Could not read package.version from ${tauriConfigPath}`);
+    throw new Error(`Could not read version from ${tauriConfigPath}`);
   }
 
   if (appVersion !== tauriVersion) {

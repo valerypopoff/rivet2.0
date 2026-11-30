@@ -102,6 +102,23 @@ locally bundled Roboto/Roboto Mono typography, the Molten palette in dark mode,
 and the Bright palette in light mode. Keep this small semantic mirror in `src/css/custom.css`
 and the landing module rather than importing the editor's global app styles.
 
+### Keeping user guides current
+
+Verify workflow instructions against the owning UI and runtime before changing
+them. In particular, review `working-with-projects.md`, `working-with-graphs.md`,
+`recordings.md`, `subgraphs.md`, and `studio-server.mdx` when their menus, status
+labels, or publication semantics change. Keep the Subgraph node reference in sync
+with the guide. Distinguish captured endpoint dependencies from live web-app
+dependencies, and desktop/browser storage from Studio Server's PostgreSQL/S3.
+Document visible behavior rather than internal protocols or planned features.
+
+The November 2026 refresh covers full-text/Subgraph search, fresh one-click
+bundle downloads, project relationships and connection maps, compact recording
+cards and diagnostics, sub-run sorting, retained playback names, and endpoint
+history. Validate documentation changes with `yarn test:docs`, a production docs
+build, and browser checks of affected routes. Keep generated site, search index,
+and browser artifacts out of Git.
+
 ### Search
 
 The navbar search is an offline local index built with

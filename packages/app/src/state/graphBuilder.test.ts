@@ -86,6 +86,7 @@ test('graph search query clear keeps the search panel open without stale results
     panelOpen: true,
     query: 'return',
     selectedIndex: 2,
+    referenceStatus: 'unavailable',
     matches: [
       {
         kind: 'node',
@@ -111,6 +112,7 @@ test('graph search query clear keeps the search panel open without stale results
     selectedIndex: 0,
     matches: [],
     fallbackToTerms: false,
+    referenceStatus: undefined,
     searching: true,
     panelOpen: true,
     resultsScrollTop: 0,

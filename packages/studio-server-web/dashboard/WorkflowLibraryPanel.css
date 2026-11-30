@@ -139,42 +139,20 @@
   overflow-wrap: anywhere;
 }
 
-.workflow-changed-reference-group,
-.workflow-external-reference-source,
-.workflow-external-reference-site,
-.workflow-external-reference-targets {
+.workflow-changed-reference-group {
   display: grid;
   gap: 12px;
 }
 
-.workflow-external-reference-source + .workflow-external-reference-source {
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  padding-top: 18px;
-}
-
 .workflow-changed-reference-group > h3,
-.workflow-changed-reference-group .workflow-reference-project-heading h4,
-.workflow-external-reference-source h3,
-.workflow-external-reference-source h4 {
+.workflow-changed-reference-group .workflow-reference-project-heading h4 {
   margin: 0;
   overflow-wrap: anywhere;
 }
 
 .workflow-changed-reference-group > h3,
-.workflow-changed-reference-group .workflow-reference-project-heading h4,
-.workflow-external-reference-source h3 {
+.workflow-changed-reference-group .workflow-reference-project-heading h4 {
   font-size: 18px;
-}
-
-.workflow-external-reference-source h4 {
-  font-size: 16px;
-}
-
-.workflow-external-reference-targets .workflow-reference-project-heading {
-  display: grid;
-  justify-content: stretch;
-  justify-items: start;
-  gap: 8px;
 }
 
 .history-preview-heading {

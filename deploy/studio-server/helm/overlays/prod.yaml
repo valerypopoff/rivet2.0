@@ -24,6 +24,13 @@ runtimeLibraries:
   cache:
     enabled: false
 
+# Activate on the next qualified rollout; never enable inspection on execution.
+# Verify database headroom for the additional control session. The chart rejects
+# an installation that fit the previous connection budget exactly; do not raise
+# postgres.maxConnections without checking the database's actual capacity.
+referenceRecovery:
+  enabled: true
+
 postgres:
   mode: managed
   maxConnections: 200

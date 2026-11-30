@@ -17,6 +17,9 @@ export type { AgentResponseTrace } from './model/AgentResponseTrace.js';
 export { isAgentResponseTrace } from './model/AgentResponseTrace.js';
 export {
   buildAgentProfileAttemptInspectorRows,
+  buildAgentProfileAttemptInspectorGroups,
+  getAgentTraceProviderLabel,
+  getAgentModelCallOutcomeTone,
   getClassifierRequestCount,
   formatClassifierRequestCount,
   getProfileAttemptOmissionNotice,

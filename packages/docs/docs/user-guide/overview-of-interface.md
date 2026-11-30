@@ -147,7 +147,7 @@ Evaluations manages an application-local library of reusable datasets, complete-
 Run Activity is a resizable editor drawer for the current or latest root
 execution. It keeps the canvas available while showing activity from the root
 graph, subgraphs, repeated node invocations, model calls, delegated tools, and
-errors. Click the **Runtime** control in the lower-right status bar to toggle
+errors. Click **Run activity** in the lower-right status bar to toggle
 the drawer. Use its row actions to return to the exact graph run and node
 process represented by an entry. See [Run Activity](./features/run-activity.md).
 

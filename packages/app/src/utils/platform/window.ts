@@ -19,7 +19,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 function isClosedWebviewError(error: unknown): boolean {
-  return /webview not found|invalid label|it was closed/i.test(getErrorMessage(error));
+  return /(?:window|webview) not found|invalid label|it was closed/i.test(getErrorMessage(error));
 }
 
 function ignoreClosedWebviewError(error: unknown): void {
@@ -78,8 +78,8 @@ function wrapNativeWindowHandle(handle: NativeWindowHandle): NativeWindowHandle 
     onCloseRequested: handle.onCloseRequested
       ? (handler) => trackNativeWindowListener(handle.onCloseRequested!(handler))
       : undefined,
-    onMenuClicked: handle.onMenuClicked
-      ? (handler) => trackNativeWindowListener(handle.onMenuClicked!(handler))
+    onMenuClicked: handle.listen
+      ? (handler) => trackNativeWindowListener(handle.listen!('rivet://menu', handler))
       : undefined,
     once: handle.once ? (event, handler) => trackNativeWindowListener(handle.once!(event, handler)) : undefined,
     setTitle: handle.setTitle ? (title) => handle.setTitle!(title) : undefined,
@@ -124,10 +124,8 @@ async function waitForWebviewWindowCreated(handle: NativeWindowHandle): Promise<
 
     void once('tauri://error', (event) => {
       const payload = event && typeof event === 'object' && 'payload' in event ? event.payload : undefined;
-      const message =
-        payload && typeof payload === 'object'
-          ? `${'error' in payload ? payload.error : 'message' in payload ? payload.message : 'Failed to create webview window.'}`
-          : 'Failed to create webview window.';
+      const nestedError = payload && typeof payload === 'object' && 'error' in payload ? payload.error : undefined;
+      const message = getErrorMessage(payload) || getErrorMessage(nestedError) || 'Failed to create webview window.';
       settle(() => reject(new Error(message)));
     }).then((unlisten) => {
       if (settled) {
@@ -144,8 +142,8 @@ export async function getCurrentWindowHandle(): Promise<NativeWindowHandle | nul
     return null;
   }
 
-  const { window } = await import('@tauri-apps/api');
-  return wrapNativeWindowHandle(window.getCurrent());
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  return wrapNativeWindowHandle(getCurrentWindow());
 }
 
 export async function getAppWindowHandle(): Promise<NativeWindowHandle | null> {
@@ -153,8 +151,8 @@ export async function getAppWindowHandle(): Promise<NativeWindowHandle | null> {
     return null;
   }
 
-  const { appWindow } = await import('@tauri-apps/api/window');
-  return wrapNativeWindowHandle(appWindow);
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  return wrapNativeWindowHandle(getCurrentWindow());
 }
 
 export async function createWebviewWindowHandle(
@@ -214,8 +212,8 @@ export async function createWebviewWindowHandle(
     };
   }
 
-  const { WebviewWindow } = await import('@tauri-apps/api/window');
-  const webviewWindow = wrapNativeWindowHandle(new WebviewWindow(label, options));
+  const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  const webviewWindow = wrapNativeWindowHandle(new WebviewWindow(label, { ...options, useHttpsScheme: true }));
   await waitForWebviewWindowCreated(webviewWindow);
   return webviewWindow;
 }
@@ -225,8 +223,10 @@ export async function registerGlobalShortcut(shortcut: string, handler: () => vo
     return () => {};
   }
 
-  const { register, unregister } = await import('@tauri-apps/api/globalShortcut');
-  await register(shortcut, handler);
+  const { register, unregister } = await import('@tauri-apps/plugin-global-shortcut');
+  await register(shortcut, (event) => {
+    if (event.state === 'Pressed') handler();
+  });
 
   let active = true;
   let unregisterPageUnloadCleanup = () => {};

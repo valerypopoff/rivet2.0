@@ -1,14 +1,14 @@
 import { type FC, type ReactNode, useEffect, useRef } from 'react';
 import CrossIcon from 'majesticons/line/multiply-line.svg?react';
 import {
-  getCustomProviderApiContract,
-  buildAgentProfileAttemptInspectorRows,
+  getAgentTraceProviderLabel,
+  getAgentModelCallOutcomeTone,
+  buildAgentProfileAttemptInspectorGroups,
   getClassifierRequestCount,
   formatClassifierRequestCount,
   getProfileAttemptOmissionNotice,
   isClassifierRequest,
   type AgentLLMProfileAttemptTrace,
-  type AgentModelCallTrace,
   type AgentResponseTrace,
 } from '@valerypopoff/rivet2-core';
 import { css } from '@emotion/react';
@@ -211,6 +211,34 @@ const responseInspectorContentCss = css`
   .rivet-agent-response-inspector-section p {
     font-size: 13px;
   }
+  .rivet-agent-response-inspector-profile {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rivet-agent-response-inspector-profile code {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--response-inspector-card-background);
+    font-family: var(--font-family-monospace, monospace);
+    font-size: inherit;
+  }
+  .rivet-agent-response-inspector-profile-provider,
+  .rivet-agent-response-inspector-profile-error {
+    color: var(--response-inspector-muted);
+  }
+  .rivet-agent-response-inspector-profile-round {
+    display: grid;
+    gap: 3px;
+  }
+  .rivet-agent-response-inspector-profile-round + .rivet-agent-response-inspector-profile-round {
+    margin-top: 6px;
+  }
+  .rivet-agent-response-inspector-section .rivet-agent-response-inspector-outcome-success {
+    color: color-mix(in srgb, #369d58 75%, var(--response-inspector-foreground) 25%);
+  }
+  .rivet-agent-response-inspector-section .rivet-agent-response-inspector-outcome-failure {
+    color: color-mix(in srgb, #e86372 75%, var(--response-inspector-foreground) 25%);
+  }
 `;
 
 export const AgentResponseInspector: FC<{
@@ -354,40 +382,58 @@ const ResponseInspectorContent: FC<{ trace?: AgentResponseTrace; includeSubtitle
         {trace.scope !== 'classifier-invocation' && (
           <TraceSection
             title="Model calls"
+            count={trace.modelCalls.length}
             omitted={trace.omittedModelCallCount}
             empty="No provider requests recorded."
           >
-            {trace.modelCalls.map((call) => (
-              <article key={call.callId}>
-                <strong>{formatModelCallLabel(call)}</strong>
-                <span>
-                  {call.outcome}
-                  {call.profileIndex == null ? '' : ` · profile ${call.profileIndex + 1}`}
-                  {' · '}round {(call.roundIndex ?? 0) + 1} · attempt {call.attemptIndex + 1}
-                </span>
-                <span>
-                  {formatDuration(call.durationMs)} · {formatCallUsage(call.usage)} · {formatCallCost(call.pricing)}
-                </span>
-                {call.finishReason && <span>Finish reason: {call.finishReason}</span>}
-              </article>
-            ))}
+            {trace.modelCalls.map((call) => {
+              const profileName = call.profileName?.trim();
+              return (
+                <article key={call.callId} className="rivet-agent-response-inspector-profile">
+                  {(profileName || call.profileIndex != null) && (
+                    <div>Profile: {profileName ? <code>{profileName}</code> : (call.profileIndex ?? 0) + 1}</div>
+                  )}
+                  <div className="rivet-agent-response-inspector-profile-provider">
+                    {getAgentTraceProviderLabel(call)}, model <code>{call.model}</code>
+                  </div>
+                  <span>
+                    round {(call.roundIndex ?? 0) + 1}, attempt {call.attemptIndex + 1}:{' '}
+                    <span
+                      className={`rivet-agent-response-inspector-outcome-${getAgentModelCallOutcomeTone(call.outcome)}`}
+                    >
+                      {call.outcome}
+                    </span>
+                  </span>
+                  <span>
+                    {formatDuration(call.durationMs)} · {formatCallUsage(call.usage)} · {formatCallCost(call.pricing)}
+                  </span>
+                  {call.finishReason && <span>Finish reason: {call.finishReason}</span>}
+                </article>
+              );
+            })}
           </TraceSection>
         )}
         {getClassifierRequestCount(trace) != null && (
           <TraceSection title="Decision AI requests" omitted={0} empty="No Decision AI requests recorded.">
-            {renderProfileAttemptRows((trace.profileAttempts ?? []).filter(isClassifierRequest))}
+            {renderProfileAttemptGroups((trace.profileAttempts ?? []).filter(isClassifierRequest))}
           </TraceSection>
         )}
         <TraceSection
           title="Profile attempts"
+          count={(trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt)).length}
           omitted={0}
           empty="No profile fallback or suspension decisions recorded."
         >
-          {renderProfileAttemptRows((trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt)))}
+          {renderProfileAttemptGroups((trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt)))}
         </TraceSection>
         {getProfileAttemptOmissionNotice(trace) && <p>{getProfileAttemptOmissionNotice(trace)}</p>}
         {trace.scope !== 'classifier-invocation' && (
-          <TraceSection title="Tool calls" omitted={trace.omittedToolCallCount} empty="No tool executions recorded.">
+          <TraceSection
+            title="Tool calls"
+            count={trace.toolCalls.length}
+            omitted={trace.omittedToolCallCount}
+            empty="No tool executions recorded."
+          >
             {trace.toolCalls.map((call, index) => (
               <article key={`${call.toolCallId ?? call.toolName}-${index}`}>
                 <strong>{call.toolName}</strong>
@@ -405,26 +451,32 @@ const ResponseInspectorContent: FC<{ trace?: AgentResponseTrace; includeSubtitle
   </div>
 );
 
-function renderProfileAttemptRows(attempts: readonly AgentLLMProfileAttemptTrace[]): ReactNode[] {
-  return buildAgentProfileAttemptInspectorRows(attempts).map((row) => (
-    <article key={row.eventId}>
-      <strong>{row.providerAndModel}</strong>
-      <span>{row.context}</span>
-      {row.error && <span>{row.error}</span>}
+function renderProfileAttemptGroups(attempts: readonly AgentLLMProfileAttemptTrace[]): ReactNode[] {
+  return buildAgentProfileAttemptInspectorGroups(attempts).map((group) => (
+    <article key={group.eventId} className="rivet-agent-response-inspector-profile">
+      <div>
+        Profile{' '}
+        {group.profileName ? <code>{group.profileName}</code> : group.profileIndex == null ? '' : group.profileIndex + 1}
+      </div>
+      <div className="rivet-agent-response-inspector-profile-provider">
+        {group.provider}, model <code>{group.model}</code>
+      </div>
+      {group.rounds.map((round) => (
+        <div key={round.eventId} className="rivet-agent-response-inspector-profile-round">
+          {round.roundIndex != null && <div>Round {round.roundIndex + 1}</div>}
+          {round.events.map((event) => (
+            <div key={event.eventId}>
+              <strong>{event.label}</strong>:{' '}
+              {event.attemptIndex != null && `attempt ${event.attemptIndex + 1}, `}
+              <span className={`rivet-agent-response-inspector-outcome-${event.tone}`}>{event.outcome}</span>
+              {event.details && `, ${event.details}`}
+              {event.error && <div className="rivet-agent-response-inspector-profile-error">{event.error}</div>}
+            </div>
+          ))}
+        </div>
+      ))}
     </article>
   ));
-}
-
-function formatModelCallLabel(call: AgentModelCallTrace): string {
-  return [
-    ...(call.profileName == null || call.profileName.trim() === '' ? [] : [`Profile: ${call.profileName.trim()}`]),
-    formatModelCallProvider(call),
-    call.model,
-  ].join(' · ');
-}
-
-function formatModelCallProvider(call: Pick<AgentModelCallTrace, 'provider' | 'customProviderApi'>): string {
-  return call.provider === 'custom' ? getCustomProviderApiContract(call.customProviderApi).label : call.provider;
 }
 
 const MetricGroup: FC<{ title: string; description?: string; children: ReactNode }> = ({
@@ -448,8 +500,9 @@ const Metric: FC<{ label: string; value: string }> = ({ label, value }) => (
   </div>
 );
 
-const TraceSection: FC<{ title: string; omitted: number; empty: string; children: ReactNode }> = ({
+const TraceSection: FC<{ title: string; count?: number; omitted: number; empty: string; children: ReactNode }> = ({
   title,
+  count,
   omitted,
   empty,
   children,
@@ -457,7 +510,9 @@ const TraceSection: FC<{ title: string; omitted: number; empty: string; children
   const hasChildren = Array.isArray(children) ? children.length > 0 : children != null;
   return (
     <details className="rivet-agent-response-inspector-section" open>
-      <summary>{title}</summary>
+      <summary>
+        {title}{count == null ? '' : ` (${count})`}
+      </summary>
       <div>{hasChildren ? children : <p>{empty}</p>}</div>
       {omitted > 0 && <p>{omitted} additional rows omitted by the trace limit.</p>}
     </details>

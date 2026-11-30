@@ -278,11 +278,35 @@ export async function panGraphCanvas(page: Page): Promise<string> {
   const box = await canvas.boundingBox();
   expect(box).not.toBeNull();
 
-  const start = { x: box!.x + box!.width - 80, y: box!.y + box!.height - 80 };
+  // Floating controls can cover an otherwise blank-looking canvas corner.
+  // Pick an actual pan surface instead of sending a drag through their overlay.
+  const offset = await canvas.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    for (const [dx, dy] of [
+      [160, rect.height - 160],
+      [rect.width - 160, rect.height - 160],
+      [160, 160],
+    ]) {
+      const target = element.ownerDocument.elementFromPoint(rect.left + dx!, rect.top + dy!);
+      if (
+        target &&
+        !target.closest('.node') &&
+        ['node-canvas', 'canvas-contents', 'nodes', 'wire-hit-area'].some((name) => target.classList.contains(name))
+      )
+        return { x: dx!, y: dy! };
+    }
+    return null;
+  });
+  expect(offset, 'An unobstructed canvas pan surface').not.toBeNull();
+  const start = { x: box!.x + offset!.x, y: box!.y + offset!.y };
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(start.x - 180, start.y - 120, { steps: 4 });
-  await page.mouse.up();
+  try {
+    await expect(canvas).toHaveClass(/dragging-canvas/);
+    await page.mouse.move(start.x - 180, start.y - 120, { steps: 4 });
+  } finally {
+    await page.mouse.up();
+  }
 
   await expect
     .poll(() => contents.evaluate((element) => (element as HTMLElement).style.transform))

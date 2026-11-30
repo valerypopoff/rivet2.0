@@ -1,6 +1,7 @@
 import {
   assertGraphLibraryDefinitions,
   inspectNodePrefabInstance,
+  listNodePrefabSelections,
   type ChartNode,
   type GraphId,
   type NodeGraph,
@@ -14,13 +15,14 @@ import type { GraphsClipboardItem } from '../../state/clipboard.js';
 import { remapGraphNodeReferences } from '../../utils/templateProjectGraphIds.js';
 
 function libraryStates(graphs: NodeGraph[]): ChartNode[] {
-  return graphs.flatMap(graph => graph.nodes.flatMap(node => node.type === 'nodePrefabInstance'
-    ? [node, ...(node.variants ?? []).map(variant => ({ ...node, data: variant.data, variants: undefined }))] : []));
+  return graphs.flatMap((graph) =>
+    graph.nodes.flatMap((node) => listNodePrefabSelections(node).map((selection) => selection.node)),
+  );
 }
 
 export function captureGraphLibrary(graphs: NodeGraph[], project?: Pick<Project, 'metadata' | 'nodePrefabs'>) {
   const states = libraryStates(graphs);
-  const ids = new Set(states.map(node => (node.data as { prefabId?: string } | null)?.prefabId));
+  const ids = new Set(states.map((node) => (node.data as { prefabId?: string } | null)?.prefabId));
   if (!ids.size) return project ? { sourceProjectId: project.metadata.id } : {};
   if (!project) throw new Error('Copy this graph from its owning project so its library definitions can be included.');
   assertGraphLibraryDefinitions(project, { nodes: states, connections: [] });

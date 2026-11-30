@@ -7,8 +7,7 @@ import {
   type Project,
   newId,
   canUseNodeAsPrefabSource,
-  getNodePrefabInstancePrefabId,
-  isNodePrefabInstanceNode,
+  getNodePrefabSelectionIds,
 } from '@valerypopoff/rivet2-core';
 
 export { canUseNodeAsPrefabSource };
@@ -57,18 +56,12 @@ export function getNodePrefabUsages(
 
   for (const graph of getGraphsWithLiveOverrides(project, liveGraphs)) {
     for (const node of graph.nodes) {
-      if (!isNodePrefabInstanceNode(node)) {
-        continue;
+      for (const id of getNodePrefabSelectionIds(node)) {
+        const prefabId = id as NodePrefabId;
+        const usages = usagesByPrefabId.get(prefabId) ?? [];
+        usages.push({ graph, nodeId: node.id });
+        usagesByPrefabId.set(prefabId, usages);
       }
-
-      const prefabId = getNodePrefabInstancePrefabId(node);
-      if (!prefabId) {
-        continue;
-      }
-
-      const usages = usagesByPrefabId.get(prefabId) ?? [];
-      usages.push({ graph, nodeId: node.id });
-      usagesByPrefabId.set(prefabId, usages);
     }
   }
 

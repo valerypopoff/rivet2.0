@@ -12,7 +12,10 @@ Rivet is built for creating AI workflows, but non-AI workflows work well too. Yo
 
 Rivet can be used for quick experiments and for production-ready workflows that power high-load products and features. It can also run as a self-hosted web app through [Rivet Studio Server](https://github.com/valerypopoff/rivet2.0/tree/develop/deploy/studio-server).
 
-This guide is written for people using the Rivet desktop app. If you are integrating Rivet into another TypeScript, JavaScript, server, or wrapper application, start with the [Rivet API Reference](/api-reference).
+This guide covers the Rivet editor, with Studio Server features called out
+separately. Start with [Deploy Studio Server](/studio-server) for its browser
+workspace, publishing, scheduled runs, and server settings. If you are integrating
+Rivet into another application, start with the [Rivet API Reference](/api-reference).
 
 ## Search The Documentation
 
@@ -43,6 +46,11 @@ Rivet also gives you live run data, node outputs, run history, and debugging vie
 Rivet projects can contain multiple graphs, datasets, plugin usage, and app-specific workflow settings. The graph tree, project sidebar, and workspace tools help you organize larger projects without leaving the app.
 
 See [working with projects](/user-guide/working-with-projects), [working with graphs](/user-guide/working-with-graphs), and [executing workflows](/user-guide/executing-ai-chains).
+
+Use [project-wide search](/user-guide/working-with-graphs#searching-a-project) to
+find node IDs, complete Code or Object text, and the project/graph names targeted
+by Subgraph nodes. In Studio Server, [project relationships and bundle maps](/user-guide/working-with-projects#project-status-and-relationships-in-studio-server)
+show dependencies, callers, and their publication status.
 
 ### Inspect Complete Runs
 

@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const DATABASE_FILE: &str = "evaluations.sqlite3";
 
@@ -35,12 +35,9 @@ pub struct EvaluationStoreBatch {
 }
 
 fn database_path(app_handle: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app_handle
-        .path_resolver()
-        .app_local_data_dir()
-        .ok_or_else(|| {
-            "The operating system did not provide an application data directory.".to_string()
-        })?;
+    let directory = app_handle.path().app_local_data_dir().map_err(|_| {
+        "The operating system did not provide an application data directory.".to_string()
+    })?;
     fs::create_dir_all(&directory)
         .map_err(|error| format!("Failed to create the application data directory: {}", error))?;
     Ok(directory.join(DATABASE_FILE))

@@ -54,7 +54,7 @@ jobs:
         if: startsWith(matrix.runner, 'ubuntu-22.04')
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
@@ -78,8 +78,8 @@ jobs:
           args: ${{ matrix.desktop_target != '' && format('--verbose --target {0}', matrix.desktop_target) || '--verbose' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
-          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
@@ -88,6 +88,8 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NODE_OPTIONS: --max-old-space-size=6000
           RIVET_DESKTOP_TARGET: ${{ matrix.desktop_target }}
+      - name: Verify native desktop contracts
+        run: cargo test --locked --release --manifest-path packages/app/src-tauri/Cargo.toml -p app -p tauri-plugin-window-state ${{ matrix.desktop_target != '' && format('--target {0}', matrix.desktop_target) || '' }}
       - name: Verify packaged executor project bundles
         run: |
           yarn workspace @valerypopoff/rivet2-core run build
@@ -107,6 +109,7 @@ jobs:
             exit 1
           fi
           node .github/scripts/verify-macos-sidecars.mjs "${app_paths[0]}" "${{ matrix.desktop_target }}"
+          node .github/scripts/staple-macos-dmg.mjs --validate "${app_paths[0]}"
 
   publish-updater-manifest:
     name: Publish architecture-specific updater manifest

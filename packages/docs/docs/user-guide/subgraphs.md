@@ -33,20 +33,38 @@ Moving a target into a different bundle may therefore make an existing call fail
 Rivet keeps its saved target and connections so you can repair it explicitly.
 Published endpoints can still start any published bundle member directly.
 
-For **Other projects** or **Same bundle**, choose a **Version** below the graph selector:
+For **Other projects** or **Same bundle**, choose a **Version** below the graph
+selector. In editor runs and other runs without a captured endpoint release:
 
 | Version                    | What each new run uses                                                                                                                             | When future runs can change                                                                           |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | **Saved latest** (default) | The target project's latest saved graph and datasets. It works even if that project has never been published; unsaved editor changes are not used. | After someone saves the target project.                                                               |
 | **Published**              | The target project's currently published snapshot. The target must be published.                                                                   | After someone updates or unpublishes that publication; an unpublished target cannot run in this mode. |
 
-Neither choice pins one immutable target revision forever. A server run keeps the snapshot it selected for its duration, but the next server run resolves the selected version again. For local execution, use **Download bundle** and choose Published or Saved latest for the whole bundle. Each project is exported once with its matching datasets; Published falls back to saved latest if that project has no publication. This selection overrides individual Subgraph version settings only inside the bundle. Open the extracted `rivet-bundle.json` in desktop Rivet, or use [`loadProjectBundle`](../api-reference/node/loadProjectBundle) in Node. Extracted files remain editable. Outside Studio Server, new Subgraphs use **This project** without the project/version controls; an existing cross-project target requires a bundle or another compatible project loader rather than silently running a different graph. See [desktop bundle instructions](./working-with-projects#opening-and-running-a-bundle-in-desktop-rivet).
+For these live selections, a run keeps the snapshot it selected for its duration,
+but the next run resolves the selected version again. **Captured published
+endpoint releases are different:** publishing freezes the caller and its
+dependency revisions, including dependencies selected as Saved latest. Later
+edits or deletion of a dependency do not change that captured endpoint release.
+Older endpoint history marked **Project only** and published web apps do not
+have that dependency guarantee. See [endpoint publication and history](../studio-server.mdx#publish-a-workflow-endpoint).
+
+For local execution, use **Bundle actions → Download bundle** and choose
+**Saved latest** or **Published if available (saved latest if no published
+version)** for the whole bundle. Each project is exported once with its matching
+datasets. This choice overrides individual Subgraph version settings inside the
+bundle, without changing the server project. Open the extracted
+`rivet-bundle.json` in desktop Rivet, or use
+[`loadProjectBundle`](../api-reference/node/loadProjectBundle) in Node. Extracted
+files remain editable. Outside Studio Server, new Subgraphs use **This project**;
+existing cross-project targets need an opened bundle or another compatible loader.
+See [desktop bundle instructions](./working-with-projects#opening-and-running-a-bundle-in-desktop-rivet).
 
 Cross-project Subgraphs expose the target graph's Graph Input and Graph Output ports on the caller. Their direct named output streams can be watched by the caller just like same-project streams. As with a same-project Subgraph, the called graph shares the caller run's global and stored-value state; it is not an isolated workflow invocation. The called project's authored global defaults are not installed into that run, so pass required values through Graph Inputs or initialize them in the caller. When Run recordings are enabled, an invoked target graph gets a separate recording under the called project, in addition to the caller's run. The server's dataset-snapshot setting determines whether a replay retains the called project's datasets. A skipped Subgraph does not create a target run. If a target graph is missing, Rivet reports that instead of opening or running a different graph.
 
 For cross-project Subgraphs, the selected Graph Input and Graph Output nodes retain their underlying node IDs when their editable **ID** fields are renamed. Rivet keeps the caller's existing port IDs and wires, shows the new names as labels, and translates values and streams to the target's new names at runtime. Switching **Saved latest / Published** also preserves wires for ports backed by those same nodes. If a port is removed, its type changes, or a rename collides with a different port's ID, Rivet warns instead of guessing; review and reselect the graph before running. A legacy saved Graph Input boundary without a node ID cannot be matched safely after that input has already been renamed, so it may need one manual reselection. Once a legacy boundary is reselected and saved before a later rename, future renames preserve its wires.
 
-Opening the dropdown refreshes the target; choosing a graph explicitly accepts a changed boundary. If switching **Version** reveals incompatible ports, Rivet updates the selection automatically and shows a connection-review warning below **Version**; review the wires before running. If the chosen version cannot be loaded or lacks that graph, the current version remains selected. A deleted graph requires choosing another one. If preview refresh temporarily fails, the last known graph stays visible with a refresh warning; it is not labeled as deleted and cannot be reselected until refresh succeeds. Cross-project dependency cycles are rejected before a run starts; ordinary same-project recursion retains its existing behavior. Project Settings warns when a draft contains **Saved latest** cross-project calls, because later saves to those targets can change a published endpoint or web app without updating the caller. Parent and called-project recordings share a **Related run key** when both were captured, so you can identify the recordings from one invocation across projects.
+Opening the dropdown refreshes the target; choosing a graph explicitly accepts a changed boundary. If switching **Version** reveals incompatible ports, Rivet updates the selection automatically and shows a connection-review warning below **Version**; review the wires before running. If the chosen version cannot be loaded or lacks that graph, the current version remains selected. A deleted graph requires choosing another one. If preview refresh temporarily fails, the last known graph stays visible with a refresh warning; it is not labeled as deleted and cannot be reselected until refresh succeeds. Cross-project dependency cycles are rejected before a run starts; ordinary same-project recursion retains its existing behavior. Review Saved latest dependencies before publishing a web app or using an older uncaptured endpoint: a later save to one of those dependencies can change its behavior. Parent and called-project recordings share an **Execution correlation ID**, available under **Show diagnostic details**, when both were captured.
 
 Subgraph nodes run the full child graph by default, including work that produces unconnected outputs and any side effects or errors in that work.
 
@@ -104,9 +122,10 @@ Library nodes whose definitions are missing are ignored by this check; they do
 not cause an incomplete-check warning. Resolvable Library nodes containing
 Subgraph calls are still checked.
 
-**Saved latest** calls can break once you save the deletion. **Published** calls
-keep the existing published graph until that publication changes. A published
-workflow may still call a Saved-latest target.
+Live **Saved latest** calls can break once you save the deletion. Live
+**Published** calls keep the existing published graph until that publication
+changes. A captured endpoint release keeps its retained dependency snapshots;
+deleting a working copy does not remove those snapshots.
 
 Choose **Cancel** to update callers first, or **Delete anyway** to proceed
 deliberately. Failed/incomplete checks are shown explicitly; **Check again**

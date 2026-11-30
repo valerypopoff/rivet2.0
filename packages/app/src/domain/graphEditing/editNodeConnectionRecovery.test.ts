@@ -96,6 +96,47 @@ const project = {
   graphs: {},
 } as Project;
 
+test('editing either end of an unresolved library wire preserves it without restoring unknown ports', () => {
+  const source = makeTextNode('source', 'value');
+  const linked: ChartNode = { ...makeTextNode('linked'), type: 'nodePrefabInstance', data: { prefabId: 'missing' } };
+  const sink = makeTextNode('sink', '{{answer}}');
+  const connections = [
+    makeConnection({ outputNodeId: source.id, inputNodeId: linked.id, inputId: 'prompt' as PortId }),
+    makeConnection({
+      outputNodeId: linked.id,
+      outputId: 'answer' as PortId,
+      inputNodeId: sink.id,
+      inputId: 'answer' as PortId,
+    }),
+  ];
+  const options = {
+    nodes: [source, linked, sink],
+    project: makeProject(),
+    referencedProjects: {},
+    projectNodeRegistry: registry,
+  };
+  for (const node of options.nodes) {
+    const result = reconcileNodeEditConnections({
+      ...options,
+      nodeId: node.id,
+      newNode: { title: 'Edited' },
+      liveConnections: connections,
+      recoverableConnections: [],
+    });
+    assert.deepEqual(result.nextConnections, connections);
+    assert.deepEqual(result.nextRecoverableConnections, []);
+  }
+  const waiting = reconcileNodeEditConnections({
+    ...options,
+    nodeId: source.id,
+    newNode: {},
+    liveConnections: [connections[1]!],
+    recoverableConnections: [connections[0]!],
+  });
+  assert.deepEqual(waiting.nextConnections, [connections[1]!]);
+  assert.deepEqual(waiting.nextRecoverableConnections, [connections[0]!]);
+});
+
 for (const version of ['latest', 'published'] as const) {
   test(`editing either end of an unresolved ${version} Subgraph wire preserves it`, () => {
     const projectId = 'external' as ProjectId;

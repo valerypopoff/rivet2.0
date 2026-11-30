@@ -24,10 +24,14 @@ export function WorkflowReferenceDiagnostics({
   recovery,
   projects,
   onOpen,
+  showDetails = true,
+  showRecheck = true,
 }: {
   recovery: ReturnType<typeof useWorkflowReferenceRecovery>;
   projects: WorkflowProjectItem[];
   onOpen(project: WorkflowProjectItem): void;
+  showDetails?: boolean;
+  showRecheck?: boolean;
 }) {
   const byId = new Map(projects.map((p) => [getWorkflowReferenceProjectId(p), p]));
   return (
@@ -49,57 +53,61 @@ export function WorkflowReferenceDiagnostics({
         </button>
       )}
       {(recovery.status === 'busy' || recovery.status === 'cooldown') && (
-        <div>Reference checking is busy. Check again later.</div>
+        <div>
+          Reference checking is busy. {showRecheck ? 'Check again later.' : 'Known connections are still shown.'}
+        </div>
       )}
       {recovery.status === 'unavailable' && <div>Bounded reference inspection is unavailable.</div>}
       {recovery.status === 'changed' && (
         <div>The project selection changed during inspection. Current metadata has been refreshed.</div>
       )}
       {!!recovery.remaining && <div>Further sources remain unverified; this check stopped at its work limit.</div>}
-      <details style={{ maxHeight: '32vh', overflowY: 'auto' }}>
-        <summary>Reference details</summary>
-        {!recovery.sources.length && <p>No additional project details are available from this check.</p>}
-        {recovery.sources.map((source) => {
-          const project = byId.get(source.projectId);
-          return (
-            <article key={`${source.projectId}:${source.revisionId}`} className="workflow-project-bundle-card">
-              <div className="workflow-reference-project-heading">
-                <div>
-                  <h4>{project?.name ?? source.projectId}</h4>
-                  {project && <p>{project.relativePath.replace(/\.rivet-project$/i, '')}</p>}
-                  <p>
-                    {source.role === 'publication' ? 'Inspected publication/dependency revision' : 'Saved revision'}:{' '}
-                    {source.revisionId}
-                  </p>
+      {showDetails && (
+        <details style={{ maxHeight: '32vh', overflowY: 'auto' }}>
+          <summary>Reference details</summary>
+          {!recovery.sources.length && <p>No additional project details are available from this check.</p>}
+          {recovery.sources.map((source) => {
+            const project = byId.get(source.projectId);
+            return (
+              <article key={`${source.projectId}:${source.revisionId}`} className="workflow-project-bundle-card">
+                <div className="workflow-reference-project-heading">
+                  <div>
+                    <h4>{project?.name ?? source.projectId}</h4>
+                    {project && <p>{project.relativePath.replace(/\.rivet-project$/i, '')}</p>}
+                    <p>
+                      {source.role === 'publication' ? 'Inspected publication/dependency revision' : 'Saved revision'}:{' '}
+                      {source.revisionId}
+                    </p>
+                  </div>
+                  {project && (
+                    <button type="button" onClick={() => onOpen(project)}>
+                      Open project
+                    </button>
+                  )}
                 </div>
-                {project && (
-                  <button type="button" onClick={() => onOpen(project)}>
-                    Open project
-                  </button>
+                {source.role === 'publication' && (
+                  <p>Open project shows current Saved latest, not this inspected publication.</p>
                 )}
-              </div>
-              {source.role === 'publication' && (
-                <p>Open project shows current Saved latest, not this inspected publication.</p>
-              )}
-              <ul>
-                {source.issues.map((issue, index) => (
-                  <li key={index}>
-                    {[issue.graphName ?? issue.graphId, issue.nodeTitle ?? issue.nodeId].filter(Boolean).join(' / ')}
-                    {(issue.graphId || issue.nodeId) && ': '}
-                    {descriptions[issue.code]}
-                    {issue.targetProjectId && ` (${issue.targetProjectId})`}
-                  </li>
-                ))}
-              </ul>
-              {source.truncated && <p>Further locations were omitted by the result limit.</p>}
-              {!source.complete && (
-                <p>Unverified references from this project could connect it to other projects in this view.</p>
-              )}
-            </article>
-          );
-        })}
-      </details>
-      {recovery.available && (
+                <ul>
+                  {source.issues.map((issue, index) => (
+                    <li key={index}>
+                      {[issue.graphName ?? issue.graphId, issue.nodeTitle ?? issue.nodeId].filter(Boolean).join(' / ')}
+                      {(issue.graphId || issue.nodeId) && ': '}
+                      {descriptions[issue.code]}
+                      {issue.targetProjectId && ` (${issue.targetProjectId})`}
+                    </li>
+                  ))}
+                </ul>
+                {source.truncated && <p>Further locations were omitted by the result limit.</p>}
+                {!source.complete && (
+                  <p>Unverified references from this project could connect it to other projects in this view.</p>
+                )}
+              </article>
+            );
+          })}
+        </details>
+      )}
+      {showRecheck && recovery.available && (
         <button type="button" disabled={recovery.checking} onClick={recovery.checkAgain}>
           Check again
         </button>

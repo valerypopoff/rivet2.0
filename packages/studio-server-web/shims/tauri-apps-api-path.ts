@@ -3,6 +3,7 @@
 // join() -> POSIX path join polyfill
 
 import { RIVET_API_BASE_URL } from '../../studio-server-shared/hosted-env';
+export { BaseDirectory } from './tauri-apps-api-fs';
 
 const API = RIVET_API_BASE_URL;
 
@@ -79,5 +80,5 @@ export async function extname(path: string): Promise<string> {
   return dot >= 0 ? base.slice(dot) : '';
 }
 
-export const sep = '/';
-export const delimiter = ':';
+export const sep = () => '/';
+export const delimiter = () => ':';

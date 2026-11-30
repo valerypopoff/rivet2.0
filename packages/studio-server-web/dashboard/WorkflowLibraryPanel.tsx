@@ -347,6 +347,7 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
         onProjectPersistentOpen={onProjectPersistentOpen}
         onProjectContextMenu={handleProjectContextMenu}
         onFolderContextMenu={handleFolderContextMenu}
+        onShowBundleConnections={(id, opener) => setConnectionsBundle({ id, opener })}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
         onFolderClick={handleFolderRowClick}
@@ -544,11 +545,9 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
             {references.dialog && (
               <WorkflowReferenceDetailsModal
                 key={
-                  'bundle' in references.dialog
-                    ? references.dialog.bundle.bundleId
-                    : 'callerId' in references.dialog
-                      ? references.dialog.callerId
-                      : `project:${references.dialog.projectId}`
+                  'callerId' in references.dialog
+                    ? references.dialog.callerId
+                    : `project:${references.dialog.projectId}`
                 }
                 dialog={references.dialog}
                 projects={controller.allProjects}

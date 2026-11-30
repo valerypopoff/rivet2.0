@@ -109,6 +109,8 @@ test('hosted Save As opens a separate identity and the next save updates only th
   const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').replaceAll('\\', '/');
   const app = path.resolve(web, '../app/src').replaceAll('\\', '/');
   const saves: Array<{ projectId: string; path: string; saveIntent: string }> = [];
+  let dropNextSaveAcknowledgement = false;
+  let receiptLookups = 0;
   try {
     await context.addCookies([runtime.cookie]);
     await page.route('**/api/**', async (route) => {
@@ -121,6 +123,11 @@ test('hosted Save As opens a separate identity and the next save updates only th
         url: runtime.baseUrl + url.pathname + url.search,
         headers: { ...request.headers(), ...runtime.operatorHeaders },
       });
+      if (url.pathname === '/api/workflows/namespace/receipt') receiptLookups++;
+      if (url.pathname === '/api/projects/save' && dropNextSaveAcknowledgement && response.ok()) {
+        dropNextSaveAcknowledgement = false;
+        return route.abort('failed');
+      }
       return route.fulfill({ response });
     });
     const load = async (projectPath: string) => {
@@ -204,6 +211,27 @@ test('hosted Save As opens a separate identity and the next save updates only th
     expect(saves[1]!.saveIntent).toBe('in-place');
     expect(saves[1]!.projectId).not.toBe(saves[0]!.projectId);
     expect((await load(copyPath)).revisionId).not.toBe(copy.revisionId);
+    expect(await load(source.absolutePath)).toEqual(before);
+
+    const savedFirstCopy = await load(copyPath);
+    const normalizedPath = path.posix.join(path.posix.dirname(source.absolutePath), 'Normalized copy.rivet-project');
+    const enteredPath =
+      normalizedPath.replace('/Normalized copy.rivet-project', '\\Normalized copy.rivet-project') + '  ';
+    await moveNode();
+    await page.evaluate(() => {
+      (window as any).copyIO.canSaveProjectDataNoPrompt = () => false;
+    });
+    dropNextSaveAcknowledgement = true;
+    page.once('dialog', (dialog) => void dialog.accept(enteredPath));
+    expect(await page.evaluate(() => (window as any).copyHost.saveCurrentProject())).toBe(true);
+    expect(dropNextSaveAcknowledgement).toBe(false);
+    expect(receiptLookups).toBe(1);
+    expect(saves).toHaveLength(3);
+    expect(saves[2]!.path).toBe(enteredPath);
+    await expect(page.locator('.projects-container .project.active')).toContainText('Normalized copy');
+    await expect(page.locator('.projects-container .project')).toHaveCount(3);
+    expect((await load(normalizedPath)).contents).not.toBe(savedFirstCopy.contents);
+    expect(await load(copyPath)).toEqual(savedFirstCopy);
     expect(await load(source.absolutePath)).toEqual(before);
   } finally {
     try {

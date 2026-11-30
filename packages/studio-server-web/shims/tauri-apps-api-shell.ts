@@ -48,6 +48,9 @@ export class Child {
 }
 
 export class Command {
+  static create(program: string, args?: string | string[], options?: { cwd?: string; encoding?: string }): Command {
+    return new Command(program, args, options);
+  }
   private program: string;
   private args: string[];
   private options: { cwd?: string; encoding?: string };

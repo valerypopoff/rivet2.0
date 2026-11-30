@@ -656,6 +656,46 @@ configured content fields. Full IDs and partial IDs match case-insensitively,
 including queries shorter than six characters. ID matches use the same result
 navigation as other node matches, including nodes in another graph.
 
+Search indexes the complete text of configured content fields, including Code,
+Code (legacy) and Object JSON templates; the former 12,000-character prefix limit
+does not apply to text. Structured non-text values still use the bounded,
+cycle-safe serializer. The index is memoized between query edits. Result snippets
+reuse its normalized text and collect at most five 300-character excerpts (plus
+ellipsis markers), without constructing a range for every occurrence. Dense
+matches cannot expand a preview to the entire document; occurrence totals still
+count the full content. The shortcut browser suite also searches beyond the old
+cutoff in all three node types and opens the matching node in another graph.
+Snippet and highlight offsets share a source-position mapping for characters
+that expand when lowercased, preserving the location of matches after them.
+The mapping runs only when normalization changes the text length, walks the
+needed prefix once, and retains only the requested range boundaries.
+See the [completed implementation plan](project-wide-search-plan.md) for scope
+and regression checks.
+
+Subgraph nodes are also searchable by their referenced project title and graph
+name in This project, Same bundle and Other projects modes. Results identify
+and open the calling node, including calls in unopened graphs and the node
+library. Current unsaved local graph names are indexed; external Saved latest
+and Published names remain separate. Search uses the existing permission-checked
+preview provider, with at most two concurrent reads, a ten-second read timeout
+and one read per external project/version for an unchanged target selection.
+Query edits and node reordering reuse the lookups; target discovery is memoized
+so typing does not rescan the project. Explicitly closing search or replacing
+the project cancels pending lookups. Hiding the panel preserves the session.
+Clearing the query also clears its loading/unavailable status immediately.
+Target discovery and result indexing share the same last-record-wins graph
+selection, so superseded graph entries cannot request obsolete dependencies.
+Only display metadata is retained by search, not referenced node payloads.
+Loading and unavailable names are reported without hiding other matches. No
+execution bindings or saved project data are modified. Recordings use captured
+target names without live reads, and published-history lookups retain their
+captured call-site context.
+
+The focused App checks are `graphSearch.test.ts`, `subgraphSearch.test.ts` and
+`graphBuilder.test.ts`. The headless `hosted-editor-search-shortcuts.spec.ts`
+journey covers all three Subgraph modes, separate Saved latest/Published names,
+lookup reuse while typing, and navigation to the calling node in another graph.
+
 - inside the iframe, Rivet's normal handlers keep owning `Ctrl+F` / `Cmd+F` for graph search and fullscreen-output search, and the hosted bridge adds a capture-phase fallback that recognizes the physical `KeyF` shortcut before the browser find UI can open
 - outside the iframe, the dashboard captures that find shortcut only when focus is not already in the iframe or in a real dashboard text input
 - the dashboard prevents the browser find default, focuses the iframe, and sends `trigger-editor-find-shortcut` to `EditorMessageBridge`
