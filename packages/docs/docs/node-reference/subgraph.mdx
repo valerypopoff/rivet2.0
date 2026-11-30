@@ -17,7 +17,18 @@ The inputs and outputs of the Subgraph Node are defined by [Graph Input Nodes](.
 
 You can choose the graph from the Subgraph node body directly on the canvas, or from the **Graph** setting in the node settings panel. Both controls edit the same Subgraph setting.
 
-In Rivet Studio Server, **Graph source** offers **This project** and **Other projects**. The searchable graph dropdown shows this project's graphs under folder headings in graph-panel order. For other projects, expand server folders, projects, and graph folders in place. The selector shows **Project name > graph name** once an external graph is selected; the header's **Go to subgraph** button opens that project and graph. Choose **Saved latest** (default) or **Published** under **Version** in settings. The target's Graph Input and Graph Output ports become this node's ports, and direct output streaming works across the project boundary. See [Subgraphs](../user-guide/subgraphs.md) for version, connection, and recording behavior. Cross-project targets require Studio Server to run; desktop Rivet does not offer **Other projects**.
+In Rivet Studio Server, **Graph source** offers **This project**, **Same bundle**
+(for a bundle member), and **Other projects**. The searchable dropdown follows
+the selected source: this project's graphs, other members of the same bundle,
+or ordinary projects outside bundles. Expand project and graph folders in place.
+The selector shows **Project name > graph name** for an external target; **Go to
+subgraph** opens that project and graph. Choose **Saved latest** (default) or
+**Published** under **Version**. The target's Graph Input and Graph Output ports
+become this node's ports, and direct output streaming works across the boundary.
+Desktop Rivet can run existing cross-project targets from an opened project
+bundle, although it does not offer Studio Server's **Other projects** picker.
+See [Subgraphs](../user-guide/subgraphs.md) for live versus captured versions,
+connection rules, and recording behavior.
 
 Renaming a target Graph Input or Graph Output ID keeps an existing wire when its underlying node ID is unchanged. If a target port disappears, changes type, or conflicts with another port, Rivet warns instead of silently rewiring it. Re-select the graph and review its connections. Switching **Version** updates the graph selection automatically; review any connection warning below that control. A cycle through cross-project calls fails before execution.
 

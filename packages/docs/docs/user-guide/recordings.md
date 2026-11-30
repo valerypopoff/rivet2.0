@@ -20,12 +20,12 @@ on the left and **Previous / Next** on the right. Recordings appear on the right
 on narrow windows the panels stack and scroll above the footer, whose controls
 wrap when needed.
 
-Open **Run recordings** and leave the **Project** picker on **Any** to browse all projects, or choose an individual project. **Any** is always the first option and the default for a newly opened recordings session. The project details card appears only when an individual project is selected. The picker counts runs, including pending or unavailable recordings when durable evidence is enabled. **Bad only**, pagination and **Filter by input** work in either mode. Input filters search captured request input with a JSON path such as `$.requestId`. Matching runs appear progressively, newest first. **Stop search** keeps the results already found; changing the filter starts a new search.
+Open **Run recordings** and leave the **Project** picker on **Any** to browse all projects, or choose an individual project. **Any** is always the first option and the default when opening from the sidebar. A project's **Inspect recordings** action opens the view with that project selected. The project details card appears only when an individual project is selected. The picker counts runs, including pending or unavailable recordings when durable evidence is enabled. **Bad only**, pagination and **Filter by input** work in either mode. Input filters search captured request input with a JSON path such as `$.requestId`. Matching runs appear progressively, newest first. **Stop search** keeps the results already found; changing the filter starts a new search.
 
 Click the refresh icon beside **Run recordings** to reload the workflow list and
-recordings as if you closed and reopened the modal. It resets to **Any**, **All**,
-page 1 and 20 runs per page, clearing the current input search and expanded
-sub-runs. Your saved input-path history remains available. Refresh is temporarily
+recordings. It keeps the selected project, resets to **All**, page 1 and 20 runs
+per page, and clears the current input search, expanded sub-runs and sorting
+choices. Your saved input-path history remains available. Refresh is temporarily
 disabled while a recording is opening or being deleted.
 
 ### Recording editor runs
@@ -99,20 +99,42 @@ These are USD estimates for retained endpoint/web-app recordings—not provider 
 
 ### Roots and sub-runs
 
-Selecting the caller workflow also includes related called-project Subgraph recordings, including nested calls. Root runs start folded; expand a root to inspect its indented **Sub-run** cards. Each child has its own replay and delete actions, project and called-graph details, and **Related run key**. Root cards hide that key. Folding or unfolding does not start playback.
+Selecting the caller workflow also includes related called-project Subgraph
+recordings, including nested calls. Root runs start folded. Expand a root to see
+its child cards, connected by a continuous green line. Each card shows the
+project name and the endpoint or called graph. Duration is in the top-right;
+non-success statuses appear beside the timestamp. Successful cards omit the
+usual Succeeded pill. **No final result** means the run ended without a confirmed
+final result; it is distinct from a thrown failure or an explicit `null` or
+`undefined` return.
 
-**Per page** limits top-level runs, not their sub-runs. For example, a page set to 20 can contain 20 parent runs even when one has 151 children. Expand a run to load all its retained sub-runs; they do not use page slots and are shown regardless of their own success/failure status. **Bad only** selects matching top-level entries or related-child groups. If the primary is filtered out, outside the selected project, missing or ambiguous, a **Related sub-runs** context group keeps those children accessible without inventing a parent. Each context group uses one top-level slot; legacy recordings without a usable related-run key remain separate entries. All linked descendants appear at one indentation level, not a reconstruction of immediate nested call order.
+When there is more than one child, **Sub-run sorting** offers **Chronological**
+(the default) and **Project name (A–Z)**. Each expanded family's choice is retained
+with the current recordings session. Sorting changes presentation only, not
+which recordings belong to the run. Folding or unfolding does not start playback.
+
+Use a card's three-dot menu for **Show diagnostic details** or **Delete**. Details
+contain the extension-free project **Path** and, for a called-project run, its
+**Execution correlation ID** with a **Copy** button. That ID links related
+recordings from one invocation and can help correlate logs; it is not a replay
+URL or an action you need to run.
+
+**Per page** limits top-level runs, not their sub-runs. For example, a page set to 20 can contain 20 parent runs even when one has 151 children. Expand a run to load all its retained sub-runs; they do not use page slots and are shown regardless of their own success/failure status. **Bad only** selects matching top-level entries or related-child groups. If the primary is filtered out, outside the selected project, missing or ambiguous, a **Related sub-runs** context group keeps those children accessible without inventing a parent. Each context group uses one top-level slot; legacy recordings without a usable correlation ID remain separate entries. All linked descendants appear in one group, not a reconstruction of immediate nested call order.
 
 **Filter by input** searches only root recordings, not child inputs. Expand a matching root to load all retained linked sub-runs regardless of their own input values or success/failure status. Child loading does not increase the root match count or search progress. A child-load error offers retry separately from a root-search error. To investigate a child-only input value, find its family through the caller's input or use ordinary browsing under **Any** or the called project.
 
-**Any** lists each retained recording once. Older recordings without a related run key, or children whose root recording has been deleted, can only be found under **Any** or their called project.
+**Any** lists each retained recording once. Older recordings without an execution correlation ID, or children whose root recording has been deleted, can only be found under **Any** or their called project.
 
 Counts in the Project picker say **in this project** because they count that
 project's own runs; the selected table can contain additional related child
 runs. Deleting a parent does not delete its child recordings. Without that
-parent's run key anchor, find those children through **Any** or their called project.
+parent's correlation anchor, find those children through **Any** or their called project.
 
-Run duration text is rounded to two decimal places; recorded timings keep their original precision. Opening a replay temporarily hides the modal but keeps its workflow, filter, page and expanded families for when you return. Explicitly closing it resets the session to **Any**.
+Run duration text is rounded to two decimal places; recorded timings keep their
+original precision. Opening a replay, pressing Escape, or dismissing the backdrop
+hides the modal but keeps its selected project, filters, page, expanded families
+and sub-run sorting for when you return. The header's close button ends that
+session; the next opening starts from its entry point's defaults.
 
 ### Reusing input filter paths
 
@@ -134,12 +156,18 @@ Once you have a `rivet-recording` file, you can load it into Rivet using the `Lo
 or by pressing `Cmd/Ctrl + Shift + O` and selecting the file.
 
 When loaded, the border reflects the recording's outcome: green for success, red
-for failure, and yellow for suspicious or unknown results. Loading a file over
+for failure, and yellow for **No final result** or an unknown outcome. Loading a file over
 an ordinary project also shows **Unload Recording** in the action bar.
 
 Recordings opened from Studio Server's **Run recordings** modal have their own
 standalone tabs. These tabs do not show **Unload Recording**, because there is
 no ordinary project behind them. Close the recording tab when finished.
+
+New recordings preserve the project and graph names shown by cross-project
+Subgraph nodes at recording time. Renaming or removing a live dependency does
+not replace those recorded names with its current name. Older recordings without
+that metadata may still show IDs; playback does not guess names from unrelated
+current projects.
 
 If `Show node run durations` is enabled in Settings, replayed node outputs show `Duration: ...ms` when the recording contains timing metadata. Older recordings may also show approximate durations derived from their recorded start/finish event timestamps. If the same recorded node has multiple finished runs, including many parallel or sequential runs, Rivet shows the total duration plus one line per run. Turn the setting off to hide these duration lines.
 

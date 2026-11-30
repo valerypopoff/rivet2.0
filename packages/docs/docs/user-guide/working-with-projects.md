@@ -51,20 +51,21 @@ In Studio Server, Save writes through the server rather than asking for a local 
 
 ## Downloading a Studio Server bundle for local editing and execution
 
-Right-click an actual bundle folder in the server's project tree and choose **Download bundle**.
+Right-click an actual bundle folder in the server's project tree and choose **Bundle actions → Download bundle**.
 For ordinary folders, use **Convert to bundle** first. Projects retain
 **Download project** for a single-file download; they no longer offer Download bundle.
-Choose **Published** or **Saved latest** for every project in the
-bundle, then **Prepare bundle**. Published uses saved latest for projects that have
-no publication. Progress continues if you close the dialog;
-reopen the same action to download the ready ZIP. After fixing a reported issue,
-use **Retry export** to replace a failed or interrupted export with a fresh attempt.
-Reopening and retrying retain the export's version choice. Ready exports offer
-**Download bundle**. The notice about preparation continuing after closing the
-dialog appears only while preparation is running.
-Ready bundles are retained for 24 hours. If a browser download is interrupted,
-resume it using the browser's download controls while the export remains available;
-after it expires, prepare a new bundle.
+The dialog is titled **Download bundle "Bundle name"**. Under **Versions for all
+projects**, choose **Saved latest** or **Published if available (saved latest if no
+published version)**, then click **Download bundle**. Rivet prepares the archive
+and starts the download automatically. The version choice stays visible after
+downloading; there is no separate Prepare action.
+
+Each new **Download bundle** request creates a fresh archive. Save your changes
+and download again with **Saved latest** to include them. The published option
+uses each project's published version when one exists and its latest saved
+version otherwise. Preparation can continue after you dismiss the dialog;
+reopening it lets you follow the same pending operation. If a download is
+interrupted, use the browser's resume controls while that archive is available.
 
 The ZIP includes all bundle members (even disconnected projects), their folder layout,
 empty folders, recursively called external dependency snapshots and matching datasets, with
@@ -188,7 +189,7 @@ This feature requires PostgreSQL/S3 Studio Server storage.
 
 #### Trying changes without replacing the original
 
-1. Save the member projects you want to copy, then right-click the bundle and choose **Duplicate bundle**.
+1. Save the member projects you want to copy, then right-click the bundle and choose **Bundle actions → Duplicate bundle**.
 2. Wait for the saved-version copy to appear alongside the original. Rename or move it afterward if needed.
 3. Edit and test the copied projects. Their internal calls target the copies, not the original bundle.
 4. Publish projects explicitly when ready. Duplication does not switch an existing endpoint, merge changes back, or replace the original projects.
@@ -205,7 +206,7 @@ To open a project, choose **Open Project** in the top-bar **Menu** dropdown or p
 Use bundle comparison to review a tested copy against its original, or compare
 any two bundles. On a PostgreSQL/S3 Studio Server that supports this feature:
 
-1. Right-click the bundle you want to edit and choose **Compare with another bundle…**.
+1. Right-click the bundle you want to edit and choose **Bundle actions → Compare with another bundle…**.
 2. Choose the **Older bundle**. The clicked bundle starts as **Newer**; use **Swap** to reverse the roles.
 3. Review **Match projects**. Rivet suggests counterparts by unique paths inside the bundles, then project names. Correct renamed or ambiguous matches, or choose **No corresponding project**. Each Newer project can match only one Older project. Unmatched Newer projects appear in the list below.
 4. Choose **Compare bundles**. The project tree shows just those two bundles. Click either project in a matched pair to open its comparison in the editor.
@@ -237,6 +238,58 @@ bundles in the tree. Click a project there to reopen its comparison. Only
 real tabs and edits stay intact. Reloading just the editor keeps the bundle tree
 but does not reopen a pair automatically. Reloading the whole page ends this
 temporary mode. Comparing bundles does not merge, publish or run them.
+
+### Project status and relationships in Studio Server
+
+Right-click a project to see its summary. The colored status strip opens the
+project's server settings. An **API** line copies the full endpoint URL and shows
+a notification; an **APP** line opens that published web app. These lines appear
+only when the corresponding publication exists.
+
+Filled green/yellow indicators describe the project's own publication. Hollow
+green means **Contributes to published**; hollow yellow means **Contributes to
+unpublished changes**. Contributions include published endpoints and web apps.
+A project can have both its own publication and a contribution status; its own
+publication determines the summary's main color. The status text distinguishes
+changes in this project from changes only in its dependencies. Select the
+referenced-project count in that status to open **Changes in referenced projects**.
+
+When nonzero, the summary also shows two links:
+
+- **Contributes to N projects** lists projects whose published endpoints or web
+  apps use this project, directly or through other projects. Each project is
+  counted once even if several publications use it.
+- **References N projects** lists this project's direct references in **Saved
+  latest**, including unpublished work and projects in the same bundle.
+
+Both links open **Project name: project relationships**, with the corresponding
+**Contributes to / References** option selected. The References view separates
+**In the same bundle** from **External references**. Use **Open project** to inspect
+a listed project's current editable version.
+
+### Exploring a bundle's project connections
+
+Right-click a bundle and choose **Bundle actions → Project connections**, the
+last item in that submenu. Clicking **N external references** below a bundle's
+name opens the same diagram.
+
+The map groups **Bundle projects** separately from **External projects** and shows
+publication status on each project. Arrows point from a project to the project it
+directly references in **Saved latest**. Following several arrows reveals an
+indirect dependency; Rivet does not add an extra arrow just because that indirect
+path exists. External projects can include dependencies or callers connected to
+the bundle. Unconnected members remain visible too.
+
+Hover or focus a project to highlight its immediate connections. External cards
+include their paths. Select a project card to open it in the editor. This is a map
+of saved project relationships, not a replay of one published release.
+
+If a relationship view warns that it may be incomplete, expand **Reference
+details**. When automatic inspection is enabled on the server, opening the view
+can check missing metadata from saved project revisions. **Check again** retries
+the inspection; **Open project** lets you investigate a reported project or node.
+Missing project content or a lost library definition cannot be invented, so a
+remaining warning should be investigated rather than treated as zero references.
 
 ### Studio Server project tabs
 
