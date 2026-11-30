@@ -260,6 +260,12 @@ const recordingReplyHeld = new Promise<void>((resolve) => {
 });
 async function handleCommand(message: FixtureCommand): Promise<void> {
   try {
+    if (message.command === 'drain-schedules') {
+      const { getScheduledRunService } = await import('../../scheduled-runs/runtime.js');
+      await getScheduledRunService().drainAcceptedWork();
+      reply({ id: message.id, result: true });
+      return;
+    }
     if (message.command === 'wait-recordings-reply') {
       await recordingReplyHeld;
       reply({ id: message.id, result: true });

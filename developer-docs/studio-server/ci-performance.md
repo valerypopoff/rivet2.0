@@ -105,6 +105,40 @@ until the intercepted requests settle; the 180-second test limit is unchanged.
 The complete journey passed locally through the digest-pinned CI Chromium
 container and its loopback tunnel in 59.1 seconds, including cleanup.
 
+Main Build Images `46333075874` exposed two further fixture races. The recording
+durability lane's four-request burst competed with an empty scheduler poll: the
+combined API legitimately reserves a published execution permit while checking
+its queue. Before testing all four endpoint slots, the fixture now drains that
+independent scheduler through its existing accepted-work settlement. Published
+admission remains enforced at four workers, and the held-recording assertions,
+request deadlines and production scheduling behavior are unchanged.
+The controlled PostgreSQL probe returned three successes and one capacity
+rejection while the empty claim held a permit, then four successes after drain.
+The complete managed recording durability suite subsequently passed, including
+held writes, shared-snapshot blocking, recompression, transition ownership loss
+and restored-copy playback. Run this suite after `test:style` completes: that
+gate rebuilds SDK output and must not remove files beneath running API fixtures.
+
+The connection-map retry test released its injected worker failure before
+clicking **Retry**. A background overview refresh could then finish the layout
+and remove the button before the click. The fault now remains until the actual
+Retry click reaches the modal; all existing graph, recovery, cancellation,
+keyboard and layout assertions remain. Both browser tests passed against the
+digest-pinned CI Chromium container in 27.8 seconds. These are test repairs,
+not production performance claims; hosted replacement results remain required.
+
+The same main run's mixed-version HA upgrade failed before observing any upgrade:
+the predecessor image was launched with the current Helm chart, whose new
+`/sbin/tini` command does not exist in that older image. The baseline now uses
+the predecessor's chart from its exact source commit, validated against the
+promoted manifest's chart digest before namespace creation. A shallow checkout
+fetches only that exact commit if needed; links and nonregular chart entries are
+rejected. The upgrade still applies the current chart, including Tini, and both
+recovery scenarios still run on the candidate. No readiness deadline, drain,
+continuity, recording or cleanup proof was shortened. The focused HA tests and
+both actual predecessor/current chart renders passed; the full hosted upgrade
+remains a required replacement check.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source

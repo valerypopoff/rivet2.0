@@ -1262,6 +1262,10 @@ async function main() {
       endpointName: 'latency-fixture',
       holdRecordingWork: true,
     });
+    // Empty scheduler polls still reserve a real published permit during their
+    // database claim. Settle that independent owner before using every slot to
+    // prove recording I/O does not retain execution capacity.
+    await api.command('drain-schedules');
     const timedRequest = async () => {
       const start = performance.now();
       const result = await fetch(api!.baseUrl + '/workflows/latency-fixture', {

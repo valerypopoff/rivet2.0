@@ -30,6 +30,7 @@ import {
 import { createHaProofTiming, measureHaPhase, summarizeHaTiming } from './lib/ha-proof-timing.mjs';
 import { manageHaKindCluster, HA_KIND_CLUSTERS } from './ha-kind-cluster.mjs';
 import { assertHaWorkspaceSpace } from './lib/ha-workspace.mjs';
+import { materializeHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 import {
   HA_PROOF_SCENARIOS,
   haProofRunIdentity,
@@ -104,7 +105,7 @@ export class HaReleaseGate extends ManagedReleaseGate {
       ),
     };
   }
-  async apply(values, name = 'ha-values.json', { waitForReady = true, beforeWrite } = {}) {
+  async apply(values, name = 'ha-values.json', { waitForReady = true, beforeWrite, chartDirectory = chart } = {}) {
     const file = path.join(this.config.artifactsDir, name);
     await fs.mkdir(this.config.artifactsDir, { recursive: true });
     await fs.writeFile(file, JSON.stringify(values));
@@ -115,7 +116,7 @@ export class HaReleaseGate extends ManagedReleaseGate {
       'upgrade',
       '--install',
       this.config.release,
-      chart,
+      chartDirectory,
       '-n',
       this.config.namespace,
       '-f',
@@ -128,7 +129,11 @@ export class HaReleaseGate extends ManagedReleaseGate {
     ]);
     return file;
   }
-  async prepare(images = this.config.images, managedWorkflowSchema = this.config.managedWorkflowSchema) {
+  async prepare(
+    images = this.config.images,
+    managedWorkflowSchema = this.config.managedWorkflowSchema,
+    baselineChart = chart,
+  ) {
     await this.assertLocalContext();
     const existing = await this.kubectl(
       ['get', 'namespace', this.config.namespace, '--ignore-not-found', '-o', 'name'],
@@ -143,7 +148,9 @@ export class HaReleaseGate extends ManagedReleaseGate {
       await this.createRegistrySecret();
     });
     await measureHaPhase(this, 'database-and-object-storage', () => this.installDependencies());
-    await measureHaPhase(this, 'initial-installation', () => this.apply(this.values(images, managedWorkflowSchema)));
+    await measureHaPhase(this, 'initial-installation', () =>
+      this.apply(this.values(images, managedWorkflowSchema), 'ha-values.json', { chartDirectory: baselineChart }),
+    );
     const baseUrl = await measureHaPhase(this, 'test-edge', () => this.openProxy());
     const state = await measureHaPhase(this, 'persisted-fixtures', () => this.exercisePersistence(baseUrl));
     await this.artifact('ha-persisted-state.json', JSON.stringify(state, null, 2));
@@ -476,7 +483,11 @@ export async function runHaProofScenario(gate, { scenario, candidate, previous, 
     // Recovery faults historically run on the already-updated candidate, not
     // against the predecessor. Preserve that boundary explicitly.
     const baseline = scenario === 'upgrade' && mode === 'mixed' ? previous : candidate;
-    const prepared = await gate.prepare(baseline.images, baseline.database.managedWorkflowSchema);
+    const baselineChart =
+      baseline === previous
+        ? await materializeHaBaselineChart({ rootDir, artifactsDir: gate.config.artifactsDir, manifest: previous })
+        : chart;
+    const prepared = await gate.prepare(baseline.images, baseline.database.managedWorkflowSchema, baselineChart);
     const identity = async (name) =>
       JSON.parse((await gate.kubectl(['get', 'namespace', name, '-o', 'json'], { capture: true })).stdout).metadata.uid;
     const fixture = {

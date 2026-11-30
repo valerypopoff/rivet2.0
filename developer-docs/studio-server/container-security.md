@@ -5,13 +5,30 @@ those audits does not certify NGINX, Alpine libraries or binaries copied into a
 container. Build Images now requires `scan-images` before promotion, alongside
 the existing functional, migration and HA gates. Scanning does not deploy anything.
 
+## Alpine XML update (November 30, 2026)
+
+Main Build Images `46333075874` rejected the qualification actor because its
+cached APK layer still contained `libxml2 2.13.9-r3`. The current scan found
+six High-severity issues, including CVE-2026-11979, whose fixed Alpine revision
+is `2.13.9-r5`. The actor and proxy now require `libxml2>=2.13.9-r5`, and the
+repository contract requires that floor in both runtime install layers.
+Changing the install instruction invalidates the old cached layer; the
+High/Critical scan remains mandatory and no exception was added.
+See the [Alpine 3.24 package index](https://pkgs.alpinelinux.org/packages?arch=x86_64&branch=v3.24&name=libxml2).
+
+The rebuilt amd64 qualification toolchain and proxy contain `libxml2 2.13.9-r5`
+and passed the unchanged Trivy policy with zero High/Critical findings. The
+toolchain also passed its real verifier. Full final-image and both-architecture scans remain
+required in the replacement Build Images workflow.
+
 ## Alpine XML and font libraries (November 22, 2026)
 
 The [proxy scan](https://github.com/valerypopoff/rivet2.0/actions/runs/44955294272/job/137004350908)
 found `libxml2 2.13.9-r2` on both amd64 and arm64 (CVE-2026-86144). The
 [qualification actor scan](https://github.com/valerypopoff/rivet2.0/actions/runs/44955294272/job/137002454530)
 found the same library and `libfontenc 1.1.9-r0` (CVE-2026-109908). Both images
-require `libxml2>=2.13.9-r3` in their APK install layer. The actor also requires
+were updated to require `libxml2>=2.13.9-r3` in their APK install layer (superseded
+by the November 30 floor above). The actor also requires
 `libfontenc>=1.1.10-r0`. Raising these floors makes cached vulnerable layers
 ineligible for reuse. The platform-specific artifact scans still gate promotion.
 
