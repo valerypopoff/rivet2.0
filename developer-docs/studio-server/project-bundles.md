@@ -1060,10 +1060,11 @@ destination folder identity (`null` means the library root). Project deletion
 checks the draft revision the user confirmed. Stale/replaced sources or targets
 return 409 without modifying data. Even an empty bundle must use the dedicated
 name-confirmed bundle deletion route, not ordinary folder deletion.
-Old path-only HTTP mutation routes return 428
-in managed serving mode with refresh guidance; filesystem migration/fixture paths
-retain their compatibility behavior. Offline/internal adapters remain explicit
-trusted calls rather than HTTP compatibility bypasses.
+Old path-only HTTP mutation routes return 428 with refresh guidance after their
+existing body validation. Trusted internal catalog calls retain their explicit
+API. The [project-tree route cleanup plan](project-tree-route-refactor-plan.md)
+covers removing unreachable HTTP alternatives while preserving these responses
+and the guarded write/recovery contracts.
 
 One managed transaction owns the topology lock, receipt check, identity checks,
 catalog operation and durable result. The catalog reuses that transaction; it
