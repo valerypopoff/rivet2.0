@@ -10,6 +10,7 @@ import {
   verifyPublicationArchive,
   preparePublicationOutput,
   runPublicationCommand,
+  pushPublicationImage,
 } from './qualification-image-publication.mjs';
 
 const env = {
@@ -25,6 +26,71 @@ const env = {
   JANITOR_ARCHIVE_SHA256: 'f'.repeat(64),
   MINIO_ARCHIVE_SHA256: 'd'.repeat(64),
 };
+
+test('publication retries only unknown blobs with the same image and requires matching digest acknowledgement', async () => {
+  const id = `sha256:${'a'.repeat(64)}`;
+  const digest = `sha256:${'b'.repeat(64)}`;
+  const repository = 'ghcr.io/fixture/qualification';
+  const tag = `${repository}:exact-run-attempt`;
+  const unknownBlob = Object.assign(new Error('registry blob missing'), { status: 1, stderr: 'unknown blob\n' });
+  let pushes = 0;
+  let currentId = id;
+  let failure;
+  let receipt = `${repository}@${digest}`;
+  const waits = [];
+  const options = {
+    wait: async (ms) => {
+      waits.push(ms);
+    },
+    run: (_program, args) => {
+      if (args[0] === 'tag') {
+        assert.deepEqual(args, ['tag', id, tag]);
+        return '';
+      }
+      if (args[0] === 'push') {
+        pushes++;
+        assert.equal(args[1], tag);
+        if (failure) throw failure;
+        if (pushes === 1) throw unknownBlob;
+        return `digest: ${digest}`;
+      }
+      assert.deepEqual(args.slice(0, 3), ['image', 'inspect', tag]);
+      return args.at(-1) === '{{.Id}}' ? currentId : JSON.stringify([receipt]);
+    },
+  };
+  assert.equal(await pushPublicationImage(id, repository, tag, options), receipt);
+  assert.equal(pushes, 2);
+  assert.deepEqual(waits, [1000]);
+  pushes = 0;
+  waits.length = 0;
+  failure = unknownBlob;
+  await assert.rejects(pushPublicationImage(id, repository, tag, options), (error) => error === unknownBlob);
+  assert.equal(pushes, 3);
+  assert.deepEqual(waits, [1000, 2000]);
+  for (const stderr of ['denied', 'unknown blob\nunauthorized']) {
+    pushes = 0;
+    failure = Object.assign(new Error('must not retry'), { status: 1, stderr });
+    await assert.rejects(pushPublicationImage(id, repository, tag, options), (error) => error === failure);
+    assert.equal(pushes, 1);
+  }
+  failure = unknownBlob;
+  pushes = 0;
+  await assert.rejects(
+    pushPublicationImage(id, repository, tag, {
+      ...options,
+      wait: async () => {
+        currentId = `sha256:${'c'.repeat(64)}`;
+      },
+    }),
+    /tag changed/,
+  );
+  assert.equal(pushes, 1);
+  currentId = id;
+  failure = undefined;
+  pushes = 1;
+  receipt = `${repository}@sha256:${'d'.repeat(64)}`;
+  await assert.rejects(pushPublicationImage(id, repository, tag, options), /receipt disagrees/);
+});
 
 test('real subprocesses support captured or inherited output while preserving failures', () => {
   assert.equal(

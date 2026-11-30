@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const inputRoot = '/srv/rivet-private/image-publication';
@@ -87,6 +88,30 @@ async function scanPublicationArchive(archive, output, imageId) {
   return assessment;
 }
 
+export async function pushPublicationImage(id, repository, tag, { run = runPublicationCommand, wait = delay } = {}) {
+  const identity = () => run('docker', ['image', 'inspect', tag, '--format', '{{.Id}}']);
+  run('docker', ['tag', id, tag]);
+  let response;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assert.equal(identity(), id, 'Publication tag changed before push');
+    try {
+      response = run('docker', ['push', tag]);
+      break;
+    } catch (error) {
+      // Re-uploading the same content-addressed image is idempotent. Do not
+      // retry authentication, timeouts or an unclassified publication error.
+      if (error.status !== 1 || String(error.stderr ?? '').trim() !== 'unknown blob' || attempt === 2) throw error;
+      await wait(1000 * (attempt + 1));
+    }
+  }
+  const digest = /\bdigest: (sha256:[a-f0-9]{64})\b/.exec(response)?.[1];
+  assert.ok(digest, 'Registry did not acknowledge an immutable image digest');
+  assert.equal(identity(), id);
+  const references = JSON.parse(run('docker', ['image', 'inspect', tag, '--format', '{{json .RepoDigests}}']));
+  assert.ok(references.includes(`${repository}@${digest}`), 'Local registry receipt disagrees with push');
+  return `${repository}@${digest}`;
+}
+
 export async function publishQualificationImages(env = process.env, { directory = inputRoot } = {}) {
   const input = publicationInputs(env);
   assert.equal(process.platform, 'linux');
@@ -148,14 +173,7 @@ export async function publishQualificationImages(env = process.env, { directory 
   const publish = (id, name) => {
     const repository = `${input.namespace}/${name}`;
     const tag = `${repository}:${input.tag}`;
-    run('docker', ['tag', id, tag]);
-    const response = run('docker', ['push', tag]);
-    const digest = /\bdigest: (sha256:[a-f0-9]{64})\b/.exec(response)?.[1];
-    assert.ok(digest, 'Registry did not acknowledge an immutable image digest');
-    assert.equal(identity(tag), id);
-    const references = JSON.parse(run('docker', ['image', 'inspect', tag, '--format', '{{json .RepoDigests}}']));
-    assert.ok(references.includes(`${repository}@${digest}`), 'Local registry receipt disagrees with push');
-    return `${repository}@${digest}`;
+    return pushPublicationImage(id, repository, tag);
   };
   const receipt = {
     protocol: 1,
@@ -164,21 +182,21 @@ export async function publishQualificationImages(env = process.env, { directory 
     runId: env.GITHUB_RUN_ID,
     runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
     actor: {
-      image: publish(input.actorImageId, 'qualification'),
+      image: await publish(input.actorImageId, 'qualification'),
       imageId: input.actorImageId,
       archiveSha256: input.actorArchiveSha256,
       scannerImage: assessment.scannerImage,
       database: assessment.database,
     },
     janitor: {
-      image: publish(input.janitorImageId, 'qualification-janitor'),
+      image: await publish(input.janitorImageId, 'qualification-janitor'),
       imageId: input.janitorImageId,
       archiveSha256: input.janitorArchiveSha256,
       scannerImage: janitorAssessment.scannerImage,
       database: janitorAssessment.database,
     },
     minio: {
-      image: publish(minioImageId, 'qualification-minio'),
+      image: await publish(minioImageId, 'qualification-minio'),
       imageId: minioImageId,
       archiveSha256: input.minioArchiveSha256,
       release: minioRelease,
