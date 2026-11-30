@@ -1,5 +1,13 @@
 # Rust audit review: November 30, 2026
 
+**Historical review; all seven exceptions below have now been removed.** The
+desktop migration resolves h2 0.4.21 and ZIP 9.9.0; the real application lockfile
+passes the unfiltered audit with zero vulnerabilities. Its zero-exception policy
+still rejects new findings and filtered reports. See the
+[migration qualification status](./desktop-http-updater-migration-plan.md) for
+remaining installed-update and platform release gates. The original decisions
+below are retained as a record, not active waivers.
+
 The requested maintenance review retains exactly the seven existing exceptions:
 one for `h2 0.3.27` and six for `zip 0.6.6`. Each expires at the end of
 **December 7, 2026 UTC**: the checker fails from **December 8 at 04:00 Tbilisi**.
@@ -131,3 +139,8 @@ desktop packaging, HTTP/plugin, signed updater and OS-specific acceptance checks
 Do not force incompatible crate versions, disable the updater/HTTP capabilities,
 or broaden audit ignores to meet a date. Keep this migration separate from
 Studio Server endpoint performance and functionality.
+
+The [desktop HTTP/updater migration plan](./desktop-http-updater-migration-plan.md)
+defines the permanent removal work, candidate supported packages, old-client
+update compatibility, persisted-state checks and native release gates. It is
+planned work, not an implemented fix or another exception renewal.

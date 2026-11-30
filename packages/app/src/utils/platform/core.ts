@@ -57,7 +57,7 @@ export async function invokeNative<T>(command: string, args?: Record<string, unk
     unsupported(`Native command "${command}"`);
   }
 
-  const { invoke } = await import('@tauri-apps/api/tauri');
+  const { invoke } = await import('@tauri-apps/api/core');
   return await invoke<T>(command, args);
 }
 

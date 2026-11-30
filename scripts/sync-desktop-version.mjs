@@ -18,7 +18,7 @@ validateVersion(appVersion);
 const WINDOWS_WRITE_RETRY_DELAYS_MS = [50, 150, 350];
 
 const updates = [
-  updateJsonVersion(tauriConfigPath, ['package', 'version'], appVersion),
+  updateJsonVersion(tauriConfigPath, ['version'], appVersion),
   updateCargoPackageVersion(cargoTomlPath, appVersion),
   updateCargoLockPackageVersion(cargoLockPath, 'app', appVersion),
 ];

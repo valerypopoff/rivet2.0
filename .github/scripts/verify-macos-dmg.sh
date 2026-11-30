@@ -62,5 +62,8 @@ codesign --verify --deep --strict --verbose=2 "$app_path"
 node .github/scripts/verify-macos-sidecars.mjs "$app_path" "$target_triple"
 codesign --verify --verbose=2 "$dmg_path"
 spctl --assess --type execute --verbose=4 "$app_path"
+# Tauri's notarization helper does not propagate every stapler exit status.
+# Require the installed app's ticket independently before accepting the image.
+node .github/scripts/staple-macos-dmg.mjs --validate "$app_path"
 node .github/scripts/staple-macos-dmg.mjs --validate "$dmg_path"
 spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg_path"

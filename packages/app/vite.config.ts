@@ -29,15 +29,16 @@ const cspellSoftwareTermFiles = [
 const tauriApiOptimizeDepsExcludes = [
   '@tauri-apps/api',
   '@tauri-apps/api/app',
-  '@tauri-apps/api/dialog',
-  '@tauri-apps/api/fs',
-  '@tauri-apps/api/globalShortcut',
-  '@tauri-apps/api/http',
+  '@tauri-apps/api/core',
   '@tauri-apps/api/path',
-  '@tauri-apps/api/process',
-  '@tauri-apps/api/shell',
-  '@tauri-apps/api/tauri',
   '@tauri-apps/api/window',
+  '@tauri-apps/api/webviewWindow',
+  '@tauri-apps/plugin-dialog',
+  '@tauri-apps/plugin-fs',
+  '@tauri-apps/plugin-global-shortcut',
+  '@tauri-apps/plugin-http',
+  '@tauri-apps/plugin-process',
+  '@tauri-apps/plugin-shell',
 ];
 const monacoJsonOptimizeDepsIncludes = [
   'monaco-editor/esm/vs/language/json/monaco.contribution.js',

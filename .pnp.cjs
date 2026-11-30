@@ -14528,119 +14528,189 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@tauri-apps/api", [\
-      ["npm:1.5.1", {\
-        "packageLocation": "./.yarn/cache/@tauri-apps-api-npm-1.5.1-8d9396c3a0-ee8a1e8b0e.zip/node_modules/@tauri-apps/api/",\
+      ["npm:2.12.5", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-api-npm-2.12.5-35d9d5cb31-4b8a79c16d.zip/node_modules/@tauri-apps/api/",\
         "packageDependencies": [\
-          ["@tauri-apps/api", "npm:1.5.1"]\
+          ["@tauri-apps/api", "npm:2.12.5"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/cache/@tauri-apps-cli-npm-1.6.0-8205080a8a-17e4787d19.zip/node_modules/@tauri-apps/cli/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-cli-npm-2.12.6-d46225217f-3bfb893ad1.zip/node_modules/@tauri-apps/cli/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli", "npm:1.6.0"],\
-          ["@tauri-apps/cli-darwin-arm64", "npm:1.6.0"],\
-          ["@tauri-apps/cli-darwin-x64", "npm:1.6.0"],\
-          ["@tauri-apps/cli-linux-arm-gnueabihf", "npm:1.6.0"],\
-          ["@tauri-apps/cli-linux-arm64-gnu", "npm:1.6.0"],\
-          ["@tauri-apps/cli-linux-arm64-musl", "npm:1.6.0"],\
-          ["@tauri-apps/cli-linux-x64-gnu", "npm:1.6.0"],\
-          ["@tauri-apps/cli-linux-x64-musl", "npm:1.6.0"],\
-          ["@tauri-apps/cli-win32-arm64-msvc", "npm:1.6.0"],\
-          ["@tauri-apps/cli-win32-ia32-msvc", "npm:1.6.0"],\
-          ["@tauri-apps/cli-win32-x64-msvc", "npm:1.6.0"]\
+          ["@tauri-apps/cli", "npm:2.12.6"],\
+          ["@tauri-apps/cli-darwin-arm64", "npm:2.12.6"],\
+          ["@tauri-apps/cli-darwin-x64", "npm:2.12.6"],\
+          ["@tauri-apps/cli-linux-arm-gnueabihf", "npm:2.12.6"],\
+          ["@tauri-apps/cli-linux-arm64-gnu", "npm:2.12.6"],\
+          ["@tauri-apps/cli-linux-arm64-musl", "npm:2.12.6"],\
+          ["@tauri-apps/cli-linux-riscv64-gnu", "npm:2.12.6"],\
+          ["@tauri-apps/cli-linux-x64-gnu", "npm:2.12.6"],\
+          ["@tauri-apps/cli-linux-x64-musl", "npm:2.12.6"],\
+          ["@tauri-apps/cli-win32-arm64-msvc", "npm:2.12.6"],\
+          ["@tauri-apps/cli-win32-ia32-msvc", "npm:2.12.6"],\
+          ["@tauri-apps/cli-win32-x64-msvc", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-darwin-arm64", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-darwin-arm64-npm-1.6.0-08d49b2394/node_modules/@tauri-apps/cli-darwin-arm64/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-darwin-arm64-npm-2.12.6-f346c62d8f/node_modules/@tauri-apps/cli-darwin-arm64/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-darwin-arm64", "npm:1.6.0"]\
+          ["@tauri-apps/cli-darwin-arm64", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-darwin-x64", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-darwin-x64-npm-1.6.0-9b1e08770c/node_modules/@tauri-apps/cli-darwin-x64/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-darwin-x64-npm-2.12.6-10359c95c9/node_modules/@tauri-apps/cli-darwin-x64/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-darwin-x64", "npm:1.6.0"]\
+          ["@tauri-apps/cli-darwin-x64", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-linux-arm-gnueabihf", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-arm-gnueabihf-npm-1.6.0-77b139b769/node_modules/@tauri-apps/cli-linux-arm-gnueabihf/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-arm-gnueabihf-npm-2.12.6-e7598540fa/node_modules/@tauri-apps/cli-linux-arm-gnueabihf/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-linux-arm-gnueabihf", "npm:1.6.0"]\
+          ["@tauri-apps/cli-linux-arm-gnueabihf", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-linux-arm64-gnu", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-arm64-gnu-npm-1.6.0-b3e992168d/node_modules/@tauri-apps/cli-linux-arm64-gnu/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-arm64-gnu-npm-2.12.6-ae7fec5b67/node_modules/@tauri-apps/cli-linux-arm64-gnu/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-linux-arm64-gnu", "npm:1.6.0"]\
+          ["@tauri-apps/cli-linux-arm64-gnu", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-linux-arm64-musl", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-arm64-musl-npm-1.6.0-84a3fc185c/node_modules/@tauri-apps/cli-linux-arm64-musl/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-arm64-musl-npm-2.12.6-fa4d5f83bf/node_modules/@tauri-apps/cli-linux-arm64-musl/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-linux-arm64-musl", "npm:1.6.0"]\
+          ["@tauri-apps/cli-linux-arm64-musl", "npm:2.12.6"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@tauri-apps/cli-linux-riscv64-gnu", [\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-riscv64-gnu-npm-2.12.6-2cead24836/node_modules/@tauri-apps/cli-linux-riscv64-gnu/",\
+        "packageDependencies": [\
+          ["@tauri-apps/cli-linux-riscv64-gnu", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-linux-x64-gnu", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-x64-gnu-npm-1.6.0-785c07957c/node_modules/@tauri-apps/cli-linux-x64-gnu/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-x64-gnu-npm-2.12.6-5bedab8714/node_modules/@tauri-apps/cli-linux-x64-gnu/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-linux-x64-gnu", "npm:1.6.0"]\
+          ["@tauri-apps/cli-linux-x64-gnu", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-linux-x64-musl", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-x64-musl-npm-1.6.0-f217c04b9c/node_modules/@tauri-apps/cli-linux-x64-musl/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-linux-x64-musl-npm-2.12.6-166da6d787/node_modules/@tauri-apps/cli-linux-x64-musl/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-linux-x64-musl", "npm:1.6.0"]\
+          ["@tauri-apps/cli-linux-x64-musl", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-win32-arm64-msvc", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-win32-arm64-msvc-npm-1.6.0-f056802200/node_modules/@tauri-apps/cli-win32-arm64-msvc/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-win32-arm64-msvc-npm-2.12.6-bb95ebfe7d/node_modules/@tauri-apps/cli-win32-arm64-msvc/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-win32-arm64-msvc", "npm:1.6.0"]\
+          ["@tauri-apps/cli-win32-arm64-msvc", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-win32-ia32-msvc", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-win32-ia32-msvc-npm-1.6.0-eb445bda9c/node_modules/@tauri-apps/cli-win32-ia32-msvc/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-win32-ia32-msvc-npm-2.12.6-1ac7ffa3d7/node_modules/@tauri-apps/cli-win32-ia32-msvc/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-win32-ia32-msvc", "npm:1.6.0"]\
+          ["@tauri-apps/cli-win32-ia32-msvc", "npm:2.12.6"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["@tauri-apps/cli-win32-x64-msvc", [\
-      ["npm:1.6.0", {\
-        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-win32-x64-msvc-npm-1.6.0-f752bf85f6/node_modules/@tauri-apps/cli-win32-x64-msvc/",\
+      ["npm:2.12.6", {\
+        "packageLocation": "./.yarn/unplugged/@tauri-apps-cli-win32-x64-msvc-npm-2.12.6-30929d1b63/node_modules/@tauri-apps/cli-win32-x64-msvc/",\
         "packageDependencies": [\
-          ["@tauri-apps/cli-win32-x64-msvc", "npm:1.6.0"]\
+          ["@tauri-apps/cli-win32-x64-msvc", "npm:2.12.6"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@tauri-apps/plugin-dialog", [\
+      ["npm:2.8.4", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-plugin-dialog-npm-2.8.4-4b0d452964-ba0c7fb5b3.zip/node_modules/@tauri-apps/plugin-dialog/",\
+        "packageDependencies": [\
+          ["@tauri-apps/api", "npm:2.12.5"],\
+          ["@tauri-apps/plugin-dialog", "npm:2.8.4"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@tauri-apps/plugin-fs", [\
+      ["npm:2.7.1", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-plugin-fs-npm-2.7.1-8dd19ceb3e-f5249d4e8a.zip/node_modules/@tauri-apps/plugin-fs/",\
+        "packageDependencies": [\
+          ["@tauri-apps/api", "npm:2.12.5"],\
+          ["@tauri-apps/plugin-fs", "npm:2.7.1"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@tauri-apps/plugin-global-shortcut", [\
+      ["npm:2.4.1", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-plugin-global-shortcut-npm-2.4.1-ee0490052b-baf11efd1c.zip/node_modules/@tauri-apps/plugin-global-shortcut/",\
+        "packageDependencies": [\
+          ["@tauri-apps/api", "npm:2.12.5"],\
+          ["@tauri-apps/plugin-global-shortcut", "npm:2.4.1"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@tauri-apps/plugin-http", [\
+      ["npm:2.9.0", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-plugin-http-npm-2.9.0-75c8b9d717-98f734360c.zip/node_modules/@tauri-apps/plugin-http/",\
+        "packageDependencies": [\
+          ["@tauri-apps/api", "npm:2.12.5"],\
+          ["@tauri-apps/plugin-http", "npm:2.9.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@tauri-apps/plugin-process", [\
+      ["npm:2.4.0", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-plugin-process-npm-2.4.0-60ffd8fede-66a54bbe92.zip/node_modules/@tauri-apps/plugin-process/",\
+        "packageDependencies": [\
+          ["@tauri-apps/api", "npm:2.12.5"],\
+          ["@tauri-apps/plugin-process", "npm:2.4.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@tauri-apps/plugin-shell", [\
+      ["npm:2.6.0", {\
+        "packageLocation": "./.yarn/cache/@tauri-apps-plugin-shell-npm-2.6.0-d94610f893-b016324142.zip/node_modules/@tauri-apps/plugin-shell/",\
+        "packageDependencies": [\
+          ["@tauri-apps/api", "npm:2.12.5"],\
+          ["@tauri-apps/plugin-shell", "npm:2.6.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -16511,8 +16581,14 @@ const RAW_RUNTIME_STATE =
           ["@recoiljs/refine", "npm:0.1.1"],\
           ["@swc/core", "virtual:cce41fb5932c708537e2c8102f67c1df8503bc7b0e98fe405b8d054c96ba0fd0ec3b4d44ffa2144f5379ff48b0cfcbb1215b2409bcf11998c11e7bcf45bd049f#npm:1.15.43"],\
           ["@tanstack/react-query", "virtual:c72650afd8d8ecff5306990489065a4e0c34d2b88c4acd8d3577f92d5cf46b6fcfd28624afe640ea0bc70671a30a586d15077b1a64459cd4c0f76ed3d182f496#npm:5.4.3"],\
-          ["@tauri-apps/api", "npm:1.5.1"],\
-          ["@tauri-apps/cli", "npm:1.6.0"],\
+          ["@tauri-apps/api", "npm:2.12.5"],\
+          ["@tauri-apps/cli", "npm:2.12.6"],\
+          ["@tauri-apps/plugin-dialog", "npm:2.8.4"],\
+          ["@tauri-apps/plugin-fs", "npm:2.7.1"],\
+          ["@tauri-apps/plugin-global-shortcut", "npm:2.4.1"],\
+          ["@tauri-apps/plugin-http", "npm:2.9.0"],\
+          ["@tauri-apps/plugin-process", "npm:2.4.0"],\
+          ["@tauri-apps/plugin-shell", "npm:2.6.0"],\
           ["@types/filesystem", "npm:0.0.34"],\
           ["@types/jsdom", "npm:28.0.3"],\
           ["@types/lodash-es", "npm:4.17.10"],\

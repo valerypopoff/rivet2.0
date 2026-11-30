@@ -256,19 +256,19 @@ async function readAppVersion() {
   const appPackage = JSON.parse(await readFile(appPackagePath, 'utf8'));
   const tauriConfig = JSON.parse(await readFile(tauriConfigPath, 'utf8'));
   const appVersion = appPackage?.version;
-  const version = tauriConfig?.package?.version;
+  const version = tauriConfig?.version;
 
   if (typeof appVersion !== 'string' || appVersion.length === 0) {
     throw new Error(`Could not read version from ${appPackagePath}`);
   }
 
   if (typeof version !== 'string' || version.length === 0) {
-    throw new Error(`Could not read package.version from ${tauriConfigPath}`);
+    throw new Error(`Could not read version from ${tauriConfigPath}`);
   }
 
   if (version !== appVersion) {
     throw new Error(
-      `Desktop version mismatch: ${appPackagePath} has ${appVersion}, but ${tauriConfigPath} has ${version}. Tauri bundle filenames use tauri.conf.json package.version.`,
+      `Desktop version mismatch: ${appPackagePath} has ${appVersion}, but ${tauriConfigPath} has ${version}. Tauri bundle filenames use tauri.conf.json version.`,
     );
   }
 

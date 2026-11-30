@@ -15,6 +15,6 @@ export async function relaunchApp(): Promise<void> {
     return;
   }
 
-  const { relaunch } = await import('@tauri-apps/api/process');
+  const { relaunch } = await import('@tauri-apps/plugin-process');
   await relaunch();
 }

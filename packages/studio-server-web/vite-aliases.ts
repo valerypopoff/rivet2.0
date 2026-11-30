@@ -3,16 +3,16 @@ import { resolve } from 'node:path';
 export function createTauriShimAliases(shimDir: string) {
   return [
     { find: '@tauri-apps/api/app', replacement: resolve(shimDir, 'tauri-noop-shims.ts') },
-    { find: '@tauri-apps/api/dialog', replacement: resolve(shimDir, 'tauri-apps-api-dialog.ts') },
-    { find: '@tauri-apps/api/fs', replacement: resolve(shimDir, 'tauri-apps-api-fs.ts') },
-    { find: '@tauri-apps/api/globalShortcut', replacement: resolve(shimDir, 'tauri-noop-shims.ts') },
-    { find: '@tauri-apps/api/http', replacement: resolve(shimDir, 'tauri-apps-api-http.ts') },
+    { find: '@tauri-apps/plugin-dialog', replacement: resolve(shimDir, 'tauri-apps-api-dialog.ts') },
+    { find: '@tauri-apps/plugin-fs', replacement: resolve(shimDir, 'tauri-apps-api-fs.ts') },
+    { find: '@tauri-apps/plugin-global-shortcut', replacement: resolve(shimDir, 'tauri-noop-shims.ts') },
+    { find: '@tauri-apps/plugin-http', replacement: resolve(shimDir, 'tauri-apps-api-http.ts') },
     { find: '@tauri-apps/api/path', replacement: resolve(shimDir, 'tauri-apps-api-path.ts') },
-    { find: '@tauri-apps/api/process', replacement: resolve(shimDir, 'tauri-noop-shims.ts') },
-    { find: '@tauri-apps/api/shell', replacement: resolve(shimDir, 'tauri-apps-api-shell.ts') },
-    { find: '@tauri-apps/api/tauri', replacement: resolve(shimDir, 'tauri-apps-api-tauri.ts') },
-    { find: '@tauri-apps/api/updater', replacement: resolve(shimDir, 'tauri-noop-shims.ts') },
+    { find: '@tauri-apps/plugin-process', replacement: resolve(shimDir, 'tauri-noop-shims.ts') },
+    { find: '@tauri-apps/plugin-shell', replacement: resolve(shimDir, 'tauri-apps-api-shell.ts') },
+    { find: '@tauri-apps/api/core', replacement: resolve(shimDir, 'tauri-apps-api-tauri.ts') },
     { find: '@tauri-apps/api/window', replacement: resolve(shimDir, 'tauri-apps-api-window.ts') },
+    { find: '@tauri-apps/api/webviewWindow', replacement: resolve(shimDir, 'tauri-apps-api-window.ts') },
     { find: '@tauri-apps/api', replacement: resolve(shimDir, 'tauri-apps-api.ts') },
   ];
 }

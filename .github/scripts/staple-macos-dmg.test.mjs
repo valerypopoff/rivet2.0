@@ -183,7 +183,7 @@ test('unknown stapler actions are rejected before any native command or delay', 
 
 const nativeShell = { skip: process.platform === 'win32' ? 'Run POSIX release-script contracts in a Linux container or on macOS/Linux.' : false };
 
-async function releaseScriptFixture(script, { count = 1, target = 'aarch64-apple-darwin', validation = 0, gatekeeper = 0, detach = 0, attach = 0 } = {}) {
+async function releaseScriptFixture(script, { count = 1, target = 'aarch64-apple-darwin', validation = 0, appValidation = 0, gatekeeper = 0, detach = 0, attach = 0 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'rivet-release-script-test-'));
   const tools = join(root, 'tools.sh');
   const bundle = join(root, 'bundle with spaces');
@@ -208,7 +208,10 @@ case "$tool" in
       if (( MOCK_DETACH != 0 )); then return "$MOCK_DETACH"; fi
       if [[ -d "$2/Rivet 2.app" ]]; then rmdir "$2/Rivet 2.app"; fi
     fi ;;
-  node) if [[ "$1" == .github/scripts/staple-macos-dmg.mjs && "$2" == --validate ]]; then return "$MOCK_VALIDATION"; fi ;;
+  node) if [[ "$1" == .github/scripts/staple-macos-dmg.mjs && "$2" == --validate ]]; then
+    if [[ "$3" == *.app ]]; then return "$MOCK_APP_VALIDATION"; fi
+    return "$MOCK_VALIDATION"
+  fi ;;
   spctl) return "$MOCK_GATEKEEPER" ;;
 esac
 }
@@ -228,7 +231,7 @@ spctl() { mock_tool spctl "$@"; }
         BASH_ENV: tools,
         RUNNER_TEMP: mounts,
         MOCK_LOG: log,
-        MOCK_VALIDATION: String(validation), MOCK_GATEKEEPER: String(gatekeeper),
+        MOCK_VALIDATION: String(validation), MOCK_APP_VALIDATION: String(appValidation), MOCK_GATEKEEPER: String(gatekeeper),
         MOCK_DETACH: String(detach), MOCK_ATTACH: String(attach),
         APPLE_SIGNING_IDENTITY: 'test-identity', APPLE_API_ISSUER: 'test-issuer',
         APPLE_API_KEY: 'test-key-id', APPLE_API_KEY_PATH: 'test-key-path',
@@ -273,10 +276,21 @@ test('notarization signs and submits exactly once before stapling the same DMG',
 test('verification uses validation-only retries and cleans up after success', nativeShell, async () => {
   const result = await releaseScriptFixture('verify-macos-dmg.sh');
   assert.equal(result.status, 0, result.stderr);
-  const validation = result.commands.findIndex((line) => line.startsWith('node|.github/scripts/staple-macos-dmg.mjs|--validate|'));
+  const appValidation = result.commands.findIndex((line) => line.startsWith('node|.github/scripts/staple-macos-dmg.mjs|--validate|') && line.endsWith('.app'));
+  const validation = result.commands.findIndex((line) => line.startsWith('node|.github/scripts/staple-macos-dmg.mjs|--validate|') && line.endsWith('.dmg'));
   assert.ok(validation > 0);
-  assert.match(result.commands[validation - 1], /^spctl\|--assess\|--type\|execute/);
+  assert.match(result.commands[appValidation - 1], /^spctl\|--assess\|--type\|execute/);
+  assert.equal(validation, appValidation + 1);
   assert.match(result.commands[validation + 1], /^spctl\|--assess\|--type\|open/);
+  assert.match(result.commands.at(-1), /^hdiutil\|detach/);
+  assert.deepEqual(result.remaining, []);
+});
+
+test('missing app ticket fails verification even if Tauri reported a successful build', nativeShell, async () => {
+  const result = await releaseScriptFixture('verify-macos-dmg.sh', { appValidation: 68 });
+  assert.equal(result.status, 68, result.stderr);
+  assert.equal(result.commands.some((line) => line.startsWith('node|') && line.endsWith('.dmg')), false);
+  assert.equal(result.commands.some((line) => line.startsWith('spctl|--assess|--type|open')), false);
   assert.match(result.commands.at(-1), /^hdiutil\|detach/);
   assert.deepEqual(result.remaining, []);
 });

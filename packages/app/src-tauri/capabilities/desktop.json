@@ -1,0 +1,58 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "Existing desktop operations, restricted to local application webviews.",
+  "local": true,
+  "windows": ["*"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-center",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-title",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:webview:allow-create-webview-window",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "process:allow-restart",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
+    "fs:allow-read-dir",
+    "fs:allow-read-file",
+    "fs:allow-read-text-file",
+    "fs:allow-write-file",
+    "fs:allow-write-text-file",
+    "fs:allow-mkdir",
+    "fs:allow-remove",
+    "fs:allow-exists",
+    {
+      "identifier": "fs:scope",
+      "allow": ["$APPLOCALDATA/**", "$APPLOCALDATA/**/.*", "$TEMP/**", "**", "**/*", "/**/*"]
+    },
+    { "identifier": "http:default", "allow": [{ "url": "https://*" }] },
+    "shell:allow-open",
+    "shell:allow-kill",
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        { "name": "../../app-executor/dist/app-executor", "sidecar": true },
+        { "name": "npm", "cmd": "npm", "args": true },
+        { "name": "../sidecars/pnpm/pnpm", "sidecar": true, "args": true },
+        { "name": "git", "cmd": "git", "args": true }
+      ]
+    },
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        { "name": "../../app-executor/dist/app-executor", "sidecar": true },
+        { "name": "npm", "cmd": "npm", "args": true },
+        { "name": "../sidecars/pnpm/pnpm", "sidecar": true, "args": true },
+        { "name": "git", "cmd": "git", "args": true }
+      ]
+    }
+  ]
+}

@@ -110,6 +110,10 @@ class AppWindow {
 
 export const appWindow = new AppWindow();
 
+export function getCurrentWindow(): AppWindow {
+  return appWindow;
+}
+
 export function getCurrent(): any {
   throw new Error('Not running in Tauri');
 }

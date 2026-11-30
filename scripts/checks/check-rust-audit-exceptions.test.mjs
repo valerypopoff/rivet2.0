@@ -7,17 +7,15 @@ import test from 'node:test';
 
 const scriptPath = resolve(import.meta.dirname, 'check-rust-audit-exceptions.mjs');
 
-function runPolicy(exceptions, auditConfig, auditReport, { lockfile = '', now } = {}) {
+function runPolicy(exceptions, auditConfig, auditReport, { now } = {}) {
   const directory = mkdtempSync(resolve(tmpdir(), 'rivet-rust-audit-'));
   const exceptionsPath = resolve(directory, 'exceptions.json');
   const auditConfigPath = resolve(directory, 'audit.toml');
   const auditReportPath = resolve(directory, 'audit.json');
-  const lockfilePath = resolve(directory, 'Cargo.lock');
   try {
     writeFileSync(exceptionsPath, JSON.stringify(exceptions));
     writeFileSync(auditConfigPath, auditConfig);
     writeFileSync(auditReportPath, JSON.stringify(auditReport));
-    writeFileSync(lockfilePath, lockfile);
     const arguments_ = [
       scriptPath,
       '--exceptions',
@@ -26,8 +24,6 @@ function runPolicy(exceptions, auditConfig, auditReport, { lockfile = '', now } 
       auditConfigPath,
       '--audit-report',
       auditReportPath,
-      '--lockfile',
-      lockfilePath,
     ];
     if (now) {
       const clockPath = resolve(directory, 'clock.cjs');
@@ -168,168 +164,6 @@ ignore = [
   );
   assert.equal(result.status, 0, result.stderr);
 });
-
-function reviewedZipLockfile({ zipVersion = '0.6.6', tauriVersion = '1.8.3', extra = '' } = {}) {
-  return `version = 3
-
-[[package]]
-name = "zip"
-version = "${zipVersion}"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "760394e246e4c28189f19d488c058bf16f564016aefac5d32bb1f3b51d5e9261"
-
-[[package]]
-name = "tauri"
-version = "${tauriVersion}"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ae1f57c291a6ab8e1d2e6b8ad0a35ff769c9925deb8a89de85425ff08762d0c"
-dependencies = [
- "zip",
-]
-${extra}`;
-}
-
-function reviewedH2Lockfile() {
-  return `version = 3
-
-[[package]]
-name = "tauri"
-version = "1.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ae1f57c291a6ab8e1d2e6b8ad0a35ff769c9925deb8a89de85425ff08762d0c"
-dependencies = ["reqwest"]
-
-[[package]]
-name = "h2"
-version = "0.3.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0beca50380b1fc32983fc1cb4587bfa4bb9e78fc259aad4a0032d2080309222d"
-
-[[package]]
-name = "hyper"
-version = "0.14.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41dfc780fdec9373c01bae43289ea34c972e40ee3c9f6b3c8801a35f35586ce7"
-dependencies = ["h2"]
-
-[[package]]
-name = "hyper-tls"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6183ddfa99b85da61a140bea0efc93fdf56ceaa041b37d553518030827f9905"
-dependencies = ["hyper"]
-
-[[package]]
-name = "reqwest"
-version = "0.11.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd67538700a17451e7cba03ac727fb961abb7607553461627b97de0b89cf4a62"
-dependencies = ["h2", "hyper", "hyper-tls"]
-`;
-}
-
-function checkScopedScenario(scenario, packageName, version, scopePattern) {
-  const policy = exception();
-  policy.exceptions[0].packages = [packageName];
-  const report = auditReport('RUSTSEC-2099-0001', packageName);
-  report.vulnerabilities.list[0].package.version =
-    scenario.reportVersion === undefined ? version : scenario.reportVersion;
-  const result = runPolicy(policy, '[advisories]\nignore = ["RUSTSEC-2099-0001"]\n', report, {
-    lockfile: scenario.lockfile,
-  });
-  assert.equal(result.status, scenario.status, result.stderr);
-  if (scenario.status !== 0) assert.match(result.stderr, scopePattern);
-}
-
-for (const scenario of [
-  { name: 'accepts the reviewed h2 HTTP chain', lockfile: reviewedH2Lockfile(), status: 0 },
-  {
-    name: 'accepts generated CRLF h2 lockfiles',
-    lockfile: reviewedH2Lockfile().replaceAll('\n', '\r\n'),
-    status: 0,
-  },
-  {
-    name: 'rejects a changed h2 identity even when the advisory still matches',
-    lockfile: reviewedH2Lockfile().replace('0.3.27', '0.3.26'),
-    reportVersion: '0.3.26',
-    status: 1,
-  },
-  { name: 'rejects a changed h2 checksum', lockfile: reviewedH2Lockfile().replace('0beca503', '00000000'), status: 1 },
-  {
-    name: 'rejects a changed HTTP client identity',
-    lockfile: reviewedH2Lockfile().replace('0.11.27', '0.11.26'),
-    status: 1,
-  },
-  {
-    name: 'rejects a changed TLS consumer identity',
-    lockfile: reviewedH2Lockfile().replace('d6183ddf', '00000000'),
-    status: 1,
-  },
-  {
-    name: 'rejects a changed h2 report version',
-    lockfile: reviewedH2Lockfile(),
-    reportVersion: '0.3.26',
-    status: 1,
-  },
-  {
-    name: 'rejects a missing h2 report version',
-    lockfile: reviewedH2Lockfile(),
-    reportVersion: null,
-    status: 1,
-  },
-  ...['h2', 'hyper', 'hyper-tls', 'reqwest'].map((dependency) => ({
-    name: `rejects an unreviewed ${dependency} consumer`,
-    lockfile: `${reviewedH2Lockfile()}\n[[package]]\nname = "other"\nversion = "1.0.0"\ndependencies = ["${dependency}"]\n`,
-    status: 1,
-  })),
-]) {
-  test(scenario.name, () => {
-    checkScopedScenario(scenario, 'h2', '0.3.27', /reviewed h2 scope/);
-  });
-}
-
-for (const scenario of [
-  { name: 'accepts only the reviewed ZIP identities and consumer', lockfile: reviewedZipLockfile(), status: 0 },
-  { name: 'accepts generated CRLF lockfiles', lockfile: reviewedZipLockfile().replaceAll('\n', '\r\n'), status: 0 },
-  { name: 'rejects a changed ZIP version', lockfile: reviewedZipLockfile({ zipVersion: '0.6.7' }), status: 1 },
-  { name: 'rejects a changed Tauri version', lockfile: reviewedZipLockfile({ tauriVersion: '1.8.4' }), status: 1 },
-  { name: 'rejects a changed checksum', lockfile: reviewedZipLockfile().replace('760394e2', '00000000'), status: 1 },
-  {
-    name: 'rejects a changed consumer checksum',
-    lockfile: reviewedZipLockfile().replace('3ae1f57c', '00000000'),
-    status: 1,
-  },
-  { name: 'rejects a non-registry source', lockfile: reviewedZipLockfile().replaceAll('registry+', 'git+'), status: 1 },
-  { name: 'rejects an absent ZIP dependency', lockfile: '', status: 1 },
-  {
-    name: 'rejects a new direct or transitive ZIP consumer',
-    lockfile: reviewedZipLockfile({
-      extra: '\n[[package]]\nname = "other"\nversion = "1.0.0"\ndependencies = [\n "zip 0.6.6",\n]\n',
-    }),
-    status: 1,
-  },
-  {
-    name: 'rejects another ZIP version alongside the reviewed one',
-    lockfile: reviewedZipLockfile({ extra: '\n[[package]]\nname = "zip"\nversion = "9.0.0"\n' }),
-    status: 1,
-  },
-  {
-    name: 'rejects an audit finding for a different ZIP version',
-    lockfile: reviewedZipLockfile(),
-    reportVersion: '8.0.0',
-    status: 1,
-  },
-  {
-    name: 'rejects an audit finding with a missing ZIP version',
-    lockfile: reviewedZipLockfile(),
-    reportVersion: null,
-    status: 1,
-  },
-]) {
-  test(scenario.name, () => {
-    checkScopedScenario(scenario, 'zip', '0.6.6', /reviewed (ZIP scope|zip 0\.6\.6)/);
-  });
-}
 
 test('rejects an ignored advisory without a documented exception', () => {
   const result = runPolicy(exception(), '[advisories]\nignore = ["RUSTSEC-2099-9999"]\n', auditReport());

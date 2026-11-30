@@ -5,13 +5,16 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use tauri::menu::MenuItem;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tauri::menu::{Menu, MenuBuilder, SubmenuBuilder};
+#[cfg(target_os = "linux")]
+use tauri::Emitter;
 #[cfg(target_os = "windows")]
 use tauri::LogicalSize;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use tauri::MenuItem;
-use tauri::{AppHandle, InvokeError, Manager};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use tauri::{CustomMenuItem, Menu, Submenu};
+use tauri::{ipc::InvokeError, AppHandle, Manager};
+use tauri_plugin_fs::FsExt;
 #[cfg(target_os = "windows")]
 use tauri_plugin_window_state::StateFlags;
 mod evaluation_store;
@@ -32,7 +35,14 @@ fn main() {
     std::env::remove_var("_VOLTA_TOOL_RECURSION");
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_persisted_scope::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(create_window_state_plugin_builder().build())
         .invoke_handler(tauri::generate_handler![
             get_environment_variable,
@@ -51,31 +61,40 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder =
         builder
-            .menu(create_macos_menu())
-            .on_menu_event(|event| match event.menu_item_id() {
-                "quit" => event.window().app_handle().exit(0),
+            .menu(create_macos_menu)
+            .on_menu_event(|app, event| match event.id().as_ref() {
+                "quit" => app.exit(0),
                 _ => {}
             });
 
     #[cfg(target_os = "linux")]
-    let builder =
-        builder
-            .menu(create_linux_menu())
-            .on_menu_event(|event| match event.menu_item_id() {
-                "toggle_devtools" => {
-                    if event.window().is_devtools_open() {
-                        event.window().close_devtools();
+    let builder = builder.menu(create_linux_menu).on_menu_event(|app, event| {
+        let window = app
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .or_else(|| app.get_webview_window("main"));
+        if let Some(window) = &window {
+            let _ = window.emit("rivet://menu", event.id().as_ref());
+        }
+        match event.id().as_ref() {
+            "toggle_devtools" => {
+                if let Some(window) = window {
+                    if window.is_devtools_open() {
+                        window.close_devtools();
                     } else {
-                        event.window().open_devtools();
+                        window.open_devtools();
                     }
                 }
-                "quit" => event.window().app_handle().exit(0),
-                _ => {}
-            });
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        }
+    });
 
     builder
         .setup(|app| {
-            if let Some(path) = app.path_resolver().app_local_data_dir() {
+            if let Ok(path) = app.path().app_local_data_dir() {
                 app.fs_scope().allow_directory(path, true)?;
             }
 
@@ -103,7 +122,7 @@ fn create_window_state_plugin_builder() -> tauri_plugin_window_state::Builder {
 
 #[cfg(target_os = "windows")]
 fn configure_windows_frameless_window(app: &mut tauri::App) -> tauri::Result<()> {
-    if let Some(window) = app.get_window("main") {
+    if let Some(window) = app.get_webview_window("main") {
         window.set_min_size(Some(LogicalSize {
             width: WINDOWS_MIN_WINDOW_WIDTH,
             height: WINDOWS_MIN_WINDOW_HEIGHT,
@@ -198,128 +217,107 @@ fn read_relative_project_file(
 }
 
 #[cfg(target_os = "macos")]
-fn create_macos_menu() -> Menu {
-    let app_menu = Submenu::new(
-        "App",
-        Menu::new().add_item(CustomMenuItem::new("quit", "Exit")),
-    );
-
-    // macOS routes standard text-editing shortcuts through the native Edit
-    // menu's first-responder actions. Keep Rivet commands in the in-app Menu,
-    // but retain these system commands so focused Monaco and form editors own
-    // Cmd+Z, Cmd+X, Cmd+C, Cmd+V, Cmd+A, and Cmd+Shift+Z.
-    let edit_menu = Submenu::new(
-        "Edit",
-        Menu::new()
-            .add_native_item(MenuItem::Undo)
-            .add_native_item(MenuItem::Redo)
-            .add_native_item(MenuItem::Separator)
-            .add_native_item(MenuItem::Cut)
-            .add_native_item(MenuItem::Copy)
-            .add_native_item(MenuItem::Paste)
-            .add_native_item(MenuItem::SelectAll),
-    );
-
-    Menu::new().add_submenu(app_menu).add_submenu(edit_menu)
+fn create_macos_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let app_menu = SubmenuBuilder::new(app, "App")
+        .text("quit", "Exit")
+        .build()?;
+    // Native Edit items route shortcuts to the focused Monaco/form editor.
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&edit_menu)
+        .build()
 }
 
 #[cfg(target_os = "linux")]
-fn create_linux_menu() -> Menu {
-    let about_menu = Submenu::new(
-        "App",
-        Menu::new()
-            .add_native_item(MenuItem::Hide)
-            .add_native_item(MenuItem::HideOthers)
-            .add_native_item(MenuItem::ShowAll)
-            .add_native_item(MenuItem::Separator)
-            .add_item(CustomMenuItem::new("settings", "Settings..."))
-            .add_native_item(MenuItem::Separator)
-            .add_item(CustomMenuItem::new("quit", "Quit")),
-    );
-
-    let edit_menu = Submenu::new(
-        "Edit",
-        Menu::new()
-            .add_native_item(MenuItem::Undo)
-            .add_native_item(MenuItem::Redo)
-            .add_native_item(MenuItem::Separator)
-            .add_native_item(MenuItem::Cut)
-            .add_native_item(MenuItem::Copy)
-            .add_native_item(MenuItem::Paste)
-            .add_native_item(MenuItem::SelectAll),
-    );
-
-    let view_menu = Submenu::new(
-        "View",
-        Menu::new().add_native_item(MenuItem::EnterFullScreen),
-    );
-
-    let debug_menu = Submenu::new(
-        "Debug",
-        Menu::new()
-            .add_item(
-                CustomMenuItem::new("remote_debugger", "Remote Debugger...").accelerator("F5"),
-            )
-            .add_item(
-                CustomMenuItem::new("load_recording", "Load Recording...")
-                    .accelerator("CmdOrCtrl+Shift+O"),
-            ),
-    );
-
-    let window_menu = Submenu::new(
-        "Window",
-        Menu::new()
-            .add_native_item(MenuItem::Minimize)
-            .add_native_item(MenuItem::Zoom),
-    );
-
-    let help_menu = Submenu::new(
-        "Help",
-        Menu::new()
-            .add_item(CustomMenuItem::new("get_help", "Get Help"))
-            .add_item(
-                CustomMenuItem::new("toggle_devtools", "Toggle Developer Tools")
-                    .accelerator("CmdOrCtrl+Shift+I"),
-            ),
-    );
-
-    Menu::new()
-        .add_submenu(about_menu)
-        .add_submenu(Submenu::new(
-            "File",
-            Menu::new()
-                .add_item(
-                    CustomMenuItem::new("new_project", "New Project").accelerator("CmdOrCtrl+N"),
-                )
-                .add_native_item(MenuItem::Separator)
-                .add_item(
-                    CustomMenuItem::new("open_project", "Open Project...")
-                        .accelerator("CmdOrCtrl+O"),
-                )
-                .add_native_item(MenuItem::Separator)
-                .add_item(
-                    CustomMenuItem::new("save_project", "Save Project").accelerator("CmdOrCtrl+S"),
-                )
-                .add_item(
-                    CustomMenuItem::new("save_project_as", "Save Project As...")
-                        .accelerator("CmdOrCtrl+Shift+S"),
-                )
-                .add_native_item(MenuItem::Separator)
-                .add_item(
-                    CustomMenuItem::new("export_graph", "Export Graph...")
-                        .accelerator("CmdOrCtrl+Shift+E"),
-                )
-                .add_item(CustomMenuItem::new("import_graph", "Import Graph...")),
-        ))
-        .add_submenu(edit_menu)
-        .add_submenu(Submenu::new(
-            "Run",
-            Menu::new()
-                .add_item(CustomMenuItem::new("run", "Run Graph").accelerator("CmdOrCtrl+Enter"))
-                .add_item(CustomMenuItem::new("clear_outputs", "Clear Outputs")),
-        ))
-        .add_submenu(view_menu)
-        .add_submenu(debug_menu)
-        .add_submenu(window_menu)
-        .add_submenu(help_menu)
+fn create_linux_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let item = |id: &str, text: &str, accelerator: Option<&str>| {
+        MenuItem::with_id(app, id, text, true, accelerator)
+    };
+    let app_menu = SubmenuBuilder::new(app, "App")
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .text("settings", "Settings...")
+        .separator()
+        .text("quit", "Quit")
+        .build()?;
+    let file_menu = SubmenuBuilder::new(app, "File")
+        .item(&item("new_project", "New Project", Some("CmdOrCtrl+N"))?)
+        .separator()
+        .item(&item(
+            "open_project",
+            "Open Project...",
+            Some("CmdOrCtrl+O"),
+        )?)
+        .separator()
+        .item(&item("save_project", "Save Project", Some("CmdOrCtrl+S"))?)
+        .item(&item(
+            "save_project_as",
+            "Save Project As...",
+            Some("CmdOrCtrl+Shift+S"),
+        )?)
+        .separator()
+        .item(&item(
+            "export_graph",
+            "Export Graph...",
+            Some("CmdOrCtrl+Shift+E"),
+        )?)
+        .text("import_graph", "Import Graph...")
+        .build()?;
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let run_menu = SubmenuBuilder::new(app, "Run")
+        .item(&item("run", "Run Graph", Some("CmdOrCtrl+Enter"))?)
+        .text("clear_outputs", "Clear Outputs")
+        .build()?;
+    let view_menu = SubmenuBuilder::new(app, "View").fullscreen().build()?;
+    let debug_menu = SubmenuBuilder::new(app, "Debug")
+        .item(&item("remote_debugger", "Remote Debugger...", Some("F5"))?)
+        .item(&item(
+            "load_recording",
+            "Load Recording...",
+            Some("CmdOrCtrl+Shift+O"),
+        )?)
+        .build()?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .build()?;
+    let help_menu = SubmenuBuilder::new(app, "Help")
+        .text("get_help", "Get Help")
+        .item(&item(
+            "toggle_devtools",
+            "Toggle Developer Tools",
+            Some("CmdOrCtrl+Shift+I"),
+        )?)
+        .build()?;
+    MenuBuilder::new(app)
+        .items(&[
+            &app_menu,
+            &file_menu,
+            &edit_menu,
+            &run_menu,
+            &view_menu,
+            &debug_menu,
+            &window_menu,
+            &help_menu,
+        ])
+        .build()
 }

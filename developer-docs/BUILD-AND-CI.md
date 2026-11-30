@@ -1434,79 +1434,42 @@ if JSON has already been written. The configured audit still runs afterward.
 The November 9, 2026 SQLite repair upgrades the native evaluation-store dependency
 to `rusqlite 0.41.1` / `libsqlite3-sys 0.39.1`, bundling SQLite 3.54.1. This fixes
 [RUSTSEC-2026-0459](https://github.com/rustsec/advisory-db/blob/main/crates/libsqlite3-sys/RUSTSEC-2026-0459.md)
-without an ignore. The desktop's minimum Rust version is 1.89, matching the new
-rusqlite line; desktop CI already uses stable Rust. The existing evaluation-store
+without an ignore. The SQLite dependency requires Rust 1.89; the desktop now
+declares Rust 1.90 for Tauri 2. Desktop CI uses stable Rust. The existing evaluation-store
 transaction/import tests also check the actual SQLite runtime is at least 3.54.0.
 Keep that runtime check, the lockfile and the fresh unfiltered audit together.
 
-The November 2, 2026 ZIP re-review is deliberately limited to registry `zip 0.6.6`
-with registry `tauri 1.8.3` as its sole consumer. The exception checker pins both
-crate checksums, rejects extra consumers/versions in the generated Cargo lockfile,
-and requires the unfiltered audit's ZIP version to match. These are temporary
-reachability exceptions, not patched dependencies or blanket
-permission to extract untrusted archives. Do not disable the audit, broaden the
-version pins or remove the updater merely to make CI green.
+The November 30 desktop migration replaces Tauri 1 with Tauri 2.12.7,
+its maintained HTTP/updater plugins, and the existing native platform wrappers.
+The locked graph now uses h2 0.4.21 and ZIP 9.9.0. A fresh unfiltered audit reports
+zero vulnerabilities; all seven former h2/ZIP exceptions have been removed from
+the JSON policy and Cargo ignores. The generic expiry, stale/new-finding and
+unfiltered-report checks remain. The [dated review](./rust-audit-review-2026-11-30.md)
+retains the historical exception decisions; the
+[migration plan and qualification status](./desktop-http-updater-migration-plan.md)
+record what has and has not been verified. Do not equate a clean audit with a
+qualified installed update.
 
-The [November 30, 2026 re-review](./rust-audit-review-2026-11-30.md) retains exactly
-one h2 and six ZIP findings through **2026-12-07 UTC**, a one-week extension of
-the previous cutoff. CI rejects them from **04:00 Tbilisi on December 8**.
-The refreshed unfiltered audit still reports all seven; crates.io offers no
-compatible patched Tauri 1 / h2 0.3 / zip 0.6 update. Archive checksums, Windows
-dependency/features and current consumers were rechecked. The h2 finding remains
-a real desktop HTTP/2 denial-of-service risk, including before updater signature
-verification; its renewal is explicit residual-risk acceptance. The ZIP findings
-retain their individual call-path justifications and exact dependency guard.
-The ignore IDs, lockfile, native behavior and server runtime are unchanged.
-The subsequent reassessment found that h2's documented scope was not enforced:
-the same advisory could approve another h2 version or an added HTTP consumer.
-The shared checker now also pins the reviewed h2/Hyper/Hyper-TLS/reqwest/Tauri
-identities and consumers, and requires the unfiltered h2 version to match.
-Changed sources, checksums, versions or consumers require a fresh review.
-Maintained tests cover both dependency scopes and the exact UTC/Tbilisi cutoff.
-Replace the legacy dependency chain and remove exceptions when a tested fix is
-available; do not carry this date forward without another scoped review.
+Tauri 2.13 currently conflicts with the dialog plugin's GTK dependency. The
+native Tauri/build crates are pinned to the compatible 2.12/2.7 maintenance
+versions, and the JavaScript API is kept at 2.12.5 across plugins. Rust 1.90 and
+Cargo resolver 3 keep the selected native dependency graph compatible with its
+declared minimum. Native TLS/system proxy behavior is retained; HTTP cookies
+are not newly enabled. Informational RustSec reports remain visible and no
+new vulnerability waiver was introduced.
 
-The November 17 re-review refreshed the unfiltered audit and verified the exact
-crate archives against Cargo.lock, then matched the reviewed source files against
-those archives. Findings, dependency versions, consumers and updater call paths
-remain unchanged; the four ZIP exceptions were renewed with explicit approval.
-The original expiry is never silently ignored by CI.
+Keep `plugins.http.scopeRedirects: true`: the HTTP plugin otherwise validates
+only the starting URL and can follow a redirect outside the HTTPS scope. The
+desktop shell contract guard enforces this setting. The native follow-up probe
+verified that allowed redirects still work and forbidden destinations receive
+no request; filesystem, updater and local-window permissions are unchanged.
 
-The November 17 unfiltered audit reported the existing h2 finding and four ZIP
-findings, including newly reported
-[RUSTSEC-2026-0429](https://github.com/rustsec/advisory-db/blob/main/crates/zip/RUSTSEC-2026-0429.md).
-The re-review verified the cached crate archive
-checksums against the pinned lockfile, signature verification before installation,
-the Windows-only ZIP updater branch and its regular-file extraction loop. The
-new date is a bounded re-review window. The additional 0429 reachability exception
-uses that same expiry and exact dependency/consumer guard; no version or archive
-entry point changes. The planned dependency migration remains needed.
+The desktop npm-plugin loader retrieves replacement metadata and archive bytes
+before deleting the installed copy. HTTP errors are reported before writing or
+extracting the archive, so a metadata/server/transport failure preserves the
+existing plugin files. Focused tests retain the successful replacement path as
+well as those failure cases.
 
-0429 concerns `ZipArchive::extract` reserving a symlink-target buffer from an
-untrusted declared file size. The checksum-pinned `zip 0.6.6` implementation has
-no such symlink allocation, and Tauri's updater does not call that bulk API.
-Its own extraction loop streams bytes into regular files. This review does not
-generalize to other ZIP versions, callers or unrelated archive vulnerabilities.
-
-RustSec [0367](https://rustsec.org/advisories/RUSTSEC-2026-0367.html),
-[0368](https://rustsec.org/advisories/RUSTSEC-2026-0368.html) and
-[0369](https://rustsec.org/advisories/RUSTSEC-2026-0369.html) mark only `zip >=9`
-patched; Tauri 1 requires `zip ^0.6`. In the reviewed Tauri source, the updater
-verifies its signature before extraction and uses ZIP only on Windows; Linux and
-macOS use tar. Tauri's own ZIP loop copies entries into regular files/directories,
-does not create archive symlinks or call ZIP's bulk/stream extraction APIs, and
-its Unix permission code is not compiled on Windows. Rivet exposes no native ZIP
-extraction command; Settings > Updates uses the Pages download flow instead.
-This does not certify Tauri's general archive API as safe for untrusted input.
-The signed legacy updater remains enabled for existing tagged-release behavior.
-Before changing updater calls, archive formats or adding another ZIP consumer,
-redo the reachability review and upgrade/replace the dependency if that scope no
-longer holds. A compatible upstream fix or the separately planned Tauri migration
-must retire these exceptions; the existing h2 exception is independent.
-
-Informational RustSec reports (currently Tauri 1's Linux GTK stack and build-time
-dependency chain) remain visible rather than being suppressed; every
-vulnerability not explicitly listed in the temporary policy fails the job.
 Weekly Dependabot groups Yarn
 production/development updates, Cargo updates, and GitHub Action updates into
 reviewable pull requests.
@@ -1856,8 +1819,8 @@ updater feed.
 Current workflow references:
 
 - `GITHUB_TOKEN`
-- `TAURI_PRIVATE_KEY`
-- `TAURI_KEY_PASSWORD`
+- `TAURI_SIGNING_PRIVATE_KEY` (bound to the existing `TAURI_PRIVATE_KEY` GitHub secret)
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (bound to the existing `TAURI_KEY_PASSWORD` secret)
 - Apple signing/notarization-related secrets for macOS release builds
 
 ## Desktop Release and Pages workflows
@@ -2795,16 +2758,20 @@ Tauri config lives in [`packages/app/src-tauri/tauri.conf.json`](../packages/app
 
 - `beforeDevCommand`: `node ../../.yarn/releases/yarn-4.17.1.cjs prepare:tauri && node ../../.yarn/releases/yarn-4.17.1.cjs start`
 - `beforeBuildCommand`: `node ../../.yarn/releases/yarn-4.17.1.cjs prepare:tauri && node ../../.yarn/releases/yarn-4.17.1.cjs build`
-- `devPath`: `http://localhost:5173`
-- `distDir`: `../dist`
+- `devUrl`: `http://localhost:5173`
+- `frontendDist`: `../dist`
 - product name/window title: `Rivet 2`, so installed desktop builds are distinguishable from the older Rivet app
-- `package.version`: the version Tauri uses for installer filenames; it must match `packages/app/package.json`
+- top-level `version`: the version Tauri uses for installer filenames; it must match `packages/app/package.json`
 - the legacy Tauri updater endpoint still exists in the default config, but the app's Settings > Updates flow does not call it
 - external binaries include app-executor and bundled `pnpm`
-- Tauri compile features mirror the APIs the app actually calls: targeted file,
-  dialog, HTTP, and window operations replace the previous `*-all` feature groups;
-  path and global-shortcut remain all-or-nothing in Tauri v1, and the updater
-  feature remains because tagged updater packaging still consumes its config
+- local native capabilities are in `src-tauri/capabilities/desktop.json`; remote
+  pages do not receive them, and HTTP remains HTTPS-only
+- the Windows webview retains its HTTPS origin, preserving existing browser storage
+- the maintained persisted-scope plugin reads the existing binary scope format;
+  the small Tauri 2 port of the window-state plugin retains the old binary format,
+  logical sizes and restored 800x600 minimum instead of replacing users' state
+- tagged builds produce `v1Compatible` updater artifacts; the prebuilt/Pages
+  override explicitly disables updater artifacts and needs no updater keys
 
 ### Packaging significance
 
@@ -2814,7 +2781,7 @@ Settings > Updates uses the GitHub Pages stable release feed at `https://valeryp
 
 The current app shell does not mount the old updater modal or Tauri updater event monitor. Update availability is announced directly from `useCheckForUpdate` through a toast with a `Download` action that opens the public download page.
 
-The Pages release metadata includes an explicit `version` field from `packages/app/package.json`, after confirming that Tauri's synced `package.version` matches it. The app also keeps a fallback parser for existing metadata that only has versioned original artifact filenames, so already-published Pages metadata can still be understood until the next stable release regenerates the file.
+The Pages release metadata includes an explicit `version` field from `packages/app/package.json`, after confirming that Tauri's synced top-level `version` matches it. The app also keeps a fallback parser for existing metadata that only has versioned original artifact filenames, so already-published Pages metadata can still be understood until the next stable release regenerates the file.
 
 Startup checks stay quiet when the stable feed is missing or temporarily unavailable. Manual checks from Settings > Updates show a friendly status such as "No stable release has been published yet" instead of surfacing the stale Tauri `latest.json` error.
 

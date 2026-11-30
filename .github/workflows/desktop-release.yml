@@ -136,6 +136,8 @@ jobs:
         run: yarn tauri build --verbose --ci --bundles "msi,nsis" --config ../../.github/desktop-prebuilt.conf.json
         env:
           NODE_OPTIONS: --max-old-space-size=6000
+      - name: Verify native desktop contracts
+        run: cargo test --locked --release --manifest-path packages/app/src-tauri/Cargo.toml -p app -p tauri-plugin-window-state
       - name: Verify packaged executor project bundles
         run: |
           yarn workspace @valerypopoff/rivet2-core run build
@@ -209,6 +211,8 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      - name: Verify native desktop contracts
+        run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path packages/app/src-tauri/Cargo.toml -p app -p tauri-plugin-window-state
       - name: Verify packaged executor project bundles
         run: |
           yarn workspace @valerypopoff/rivet2-core run build

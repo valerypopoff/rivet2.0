@@ -2061,6 +2061,17 @@ assert.deepEqual(
   'Tagged desktop releases must build native Apple Silicon and Intel packages on matching runners.',
 );
 const taggedBuildStep = findStep(taggedReleaseJobs['build-release'], 'Build Tauri App', 'Tagged desktop release job');
+for (const [label, job] of [
+  ['Windows desktop', reusableJobs['build-windows']],
+  ['macOS desktop', reusableJobs['build-macos']],
+  ['tagged desktop', taggedReleaseJobs['build-release']],
+]) {
+  const nativeTests = findStep(job, 'Verify native desktop contracts', label);
+  assert.match(nativeTests.run, /cargo test --locked --release/);
+  assert.match(nativeTests.run, /-p app -p tauri-plugin-window-state/);
+}
+assert.equal(taggedBuildStep.env?.TAURI_SIGNING_PRIVATE_KEY, '${{ secrets.TAURI_PRIVATE_KEY }}');
+assert.equal(taggedBuildStep.env?.TAURI_SIGNING_PRIVATE_KEY_PASSWORD, '${{ secrets.TAURI_KEY_PASSWORD }}');
 assert.equal(
   taggedBuildStep.with?.includeUpdaterJson,
   false,
