@@ -1,5 +1,7 @@
 import { getCustomProviderApiContract } from './chat-v2/customProviderApi.js';
-import type { AgentLLMProfileAttemptTrace, AgentResponseTrace } from './AgentResponseTrace.js';
+import type { AgentLLMProfileAttemptTrace, AgentModelCallTrace, AgentResponseTrace } from './AgentResponseTrace.js';
+
+export type AgentTraceOutcomeTone = 'success' | 'failure' | 'neutral';
 
 export type AgentProfileAttemptInspectorRow = Readonly<{
   context: string;
@@ -7,6 +9,27 @@ export type AgentProfileAttemptInspectorRow = Readonly<{
   eventId: string;
   providerAndModel: string;
 }>;
+
+export type AgentProfileAttemptInspectorGroup = {
+  eventId: string;
+  profileName?: string;
+  profileIndex?: number;
+  provider: string;
+  model: string;
+  rounds: {
+    eventId: string;
+    roundIndex?: number;
+    events: {
+      eventId: string;
+      label: string;
+      attemptIndex?: number;
+      outcome: string;
+      tone: AgentTraceOutcomeTone;
+      details: string;
+      error?: string;
+    }[];
+  }[];
+};
 
 /** Presentation only: family-scoped exact default alias, never a rewrite of authored/recorded names. */
 export function getProfileDisplayName(
@@ -25,7 +48,7 @@ export function buildAgentProfileAttemptInspectorRows(
       ...(attempt.profileName == null || attempt.profileName.trim() === ''
         ? []
         : [`Profile: ${getProfileDisplayName(attempt.profileName, attempt.family)!.trim()}`]),
-      `${formatProvider(attempt)} / ${attempt.model}`,
+      `${getAgentTraceProviderLabel(attempt)} / ${attempt.model}`,
     ].join(' · '),
     context: [
       attempt.failureKind?.replaceAll('-', ' ') ?? describeStage(attempt.stage),
@@ -34,28 +57,106 @@ export function buildAgentProfileAttemptInspectorRows(
       attempt.family === 'classifier' ? undefined : `round ${attempt.roundIndex + 1}`,
       attempt.attemptIndex == null ? undefined : `attempt ${attempt.attemptIndex + 1}`,
       attempt.status == null ? undefined : `HTTP ${attempt.status}`,
-      attempt.durationMs == null
-        ? isClassifierRequest(attempt)
-          ? 'duration unavailable'
-          : undefined
-        : `${(attempt.durationMs / 1000).toFixed(2)} sec`,
-      attempt.classifierUsage == null
-        ? isClassifierRequest(attempt)
-          ? 'usage not reported'
-          : undefined
-        : `${attempt.classifierUsage.inputTokens} input / ${attempt.classifierUsage.outputTokens} output tokens`,
-      attempt.classifierUsage == null
-        ? isClassifierRequest(attempt)
-          ? 'cost unknown'
-          : undefined
-        : attempt.classifierUsage.estimatedCostUsd == null
-          ? 'cost unknown'
-          : `estimated $${attempt.classifierUsage.estimatedCostUsd.toPrecision(4)}`,
+      ...describeAttemptMetadata(attempt),
     ]
       .filter((value): value is string => value != null)
       .join(' / '),
     ...(attempt.error == null ? {} : { error: attempt.error }),
   }));
+}
+
+/** Group adjacent evidence only, preserving interleaved invocations and fallback order. */
+export function buildAgentProfileAttemptInspectorGroups(
+  attempts: readonly AgentLLMProfileAttemptTrace[],
+): AgentProfileAttemptInspectorGroup[] {
+  const groups: AgentProfileAttemptInspectorGroup[] = [];
+  let previousProfileKey: string | undefined;
+  for (const attempt of attempts) {
+    const profileKey = JSON.stringify([
+      attempt.family ?? 'llm',
+      attempt.nodeId,
+      attempt.processId,
+      attempt.profileIndex,
+      attempt.profileName,
+      attempt.provider,
+      attempt.customProviderApi,
+      attempt.model,
+    ]);
+    let group = groups.at(-1);
+    if (!group || profileKey !== previousProfileKey) {
+      group = {
+        eventId: attempt.eventId,
+        profileName: getProfileDisplayName(attempt.profileName, attempt.family)?.trim() || undefined,
+        profileIndex: attempt.profileIndex,
+        provider: getAgentTraceProviderLabel(attempt),
+        model: attempt.model,
+        rounds: [],
+      };
+      groups.push(group);
+      previousProfileKey = profileKey;
+    }
+    const roundIndex = attempt.family === 'classifier' ? undefined : attempt.roundIndex;
+    let round = group.rounds.at(-1);
+    if (!round || round.roundIndex !== roundIndex) {
+      round = { eventId: attempt.eventId, roundIndex, events: [] };
+      group.rounds.push(round);
+    }
+    round.events.push({
+      eventId: attempt.eventId,
+      label: describeStage(attempt.stage),
+      ...(attempt.attemptIndex == null ? {} : { attemptIndex: attempt.attemptIndex }),
+      outcome: describeOutcome(attempt).replaceAll('; ', ', '),
+      tone: getProfileAttemptOutcomeTone(attempt),
+      details: [
+        attempt.failureKind === attempt.stage ? undefined : attempt.failureKind?.replaceAll('-', ' '),
+        attempt.status == null ? undefined : `HTTP ${attempt.status}`,
+        ...describeAttemptMetadata(attempt),
+      ]
+        .filter((value): value is string => value != null)
+        .join(', '),
+      ...(attempt.error == null ? {} : { error: attempt.error }),
+    });
+  }
+  return groups;
+}
+
+export function getAgentModelCallOutcomeTone(outcome: AgentModelCallTrace['outcome']): AgentTraceOutcomeTone {
+  if (outcome === 'success') return 'success';
+  if (outcome === 'provider-failure') return 'failure';
+  return 'neutral';
+}
+
+function getProfileAttemptOutcomeTone(attempt: AgentLLMProfileAttemptTrace): AgentTraceOutcomeTone {
+  if (attempt.skipReason === 'unreached' || attempt.outcome === 'aborted') return 'neutral';
+  if (attempt.outcome === 'failure' || attempt.healthDisposition === 'deny') return 'failure';
+  if (attempt.stage === 'health-update' && attempt.healthOutcome) {
+    if (attempt.healthOutcome === 'healthy') return 'success';
+    if (attempt.healthOutcome === 'unhealthy') return 'failure';
+    return 'neutral';
+  }
+  return attempt.outcome === 'success' ? 'success' : 'neutral';
+}
+
+function describeAttemptMetadata(attempt: AgentLLMProfileAttemptTrace): (string | undefined)[] {
+  return [
+    attempt.durationMs == null
+      ? isClassifierRequest(attempt)
+        ? 'duration unavailable'
+        : undefined
+      : `${(attempt.durationMs / 1000).toFixed(2)} sec`,
+    attempt.classifierUsage == null
+      ? isClassifierRequest(attempt)
+        ? 'usage not reported'
+        : undefined
+      : `${attempt.classifierUsage.inputTokens} input / ${attempt.classifierUsage.outputTokens} output tokens`,
+    attempt.classifierUsage == null
+      ? isClassifierRequest(attempt)
+        ? 'cost unknown'
+        : undefined
+      : attempt.classifierUsage.estimatedCostUsd == null
+        ? 'cost unknown'
+        : `estimated $${attempt.classifierUsage.estimatedCostUsd.toPrecision(4)}`,
+  ];
 }
 
 /** Physical classifier requests share profile evidence, not LLM chat-round semantics. */
@@ -88,7 +189,9 @@ export function getProfileAttemptOmissionNotice(trace: AgentResponseTrace): stri
     : undefined;
 }
 
-function formatProvider(attempt: Pick<AgentLLMProfileAttemptTrace, 'provider' | 'customProviderApi'>): string {
+export function getAgentTraceProviderLabel(
+  attempt: Pick<AgentLLMProfileAttemptTrace, 'provider' | 'customProviderApi'>,
+): string {
   return attempt.provider === 'custom'
     ? getCustomProviderApiContract(attempt.customProviderApi).label
     : attempt.provider;

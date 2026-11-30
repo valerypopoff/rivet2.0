@@ -170,11 +170,40 @@ Run Activity attaches these decisions to the owning LLM Chat invocation and
 shows suspension skips, unavailable reliability-service errors, first-output/stream
 inactivity timeouts, and reliability updates in chronological order beside physical
 model calls. When a source title is available, Run Activity and Response Inspector
-show `Profile: <node title>` beside provider/model identity. Response Inspector
-exposes the same records in its shared **Profile attempts** section. **Profile fallbacks**
+show the recorded profile title beside provider/model identity. Response Inspector
+groups adjacent **Profile attempts** by profile invocation, with the profile name
+and provider/model shown once and one heading per consecutive chat round. Profile
+names and models use inline code styling. Bold event labels introduce reliability
+checks, numbered request attempts and reliability updates. Event order, retries,
+errors and separate invocations remain visible. The editor, React preview and
+published web-app renderer share the grouping rules. **Profile fallbacks**
 counts advances for both LLM and classifier invocations. Older recordings
 remain loadable; their additive profile
 attempt collection is simply absent.
+
+Grouping uses the shared node/process identity, profile position and provider
+configuration. Physical request events can omit the reliability key carried by
+check/update events, so that optional key does not split one profile's evidence.
+The same grouped presentation applies to physical **Decision AI requests**,
+including retries, as well as both families' **Profile attempts**. Decision AI
+evidence keeps its recorded request numbers and profile identity without a chat
+round heading.
+
+Model calls show the profile and provider/model on separate lines, with inline
+code styling for the recorded profile name and model. The next line reads
+`round N, attempt N: outcome`, followed by duration, token usage and cost on one
+line, then the recorded finish reason when available. An unnamed profile retains
+its recorded position when present. Older inline calls can show provider/model
+identity directly. Reported zero cached/reasoning tokens remain visible.
+
+Model calls, Profile attempts and Tool calls display retained-entry counts in
+their headings. The Profile attempts count includes individual events within
+the displayed groups, after separating physical Decision AI requests. Trace-limit omissions
+remain reported separately. Successful outcomes use green text and failures use
+a readable red mixed with the current foreground color. Canceled and unreached
+entries stay neutral. Reliability updates take their color from the recorded
+health result, with failed updates remaining failures even for a healthy request.
+The editor and published web-app renderer use the same outcome classification.
 
 ## Host responsibilities
 

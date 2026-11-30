@@ -201,6 +201,32 @@ function createResponseInspectorRecording(recordingId: string): string {
           },
           ts: startedAt + 21_000,
         },
+        ...[
+          { stage: 'health-gate', outcome: 'success', healthState: 'closed', profileHealthKey: 'llm-profile-health' },
+          { stage: 'request', outcome: 'success', attemptIndex: 0, status: 200 },
+          {
+            stage: 'health-update',
+            outcome: 'success',
+            healthState: 'closed',
+            healthOutcome: 'healthy',
+            profileHealthKey: 'llm-profile-health',
+          },
+        ].map((attempt, index) => ({
+          type: 'llmProfileAttempt',
+          data: {
+            ...attempt,
+            eventId: `llm-profile-${index}`,
+            nodeId,
+            processId,
+            provider: 'openai',
+            model: 'gpt-5',
+            profileName: 'First fallback',
+            profileIndex: 0,
+            roundIndex: 0,
+            execution,
+          },
+          ts: startedAt + 22_000 + index,
+        })),
         {
           type: 'llmCallFinished',
           data: {
@@ -254,6 +280,8 @@ function createResponseInspectorRecording(recordingId: string): string {
             pricing: { status: 'unknown' },
             startedAt: startedAt + 80_000,
             durationMs: 15_000,
+            normalizedUsage: { promptTokens: 9200, completionTokens: 2378, cachedTokens: 0, reasoningTokens: 0 },
+            finishReason: 'stop',
             execution,
           },
           ts: finishedAt,
@@ -3981,7 +4009,7 @@ test.describe('Run recordings modal', () => {
     await expect(run.getByRole('button', { name: 'Recording actions', exact: true })).toBeEnabled();
   });
 
-  test('shows recorded LLM response duration instead of accelerated replay time', async ({ page }) => {
+  test('shows recorded LLM response duration instead of accelerated replay time', async ({ page }, testInfo) => {
     const { recordingFetches, replayProjectFetches } = await installRunRecordingRoutes(page, {
       includeResponseInspectorRun: true,
     });
@@ -4015,12 +4043,42 @@ test.describe('Run recordings modal', () => {
 
     await expect(editorFrame.getByText('Response inspector', { exact: true })).toBeVisible();
     await expect(editorFrame.getByText('Profile fallbacks', { exact: true })).toBeVisible();
-    await expect(editorFrame.getByText('Profile attempts', { exact: true })).toBeVisible();
-    await expect(editorFrame.getByText('liquid / d1', { exact: true })).toHaveCount(2);
-    await expect(editorFrame.getByText('response parsing / failure / profile 1', { exact: true })).toBeVisible();
+    await expect(editorFrame.getByText('Profile attempts (4)', { exact: true })).toBeVisible();
+    await expect(editorFrame.getByText('Tool calls (0)', { exact: true })).toBeVisible();
+    const modelCalls = editorFrame.locator('details').filter({
+      has: editorFrame.locator('summary', { hasText: /^Model calls \(3\)$/ }),
+    });
+    const successfulCall = modelCalls.locator('article').filter({ hasText: 'Successful fallback' });
+    await expect(successfulCall.locator(':scope > *')).toHaveText([
+      'Profile: Successful fallback',
+      'openai, model gpt-5',
+      'round 1, attempt 3: success',
+      '15.0 sec · 9,200 in, 2,378 out, 0 cached, 0 reasoning · cost unknown',
+      'Finish reason: stop',
+    ]);
+    await expect(successfulCall.locator('code')).toHaveText(['Successful fallback', 'gpt-5']);
+    await expect(modelCalls.locator('.rivet-agent-response-inspector-outcome-failure')).toHaveText([
+      'provider-failure', 'provider-failure',
+    ]);
+    await expect(modelCalls.locator('.rivet-agent-response-inspector-outcome-success')).toHaveText('success');
+    await modelCalls.screenshot({ path: testInfo.outputPath('response-inspector-model-outcomes.png') });
+    await expect(editorFrame.getByText('liquid, model d1', { exact: true })).toHaveCount(2);
+    await expect(editorFrame.getByText('response validation: failure, response parsing', { exact: true })).toBeVisible();
+    const profileAttempts = editorFrame.locator('details').filter({
+      has: editorFrame.locator('summary', { hasText: /^Profile attempts \(4\)$/ }),
+    });
+    const profile = profileAttempts.locator('article').filter({ hasText: 'First fallback' });
+    await expect(profile.locator('code')).toHaveText(['First fallback', 'gpt-5']);
+    await expect(profile.getByText('Round 1', { exact: true })).toHaveCount(1);
+    await expect(profile.locator('strong')).toHaveText(['reliability check', 'request', 'reliability update']);
+    await expect(profile).toContainText('reliability check: success, profile available');
+    await expect(profile).toContainText('request: attempt 1, success, HTTP 200');
+    await expect(profile).toContainText('reliability update: recorded success, profile available');
+    await expect(profile.locator('.rivet-agent-response-inspector-outcome-success')).toHaveCount(3);
+    await expect(profileAttempts.locator('.rivet-agent-response-inspector-outcome-failure')).toHaveText('failure');
     await expect(
       editorFrame.getByText(
-        'response validation / failure / profile 2 / attempt 1 / duration unavailable / 1000 input / 0 output tokens / cost unknown',
+        'response validation: attempt 1, failure, duration unavailable, 1000 input / 0 output tokens, cost unknown',
         { exact: true },
       ),
     ).toBeVisible();
@@ -4174,8 +4232,14 @@ test.describe('Run recordings modal', () => {
       await output.locator('.response-inspector-button').click();
       const inspector = editor.locator('.rivet-agent-response-inspector-content');
       await expect(inspector).toContainText('Decision AI requests');
-      await expect(inspector).toContainText(`Profile: ${firstProfileLabel}`);
-      await expect(inspector).toContainText('Profile: Another classifier profile');
+      await expect(inspector).toContainText(`Profile ${firstProfileLabel}`);
+      await expect(inspector).toContainText('Profile Another classifier profile');
+      const requests = inspector.locator('details').filter({
+        has: editor.locator('summary', { hasText: /^Decision AI requests$/ }),
+      });
+      const primaryProfile = requests.locator('article').filter({ hasText: firstProfileLabel });
+      await expect(primaryProfile).toHaveCount(1);
+      await expect(primaryProfile.locator('strong')).toHaveText(['request', 'request']);
       await expect(inspector).toContainText('HTTP 503');
       await expect(inspector).toContainText('HTTP 400');
       await expect(inspector).toContainText('usage not reported');
@@ -4213,7 +4277,7 @@ test.describe('Run recordings modal', () => {
       await expect(fullscreen).toContainText('captured-classifier-evidence');
       await expect(fullscreen).toContainText('classifier-model-unavailable');
       await fullscreen.locator('.response-inspector-button').click();
-      await expect(inspector).toContainText('Profile: Another classifier profile');
+      await expect(inspector).toContainText('Profile Another classifier profile');
       await editor.getByRole('button', { name: 'Close modal', exact: true }).last().click();
       await expect(inspector).not.toBeVisible();
       await expect(fullscreen).toHaveAttribute('data-modal-stack', '0');
@@ -4236,7 +4300,7 @@ test.describe('Run recordings modal', () => {
       await expect(row).toBeVisible();
       await search.fill('');
       await row.getByRole('button', { name: 'Inspect response', exact: true }).click();
-      await expect(inspector).toContainText('Profile: Another classifier profile');
+      await expect(inspector).toContainText('Profile Another classifier profile');
     });
   }
 
@@ -4335,8 +4399,8 @@ test.describe('Run recordings modal', () => {
     const inspector = editor.locator('.rivet-agent-response-inspector-content');
     await expect(inspector).toContainText('completed');
     await expect(inspector).toContainText('15.0 sec');
-    await expect(inspector).toContainText('Profile: Fast backup');
-    await expect(inspector).toContainText('profile suspended; skipped');
+    await expect(inspector).toContainText('Profile Fast backup');
+    await expect(inspector).toContainText('profile suspended, skipped');
     await expect(inspector).toContainText('not reached');
     await expect(inspector).toContainText('1,000');
     await expect(inspector).toContainText('$0.000040');
@@ -4367,7 +4431,7 @@ test.describe('Run recordings modal', () => {
     await row.locator('.run-activity-row-toggle').click();
     await expect(row).toContainText('Profile: Fast backup');
     await row.getByRole('button', { name: 'Inspect response', exact: true }).click();
-    await expect(inspector).toContainText('Profile: Fast backup');
+    await expect(inspector).toContainText('Profile Fast backup');
   });
 
   test('shows canceled classifier requests as interrupted without a provider failure category', async ({ page }) => {

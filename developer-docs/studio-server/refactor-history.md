@@ -4,6 +4,23 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-11-30 - Shared Response Inspector presentation
+
+Core owns adjacent profile-evidence grouping, provider labels and outcome classification
+for both the React inspector and generated web-app client. Grouping preserves
+event order and separates invocation, profile and consecutive-round boundaries;
+optional reliability keys do not split a request from its check/update evidence.
+Decision AI requests retain their numbered attempts without chat-round headings.
+Run Activity keeps its existing flat projection. Trace capture, persisted events,
+execution and retry policy are unchanged.
+
+Keep the projection tests for interleaved invocations, legacy metadata and health
+outcomes, the generated-client DOM checks, and the browser journeys for published
+web apps and recorded LLM/Decision AI responses. Those checks protect retained
+counts, original diagnostics, inline code/bold formatting and readable outcome
+colors. The [profile observability contract](../LLM-PROFILE-CIRCUIT-BREAKER.md#observability)
+describes the presentation; generated client freshness remains a required check.
+
 ## 2026-11-30 - Bounded reference recovery and project connections
 
 Project relationship views can request a bounded inspection of exact saved

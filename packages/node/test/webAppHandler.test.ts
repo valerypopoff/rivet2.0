@@ -542,7 +542,7 @@ void describe('createRivetWebAppHandler', () => {
       responseReadyAt: Date.parse('2026-08-01T10:00:04.000Z'),
       status: 'completed',
       summary: {
-        modelCallCount: 1,
+        modelCallCount: 2,
         toolCallCount: 0,
         retryCount: 2,
         fallbackCount: 1,
@@ -560,6 +560,19 @@ void describe('createRivetWebAppHandler', () => {
           attemptIndex: 0,
           profileIndex: 0,
           profileName: 'Primary DeepSeek',
+          durationMs: 19_600,
+          usage: { promptTokens: 9200, completionTokens: 2378, cachedTokens: 0, reasoningTokens: 0 },
+          finishReason: 'stop',
+          pricing: { status: 'unknown' },
+        },
+        {
+          callId: 'older-inline-call',
+          nodeId: 'chat-node',
+          processId: 'chat-process',
+          provider: 'openai',
+          model: 'gpt-5',
+          outcome: 'aborted',
+          attemptIndex: 1,
           pricing: { status: 'unknown' },
         },
       ],
@@ -606,7 +619,31 @@ void describe('createRivetWebAppHandler', () => {
     assert.match(inspectorText, /Profile fallbacks1/);
     assert.match(inspectorText, /Usage and cost/);
     assert.match(inspectorText, /Timing/);
-    assert.match(inspectorText, /Profile: Primary DeepSeek · custom · deepseek-v4-flash/);
+    const modelCalls = [...inspector!.querySelectorAll('details')].find(
+      (section) => section.querySelector('summary')?.textContent === 'Model calls (2)',
+    );
+    const calls = modelCalls?.querySelectorAll('article');
+    assert.ok(calls);
+    assert.equal(calls.length, 2);
+    assert.ok([...inspector!.querySelectorAll('summary')].some((summary) => summary.textContent === 'Tool calls (0)'));
+    assert.equal(calls[0]!.querySelector('.rivet-agent-response-inspector-outcome-success')?.textContent, 'success');
+    assert.equal(calls[1]!.querySelector('.rivet-agent-response-inspector-outcome-neutral')?.textContent, 'aborted');
+    assert.deepEqual([...calls[0]!.children].map((line) => line.textContent), [
+      'Profile: Primary DeepSeek',
+      'Custom Completions, model deepseek-v4-flash',
+      'round 1, attempt 1: success',
+      '19.6 sec · 9,200 in, 2,378 out, 0 cached, 0 reasoning · cost unknown',
+      'Finish reason: stop',
+    ]);
+    assert.deepEqual([...calls[0]!.querySelectorAll('code')].map((code) => code.textContent), [
+      'Primary DeepSeek',
+      'deepseek-v4-flash',
+    ]);
+    assert.deepEqual([...calls[1]!.children].map((line) => line.textContent), [
+      'openai, model gpt-5',
+      'round 1, attempt 2: aborted',
+      'Unavailable · usage not reported · cost unknown',
+    ]);
     assert.doesNotMatch(inspectorText, /trace-1|graph-run-1|main-graph/);
     assert.doesNotMatch(inspectorText, /Open graph at this run/);
     dom.window.document.querySelector<HTMLButtonElement>('.rivet-agent-response-inspector-close')?.click();
@@ -739,19 +776,32 @@ void describe('createRivetWebAppHandler', () => {
           (section) => section.querySelector('summary')?.textContent === 'Decision AI requests',
         )!;
         const decisions = sections.find(
-          (section) => section.querySelector('summary')?.textContent === 'Profile attempts',
+          (section) => section.querySelector('summary')?.textContent === 'Profile attempts (2)',
         )!;
-        assert.equal(requests.querySelectorAll('article').length, 2);
-        assert.match(requests.textContent!, /Profile: Backup classifier/);
-        assert.match(requests.textContent!, /HTTP 401 \/ 0\.25 sec \/ usage not reported \/ cost unknown/);
+        assert.equal(requests.querySelectorAll('article').length, 1);
+        assert.deepEqual([...requests.querySelectorAll('code')].map((code) => code.textContent), [
+          'Backup classifier',
+          'decider',
+        ]);
+        assert.deepEqual([...requests.querySelectorAll('strong')].map((label) => label.textContent), [
+          'request',
+          'request',
+        ]);
+        assert.match(
+          requests.textContent!,
+          /request: attempt 1, failure, authentication, HTTP 401, 0\.25 sec, usage not reported, cost unknown/,
+        );
+        assert.match(requests.textContent!, /request: attempt 2, success, HTTP 200, 0\.10 sec/);
         assert.match(requests.textContent!, /Authentication failed/);
+        assert.equal(requests.querySelectorAll('.rivet-agent-response-inspector-outcome-failure').length, 1);
+        assert.equal(requests.querySelectorAll('.rivet-agent-response-inspector-outcome-success').length, 1);
         assert.match(requests.textContent!, /1000 input \/ 8 output tokens/);
         assert.doesNotMatch(requests.textContent!, /round|suspended|not reached/);
         assert.equal(decisions.querySelectorAll('article').length, 2);
-        assert.match(decisions.textContent!, /Profile: Decision AI Profile/);
+        assert.match(decisions.textContent!, /Profile Decision AI Profile/);
         assert.equal(trace.profileAttempts[0]!.profileName, 'Classifier Profile');
-        assert.match(decisions.textContent!, /profile suspended; skipped/);
-        assert.match(decisions.textContent!, /Profile: Unused classifier/);
+        assert.match(decisions.textContent!, /profile suspended, skipped/);
+        assert.match(decisions.textContent!, /Profile Unused classifier/);
         assert.match(decisions.textContent!, /not reached/);
         assert.match(text, /1 additional profile-attempt rows \(requests or decisions\) omitted/);
         assert.doesNotMatch(decisions.textContent!, /omitted/);

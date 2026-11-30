@@ -8,6 +8,7 @@ import {
   getUiGraphResponseTraceStorageKey,
 } from '../../core/src/model/UiGraphBrowserRuntime';
 import { RIVET_MARKDOWN_SANITIZER_POLICY } from '../../core/src/model/MarkdownSanitizationPolicy';
+import { RIVET_WEB_APP_DOCUMENT_CSS, RIVET_WEB_APP_RENDERER_CSS } from '../../core/src/model/UiGraphRendererStyles';
 import { RIVET_WEB_APP_CLIENT_JS } from '../../node/src/generated/webAppClient.generated';
 
 const requireFromStudioServerWeb = createRequire(import.meta.url);
@@ -204,7 +205,7 @@ test('Rivet web app client turns revision mismatches into a reload modal', async
   await expect.poll(() => htmlRequestCount).toBe(2);
 });
 
-test('Rivet web app classifier inspector mirrors request failures and suspension decisions', async ({ page }) => {
+test('Rivet web app inspector groups profile attempts and retains classifier diagnostics', async ({ page }, testInfo) => {
   const uiGraph = {
     id: 'classifier-inspection',
     components: [{ id: 'chat', type: 'chat', action: { type: 'runGraph' }, allowResponseInspection: true }],
@@ -227,19 +228,69 @@ test('Rivet web app classifier inspector mirrors request failures and suspension
     graphId: 'graph',
     status: 'error',
     summary: {
-      modelCallCount: 0,
-      toolCallCount: 0,
+      modelCallCount: 1,
+      toolCallCount: 1,
       retryCount: 0,
       fallbackCount: 1,
       knownCostUsd: 0,
       costStatus: 'unknown',
     },
-    modelCalls: [],
-    toolCalls: [],
+    modelCalls: [
+      {
+        callId: 'baseten-call',
+        nodeId: 'chat',
+        processId: 'llm-process',
+        provider: 'custom',
+        customProviderApi: 'completions',
+        model: 'deepseek-ai/DeepSeek-V4-Flash-0731',
+        profileName: 'LLM profile - baseten',
+        profileIndex: 0,
+        roundIndex: 0,
+        attemptIndex: 0,
+        outcome: 'success',
+        durationMs: 19_600,
+        usage: { promptTokens: 9200, completionTokens: 2378, cachedTokens: 0, reasoningTokens: 0 },
+        pricing: { status: 'unknown' },
+        finishReason: 'stop',
+      },
+    ],
+    toolCalls: [
+      {
+        toolCallId: 'fixture-tool',
+        toolName: 'Lookup',
+        sourceNodeId: 'chat',
+        sourceProcessId: 'llm-process',
+        handlerKind: 'graph',
+        outcome: 'success',
+        durationMs: 25,
+      },
+    ],
     omittedModelCallCount: 0,
     omittedToolCallCount: 0,
     omittedProfileAttemptCount: 3,
     profileAttempts: [
+      ...[
+        { stage: 'health-gate', outcome: 'success', healthState: 'closed', profileHealthKey: 'llm-profile-health' },
+        { stage: 'request', outcome: 'success', attemptIndex: 0, status: 200 },
+        {
+          stage: 'health-update',
+          outcome: 'success',
+          healthState: 'closed',
+          healthOutcome: 'healthy',
+          profileHealthKey: 'llm-profile-health',
+        },
+      ].map((attempt, index) => ({
+        ...attempt,
+        eventId: `llm-attempt-${index}`,
+        nodeId: 'chat',
+        processId: 'llm-process',
+        provider: 'custom',
+        customProviderApi: 'completions',
+        model: 'deepseek-ai/DeepSeek-V4-Flash-0731',
+        profileIndex: 0,
+        profileName: 'LLM profile - baseten',
+        roundIndex: 0,
+      })),
       {
         ...base,
         eventId: 'gate',
@@ -263,6 +314,18 @@ test('Rivet web app classifier inspector mirrors request failures and suspension
         durationMs: 250,
         error: 'Authentication failed.',
       },
+      {
+        ...base,
+        eventId: 'retry',
+        profileIndex: 1,
+        profileName: 'Backup classifier',
+        stage: 'request',
+        outcome: 'success',
+        attemptIndex: 1,
+        status: 200,
+        durationMs: 100,
+        classifierUsage: { inputTokens: 1000, outputTokens: 8, estimatedCostUsd: 0.00004 },
+      },
     ],
   };
   await page.addInitScript(
@@ -284,7 +347,11 @@ test('Rivet web app classifier inspector mirrors request failures and suspension
   );
   await page.route('http://example.test/classifier-inspection', (route) =>
     route.fulfill({
-      body: createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, '', { uiGraph, initialState: {} }),
+      body: createWebAppHtml(
+        RIVET_WEB_APP_CLIENT_JS,
+        `<style>${RIVET_WEB_APP_DOCUMENT_CSS}${RIVET_WEB_APP_RENDERER_CSS}</style>`,
+        { uiGraph, initialState: {} },
+      ),
       contentType: 'text/html',
     }),
   );
@@ -292,24 +359,83 @@ test('Rivet web app classifier inspector mirrors request failures and suspension
   await page.locator('.rivet-web-app-chat-message').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Inspect response', exact: true }).click();
   const inspector = page.getByRole('dialog', { name: 'Response inspector' });
-  await expect(inspector).toContainText('Decision AI requests1 (retained evidence only)');
+  await expect(inspector).toContainText('Decision AI requests2 (retained evidence only)');
   await expect(inspector).toContainText('3 additional profile-attempt rows (requests or decisions) omitted');
   await expect(inspector).toContainText('Profile fallbacks1');
+  const modelCalls = inspector.locator('details').filter({ has: page.locator('summary', { hasText: /^Model calls \(1\)$/ }) });
+  const modelCall = modelCalls.locator('article');
+  await expect(modelCall).toHaveCount(1);
+  await expect(modelCall.locator(':scope > *')).toHaveText([
+    'Profile: LLM profile - baseten',
+    'Custom Completions, model deepseek-ai/DeepSeek-V4-Flash-0731',
+    'round 1, attempt 1: success',
+    '19.6 sec · 9,200 in, 2,378 out, 0 cached, 0 reasoning · cost unknown',
+    'Finish reason: stop',
+  ]);
+  await expect(modelCall.locator('code')).toHaveText(['LLM profile - baseten', 'deepseek-ai/DeepSeek-V4-Flash-0731']);
+  await expect(modelCall.locator('.rivet-agent-response-inspector-outcome-success')).toHaveText('success');
+  await expect(inspector.getByText('Tool calls (1)', { exact: true })).toBeVisible();
+  await modelCalls.screenshot({ path: testInfo.outputPath('response-inspector-model-call.png') });
   const requests = inspector
     .locator('details')
     .filter({ has: page.locator('summary', { hasText: /^Decision AI requests$/ }) });
   const decisions = inspector
     .locator('details')
-    .filter({ has: page.locator('summary', { hasText: /^Profile attempts$/ }) });
-  await expect(requests).toContainText('Profile: Backup classifier');
-  await expect(requests).toContainText('HTTP 401 / 0.25 sec / usage not reported / cost unknown');
+    .filter({ has: page.locator('summary', { hasText: /^Profile attempts \(4\)$/ }) });
+  await expect(requests.locator('article')).toHaveCount(1);
+  await expect(requests.locator('code')).toHaveText(['Backup classifier', 'decider']);
+  await expect(requests.locator('strong')).toHaveText(['request', 'request']);
+  await expect(requests).toContainText(
+    'request: attempt 1, failure, authentication, HTTP 401, 0.25 sec, usage not reported, cost unknown',
+  );
+  await expect(requests).toContainText('request: attempt 2, success, HTTP 200, 0.10 sec');
   await expect(requests).toContainText('Authentication failed.');
+  await expect(requests.locator('.rivet-agent-response-inspector-outcome-failure')).toHaveText('failure');
+  await expect(requests.locator('.rivet-agent-response-inspector-outcome-success')).toHaveText('success');
+  const outcomeColors = await requests.evaluate((section) => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    const rgb = (color: string) => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+    };
+    return {
+      failure: rgb(getComputedStyle(section.querySelector('.rivet-agent-response-inspector-outcome-failure')!).color),
+      success: rgb(getComputedStyle(section.querySelector('.rivet-agent-response-inspector-outcome-success')!).color),
+      background: rgb(getComputedStyle(section.closest('[role="dialog"]')!).backgroundColor),
+    };
+  });
+  const luminance = (color: number[]) => color.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  }).reduce((total, channel, index) => total + channel * [0.2126, 0.7152, 0.0722][index]!, 0);
+  const foregroundLuminance = luminance(outcomeColors.failure);
+  const backgroundLuminance = luminance(outcomeColors.background);
+  expect(outcomeColors.failure[0]!).toBeGreaterThan(outcomeColors.failure[1]!);
+  expect(outcomeColors.success[1]!).toBeGreaterThan(outcomeColors.success[0]!);
+  expect((foregroundLuminance + 0.05) / (backgroundLuminance + 0.05)).toBeGreaterThanOrEqual(4.5);
   await expect(requests).not.toContainText('round');
-  await expect(decisions).toContainText('Profile: Suspended classifier');
-  await expect(decisions).toContainText('profile suspended; skipped');
+  await expect(decisions).toContainText('Profile Suspended classifier');
+  await expect(decisions).toContainText('profile suspended, skipped');
   await expect(decisions).not.toContainText('Backup classifier');
   await expect(decisions).not.toContainText('omitted');
   await expect(requests).not.toContainText('omitted');
+  const profile = decisions.locator('article').filter({ hasText: 'LLM profile - baseten' });
+  await expect(profile).toHaveCount(1);
+  await expect(profile.locator('code')).toHaveText(['LLM profile - baseten', 'deepseek-ai/DeepSeek-V4-Flash-0731']);
+  await expect(profile.getByText('Round 1', { exact: true })).toHaveCount(1);
+  await expect(profile.locator('strong')).toHaveText(['reliability check', 'request', 'reliability update']);
+  await expect(profile).toContainText('reliability check: success, profile available');
+  await expect(profile).toContainText('request: attempt 1, success, HTTP 200');
+  await expect(profile).toContainText('reliability update: recorded success, profile available');
+  await expect(profile.locator('.rivet-agent-response-inspector-outcome-success')).toHaveCount(3);
+  await expect(decisions.locator('.rivet-agent-response-inspector-outcome-failure')).toHaveText('profile suspended, skipped');
+  await expect(profile.locator('code').first()).toHaveCSS('font-family', 'monospace');
+  expect(
+    await profile.locator('strong').first().evaluate((element) => Number(getComputedStyle(element).fontWeight)),
+  ).toBeGreaterThanOrEqual(600);
+  await decisions.screenshot({ path: testInfo.outputPath('response-inspector-profile-attempts.png') });
   await inspector.getByRole('button', { name: 'Close response inspector' }).click();
   await expect(inspector).not.toBeVisible();
 });

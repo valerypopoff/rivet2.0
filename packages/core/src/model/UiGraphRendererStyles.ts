@@ -1697,6 +1697,14 @@ button.rivet-web-app-output-header:focus-visible {
 .rivet-agent-response-inspector-section article + article { border-top: 1px solid var(--rivet-web-app-card-border); }
 .rivet-agent-response-inspector-section article span,
 .rivet-agent-response-inspector-section p { color: var(--rivet-web-app-foreground-muted); font-size: 13px; }
+.rivet-agent-response-inspector-profile { min-width: 0; overflow-wrap: anywhere; }
+.rivet-agent-response-inspector-profile code { padding: 1px 4px; border-radius: 4px; background: var(--rivet-web-app-control-background); font-family: monospace; font-size: inherit; }
+.rivet-agent-response-inspector-profile-provider,
+.rivet-agent-response-inspector-profile-error { color: var(--rivet-web-app-foreground-muted); }
+.rivet-agent-response-inspector-profile-round { display: grid; gap: 3px; }
+.rivet-agent-response-inspector-profile-round + .rivet-agent-response-inspector-profile-round { margin-top: 6px; }
+.rivet-agent-response-inspector-section .rivet-agent-response-inspector-outcome-success { color: color-mix(in srgb, #369d58 75%, var(--rivet-web-app-foreground) 25%); }
+.rivet-agent-response-inspector-section .rivet-agent-response-inspector-outcome-failure { color: color-mix(in srgb, #e86372 75%, var(--rivet-web-app-foreground) 25%); }
 
 @media (max-width: 520px) {
   .rivet-agent-response-inspector-backdrop { padding: 10px; }
