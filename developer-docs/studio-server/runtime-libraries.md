@@ -19,15 +19,13 @@ for supported lock sources, memory/disk limits and recovery behavior.
 construction but retains an existing backend for accepted work; failed disposal
 keeps that backend fenced and permits cleanup retry. Server composition registers
 its disposal before app-settings closure. Drain fences admission on the existing
-backend as well as new construction. Local disposal cancels and awaits the
-accepted job through process/candidate cleanup; terminal UI status is not a
-cleanup acknowledgement. Managed disposal preserves failed cleanup for retry,
+backend as well as new construction. Terminal UI status is not a cleanup
+acknowledgement. Managed disposal preserves failed cleanup for retry,
 without admitting new jobs. Repeated pool lease releases share the same close
 promise and cannot hide a failed or still-pending database close.
 
-Backends expose `subscribeJob`, not Express response objects. Filesystem jobs
-publish native job-runner notifications; managed jobs use a single-flight polling
-observer. `routes/runtime-library-job-stream.ts` owns SSE framing, initial lookup,
+The backend exposes `subscribeJob`, not Express response objects. Managed jobs
+use a single-flight polling observer. `routes/runtime-library-job-stream.ts` owns SSE framing, initial lookup,
 read/subscribe-gap reconciliation, keepalive and connection cleanup. Disconnect,
 revocation and an actual stalled connection unsubscribe only the observation,
 never the durable job. A false `Response.write()` result means the chunk was
@@ -71,15 +69,13 @@ installation logs turn observation into quadratic work.
 
 ## Backend modes
 
-Runtime libraries follow the same storage mode as workflow storage. Operators set it in `Settings` -> `Storage`. Fresh/upgraded single-host deployments persist the domain in SQLite; legacy file mode uses `settings/deployment-storage.json` under app data; Kubernetes stores the same typed domain in encrypted PostgreSQL settings. APIs start synchronization from the loaded row, and the co-located editor executor receives its startup configuration over authenticated loopback without a pod-local settings file.
+Every supported installation uses the managed backend, including local
+PostgreSQL/MinIO development. SQLite and filesystem serving were retired on
+2026-11-29; see [the retirement record](local-storage-retirement.md). APIs start
+synchronization from the authoritative PostgreSQL settings row. The editor
+executor receives its configuration over authenticated loopback.
 
-- `filesystem`
-- `managed`
-
-`filesystem` preserves the original single-host layout and is only valid when the
-backend is not scaled beyond one replica.
-
-`managed` stores:
+The backend stores:
 
 - release metadata, activation state, and job state in Postgres
 - immutable release artifacts in object storage
@@ -87,14 +83,13 @@ backend is not scaled beyond one replica.
 
 Managed mode reuses the same database and object-storage connection settings as
 managed workflow storage and uses the fixed object key prefix `runtime-libraries/`.
-That means choosing managed storage switches both workflows and runtime libraries to the managed backend together.
+Workflows and runtime libraries always use these managed services together.
 
 ## Backend wiring
 
 The runtime-library backend is still selected once per process in
 `packages/studio-server-api/src/runtime-libraries/backend.ts`:
 
-- `filesystem` creates the legacy single-host backend
 - `managed` creates `ManagedRuntimeLibrariesBackend`
 
 That managed facade keeps the supported runtime modes visible instead of hiding them:
@@ -120,14 +115,11 @@ there is no second queue or automatic replay. A real PostgreSQL lock-upgrade
 regression runs in the existing managed migration integration lane, inside a
 unique temporary schema, and never modifies installation jobs.
 
-Canonical managed config lives in App Settings -> `Storage`:
-
-- project artifact storage: `Local folders` or `Object storage + PostgreSQL` in the UI (`filesystem` or `managed` in the saved settings file)
-- metadata database: `Local Docker Postgres` or `Managed Postgres` in the UI only when managed storage is selected (`local-docker` or `managed` in the saved settings file; inactive in filesystem mode)
-- managed PostgreSQL connection string and SSL mode
-- S3-compatible object-storage URL, access key ID, and secret access key
-
-The API, executor, and Docker runtime do not read storage/database choices from `.env` after setup. In single-host file mode, a missing `settings/deployment-storage.json` uses the built-in `Local folders` + `Local Docker Postgres` defaults. In Kubernetes, Helm/Vault values seed PostgreSQL only when the deployment-storage row is absent; PostgreSQL is authoritative afterward, and no settings files are projected. Storage/database changes require restarting containers or rolling out Kubernetes API/executor pods because backend and runtime-library state are process singletons. The runtime-library object key prefix stays fixed at `runtime-libraries/`.
+App Settings -> `Storage` shows the provisioned PostgreSQL connection/SSL mode and
+S3-compatible location, with secret values hidden. It is read-only. Launchers
+provision local services or select external services before startup; changing
+an existing installation requires the coordinated operator procedure. There is
+no file or SQLite fallback. The object key prefix stays `runtime-libraries/`.
 
 Still-env-owned runtime-library process tuning:
 
@@ -153,7 +145,9 @@ Default inference rules when you do not override the topology envs:
 - `RIVET_RUNTIME_PROCESS_ROLE=executor` defaults `RIVET_RUNTIME_LIBRARIES_REPLICA_TIER` to `editor`
 - `RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED` defaults to `true`
 
-That means the repo-local Docker stacks, which run one combined `api` service with `RIVET_RUNTIME_PROCESS_ROLE=api` and no explicit tier override, report that single API container as `Endpoint execution`.
+Supported launchers assign the API profile and runtime-library tier explicitly.
+Execution API replicas report `Endpoint execution`; the co-located editor
+executor reports `Editor`. Local development follows the same role separation.
 
 The current chart split uses the runtime-library topology envs like this:
 
@@ -223,14 +217,7 @@ removing the source. New install/remove operations publish complete directories
 and update the manifest atomically. Even an empty selection has its own directory;
 removing the last library cannot change an already bound run.
 
-SQLite retains its catalog authority and the confined `current -> cache-<UUID>`
-compatibility link. It returns the prepared descriptor directly. Activation and
-API restart retain earlier directories: the separate editor executor may still
-need them. Restart reuses a validated cache only when its package metadata and
-archive checksum match the catalog. Missing or inconsistent cache metadata is
-rebuilt from that archive; neither the catalog nor old readers are changed.
-
-Neither managed nor SQLite caches are automatically pruned: API-only restart is
+Managed caches are not automatically pruned: API-only restart is
 not proof that every reader has stopped. Ephemeral caches
 are reclaimed with their Pod; persistent/shared caches require explicit quiescent
 maintenance. Allow disk space for retained releases plus extraction. Space and
@@ -308,14 +295,10 @@ Only one install/remove job can run at a time.
 
 In `managed` mode that exclusivity is enforced in Postgres, not only in process memory.
 In the current split, install/remove job ownership stays on the control-plane API while execution-plane API replicas run in sync-only mode.
-In combined local modes, the single API process owns both the admin flow and any published-execution-side reconciliation it still performs.
+The local container stack uses the same separate control and execution roles.
 
-Current `activeJob` semantics are intentionally mode-specific:
-
-- in `filesystem` mode, `GET /api/runtime-libraries` exposes only a currently running job
-- once a filesystem job reaches `succeeded` or `failed`, it is no longer returned as modal state on later refreshes or reopen
-- `GET /api/runtime-libraries/jobs/:jobId` still returns that finished filesystem job by id so an already-open modal session can keep its terminal view
-- in `managed` mode, job state and logs remain persisted in Postgres and continue to survive refreshes and process restarts
+Job state and logs remain persisted in PostgreSQL and survive refreshes and
+process restarts. Retired filesystem job semantics no longer apply.
 
 Managed `replicaReadiness` is observational only:
 
@@ -398,7 +381,7 @@ Both execution paths resolve managed libraries from `current/node_modules`:
 
 - the API uses `ManagedCodeRunner`
 - the production and local-development executor images set `RIVET_CODE_RUNNER_REQUIRE_ROOT` to `.../current/node_modules` and rely on Rivet 2.0's app-executor `CodeRunner` seam instead of patching Rivet source; this keeps `require('package-name')` in editor Node runs pointed at the same UI-installed libraries as headless endpoint runs
-- the shared proxy bootstrap also applies UI-managed Node executor proxy settings before installing Undici's proxy dispatcher: API processes use the active settings repository for headless execution; in Kubernetes the editor executor waits for an authenticated loopback snapshot and then polls for changes, retaining its last valid policy if refresh fails; single-host mode retains its local settings-file reader
+- the shared proxy bootstrap also applies UI-managed Node executor proxy settings before installing Undici's proxy dispatcher: APIs use the PostgreSQL settings repository; the editor executor waits for an authenticated loopback snapshot and polls for changes, retaining its last valid policy if refresh fails
 - the API image installs the root workspace graph with the `node-modules` linker and builds the shared Rivet runtime packages from the same monorepo revision before compiling the API, so hosted endpoint execution and editor-side execution use the same Rivet behavior
 
 That means newly activated libraries take effect on the next workflow execution without restarting the API container.
@@ -410,7 +393,7 @@ In the current split, that means:
 - execution-plane API replicas consume the active release for published execution
 - control-plane API replicas can still reconcile managed releases for any local execution they retain, but they do not count toward `Endpoint execution` readiness
 
-In combined local-Docker mode, those responsibilities collapse into the single API container, so it both reconciles managed releases and reports as the sole `Endpoint execution` replica by default.
+The local container stack uses that same split.
 
 If no managed runtime-library set is active, code execution falls back to the dependencies baked into the running image / normal Node resolution.
 
@@ -418,15 +401,12 @@ If no managed runtime-library set is active, code execution falls back to the de
 
 Current persistence rules:
 
-- runtime libraries live outside the container image and survive rebuilds/restarts
-- startup creates missing directories
-- startup migrates the older `active-release` plus `releases/<id>/` layout into the current `current/` layout if needed
-- if `manifest.json` says packages are installed but `current/node_modules` is missing, startup clears the stale manifest state and starts clean
-- in `managed` mode, startup reconciles the local `current/` cache from the active managed release before execution uses it
-- in `managed` mode, job logs and status survive refreshes and API restarts because they are stored in Postgres
-- in `filesystem` mode, finished install/remove jobs are intentionally not re-exposed through `GET /api/runtime-libraries` after the modal session ends; the durable success signal is the installed package set in the manifest/current release
-- in `managed` mode, executor processes run the same reconciliation logic through the bootstrap layer before code execution
-- in `managed` mode, replica-status rows also live in Postgres, so stale rows can survive process restarts until background cleanup or explicit stale-row cleanup removes them
+- authoritative release metadata and job state live in PostgreSQL; package archives live in object storage
+- startup creates and validates rebuildable local cache directories
+- startup reconciles the active release's checked archive before execution uses it; a cache failure never replaces the authoritative release with an empty one
+- job logs and status survive refreshes and API restarts
+- executor processes run the same reconciliation through the bootstrap layer before code execution
+- replica-status rows also live in PostgreSQL; stale rows remain until background or explicit cleanup removes them
 
 ### Managed activation outcome ownership
 
@@ -505,16 +485,11 @@ Integrity rule:
 
 ## UI behavior
 
-After the opt-in [local metadata upgrade](local-metadata-upgrade.md), local
-runtime-library activation and its immutable package archive are authoritative
-in the SQLite catalog, not `manifest.json`. The API validates and reuses the
-current cache or rebuilds it from that archive; the co-located executor obtains its generation/cache path
-and current outbound proxy settings through the authenticated loopback startup
-protocol. Package activation commits the SQL archive pointer before changing
-the cache; a failed cache promotion stays unavailable until repair, never falls
-back to legacy libraries. Conversion/validation forbids library mutations and
-does not modify the retained source. Existing filesystem job UI remains used;
-transient job logs and extracted packages are not business-data authorities.
+The PostgreSQL catalog and immutable object archive are authoritative. The API
+validates its cache or rebuilds it from that archive; the editor executor obtains
+runtime and outbound proxy settings through authenticated loopback. Failed
+preparation does not activate an empty or legacy release. Extracted package
+directories are caches, not an alternative storage backend.
 
 The current wrapper UI exposes a simple single-package workflow:
 
@@ -522,7 +497,6 @@ The current wrapper UI exposes a simple single-package workflow:
 - remove installed packages one at a time
 - cancel a queued or running job from the settings tab
 - show the live job log inline in the settings tab
-- in `filesystem` mode, leaving the tab clears the transient terminal view; reopening it shows the installed libraries list and only resumes job logs/status if another job is still actively running
 - delayed install, remove, cancel, or refresh responses are ignored after the tab unmounts, so they cannot reopen an invisible SSE stream; reopening the tab performs a fresh server reconciliation and reconnects to an active job once
 - while the tab is open, poll `/api/runtime-libraries` every 5 seconds so active job state can recover after a reconnect
 - in `managed` mode, persisted job state can still be rehydrated across refreshes/reopen because the backend stores logs and status durably

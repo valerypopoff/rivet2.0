@@ -95,6 +95,34 @@ const manifest = (version: string) => ({
   activeReleaseId: version,
 });
 
+test('bootstrap cannot use a local release before managed settings initialize', async () => {
+  await withRoot(async (root) => {
+    const legacy = await publishRuntimeLibraryCandidate(root, await candidate(root, 'legacy'), manifest('legacy'));
+    await withBootstrap(
+      root,
+      {
+        query: async () => {
+          throw new Error('Preparation must reject before database access.');
+        },
+      },
+      async () => {
+        const owner = await import(new URL('./runtime-libraries-sync.mjs?storage-retirement', bootstrapManifest).href);
+        try {
+          const prepare = (
+            globalThis as typeof globalThis & {
+              __RIVET_PREPARE_RUNTIME_LIBRARIES__: () => Promise<unknown>;
+            }
+          ).__RIVET_PREPARE_RUNTIME_LIBRARIES__;
+          await assert.rejects(prepare(), /requires initialized PostgreSQL\/S3 settings/);
+          assert.equal(selectRuntimeLibrarySource(root).snapshot!.directory, legacy.snapshot.directory);
+        } finally {
+          await owner.disposeManagedRuntimeLibrariesSync();
+        }
+      },
+    );
+  });
+});
+
 for (const mode of ['API', 'bootstrap'])
   test(`${mode} synchronization replaces a cache whose checksum differs from the published artifact`, async () => {
     await withRoot(async (root) => {

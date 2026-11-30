@@ -1,0 +1,154 @@
+[data-testid='bundle-project-connections-modal--body'] {
+  overflow: hidden;
+}
+.bundle-connections {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 120px);
+}
+.connections-scroll {
+  overflow: auto;
+  min-height: 0;
+  padding: 12px;
+}
+.connections-surface {
+  position: relative;
+  margin: 0 auto;
+}
+.connections-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.connection-cluster {
+  stroke-width: 1;
+}
+.connection-cluster.bundle {
+  fill: #23324744;
+  stroke: #668ab5;
+}
+.connection-cluster.external {
+  fill: #ffffff04;
+  stroke: #656b76;
+  stroke-dasharray: 5 4;
+}
+.connection-group {
+  position: absolute;
+  pointer-events: none;
+}
+.connection-group > h3 {
+  position: absolute;
+  top: 11px;
+  left: 18px;
+  margin: 0;
+  font-size: 13px;
+  color: #a8c5e6;
+}
+.connection-group.external > h3 {
+  color: #babfc8;
+}
+.connection-line {
+  fill: none;
+  stroke: #91a2b5;
+  stroke-width: 1.35;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.connection-line.active {
+  stroke: #8cc3ff;
+  stroke-width: 2.4;
+}
+.connection-line.muted {
+  stroke: #465160;
+  opacity: 0.45;
+}
+.connection-arrow.normal {
+  fill: #91a2b5;
+}
+.connection-arrow.active {
+  fill: #8cc3ff;
+}
+.connection-arrow.muted {
+  fill: #465160;
+  opacity: 0.45;
+}
+.connection-card {
+  position: absolute;
+  pointer-events: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid #646c79;
+  border-radius: 7px;
+  background: #292f39;
+  color: #edf1f6;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.connection-card.member {
+  background: #26364b;
+  border-color: #7898bc;
+}
+.connection-card.active,
+.connection-card:focus-visible {
+  border-color: #8cc3ff;
+  outline: 2px solid #8cc3ff;
+  outline-offset: 1px;
+}
+.connection-card.muted {
+  opacity: 0.4;
+}
+.connection-card:disabled {
+  cursor: default;
+}
+.connection-card strong {
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 15px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.connection-card-path {
+  width: 100%;
+  flex-shrink: 0;
+  color: #b4bfce;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.connection-publication {
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  color: #d1d8e2;
+  background: #404957;
+}
+.connection-publication.published {
+  color: #9ae9ad;
+  background: #254835;
+}
+.connection-publication.unpublished_changes {
+  color: #ffe09a;
+  background: #59482c;
+}
+.connection-publication.unavailable {
+  color: #f6b5b5;
+  background: #57343c;
+}
+.connections-notice {
+  margin: 0;
+  padding: 12px 18px;
+  font-size: 12px;
+  color: #e6c680;
+}

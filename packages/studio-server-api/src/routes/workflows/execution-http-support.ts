@@ -12,7 +12,9 @@ import {
   isManagedCodeRunnerTelemetryEnabled,
   type ManagedCodeRunnerTelemetry,
 } from '../../runtime-libraries/managed-code-runner.js';
-import { type WorkflowExecutionProject, isJsonObjectRecord } from './web-app-execution.js';
+import { type WorkflowExecutionProject } from './web-app-execution.js';
+import { withWorkflowDuration } from './workflow-response.js';
+import { HostedExecutionCapacityError } from '../../hosted-execution/capacity-error.js';
 
 export function sendJsonWithDuration(
   res: Response,
@@ -23,15 +25,7 @@ export function sendJsonWithDuration(
   const durationMs = Math.max(0, Math.round(performance.now() - requestStartedAt));
   res.set('x-duration-ms', String(durationMs));
 
-  if (isJsonObjectRecord(payload) && !Object.prototype.hasOwnProperty.call(payload, 'durationMs')) {
-    res.status(statusCode).json({
-      ...payload,
-      durationMs,
-    });
-    return;
-  }
-
-  res.status(statusCode).json(payload);
+  res.status(statusCode).json(withWorkflowDuration(payload, durationMs));
 }
 
 export function sendWorkflowErrorWithDuration(res: Response, error: unknown, requestStartedAt: number): void {
@@ -40,10 +34,12 @@ export function sendWorkflowErrorWithDuration(res: Response, error: unknown, req
       ? error.status
       : 500;
 
-  if (status >= 500 && !(error instanceof PublishedExecutionAdmissionError)) {
+  const admissionError =
+    error instanceof PublishedExecutionAdmissionError || error instanceof HostedExecutionCapacityError;
+  if (status >= 500 && !admissionError) {
     console.error('Workflow execution failed:', error);
   }
-  if (error instanceof PublishedExecutionAdmissionError) {
+  if (admissionError) {
     res.set('Retry-After', String(error.retryAfterSeconds));
   }
 
@@ -52,7 +48,7 @@ export function sendWorkflowErrorWithDuration(res: Response, error: unknown, req
       ? {
           name: error.name,
           message: error.message,
-          ...(error instanceof PublishedExecutionAdmissionError ? { code: error.code } : {}),
+          ...(admissionError ? { code: error.code } : {}),
         }
       : {
           message: String(error),

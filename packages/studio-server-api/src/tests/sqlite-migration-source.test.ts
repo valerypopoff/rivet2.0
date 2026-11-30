@@ -1,17 +1,18 @@
 // test-style: fixture-read: reads only generated migration fixture files to check read-only export.
+import { loadProjectFromString } from '@valerypopoff/rivet2-node';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { LocalWorkflowCatalog } from '../local-metadata/workflow-catalog.js';
-import { SqliteWorkflowBackend } from '../local-metadata/sqlite-workflow-backend.js';
+import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 import { localMetadataGenerationPaths } from '../local-metadata/serving-selection.js';
 import { localMetadataSourceIdentity } from '../local-metadata/source-identity.js';
 import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
-import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
-import { SqliteMigrationSource } from '../scripts/sqlite-migration-source.js';
+import { LocalWorkflowCatalog } from '../local-metadata/workflow-catalog.js';
+import { createBlankProjectFile } from '../routes/workflows/fs-helpers.js';
 import { collectSourceAppSettings } from '../scripts/migrate-app-settings.js';
+import { SqliteMigrationSource } from '../scripts/sqlite-migration-source.js';
 import { withEnvOverride } from './helpers/workflow-api-harness.js';
 
 test('native migration exports the live SQLite generation, compressed recordings and settings without legacy reads', async () => {
@@ -28,12 +29,6 @@ test('native migration exports the live SQLite generation, compressed recordings
     databasePath: paths.catalogDatabasePath,
     artifactRoot: paths.artifactRoot,
   });
-  const backend = new SqliteWorkflowBackend({
-    databasePath: paths.catalogDatabasePath,
-    artifactRoot: paths.artifactRoot,
-    virtualRoot: roots.workflows,
-    withWrite: (operation) => operation(),
-  });
   const settings = new SqliteAppSettingsBackend({ databasePath: paths.settingsDatabasePath });
   const journal = new LocalMetadataTransitionJournal(path.join(controlRoot, 'transition.sqlite'));
   let source: SqliteMigrationSource | undefined;
@@ -41,27 +36,57 @@ test('native migration exports the live SQLite generation, compressed recordings
     await fs.mkdir(roots.appData, { recursive: true });
     await fs.mkdir(paths.operationalRoot, { recursive: true });
     catalog.initialize();
-    backend.initialize();
     await settings.initialize();
-    const item = await backend.createWorkflowProjectItem('', 'Live project');
+    const contents = createBlankProjectFile('Live project');
+    const id = loadProjectFromString(contents).metadata.id;
+    await catalog.importProject({
+      workflowId: id,
+      relativePath: 'Live project.rivet-project',
+      name: 'Live project',
+      fileName: 'Live project.rivet-project',
+      updatedAt: new Date().toISOString(),
+      contents,
+      datasetsContents: null,
+      endpointName: '',
+      endpointAccess: 'public',
+      endpointStatus: 'unpublished',
+      publicationVersion: '0',
+      publishedEndpointName: '',
+      publishedVersionId: null,
+      lastPublishedAt: null,
+      publishedContents: null,
+      publishedDatasetsContents: null,
+      publishedVersions: [],
+      publishedWebApps: [],
+    });
+    const item = { relativePath: 'Live project.rivet-project' };
     const project = await catalog.readProject(item.relativePath);
     assert.ok(project);
     await withEnvOverride('RIVET_RECORDINGS_COMPRESS', 'gzip', async () => {
-      await catalog.importRecording({
-        recordingId: 'native-run',
-        workflowId: project.workflowId,
-        sourceProjectRelativePath: project.relativePath,
-        sourceProjectName: project.name,
-        createdAt: '2026-10-01T00:00:00.000Z',
-        runKind: 'latest',
-        status: 'succeeded',
-        durationMs: 12,
-        endpointName: '',
-        errorMessage: null,
-        recordingContents: 'recording payload '.repeat(1000),
-        replayProjectContents: project.contents,
-        replayDatasetContents: null,
-      });
+      for (const [recordingId, status] of [
+        ['native-run', 'succeeded'],
+        ['native-failed', 'failed'],
+        ['native-warning', 'suspicious'],
+      ] as const) {
+        await catalog.importRecording({
+          recordingId,
+          workflowId: project.workflowId,
+          sourceProjectRelativePath: project.relativePath,
+          sourceProjectName: project.name,
+          createdAt: '2026-10-01T00:00:00.000Z',
+          runKind: 'latest',
+          status,
+          durationMs: 12,
+          endpointName: '',
+          ...(recordingId === 'native-warning'
+            ? { executionIdentity: { surface: 'subgraph_project' as const, correlationId: 'native-correlation' } }
+            : {}),
+          errorMessage: null,
+          recordingContents: 'recording payload '.repeat(1000),
+          replayProjectContents: project.contents,
+          replayDatasetContents: null,
+        });
+      }
     });
     await catalog.importRuntimeLibraryState({ manifest: { packages: {}, updatedAt: '' }, archive: null });
     await settings.write({
@@ -92,7 +117,7 @@ test('native migration exports the live SQLite generation, compressed recordings
           await assert.rejects(SqliteMigrationSource.open(controlRoot, roots), /acknowledge SOURCE_STOPPED/);
         });
         const inspection = await SqliteMigrationSource.open(controlRoot, roots, { inspection: true });
-        assert.equal(inspection.catalog.readMigrationCounts().recordingBundles, 1);
+        assert.equal(inspection.catalog.readMigrationCounts().recordingBundles, 3);
         await inspection.dispose();
         await assert.rejects(
           SqliteMigrationSource.open(controlRoot, roots, { inspection: true, expectedIdentity: '0'.repeat(64) }),
@@ -134,7 +159,29 @@ test('native migration exports the live SQLite generation, compressed recordings
           await source.workflows.readWorkflowRecordingArtifact('native-run', 'recording'),
           'recording payload '.repeat(1000),
         );
-        assert.equal(source.catalog.listRecordingIds().length, 1);
+        assert.equal(source.catalog.listRecordingIds().length, 3);
+        const firstPage = await source.workflows.listWorkflowRecordingRunsPage({
+          workflowId: project.workflowId,
+          page: 1,
+          pageSize: 2,
+        });
+        const secondPage = await source.workflows.listWorkflowRecordingRunsPage({
+          workflowId: project.workflowId,
+          page: 2,
+          pageSize: 2,
+        });
+        assert.equal(firstPage.totalRuns, 3);
+        assert.equal(firstPage.hasMore, true);
+        assert.equal(firstPage.runs[0]?.executionIdentity?.surface, 'subgraph_project');
+        assert.equal(secondPage.hasMore, false);
+        assert.deepEqual(
+          [...firstPage.runs, ...secondPage.runs].map(({ id, status }) => [id, status]),
+          [
+            ['native-warning', 'suspicious'],
+            ['native-run', 'succeeded'],
+            ['native-failed', 'failed'],
+          ],
+        );
         const rows = await collectSourceAppSettings(roots.appData, undefined, source.settings);
         assert.ok(rows.find((row) => row.key === 'environment variable')?.sourceHash);
         const before = await source.manifest();
@@ -159,7 +206,6 @@ test('native migration exports the live SQLite generation, compressed recordings
   } finally {
     await source?.dispose();
     journal.close();
-    backend.close();
     catalog.close();
     await settings.dispose();
     await fs.rm(root, { recursive: true, force: true });

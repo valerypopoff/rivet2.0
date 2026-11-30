@@ -1,38 +1,31 @@
 // test-style: fixture-read: reads only test-owned manifests and generated ZIP files.
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import fs from 'node:fs/promises';
-import { WriteStream } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
-  loadProjectBundle,
-  serializeProject,
-  SubGraphNodeImpl,
   ReferencedGraphAliasNodeImpl,
+  SubGraphNodeImpl,
   getGraphBoundary,
   listProjectBundleCalls,
+  loadProjectBundle,
+  loadProjectFromString,
+  serializeProject,
   validateProjectBundleCall,
   validateProjectBundleProjects,
-  loadProjectFromString,
-  type GraphId,
-  type ProjectId,
-  type NodePrefabId,
   type DataId,
+  type GraphId,
+  type NodePrefabId,
+  type ProjectId,
 } from '@valerypopoff/rivet2-node';
-import { collectProjectBundle, createSavedBundleSource } from '../routes/workflows/project-bundle.js';
-import {
-  ProjectBundleJobs,
-  getProjectBundleScratchRoot,
-  projectBundleJobs,
-} from '../routes/workflows/project-bundle-jobs.js';
-import { projectBundleFixture, extractProjectBundleFixture } from './helpers/project-bundle-fixture.js';
-import { createFilesystemWorkflowSuiteHarness } from './helpers/workflow-filesystem-suite-harness.js';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { WriteStream } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ProjectBundleJobs, getProjectBundleScratchRoot } from '../routes/workflows/project-bundle-jobs.js';
+import { collectProjectBundle } from '../routes/workflows/project-bundle.js';
+import { extractProjectBundleFixture, projectBundleFixture } from './helpers/project-bundle-fixture.js';
 import { withEnvOverride } from './helpers/workflow-api-harness.js';
-import { getExpectedProxyAuthToken } from '../auth.js';
-import { verifyProjectBundleDownload } from './helpers/project-bundle-download-contract.js';
 
 test('bundle retirement fences new exports and waits for accepted packaging without cancelling it', async () => {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-export-retirement-'));
@@ -1317,164 +1310,5 @@ test('failed start rollback retains directory ownership and recovers after remov
     t.mock.restoreAll();
     await jobs.dispose();
     await fs.rm(temporary, { recursive: true, force: true });
-  }
-});
-
-test('bundle reference details require authentication without requiring mutation intent', async () => {
-  const suite = await createFilesystemWorkflowSuiteHarness();
-  try {
-    await suite.resetAndEnsureWorkflowsRoot();
-    await withEnvOverride('RIVET_KEY', 'bundle-fixture-key-not-a-real-secret', async () => {
-      await suite.withWorkflowApiServer(async (base) => {
-        const bundles = `${base}/bundles`;
-        const references = `${bundles}/${randomUUID()}/external-references`;
-        assert.equal((await fetch(references)).status, 403);
-
-        const headers = { 'x-rivet-proxy-auth': getExpectedProxyAuthToken() };
-        const read = await fetch(references, { headers });
-        assert.equal(read.status, 200);
-        assert.equal(read.headers.get('cache-control'), 'private, no-store');
-        assert.equal(await read.json(), null); // The filesystem has no bundle reference index.
-
-        const rejectedIntents: Record<string, string>[] = [
-          {},
-          { 'X-Rivet-Bundle-Intent': '1', 'Sec-Fetch-Site': 'cross-site' },
-        ];
-        for (const intent of rejectedIntents) {
-          const write = await fetch(`${bundles}/kind`, {
-            method: 'POST',
-            headers: { ...headers, ...intent, 'Content-Type': 'application/json' },
-            body: '{invalid JSON',
-          });
-          assert.equal(write.status, 403);
-        }
-      });
-    });
-  } finally {
-    await suite.cleanupWorkflowSuite();
-  }
-});
-
-test('filesystem saved export HTTP requires auth and supports exact Range/If-Range resumption', async () => {
-  const suite = await createFilesystemWorkflowSuiteHarness();
-  const f = projectBundleFixture();
-  let id: string | undefined;
-  try {
-    await suite.resetAndEnsureWorkflowsRoot();
-    await fs.writeFile(path.join(suite.workflowsRoot, 'root.rivet-project'), f.root.projectContents);
-    await fs.writeFile(path.join(suite.workflowsRoot, 'child.rivet-project'), f.child.projectContents);
-    const captured = await createSavedBundleSource('root.rivet-project', 'live').root();
-    assert.equal(captured.project.metadata.id, f.root.project.metadata.id);
-    const fallback = await collectProjectBundle({
-      source: createSavedBundleSource('root.rivet-project', 'published', 'published'),
-      rootVersion: 'published',
-      signal: new AbortController().signal,
-      writeFile: async () => {},
-      progress() {},
-    });
-    assert.equal(fallback.manifest.versionPolicy, 'published');
-    assert.equal(fallback.manifest.artifacts.length, 2);
-    assert.ok(fallback.manifest.artifacts.every((artifact) => artifact.version === 'latest'));
-    await fallback.verify();
-    await withEnvOverride('RIVET_KEY', 'bundle-fixture-key-not-a-real-secret', async () => {
-      await suite.withWorkflowApiServer(async (base) => {
-        const url = `${base}/project-bundles`;
-        assert.equal(
-          (
-            await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ relativePath: 'root.rivet-project', version: 'live' }),
-            })
-          ).status,
-          403,
-        );
-        const headers = { 'Content-Type': 'application/json', 'x-rivet-proxy-auth': getExpectedProxyAuthToken() };
-        // Rejected admission must happen before JSON parsing or artifact work.
-        for (const rejected of [
-          {},
-          headers,
-          { ...headers, 'X-Rivet-Bundle-Intent': '1', 'Sec-Fetch-Site': 'cross-site' },
-        ]) {
-          assert.equal(
-            (
-              await fetch(`${url}/import`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...rejected },
-                body: '{invalid JSON',
-              })
-            ).status,
-            403,
-          );
-        }
-        const uploadFiles: { path: string; contents: string }[] = [];
-        await collectProjectBundle({
-          source: { ...f.source, versionPolicy: 'latest' },
-          rootVersion: 'latest',
-          signal: new AbortController().signal,
-          progress() {},
-          writeFile: async (path, contents) => {
-            uploadFiles.push({ path, contents });
-          },
-        });
-        const unguarded = await fetch(`${url}/import`, {
-          method: 'POST',
-          headers: { ...headers, 'X-Rivet-Bundle-Intent': '1' },
-          body: JSON.stringify({ folderRelativePath: '', files: uploadFiles }),
-        });
-        assert.equal(unguarded.status, 428);
-        assert.match(await unguarded.text(), /guarded operation is required/);
-        const unsupported = await fetch(`${url}/import`, {
-          method: 'POST',
-          headers: { ...headers, 'X-Rivet-Bundle-Intent': '1' },
-          body: JSON.stringify({
-            folderRelativePath: '',
-            files: uploadFiles,
-            mutation: {
-              operationId: randomUUID(),
-              expiresAt: new Date(Date.now() + 60000).toISOString(),
-              expectedDestinationId: null,
-            },
-          }),
-        });
-        assert.equal(unsupported.status, 409);
-        assert.match(await unsupported.text(), /requires managed storage/);
-        const started = await fetch(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ relativePath: 'root.rivet-project', version: 'live' }),
-        });
-        assert.equal(started.status, 202);
-        id = ((await started.json()) as { id: string }).id;
-        let status = await projectBundleJobs.status(id);
-        for (let attempt = 0; attempt < 200 && ['collecting', 'packaging'].includes(status.phase); attempt++) {
-          await delay(10);
-          status = await projectBundleJobs.status(id);
-        }
-        assert.equal(status.phase, 'ready', JSON.stringify(status));
-        const full = await fetch(`${url}/${id}/download`, { headers });
-        assert.equal(full.status, 200);
-        const bytes = Buffer.from(await full.arrayBuffer()),
-          etag = full.headers.get('etag')!;
-        const range = await fetch(`${url}/${id}/download`, {
-          headers: { ...headers, Range: 'bytes=0-31', 'If-Range': etag },
-        });
-        assert.equal(range.status, 206);
-        assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(0, 32));
-        assert.equal(range.headers.get('content-range'), `bytes 0-31/${bytes.length}`);
-        const stale = await fetch(`${url}/${id}/download`, {
-          headers: { ...headers, Range: 'bytes=0-31', 'If-Range': '"old"' },
-        });
-        assert.equal(stale.status, 200);
-        await stale.arrayBuffer();
-        assert.equal((await fetch(`${url}/${id}/download`)).status, 403);
-      });
-      await suite.withHostedProjectApiServer(async (urls) => {
-        await verifyProjectBundleDownload({ ...urls, headers: { 'x-rivet-proxy-auth': getExpectedProxyAuthToken() } });
-      });
-    });
-  } finally {
-    if (id) await projectBundleJobs.cancel(id);
-    await suite.cleanupWorkflowSuite();
   }
 });

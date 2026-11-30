@@ -4,6 +4,11 @@ ARG TARGETARCH
 COPY deploy/studio-server/images/lib/rebuild-esbuild.sh /rebuild-esbuild.sh
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build sh /rebuild-esbuild.sh "$TARGETARCH" runtime
 
+FROM node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS execution-owner-build
+RUN apk add --no-cache gcc musl-dev
+COPY packages/studio-server-api/src/hosted-execution/native/execution-owner.c /execution-owner.c
+RUN cc -std=c11 -O2 -Wall -Wextra -Werror /execution-owner.c -o /execution-owner
+
 FROM node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS dependencies
 
 ARG HTTP_PROXY
@@ -120,7 +125,7 @@ ENV https_proxy=$https_proxy
 ENV all_proxy=$all_proxy
 ENV no_proxy=$no_proxy
 
-RUN apk add --no-cache 'git>=2.54.1-r0' 'git-init-template>=2.54.1-r0' 'libexpat>=2.10.0-r0' && \
+RUN apk add --no-cache 'git>=2.54.1-r0' 'git-init-template>=2.54.1-r0' 'libexpat>=2.10.0-r0' tini && \
     npm install -g npm@11.21.1 pnpm@10.34.8 && \
     npm install --prefix /tmp/rivet-npm-security --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact undici@6.29.1 && \
     rm -rf /usr/local/lib/node_modules/npm/node_modules/undici && \
@@ -135,6 +140,7 @@ RUN apk add --no-cache 'git>=2.54.1-r0' 'git-init-template>=2.54.1-r0' 'libexpat
 
 WORKDIR /app/packages/studio-server-api
 
+COPY --from=execution-owner-build --chown=10001:10001 /execution-owner /opt/rivet/hosted-execution-owner
 COPY --link --from=runtime-dependencies --chown=10001:10001 / /
 COPY --from=builder --chown=10001:10001 /runtime/packages /app/packages
 COPY --from=builder --chown=10001:10001 /app/packages/studio-server-executor/dist/executor-bundle.cjs /app/executor-bundle.cjs
@@ -147,8 +153,6 @@ COPY --chown=10001:10001 deploy/studio-server/images/api/backend-retirement.mjs 
 COPY --chown=10001:10001 deploy/studio-server/images/api/housekeeping-supervisor.mjs deploy/studio-server/images/api/maintenance-lock.mjs deploy/studio-server/images/api/maintenance-lock-inherit.mjs /opt/rivet/
 COPY --chown=10001:10001 deploy/studio-server/images/api/retire-backend.mjs /opt/rivet/retire-backend.mjs
 COPY --chown=10001:10001 deploy/studio-server/images/api/prestop-backend.mjs /opt/rivet/prestop-backend.mjs
-COPY --chown=10001:10001 deploy/studio-server/images/api/local-upgrade-ui.mjs /opt/rivet/local-upgrade-ui.mjs
-COPY --chown=10001:10001 deploy/studio-server/images/api/local-metadata-owner-lease.mjs /opt/rivet/local-metadata-owner-lease.mjs
 COPY --from=builder --chown=10001:10001 /runtime/autoscaler /app/packages/studio-server-api/autoscaler
 
 RUN chmod +x /opt/rivet/lib/load-env.sh /opt/rivet/api-entrypoint.sh /opt/rivet/executor-entrypoint.sh
@@ -170,4 +174,5 @@ USER 10001:10001
 RUN --mount=type=bind,source=deploy/studio-server/images/lib/verify-runtime-dependencies.mjs,target=/tmp/verify-runtime-dependencies.mjs,readonly \
     node /tmp/verify-runtime-dependencies.mjs npm pnpm --native-only
 
-ENTRYPOINT ["/opt/rivet/api-entrypoint.sh"]
+# Reap orphan descendants without sending the retirement signal past the API.
+ENTRYPOINT ["/sbin/tini", "-s", "--", "/opt/rivet/api-entrypoint.sh"]

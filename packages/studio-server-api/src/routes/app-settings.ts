@@ -1,12 +1,6 @@
 import { Router, type Request, type Response } from 'express';
-import {
-  publishedExecutionSettingsRepository,
-  readPublishedExecutionSettings,
-  writePublishedExecutionSettings,
-} from '../published-execution-settings.js';
-import { requireVmMigrationOperatorAuth } from '../middleware/auth.js';
-import { registerLocalUpgradeHttpRoutes } from './local-upgrade-http.js';
 import type { RuntimeLimitSettingsDraft, ServerUiSession } from '../../../studio-server-shared/app-settings-types.js';
+import { getVerifiedClientAddress, isTrustedClientRequest } from '../auth.js';
 import {
   deploymentStorageSettingsRepository,
   readDeploymentStorageSettings,
@@ -23,6 +17,7 @@ import {
   readExecutorUrlOverrideSettings,
   writeExecutorUrlOverrideSettings,
 } from '../executor-url-override-settings.js';
+import { createControlPlaneJsonBodyParser } from '../middleware/body-parsers.js';
 import {
   nodeExecutorProxySettingsRepository,
   readNodeExecutorProxySettings,
@@ -36,34 +31,36 @@ import {
   writeWebAppRouteSettings,
 } from '../public-route-settings.js';
 import {
-  runtimeLimitSettingsRepository,
+  publishedExecutionSettingsRepository,
+  readPublishedExecutionSettings,
+  writePublishedExecutionSettings,
+} from '../published-execution-settings.js';
+import {
   readRuntimeLimitSettings,
+  runtimeLimitSettingsRepository,
   writeRuntimeLimitSettings,
 } from '../runtime-limit-settings.js';
+import { getServerUiAuthMode, isServerUiOAuthSessionAllowed, readServerUiOAuthSession } from '../server-ui-auth.js';
 import {
-  trustedClientSettingsRepository,
   readTrustedClientSettings,
+  trustedClientSettingsRepository,
   writeTrustedClientSettings,
 } from '../trusted-client-settings.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { createHttpError } from '../utils/httpError.js';
 import {
-  webAppAuthSettingsRepository,
   readWebAppAuthSettings,
+  webAppAuthSettingsRepository,
   writeWebAppAuthSettings,
 } from '../web-app-auth-settings.js';
 import {
-  workflowEndpointAuthSettingsRepository,
   readWorkflowEndpointAuthSettings,
+  workflowEndpointAuthSettingsRepository,
   writeWorkflowEndpointAuthSettings,
 } from '../workflow-endpoint-auth-settings.js';
-import { createHttpError } from '../utils/httpError.js';
-import { getVerifiedClientAddress, isTrustedClientRequest } from '../auth.js';
-import { getServerUiAuthMode, isServerUiOAuthSessionAllowed, readServerUiOAuthSession } from '../server-ui-auth.js';
-import { asyncHandler } from '../utils/asyncHandler.js';
-import { createControlPlaneJsonBodyParser, createJsonBodyParser } from '../middleware/body-parsers.js';
-import { registerVmMigrationHttpRoutes } from './vm-migration-http.js';
 import {
-  runRecordingsSettingsRepository,
   readRunRecordingsSettings,
+  runRecordingsSettingsRepository,
   writeRunRecordingsSettings,
 } from './workflows/recordings-config.js';
 
@@ -71,10 +68,6 @@ export { readNodeExecutorProxySettings, writeNodeExecutorProxySettings } from '.
 export { readRunRecordingsSettings, writeRunRecordingsSettings } from './workflows/recordings-config.js';
 
 export const appSettingsRouter = Router();
-const migrationJsonBody = createJsonBodyParser(() => 16 * 1024);
-// Ownership choices can include many history entries; still keep admission bounded.
-const localPreparationJsonBody = createJsonBodyParser(() => 1024 * 1024);
-appSettingsRouter.use('/vm-migration', requireVmMigrationOperatorAuth);
 appSettingsRouter.get('/server-ui-session', (req, res) => {
   const mode = getServerUiAuthMode();
   const session = mode === 'oauth' ? readServerUiOAuthSession(req) : null;
@@ -83,8 +76,6 @@ appSettingsRouter.get('/server-ui-session', (req, res) => {
     email: session && isServerUiOAuthSessionAllowed(session) ? session.email : null,
   } satisfies ServerUiSession);
 });
-registerLocalUpgradeHttpRoutes(appSettingsRouter, { migrationJsonBody, localPreparationJsonBody });
-registerVmMigrationHttpRoutes(appSettingsRouter, migrationJsonBody);
 appSettingsRouter.get('/trusted-clients/current-request', (req, res) => {
   res.set('Cache-Control', 'no-store').json({
     clientAddress: getVerifiedClientAddress(req),

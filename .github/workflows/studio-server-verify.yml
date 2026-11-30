@@ -134,13 +134,23 @@ jobs:
           # remain at packages/<name>/dist.
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Run API test shard
         run: node deploy/studio-server/scripts/run-api-tests.mjs --shard-index ${{ matrix.shard }} --shard-count 4
         env:
           # Rehearsal subprocesses consume this verified same-commit tsc build,
           # avoiding hundreds of repeated source transformations across restarts.
           RIVET_API_TEST_RUNTIME: prebuilt
+      - name: Verify hosted process execution contracts
+        if: matrix.shard == 0
+        run: |
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/qualification-analysis.js --self-test
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/candidate-contracts.js
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/candidate-web-apps.js
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/endpoint-pilot.js --production
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/parent-loss.js --detached
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "API tests ${{ matrix.label }}/4"
@@ -169,7 +179,9 @@ jobs:
           # See the API shard restore above: preserve package-defined export paths.
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Run pure web tests
         run: yarn studio-server:verify:web-pure
       - name: Verify hosted executor Subgraph loader
@@ -228,7 +240,9 @@ jobs:
           name: studio-server-build-${{ github.sha }}
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Prepare browser runtime
         id: browser-runtime
         timeout-minutes: 4
@@ -266,6 +280,7 @@ jobs:
           PLAYWRIGHT_HEADLESS: 1
           PLAYWRIGHT_SLOW_MO: 0
           RIVET_EDITOR_TEST_SHARD: ${{ matrix.shard }}
+          RIVET_API_TEST_RUNTIME: prebuilt
         run: yarn studio-server:ui:ci
       - name: Upload Playwright failure artifacts
         if: ${{ !cancelled() }}
@@ -405,7 +420,9 @@ jobs:
           # See the API shard restore above: preserve package-defined export paths.
           path: packages
       - name: Verify restored compiled workspace dependencies
-        run: yarn check:compiled-workspace-exports
+        run: |
+          node deploy/studio-server/scripts/build-execution-owner.mjs --restore
+          yarn check:compiled-workspace-exports
       - name: Set Up Kubernetes Tools
         if: matrix.lane == 'deployment'
         run: yarn studio-server:setup:k8s-tools
@@ -415,12 +432,17 @@ jobs:
       - name: Verify incoming references and resumable backfill on PostgreSQL
         if: matrix.lane == 'managed'
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:references-managed
+      - name: Verify managed-only project, endpoint and recording storage
+        if: matrix.lane == 'managed'
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:storage-managed
       - name: Verify frozen endpoint publication and restore
         if: matrix.lane == 'managed'
         timeout-minutes: 4
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:endpoint-releases-managed
       - name: Verify async endpoint completion with managed storage
         if: matrix.lane == 'managed'
+        env:
+          RIVET_API_TEST_RUNTIME: prebuilt
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:async-managed
       - name: Verify managed scheduler claims and safe schedule import
         if: matrix.lane == 'managed'

@@ -7,7 +7,7 @@ import { copyTextToClipboard } from './copyTextToClipboard';
 import { buildPublishedRoute, getPublishedEndpoint, getPublishedRouteLabel } from './publishedItems';
 import { fetchWorkflowProjectWebApps } from './workflowApi';
 import { useWorkflowPublicationReferences, WorkflowPublicationStatusText } from './WorkflowPublicationReferences';
-import { getWorkflowProjectSummaryStatus } from './workflowProjectPublicationStatus';
+import { getWorkflowProjectSummaryStatus, getWorkflowReferenceProjectId } from './workflowProjectPublicationStatus';
 import type { HostedRouteConfig, WorkflowProjectItem, WorkflowProjectWebAppSummary } from './types';
 
 type WorkflowProjectSummaryProps = {
@@ -89,6 +89,10 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
   const showWebAppPlaceholder = hasPublishedWebApps && !currentWebApps?.webApps;
   const endpoint = getPublishedEndpoint(project, routeConfig, references ?? undefined);
   const status = getWorkflowProjectSummaryStatus(project, references);
+  const referenceProjectId = getWorkflowReferenceProjectId(project);
+  const contributionCount = references?.callersByDependency.get(referenceProjectId)?.size ?? 0;
+  const referencedProjectCount = references?.savedReferencesByProject.get(referenceProjectId)?.projects.length ?? 0;
+  const hasRoutes = !!endpoint || publishedWebApps.length > 0 || showWebAppPlaceholder;
 
   const copyEndpoint = async () => {
     if (!endpoint) return;
@@ -119,19 +123,14 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
         </button>
         <span id={statusId} className="project-summary-status-text">
           <WorkflowPublicationStatusText project={project} status={status} onOpenReferences={onCloseMenu} />
+          {status.secondaryContribution ? ` and ${status.secondaryContribution.label.toLowerCase()}` : null}
         </span>
       </div>
       <div className="active-project-details">
-        {status.secondaryContribution ? (
-          <div className="project-summary-contribution-note">
-            <span className={`reference-project-marker ${status.secondaryContribution.status}`} aria-hidden="true" />
-            {status.secondaryContribution.label}
-          </div>
-        ) : null}
         <div className="active-project-name-row" title={project.name}>
           <span className="active-project-name">{project.name}</span>
         </div>
-        {endpoint || publishedWebApps.length > 0 || showWebAppPlaceholder ? (
+        {hasRoutes ? (
           <div className="active-project-status-list">
             {endpoint ? (
               <button
@@ -176,6 +175,40 @@ export const WorkflowProjectSummary: FC<WorkflowProjectSummaryProps> = ({
                 <span className="active-project-status-text">{currentWebApps ? 'Unavailable' : '...'}</span>
               </div>
             ) : null}
+          </div>
+        ) : null}
+        {contributionCount > 0 || referencedProjectCount > 0 ? (
+          <div className="project-summary-relationship-links">
+            {contributionCount > 0 && (
+              <button
+                type="button"
+                className="active-project-link project-summary-contributors-link"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  references?.open({ projectId: referenceProjectId, view: 'contributes' });
+                  onCloseMenu();
+                }}
+              >
+                <span className="project-summary-route-text">
+                  Contributes to {contributionCount} project{contributionCount === 1 ? '' : 's'}
+                </span>
+              </button>
+            )}
+            {referencedProjectCount > 0 && (
+              <button
+                type="button"
+                className="active-project-link project-summary-references-link"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  references?.open({ projectId: referenceProjectId, view: 'references' });
+                  onCloseMenu();
+                }}
+              >
+                <span className="project-summary-route-text">
+                  References {referencedProjectCount} project{referencedProjectCount === 1 ? '' : 's'}
+                </span>
+              </button>
+            )}
           </div>
         ) : null}
         {status.notice ? <div className="project-summary-notice">{status.notice}</div> : null}

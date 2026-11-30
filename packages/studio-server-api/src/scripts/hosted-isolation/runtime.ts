@@ -11,6 +11,8 @@ import {
 } from '@valerypopoff/rivet2-node';
 import { ManagedCodeRunner } from '../../runtime-libraries/managed-code-runner.js';
 import { createHostedRuntimeOptions } from '../../routes/workflows/hosted-runtime-policy.js';
+import { getWorkflowExecutionRecorderOptions } from '../../routes/workflows/recordings-config.js';
+import { recordingMemory } from '../../routes/workflows/recording-memory.js';
 import {
   ExecutionSession,
   getExecutionOutputStatus,
@@ -40,6 +42,7 @@ export async function runPrototypeRoot(
   storedValueStore?: RivetStoredValueStore,
 ): Promise<PrototypeResult> {
   signal.throwIfAborted();
+  definition = request.endpoint?.definition ?? definition;
   const executionEnvironment = request.executionEnvironment ?? definition.executionEnvironment;
   const inputs = request.inputJson
     ? { input: { type: 'any' as const, value: JSON.parse(Buffer.from(request.inputJson).toString()) as unknown } }
@@ -52,11 +55,12 @@ export async function runPrototypeRoot(
       getProfileHealth: async () => undefined,
     },
   );
-  // The benchmark has no managed libraries or live storage. Both modes use the
-  // same lazy fixture preparation instead of accidentally contacting production.
+  // The original microbenchmarks use immutable fixture services. The endpoint
+  // pilot instead exercises real managed-library preparation in an owned local
+  // installation, while settings and publication selection remain parent-owned.
   runtime.codeRunner = new ManagedCodeRunner(definition.runtimeLibrariesRoot, {
     executionEnvironment,
-    prepareRuntimeLibraries: async () => null,
+    ...(request.endpoint ? {} : { prepareRuntimeLibraries: async () => null }),
   });
   runtime.storedValueStore = storedValueStore;
   const started = performance.now();
@@ -102,6 +106,8 @@ export async function runPrototypeRoot(
         if (recorder && !prepared.processor.isRunning) result.recording = recorder.serialize();
       } catch (error) {
         result.captureError = prototypeFailure(error);
+      } finally {
+        if (recorder) recordingMemory.discard(recorder);
       }
       unsubscribe?.();
       prepared.dispose();
@@ -119,7 +125,14 @@ export async function runPrototypeRoot(
     returnWhenGraphOutputsReady: true,
   });
   observe(processor.processor);
-  const session = new ExecutionSession(processor, { recording: request.recording ?? false });
+  const session = new ExecutionSession(processor, {
+    recording: request.recording ?? false,
+    ...(request.endpoint
+      ? {
+          recorderOptions: { ...getWorkflowExecutionRecorderOptions(), ...request.endpoint.recorderOptions },
+        }
+      : {}),
+  });
   try {
     signal.throwIfAborted();
     emit({ kind: 'started' });
@@ -135,7 +148,13 @@ export async function runPrototypeRoot(
       if (snapshot.recorder) result.recording = snapshot.recorder.serialize();
     } catch (error) {
       result.captureError = prototypeFailure(error);
+    } finally {
+      // The parent owns the serialized capture now. Reusing this executor must
+      // not retain a child-side capture reservation from the preceding root.
+      if (snapshot.recorder) recordingMemory.discard(snapshot.recorder);
     }
+    if (request.endpoint && recordingMemory.snapshot().captures !== 0)
+      throw new Error('Endpoint pilot retained a settled recording capture.');
     return result;
   } finally {
     unsubscribe?.();

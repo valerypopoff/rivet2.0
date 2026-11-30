@@ -1,52 +1,52 @@
-import type { IncomingMessage } from 'node:http';
 import type {
   ExecutionRecorder,
   RivetWebAppProcessorOptions,
-  UiGraphActionComponent,
   UiGraph,
+  UiGraphActionComponent,
 } from '@valerypopoff/rivet2-node';
+import type { IncomingMessage } from 'node:http';
 
-import {
-  isLatestWorkflowRemoteDebuggerEnabled,
-  maybeGetLatestWorkflowRemoteDebugger,
-} from '../../latestWorkflowRemoteDebugger.js';
-import { createHttpError } from '../../utils/httpError.js';
-import { getLatestWebAppsBasePath, getPublishedWebAppsBasePath } from '../../workflowEndpointPaths.js';
-import { normalizeStoredEndpointName } from './endpoint-names.js';
-import { type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
-import { isTrustedProxyRequest, isTrustedClientRequest } from '../../auth.js';
-import { getRequestCorrelationId, RIVET_CORRELATION_HEADER } from '../../request-correlation.js';
-import { isServerUiAuthRequestAllowed } from '../../server-ui-auth.js';
-import {
-  getWebAppOAuthSessionOwnerKey,
-  getWebAppAuthMode,
-  isWebAppOAuthSessionAllowed,
-  readWebAppOAuthSession,
-} from '../../web-app-oauth.js';
-import { enqueueWorkflowExecutionRecordingPersistence } from './recordings.js';
-import { getWorkflowRecordingCreatedAt } from '../../../../studio-server-shared/workflow-recording-time.js';
 import type { RunEvidenceHandle } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
-import { unavailableRunEvidence } from './run-evidence.js';
-import { recordingMemory, isRecordingMemoryCapacityError } from './recording-memory.js';
-import { deferEvidenceWork } from './recording-evidence-work.js';
-import { trackLLMProfileHealthRecordingOutcome } from '../../llm-profile-health/recording-outcomes.js';
-import {
-  getLLMProfileHealthStore,
-  persistWorkflowExecutionRecordingWithBackend,
-  resolveLatestWebAppExecutionProject as resolveLatestWebAppExecutionProjectWithBackend,
-  type resolvePublishedExecutionProject,
-  resolvePublishedWebAppExecutionProject as resolvePublishedWebAppExecutionProjectWithBackend,
-  resolveWebAppAccessPolicy,
-  type WebAppAccessPolicy,
-} from './storage-backend.js';
-import { isWorkflowRecordingEnabled, shouldSnapshotWorkflowRecordingDatasets } from './recordings-config.js';
-import { reportRecordingFailure, type RecordingDiagnosticContext } from './recording-diagnostics.js';
+import { getWorkflowRecordingCreatedAt } from '../../../../studio-server-shared/workflow-recording-time.js';
 import type {
   WorkflowRecordingExecutionIdentity,
   WorkflowRunCost,
 } from '../../../../studio-server-shared/workflow-recording-types.js';
-import { createServingRuntimeOptions } from './hosted-processor.js';
+import { isTrustedClientRequest, isTrustedProxyRequest } from '../../auth.js';
+import {
+  isLatestWorkflowRemoteDebuggerEnabled,
+  maybeGetLatestWorkflowRemoteDebugger,
+} from '../../latestWorkflowRemoteDebugger.js';
+import { trackLLMProfileHealthRecordingOutcome } from '../../llm-profile-health/recording-outcomes.js';
+import { getRequestCorrelationId, RIVET_CORRELATION_HEADER } from '../../request-correlation.js';
+import { type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
+import { isServerUiAuthRequestAllowed } from '../../server-ui-auth.js';
+import { createHttpError } from '../../utils/httpError.js';
+import {
+  getWebAppAuthMode,
+  getWebAppOAuthSessionOwnerKey,
+  isWebAppOAuthSessionAllowed,
+  readWebAppOAuthSession,
+} from '../../web-app-oauth.js';
+import { getLatestWebAppsBasePath, getPublishedWebAppsBasePath } from '../../workflowEndpointPaths.js';
+import { normalizeStoredEndpointName } from './endpoint-names.js';
 import { getExecutionErrorMessage, getExecutionOutputStatus } from './execution-session.js';
+import { createServingRuntimeOptions } from './hosted-processor.js';
+import { reportRecordingFailure, type RecordingDiagnosticContext } from './recording-diagnostics.js';
+import { deferEvidenceWork } from './recording-evidence-work.js';
+import { EncodedRecordingCapture, isRecordingMemoryCapacityError, recordingMemory } from './recording-memory.js';
+import { enqueueWorkflowExecutionRecordingPersistence } from './recording-persistence.js';
+import { isWorkflowRecordingEnabled, shouldSnapshotWorkflowRecordingDatasets } from './recordings-config.js';
+import { unavailableRunEvidence } from './run-evidence.js';
+import {
+  getLLMProfileHealthStore,
+  persistWorkflowExecutionRecordingWithBackend,
+  resolveLatestWebAppExecutionProject as resolveLatestWebAppExecutionProjectWithBackend,
+  resolvePublishedWebAppExecutionProject as resolvePublishedWebAppExecutionProjectWithBackend,
+  resolveWebAppAccessPolicy,
+  type resolvePublishedExecutionProject,
+  type WebAppAccessPolicy,
+} from './storage-backend.js';
 // Shared execution preparation and policy; importing this module registers no HTTP routes.
 
 const WEB_APP_ACTION_PREFLIGHT_TIMEOUT_MS = 15_000;
@@ -219,6 +219,7 @@ export type WorkflowExecutionRecordingSnapshot = {
   evidenceCompletion?: Promise<void>;
   createdAt?: string;
   recorder: ExecutionRecorder | null;
+  encodedRecording?: EncodedRecordingCapture;
   status: 'succeeded' | 'failed' | 'suspicious';
   durationMs: number;
   cost?: WorkflowRunCost;
@@ -456,7 +457,7 @@ export function enqueueExecutionRecording(
   },
 ): void {
   const { project, attachedData, datasetProvider, projectVirtualPath } = executionProject;
-  const recorder = recording.recorder;
+  const recorder = recording.encodedRecording ?? recording.recorder;
   // Do not retain the caller's larger session result (outputs/failure/processor).
   const { evidenceHandle, evidenceCompletion, status, durationMs, cost, errorMessage } = recording;
 
@@ -476,7 +477,9 @@ export function enqueueExecutionRecording(
     return;
   }
 
-  const createdAt = recording.createdAt ?? getWorkflowRecordingCreatedAt(recorder.events);
+  const createdAt =
+    recording.createdAt ??
+    (recorder instanceof EncodedRecordingCapture ? recorder.createdAt : getWorkflowRecordingCreatedAt(recorder.events));
   const diagnostic: RecordingDiagnosticContext = {
     projectId: project.metadata.id,
     graphId: options.executionIdentity?.graphId,
@@ -556,7 +559,7 @@ export function enqueueExecutionRecording(
 
 export function enqueueWebAppActionRecording(
   executionProject: WorkflowExecutionProject,
-  recorder: ExecutionRecorder | null,
+  recorder: ExecutionRecorder | EncodedRecordingCapture | null,
   durationMs: number,
   status: 'succeeded' | 'failed' | 'suspicious',
   errorMessage: string | undefined,
@@ -572,7 +575,8 @@ export function enqueueWebAppActionRecording(
   enqueueExecutionRecording(
     executionProject,
     {
-      recorder,
+      recorder: recorder instanceof EncodedRecordingCapture ? null : recorder,
+      ...(recorder instanceof EncodedRecordingCapture ? { encodedRecording: recorder } : {}),
       durationMs,
       status,
       errorMessage,

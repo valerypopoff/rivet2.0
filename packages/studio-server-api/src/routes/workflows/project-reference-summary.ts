@@ -3,7 +3,7 @@ import {
   listProjectGraphCallSites,
   type Project,
   type ProjectGraphCallSite,
-} from '@valerypopoff/rivet2-core';
+} from '@valerypopoff/rivet2-core/project-references';
 
 export const PROJECT_REFERENCE_SUMMARY_VERSION = 1;
 export type ProjectReferenceTarget = { projectId: string; version: ProjectGraphCallSite['targetVersion'] };

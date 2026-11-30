@@ -1,6 +1,6 @@
 import Button from '@atlaskit/button';
 import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getWorkflowReleaseSelectorLabel } from '../../studio-server-shared/workflow-types';
 import type {
   WorkflowBundleReferenceDetails,
@@ -10,15 +10,43 @@ import type {
   WorkflowReleaseDependencyStatus,
 } from '../../studio-server-shared/workflow-types';
 import { fetchWorkflowBundleReferenceDetails, fetchWorkflowReferenceOverview } from './workflowApi';
+import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
+import { useWorkflowReferenceRecovery } from './useWorkflowReferenceRecovery';
+import { WorkflowReferenceDiagnostics } from './WorkflowReferenceDiagnostics';
+import { overlayRecoveredReferences, type ReferenceRecoveryCache } from './workflowReferenceRecovery';
 import {
   buildWorkflowPublicationReferences,
   getWorkflowReferenceProjectId,
+  hasSavedWorkflowDependencyChanges,
   type WorkflowProjectSummaryStatus,
 } from './workflowProjectPublicationStatus';
 
 const projectPath = (value: string) => value.replace(/\.rivet-project$/i, '');
-type ReferenceDialog = { bundle: WorkflowFolderItem } | { callerId: string };
+const EMPTY_RECOVERY_CACHE: ReferenceRecoveryCache = new Map();
+const NO_REFRESH = () => {};
+type ReferenceDialog =
+  | { bundle: WorkflowFolderItem }
+  | { callerId: string; endpointOnly?: boolean }
+  | { projectId: string; view: 'contributes' | 'references' };
 type ReferenceTarget = Pick<WorkflowReleaseDependencyStatus, 'projectId' | 'name' | 'relativePath'>;
+
+function groupReferencesByBundle<T extends ReferenceTarget>(
+  projects: readonly T[],
+  sourceBundleId: WorkflowProjectItem['bundleId'],
+  byId: ReadonlyMap<string, WorkflowProjectItem>,
+) {
+  const inBundle: T[] = [];
+  const external: T[] = [];
+  for (const project of projects) {
+    const sameBundle = sourceBundleId && byId.get(project.projectId)?.bundleId === sourceBundleId;
+    (sameBundle ? inBundle : external).push(project);
+  }
+  return [
+    { title: 'In the same bundle', projects: inBundle },
+    { title: 'External references', projects: external },
+  ].filter((group) => group.projects.length > 0);
+}
+
 type BundleReferenceSource = {
   name: string;
   savedAt: string;
@@ -50,6 +78,9 @@ function groupBundleReferences(projects: WorkflowBundleReferenceDetails['project
 
 type ReferenceUI = ReturnType<typeof buildWorkflowPublicationReferences> & {
   checking: boolean;
+  overview?: WorkflowReferenceOverview | null;
+  recoveryCache: ReferenceRecoveryCache;
+  refresh(): void;
   open(dialog: ReferenceDialog): void;
 };
 
@@ -57,31 +88,66 @@ export const WorkflowPublicationReferenceContext = createContext<ReferenceUI | n
 export const useWorkflowPublicationReferences = () => useContext(WorkflowPublicationReferenceContext);
 
 export function useWorkflowReferenceOverview(projects: WorkflowProjectItem[], treeGeneration: unknown) {
-  const [response, setResponse] = useState<{ generation: unknown; overview?: WorkflowReferenceOverview | null }>();
+  const [reload, setReload] = useState(0);
+  const refresh = useCallback(() => setReload((n) => n + 1), []);
+  const recoveryCache = useRef<ReferenceRecoveryCache>(new Map()).current;
+  const [response, setResponse] = useState<{
+    generation: unknown;
+    reload: number;
+    failed?: boolean;
+    overview?: WorkflowReferenceOverview | null;
+  }>();
   const [dialog, setDialog] = useState<ReferenceDialog | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     void fetchWorkflowReferenceOverview(controller.signal).then(
       (overview) => {
-        if (!controller.signal.aborted) setResponse({ generation: treeGeneration, overview });
+        if (!controller.signal.aborted) setResponse({ generation: treeGeneration, reload, overview });
       },
       () => {
-        if (!controller.signal.aborted) setResponse({ generation: treeGeneration });
+        if (!controller.signal.aborted)
+          setResponse((previous) => ({
+            generation: treeGeneration,
+            reload,
+            failed: true,
+            overview: previous?.overview,
+          }));
       },
     );
     return () => controller.abort();
-  }, [treeGeneration]);
+  }, [treeGeneration, reload]);
   // Keep accepted reference indicators visible while a background read replaces them.
   const overview = response?.overview;
-  const checking = response?.generation !== treeGeneration;
-  const incomplete = !checking && (overview === undefined || overview?.complete === false);
+  const displayOverview = useMemo(
+    () =>
+      response?.failed && overview
+        ? {
+            ...overview,
+            complete: false,
+            publicationsComplete: false,
+            endpoints: overview.endpoints.map((entry) => ({
+              ...entry,
+              coverage: 'project-only' as const,
+              referenceCoverage: 'project-only' as const,
+              canCaptureRelease: false,
+            })),
+            webApps: overview.webApps?.map((entry) => ({ ...entry, coverage: 'project-only' as const })),
+          }
+        : overview,
+    [overview, response?.failed],
+  );
+  const checking = response?.generation !== treeGeneration || response?.reload !== reload;
+  const incomplete = !checking && (response?.failed || overview === undefined || overview?.complete === false);
   const value = useMemo<ReferenceUI>(
     () => ({
-      ...buildWorkflowPublicationReferences(projects, overview, incomplete),
+      ...buildWorkflowPublicationReferences(projects, displayOverview, incomplete),
       checking,
+      overview: response?.failed ? undefined : overview,
+      refresh,
+      recoveryCache,
       open: setDialog,
     }),
-    [projects, overview, checking, incomplete],
+    [projects, overview, displayOverview, checking, incomplete, refresh, recoveryCache, response?.failed],
   );
   return { value, dialog, close: () => setDialog(null) };
 }
@@ -90,10 +156,12 @@ export function WorkflowPublicationStatusText({
   project,
   status,
   onOpenReferences,
+  endpointOnly = false,
 }: {
   project: WorkflowProjectItem;
   status: WorkflowProjectSummaryStatus;
   onOpenReferences?: () => void;
+  endpointOnly?: boolean;
 }) {
   const context = useWorkflowPublicationReferences();
   const id = getWorkflowReferenceProjectId(project);
@@ -105,7 +173,7 @@ export function WorkflowPublicationStatusText({
         aria-haspopup="dialog"
         title="Changes in referenced projects"
         onClick={() => {
-          context.open({ callerId: id });
+          context.open({ callerId: id, endpointOnly });
           onOpenReferences?.();
         }}
       >
@@ -116,7 +184,8 @@ export function WorkflowPublicationStatusText({
     );
   // Unavailable dependencies still need diagnostics even though they are not
   // counted as confirmed changes in the normal reference-count label.
-  const unavailableOnly = !status.referenceText && Boolean(context?.changedByCaller.get(id)?.length);
+  const changes = endpointOnly ? context?.changedByEndpoint : context?.changedByCaller;
+  const unavailableOnly = !status.referenceText && Boolean(changes?.get(id)?.length);
   return (
     <span className="publication-status-text">
       {unavailableOnly ? referenceLink(status.text) : status.text}
@@ -134,7 +203,7 @@ export function WorkflowReferenceDetailsModal({
   dialog,
   projects,
   onOpen,
-  onClose,
+  onClose: finishClose,
 }: {
   dialog: ReferenceDialog;
   projects: WorkflowProjectItem[];
@@ -161,29 +230,98 @@ export function WorkflowReferenceDetailsModal({
     return () => controller.abort();
   }, [bundleId]);
   const context = useWorkflowPublicationReferences();
-  const title = 'bundle' in dialog ? 'External references' : 'Changes in referenced projects';
-  const callerUnverified = 'callerId' in dialog && context?.unverifiedByCaller.has(dialog.callerId);
+  const byId = new Map(projects.map((project) => [getWorkflowReferenceProjectId(project), project]));
+  const relationshipId = 'projectId' in dialog ? dialog.projectId : undefined;
+  const relationshipProject = relationshipId ? byId.get(relationshipId) : undefined;
+  const showingContributions = 'projectId' in dialog && dialog.view === 'contributes';
+  const showingReferences = 'projectId' in dialog && dialog.view === 'references';
+  const originalSavedReferences = relationshipId ? context?.savedReferencesByProject.get(relationshipId) : undefined;
+  const recovery = useWorkflowReferenceRecovery({
+    scope:
+      relationshipId && relationshipProject
+        ? showingContributions
+          ? { kind: 'contributes', projectId: relationshipId }
+          : relationshipProject.revisionId
+            ? { kind: 'references', projectId: relationshipId, revisionId: relationshipProject.revisionId }
+            : undefined
+        : undefined,
+    overview: context?.overview,
+    checking: context?.checking ?? true,
+    needed: showingContributions
+      ? !!context?.isContributionListIncomplete(relationshipId!)
+      : !originalSavedReferences?.complete,
+    projects,
+    cache: context?.recoveryCache ?? EMPTY_RECOVERY_CACHE,
+    refresh: context?.refresh ?? NO_REFRESH,
+  });
+  const onClose = () => {
+    recovery.cancel();
+    finishClose();
+  };
+  const recoveredSaved = overlayRecoveredReferences(
+    context?.savedReferencesByProject ?? new Map(),
+    recovery.sources,
+    projects,
+  );
+  const savedReferences = relationshipId ? recoveredSaved.get(relationshipId) : undefined;
+  const referencedProjects = savedReferences?.projects.toSorted(
+    (left, right) =>
+      (byId.get(left.projectId)?.name ?? left.name).localeCompare(byId.get(right.projectId)?.name ?? right.name) ||
+      left.projectId.localeCompare(right.projectId),
+  );
+  const title =
+    'bundle' in dialog
+      ? 'External references'
+      : relationshipId
+        ? `${relationshipProject?.name ?? 'This project'}: project relationships`
+        : 'Changes in referenced projects';
+  const endpointOnly = 'callerId' in dialog && dialog.endpointOnly;
+  const unverified = endpointOnly ? context?.unverifiedByEndpoint : context?.unverifiedByCaller;
+  const changes = endpointOnly ? context?.changedByEndpoint : context?.changedByCaller;
+  const callerUnverified = 'callerId' in dialog && unverified?.has(dialog.callerId);
   const changedDependencies =
     'callerId' in dialog
-      ? context?.changedByCaller.get(dialog.callerId) ?? (context?.checking || callerUnverified ? undefined : [])
+      ? changes?.get(dialog.callerId) ?? (context?.checking || callerUnverified ? undefined : [])
       : undefined;
   const sources = useMemo(
     () => (bundleId && details ? groupBundleReferences(details.projects) : undefined),
     [bundleId, details],
   );
-  const loading = 'bundle' in dialog ? !sources : !changedDependencies;
-  const byId = new Map(projects.map((project) => [getWorkflowReferenceProjectId(project), project]));
+  const contributingProjects = relationshipId
+    ? [...(context?.callersByDependency.get(relationshipId) ?? [])]
+        .flatMap((id) => {
+          const project = byId.get(id);
+          return project ? [project] : [];
+        })
+        .sort(
+          (left, right) => left.name.localeCompare(right.name) || left.relativePath.localeCompare(right.relativePath),
+        )
+    : undefined;
+  const loading =
+    'bundle' in dialog
+      ? !sources
+      : showingContributions
+        ? !context || (context.checking && !contributingProjects?.length)
+        : showingReferences
+          ? !savedReferences && !!context?.checking
+          : !changedDependencies;
   const callerBundleId = 'callerId' in dialog ? byId.get(dialog.callerId)?.bundleId : undefined;
-  const inBundle: WorkflowReleaseDependencyStatus[] = [];
-  const external: WorkflowReleaseDependencyStatus[] = [];
-  for (const dependency of changedDependencies ?? []) {
-    const sameBundle = callerBundleId && byId.get(dependency.projectId)?.bundleId === callerBundleId;
-    (sameBundle ? inBundle : external).push(dependency);
-  }
-  const changedGroups = [
-    { title: 'In this bundle', projects: inBundle },
-    { title: 'External references', projects: external },
-  ].filter((group) => group.projects.length > 0);
+  const changedGroups = groupReferencesByBundle(changedDependencies ?? [], callerBundleId, byId);
+  const referencedGroups = groupReferencesByBundle(referencedProjects ?? [], relationshipProject?.bundleId, byId);
+  const contributionCount = relationshipId ? context?.callersByDependency.get(relationshipId)?.size ?? 0 : 0;
+  const contributionIncomplete = !!relationshipId && context?.isContributionListIncomplete(relationshipId);
+  const contributionLabel =
+    !context || (context.checking && contributionCount === 0)
+      ? '…'
+      : contributionIncomplete && contributionCount === 0
+        ? 'unavailable'
+        : contributionCount;
+  const referenceCount =
+    savedReferences && (savedReferences.complete || savedReferences.projects.length > 0)
+      ? savedReferences.projects.length
+      : context?.checking
+        ? '…'
+        : 'unavailable';
 
   const renderProjectHeading = (item: ReferenceTarget) => {
     const live = item.relativePath ? byId.get(item.projectId) : undefined;
@@ -214,7 +352,7 @@ export function WorkflowReferenceDetailsModal({
       <ModalBody>
         <div className="project-settings-modal-shell workflow-project-bundle-shell">
           <div className="project-settings-modal-header-row">
-            <div className="project-settings-modal-title">{title}</div>
+            <div className="project-settings-modal-title workflow-reference-details-title">{title}</div>
             <button
               className="project-settings-close-button"
               type="button"
@@ -225,6 +363,63 @@ export function WorkflowReferenceDetailsModal({
             </button>
           </div>
           <div className="project-settings-modal-content workflow-project-bundle-content">
+            {relationshipId && (
+              <SegmentedControl label="Project relationships" className="workflow-project-relationship-switcher">
+                <SegmentedControlButton
+                  selected={showingContributions}
+                  onClick={() => {
+                    recovery.cancel();
+                    context?.open({ projectId: relationshipId, view: 'contributes' });
+                  }}
+                >
+                  Contributes to {contributionLabel}
+                </SegmentedControlButton>
+                <SegmentedControlButton
+                  selected={showingReferences}
+                  onClick={() => {
+                    recovery.cancel();
+                    context?.open({ projectId: relationshipId, view: 'references' });
+                  }}
+                >
+                  References {referenceCount}
+                </SegmentedControlButton>
+              </SegmentedControl>
+            )}
+            {showingReferences && (
+              <>
+                <p className="project-settings-help">
+                  Direct references in the Saved latest version of{' '}
+                  <strong>{relationshipProject?.name ?? 'this project'}</strong>, including unpublished work.
+                </p>
+                {!loading && !savedReferences && <div role="status">Saved project references are unavailable.</div>}
+                {savedReferences && !savedReferences.complete && (
+                  <div role="status">Some saved references could not be verified. This list may be incomplete.</div>
+                )}
+              </>
+            )}
+            {showingContributions && (
+              <>
+                <p className="project-settings-help">
+                  Projects whose published endpoints or web apps use{' '}
+                  <strong>{relationshipProject?.name ?? 'this project'}</strong>, directly or through other projects.
+                </p>
+                {contributionIncomplete && (
+                  <div role="status">
+                    Some publication references could not be verified. This list may be incomplete.
+                  </div>
+                )}
+              </>
+            )}
+            {relationshipId && (showingContributions ? contributionIncomplete : !savedReferences?.complete) && (
+              <WorkflowReferenceDiagnostics
+                recovery={recovery}
+                projects={projects}
+                onOpen={(project) => {
+                  onClose();
+                  onOpen(project);
+                }}
+              />
+            )}
             {error && (
               <p className="workflow-project-bundle-error" role="alert">
                 {error}
@@ -233,6 +428,7 @@ export function WorkflowReferenceDetailsModal({
             {loading && !error && (
               <div role="status">{callerUnverified ? 'Dependency status is unavailable.' : 'Checking references…'}</div>
             )}
+            {callerUnverified && !loading && <div role="status">Some dependency references could not be verified.</div>}
             {details && !details.complete && (
               <div role="status">Some saved references are still being indexed or could not be listed.</div>
             )}
@@ -257,13 +453,44 @@ export function WorkflowReferenceDetailsModal({
               </section>
             ))}
             {changedDependencies?.length === 0 && <div>No changed referenced projects.</div>}
+            {showingContributions && contributingProjects?.length === 0 && !loading && (
+              <div>No published projects are currently known to use this project.</div>
+            )}
+            {showingContributions && contributingProjects && contributingProjects.length > 0 && (
+              <section className="workflow-changed-reference-group">
+                {contributingProjects.map((project) => (
+                  <article key={getWorkflowReferenceProjectId(project)} className="workflow-project-bundle-card">
+                    {renderProjectHeading({
+                      projectId: getWorkflowReferenceProjectId(project),
+                      name: project.name,
+                      relativePath: project.relativePath,
+                    })}
+                  </article>
+                ))}
+              </section>
+            )}
+            {showingReferences && referencedProjects?.length === 0 && savedReferences?.complete && (
+              <div>No referenced projects.</div>
+            )}
+            {showingReferences &&
+              referencedGroups.map((group) => (
+                <section key={group.title} className="workflow-changed-reference-group">
+                  <h3>{group.title}</h3>
+                  {group.projects.map((project) => (
+                    <article key={project.projectId} className="workflow-project-bundle-card">
+                      {renderProjectHeading(project)}
+                    </article>
+                  ))}
+                </section>
+              ))}
             {changedGroups.map((group) => (
               <section key={group.title} className="workflow-changed-reference-group">
                 <h3>{group.title}</h3>
                 {group.projects.map((item) => (
                   <article key={item.projectId} className="workflow-project-bundle-card">
                     {renderProjectHeading(item)}
-                    <div>{item.unavailable ? 'Selected revision unavailable' : 'Saved revision changed'}</div>
+                    {hasSavedWorkflowDependencyChanges(item) && <div>Saved revision changed</div>}
+                    {item.unavailable && <div>Selected revision unavailable</div>}
                     {item.revisions?.map((revision) => (
                       <div key={revision.selector} className="workflow-reference-use">
                         <strong>{getWorkflowReleaseSelectorLabel(revision.selector)}</strong>

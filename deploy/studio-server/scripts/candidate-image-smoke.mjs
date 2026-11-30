@@ -1,11 +1,21 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { rootStructuralMutation } from './lib/structural-fixture-admission.mjs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { legacyServingFixtureEntrypoint } from './lib/legacy-serving-fixture.mjs';
+import {
+  containerServerConfig,
+  createManagedCompose,
+  serializeManagedCompose,
+} from './lib/container-server-config.mjs';
+import { startContainerInstallation } from './lib/container-server-lifecycle.mjs';
+import {
+  assertStudioServerReleaseManifest,
+  assertReleaseManifestMatchesCurrentSource,
+} from './lib/studio-server-release-manifest.mjs';
 import { runRuntimeProbe } from '../images/lib/run-runtime-probe.mjs';
 import { pullImageWithRetry } from './lib/docker-image-pull.mjs';
 
@@ -125,9 +135,9 @@ export function extractCandidateWorkflowValue(result) {
 async function assertDirectApiMetrics(composeArgs, env) {
   const probeScript = [
     '(async () => {',
-    "  const response = await fetch('http://127.0.0.1:80/metrics');",
+    "  const response = await fetch('http://127.0.0.1:8080/metrics');",
     '  const body = await response.text();',
-    '  if (!response.ok || !body.includes(\'rivet_metrics_enabled{profile="combined"} 1\')) {',
+    '  if (!response.ok || !body.includes(\'rivet_metrics_enabled{profile="control"} 1\')) {',
     '    throw new Error(`Unexpected direct API metrics response ${response.status}: ${body}`);',
     '  }',
     '})().catch((error) => {',
@@ -136,20 +146,59 @@ async function assertDirectApiMetrics(composeArgs, env) {
     '});',
   ].join('\n');
 
-  await run('docker', [...composeArgs, 'exec', '-T', 'api', 'node', '-e', probeScript], { env });
+  await run('docker', [...composeArgs, 'exec', '-T', 'backend', 'node', '-e', probeScript], { env });
+}
+
+export function createCandidateSmokeCompose({ projectName, port, key, images }) {
+  const config = containerServerConfig(
+    {
+      RIVET_STAGING_COMPOSE_PROJECT: projectName,
+      RIVET_PORT: String(port),
+      RIVET_KEY: key,
+      RIVET_LOCAL_POSTGRES_PASSWORD: key,
+      RIVET_LOCAL_S3_ACCESS_KEY_ID: 'candidate-smoke',
+      RIVET_LOCAL_S3_SECRET_ACCESS_KEY: key,
+    },
+    'staging',
+    'local-storage',
+    rootDir,
+  );
+  const model = createManagedCompose(config, images);
+  for (const service of ['backend', 'execution']) model.services[service].environment.RIVET_METRICS_ENABLED = 'true';
+  return { config, model };
+}
+
+export function selectCandidateSmokeImages(value, imageNamespace, sourceSha) {
+  const manifest = assertStudioServerReleaseManifest(value);
+  if (sourceSha) assertReleaseManifestMatchesCurrentSource(manifest, sourceSha, { requirePromoted: false });
+  const selectedImages = Object.fromEntries(
+    ['api', 'web', 'proxy'].map((service) => {
+      const image = manifest.images[service];
+      if (image.repository !== `${imageNamespace}/${service}`)
+        throw new Error('Candidate image namespace does not match its manifest.');
+      return [service, `${image.repository}@${image.digest}`];
+    }),
+  );
+  return selectedImages;
 }
 
 async function main() {
-  if (!imageNamespace || !sourceTag) {
-    throw new Error('IMAGE_NAMESPACE and SOURCE_TAG are required.');
+  const manifestPath = process.env.STUDIO_SERVER_CANDIDATE_MANIFEST;
+  if (!imageNamespace || !sourceTag || !manifestPath) {
+    throw new Error('IMAGE_NAMESPACE, SOURCE_TAG and STUDIO_SERVER_CANDIDATE_MANIFEST are required.');
   }
+  const selectedImages = selectCandidateSmokeImages(
+    JSON.parse(await fs.readFile(manifestPath, 'utf8')),
+    imageNamespace,
+    process.env.GITHUB_SHA,
+  );
 
   for (const service of ['api', 'web', 'proxy'])
-    await pullImageWithRetry(`${imageNamespace}/${service}:${sourceTag}`, (image) =>
+    await pullImageWithRetry(selectedImages[service], (image) =>
       run('docker', ['pull', image], { stdio: ['ignore', 'pipe', 'pipe'], tee: true }),
     );
   runRuntimeProbe(
-    `${imageNamespace}/api:${sourceTag}`,
+    selectedImages.api,
     [
       {
         source: path.join(rootDir, 'deploy/studio-server/images/lib/check-autoscaler-startup.mjs'),
@@ -158,48 +207,43 @@ async function main() {
     ],
     ['/check-autoscaler-startup.mjs'],
   );
+  runRuntimeProbe(
+    selectedImages.api,
+    [
+      {
+        source: path.join(rootDir, 'deploy/studio-server/images/api/fixtures/container-init-probe.mjs'),
+        target: '/container-init-probe.mjs',
+      },
+    ],
+    ['/container-init-probe.mjs'],
+    { init: true },
+  );
+  runRuntimeProbe(
+    selectedImages.api,
+    [
+      {
+        source: path.join(rootDir, 'deploy/studio-server/images/api/fixtures/execution-owner-probe.mjs'),
+        target: '/execution-owner-probe.mjs',
+      },
+    ],
+    ['/execution-owner-probe.mjs'],
+    { init: true },
+  );
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-candidate-smoke-'));
   const projectName = `rivet-image-smoke-${process.env.GITHUB_RUN_ID ?? process.pid}`
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, '-');
   const port = await getAvailablePort();
-  const key = `candidate-smoke-${process.env.GITHUB_RUN_ID ?? process.pid}`;
-  const fixtureEntrypoint = path.join(tempRoot, 'legacy-api-entrypoint.sh');
-  await fs.writeFile(
-    fixtureEntrypoint,
-    legacyServingFixtureEntrypoint(
-      await fs.readFile(path.join(rootDir, 'deploy/studio-server/images/api/entrypoint.sh'), 'utf8'),
-    ),
-    { mode: 0o755 },
-  );
-  const fixtureOverride = path.join(tempRoot, 'legacy-fixture.json');
-  await fs.writeFile(
-    fixtureOverride,
-    JSON.stringify({
-      services: {
-        api: {
-          volumes: [
-            { type: 'bind', source: fixtureEntrypoint, target: '/opt/rivet/api-entrypoint.sh', read_only: true },
-          ],
-        },
-      },
-    }),
-  );
-  const composeArgs = [
-    'compose',
-    '-p',
+  const key = randomBytes(32).toString('hex');
+  const { config, model } = createCandidateSmokeCompose({
     projectName,
-    '-f',
-    'deploy/studio-server/compose/docker-compose.yml',
-    '-f',
-    fixtureOverride,
-  ];
-  const directories = {
-    workflows: path.join(tempRoot, 'workflows'),
-    recordings: path.join(tempRoot, 'recordings'),
-    runtimeLibraries: path.join(tempRoot, 'runtime-libraries'),
-  };
-  await Promise.all(Object.values(directories).map((directory) => fs.mkdir(directory, { recursive: true })));
+    port,
+    key,
+    images: selectedImages,
+  });
+  const fixtureOverride = path.join(tempRoot, 'managed-fixture.json');
+  await fs.writeFile(fixtureOverride, serializeManagedCompose(model), { mode: 0o600 });
+  const composeArgs = ['compose', '-p', projectName, '-f', fixtureOverride];
 
   const env = {
     ...process.env,
@@ -211,31 +255,17 @@ async function main() {
     RIVET_SERVER_UI_AUTH_MODE: 'key',
     RIVET_REQUIRE_UI_GATE_KEY: 'true',
     RIVET_METRICS_ENABLED: 'true',
-    RIVET_WORKFLOWS_HOST_PATH: directories.workflows,
-    RIVET_WORKFLOW_RECORDINGS_HOST_PATH: directories.recordings,
-    RIVET_RUNTIME_LIBS_HOST_PATH: directories.runtimeLibraries,
     RIVET_DOCKER_WAIT_TIMEOUT: '420',
   };
   const baseUrl = `http://127.0.0.1:${port}`;
+  let operationFailure;
 
   try {
-    await run(
-      'docker',
-      [
-        ...composeArgs,
-        'up',
-        '-d',
-        '--no-build',
-        '--pull',
-        'never',
-        '--force-recreate',
-        '--remove-orphans',
-        '--wait',
-        '--wait-timeout',
-        '420',
-      ],
-      { env },
-    );
+    for (const service of ['postgres', 'minio'])
+      await pullImageWithRetry(model.services[service].image, (image) =>
+        run('docker', ['pull', image], { stdio: ['ignore', 'pipe', 'pipe'], tee: true }),
+      );
+    await startContainerInstallation(config, (args) => run('docker', [...composeArgs, ...args], { env }));
 
     const unauthenticated = await fetch(`${baseUrl}/api/config`, {
       redirect: 'manual',
@@ -328,6 +358,7 @@ async function main() {
       '[candidate-image-smoke] Candidate images passed authentication, routing, direct API metrics, executor, and workflow execution checks.',
     );
   } catch (error) {
+    operationFailure = error;
     console.error(
       `[candidate-image-smoke] Failure before cleanup: ${error instanceof Error ? error.stack ?? error.message : String(error)}`,
     );
@@ -335,11 +366,14 @@ async function main() {
     await run('docker', [...composeArgs, 'logs', '--no-color', '--tail', '300'], { env, allowFailure: true });
     throw error;
   } finally {
-    await run('docker', [...composeArgs, 'down', '--timeout', '5', '--volumes', '--remove-orphans'], {
-      env,
-      allowFailure: true,
-    });
-    await fs.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+    try {
+      await run('docker', [...composeArgs, 'down', '--timeout', '5', '--volumes', '--remove-orphans'], { env });
+    } catch (cleanupError) {
+      throw operationFailure
+        ? new AggregateError([operationFailure, cleanupError], 'Candidate smoke and owned cleanup failed.')
+        : cleanupError;
+    }
+    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 }
 

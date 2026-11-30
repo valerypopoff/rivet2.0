@@ -10,10 +10,19 @@ export const WorkflowLibraryContextMenus: FC<{
   controller: WorkflowLibraryController;
   routeConfig: HostedRouteConfig;
   onCompareBundle?: (bundleId: string, opener?: HTMLElement) => void;
+  onShowBundleConnections?: (bundleId: string, opener?: HTMLElement) => void;
   openedProjectPath: string;
   hasUnsavedChanges: boolean;
   onSave: () => void;
-}> = ({ controller, routeConfig, onCompareBundle, openedProjectPath, hasUnsavedChanges, onSave }) => {
+}> = ({
+  controller,
+  routeConfig,
+  onCompareBundle,
+  onShowBundleConnections,
+  openedProjectPath,
+  hasUnsavedChanges,
+  onSave,
+}) => {
   const {
     folderContextMenuState,
     projectContextMenuState,
@@ -80,6 +89,13 @@ export const WorkflowLibraryContextMenus: FC<{
                       : undefined,
                   busy: controller.bundleAction !== null,
                   download: controller.handleDownloadBundle,
+                  connections: onShowBundleConnections
+                    ? () => {
+                        const id = folderContextMenuState.folder.bundleId;
+                        closeFolderContextMenu();
+                        if (id) onShowBundleConnections(id, folderContextMenuState.opener);
+                      }
+                    : undefined,
                 }
               : undefined
           }

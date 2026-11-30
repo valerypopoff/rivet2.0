@@ -350,6 +350,7 @@ export function useWorkspaceTransitions() {
       persistCurrentGraphWorkspace();
 
       const transition = createGraphSwitchTransition({
+        restoreSavedViewport: store.get(projectWorkspaceTargetsState)[project.metadata.id]?.type === 'nodeLibrary',
         currentGraph,
         graphToLoad: savedGraph,
         lastSavedPositions: resolveCanvasPositionsForProject({

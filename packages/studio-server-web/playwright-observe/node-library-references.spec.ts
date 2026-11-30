@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { serializeProject, type Project } from '@valerypopoff/rivet2-core';
-import { authenticateIfNeeded, panGraphCanvas, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { authenticateIfNeeded, mockHostedEditorBootstrap, panGraphCanvas, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { readCommittedWorkspaceCheckpoint } from './helpers/workspaceRecovery';
 
 test('library references count instances and navigate to the chosen graph node', async ({ page }, testInfo) => {
+  await mockHostedEditorBootstrap(page);
   const source = {
     id: 'source',
     type: 'text',
@@ -83,7 +85,9 @@ test('library references count instances and navigate to the chosen graph node',
   await panGraphCanvas(page);
   await editor.getByText('Graph A', { exact: true }).click();
   await expect(editor.locator('.node[data-nodeid="first"]')).toBeVisible();
-  await expect.poll(() => canvasContents.evaluate((element) => (element as HTMLElement).style.transform)).toBe(savedGraphTransform);
+  await expect
+    .poll(() => canvasContents.evaluate((element) => (element as HTMLElement).style.transform))
+    .toBe(savedGraphTransform);
 
   await editor.getByText('Node library', { exact: true }).click();
   const references = editor.locator('.node-library-references');
@@ -134,12 +138,26 @@ test('library references count instances and navigate to the chosen graph node',
   // is active to prove the app-level checkpoint keeps the last graph viewport.
   await editor.getByText('Node library', { exact: true }).click();
   await expect(editor.locator('.node[data-nodeid="source"]')).toBeVisible();
+  await expect
+    .poll(async () => {
+      const checkpoint = JSON.parse((await readCommittedWorkspaceCheckpoint(page)) ?? '{}');
+      const position =
+        checkpoint.groups?.project?.projectEditorStateByProjectId?.[project.metadata.id]?.canvasPositionsByGraph?.[
+          'graph-b'
+        ];
+      return position && checkpoint.groups?.graph?.graphState?.metadata?.id === 'graph-b'
+        ? `scale(${position.zoom}, ${position.zoom}) translate(${position.x}px, ${position.y}px)`
+        : undefined;
+    })
+    .toBe(graphBTransform);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await authenticateIfNeeded(page);
   await waitForDashboardReady(page);
   const restoredEditor = page.frameLocator('iframe.dashboard-editor-frame');
   await expect(restoredEditor.locator('.node[data-nodeid="third"]')).toBeVisible();
   await expect
-    .poll(() => restoredEditor.locator('.canvas-node-contents').evaluate((element) => (element as HTMLElement).style.transform))
+    .poll(() =>
+      restoredEditor.locator('.canvas-node-contents').evaluate((element) => (element as HTMLElement).style.transform),
+    )
     .toBe(graphBTransform);
 });

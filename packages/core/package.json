@@ -2,7 +2,7 @@
   "name": "@valerypopoff/rivet2-core",
   "license": "MIT",
   "repository": "https://github.com/valerypopoff/rivet2.0",
-  "version": "2.34.1",
+  "version": "2.35.0",
   "packageManager": "yarn@4.17.1",
   "main": "dist/cjs/bundle.cjs",
   "module": "dist/esm/index.js",
@@ -10,6 +10,7 @@
   "rivetSourceEntrypoints": {
     ".": "src/index.ts",
     "./serialization": "src/serialization.ts",
+    "./project-references": "src/projectReferences.ts",
     "./web-app-runtime": "src/webAppRuntime.ts",
     "./interpolation-runtime": "src/interpolationRuntime.ts",
     "./interpolation-syntax": "src/utils/interpolationSyntax.ts"
@@ -38,6 +39,11 @@
       "types": "./dist/types/serialization.d.ts",
       "import": "./dist/esm/serialization.js",
       "require": "./dist/cjs/serialization.cjs"
+    },
+    "./project-references": {
+      "types": "./dist/types/projectReferences.d.ts",
+      "import": "./dist/esm/projectReferences.js",
+      "require": "./dist/cjs/projectReferences.cjs"
     },
     "./web-app-runtime": {
       "types": "./dist/types/webAppRuntime.d.ts",

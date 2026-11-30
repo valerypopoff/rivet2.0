@@ -1,4 +1,23 @@
 import assert from 'node:assert/strict';
+import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
+import * as deploymentSettings from '../deployment-storage-settings.js';
+import {
+  readDeploymentStorageRuntimeSettingsSync,
+  type DeploymentStorageRuntimeSettings,
+} from '../deployment-storage-settings.js';
+import * as environmentSettings from '../environment-variable-settings.js';
+import * as executorSettings from '../executor-url-override-settings.js';
+import * as proxySettings from '../node-executor-proxy-settings.js';
+import * as routeSettings from '../public-route-settings.js';
+import * as recordingSettings from '../routes/workflows/recordings-config.js';
+import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
+import * as limitSettings from '../runtime-limit-settings.js';
+import * as trustSettings from '../trusted-client-settings.js';
+import * as webAuthSettings from '../web-app-auth-settings.js';
+import * as endpointSettings from '../workflow-endpoint-auth-settings.js';
+import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
+import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
+import type { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
 // test-style: fixture-read: reads serialized project fixtures and test-owned persisted artifacts, never implementation source.
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -8,35 +27,27 @@ import path from 'node:path';
 import test from 'node:test';
 import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
 
-import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
 import {
-  publishedExecutionSettingsRepository,
-  readPublishedExecutionSettings,
-  writePublishedExecutionSettings,
-  bindPublishedExecutionSettings,
-} from '../published-execution-settings.js';
-import { createPublishedExecutionAdmission } from '../published-execution-admission.js';
-import {
-  runWithAppSettingsSnapshot,
   captureRestoreSettings,
   installRestoreSettings,
+  runWithAppSettingsSnapshot,
 } from '../app-settings/settings-repository.js';
 import { createApiApp } from '../app.js';
-import { getCommandTimeout, getMaxOutputBytes } from '../security.js';
+import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
 import {
-  readNodeExecutorProxySettings,
-  readRunRecordingsSettings,
-  writeRunRecordingsSettings,
-  writeNodeExecutorProxySettings,
-} from '../routes/app-settings.js';
-import { getRunRecordingsSettingsPath, getWorkflowRecordingConfig } from '../routes/workflows/recordings-config.js';
-import { getWebAppAuthMode } from '../web-app-oauth.js';
+  getDeploymentStorageSettingsPath,
+  readDeploymentStorageSettings,
+  writeDeploymentStorageSettings,
+} from '../deployment-storage-settings.js';
 import {
-  getWebAppAuthSettingsPath,
-  readWebAppAuthSettings,
-  readWebAppAuthSettingsSync,
-  writeWebAppAuthSettings,
-} from '../web-app-auth-settings.js';
+  getEnvironmentVariableSettingsPath,
+  readEnvironmentVariableSettings,
+  readExecutionEnvironmentVariables,
+} from '../environment-variable-settings.js';
+import {
+  readExecutorUrlOverrideSettings,
+  writeExecutorUrlOverrideSettings,
+} from '../executor-url-override-settings.js';
 import {
   getPublicRouteSettingsPath,
   readPublicRouteSettings,
@@ -44,38 +55,55 @@ import {
   writePublicRouteSettings,
   writeWebAppRouteSettings,
 } from '../public-route-settings.js';
+import { createPublishedExecutionAdmission } from '../published-execution-admission.js';
 import {
-  getDeploymentStorageSettingsPath,
-  readDeploymentStorageSettings,
-  writeDeploymentStorageSettings,
-} from '../deployment-storage-settings.js';
+  bindPublishedExecutionSettings,
+  getHostedPublishedExecutionCapacity,
+  publishedExecutionSettingsRepository,
+  readPublishedExecutionSettings,
+  writePublishedExecutionSettings,
+} from '../published-execution-settings.js';
 import {
-  getExecutorUrlOverrideSettingsPath,
-  readExecutorUrlOverrideSettings,
-  writeExecutorUrlOverrideSettings,
-} from '../executor-url-override-settings.js';
+  readNodeExecutorProxySettings,
+  readRunRecordingsSettings,
+  writeNodeExecutorProxySettings,
+  writeRunRecordingsSettings,
+} from '../routes/app-settings.js';
+import { getRunRecordingsSettingsPath, getWorkflowRecordingConfig } from '../routes/workflows/recordings-config.js';
+import { getManagedWorkflowStorageConfig, getWorkflowStorageBackendMode } from '../routes/workflows/storage-config.js';
 import {
   getRuntimeLimitSettingsPath,
   readRuntimeLimitSettings,
   writeRuntimeLimitSettings,
 } from '../runtime-limit-settings.js';
+import { getCommandTimeout, getMaxOutputBytes } from '../security.js';
+import { writePrivateJsonSettingsFile } from '../settings-file-writer.js';
 import {
   getTrustedClientSettingsPath,
   readTrustedClientSettings,
   writeTrustedClientSettings,
 } from '../trusted-client-settings.js';
 import {
-  getWorkflowEndpointAuthSettingsPath,
+  getWebAppAuthSettingsPath,
+  readWebAppAuthSettings,
+  readWebAppAuthSettingsSync,
+  writeWebAppAuthSettings,
+} from '../web-app-auth-settings.js';
+import { getWebAppAuthMode } from '../web-app-oauth.js';
+import {
   readWorkflowEndpointAuthSettings,
   writeWorkflowEndpointAuthSettings,
 } from '../workflow-endpoint-auth-settings.js';
-import { getManagedWorkflowStorageConfig, getWorkflowStorageBackendMode } from '../routes/workflows/storage-config.js';
-import { writePrivateJsonSettingsFile } from '../settings-file-writer.js';
-import {
-  getEnvironmentVariableSettingsPath,
-  readEnvironmentVariableSettings,
-  readExecutionEnvironmentVariables,
-} from '../environment-variable-settings.js';
+
+const managedFixture = await createManagedWorkflowSuiteHarness();
+let fixtureStorage: DeploymentStorageRuntimeSettings;
+test.before(async () => {
+  await managedFixture.initialize();
+  fixtureStorage = readDeploymentStorageRuntimeSettingsSync();
+});
+test.after(async () => {
+  await managedFixture.cleanupWorkflowSuite();
+});
 
 const relevantEnvKeys = [
   'RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS',
@@ -134,6 +162,47 @@ const relevantEnvKeys = [
   'UI_MANAGED_ENVIRONMENT_VARIABLE_TEST',
 ] as const;
 
+let settingsBackend: InMemoryAppSettingsBackend;
+const settingsModules = [
+  proxySettings,
+  executorSettings,
+  limitSettings,
+  trustSettings,
+  endpointSettings,
+  environmentSettings,
+  webAuthSettings,
+  routeSettings,
+  recordingSettings,
+  deploymentSettings,
+];
+function fixtureRepository(file: string): VersionedSettingsRepository<unknown> {
+  for (const module of settingsModules)
+    for (const value of Object.values(module))
+      if (value instanceof VersionedSettingsRepository && value.descriptor.getPath() === file)
+        return value as VersionedSettingsRepository<unknown>;
+  throw new Error('Unknown settings fixture domain');
+}
+function readFixtureSettings(file: string): any {
+  return structuredClone(settingsBackend.records.get(fixtureRepository(file).descriptor.key)!.value);
+}
+async function writeFixtureSettings(file: string, serialized: string, _options?: unknown): Promise<void> {
+  const repository = fixtureRepository(file),
+    key = repository.descriptor.key;
+  let value: Record<string, unknown>;
+  try {
+    value = JSON.parse(serialized);
+  } catch {
+    value = { version: 999 };
+  }
+  await settingsBackend.write({
+    key,
+    expectedRevision: settingsBackend.records.get(key)!.revision,
+    schemaVersion: 1,
+    value,
+  });
+  await repository.refresh().catch(() => {});
+}
+
 async function withAppSettingsEnv(run: (tempRoot: string) => Promise<void> | void) {
   const previous = new Map<string, string | undefined>();
   for (const key of relevantEnvKeys) {
@@ -145,8 +214,12 @@ async function withAppSettingsEnv(run: (tempRoot: string) => Promise<void> | voi
   process.env.RIVET_APP_DATA_ROOT = path.join(tempRoot, 'app-data');
   process.env.RIVET_KEY = 'app-settings-test-key';
 
+  await disposeWorkflowStorage();
   try {
-    await run(tempRoot);
+    await withMemoryAppSettings(async (backend) => {
+      settingsBackend = backend;
+      await run(tempRoot);
+    }, fixtureStorage);
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     for (const key of relevantEnvKeys) {
@@ -184,6 +257,30 @@ function trustedProxyHeaders(): Record<string, string> {
     'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
   };
 }
+
+void test('execution-only workers honor declared capacity even when admission is disabled', () => {
+  const disabled = { mode: 'disabled' as const, maxActiveRuns: 4 };
+  const declared = {
+    RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({ mode: 'disabled', maxActiveRunsPerPod: 4 }),
+  };
+  assert.equal(getHostedPublishedExecutionCapacity('execution', disabled, declared), 4);
+  assert.equal(
+    getHostedPublishedExecutionCapacity('execution', disabled, { RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: '4' }),
+    4,
+  );
+  assert.equal(
+    getHostedPublishedExecutionCapacity('execution', disabled, {}),
+    null,
+    'No fabricated published capacity.',
+  );
+  assert.equal(
+    getHostedPublishedExecutionCapacity('combined', disabled, declared),
+    null,
+    'Disabled combined development keeps its shared control pool.',
+  );
+  for (const mode of ['enforce', 'observe'] as const)
+    assert.equal(getHostedPublishedExecutionCapacity('execution', { mode, maxActiveRuns: 32 }, {}), 32);
+});
 
 test('execution policy API requires auth and a current revision, persists overrides and resets to deployment default', async () => {
   await withAppSettingsEnv(async () => {
@@ -323,7 +420,7 @@ test('Node executor proxy settings ignore environment values until saved', async
     process.env.NO_PROXY = 'localhost,executor';
 
     const defaultSettings = await readNodeExecutorProxySettings();
-    assert.equal(defaultSettings.source, 'default');
+    assert.equal(defaultSettings.source, 'app-settings');
     assert.equal(defaultSettings.httpProxy, '');
     assert.equal(defaultSettings.httpsProxy, '');
     assert.equal(defaultSettings.noProxy, '');
@@ -436,7 +533,7 @@ test('Executor URL override settings ignore environment values until saved', asy
     process.env.RIVET_REMOTE_DEBUGGER_DEFAULT_WS = 'wss://env.example.test/ws/debugger';
 
     const defaultSettings = await readExecutorUrlOverrideSettings();
-    assert.equal(defaultSettings.source, 'default');
+    assert.equal(defaultSettings.source, 'app-settings');
     assert.equal(defaultSettings.executorWsUrl, '');
     assert.equal(defaultSettings.remoteDebuggerDefaultWs, '');
 
@@ -553,7 +650,7 @@ test('Workflow endpoint auth settings default to requiring bearer auth and ignor
     process.env.RIVET_REQUIRE_WORKFLOW_KEY = 'false';
 
     const defaultSettings = await readWorkflowEndpointAuthSettings();
-    assert.equal(defaultSettings.source, 'default');
+    assert.equal(defaultSettings.source, 'app-settings');
     assert.equal(defaultSettings.requireBearerAuth, true);
 
     const savedSettings = await writeWorkflowEndpointAuthSettings({
@@ -578,7 +675,7 @@ test('Workflow endpoint auth settings API saves and returns persisted values', a
       });
       assert.equal(defaultResponse.status, 200);
       const defaultSettings = (await defaultResponse.json()) as Record<string, unknown>;
-      assert.equal(defaultSettings.source, 'default');
+      assert.equal(defaultSettings.source, 'app-settings');
       assert.equal(defaultSettings.requireBearerAuth, true);
 
       const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/workflow-endpoint-auth`, {
@@ -637,7 +734,7 @@ test('Trusted client settings default empty and ignore environment values', asyn
     process.env.RIVET_UI_TOKEN_FREE_HOSTS = 'env-trusted.example.test';
 
     const defaultSettings = await readTrustedClientSettings();
-    assert.equal(defaultSettings.source, 'default');
+    assert.equal(defaultSettings.source, 'app-settings');
     assert.deepEqual(defaultSettings.trustedClients, []);
 
     const savedSettings = await writeTrustedClientSettings({
@@ -680,11 +777,8 @@ test('Trusted client settings API saves and returns persisted hosts', async () =
       assert.deepEqual(readSettings.trustedClients, savedSettings.trustedClients);
 
       const settingsPath = getTrustedClientSettingsPath();
-      const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+      const raw = readFixtureSettings(settingsPath) as Record<string, unknown>;
       assert.deepEqual(raw.trustedClients, savedSettings.trustedClients);
-      if (process.platform !== 'win32') {
-        assert.equal(fs.statSync(settingsPath).mode & 0o777, 0o644);
-      }
     } finally {
       await server?.close();
     }
@@ -709,115 +803,6 @@ test('Trusted client settings reject unsafe host values', async () => {
       }),
       /at most 100/,
     );
-  });
-});
-
-test('App settings files are written with owner-only permissions', async () => {
-  await withAppSettingsEnv(async () => {
-    await writeNodeExecutorProxySettings({
-      httpProxy: 'http://proxy-user:proxy-pass@proxy.local:3128',
-      httpsProxy: '',
-      noProxy: 'localhost,api',
-    });
-    await writeRunRecordingsSettings({
-      maxPendingWrites: 100,
-      maxRunsPerEndpoint: 2000,
-      retentionDays: 0,
-    });
-    await writeExecutorUrlOverrideSettings({
-      executorWsUrl: 'wss://executor.example.test/ws/executor/internal',
-      remoteDebuggerDefaultWs: 'wss://debugger.example.test/ws/latest-debugger',
-    });
-    await writeWorkflowEndpointAuthSettings({
-      requireBearerAuth: true,
-    });
-    await seedDeploymentStorageSettings({
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseConnectionString: 'postgresql://db-user:db-pass@example-db:5432/rivet',
-      storageUrl: 'https://bucket.sfo3.digitaloceanspaces.com',
-      storageAccessKeyId: 'storage-key-id',
-      storageAccessKey: 'storage-secret',
-    });
-    await writeWebAppAuthSettings({
-      mode: 'oauth',
-      provider: 'external',
-      authorizeUrl: 'https://oauth.example.test/authorize',
-      tokenUrl: 'https://oauth.example.test/token',
-      userUrl: 'https://oauth.example.test/profile',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      sessionSecret: 'session-secret',
-    });
-
-    const appDataRoot = process.env.RIVET_APP_DATA_ROOT;
-    assert.ok(appDataRoot);
-    assertPrivateSettingsFile(path.join(appDataRoot, 'settings', 'node-executor-proxy.json'));
-    assertPrivateSettingsFile(getRunRecordingsSettingsPath());
-    assertPrivateSettingsFile(getExecutorUrlOverrideSettingsPath());
-    assertPrivateSettingsFile(getWorkflowEndpointAuthSettingsPath());
-    assertPrivateSettingsFile(getDeploymentStorageSettingsPath());
-    assertPrivateSettingsFile(getWebAppAuthSettingsPath());
-  });
-});
-
-test('App settings concurrent saves use unique temporary files', async () => {
-  await withAppSettingsEnv(async () => {
-    const originalDateNow = Date.now;
-    Date.now = () => 1234567890;
-
-    try {
-      await Promise.all([
-        writeNodeExecutorProxySettings({
-          httpProxy: 'http://proxy-one.local:3128',
-          httpsProxy: '',
-          noProxy: 'localhost,api',
-        }),
-        writeNodeExecutorProxySettings({
-          httpProxy: 'http://proxy-two.local:3128',
-          httpsProxy: '',
-          noProxy: 'localhost,executor',
-        }),
-        writeRunRecordingsSettings({
-          maxPendingWrites: 100,
-          maxRunsPerEndpoint: 100,
-          retentionDays: 14,
-        }),
-        writeRunRecordingsSettings({
-          maxPendingWrites: 200,
-          maxRunsPerEndpoint: 200,
-          retentionDays: 0,
-        }),
-        writeDeploymentStorageSettings({
-          storageMode: 'filesystem',
-          artifactsHostPath: '../one',
-        }),
-        writeDeploymentStorageSettings({
-          storageMode: 'filesystem',
-          artifactsHostPath: '../two',
-        }),
-        writeWebAppAuthSettings({ mode: 'ui-gate' }),
-        writeWebAppAuthSettings({ mode: 'none' }),
-      ]);
-    } finally {
-      Date.now = originalDateNow;
-    }
-
-    const appDataRoot = process.env.RIVET_APP_DATA_ROOT;
-    assert.ok(appDataRoot);
-    const leftoverTempFiles = fs
-      .readdirSync(path.join(appDataRoot, 'settings'))
-      .filter((fileName) => fileName.endsWith('.tmp'));
-    assert.deepEqual(leftoverTempFiles, []);
-
-    const proxySettings = await readNodeExecutorProxySettings();
-    assert.match(proxySettings.httpProxy, /^http:\/\/proxy-(one|two)\.local:3128$/);
-    const recordingsSettings = await readRunRecordingsSettings();
-    assert.ok(recordingsSettings.maxPendingWrites === 100 || recordingsSettings.maxPendingWrites === 200);
-    const deploymentStorageSettings = await readDeploymentStorageSettings();
-    assert.match(deploymentStorageSettings.artifactsHostPath, /^\.\.\/(one|two)$/);
-    const webAppAuthSettings = await readWebAppAuthSettings();
-    assert.ok(webAppAuthSettings.mode === 'ui-gate' || webAppAuthSettings.mode === 'none');
   });
 });
 
@@ -894,7 +879,7 @@ test('Node executor proxy settings fail loudly when saved fields have invalid ty
   await withAppSettingsEnv(async () => {
     const settingsPath = path.join(process.env.RIVET_APP_DATA_ROOT!, 'settings', 'node-executor-proxy.json');
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(settingsPath, JSON.stringify({ version: 1, httpProxy: 123 }), 'utf8');
+    await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, httpProxy: 123 }), 'utf8');
 
     await assert.rejects(readNodeExecutorProxySettings(), /HTTP_PROXY must be a string/);
   });
@@ -907,7 +892,7 @@ test('Run recordings settings ignore environment values until saved', async () =
     process.env.RIVET_RECORDINGS_RETENTION_DAYS = '0';
 
     const defaultSettings = await readRunRecordingsSettings();
-    assert.equal(defaultSettings.source, 'default');
+    assert.equal(defaultSettings.source, 'app-settings');
     assert.equal(defaultSettings.maxPendingWrites, 100);
     assert.equal(defaultSettings.maxRunsPerEndpoint, 100);
     assert.equal(defaultSettings.retentionDays, 14);
@@ -984,16 +969,16 @@ test('Run recordings settings reject invalid numbers', async () => {
   });
 });
 
-test('Run recordings runtime settings fail loudly when the saved settings file is invalid', async () => {
+test('Run recordings runtime settings fail loudly when the stored settings row is invalid', async () => {
   await withAppSettingsEnv(async () => {
     const settingsPath = getRunRecordingsSettingsPath();
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(settingsPath, '{bad json', 'utf8');
+    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
 
-    await assert.rejects(readRunRecordingsSettings(), /JSON|Unexpected|Expected|position/);
-    assert.throws(() => getWorkflowRecordingConfig(), /JSON|Unexpected|Expected|position/);
+    await assert.rejects(readRunRecordingsSettings(), /newer than supported/);
+    assert.throws(() => getWorkflowRecordingConfig(), /newer than supported/);
 
-    fs.writeFileSync(settingsPath, JSON.stringify({ version: 1, maxPendingWrites: 'not-a-number' }), 'utf8');
+    await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, maxPendingWrites: 'not-a-number' }), 'utf8');
     await assert.rejects(readRunRecordingsSettings(), /Queued recording writes/);
     assert.throws(() => getWorkflowRecordingConfig(), /Queued recording writes/);
   });
@@ -1007,7 +992,7 @@ test('Runtime limit settings ignore environment values until saved', async () =>
     process.env.RIVET_DOCKER_WAIT_TIMEOUT = '3';
 
     const defaultSettings = await readRuntimeLimitSettings();
-    assert.equal(defaultSettings.source, 'default');
+    assert.equal(defaultSettings.source, 'app-settings');
     assert.equal(defaultSettings.commandTimeoutSeconds, 30);
     assert.equal(defaultSettings.maxOutputBytes, 10 * 1024 * 1024);
     assert.equal(defaultSettings.proxyReadTimeoutSeconds, 180);
@@ -1153,7 +1138,7 @@ test('web-app action route preflight runs before a declared payload limit is eva
   });
 });
 
-test('Runtime limit settings reject invalid values and fail loudly when saved file is invalid', async () => {
+test('Runtime limit settings reject invalid values and fail loudly when stored settings row is invalid', async () => {
   await withAppSettingsEnv(async () => {
     await assert.rejects(
       writeRuntimeLimitSettings({
@@ -1178,66 +1163,23 @@ test('Runtime limit settings reject invalid values and fail loudly when saved fi
 
     const settingsPath = getRuntimeLimitSettingsPath();
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(settingsPath, '{bad json', 'utf8');
+    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
 
-    await assert.rejects(readRuntimeLimitSettings(), /JSON|Unexpected|Expected|position/);
-    assert.throws(() => getCommandTimeout(), /JSON|Unexpected|Expected|position/);
+    await assert.rejects(readRuntimeLimitSettings(), /newer than supported/);
+    assert.throws(() => getCommandTimeout(), /newer than supported/);
 
-    fs.writeFileSync(settingsPath, JSON.stringify({ version: 1, proxyReadTimeoutSeconds: 'not-a-number' }), 'utf8');
+    await writeFixtureSettings(
+      settingsPath,
+      JSON.stringify({ version: 1, proxyReadTimeoutSeconds: 'not-a-number' }),
+      'utf8',
+    );
     await assert.rejects(readRuntimeLimitSettings(), /Proxy read timeout/);
 
-    fs.writeFileSync(settingsPath, JSON.stringify({ version: 1, proxyReadTimeoutSeconds: null }), 'utf8');
+    await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, proxyReadTimeoutSeconds: null }), 'utf8');
     await assert.rejects(readRuntimeLimitSettings(), /Proxy read timeout/);
 
-    fs.writeFileSync(settingsPath, JSON.stringify([]), 'utf8');
+    await writeFixtureSettings(settingsPath, JSON.stringify([]), 'utf8');
     await assert.rejects(readRuntimeLimitSettings(), /Runtime limit settings must be an object/);
-  });
-});
-
-test('Deployment storage settings ignore storage and database environment variables', async () => {
-  await withAppSettingsEnv(async () => {
-    process.env.RIVET_STORAGE_MODE = 'managed';
-    process.env.RIVET_ARTIFACTS_HOST_PATH = '../env-artifacts';
-    process.env.RIVET_DATABASE_MODE = 'managed';
-    process.env.RIVET_DATABASE_CONNECTION_STRING =
-      'postgresql://env-user:env-pass@example-db:5432/rivet?sslmode=disable';
-    process.env.RIVET_DATABASE_SSL_MODE = 'require';
-    process.env.RIVET_STORAGE_URL = 'https://env-bucket.sfo3.digitaloceanspaces.com';
-    process.env.RIVET_STORAGE_ACCESS_KEY_ID = 'env-key-id';
-    process.env.RIVET_STORAGE_ACCESS_KEY = 'env-secret';
-
-    const defaultSettings = await readDeploymentStorageSettings();
-    assert.equal(defaultSettings.source, 'default');
-    assert.equal(defaultSettings.storageMode, 'filesystem');
-    assert.equal(defaultSettings.artifactsHostPath, '../');
-    assert.equal(defaultSettings.databaseMode, 'local-docker');
-    assert.equal(defaultSettings.databaseConnectionStringConfigured, false);
-    assert.equal(defaultSettings.storageAccessKeyConfigured, false);
-    assert.equal(defaultSettings.storageUrl, '');
-    assert.equal(getWorkflowStorageBackendMode(), 'filesystem');
-
-    const savedSettings = await seedDeploymentStorageSettings({
-      storageMode: 'managed',
-      artifactsHostPath: '../saved-artifacts',
-      databaseMode: 'managed',
-      databaseSslMode: 'verify-full',
-      databaseConnectionString: 'postgresql://saved-user:saved-pass@example-db:5432/rivet',
-      storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
-      storageAccessKeyId: 'saved-key-id',
-      storageAccessKey: 'saved-secret',
-    });
-    assert.equal(savedSettings.source, 'app-settings');
-
-    process.env.RIVET_STORAGE_MODE = 'filesystem';
-    process.env.RIVET_ARTIFACTS_HOST_PATH = '../ignored-artifacts';
-    process.env.RIVET_STORAGE_URL = 'https://ignored-bucket.sfo3.digitaloceanspaces.com';
-
-    const nextSettings = await readDeploymentStorageSettings();
-    assert.equal(nextSettings.source, 'app-settings');
-    assert.equal(nextSettings.storageMode, 'managed');
-    assert.equal(nextSettings.artifactsHostPath, '../saved-artifacts');
-    assert.equal(nextSettings.storageUrl, 'https://saved-bucket.sfo3.digitaloceanspaces.com');
-    assert.equal(getWorkflowStorageBackendMode(), 'managed');
   });
 });
 
@@ -1263,36 +1205,6 @@ test('Deployment storage settings ignore retired storage aliases after they are 
     assert.equal(config.databaseSslMode, 'verify-full');
     assert.equal(config.objectStorageBucket, 'saved-bucket');
     assert.equal(config.objectStorageAccessKeyId, 'saved-key-id');
-  });
-});
-
-test('Deployment storage settings API refuses an unmigrated local switch without changing saved settings', async () => {
-  await withAppSettingsEnv(async () => {
-    const before = await readDeploymentStorageSettings();
-    assert.match(before.storageModeChangeBlockedReason!, /files-to-SQLite/);
-    assert.match(before.storageModeChangeBlockedReason!, /in the "Local storage upgrade" tab/);
-    const server = await startServer();
-    try {
-      const response = await fetch(`${server.baseUrl}/api/app-settings/deployment-storage`, {
-        method: 'PUT',
-        headers: { ...trustedProxyHeaders(), 'content-type': 'application/json' },
-        body: JSON.stringify({
-          storageMode: 'managed',
-          databaseMode: 'managed',
-          databaseConnectionString: 'postgresql://db-user:db-pass@example-db:5432/rivet',
-          storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
-          storageAccessKeyId: 'saved-key-id',
-          storageAccessKey: 'saved-secret',
-          storageModeChangeBlockedReason: null,
-        }),
-      });
-      assert.equal(response.status, 400);
-      assert.match(await response.text(), /files-to-SQLite/);
-      assert.deepEqual(await readDeploymentStorageSettings(), before);
-      assert.equal(fs.existsSync(getDeploymentStorageSettingsPath()), false);
-    } finally {
-      await server.close();
-    }
   });
 });
 
@@ -1331,7 +1243,7 @@ test('Deployment storage settings API updates existing managed config and hides 
       const saved = (await saveResponse.json()) as Record<string, unknown>;
       assert.equal(saved.source, 'app-settings');
       assert.equal(saved.storageMode, 'managed');
-      assert.match(String(saved.storageModeChangeBlockedReason), /separate verified operator migration/);
+      assert.match(String(saved.storageModeChangeBlockedReason), /verified operator migration/);
       assert.equal(saved.databaseConnectionStringConfigured, true);
       assert.equal(saved.storageAccessKeyConfigured, true);
       assert.equal(saved.databaseConnectionString, undefined);
@@ -1376,7 +1288,7 @@ test('Deployment storage settings API updates existing managed config and hides 
         body: JSON.stringify({ storageMode: 'filesystem', storageModeChangeBlockedReason: null }),
       });
       assert.equal(switchResponse.status, 400);
-      assert.match(await switchResponse.text(), /separate verified operator migration/);
+      assert.match(await switchResponse.text(), /verified operator migration/);
       assert.deepEqual(await readDeploymentStorageSettings(), beforeSwitch);
     } finally {
       await server?.close();
@@ -1435,7 +1347,7 @@ test('Deployment storage settings preserve secrets and reject an unverified mana
         storageAccessKeyId: 'saved-key-id',
         storageAccessKey: '',
       }),
-      /separate verified operator migration/,
+      /verified operator migration/,
     );
     assert.deepEqual(await readDeploymentStorageSettings(), before);
 
@@ -1456,52 +1368,14 @@ test('Deployment storage settings preserve secrets and reject an unverified mana
   });
 });
 
-test('Deployment storage settings keep database and object storage sections independent', async () => {
-  await withAppSettingsEnv(async () => {
-    const preparedDatabase = await writeDeploymentStorageSettings({
-      storageMode: 'filesystem',
-      databaseMode: 'local-docker',
-    });
-
-    assert.equal(preparedDatabase.databaseMode, 'local-docker');
-    assert.equal(preparedDatabase.databaseConnectionStringConfigured, true);
-    assert.equal(preparedDatabase.storageUrl, '');
-    assert.equal(preparedDatabase.storageAccessKeyId, '');
-    assert.equal(preparedDatabase.storageAccessKeyConfigured, false);
-
-    await assert.rejects(
-      writeDeploymentStorageSettings({
-        storageMode: 'managed',
-        databaseMode: 'local-docker',
-      }),
-      /files-to-SQLite/,
-    );
-  });
-});
-
-test('Deployment storage settings fail loudly when the saved settings file is invalid', async () => {
+test('Deployment storage settings fail loudly when the stored settings row is invalid', async () => {
   await withAppSettingsEnv(async () => {
     const settingsPath = getDeploymentStorageSettingsPath();
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(settingsPath, '{bad json', 'utf8');
+    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
 
-    await assert.rejects(readDeploymentStorageSettings(), /JSON|Unexpected|Expected|position/);
-    assert.throws(() => getWorkflowStorageBackendMode(), /JSON|Unexpected|Expected|position/);
-  });
-});
-
-test('Deployment storage settings refuse local activation even with an incomplete managed draft', async () => {
-  await withAppSettingsEnv(async () => {
-    await assert.rejects(
-      writeDeploymentStorageSettings({
-        storageMode: 'managed',
-        databaseMode: 'managed',
-        storageUrl: 'https://bucket.example.test',
-        storageAccessKeyId: 'storage-key-id',
-        storageAccessKey: 'storage-secret',
-      }),
-      /files-to-SQLite/,
-    );
+    await assert.rejects(readDeploymentStorageSettings(), /newer than supported/);
+    assert.throws(() => getWorkflowStorageBackendMode(), /newer than supported/);
   });
 });
 
@@ -1513,11 +1387,11 @@ test('Public route settings use deployment defaults until saved', async () => {
     process.env.RIVET_LATEST_APPS_BASE_PATH = '/env-apps-latest';
 
     const defaultSettings = await readPublicRouteSettings();
-    assert.equal(defaultSettings.source, 'default');
-    assert.equal(defaultSettings.publishedWorkflowsBasePath, '/env-workflows');
-    assert.equal(defaultSettings.latestWorkflowsBasePath, '/env-workflows-latest');
-    assert.equal(defaultSettings.publishedAppsBasePath, '/env-apps');
-    assert.equal(defaultSettings.latestAppsBasePath, '/env-apps-latest');
+    assert.equal(defaultSettings.source, 'app-settings');
+    assert.equal(defaultSettings.publishedWorkflowsBasePath, '/workflows');
+    assert.equal(defaultSettings.latestWorkflowsBasePath, '/workflows-latest');
+    assert.equal(defaultSettings.publishedAppsBasePath, '/apps');
+    assert.equal(defaultSettings.latestAppsBasePath, '/apps-latest');
 
     const savedSettings = await writePublicRouteSettings({
       publishedWorkflowsBasePath: 'public-workflows',
@@ -1583,7 +1457,7 @@ test('Public route settings API saves and returns persisted values', async () =>
       assert.equal(config.latestAppsBasePath, '/latest-apps');
 
       const settingsPath = getPublicRouteSettingsPath();
-      const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+      const raw = readFixtureSettings(settingsPath) as Record<string, unknown>;
       assert.equal(raw.publishedWorkflowsBasePath, '/published-workflows');
       assert.equal(raw.latestWorkflowsBasePath, '/latest-workflows');
       assert.equal(raw.publishedAppsBasePath, '/published-apps');
@@ -1770,13 +1644,13 @@ test('Public route settings reject invalid or conflicting slugs', async () => {
   });
 });
 
-test('Public route settings fail loudly when the saved settings file is invalid', async () => {
+test('Public route settings fail loudly when the stored settings row is invalid', async () => {
   await withAppSettingsEnv(async () => {
     const settingsPath = getPublicRouteSettingsPath();
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    fs.writeFileSync(settingsPath, '{bad json', 'utf8');
+    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
 
-    await assert.rejects(readPublicRouteSettings(), /JSON|Unexpected|Expected|position/);
+    await assert.rejects(readPublicRouteSettings(), /newer than supported/);
   });
 });
 
@@ -1790,7 +1664,7 @@ test('Web app auth settings ignore environment values until saved', async () => 
     process.env.OAUTH_CLIENT_SECRET = 'env-secret';
 
     const defaultSettings = await readWebAppAuthSettings();
-    assert.equal(defaultSettings.source, 'default');
+    assert.equal(defaultSettings.source, 'app-settings');
     assert.equal(defaultSettings.mode, 'ui-gate');
     assert.equal(defaultSettings.authorizeUrl, '');
     assert.equal(defaultSettings.clientSecretConfigured, false);
@@ -1807,7 +1681,7 @@ test('Web app auth settings ignore environment values until saved', async () => 
   });
 });
 
-test('Web app auth settings fail closed when the saved file is invalid', async () => {
+test('Web app auth settings fail closed when the stored settings row is invalid', async () => {
   await withAppSettingsEnv(async () => {
     const settingsPath = getWebAppAuthSettingsPath();
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
@@ -1820,14 +1694,12 @@ test('Web app auth settings fail closed when the saved file is invalid', async (
     };
 
     try {
-      fs.writeFileSync(settingsPath, '{not json', 'utf8');
+      await writeFixtureSettings(settingsPath, '{not json', 'utf8');
 
-      const settings = await readWebAppAuthSettings();
-      assert.equal(settings.source, 'default');
-      assert.equal(settings.mode, 'oauth');
-      assert.equal(getWebAppAuthMode(), 'oauth');
+      await assert.rejects(readWebAppAuthSettings());
+      assert.throws(() => getWebAppAuthMode());
 
-      fs.writeFileSync(settingsPath, JSON.stringify({ version: 1, mode: 'surprise' }), 'utf8');
+      await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, mode: 'surprise' }), 'utf8');
       assert.equal(getWebAppAuthMode(), 'oauth');
     } finally {
       console.error = originalConsoleError;
@@ -2032,7 +1904,7 @@ test('UI-managed environment variables override runtime values while list and br
       assert.equal((await readExecutionEnvironmentVariables()).OPENAI_API_KEY, 'ui-openai-key');
       assert.equal((await readExecutionEnvironmentVariables()).UI_MANAGED_ENVIRONMENT_VARIABLE_TEST, 'ui-value');
       assert.equal((await readEnvironmentVariableSettings()).variables[0]?.overridesPhysicalEnvironment, true);
-      assert.equal(fs.existsSync(getEnvironmentVariableSettingsPath()), true);
+      assert.equal(fs.existsSync(getEnvironmentVariableSettingsPath()), false);
 
       const browserOpenAiResponse = await fetch(`${server.baseUrl}/api/config/env/OPENAI_API_KEY`, {
         headers: trustedProxyHeaders(),
@@ -2048,10 +1920,10 @@ test('UI-managed environment variables override runtime values while list and br
         value: 'ui-value',
       });
 
-      // Simulate an external writer in the single-host file backend. The browser
+      // Simulate another database writer. The browser
       // route must not wait for its background settings poll.
       const storedSettingsPath = getEnvironmentVariableSettingsPath();
-      const storedSettings = JSON.parse(fs.readFileSync(storedSettingsPath, 'utf8')) as {
+      const storedSettings = readFixtureSettings(storedSettingsPath) as {
         variables: Array<{ name: string; value: string }>;
       };
       const storedManagedEntry = storedSettings.variables.find(
@@ -2059,7 +1931,7 @@ test('UI-managed environment variables override runtime values while list and br
       );
       assert.ok(storedManagedEntry);
       storedManagedEntry.value = 'ui-value-from-another-replica';
-      fs.writeFileSync(storedSettingsPath, JSON.stringify(storedSettings), {
+      await writeFixtureSettings(storedSettingsPath, JSON.stringify(storedSettings), {
         mode: 0o600,
       });
 

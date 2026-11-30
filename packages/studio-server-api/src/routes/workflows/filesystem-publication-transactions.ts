@@ -395,6 +395,7 @@ export async function saveFilesystemPublicationTransaction(options: {
   projectPath: string;
   changes: PublicationFileChange[];
   cleanupPaths?: string[];
+  validatePrepared?: () => Promise<void>;
 }): Promise<void> {
   const root = path.resolve(options.root);
   const projectPath = path.resolve(options.projectPath);
@@ -449,6 +450,7 @@ export async function saveFilesystemPublicationTransaction(options: {
     await fs.rename(path.join(transactionPath, JOURNAL_STAGED), path.join(transactionPath, JOURNAL));
     await syncDirectory(transactionPath);
     await checkpoint('prepared');
+    await options.validatePrepared?.();
     for (const [index, artifact] of artifacts.entries()) {
       const target = canonicalPath(root, artifact.path);
       if (artifact.old.exists) {

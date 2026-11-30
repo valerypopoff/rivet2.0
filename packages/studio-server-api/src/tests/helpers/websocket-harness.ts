@@ -1,4 +1,4 @@
-import http from 'node:http';
+import type http from 'node:http';
 import WebSocket from 'ws';
 
 export type WebSocketMessage = {
@@ -167,7 +167,12 @@ export async function waitForWebSocketMessages(
   return await new Promise<WebSocketMessage[]>((resolve, reject) => {
     const timeout = setTimeout(() => {
       cleanup();
-      reject(new Error(`Timed out waiting for websocket messages: ${expectedMessages.join(', ')}`));
+      reject(
+        new Error(
+          `Timed out waiting for websocket messages: ${expectedMessages.join(', ')}; ` +
+            `received ${messages.length} frames (${[...seen].slice(0, 20).join(', ') || 'none'}).`,
+        ),
+      );
     }, timeoutMs);
     timeout.unref?.();
 

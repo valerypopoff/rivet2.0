@@ -5,6 +5,8 @@ import {
   GraphProcessor,
   canUseNodeAsPrefabSource,
   detachNodePrefabInstance,
+  inspectNodePrefabInstance,
+  materializeGraphLibraryNodes,
   globalRivetNodeRegistry,
   resolveNodePrefabInstance,
   type ChartNode,
@@ -84,6 +86,26 @@ function makeProject(instanceNode: ChartNode = makePrefabInstance()): Project {
 }
 
 describe('NodePrefabResolver', () => {
+  void it('reports missing and malformed sources without changing runtime resolution', () => {
+    const project = makeProject();
+    const instance = project.graphs[graphId]!.nodes[0]!;
+    assert.equal(inspectNodePrefabInstance(project, instance), undefined);
+    delete project.nodePrefabs![prefabId];
+    assert.equal(inspectNodePrefabInstance(project, instance)?.code, 'missing-library-definition');
+    assert.throws(() => materializeGraphLibraryNodes(project, project.graphs[graphId]!), /library.*prefab-text/i);
+    project.nodePrefabs![prefabId] = { id: prefabId, sourceNode: makePrefabInstance() };
+    assert.equal(inspectNodePrefabInstance(project, instance)?.code, 'invalid-library-definition');
+  });
+
+  void it('makes a detached graph portable without modifying its owner or wiring', () => {
+    const project = makeProject();
+    const original = structuredClone(project);
+    const portable = materializeGraphLibraryNodes(project, project.graphs[graphId]!);
+    assert.equal(portable.nodes[0]!.type, 'text');
+    assert.equal(portable.nodes[0]!.id, project.graphs[graphId]!.nodes[0]!.id);
+    assert.deepEqual(portable.connections, project.graphs[graphId]!.connections);
+    assert.deepEqual(project, original);
+  });
   it('keeps Data Bus ordering local to the instance and preserves it when detached', () => {
     const instance = makePrefabInstance({ visualData: { x: 100, y: 200, dataBusChannelOrder: [2, 1] } });
     const project = makeProject(instance);
@@ -167,10 +189,7 @@ describe('NodePrefabResolver', () => {
 
     assert.equal(detachNodePrefabInstance(project, makeTextSourceNode()), undefined);
     assert.equal(
-      detachNodePrefabInstance(
-        project,
-        makePrefabInstance({ data: { prefabId: 'missing-prefab' as NodePrefabId } }),
-      ),
+      detachNodePrefabInstance(project, makePrefabInstance({ data: { prefabId: 'missing-prefab' as NodePrefabId } })),
       undefined,
     );
   });
@@ -191,10 +210,7 @@ describe('NodePrefabResolver', () => {
     project.nodePrefabs = {};
     const processor = new GraphProcessor(project, graphId, globalRivetNodeRegistry);
 
-    await assert.rejects(
-      () => processor.processGraph(testProcessContext()),
-      /Missing library node \(missing-prefab\)/,
-    );
+    await assert.rejects(() => processor.processGraph(testProcessContext()), /Missing library node \(missing-prefab\)/);
   });
 
   it('keeps malformed source prefabs on the missing-source fallback node type', () => {

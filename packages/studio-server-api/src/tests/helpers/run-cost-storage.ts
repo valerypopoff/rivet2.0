@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
+import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
 
 const images = {
   postgres: 'postgres:16.8-alpine',
@@ -87,6 +88,7 @@ export async function startRunCostStorage() {
         await delay(100);
       }
     }
+    await migrateManagedWorkflowSchema(pool);
     s3 = new S3Client({
       endpoint,
       region: 'eu-west-7',

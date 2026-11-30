@@ -1,5 +1,32 @@
 # Workflow Publication
 
+Current serving uses PostgreSQL and S3-compatible object storage only, including
+local PostgreSQL/MinIO development. The filesystem/SQLite mode descriptions
+retained in this document describe legacy formats and retired behavior; they
+are not selectable serving modes. See [storage retirement](local-storage-retirement.md)
+for the current boundary and verification record.
+
+The [focused publication plan](publication-integrity-plan.md) covers reference-list
+accuracy, Node Library transfers and validation when activating publications.
+Missing or invalid linked library definitions in reachable graphs are rejected
+before publishing endpoints or selected web-app actions. Captured endpoint
+history is validated using its original bindings. Preparation uses a bounded
+parser worker outside execution paths and releases metadata leases before object
+IO or parsing; the existing review and commit-time selection checks still apply.
+
+This change does not enforce validity after later edits to live Saved latest
+dependencies. That broader work is preserved separately, without a schema change,
+activation command, resource increase or production rollout in this patch.
+
+Graph/folder clipboard copies include only the library definitions they use.
+Conflicting destination IDs are remapped without overwriting the destination
+library. Standalone graph exports and cross-project node pastes contain concrete
+snapshots of linked nodes; their source projects retain their original links.
+Malformed standalone graph imports are rejected before changing the open project.
+Returning from Node Library to the same graph restores that graph's saved viewport;
+reselecting an already visible graph still centers it. The browser regression
+waits for the committed recovery checkpoint before reloading the page.
+
 Project Settings uses the same sidebar navigation pattern as Rivet Server
 settings. Endpoint, Web apps, profile suspension, history and Danger zone stay
 in a vertical tab list with their existing actions and busy locks. Separators
@@ -17,7 +44,7 @@ The exact stored timestamp remains available on hover.
 
 Workflows can be published as HTTP endpoints, and project-contained Rivet web apps can be published as browser pages. This document describes the current publication, execution, app-serving, and recording model.
 
-[Published revision history and frozen dependencies](published-revision-history-plan.md) describes the endpoint release and history behavior and its acceptance checks.
+[Published endpoint revision history and frozen dependencies](published-revision-history-plan.md) describes the endpoint release and history behavior and its acceptance checks.
 
 Project Settings keeps its reviewed snapshot, editable drafts and server draft
 baselines together in `dashboard/useProjectPublicationReview.ts`. The public
@@ -170,7 +197,7 @@ is required for this feature.
 - **Stats sidecar** (`*.rivet-project.wrapper-stats.json`): generated wrapper cache for graph/node counts in `filesystem` mode; it is rebuilt when the project file changes and is not part of publication state
 - **Published snapshot** (`.published/<snapshotId>.rivet-project`): frozen copy of the currently published project version
 - **Published web app**: one `Project.uiGraphs` entry pinned to a frozen project snapshot and exposed as `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/<slug>`, with a companion `${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/<slug>` route that serves the latest saved draft for the same published app slug
-- **Published revision history**: every successful publish creates a durable downloadable history entry for that project
+- **Published endpoint revision history**: every successful endpoint publish creates a durable downloadable history entry for that project's endpoint
   - in `filesystem` mode: `.published/<versionId>.rivet-project` plus `.published/<versionId>.json` metadata and an optional `.rivet-data` sidecar
   - in `managed` mode: a `workflow_published_versions` row pointing at a durable `workflow_revisions` project blob in object storage
   - version stars are stored on the version metadata/row, so starred history survives browser reloads and server restarts
@@ -190,7 +217,7 @@ Published snapshots always belong to workflow storage, but recording storage is 
 - in `filesystem` mode, recording bundles live under `RIVET_WORKFLOW_RECORDINGS_ROOT` and the metadata index lives under `RIVET_APP_DATA_ROOT` as `recordings.sqlite`
 - in `managed` mode, recording metadata lives in Postgres and recording artifacts live in managed object storage
 
-Published revision history also belongs to workflow storage. It is not stored in the editor, browser IndexedDB, or recording storage.
+Published endpoint revision history also belongs to workflow storage. It is not stored in the editor, browser IndexedDB, or recording storage.
 
 ## Stored settings model
 
@@ -416,9 +443,9 @@ In Project Settings:
 - older already-published projects that predate the explicit `lastPublishedAt` field fall back to the settings-sidecar file timestamp
 - the `Endpoint` tab always shows one compact endpoint row with a non-editable base path prefix, editable endpoint slug, and no extra visible field label; `Publish` creates the first workflow endpoint, while `Update` republishes unpublished changes or applies an endpoint slug change
 - `Unpublish` sits next to the workflow endpoint row whenever the workflow is currently published or has unpublished changes
-- `Delete project` appears only in the `Danger zone` tab, with an irreversible-deletion disclaimer; it is enabled only when verified publication details confirm the workflow endpoint is unpublished and no web apps remain published. Failed or incoherent publication reads keep deletion disabled until an explicit successful review; stale tree metadata alone is not sufficient. When deletion is blocked by publication, the unpublish prerequisite message appears below the delete button. `Published revision history` is a separate tab, not an Endpoint footer button or nested modal.
+- `Delete project` appears only in the `Danger zone` tab, with an irreversible-deletion disclaimer; it is enabled only when verified publication details confirm the workflow endpoint is unpublished and no web apps remain published. Failed or incoherent publication reads keep deletion disabled until an explicit successful review; stale tree metadata alone is not sufficient. When deletion is blocked by publication, the unpublish prerequisite message appears below the delete button. `Published endpoint revision history` is a separate tab, not an Endpoint footer button or nested modal.
 - endpoint validation in the dashboard mirrors the server: only `Published` and `Unpublished changes` projects reserve endpoint names; fully unpublished projects may keep a saved draft endpoint without blocking another project from publishing there
-- Project Settings has `Endpoint`, `Web apps`, `LLM profile suspension`, `Decision AI profile suspension`, `Published revision history`, and `Danger zone` tabs. The `Endpoint` tab owns normal endpoint publication. Its endpoint help always describes the currently saved publication until the user clicks `Publish` or `Update`. Endpoint and web-app slug validation errors render directly below their slug controls, before any publication URL/help text. The `Web apps` tab lists `Project.uiGraphs` when present, shows `No web apps in the project.` when there are none, shows `No web apps are published.` above the available list when none are published yet, and lets each web app publish, update, or unpublish its own compact prefixed slug row under `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}` without requiring or changing the workflow endpoint publication. Once a web app is published, the displayed `/apps/<slug>` path is a link that opens in a new browser tab using the current Rivet server origin; the `/apps-latest/<slug>` latest-draft link is shown only while that app row is in `Unpublished changes` and the UI graph still exists in the current draft. The app's `Update` button remains disabled until the slug draft changes or the row reports `Unpublished changes`. When web-app OAuth mode is enabled, each row also exposes an allowed-email list. Saving that access list is an access-control update only; it does not republish the app or change its publication status.
+- Project Settings has `Endpoint`, `Web apps`, `LLM profile suspension`, `Decision AI profile suspension`, `Published endpoint revision history`, and `Danger zone` tabs. The `Endpoint` tab owns normal endpoint publication. Its endpoint help always describes the currently saved publication until the user clicks `Publish` or `Update`. Endpoint and web-app slug validation errors render directly below their slug controls, before any publication URL/help text. The `Web apps` tab lists `Project.uiGraphs` when present, shows `No web apps in the project.` when there are none, shows `No web apps are published.` above the available list when none are published yet, and lets each web app publish, update, or unpublish its own compact prefixed slug row under `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}` without requiring or changing the workflow endpoint publication. Once a web app is published, the displayed `/apps/<slug>` path is a link that opens in a new browser tab using the current Rivet server origin; the `/apps-latest/<slug>` latest-draft link is shown only while that app row is in `Unpublished changes` and the UI graph still exists in the current draft. The app's `Update` button remains disabled until the slug draft changes or the row reports `Unpublished changes`. When web-app OAuth mode is enabled, each row also exposes an allowed-email list. Saving that access list is an access-control update only; it does not republish the app or change its publication status.
 
 The Endpoint tab separates the access control from the route help with a thin divider. Internal-only access applies to both published and latest-draft routes: when the project has unpublished changes, the help shows the private latest-draft URL below the private published URL. Both URLs come from deployment configuration (`http://api/internal/...` in Docker Compose; separate control-plane and execution Service URLs in Kubernetes).
 
@@ -875,9 +902,14 @@ Filename format is:
 - `Name [published].rivet-project`
 - `Name [unpublished changes].rivet-project`
 
-## Published revision history
+## Published endpoint revision history
 
-Project Settings exposes a `Published revision history` tab alongside Endpoint, Web apps, LLM profile suspension, and Danger zone. `WorkflowPublishedVersionHistoryPanel` lists publish events newest-first, marks the version that is currently serving the published endpoint as `Current`, lets the user star or unstar special versions, add a short comment label for each version, paginates the list after 10 versions, and lets the user download, preview, or restore any stored project snapshot. History is embedded in the settings tab; the obsolete standalone modal/controller state has been removed. History mutations lock tab navigation and modal dismissal until they settle. After restore, the settings publication snapshot is refreshed before the user can return to endpoint/web-app actions. Review first disarms the old publication preconditions, so a failed refresh leaves publication actions disabled until explicit fresh review succeeds.
+This section covers endpoint publications only. Captured web-app releases and
+per-app history are [planned future work](published-revision-history-plan.md#future-work-captured-web-apps-deferred),
+not current behavior. The future UI should share one history section with a
+selector for the endpoint or an individual app; each publication stays independent.
+
+Project Settings exposes a `Published endpoint revision history` tab alongside Endpoint, Web apps, LLM profile suspension, and Danger zone. `WorkflowPublishedVersionHistoryPanel` lists publish events newest-first, marks the version that is currently serving the published endpoint as `Current`, lets the user star or unstar special versions, add a short comment label for each version, paginates the list after 10 versions, and lets the user download, preview, or restore any stored project snapshot. History is embedded in the settings tab; the obsolete standalone modal/controller state has been removed. History mutations lock tab navigation and modal dismissal until they settle. After restore, the settings publication snapshot is refreshed before the user can return to endpoint/web-app actions. Review first disarms the old publication preconditions, so a failed refresh leaves publication actions disabled until explicit fresh review succeeds.
 
 The Danger zone tab is the only place inside Project Settings that exposes Delete project. It explains irreversible removal of the project, dataset sidecars, publication history, and recordings, and warns about dependent projects/schedules. The existing fully-unpublished guard and final confirmation remain required; the other tabs do not render a delete footer. Settings tabs stay vertical and stack above the panel on narrow screens. Descriptive/help text across project settings, app settings, scheduled runs, recordings, statistics, published items, and history shares the 14px/1.5 tokens in `modal-sizing.css`.
 
@@ -987,7 +1019,7 @@ is eligible for legacy capture. Cold execution, Restore and full revision
 archives verify pins and artifact content. Preview checks the selected
 artifact's saved project identity before returning its bytes.
 
-The endpoint badge and hollow reference indicators use one
+Endpoint and published web-app badges and hollow reference indicators use one
 [dashboard projection](../../packages/studio-server-web/dashboard/workflowProjectPublicationStatus.ts)
 of the saved project and dependency revisions. A dependency that matches the revision used by a published
 endpoint keeps its hollow green circle when the endpoint project's draft changes.
@@ -999,8 +1031,14 @@ own endpoint shows the contribution pill in place of **Unpublished**; the endpoi
 note and Publish controls still reflect its unpublished endpoint. When a project
 also has its own endpoint publication, both statuses remain visible. Contribution
 statuses do not change publication eligibility or access checks. In the context
-menu, contribution-only summaries use an outlined strip and body, while projects
-with their own publication retain a secondary contribution line. The project name uses
+menu, contribution-only summaries use an outlined strip and body. Projects with
+their own publication combine both statuses in the header, with the publication
+first: **Published and contributes to published**, or **Unpublished changes here
+and in 3 referenced projects and contributes to unpublished changes**, for example.
+The publication status controls the header and body colors even when the
+contribution status differs. Wrapped headers retain the full **Settings** click
+target and accessible status description; the referenced-project count remains
+an independent link to **Changes in referenced projects**. The project name uses
 the same color as its hollow circle. The editor tracks unsaved work for
 the Save controls and the publish review guard. Saving a selected dependency
 refreshes the reference overview even when the caller's saved revision stays
@@ -1019,6 +1057,129 @@ The reference link remains a separate button and does not expand the bundle.
 Background refreshes from opening or closing tabs keep the
 last reference indicators visible until the current request finishes. Only
 the latest tree generation's response can replace them.
+
+Every project context-menu summary can show **Contributes to N projects** and
+**References N projects**, in that order below its name and any API/APP lines.
+Each link is hidden when its count is zero, regardless of the project's status.
+They look like ordinary text, with an underline on hover or keyboard focus.
+A divider sits above every nonempty relationship block, including projects
+without API/APP rows. Both links open **`<project name>`: project relationships**
+with the matching **Contributes to N / References N** option selected. The
+switcher changes the list in the same modal without fetching again. Zero-count
+options remain selectable; missing reference data is shown as unavailable rather
+than as zero. Refreshing reference data or the project name keeps the selected
+view. The title uses the current project name and wraps long headings.
+The **Contributes to N** view lists published projects that depend on it, directly or through other
+referenced projects. Each project appears once, even when both its
+endpoint and several web apps use the dependency. The list uses current project
+names and paths without the project-file extension, and offers **Open project**.
+
+This reverse lookup comes from the same accepted publication overview as the
+contribution indicators. It includes published web apps independently of the
+owning project's endpoint, excludes removed/unpublished publications, and makes
+no extra request when the dialog opens. Partial coverage is disclosed when it
+could add a missing consumer; known consumers remain visible.
+Missing overview entries for an active endpoint or web app also count as partial
+coverage, including when an older API omits the web-app overview entirely.
+The API reports `publicationsComplete` separately from dependency coverage. When
+every active publication is present, an incompletely indexed caller already
+confirmed to use the selected project cannot add another distinct project to
+that reverse list. Other unverified callers, truncated publication inventories
+and older incomplete responses still produce the warning. This distinction does
+not relax the caller's own dependency or release-verification warning.
+
+The **References N** view lists distinct direct references in Saved latest, including unpublished work
+and projects in the same bundle. The count includes both **In the same bundle** and
+**External references**, which appear as separate groups in the modal. Grouping
+uses current bundle identities; it does not remove same-bundle projects from the count.
+Indirect dependencies and a publication's older captured references do not add
+to this count. It reuses the project list/open action and omits the file extension
+from displayed paths. The reference overview carries bounded advisory metadata
+from current revision indexes, without reading project bodies or changing the
+endpoint execution path. The UI accepts saved-reference data only when the
+project identity and draft revision still match the current tree. Publication
+status, contribution semantics and access checks remain authoritative as before.
+The metadata read is capped at 1,000 source projects and 12 MiB of summaries
+within the overview's existing read-only transaction and statement deadline.
+Missing or incomplete summaries never become an asserted zero-reference result.
+The focused `check:project-publication` command includes the relationships modal
+and summary components, using the same SVG component types as the Vite build.
+
+For example, a saved project containing a missing library-node definition has
+incomplete project-wide reference metadata. If that project is already a
+confirmed consumer of the selected dependency, its missing metadata cannot
+increase the count of distinct consumers. The overview does not invent or
+restore library definitions and does not mark that saved project fully verified.
+
+Publication validation and transfer preservation are documented in the
+[focused plan](publication-integrity-plan.md). Continuous protection of live
+Saved latest dependencies is deferred; the contribution list does not claim it.
+
+Legacy endpoints without a captured release are included by following their
+published root's live reference selectors, just as execution does. Their
+`referenceCoverage` describes dependency discovery separately from `coverage`,
+which still describes frozen-release capture. Complete live discovery can show
+all contributing projects without implying that a release has been captured.
+The existing capture warning and explicit update action remain in place; reading
+the overview never republishes a project or creates a release. Missing reference
+metadata remains unverified. Invalid captured manifests or history bindings do
+not fall back to live discovery.
+
+Published web apps also contribute to the reference overview, even when their
+project has no published endpoint. The reader starts from each app's active
+published root revision and follows nested references using the same live
+Saved latest, Published, and declared-project-reference selection rules as
+execution. Saving a dependency selected as Saved latest changes the live app
+immediately and keeps a valid contribution green; it does not require an app
+republish. Missing selected revisions or forbidden bundle references are yellow
+and appear in reference diagnostics. Endpoint capture comparisons still take
+priority when the same dependency also differs from a frozen endpoint release.
+App-specific dependency failures affect that app and the aggregate project status,
+while an independent endpoint and sibling apps retain their own statuses.
+The Settings Endpoint tab uses the endpoint-only dependency summary, including
+its warning and reference-link scope; the project context menu remains aggregate.
+That scope also applies to the link's availability and the dialog it opens: an
+app failure cannot make a healthy endpoint's **Published** label clickable or
+add app-only failures to the endpoint's reference details.
+Multiple publications referencing the same changed project count it once in
+the project's reference dialog. Unpublished apps and archived revisions do not
+contribute, and incomplete metadata never establishes a green contribution.
+Failed or incomplete overview reads also mark app-only publications as
+**Dependencies unverified**. If one publication has a confirmed saved-revision
+change while another has an unavailable selection of the same project, the
+merged diagnostics preserve both facts and still count the changed project once.
+This also applies when one endpoint selects the same project through different
+version selectors: a known saved-revision difference is retained even when
+another selection is unavailable. An unavailable or unchanged selection alone
+does not count as a confirmed edit. When partial coverage leaves some known
+results, reference details display those results with an explicit incomplete
+verification notice; displaying results does not imply full coverage.
+
+The live publication overview reads reachable revision summaries and current
+selection pointers in the existing read-only snapshot, without loading project
+artifacts or executing graphs. It retains the five-second SQL timeout and bounds
+published apps and legacy endpoint roots, reachable revisions, metadata bytes,
+returned dependencies, and traversal work. This dashboard read adds no work to
+workflow execution or endpoint lookup.
+The SQL node budget applies before sorting and metadata aggregation, so a large
+reachable graph cannot force a complete traversal merely to return a bounded
+response. Selector metadata must contain an exact supported string; malformed
+values make coverage unverified rather than establishing a green marker.
+Forbidden Subgraph branches are reported at their boundary and are not traversed;
+declared project references retain their existing cross-bundle selection rules.
+
+Regression coverage lives in the managed `test:references-managed` suite,
+`tests/published-items.test.ts`, `playwright-observe/published-revision-history.spec.ts`
+and the publication-state case in `playwright-observe/workflow-library-layout.spec.ts`.
+The PostgreSQL suites verify active app and uncaptured endpoint roots, live
+selectors, cycles, invalid metadata and forbidden branches without reading
+project blobs. The 5,000-project fixture checks the actual recursive SQL plan
+against the 4,001-node sentinel budget, and a separate fixture checks publication
+inventory truncation. Unit and browser checks cover green/yellow contributions,
+independent endpoint and app statuses, mixed changed/unavailable selections,
+target-specific completeness, unknown callers, partial coverage, failed reads
+and unpublishing. These checks establish local correctness; hosted
+latency and production behavior require separate release evidence.
 
 The context-menu Settings strip distinguishes saved local changes from changes
 in distinct referenced projects. It says **Unpublished changes** for local-only
@@ -1050,7 +1211,7 @@ A missing saved revision keeps the member in its bundle and marks coverage
 incomplete. A published project whose dependency check is unavailable displays
 **Dependencies unverified**. When Update can capture a legacy endpoint, the
 status instead prompts the developer to update it. The changed-projects dialog
-groups current bundle members under **In this bundle** and lists other targets
+groups current bundle members under **In the same bundle** and lists other targets
 under **External references**. It shows the active revision and saved selection
 for each selector and updates when the saved status changes. Backfill can
 rebuild current-format summaries with a damaged identity or missing or
@@ -1089,6 +1250,93 @@ The history is keyed by the stable workflow/project ID, not the display name, so
 For projects that were already published before the history feature existed, the API exposes the current published snapshot/revision as a single legacy history entry when the stored published pointer still exists. If the user publishes again, the API first backfills that legacy entry where possible, then writes the new version entry, so the previous current publish is not lost from history. New publish events use explicit history metadata/version rows.
 
 Unpublishing clears the current published pointer but keeps history rows/snapshots. Deleting a project removes the project's history along with the live project, sidecars, and recording history.
+
+### Bundle project connections
+
+**Bundle actions → Project connections** opens a clustered map of Saved latest
+references. It includes every bundle member, including isolated projects, and
+the connected external projects in both directions. Arrows point from the
+referencing project to the referenced project. These are declared saved
+references, not a trace of a particular execution or a frozen publication.
+Every arrow is a direct reference: `A → B → C` does not add `A → C`. If A also
+declares C directly, that arrow remains even though an indirect path also exists.
+Following connections selects the visible projects without inventing extra arrows.
+
+Separate labeled outlines identify **Bundle projects** and **External projects**;
+each project appears once. Cards show the name and aggregate publication status
+(endpoint and web apps). External cards also show the full extension-free path,
+wrapped beneath the name. Cards grow to fit it and the layout routes around their
+actual dimensions. Short names use narrower cards instead of a fixed width;
+external paths retain a readable minimum width. Bundle-member cards omit the path. No project card has a hover
+tooltip; hovering still highlights connections. Clicking a card opens the project
+through the normal editor flow. Missing projects retain a known reference path
+when available, while their Open action remains disabled.
+Hovering or focusing a card highlights its direct connections. The modal contains
+the standard titled modal header/backdrop and a natively scrolling map, without a
+search toolbar, zoom controls or a detail panel. Arrowheads use fixed SVG user-space
+dimensions, so increasing the highlighted line width does not enlarge its arrowhead.
+
+[ELK Layered](https://eclipse.dev/elk/reference/algorithms/org-eclipse-elk-layered.html),
+via the EPL-2.0-licensed `elkjs`, places projects in a top-to-bottom dependency
+flow. Its compound-graph layout keeps membership groups together, reorders nodes
+to reduce crossings and routes orthogonal edges around cards; feedback edges retain
+their direction through cycles. Reference counts alone do not determine positions.
+This reduces clutter but does not promise a crossing-free drawing for every graph.
+Layout runs in a browser worker, terminated on close or replacement. Late results
+cannot overwrite a newer graph. Input order and the layout seed are deterministic.
+Network-simplex node placement and a crossing-search thoroughness of 50 apply to
+both the root and each cluster. Movable attachment positions reduce small offset
+bends. A bounded cleanup removes unnecessary local return detours only when it
+preserves ports and direction, clears cards and titles, and adds no crossings,
+wire overlaps or ambiguous junctions. See the [layout study](bundle-project-connections-layout.md)
+for measured results and rejected alternatives; the view performs one layout run,
+not a candidate search on every open.
+
+The map never silently treats missing metadata as no references. Missing target
+projects remain visible with a disabled Open button, and incomplete metadata
+carries a warning. Layout failures, including worker load errors, offer an explicit
+retry. Drawing the map reuses the accepted reference overview; optional recovery
+owns the separate bounded artifact reads described below. Endpoint execution
+does no recovery work. Closing returns focus to the bundle;
+opening a project leaves focus to the normal editor flow.
+
+When an affected map or relationship view opens, automatic reference recovery can
+inspect exact saved artifacts on the separate control service when explicitly
+enabled with `RIVET_REFERENCE_RECOVERY_ENABLED=1`. It defaults off pending endpoint
+latency, concurrent control-memory and staging qualification. Known direct
+connections remain visible during the check; unresolved projects, graphs and nodes
+appear in expandable **Reference details**, with the existing **Open project** action.
+Missing library definitions cannot be recreated from a file that no longer contains them.
+Published diagnostics identify the inspected revision; Open project opens current Saved latest.
+Parent-enforced inspection timeouts also identify the affected project instead
+of falling back to an unexplained generic warning. Cached failures retain their
+original expiry, so repeated checks cannot keep a resolved storage failure hidden.
+Failed rechecks preserve already verified direct connections for the same current
+revision while showing the new diagnostic. They neither extend the retained
+observations' lifetime nor carry them across changed revisions/publications.
+
+Ordinary overview reads remain metadata-only. Recovery uses one request-owned
+database session and parser worker, a 20-second work deadline, 20 revisions and
+32 MiB each of stored/decoded attempted bytes per pass. A 60-second process start
+limit and installation advisory lock prevent overlapping passes. Closing, switching
+views, revocation and backend shutdown cancel owned work. Combined/execution/evaluation
+profiles do not inspect artifacts; an older API has no implicit browser-side fallback.
+Partial map facts remain separate from strict publication/deletion checks and
+contribution status. Only canonical extraction can repair the strict index, with
+exact revision/blob/old-JSONB and active-pointer checks. No save-time extraction,
+schema change, endpoint cache eviction or execution-worker work was added.
+
+The [reference recovery plan](reference-recovery-plan.md) records the resource,
+validation and release gates. Implementation presence does not establish endpoint
+latency or control-memory qualification; production release requires that evidence.
+
+`tests/bundle-project-connections.test.ts` covers component membership, duplicate
+references, cycles, missing targets, separate groups and edge/card geometry with
+the real layout engine. The required editor browser selection includes
+`bundle-project-connections.spec.ts` for a densely connected graph, worker-load recovery,
+keyboard highlighting, focus return, narrow-screen scrolling and
+opening projects through the existing editor action. It also checks the standard
+modal theme/backdrop and unchanged arrowhead dimensions during highlighting.
 
 ## Endpoint resolution
 
@@ -1923,9 +2171,11 @@ The workflow-publication UI now follows the same controller-versus-view split as
 ## Key files
 
 - `packages/studio-server-api/src/routes/workflows/endpoint-names.ts` - shared endpoint-name validation and case-insensitive lookup normalization
-- `packages/studio-server-api/src/routes/workflows/publication.ts` - filesystem publication logic, status derivation, and endpoint lookup
-- `packages/studio-server-api/src/routes/workflows/web-app-publication.ts` - filesystem web-app publication, republish, and per-app unpublish mutations
-- `packages/studio-server-api/src/routes/workflows/web-app-publication-drafts.ts` - web-app slug, selection, and allowed-email validation shared by both storage backends
+- `packages/studio-server-api/src/routes/workflows/publication.ts` - retained legacy publication utilities; live activation is owned by the managed service
+- `packages/studio-server-api/src/routes/workflows/web-app-publication.ts` - retained legacy web-app format operations, outside serving
+- `packages/studio-server-api/src/routes/workflows/web-app-publication-drafts.ts` - web-app slug, selection, and allowed-email validation
+- `packages/studio-server-api/src/routes/workflows/publication-inspector.ts` - bounded publication preparation/parser lifetime, outside endpoint execution
+- `packages/studio-server-api/src/routes/workflows/publication-graph-walk.ts` - shared reachable-graph and dependency inspection
 - `packages/studio-server-api/src/routes/workflows/publication-command.ts` - exhaustive reviewed-state requirements for active-publication commands
 - `packages/studio-server-api/src/routes/workflows/filesystem-project-move-transactions.ts` - crash-safe project-and-sidecar moves and restart recovery
 - `packages/studio-server-api/src/routes/workflows/filesystem-transaction-primitives.ts` - shared durable filesystem transaction operations
@@ -1933,7 +2183,7 @@ The workflow-publication UI now follows the same controller-versus-view split as
 - `packages/studio-server-api/src/routes/workflows/published-versions.ts` - filesystem published-version history metadata, star state, listing, download, preview, restore, and cleanup
 - `packages/studio-server-api/src/routes/workflows/execution.ts` - public/latest/internal execution handlers and recording enqueue path
 - `packages/studio-server-api/src/routes/workflows/hosted-project-contents.ts` - hosted project content normalization shared by filesystem and managed saves
-- `packages/studio-server-api/src/routes/workflows/storage-backend.ts` - explicit filesystem-versus-managed dispatch for hosted workflow operations
+- `packages/studio-server-api/src/routes/workflows/storage-backend.ts` - managed-only hosted workflow facade; no local storage fallback
 - `packages/studio-server-api/src/routes/workflows/managed/backend.ts` - managed workflow facade/composition root
 - `packages/studio-server-api/src/routes/workflows/managed/context.ts` - managed initialization/disposal ordering and shared dependency container
 - `packages/studio-server-api/src/routes/workflows/managed/db.ts` - managed DB retry/query helpers
@@ -1948,18 +2198,20 @@ The workflow-publication UI now follows the same controller-versus-view split as
 - `packages/studio-server-api/src/routes/workflows/managed/execution-cache.ts` - managed endpoint-pointer and immutable revision-payload caches
 - `packages/studio-server-api/src/routes/workflows/managed/execution-invalidation.ts` - managed execution invalidation listener lifecycle and degraded-mode handling
 - `packages/studio-server-api/src/routes/workflows/managed/execution-service.ts` - managed published/latest execution loading and debug info production
-- `packages/studio-server-api/src/routes/workflows/recordings.ts` - filesystem recording orchestrator
+- `packages/studio-server-api/src/routes/workflows/recording-persistence.ts` - process-owned live recording queue and policy binding
+- `packages/studio-server-api/src/routes/workflows/recording-persistence-queue.ts` - shared bounded persistence sequencing
+- `packages/studio-server-api/src/routes/workflows/recordings.ts` - offline legacy recording-format orchestrator
 - `packages/studio-server-api/src/routes/workflows/recordings-artifacts.ts` - filesystem recording artifact path/read/write helpers
 - `packages/studio-server-api/src/routes/workflows/recordings-metadata.ts` - filesystem recording metadata normalization and legacy metadata reads
 - `packages/studio-server-api/src/routes/workflows/recordings-maintenance.ts` - filesystem retention cleanup, index rebuild, and run deletion helpers
-- `packages/studio-server-api/src/routes/workflows/recordings-store.ts` - filesystem recording queue/readiness/cleanup state owner
+- `packages/studio-server-api/src/routes/workflows/recordings-store.ts` - offline recording-index readiness/cleanup owner
 - `packages/studio-server-api/src/routes/workflows/recordings-config.ts` - recording env/app-settings parsing and defaults
-- `packages/studio-server-api/src/routes/workflows/recordings-db.ts` - SQLite recording index
+- `packages/studio-server-api/src/routes/workflows/recordings-db.ts` - SQLite index for offline legacy recording compatibility
 - `packages/studio-server-api/src/routes/workflows/workflow-mutations.ts` - duplicate, upload, publish, unpublish, rename, move, and delete orchestration
 - `packages/studio-server-api/src/routes/workflows/workflow-download.ts` - project-download resolution and attachment filename generation
 - `packages/studio-server-api/src/routes/workflows/workflow-query.ts` - workflow tree and hosted-project query helpers
 - `packages/studio-server-api/src/routes/workflows/managed-virtual-io.ts` - managed virtual-path helpers used by hosted native IO
-- `packages/studio-server-api/src/scripts/measure-workflow-execution.ts` - read-only filesystem/managed endpoint measurement helper for route-timing diagnosis
+- `packages/studio-server-api/src/scripts/measure-workflow-execution.ts` - read-only endpoint measurement helper for route-timing diagnosis
 - `packages/studio-server-web/dashboard/useWorkflowLibraryController.ts` - workflow-tree controller
 - `packages/studio-server-web/dashboard/useWorkflowLibraryTree.ts` - workflow-tree loading and expansion state
 - `packages/studio-server-web/dashboard/useWorkflowLibrarySelection.ts` - project selection and preview-open lifecycle

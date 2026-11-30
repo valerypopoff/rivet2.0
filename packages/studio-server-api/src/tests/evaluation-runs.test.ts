@@ -1,13 +1,11 @@
-import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import http from "node:http";
-import os from "node:os";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
 
-import type { Pool, PoolClient } from "pg";
-import type { ProjectId } from "@valerypopoff/rivet2-node";
 import {
   deserializeEvaluationProjectData,
   fingerprintEvaluationDataset,
@@ -19,27 +17,20 @@ import {
   type EvaluationLibrarySyncIssue,
   type EvaluationRecordingArtifact,
   type EvaluationRun,
-} from "@valerypopoff/rivet2-evaluations";
+} from '@valerypopoff/rivet2-evaluations';
+import type { ProjectId } from '@valerypopoff/rivet2-node';
+import type { Pool, PoolClient } from 'pg';
 
-import { FilesystemRivetEvaluationStore } from "../evaluation-runs/filesystem-store.js";
+import { createHttpEvaluationStore } from '../../../studio-server-shared/evaluationRunHttpStore.js';
 import {
-  applyCheckedEvaluationLibraryMutation,
-  EvaluationLibraryResourceConflictError,
-  getEvaluationLibraryResourceVersions,
-  type RivetStudioEvaluationStore,
-} from "../evaluation-runs/store.js";
-import { PostgresRivetEvaluationStore } from "../evaluation-runs/managed-store.js";
-import { EVALUATION_LIBRARY_INVALIDATION_CHANNEL, evaluationLibrarySourceInstanceId } from '../evaluation-runs/library-invalidation.js';
-import {
-  evaluationRecordingSchema,
-  evaluationRunSchema,
-  hostedSubmissionSchema,
-  MAX_EVALUATION_RECORDING_BYTES,
-} from "../routes/workflows/evaluation-runs.js";
-import { createHttpEvaluationStore } from "../../../studio-server-shared/evaluationRunHttpStore.js";
-import { createApiApp } from "../app.js";
-import { evaluationHistoryPageQuery, type EvaluationHistoryRow } from "../evaluation-runs/history-page.js";
+  configureAppSettingsBackendForTests,
+  initializeAppSettingsRepositories,
+  invalidateAppSettingsRepositories,
+} from '../app-settings/settings-repository.js';
+import { createApiApp } from '../app.js';
 import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
+import { FilesystemRivetEvaluationStore } from '../evaluation-runs/filesystem-store.js';
+import { evaluationHistoryPageQuery, type EvaluationHistoryRow } from '../evaluation-runs/history-page.js';
 import {
   HostedEvaluationCapacityError,
   HostedEvaluationRetryConflictError,
@@ -47,86 +38,102 @@ import {
   type HostedEvaluationCoordinator,
   type HostedEvaluationRunState,
 } from '../evaluation-runs/hosted-coordinator.js';
-import { WorkflowStorageServices, type ManagedWorkflowResources } from '../routes/workflows/storage-services.js';
+import {
+  EVALUATION_LIBRARY_INVALIDATION_CHANNEL,
+  evaluationLibrarySourceInstanceId,
+} from '../evaluation-runs/library-invalidation.js';
+import { PostgresRivetEvaluationStore } from '../evaluation-runs/managed-store.js';
+import {
+  applyCheckedEvaluationLibraryMutation,
+  EvaluationLibraryResourceConflictError,
+  getEvaluationLibraryResourceVersions,
+  type RivetStudioEvaluationStore,
+} from '../evaluation-runs/store.js';
+import {
+  evaluationRecordingSchema,
+  evaluationRunSchema,
+  hostedSubmissionSchema,
+  MAX_EVALUATION_RECORDING_BYTES,
+} from '../routes/workflows/evaluation-runs.js';
 import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
-import { invalidateAppSettingsRepositories } from '../app-settings/settings-repository.js';
+import { WorkflowStorageServices, type ManagedWorkflowResources } from '../routes/workflows/storage-services.js';
 import { listenTestServer } from './helpers/http-server-harness.js';
+import { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
 import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
 
-const projectA = "project-a" as ProjectId;
-const projectB = "project-b" as ProjectId;
+const projectA = 'project-a' as ProjectId;
+const projectB = 'project-b' as ProjectId;
 
-void test("history cursors use verified SQL identities and preserve legacy normalization", () => {
-  for (const dialect of ["sqlite", "postgres"] as const) {
-    const legacy = legacyRun(projectA, "legacy-page");
+void test('history cursors use verified SQL identities and preserve legacy normalization', () => {
+  for (const dialect of ['sqlite', 'postgres'] as const) {
+    const legacy = legacyRun(projectA, 'legacy-page');
     const row = {
       run_id: legacy.id,
       project_id: String(projectA),
       suite_id: legacy.suiteId,
-      started_at: dialect === "postgres" ? new Date(legacy.startedAt) : legacy.startedAt,
+      started_at: dialect === 'postgres' ? new Date(legacy.startedAt) : legacy.startedAt,
       summary_json: JSON.stringify(legacy),
     };
     const query = evaluationHistoryPageQuery(dialect, { projectId: projectA, limit: 1 });
     const page = query.page([row, row]);
-    assert.equal(page.runs[0]?.qualityStatus, "not-evaluated");
-    assert.equal("trials" in page.runs[0]!, false);
+    assert.equal(page.runs[0]?.qualityStatus, 'not-evaluated');
+    assert.equal('trials' in page.runs[0]!, false);
     assert.equal(page.nextCursor !== undefined, true);
     for (const corrupted of [
-      { ...row, run_id: "wrong" },
-      { ...row, suite_id: "wrong" },
+      { ...row, run_id: 'wrong' },
+      { ...row, suite_id: 'wrong' },
       { ...row, project_id: String(projectB) },
-      { ...row, started_at: "2000-01-01T00:00:00.000Z" },
+      { ...row, started_at: '2000-01-01T00:00:00.000Z' },
     ]) {
       assert.throws(() => query.page([corrupted]), /Invalid evaluation history metadata/);
     }
   }
 });
 
-void test("history cursors preserve the exact database timestamp, not its JSON spelling or Date precision", () => {
-  for (const dialect of ["sqlite", "postgres"] as const) {
-    const value = run(projectA, "cursor-precision");
-    const storedTimestamp =
-      dialect === "postgres"
-        ? "2026-01-01T00:00:00.000123Z"
-        : "2026-01-01T00:00:00Z";
+void test('history cursors preserve the exact database timestamp, not its JSON spelling or Date precision', () => {
+  for (const dialect of ['sqlite', 'postgres'] as const) {
+    const value = run(projectA, 'cursor-precision');
+    const storedTimestamp = dialect === 'postgres' ? '2026-01-01T00:00:00.000123Z' : '2026-01-01T00:00:00Z';
     const row = {
       run_id: value.id,
       project_id: String(projectA),
       suite_id: value.suiteId,
       // A non-ISO PostgreSQL DateStyle can defeat pg's built-in Date parser.
       // The explicitly formatted SQL value owns validation and pagination.
-      started_at: dialect === "postgres" ? new Date(Number.NaN) : storedTimestamp,
+      started_at: dialect === 'postgres' ? new Date(Number.NaN) : storedTimestamp,
       started_at_cursor: storedTimestamp,
-      summary_json: JSON.stringify({ ...value, startedAt: "2026-01-01T00:00:00.000Z" }),
+      summary_json: JSON.stringify({ ...value, startedAt: '2026-01-01T00:00:00.000Z' }),
     };
     const query = evaluationHistoryPageQuery(dialect, { projectId: projectA, limit: 1 });
     const page = query.page([row, row]);
-    const cursor = JSON.parse(Buffer.from(page.nextCursor!, "base64url").toString("utf8"));
+    const cursor = JSON.parse(Buffer.from(page.nextCursor!, 'base64url').toString('utf8'));
     assert.equal(cursor[2], storedTimestamp);
     const next = evaluationHistoryPageQuery(dialect, { projectId: projectA, after: page.nextCursor });
     assert.equal(next.values[1], storedTimestamp);
   }
 });
 
-void test("SQLite history pagination does not omit equivalent differently formatted timestamps", () => {
-  const database = new DatabaseSync(":memory:");
+void test('SQLite history pagination does not omit equivalent differently formatted timestamps', () => {
+  const database = new DatabaseSync(':memory:');
   try {
     database.exec(
-      "CREATE TABLE evaluation_runs (run_id TEXT, project_id TEXT, suite_id TEXT, started_at TEXT, run_json TEXT)",
+      'CREATE TABLE evaluation_runs (run_id TEXT, project_id TEXT, suite_id TEXT, started_at TEXT, run_json TEXT)',
     );
-    for (const id of ["a", "b", "c"]) {
-      database.prepare("INSERT INTO evaluation_runs VALUES (?, ?, ?, ?, ?)").run(
-        id,
-        String(projectA),
-        "suite",
-        "2026-01-01T00:00:00Z",
-        JSON.stringify({ ...run(projectA, id), startedAt: "2026-01-01T00:00:00.000Z" }),
-      );
+    for (const id of ['a', 'b', 'c']) {
+      database
+        .prepare('INSERT INTO evaluation_runs VALUES (?, ?, ?, ?, ?)')
+        .run(
+          id,
+          String(projectA),
+          'suite',
+          '2026-01-01T00:00:00Z',
+          JSON.stringify({ ...run(projectA, id), startedAt: '2026-01-01T00:00:00.000Z' }),
+        );
     }
     let after: string | undefined;
     const ids: string[] = [];
     do {
-      const query = evaluationHistoryPageQuery("sqlite", { projectId: projectA, limit: 1, after });
+      const query = evaluationHistoryPageQuery('sqlite', { projectId: projectA, limit: 1, after });
       const rows = database
         .prepare(query.sql)
         .all(...(query.values as (string | number)[])) as unknown as EvaluationHistoryRow[];
@@ -134,63 +141,55 @@ void test("SQLite history pagination does not omit equivalent differently format
       ids.push(...page.runs.map((value) => value.id));
       after = page.nextCursor;
     } while (after && ids.length < 5);
-    assert.deepEqual(ids, ["c", "b", "a"]);
+    assert.deepEqual(ids, ['c', 'b', 'a']);
   } finally {
     database.close();
   }
 });
 
-void test("evaluation history pages are compact, stable across equal timestamps and scoped", async () => {
-  const root = await fs.mkdtemp(
-    path.join(os.tmpdir(), "rivet-evaluation-pages-"),
-  );
-  const store = new FilesystemRivetEvaluationStore(
-    path.join(root, "history.sqlite"),
-  );
+void test('evaluation history pages are compact, stable across equal timestamps and scoped', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluation-pages-'));
+  const store = new FilesystemRivetEvaluationStore(path.join(root, 'history.sqlite'));
   try {
-    for (let index = 0; index < 6; index++)
-      await store.put(run(projectA, `run-${index}`));
-    await store.put(run(projectB, "foreign-run"));
+    for (let index = 0; index < 6; index++) await store.put(run(projectA, `run-${index}`));
+    await store.put(run(projectB, 'foreign-run'));
     const first = await store.listPage({
       projectId: projectA,
-      suiteId: "suite",
+      suiteId: 'suite',
       limit: 2,
     });
     assert.deepEqual(
       first.runs.map((run) => run.id),
-      ["run-5", "run-4"],
+      ['run-5', 'run-4'],
     );
-    assert.equal("trials" in first.runs[0]!, false);
-    assert.equal("provenance" in first.runs[0]!, false);
+    assert.equal('trials' in first.runs[0]!, false);
+    assert.equal('provenance' in first.runs[0]!, false);
     const second = await store.listPage({
       projectId: projectA,
-      suiteId: "suite",
+      suiteId: 'suite',
       limit: 2,
       after: first.nextCursor,
     });
     assert.deepEqual(
       second.runs.map((run) => run.id),
-      ["run-3", "run-2"],
+      ['run-3', 'run-2'],
     );
     const last = await store.listPage({
       projectId: projectA,
-      suiteId: "suite",
+      suiteId: 'suite',
       limit: 2,
       after: second.nextCursor,
     });
     assert.deepEqual(
       last.runs.map((run) => run.id),
-      ["run-1", "run-0"],
+      ['run-1', 'run-0'],
     );
     assert.equal(last.nextCursor, undefined);
-    assert.equal(
-      (await store.get({ projectId: projectA, runId: "run-5" }))?.trials.length,
-      1,
-    );
+    assert.equal((await store.get({ projectId: projectA, runId: 'run-5' }))?.trials.length, 1);
     await assert.rejects(
       store.listPage({
         projectId: projectB,
-        suiteId: "suite",
+        suiteId: 'suite',
         after: first.nextCursor,
       }),
       /cursor/,
@@ -198,15 +197,12 @@ void test("evaluation history pages are compact, stable across equal timestamps 
     await assert.rejects(
       store.listPage({
         projectId: projectA,
-        suiteId: "other",
+        suiteId: 'other',
         after: first.nextCursor,
       }),
       /cursor/,
     );
-    await assert.rejects(
-      store.listPage({ projectId: projectA, limit: 1000 }),
-      /page size/,
-    );
+    await assert.rejects(store.listPage({ projectId: projectA, limit: 1000 }), /page size/);
   } finally {
     await store.dispose();
     await fs.rm(root, { recursive: true, force: true });
@@ -218,24 +214,24 @@ function run(projectId: ProjectId, id: string): EvaluationRun {
     version: 2,
     id,
     projectId,
-    suiteId: "suite",
-    suiteName: "Suite",
-    startedAt: "2026-08-15T00:00:00.000Z",
-    purpose: "evaluation",
-    executionStatus: "completed",
-    qualityStatus: "passed",
+    suiteId: 'suite',
+    suiteName: 'Suite',
+    startedAt: '2026-08-15T00:00:00.000Z',
+    purpose: 'evaluation',
+    executionStatus: 'completed',
+    qualityStatus: 'passed',
     qualityReason: {
-      code: "checks-passed",
-      message: "All required quality criteria passed.",
+      code: 'checks-passed',
+      message: 'All required quality criteria passed.',
     },
-    accountingStatus: "complete",
+    accountingStatus: 'complete',
     provenance: {
-      projectFingerprint: "project",
-      suiteFingerprint: "suite",
-      datasetFingerprint: "dataset",
-      targetFingerprint: "target",
+      projectFingerprint: 'project',
+      suiteFingerprint: 'suite',
+      datasetFingerprint: 'dataset',
+      targetFingerprint: 'target',
       evaluatorFingerprints: {},
-      executionMode: "test",
+      executionMode: 'test',
       accountingComplete: true,
     },
     aggregate: {
@@ -258,16 +254,16 @@ function run(projectId: ProjectId, id: string): EvaluationRun {
     thresholdResults: [],
     trials: [
       {
-        id: "trial",
-        caseId: "case",
-        caseName: "Case",
+        id: 'trial',
+        caseId: 'case',
+        caseName: 'Case',
         caseIndex: 0,
         trialIndex: 0,
-        executionStatus: "completed",
-        qualityStatus: "passed",
+        executionStatus: 'completed',
+        qualityStatus: 'passed',
         qualityReason: {
-          code: "checks-passed",
-          message: "All required quality criteria passed.",
+          code: 'checks-passed',
+          message: 'All required quality criteria passed.',
         },
         inputs: {},
         expected: {},
@@ -283,36 +279,28 @@ function run(projectId: ProjectId, id: string): EvaluationRun {
 }
 
 function legacyRun(projectId: ProjectId, id: string): EvaluationRun {
-  const legacy = structuredClone(run(projectId, id)) as unknown as Record<
-    string,
-    unknown
-  >;
+  const legacy = structuredClone(run(projectId, id)) as unknown as Record<string, unknown>;
   delete legacy.version;
   delete legacy.purpose;
   delete legacy.qualityStatus;
   delete legacy.qualityReason;
   delete legacy.accountingStatus;
   delete legacy.thresholdResults;
-  legacy.verdict = "pass";
-  legacy.trials = (legacy.trials as Array<Record<string, unknown>>).map(
-    (trial) => {
-      const oldTrial: Record<string, unknown> = {
-        ...trial,
-        status: "passed",
-      };
-      delete oldTrial.executionStatus;
-      delete oldTrial.qualityStatus;
-      delete oldTrial.qualityReason;
-      return oldTrial;
-    },
-  );
+  legacy.verdict = 'pass';
+  legacy.trials = (legacy.trials as Array<Record<string, unknown>>).map((trial) => {
+    const oldTrial: Record<string, unknown> = {
+      ...trial,
+      status: 'passed',
+    };
+    delete oldTrial.executionStatus;
+    delete oldTrial.qualityStatus;
+    delete oldTrial.qualityReason;
+    return oldTrial;
+  });
   return legacy as unknown as EvaluationRun;
 }
 
-function library(
-  suiteId = "library-suite",
-  datasetId = "library-dataset",
-): EvaluationLibrary {
+function library(suiteId = 'library-suite', datasetId = 'library-dataset'): EvaluationLibrary {
   return {
     version: 1,
     data: {
@@ -321,8 +309,7 @@ function library(
         {
           id: suiteId,
           name: `Suite ${suiteId}`,
-          targetGraphId:
-            "target-graph" as EvaluationLibrary["data"]["suites"][number]["targetGraphId"],
+          targetGraphId: 'target-graph' as EvaluationLibrary['data']['suites'][number]['targetGraphId'],
           datasetId,
           inputBindings: [],
           assertions: [],
@@ -337,17 +324,17 @@ function library(
         name: `Dataset ${datasetId}`,
         fields: [
           {
-            id: "input",
-            name: "Input",
-            dataType: "string",
-            role: "input",
+            id: 'input',
+            name: 'Input',
+            dataType: 'string',
+            role: 'input',
           },
         ],
         cases: [
           {
-            id: "case",
-            name: "Case",
-            values: { input: "hello" },
+            id: 'case',
+            name: 'Case',
+            values: { input: 'hello' },
           },
         ],
       },
@@ -395,9 +382,7 @@ void test('library mutations keep prototype-named resource IDs distinct from mis
   }
 });
 
-async function assertCompleteEvaluationStoreContract(
-  store: RivetStudioEvaluationStore,
-): Promise<void> {
+async function assertCompleteEvaluationStoreContract(store: RivetStudioEvaluationStore): Promise<void> {
   assert.deepEqual(await store.getLibrarySnapshot(), {
     revision: 0,
     library: {
@@ -409,39 +394,39 @@ async function assertCompleteEvaluationStoreContract(
   });
 
   const imported = await store.importLegacyLibrary({
-    sourceFingerprint: "legacy-library-a",
+    sourceFingerprint: 'legacy-library-a',
     library: library(),
   });
   assert.equal(imported.revision, 1);
-  assert.equal(imported.library.data.suites[0]?.id, "library-suite");
+  assert.equal(imported.library.data.suites[0]?.id, 'library-suite');
 
   const duplicateImport = await store.importLegacyLibrary({
-    sourceFingerprint: "legacy-library-a",
+    sourceFingerprint: 'legacy-library-a',
     library: library(),
   });
   assert.equal(duplicateImport.revision, 1);
 
-  const secondLibrary = library("second-suite", "second-dataset");
+  const secondLibrary = library('second-suite', 'second-dataset');
   secondLibrary.data.suites.unshift({
     ...library().data.suites[0]!,
-    name: "A stale browser copy must not replace the server suite",
+    name: 'A stale browser copy must not replace the server suite',
   });
   secondLibrary.datasets.unshift({
     ...library().datasets[0]!,
-    name: "A stale browser copy must not replace the server dataset",
+    name: 'A stale browser copy must not replace the server dataset',
   });
   const merged = await store.importLegacyLibrary({
-    sourceFingerprint: "legacy-library-b",
+    sourceFingerprint: 'legacy-library-b',
     library: secondLibrary,
   });
   assert.equal(merged.revision, 2);
   assert.deepEqual(
     merged.library.data.suites.map((suite) => suite.name),
-    ["Suite library-suite", "Suite second-suite"],
+    ['Suite library-suite', 'Suite second-suite'],
   );
   assert.deepEqual(
     merged.library.datasets.map((dataset) => dataset.name),
-    ["Dataset library-dataset", "Dataset second-dataset"],
+    ['Dataset library-dataset', 'Dataset second-dataset'],
   );
 
   await assert.rejects(
@@ -464,49 +449,53 @@ async function assertCompleteEvaluationStoreContract(
     library: replaced.library,
   });
   assert.equal(unchanged.revision, replaced.revision);
-  assert.deepEqual((await store.getLibrary()).migratedLegacyProjectIds, [
-    projectA,
-  ]);
+  assert.deepEqual((await store.getLibrary()).migratedLegacyProjectIds, [projectA]);
 
   // Two browsers may start from the same snapshot and safely edit different
   // resources. Only a stale write to the same resource must conflict.
   const browserA = await store.getLibrarySyncSnapshot();
   const browserB = await store.getLibrarySyncSnapshot();
-  const dataset = browserA.library.datasets.find((candidate) => candidate.id === "second-dataset");
-  const suite = browserB.library.data.suites.find((candidate) => candidate.id === "second-suite");
+  const dataset = browserA.library.datasets.find((candidate) => candidate.id === 'second-dataset');
+  const suite = browserB.library.data.suites.find((candidate) => candidate.id === 'second-suite');
   assert.ok(dataset);
   assert.ok(suite);
   const afterDatasetEdit = await store.mutateLibrary({
     changes: [
       {
-        kind: "put-dataset",
+        kind: 'put-dataset',
         id: dataset.id,
         expectedVersion: browserA.resourceVersions.datasets[dataset.id]!,
-        dataset: { ...dataset, name: "Dataset updated by browser A" },
+        dataset: { ...dataset, name: 'Dataset updated by browser A' },
       },
     ],
   });
   const afterSuiteEdit = await store.mutateLibrary({
     changes: [
       {
-        kind: "put-suite",
+        kind: 'put-suite',
         id: suite.id,
         expectedVersion: browserB.resourceVersions.suites[suite.id]!,
-        suite: { ...suite, name: "Suite updated by browser B" },
+        suite: { ...suite, name: 'Suite updated by browser B' },
         baselines: browserB.library.data.baselines.filter((baseline) => baseline.suiteId === suite.id),
       },
     ],
   });
-  assert.equal(afterSuiteEdit.library.datasets.find((candidate) => candidate.id === dataset.id)?.name, "Dataset updated by browser A");
-  assert.equal(afterSuiteEdit.library.data.suites.find((candidate) => candidate.id === suite.id)?.name, "Suite updated by browser B");
+  assert.equal(
+    afterSuiteEdit.library.datasets.find((candidate) => candidate.id === dataset.id)?.name,
+    'Dataset updated by browser A',
+  );
+  assert.equal(
+    afterSuiteEdit.library.data.suites.find((candidate) => candidate.id === suite.id)?.name,
+    'Suite updated by browser B',
+  );
   await assert.rejects(
     store.mutateLibrary({
       changes: [
         {
-          kind: "put-dataset",
+          kind: 'put-dataset',
           id: dataset.id,
           expectedVersion: browserA.resourceVersions.datasets[dataset.id]!,
-          dataset: { ...dataset, name: "Stale browser A edit" },
+          dataset: { ...dataset, name: 'Stale browser A edit' },
         },
       ],
     }),
@@ -514,21 +503,21 @@ async function assertCompleteEvaluationStoreContract(
   );
   assert.equal(afterDatasetEdit.revision < afterSuiteEdit.revision, true);
 
-  const finalized = run(projectA, "checkpoint-run");
+  const finalized = run(projectA, 'checkpoint-run');
   const started: EvaluationRun = {
     ...finalized,
     revision: 1,
     completedAt: undefined,
-    executionStatus: "running",
-    qualityStatus: "not-evaluated",
-    qualityReason: { code: "in-progress", message: "Evaluation is running." },
-    accountingStatus: "partial",
+    executionStatus: 'running',
+    qualityStatus: 'not-evaluated',
+    qualityReason: { code: 'in-progress', message: 'Evaluation is running.' },
+    accountingStatus: 'partial',
     aggregate: undefined,
     trials: [],
   };
-  await store.applyRunEvent({ type: "run-started", revision: 1, run: started });
+  await store.applyRunEvent({ type: 'run-started', revision: 1, run: started });
   const settledEvent = {
-    type: "trial-settled" as const,
+    type: 'trial-settled' as const,
     revision: 2,
     runId: started.id,
     projectId: projectA,
@@ -549,7 +538,7 @@ async function assertCompleteEvaluationStoreContract(
     store.applyRunEvent({
       ...settledEvent,
       revision: 3,
-      suiteId: "other-suite",
+      suiteId: 'other-suite',
     }),
     /does not match its suite/u,
   );
@@ -557,30 +546,27 @@ async function assertCompleteEvaluationStoreContract(
   await store.updateRunName({
     projectId: projectA,
     runId: started.id,
-    name: "Checkpoint baseline",
+    name: 'Checkpoint baseline',
   });
   await store.applyRunEvent({
-    type: "run-finalized",
+    type: 'run-finalized',
     revision: 3,
     run: { ...finalized, revision: 3 },
   });
   const completed = await store.get({ projectId: projectA, runId: started.id });
-  assert.equal(completed?.executionStatus, "completed");
-  assert.equal(completed?.name, "Checkpoint baseline");
+  assert.equal(completed?.executionStatus, 'completed');
+  assert.equal(completed?.name, 'Checkpoint baseline');
   assert.equal(completed?.trials.length, 1);
 }
-void test("evaluation run API accepts v2 writes and rejects legacy write envelopes", () => {
-  const current = run(projectA, "run-v2");
+void test('evaluation run API accepts v2 writes and rejects legacy write envelopes', () => {
+  const current = run(projectA, 'run-v2');
   assert.equal(evaluationRunSchema.safeParse(current).success, true);
 
-  assert.equal(
-    evaluationRunSchema.safeParse({ ...current, verdict: "pass" }).success,
-    false,
-  );
+  assert.equal(evaluationRunSchema.safeParse({ ...current, verdict: 'pass' }).success, false);
   assert.equal(
     evaluationRunSchema.safeParse({
       ...current,
-      trials: [{ ...current.trials[0], status: "passed" }],
+      trials: [{ ...current.trials[0], status: 'passed' }],
     }).success,
     false,
   );
@@ -594,52 +580,38 @@ void test("evaluation run API accepts v2 writes and rejects legacy write envelop
   delete legacy.thresholdResults;
   assert.equal(evaluationRunSchema.safeParse(legacy).success, false);
 
-  const missingTrialQuality = structuredClone(current) as unknown as Record<
-    string,
-    unknown
-  >;
+  const missingTrialQuality = structuredClone(current) as unknown as Record<string, unknown>;
   missingTrialQuality.trials = [
     {
       ...(current.trials[0] as object),
       qualityStatus: undefined,
     },
   ];
-  assert.equal(
-    evaluationRunSchema.safeParse(missingTrialQuality).success,
-    false,
-  );
+  assert.equal(evaluationRunSchema.safeParse(missingTrialQuality).success, false);
 });
 
-void test("hosted Evaluation submission preserves the immutable normal-dataset sidecar", () => {
+void test('hosted Evaluation submission preserves the immutable normal-dataset sidecar', () => {
   const submission = {
-    projectContents: "---\nmetadata: {}\n",
-    projectPath: "tests/evaluation.rivet-project",
-    datasetsContents: "version: 1\ndatasets: []\n",
+    projectContents: '---\nmetadata: {}\n',
+    projectPath: 'tests/evaluation.rivet-project',
+    datasetsContents: 'version: 1\ndatasets: []\n',
     evaluationData: { version: 1, suites: [], baselines: [] },
-    dataset: { id: "dataset", name: "Dataset", fields: [], cases: [] },
-    suiteId: "suite",
-    purpose: "evaluation",
-    contextValues: { profile: { type: "string", value: "production" } },
+    dataset: { id: 'dataset', name: 'Dataset', fields: [], cases: [] },
+    suiteId: 'suite',
+    purpose: 'evaluation',
+    contextValues: { profile: { type: 'string', value: 'production' } },
   };
   assert.equal(hostedSubmissionSchema.safeParse(submission).success, true);
-  assert.equal(
-    hostedSubmissionSchema.safeParse({ ...submission, datasetsContents: "" }).success,
-    false,
-  );
+  assert.equal(hostedSubmissionSchema.safeParse({ ...submission, datasetsContents: '' }).success, false);
 });
 
-void test("evaluation recording API enforces UTF-8 byte limits and coherent temporary expiry", () => {
-  const artifact = recording(
-    projectA,
-    "recording-schema",
-    "temporary",
-    "2099-01-01T00:00:00.000Z",
-  );
+void test('evaluation recording API enforces UTF-8 byte limits and coherent temporary expiry', () => {
+  const artifact = recording(projectA, 'recording-schema', 'temporary', '2099-01-01T00:00:00.000Z');
   assert.equal(evaluationRecordingSchema.safeParse(artifact).success, true);
   assert.equal(
     evaluationRecordingSchema.safeParse({
       ...artifact,
-      reference: { id: artifact.reference.id, retention: "temporary" },
+      reference: { id: artifact.reference.id, retention: 'temporary' },
     }).success,
     false,
   );
@@ -648,16 +620,14 @@ void test("evaluation recording API enforces UTF-8 byte limits and coherent temp
       ...artifact,
       reference: {
         id: artifact.reference.id,
-        retention: "failure",
-        expiresAt: "2099-01-01T00:00:00.000Z",
+        retention: 'failure',
+        expiresAt: '2099-01-01T00:00:00.000Z',
       },
     }).success,
     false,
   );
 
-  const nonAsciiPayload = "€".repeat(
-    Math.floor(MAX_EVALUATION_RECORDING_BYTES / 3) + 1,
-  );
+  const nonAsciiPayload = '€'.repeat(Math.floor(MAX_EVALUATION_RECORDING_BYTES / 3) + 1);
   assert.equal(nonAsciiPayload.length < MAX_EVALUATION_RECORDING_BYTES, true);
   assert.equal(
     evaluationRecordingSchema.safeParse({
@@ -668,23 +638,21 @@ void test("evaluation recording API enforces UTF-8 byte limits and coherent temp
   );
 });
 
-void test("hosted HTTP evaluation store normalizes legacy run responses", async () => {
+void test('hosted HTTP evaluation store normalizes legacy run responses', async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
-  const legacy = legacyRun(projectA, "legacy-http-run");
-  Object.defineProperty(globalThis, "window", {
+  const legacy = legacyRun(projectA, 'legacy-http-run');
+  Object.defineProperty(globalThis, 'window', {
     configurable: true,
-    value: { location: { origin: "https://rivet.example" } },
+    value: { location: { origin: 'https://rivet.example' } },
   });
   globalThis.fetch = async (input) => {
     const requestUrl = new URL(String(input));
-    return Response.json(
-      requestUrl.pathname.endsWith("/legacy-http-run") ? legacy : [legacy],
-    );
+    return Response.json(requestUrl.pathname.endsWith('/legacy-http-run') ? legacy : [legacy]);
   };
   try {
     const store = createHttpEvaluationStore({
-      baseUrl: "/api/workflows/evaluation-runs",
+      baseUrl: '/api/workflows/evaluation-runs',
       normalizeRun: normalizeEvaluationRun,
       normalizeLibrary: normalizeEvaluationLibrary,
     });
@@ -692,36 +660,36 @@ void test("hosted HTTP evaluation store normalizes legacy run responses", async 
       projectId: projectA,
     });
     assert.equal(normalized?.version, 2);
-    assert.equal(normalized?.purpose, "evaluation");
-    assert.equal(normalized?.qualityStatus, "not-evaluated");
-    assert.equal("verdict" in (normalized ?? {}), false);
-    assert.equal("status" in (normalized?.trials[0] ?? {}), false);
+    assert.equal(normalized?.purpose, 'evaluation');
+    assert.equal(normalized?.qualityStatus, 'not-evaluated');
+    assert.equal('verdict' in (normalized ?? {}), false);
+    assert.equal('status' in (normalized?.trials[0] ?? {}), false);
     assert.deepEqual(normalized?.thresholdResults, []);
 
     const normalizedById = await store.get({
       projectId: projectA,
-      runId: "legacy-http-run",
+      runId: 'legacy-http-run',
     });
-    assert.equal(normalizedById?.qualityStatus, "not-evaluated");
-    assert.equal("verdict" in (normalizedById ?? {}), false);
-    assert.equal("status" in (normalizedById?.trials[0] ?? {}), false);
+    assert.equal(normalizedById?.qualityStatus, 'not-evaluated');
+    assert.equal('verdict' in (normalizedById ?? {}), false);
+    assert.equal('status' in (normalizedById?.trials[0] ?? {}), false);
   } finally {
     globalThis.fetch = originalFetch;
-    Object.defineProperty(globalThis, "window", {
+    Object.defineProperty(globalThis, 'window', {
       configurable: true,
       value: originalWindow,
     });
   }
 });
 
-void test("hosted HTTP evaluation store sends project-scoped run name updates", async () => {
+void test('hosted HTTP evaluation store sends project-scoped run name updates', async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
-  const saved = { ...run(projectA, "renamed-http-run"), name: "Baseline" };
+  const saved = { ...run(projectA, 'renamed-http-run'), name: 'Baseline' };
   let request: { url: string; init: RequestInit | undefined } | undefined;
-  Object.defineProperty(globalThis, "window", {
+  Object.defineProperty(globalThis, 'window', {
     configurable: true,
-    value: { location: { origin: "https://rivet.example" } },
+    value: { location: { origin: 'https://rivet.example' } },
   });
   globalThis.fetch = async (input, init) => {
     request = { url: String(input), init };
@@ -729,28 +697,25 @@ void test("hosted HTTP evaluation store sends project-scoped run name updates", 
   };
   try {
     const store = createHttpEvaluationStore({
-      baseUrl: "/api/workflows/evaluation-runs",
+      baseUrl: '/api/workflows/evaluation-runs',
       normalizeRun: normalizeEvaluationRun,
       normalizeLibrary: normalizeEvaluationLibrary,
     });
     const renamed = await store.updateRunName({
       projectId: projectA,
-      runId: "renamed-http-run",
-      name: "  Baseline  ",
+      runId: 'renamed-http-run',
+      name: '  Baseline  ',
     });
-    assert.equal(renamed?.name, "Baseline");
-    assert.equal(
-      request?.url,
-      "/api/workflows/evaluation-runs/renamed-http-run",
-    );
-    assert.equal(request?.init?.method, "PATCH");
+    assert.equal(renamed?.name, 'Baseline');
+    assert.equal(request?.url, '/api/workflows/evaluation-runs/renamed-http-run');
+    assert.equal(request?.init?.method, 'PATCH');
     assert.deepEqual(JSON.parse(String(request?.init?.body)), {
       projectId: projectA,
-      name: "  Baseline  ",
+      name: '  Baseline  ',
     });
   } finally {
     globalThis.fetch = originalFetch;
-    Object.defineProperty(globalThis, "window", {
+    Object.defineProperty(globalThis, 'window', {
       configurable: true,
       value: originalWindow,
     });
@@ -794,102 +759,98 @@ void test('hosted HTTP evaluation store returns confirmed recording-retention ou
   }
 });
 
-void test("hosted HTTP evaluation store migrates legacy libraries and serializes writes", { timeout: 5000 }, async () => {
-  const originalFetch = globalThis.fetch;
-  let revision = 0;
-  let currentLibrary = normalizeEvaluationLibrary(undefined);
-  const expectedRevisions: number[] = [];
-  let importRequests = 0;
-  let importClientId: string | null = null;
-  let releaseFirstWrite!: () => void;
-  const firstWriteGate = new Promise<void>((resolve) => {
-    releaseFirstWrite = resolve;
-  });
-  let firstWriteStarted!: () => void;
-  const firstWriteReady = new Promise<void>((resolve) => {
-    firstWriteStarted = resolve;
-  });
-
-  globalThis.fetch = async (input, init) => {
-    const requestUrl = new URL(String(input), "https://rivet.example");
-    const method = init?.method ?? "GET";
-    if (requestUrl.pathname.endsWith("/library/import") && method === "POST") {
-      importRequests += 1;
-      importClientId = new Headers(init?.headers).get('x-rivet-evaluation-library-client-id');
-      const body = JSON.parse(String(init?.body)) as {
-        library: EvaluationLibrary;
-      };
-      currentLibrary = normalizeEvaluationLibrary(body.library);
-      revision += 1;
-      return Response.json({ revision, library: currentLibrary });
-    }
-    if (requestUrl.pathname.endsWith("/library") && method === "GET") {
-      return Response.json({ revision, library: currentLibrary });
-    }
-    if (requestUrl.pathname.endsWith("/library") && method === "PUT") {
-      const body = JSON.parse(String(init?.body)) as {
-        expectedRevision: number;
-        library: EvaluationLibrary;
-      };
-      expectedRevisions.push(body.expectedRevision);
-      if (body.expectedRevision !== revision) {
-        return Response.json(
-          { error: "The evaluation library changed in another browser." },
-          { status: 409 },
-        );
-      }
-      if (expectedRevisions.length === 1) {
-        firstWriteStarted();
-        await firstWriteGate;
-      }
-      currentLibrary = normalizeEvaluationLibrary(body.library);
-      revision += 1;
-      return Response.json({ revision, library: currentLibrary });
-    }
-    throw new Error(
-      `Unexpected evaluation HTTP request: ${method} ${requestUrl.pathname}`,
-    );
-  };
-
-  try {
-    const legacyLibrary = library("legacy-suite", "legacy-dataset");
-    const store = createHttpEvaluationStore({
-      baseUrl: "/api/workflows/evaluation-runs",
-      normalizeRun: normalizeEvaluationRun,
-      normalizeLibrary: normalizeEvaluationLibrary,
-      legacyLibrarySource: {
-        async getLibrary() {
-          return legacyLibrary;
-        },
-      },
+void test(
+  'hosted HTTP evaluation store migrates legacy libraries and serializes writes',
+  { timeout: 5000 },
+  async () => {
+    const originalFetch = globalThis.fetch;
+    let revision = 0;
+    let currentLibrary = normalizeEvaluationLibrary(undefined);
+    const expectedRevisions: number[] = [];
+    let importRequests = 0;
+    let importClientId: string | null = null;
+    let releaseFirstWrite!: () => void;
+    const firstWriteGate = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let firstWriteStarted!: () => void;
+    const firstWriteReady = new Promise<void>((resolve) => {
+      firstWriteStarted = resolve;
     });
 
-    await store.initialize?.();
-    assert.equal(importRequests, 1);
-    assert.ok(importClientId);
-    assert.equal((await store.getLibrary()).data.suites[0]?.id, "legacy-suite");
+    globalThis.fetch = async (input, init) => {
+      const requestUrl = new URL(String(input), 'https://rivet.example');
+      const method = init?.method ?? 'GET';
+      if (requestUrl.pathname.endsWith('/library/import') && method === 'POST') {
+        importRequests += 1;
+        importClientId = new Headers(init?.headers).get('x-rivet-evaluation-library-client-id');
+        const body = JSON.parse(String(init?.body)) as {
+          library: EvaluationLibrary;
+        };
+        currentLibrary = normalizeEvaluationLibrary(body.library);
+        revision += 1;
+        return Response.json({ revision, library: currentLibrary });
+      }
+      if (requestUrl.pathname.endsWith('/library') && method === 'GET') {
+        return Response.json({ revision, library: currentLibrary });
+      }
+      if (requestUrl.pathname.endsWith('/library') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body)) as {
+          expectedRevision: number;
+          library: EvaluationLibrary;
+        };
+        expectedRevisions.push(body.expectedRevision);
+        if (body.expectedRevision !== revision) {
+          return Response.json({ error: 'The evaluation library changed in another browser.' }, { status: 409 });
+        }
+        if (expectedRevisions.length === 1) {
+          firstWriteStarted();
+          await firstWriteGate;
+        }
+        currentLibrary = normalizeEvaluationLibrary(body.library);
+        revision += 1;
+        return Response.json({ revision, library: currentLibrary });
+      }
+      throw new Error(`Unexpected evaluation HTTP request: ${method} ${requestUrl.pathname}`);
+    };
 
-    const second = library("second-http-suite", "second-http-dataset");
-    const third = library("third-http-suite", "third-http-dataset");
-    const pending = Promise.all([store.putLibrary(second), store.putLibrary(third)]);
-    void pending.catch(() => {});
-    await firstWriteReady;
-    releaseFirstWrite();
-    await pending;
+    try {
+      const legacyLibrary = library('legacy-suite', 'legacy-dataset');
+      const store = createHttpEvaluationStore({
+        baseUrl: '/api/workflows/evaluation-runs',
+        normalizeRun: normalizeEvaluationRun,
+        normalizeLibrary: normalizeEvaluationLibrary,
+        legacyLibrarySource: {
+          async getLibrary() {
+            return legacyLibrary;
+          },
+        },
+      });
 
-    assert.deepEqual(expectedRevisions, [1, 2]);
-    assert.equal(revision, 3);
-    assert.equal(
-      (await store.getLibrary()).data.suites[0]?.id,
-      "third-http-suite",
-    );
-  } finally {
-    releaseFirstWrite();
-    globalThis.fetch = originalFetch;
-  }
-});
+      await store.initialize?.();
+      assert.equal(importRequests, 1);
+      assert.ok(importClientId);
+      assert.equal((await store.getLibrary()).data.suites[0]?.id, 'legacy-suite');
 
-void test("hosted HTTP evaluation stores merge different-resource browser edits and reject only overlaps", async () => {
+      const second = library('second-http-suite', 'second-http-dataset');
+      const third = library('third-http-suite', 'third-http-dataset');
+      const pending = Promise.all([store.putLibrary(second), store.putLibrary(third)]);
+      void pending.catch(() => {});
+      await firstWriteReady;
+      releaseFirstWrite();
+      await pending;
+
+      assert.deepEqual(expectedRevisions, [1, 2]);
+      assert.equal(revision, 3);
+      assert.equal((await store.getLibrary()).data.suites[0]?.id, 'third-http-suite');
+    } finally {
+      releaseFirstWrite();
+      globalThis.fetch = originalFetch;
+    }
+  },
+);
+
+void test('hosted HTTP evaluation stores merge different-resource browser edits and reject only overlaps', async () => {
   const originalFetch = globalThis.fetch;
   let revision = 0;
   let currentLibrary = normalizeEvaluationLibrary(library());
@@ -899,10 +860,10 @@ void test("hosted HTTP evaluation stores merge different-resource browser edits 
     resourceVersions: getEvaluationLibraryResourceVersions(currentLibrary),
   });
   globalThis.fetch = async (input, init) => {
-    const requestUrl = new URL(String(input), "https://rivet.example");
-    const method = init?.method ?? "GET";
-    if (requestUrl.pathname.endsWith("/library") && method === "GET") return Response.json(snapshot());
-    if (requestUrl.pathname.endsWith("/library/mutations") && method === "POST") {
+    const requestUrl = new URL(String(input), 'https://rivet.example');
+    const method = init?.method ?? 'GET';
+    if (requestUrl.pathname.endsWith('/library') && method === 'GET') return Response.json(snapshot());
+    if (requestUrl.pathname.endsWith('/library/mutations') && method === 'POST') {
       const mutation = JSON.parse(String(init?.body));
       try {
         const result = applyCheckedEvaluationLibraryMutation(currentLibrary, mutation);
@@ -924,7 +885,7 @@ void test("hosted HTTP evaluation stores merge different-resource browser edits 
 
   try {
     const options = {
-      baseUrl: "/api/workflows/evaluation-runs",
+      baseUrl: '/api/workflows/evaluation-runs',
       normalizeRun: normalizeEvaluationRun,
       normalizeLibrary: normalizeEvaluationLibrary,
     };
@@ -939,18 +900,18 @@ void test("hosted HTTP evaluation stores merge different-resource browser edits 
       data: {
         ...aLibrary.data,
         suites: aLibrary.data.suites.map((suite) =>
-          suite.id === "library-suite" ? { ...suite, name: "Suite edited by A" } : suite,
+          suite.id === 'library-suite' ? { ...suite, name: 'Suite edited by A' } : suite,
         ),
       },
     });
     await browserB.putLibrary({
       ...bLibrary,
       datasets: bLibrary.datasets.map((dataset) =>
-        dataset.id === "library-dataset" ? { ...dataset, name: "Dataset edited by B" } : dataset,
+        dataset.id === 'library-dataset' ? { ...dataset, name: 'Dataset edited by B' } : dataset,
       ),
     });
-    assert.equal(currentLibrary.data.suites[0]?.name, "Suite edited by A");
-    assert.equal(currentLibrary.datasets[0]?.name, "Dataset edited by B");
+    assert.equal(currentLibrary.data.suites[0]?.name, 'Suite edited by A');
+    assert.equal(currentLibrary.datasets[0]?.name, 'Dataset edited by B');
 
     const browserC = createHttpEvaluationStore(options);
     const browserD = createHttpEvaluationStore(options);
@@ -965,7 +926,7 @@ void test("hosted HTTP evaluation stores merge different-resource browser edits 
       ...cLibrary,
       data: {
         ...cLibrary.data,
-        suites: cLibrary.data.suites.map((suite) => ({ ...suite, name: "Suite edited by C" })),
+        suites: cLibrary.data.suites.map((suite) => ({ ...suite, name: 'Suite edited by C' })),
       },
     });
     await assert.rejects(
@@ -973,7 +934,7 @@ void test("hosted HTTP evaluation stores merge different-resource browser edits 
         ...dLibrary,
         data: {
           ...dLibrary.data,
-          suites: dLibrary.data.suites.map((suite) => ({ ...suite, name: "Conflicting suite edit by D" })),
+          suites: dLibrary.data.suites.map((suite) => ({ ...suite, name: 'Conflicting suite edit by D' })),
         },
       }),
       (error: unknown) => error instanceof Error && /changed in another browser/u.test(error.message),
@@ -990,9 +951,15 @@ void test("hosted HTTP evaluation stores merge different-resource browser edits 
       action: 'keep-mine-as-copy',
     });
     assert.equal(copied.data.suites.find((suite) => suite.id === 'library-suite')?.name, 'Suite edited by C');
-    assert.equal(copied.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name, 'Conflicting suite edit by D (copy)');
+    assert.equal(
+      copied.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name,
+      'Conflicting suite edit by D (copy)',
+    );
     assert.equal(currentLibrary.data.suites.find((suite) => suite.id === 'library-suite')?.name, 'Suite edited by C');
-    assert.equal(currentLibrary.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name, 'Conflicting suite edit by D (copy)');
+    assert.equal(
+      currentLibrary.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name,
+      'Conflicting suite edit by D (copy)',
+    );
     unsubscribeBrowserDIssue?.();
 
     const browserE = createHttpEvaluationStore(options);
@@ -1070,9 +1037,15 @@ void test("hosted HTTP evaluation stores merge different-resource browser edits 
       id: 'library-dataset',
       action: 'keep-mine-as-copy',
     });
-    assert.equal(copiedDataset.datasets.find((dataset) => dataset.id === 'library-dataset-copy')?.name, 'Local dataset version (copy)');
+    assert.equal(
+      copiedDataset.datasets.find((dataset) => dataset.id === 'library-dataset-copy')?.name,
+      'Local dataset version (copy)',
+    );
     assert.equal(copiedDataset.data.suites.find((suite) => suite.id === 'library-suite')?.datasetId, 'library-dataset');
-    assert.equal(currentLibrary.data.suites.find((suite) => suite.id === 'library-suite')?.datasetId, 'library-dataset');
+    assert.equal(
+      currentLibrary.data.suites.find((suite) => suite.id === 'library-suite')?.datasetId,
+      'library-dataset',
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1301,8 +1274,14 @@ void test('hosted HTTP evaluation store copies only the newest queued edit for o
     });
     assert.equal(issue, undefined);
     assert.equal(copied.data.suites.find((suite) => suite.id === 'library-suite')?.name, 'Server suite');
-    assert.equal(copied.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name, 'Newest local suite (copy)');
-    assert.equal(currentLibrary.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name, 'Newest local suite (copy)');
+    assert.equal(
+      copied.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name,
+      'Newest local suite (copy)',
+    );
+    assert.equal(
+      currentLibrary.data.suites.find((suite) => suite.id === 'library-suite-copy')?.name,
+      'Newest local suite (copy)',
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1706,24 +1685,19 @@ void test('hosted HTTP evaluation store uses the guarded replacement route for i
   }
 });
 
-void test("hosted HTTP evaluation store does not hide failed legacy imports", async () => {
+void test('hosted HTTP evaluation store does not hide failed legacy imports', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
-    const requestUrl = new URL(String(input), "https://rivet.example");
-    if (
-      requestUrl.pathname.endsWith("/library/import") &&
-      init?.method === "POST"
-    ) {
-      return Response.json({ error: "Storage unavailable" }, { status: 503 });
+    const requestUrl = new URL(String(input), 'https://rivet.example');
+    if (requestUrl.pathname.endsWith('/library/import') && init?.method === 'POST') {
+      return Response.json({ error: 'Storage unavailable' }, { status: 503 });
     }
-    throw new Error(
-      `Unexpected evaluation HTTP request: ${requestUrl.pathname}`,
-    );
+    throw new Error(`Unexpected evaluation HTTP request: ${requestUrl.pathname}`);
   };
 
   try {
     const store = createHttpEvaluationStore({
-      baseUrl: "/api/workflows/evaluation-runs",
+      baseUrl: '/api/workflows/evaluation-runs',
       normalizeRun: normalizeEvaluationRun,
       normalizeLibrary: normalizeEvaluationLibrary,
       legacyLibrarySource: {
@@ -1738,62 +1712,48 @@ void test("hosted HTTP evaluation store does not hide failed legacy imports", as
     globalThis.fetch = originalFetch;
   }
 });
-void test("filesystem evaluation store preserves user-assigned names across snapshots", async () => {
-  const root = await fs.mkdtemp(
-    path.join(os.tmpdir(), "rivet-evaluations-names-"),
-  );
-  const store = new FilesystemRivetEvaluationStore(
-    path.join(root, "evaluations.sqlite"),
-  );
+void test('filesystem evaluation store preserves user-assigned names across snapshots', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluations-names-'));
+  const store = new FilesystemRivetEvaluationStore(path.join(root, 'evaluations.sqlite'));
   try {
-    const initial = run(projectA, "named-filesystem-run");
+    const initial = run(projectA, 'named-filesystem-run');
     await store.put(initial);
     assert.equal(
       (
         await store.updateRunName({
           projectId: projectA,
           runId: initial.id,
-          name: "  Baseline  ",
+          name: '  Baseline  ',
         })
       )?.name,
-      "Baseline",
+      'Baseline',
     );
     await store.put({ ...initial, revision: 1 });
-    assert.equal(
-      (await store.get({ projectId: projectA, runId: initial.id }))?.name,
-      "Baseline",
-    );
+    assert.equal((await store.get({ projectId: projectA, runId: initial.id }))?.name, 'Baseline');
     await store.updateRunName({ projectId: projectA, runId: initial.id });
     await store.put({ ...initial, revision: 2 });
-    assert.equal(
-      (await store.get({ projectId: projectA, runId: initial.id }))?.name,
-      undefined,
-    );
+    assert.equal((await store.get({ projectId: projectA, runId: initial.id }))?.name, undefined);
   } finally {
     await store.dispose();
     await fs.rm(root, { recursive: true, force: true });
   }
 });
-void test("filesystem evaluation store normalizes legacy run history at its read boundary", async () => {
-  const root = await fs.mkdtemp(
-    path.join(os.tmpdir(), "rivet-evaluations-legacy-"),
-  );
-  const store = new FilesystemRivetEvaluationStore(
-    path.join(root, "evaluations.sqlite"),
-  );
+void test('filesystem evaluation store normalizes legacy run history at its read boundary', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluations-legacy-'));
+  const store = new FilesystemRivetEvaluationStore(path.join(root, 'evaluations.sqlite'));
   try {
-    await store.put(legacyRun(projectA, "legacy-run"));
+    await store.put(legacyRun(projectA, 'legacy-run'));
 
     const normalized = await store.get({
       projectId: projectA,
-      runId: "legacy-run",
+      runId: 'legacy-run',
     });
     assert.equal(normalized?.version, 2);
-    assert.equal(normalized?.purpose, "evaluation");
-    assert.equal(normalized?.qualityStatus, "not-evaluated");
-    assert.equal(normalized?.accountingStatus, "complete");
-    assert.equal("verdict" in (normalized ?? {}), false);
-    assert.equal("status" in (normalized?.trials[0] ?? {}), false);
+    assert.equal(normalized?.purpose, 'evaluation');
+    assert.equal(normalized?.qualityStatus, 'not-evaluated');
+    assert.equal(normalized?.accountingStatus, 'complete');
+    assert.equal('verdict' in (normalized ?? {}), false);
+    assert.equal('status' in (normalized?.trials[0] ?? {}), false);
     assert.deepEqual(normalized?.thresholdResults, []);
   } finally {
     await store.dispose();
@@ -1804,20 +1764,20 @@ void test("filesystem evaluation store normalizes legacy run history at its read
 function recording(
   projectId: ProjectId,
   id: string,
-  retention: EvaluationRecordingArtifact["reference"]["retention"],
+  retention: EvaluationRecordingArtifact['reference']['retention'],
   expiresAt?: string,
 ): EvaluationRecordingArtifact {
   return {
     projectId,
     runId: `run-${String(projectId)}`,
-    trialId: "trial",
+    trialId: 'trial',
     reference: {
       id,
       retention,
       ...(expiresAt === undefined ? {} : { expiresAt }),
     },
     serialized: `recording:${id}`,
-    createdAt: "2026-08-15T00:00:00.000Z",
+    createdAt: '2026-08-15T00:00:00.000Z',
   };
 }
 
@@ -1848,65 +1808,48 @@ async function assertRecordingRetentionUpdateOutcomes(
   );
 }
 
-
-
 function datasetSnapshot(projectId: ProjectId): EvaluationDatasetSnapshot {
   const dataset = {
-    id: "dataset",
+    id: 'dataset',
     projectId,
-    name: "Dataset",
+    name: 'Dataset',
     fields: [
       {
-        id: "input",
-        name: "Input",
-        dataType: "string",
-        role: "input" as const,
+        id: 'input',
+        name: 'Input',
+        dataType: 'string',
+        role: 'input' as const,
       },
     ],
-    cases: [
-      { id: "case", name: "Case", values: { input: "historical input" } },
-    ],
+    cases: [{ id: 'case', name: 'Case', values: { input: 'historical input' } }],
   };
   return {
     projectId,
     fingerprint: fingerprintEvaluationDataset(dataset),
-    createdAt: "2026-08-15T00:00:00.000Z",
+    createdAt: '2026-08-15T00:00:00.000Z',
     dataset,
   };
 }
 
-void test("filesystem evaluation store isolates projects, expires temporary artifacts during history reads, and pins baseline artifacts", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "rivet-evaluations-"));
-  const store = new FilesystemRivetEvaluationStore(
-    path.join(root, "evaluations.sqlite"),
-  );
+void test('filesystem evaluation store isolates projects, expires temporary artifacts during history reads, and pins baseline artifacts', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluations-'));
+  const store = new FilesystemRivetEvaluationStore(path.join(root, 'evaluations.sqlite'));
   try {
-    await store.put(run(projectA, "run-a"));
-    await store.put(run(projectB, "run-b"));
-    await store.putRecording(
-      recording(projectA, "expired-a", "temporary", "2020-01-01T00:00:00.000Z"),
-    );
-    await store.putRecording(
-      recording(projectB, "current-b", "temporary", "2099-01-01T00:00:00.000Z"),
-    );
-    await store.putRecording(
-      recording(
-        projectA,
-        "baseline-a",
-        "temporary",
-        "2099-01-01T00:00:00.000Z",
-      ),
-    );
+    await store.put(run(projectA, 'run-a'));
+    await store.put(run(projectB, 'run-b'));
+    await store.putRecording(recording(projectA, 'expired-a', 'temporary', '2020-01-01T00:00:00.000Z'));
+    await store.putRecording(recording(projectB, 'current-b', 'temporary', '2099-01-01T00:00:00.000Z'));
+    await store.putRecording(recording(projectA, 'baseline-a', 'temporary', '2099-01-01T00:00:00.000Z'));
     await store.putDatasetSnapshot(datasetSnapshot(projectA));
 
     assert.deepEqual(
       (await store.list({ projectId: projectA })).map((item) => item.id),
-      ["run-a"],
+      ['run-a'],
     );
     assert.equal(
       await store.getRecording({
         projectId: projectA,
-        recordingId: "expired-a",
+        recordingId: 'expired-a',
       }),
       undefined,
     );
@@ -1914,10 +1857,10 @@ void test("filesystem evaluation store isolates projects, expires temporary arti
       (
         await store.getRecording({
           projectId: projectB,
-          recordingId: "current-b",
+          recordingId: 'current-b',
         })
       )?.serialized,
-      "recording:current-b",
+      'recording:current-b',
     );
     const snapshot = datasetSnapshot(projectA);
     assert.equal(
@@ -1927,7 +1870,7 @@ void test("filesystem evaluation store isolates projects, expires temporary arti
           fingerprint: snapshot.fingerprint,
         })
       )?.dataset.cases[0]?.values.input,
-      "historical input",
+      'historical input',
     );
     assert.equal(
       await store.getDatasetSnapshot({
@@ -1939,47 +1882,32 @@ void test("filesystem evaluation store isolates projects, expires temporary arti
 
     await store.promoteBaseline({
       projectId: projectA,
-      runId: "run-project-a",
+      runId: 'run-project-a',
     });
-    await store.putRecording(
-      recording(
-        projectA,
-        "baseline-a",
-        "temporary",
-        "2099-01-01T00:00:00.000Z",
-      ),
-    );
+    await store.putRecording(recording(projectA, 'baseline-a', 'temporary', '2099-01-01T00:00:00.000Z'));
     assert.equal(
       (
         await store.getRecording({
           projectId: projectA,
-          recordingId: "baseline-a",
+          recordingId: 'baseline-a',
         })
       )?.reference.retention,
-      "baseline",
+      'baseline',
     );
     await assert.rejects(
       store.putRecording({
-        ...recording(
-          projectA,
-          "baseline-a",
-          "temporary",
-          "2099-01-01T00:00:00.000Z",
-        ),
-        runId: "another-run",
+        ...recording(projectA, 'baseline-a', 'temporary', '2099-01-01T00:00:00.000Z'),
+        runId: 'another-run',
       }),
       /cannot be reassigned/u,
     );
 
     await store.deleteProject(projectA);
-    assert.equal(
-      await store.get({ projectId: projectA, runId: "run-a" }),
-      undefined,
-    );
+    assert.equal(await store.get({ projectId: projectA, runId: 'run-a' }), undefined);
     assert.equal(
       await store.getRecording({
         projectId: projectA,
-        recordingId: "baseline-a",
+        recordingId: 'baseline-a',
       }),
       undefined,
     );
@@ -1990,18 +1918,15 @@ void test("filesystem evaluation store isolates projects, expires temporary arti
       }),
       undefined,
     );
-    assert.equal(
-      (await store.get({ projectId: projectB, runId: "run-b" }))?.id,
-      "run-b",
-    );
+    assert.equal((await store.get({ projectId: projectB, runId: 'run-b' }))?.id, 'run-b');
     assert.equal(
       (
         await store.getRecording({
           projectId: projectB,
-          recordingId: "current-b",
+          recordingId: 'current-b',
         })
       )?.serialized,
-      "recording:current-b",
+      'recording:current-b',
     );
   } finally {
     await store.dispose();
@@ -2009,15 +1934,13 @@ void test("filesystem evaluation store isolates projects, expires temporary arti
   }
 });
 
-void test("filesystem project cleanup rolls back every row and its write fence when deletion fails", async () => {
-  const root = await fs.mkdtemp(
-    path.join(os.tmpdir(), "rivet-evaluations-rollback-"),
-  );
-  const databasePath = path.join(root, "evaluations.sqlite");
+void test('filesystem project cleanup rolls back every row and its write fence when deletion fails', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluations-rollback-'));
+  const databasePath = path.join(root, 'evaluations.sqlite');
   const store = new FilesystemRivetEvaluationStore(databasePath);
   try {
-    await store.put(run(projectA, "run-project-a"));
-    await store.putRecording(recording(projectA, "retained-a", "retained"));
+    await store.put(run(projectA, 'run-project-a'));
+    await store.putRecording(recording(projectA, 'retained-a', 'retained'));
 
     const triggerDatabase = new DatabaseSync(databasePath);
     triggerDatabase.exec(`
@@ -2030,32 +1953,26 @@ void test("filesystem project cleanup rolls back every row and its write fence w
     `);
     triggerDatabase.close();
 
-    await assert.rejects(
-      store.deleteProject(projectA),
-      /forced run deletion failure/u,
-    );
-    assert.equal(
-      (await store.get({ projectId: projectA, runId: "run-project-a" }))?.id,
-      "run-project-a",
-    );
+    await assert.rejects(store.deleteProject(projectA), /forced run deletion failure/u);
+    assert.equal((await store.get({ projectId: projectA, runId: 'run-project-a' }))?.id, 'run-project-a');
     assert.equal(
       (
         await store.getRecording({
           projectId: projectA,
-          recordingId: "retained-a",
+          recordingId: 'retained-a',
         })
       )?.serialized,
-      "recording:retained-a",
+      'recording:retained-a',
     );
-    await store.put(run(projectA, "run-after-failed-delete"));
+    await store.put(run(projectA, 'run-after-failed-delete'));
     assert.equal(
       (
         await store.get({
           projectId: projectA,
-          runId: "run-after-failed-delete",
+          runId: 'run-after-failed-delete',
         })
       )?.id,
-      "run-after-failed-delete",
+      'run-after-failed-delete',
     );
   } finally {
     await store.dispose();
@@ -2063,11 +1980,9 @@ void test("filesystem project cleanup rolls back every row and its write fence w
   }
 });
 
-void test("filesystem project cleanup fences delayed run, snapshot, and recording writes", async () => {
-  const root = await fs.mkdtemp(
-    path.join(os.tmpdir(), "rivet-evaluations-delete-fence-"),
-  );
-  const databasePath = path.join(root, "evaluations.sqlite");
+void test('filesystem project cleanup fences delayed run, snapshot, and recording writes', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluations-delete-fence-'));
+  const databasePath = path.join(root, 'evaluations.sqlite');
   const store = new FilesystemRivetEvaluationStore(databasePath);
   let reopenedStore: FilesystemRivetEvaluationStore | undefined;
   let releaseLateWrite!: () => void;
@@ -2079,40 +1994,31 @@ void test("filesystem project cleanup fences delayed run, snapshot, and recordin
     markLateWriteStarted = resolve;
   });
   try {
-    await store.put(run(projectA, "run-before-delete"));
+    await store.put(run(projectA, 'run-before-delete'));
     const lateWrite = (async () => {
       markLateWriteStarted();
       await release;
-      return store.put(run(projectA, "run-after-delete"));
+      return store.put(run(projectA, 'run-after-delete'));
     })();
     await started;
 
     await store.deleteProject(projectA);
     releaseLateWrite();
     await assert.rejects(lateWrite, /after its project was deleted/u);
+    await assert.rejects(store.putDatasetSnapshot(datasetSnapshot(projectA)), /after its project was deleted/u);
     await assert.rejects(
-      store.putDatasetSnapshot(datasetSnapshot(projectA)),
-      /after its project was deleted/u,
-    );
-    await assert.rejects(
-      store.putRecording(recording(projectA, "late-recording", "retained")),
+      store.putRecording(recording(projectA, 'late-recording', 'retained')),
       /after its project was deleted/u,
     );
     assert.deepEqual(await store.list({ projectId: projectA }), []);
 
-    await store.put(run(projectB, "neighbor-run"));
-    assert.equal(
-      (await store.get({ projectId: projectB, runId: "neighbor-run" }))?.id,
-      "neighbor-run",
-    );
+    await store.put(run(projectB, 'neighbor-run'));
+    assert.equal((await store.get({ projectId: projectB, runId: 'neighbor-run' }))?.id, 'neighbor-run');
 
     await store.dispose();
     reopenedStore = new FilesystemRivetEvaluationStore(databasePath);
-    await assert.rejects(
-      reopenedStore.put(run(projectA, "run-after-restart")),
-      /after its project was deleted/u,
-    );
-    await reopenedStore.put(run(projectB, "neighbor-after-restart"));
+    await assert.rejects(reopenedStore.put(run(projectA, 'run-after-restart')), /after its project was deleted/u);
+    await reopenedStore.put(run(projectB, 'neighbor-after-restart'));
   } finally {
     releaseLateWrite();
     await reopenedStore?.dispose();
@@ -2121,11 +2027,9 @@ void test("filesystem project cleanup fences delayed run, snapshot, and recordin
   }
 });
 
-void test("filesystem evaluation store persists the complete upstream contract", async () => {
-  const root = await fs.mkdtemp(
-    path.join(os.tmpdir(), "rivet-evaluations-complete-filesystem-"),
-  );
-  const databasePath = path.join(root, "evaluations.sqlite");
+void test('filesystem evaluation store persists the complete upstream contract', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluations-complete-filesystem-'));
+  const databasePath = path.join(root, 'evaluations.sqlite');
   const store = new FilesystemRivetEvaluationStore(databasePath);
   try {
     await assertCompleteEvaluationStoreContract(store);
@@ -2136,11 +2040,7 @@ void test("filesystem evaluation store persists the complete upstream contract",
       const snapshot = await reopened.getLibrarySnapshot();
       assert.equal(snapshot.revision, 5);
       assert.deepEqual(snapshot.library.migratedLegacyProjectIds, [projectA]);
-      assert.equal(
-        (await reopened.get({ projectId: projectA, runId: "checkpoint-run" }))
-          ?.name,
-        "Checkpoint baseline",
-      );
+      assert.equal((await reopened.get({ projectId: projectA, runId: 'checkpoint-run' }))?.name, 'Checkpoint baseline');
     } finally {
       await reopened.dispose();
     }
@@ -2149,20 +2049,13 @@ void test("filesystem evaluation store persists the complete upstream contract",
     await fs.rm(root, { recursive: true, force: true });
   }
 });
-void test("disposed filesystem evaluation stores cannot silently reopen their database", async () => {
-  const root = await fs.mkdtemp(
-    path.join(os.tmpdir(), "rivet-evaluations-dispose-"),
-  );
-  const store = new FilesystemRivetEvaluationStore(
-    path.join(root, "evaluations.sqlite"),
-  );
+void test('disposed filesystem evaluation stores cannot silently reopen their database', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-evaluations-dispose-'));
+  const store = new FilesystemRivetEvaluationStore(path.join(root, 'evaluations.sqlite'));
   try {
-    await store.put(run(projectA, "run-a"));
+    await store.put(run(projectA, 'run-a'));
     await Promise.all([store.dispose(), store.dispose()]);
-    await assert.rejects(
-      store.list({ projectId: projectA }),
-      /already disposed/u,
-    );
+    await assert.rejects(store.list({ projectId: projectA }), /already disposed/u);
   } finally {
     await store.dispose();
     await fs.rm(root, { recursive: true, force: true });
@@ -2196,15 +2089,11 @@ class FakeManagedEvaluationPool {
     values: unknown[] = [],
   ): Promise<{ rows: T[]; rowCount: number }> {
     this.queries.push(sql);
-    const normalized = sql.replace(/\s+/gu, " ").trim().toLowerCase();
-    if (
-      normalized === "begin" ||
-      normalized === "commit" ||
-      normalized === "rollback"
-    ) {
+    const normalized = sql.replace(/\s+/gu, ' ').trim().toLowerCase();
+    if (normalized === 'begin' || normalized === 'commit' || normalized === 'rollback') {
       return { rows: [], rowCount: 0 };
     }
-    if (normalized.startsWith("select pg_advisory_xact_lock")) {
+    if (normalized.startsWith('select pg_advisory_xact_lock')) {
       return { rows: [], rowCount: 1 };
     }
     if (normalized === 'select pg_notify($1, $2)') {
@@ -2222,10 +2111,7 @@ class FakeManagedEvaluationPool {
       const status = this.hostedStatuses.get(this.key(values[0], values[1]));
       return { rows: (status === undefined ? [] : [{ status }]) as T[], rowCount: status === undefined ? 0 : 1 };
     }
-    if (
-      normalized ===
-      "select revision, library_json from evaluation_library where singleton_key = true"
-    ) {
+    if (normalized === 'select revision, library_json from evaluation_library where singleton_key = true') {
       return {
         rows:
           this.library === undefined
@@ -2239,42 +2125,32 @@ class FakeManagedEvaluationPool {
         rowCount: this.library === undefined ? 0 : 1,
       };
     }
-    if (normalized.startsWith("insert into evaluation_library (")) {
+    if (normalized.startsWith('insert into evaluation_library (')) {
       this.library = {
         revision: Number(values[0]),
         library: JSON.parse(String(values[1])) as EvaluationLibrary,
       };
       return { rows: [], rowCount: 1 };
     }
-    if (
-      normalized.startsWith(
-        "select 1 from evaluation_library_imports where source_fingerprint = $1",
-      )
-    ) {
+    if (normalized.startsWith('select 1 from evaluation_library_imports where source_fingerprint = $1')) {
       const imported = this.libraryImports.has(String(values[0]));
       return {
-        rows: imported ? ([{ "?column?": 1 }] as T[]) : [],
+        rows: imported ? ([{ '?column?': 1 }] as T[]) : [],
         rowCount: imported ? 1 : 0,
       };
     }
-    if (normalized.startsWith("insert into evaluation_library_imports")) {
+    if (normalized.startsWith('insert into evaluation_library_imports')) {
       this.libraryImports.add(String(values[0]));
       return { rows: [], rowCount: 1 };
     }
-    if (normalized.startsWith("insert into evaluation_recordings")) {
+    if (normalized.startsWith('insert into evaluation_recordings')) {
       const projectId = String(values[0]);
       const recordingId = String(values[1]);
       const runId = String(values[2]);
-      const incoming = JSON.parse(
-        String(values[3]),
-      ) as EvaluationRecordingArtifact;
+      const incoming = JSON.parse(String(values[3])) as EvaluationRecordingArtifact;
       const key = this.key(projectId, recordingId);
       const existing = this.recordings.get(key);
-      if (
-        existing !== undefined &&
-        (existing.runId !== runId ||
-          existing.artifact.trialId !== incoming.trialId)
-      ) {
+      if (existing !== undefined && (existing.runId !== runId || existing.artifact.trialId !== incoming.trialId)) {
         return { rows: [], rowCount: 0 };
       }
       if (existing !== undefined) {
@@ -2287,9 +2163,9 @@ class FakeManagedEvaluationPool {
       };
     }
     if (
-      normalized.startsWith("select recording.artifact_json") ||
+      normalized.startsWith('select recording.artifact_json') ||
       normalized.startsWith(
-        "select artifact_json from evaluation_recordings where project_id = $1 and recording_id = $2",
+        'select artifact_json from evaluation_recordings where project_id = $1 and recording_id = $2',
       )
     ) {
       const key = this.key(values[0], values[1]);
@@ -2308,9 +2184,9 @@ class FakeManagedEvaluationPool {
       };
     }
     if (
-      normalized.startsWith(
-        "select run_json from evaluation_runs where project_id = $1 and run_id = $2",
-      ) || (normalized.startsWith('select case when') && normalized.endsWith('from evaluation_runs where project_id = $1 and run_id = $2'))
+      normalized.startsWith('select run_json from evaluation_runs where project_id = $1 and run_id = $2') ||
+      (normalized.startsWith('select case when') &&
+        normalized.endsWith('from evaluation_runs where project_id = $1 and run_id = $2'))
     ) {
       const row = this.runs.get(this.key(values[0], values[1]));
       return {
@@ -2318,13 +2194,10 @@ class FakeManagedEvaluationPool {
         rowCount: row === undefined ? 0 : 1,
       };
     }
-    if (normalized.startsWith("insert into evaluation_runs")) {
+    if (normalized.startsWith('insert into evaluation_runs')) {
       const projectId = String(values[0]);
       const runId = String(values[1]);
-      this.runs.set(
-        this.key(projectId, runId),
-        JSON.parse(String(values[4])) as EvaluationRun,
-      );
+      this.runs.set(this.key(projectId, runId), JSON.parse(String(values[4])) as EvaluationRun);
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('update evaluation_recordings set artifact_json = $1::jsonb')) {
@@ -2334,42 +2207,31 @@ class FakeManagedEvaluationPool {
       existing.artifact = JSON.parse(String(values[0])) as EvaluationRecordingArtifact;
       return { rows: [], rowCount: 1 };
     }
-    if (normalized.startsWith("update evaluation_runs set")) {
+    if (normalized.startsWith('update evaluation_runs set')) {
       const projectId = String(values[0]);
       const runId = String(values[1]);
-      this.runs.set(
-        this.key(projectId, runId),
-        JSON.parse(String(values.at(-1))) as EvaluationRun,
-      );
+      this.runs.set(this.key(projectId, runId), JSON.parse(String(values.at(-1))) as EvaluationRun);
       return { rows: [], rowCount: 1 };
     }
-    if (
-      normalized.startsWith(
-        "delete from evaluation_recordings where project_id = $1",
-      )
-    ) {
+    if (normalized.startsWith('delete from evaluation_recordings where project_id = $1')) {
       const projectId = String(values[0]);
       for (const [key, row] of this.recordings)
-        if (row.projectId === projectId && (values[1] === undefined || row.runId === values[1])) this.recordings.delete(key);
+        if (row.projectId === projectId && (values[1] === undefined || row.runId === values[1]))
+          this.recordings.delete(key);
       return { rows: [], rowCount: 1 };
     }
-    if (
-      normalized.startsWith(
-        "delete from evaluation_dataset_snapshots where project_id = $1",
-      )
-    ) {
+    if (normalized.startsWith('delete from evaluation_dataset_snapshots where project_id = $1')) {
       const projectId = String(values[0]);
       for (const key of this.datasetSnapshots) {
         if (key.startsWith(`${projectId}:`)) this.datasetSnapshots.delete(key);
       }
       return { rows: [], rowCount: 1 };
     }
-    if (
-      normalized.startsWith("delete from evaluation_runs where project_id = $1")
-    ) {
+    if (normalized.startsWith('delete from evaluation_runs where project_id = $1')) {
       const projectId = String(values[0]);
       for (const [key, row] of this.runs)
-        if (String(row.projectId) === projectId && (values[1] === undefined || row.id === values[1])) this.runs.delete(key);
+        if (String(row.projectId) === projectId && (values[1] === undefined || row.id === values[1]))
+          this.runs.delete(key);
       return { rows: [], rowCount: 1 };
     }
     throw new Error(`Unexpected managed evaluation SQL: ${normalized}`);
@@ -2377,10 +2239,7 @@ class FakeManagedEvaluationPool {
 
   async connect() {
     return {
-      query: <T = Record<string, unknown>>(
-        sql: string,
-        values: unknown[] = [],
-      ) => this.query<T>(sql, values),
+      query: <T = Record<string, unknown>>(sql: string, values: unknown[] = []) => this.query<T>(sql, values),
       release() {},
     };
   }
@@ -2390,8 +2249,8 @@ void test('managed library invalidation is issued after mutation but before the 
   const pool = new FakeManagedEvaluationPool();
   const store = new PostgresRivetEvaluationStore(pool as unknown as Pool);
   await store.putLibrary(library());
-  const commands = pool.queries.map(q => q.trim().replace(/\s+/g, ' ').toLowerCase());
-  const write = commands.findIndex(q => q.startsWith('insert into evaluation_library'));
+  const commands = pool.queries.map((q) => q.trim().replace(/\s+/g, ' ').toLowerCase());
+  const write = commands.findIndex((q) => q.startsWith('insert into evaluation_library'));
   const notify = commands.indexOf('select pg_notify($1, $2)');
   const commit = commands.indexOf('commit');
   assert.ok(write >= 0 && write < notify && notify < commit);
@@ -2444,7 +2303,7 @@ void test('generic Evaluation snapshots cannot forge or expose the hosted projec
   assert.ok(!('_hostedTrialsFromJobs' in pool.runs.get(`${projectA}:${initial.id}`)!));
 });
 
-void test("managed evaluation store persists the complete upstream contract", async () => {
+void test('managed evaluation store persists the complete upstream contract', async () => {
   const pool = new FakeManagedEvaluationPool();
   const store = new PostgresRivetEvaluationStore(pool as unknown as Pool);
   await assertCompleteEvaluationStoreContract(store);
@@ -2476,22 +2335,12 @@ void test('managed Evaluation terminal retention can join the caller transaction
   assert.equal(pool.recordings.get(`${projectA}:terminal-retention`)?.artifact.reference.retention, 'retained');
   await client.query('COMMIT');
 });
-void test("managed evaluation store hides expired artifacts without mutating shared retention state", async () => {
+void test('managed evaluation store hides expired artifacts without mutating shared retention state', async () => {
   const pool = new FakeManagedEvaluationPool();
   const store = new PostgresRivetEvaluationStore(pool as unknown as Pool);
-  const expiredA = recording(
-    projectA,
-    "expired-a",
-    "temporary",
-    "2020-01-01T00:00:00.000Z",
-  );
-  const currentB = recording(
-    projectB,
-    "current-b",
-    "temporary",
-    "2099-01-01T00:00:00.000Z",
-  );
-  const retainedA = recording(projectA, "retained-a", "retained");
+  const expiredA = recording(projectA, 'expired-a', 'temporary', '2020-01-01T00:00:00.000Z');
+  const currentB = recording(projectB, 'current-b', 'temporary', '2099-01-01T00:00:00.000Z');
+  const retainedA = recording(projectA, 'retained-a', 'retained');
   pool.recordings.set(`${projectA}:expired-a`, {
     projectId: String(projectA),
     runId: expiredA.runId,
@@ -2507,34 +2356,31 @@ void test("managed evaluation store hides expired artifacts without mutating sha
     runId: retainedA.runId,
     artifact: retainedA,
   });
-  pool.runs.set(`${projectA}:run-a`, run(projectA, "run-a"));
-  pool.runs.set(`${projectB}:run-b`, run(projectB, "run-b"));
+  pool.runs.set(`${projectA}:run-a`, run(projectA, 'run-a'));
+  pool.runs.set(`${projectB}:run-b`, run(projectB, 'run-b'));
   pool.datasetSnapshots.add(`${projectA}:dataset-a`);
   pool.datasetSnapshots.add(`${projectB}:dataset-b`);
 
-  assert.equal(
-    await store.getRecording({ projectId: projectA, recordingId: "expired-a" }),
-    undefined,
-  );
+  assert.equal(await store.getRecording({ projectId: projectA, recordingId: 'expired-a' }), undefined);
   pool.activeRecordingIds.add(`${projectA}:expired-a`);
   assert.equal(
     (
       await store.getRecording({
         projectId: projectA,
-        recordingId: "expired-a",
+        recordingId: 'expired-a',
       })
     )?.serialized,
-    "recording:expired-a",
-    "a hosted parent or outstanding job keeps an expired provisional replay visible until terminal finalization",
+    'recording:expired-a',
+    'a hosted parent or outstanding job keeps an expired provisional replay visible until terminal finalization',
   );
   assert.equal(
     (
       await store.getRecording({
         projectId: projectB,
-        recordingId: "current-b",
+        recordingId: 'current-b',
       })
     )?.serialized,
-    "recording:current-b",
+    'recording:current-b',
   );
 
   await store.deleteProject(projectA);
@@ -2548,86 +2394,72 @@ void test("managed evaluation store hides expired artifacts without mutating sha
     (
       await store.getRecording({
         projectId: projectB,
-        recordingId: "current-b",
+        recordingId: 'current-b',
       })
     )?.serialized,
-    "recording:current-b",
+    'recording:current-b',
   );
 });
 
-void test("managed evaluation recording upserts preserve durable retention and reject ID reassignment", async () => {
+void test('managed evaluation recording upserts preserve durable retention and reject ID reassignment', async () => {
   const pool = new FakeManagedEvaluationPool();
   const store = new PostgresRivetEvaluationStore(pool as unknown as Pool);
-  const provisional = recording(
-    projectA,
-    "managed-recording",
-    "temporary",
-    "2099-01-01T00:00:00.000Z",
-  );
+  const provisional = recording(projectA, 'managed-recording', 'temporary', '2099-01-01T00:00:00.000Z');
   await store.putRecording(provisional);
   pool.recordings.get(`${projectA}:managed-recording`)!.artifact.reference = {
-    id: "managed-recording",
-    retention: "failure",
+    id: 'managed-recording',
+    retention: 'failure',
   };
 
   await store.putRecording(provisional);
-  assert.deepEqual(
-    pool.recordings.get(`${projectA}:managed-recording`)?.artifact.reference,
-    { id: "managed-recording", retention: "failure" },
-  );
-  await assert.rejects(
-    store.putRecording({ ...provisional, runId: "another-run" }),
-    /cannot be reassigned/u,
-  );
+  assert.deepEqual(pool.recordings.get(`${projectA}:managed-recording`)?.artifact.reference, {
+    id: 'managed-recording',
+    retention: 'failure',
+  });
+  await assert.rejects(store.putRecording({ ...provisional, runId: 'another-run' }), /cannot be reassigned/u);
 });
 
-void test("managed evaluation store preserves user-assigned names across snapshots", async () => {
+void test('managed evaluation store preserves user-assigned names across snapshots', async () => {
   const pool = new FakeManagedEvaluationPool();
   const store = new PostgresRivetEvaluationStore(pool as unknown as Pool);
-  const initial = run(projectA, "named-managed-run");
+  const initial = run(projectA, 'named-managed-run');
   await store.put(initial);
   assert.equal(
     (
       await store.updateRunName({
         projectId: projectA,
         runId: initial.id,
-        name: "  Candidate  ",
+        name: '  Candidate  ',
       })
     )?.name,
-    "Candidate",
+    'Candidate',
   );
   await store.put({ ...initial, revision: 1 });
-  assert.equal(
-    (await store.get({ projectId: projectA, runId: initial.id }))?.name,
-    "Candidate",
-  );
+  assert.equal((await store.get({ projectId: projectA, runId: initial.id }))?.name, 'Candidate');
   assert.equal(
     await store.updateRunName({
       projectId: projectA,
-      runId: "missing-managed-run",
-      name: "Ignored",
+      runId: 'missing-managed-run',
+      name: 'Ignored',
     }),
     undefined,
   );
 });
-void test("managed evaluation store normalizes legacy run history at its read boundary", async () => {
+void test('managed evaluation store normalizes legacy run history at its read boundary', async () => {
   const pool = new FakeManagedEvaluationPool();
   const store = new PostgresRivetEvaluationStore(pool as unknown as Pool);
-  pool.runs.set(
-    `${projectA}:legacy-managed-run`,
-    legacyRun(projectA, "legacy-managed-run"),
-  );
+  pool.runs.set(`${projectA}:legacy-managed-run`, legacyRun(projectA, 'legacy-managed-run'));
 
   const normalized = await store.get({
     projectId: projectA,
-    runId: "legacy-managed-run",
+    runId: 'legacy-managed-run',
   });
   assert.equal(normalized?.version, 2);
-  assert.equal(normalized?.purpose, "evaluation");
-  assert.equal(normalized?.qualityStatus, "not-evaluated");
-  assert.equal(normalized?.accountingStatus, "complete");
-  assert.equal("verdict" in (normalized ?? {}), false);
-  assert.equal("status" in (normalized?.trials[0] ?? {}), false);
+  assert.equal(normalized?.purpose, 'evaluation');
+  assert.equal(normalized?.qualityStatus, 'not-evaluated');
+  assert.equal(normalized?.accountingStatus, 'complete');
+  assert.equal('verdict' in (normalized ?? {}), false);
+  assert.equal('status' in (normalized?.trials[0] ?? {}), false);
   assert.deepEqual(normalized?.thresholdResults, []);
 });
 
@@ -2647,7 +2479,7 @@ void test('hosted HTTP controls preserve admission, results, error envelopes and
         t.mock.restoreAll();
         for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
         Object.assign(process.env, originalEnv);
-        invalidateAppSettingsRepositories();
+        await configureAppSettingsBackendForTests(null);
         await fs.rm(root, { recursive: true, force: true });
       }
     }
@@ -2663,6 +2495,7 @@ void test('hosted HTTP controls preserve admission, results, error envelopes and
     RIVET_KEY: 'evaluation-http-fixture',
   });
   invalidateAppSettingsRepositories();
+  await configureAppSettingsBackendForTests(new InMemoryAppSettingsBackend());
   await seedDeploymentStorageSettings({
     storageMode: 'managed',
     databaseMode: 'managed',
@@ -2671,6 +2504,7 @@ void test('hosted HTTP controls preserve admission, results, error envelopes and
     storageAccessKeyId: 'fixture',
     storageAccessKey: 'fixture',
   });
+  await initializeAppSettingsRepositories();
   const saved = run(projectA, 'hosted-http');
   const state: HostedEvaluationRunState = { status: 'queued', cancelRequested: false, jobs: [] };
   const calls: Array<{ method: string; input: unknown }> = [];

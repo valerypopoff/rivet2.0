@@ -37,6 +37,7 @@ export function createWebAppRunJournal(options: {
   const appendChains = new Map<string, Promise<void>>();
   const subscribers = new Map<string, Set<WebSocket>>();
   const terminalCallbacks = new Map<string, TerminalRunCallbacks>();
+  const terminalNotifications = new Map<string, Promise<void>>();
 
   const broadcast = (event: RivetWebAppServerMessage): void => {
     if (!('runId' in event)) return;
@@ -91,11 +92,17 @@ export function createWebAppRunJournal(options: {
     const callbacks = terminalCallbacks.get(runId);
     if (!callbacks) return;
     terminalCallbacks.delete(runId);
-    if (callbacks.preparation) {
-      void callbacks.preparation.then(() => invokeTerminalCallbacks(callbacks, event));
-    } else {
-      await invokeTerminalCallbacks(callbacks, event);
-    }
+    const notification = callbacks.preparation
+      ? callbacks.preparation.then(() => invokeTerminalCallbacks(callbacks, event))
+      : invokeTerminalCallbacks(callbacks, event);
+    terminalNotifications.set(runId, notification);
+    const settled = () => {
+      terminalNotifications.delete(runId);
+    };
+    void notification.then(settled, settled);
+    // Cancellation must be acknowledged without waiting for preparation. The
+    // run owner joins this callback before releasing physical ownership.
+    if (!callbacks.preparation) await notification;
   };
 
   return {
@@ -140,6 +147,9 @@ export function createWebAppRunJournal(options: {
       return terminalCallbacks.get(runId);
     },
     notifyTerminal,
+    async waitForTerminal(runId: string): Promise<void> {
+      await terminalNotifications.get(runId);
+    },
     pendingWrites(): Promise<void>[] {
       return [...appendChains.values()];
     },

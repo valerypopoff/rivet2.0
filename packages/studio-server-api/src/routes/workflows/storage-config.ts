@@ -1,8 +1,8 @@
-import { badRequest } from '../../utils/httpError.js';
-import { readDeploymentStorageRuntimeSettingsSync } from '../../deployment-storage-settings.js';
 import type { DeploymentStorageRuntimeSettings } from '../../deployment-storage-settings.js';
+import { readDeploymentStorageRuntimeSettingsSync } from '../../deployment-storage-settings.js';
+import { badRequest } from '../../utils/httpError.js';
 
-export type WorkflowStorageBackendMode = 'filesystem' | 'managed';
+export type WorkflowStorageBackendMode = 'managed';
 export type ManagedWorkflowDatabaseMode = 'local-docker' | 'managed';
 export type ManagedWorkflowDatabaseSslMode = 'disable' | 'require' | 'verify-full';
 
@@ -31,7 +31,12 @@ function stripDatabaseSslQueryOptions(rawConnectionString: string): string {
 
 export function getWorkflowStorageBackendMode(): WorkflowStorageBackendMode {
   const deploymentSettings = readDeploymentStorageRuntimeSettingsSync();
-  return deploymentSettings.storageMode;
+  if (deploymentSettings.storageMode !== 'managed') {
+    throw new Error(
+      'Local file and SQLite storage are retired. Configure PostgreSQL and S3-compatible object storage before starting Rivet Server. Existing data has not been changed.',
+    );
+  }
+  return 'managed';
 }
 
 export function isManagedWorkflowStorageEnabled(): boolean {
@@ -45,11 +50,20 @@ export function getManagedWorkflowStorageConfig(): ManagedWorkflowStorageConfig 
 export function getManagedWorkflowStorageConfigFromSettings(
   deploymentSettings: DeploymentStorageRuntimeSettings,
 ): ManagedWorkflowStorageConfig {
-
   if (deploymentSettings.storageMode !== 'managed') {
     throw badRequest(
       'Managed workflow storage is not enabled. Configure Object storage in Settings -> Storage and restart the API/executor processes.',
     );
+  }
+
+  if (
+    !deploymentSettings.databaseConnectionString ||
+    !deploymentSettings.objectStorageBucket ||
+    !deploymentSettings.objectStorageRegion ||
+    !deploymentSettings.storageAccessKeyId ||
+    !deploymentSettings.storageAccessKey
+  ) {
+    throw badRequest('PostgreSQL and object storage must be configured before starting Rivet Server.');
   }
 
   return {

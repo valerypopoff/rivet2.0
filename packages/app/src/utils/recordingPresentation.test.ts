@@ -12,10 +12,13 @@ test('recording presentation preserves saved outcomes and infers legacy root evi
       summary,
     });
   assert.equal(present([done]).status, 'succeeded');
-  assert.equal(
-    present([{ ...done, data: { results: { output: { type: 'control-flow-excluded' } } } }]).status,
-    'suspicious',
-  );
+  const excluded = present([{ ...done, data: { results: { output: { type: 'control-flow-excluded' } } } }]);
+  assert.equal(excluded.status, 'suspicious');
+  assert.equal(excluded.label, 'No final result');
+  assert.equal(excluded.detail, 'The run ended without a confirmed final result.');
+  for (const results of [{}, { output: { type: 'string', value: '' } }, { output: { type: 'any', value: null } }]) {
+    assert.equal(present([{ ...done, data: { results } }]).status, 'succeeded');
+  }
   assert.equal(present([done, { type: 'error', data: { error: 'Late failure' }, ts: done.ts + 1 }]).status, 'failed');
   assert.equal(
     present([{ type: 'graphError', data: { graphId: 'handled-child', error: 'caught' }, ts: done.ts }, done]).status,
@@ -75,7 +78,9 @@ test('recording presentation preserves saved outcomes and infers legacy root evi
     '1970-01-01T00:00:00.000Z',
   );
   assert.equal(present([]).label, 'Outcome unavailable');
-  assert.match(present([], { status: 'suspicious', createdAt: '', durationMs: 0 }).detail!, /control-flow-excluded/);
+  const savedWithoutResult = present([], { status: 'suspicious', createdAt: '', durationMs: 0 });
+  assert.equal(savedWithoutResult.label, 'No final result');
+  assert.equal(savedWithoutResult.detail, 'The run ended without a confirmed final result.');
   assert.equal(
     present([{ type: 'error', data: { error: 'Not the saved outcome' }, ts: done.ts }], {
       status: 'succeeded',

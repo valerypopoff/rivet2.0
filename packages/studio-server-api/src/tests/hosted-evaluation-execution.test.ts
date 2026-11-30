@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { getEventListeners } from 'node:events';
 
-import { NodeProjectReferenceLoader, type GraphId, type Project, type ProjectId } from '@valerypopoff/rivet2-node';
 import { EvaluationGraphExecutionError, type EvaluationRecordingArtifact } from '@valerypopoff/rivet2-evaluations';
+import { NodeProjectReferenceLoader, type GraphId, type Project, type ProjectId } from '@valerypopoff/rivet2-node';
 
 import {
   accountingGraph,
@@ -12,8 +12,13 @@ import {
   accountingToolGraph,
 } from '../../../evaluations/test/fixtures/accountingGraph.js';
 
+import { configureAppSettingsBackendForTests } from '../app-settings/settings-repository.js';
 import { createHostedEvaluationGraphRunner } from '../evaluation-runs/hosted-execution.js';
 import { ExecutionSession } from '../routes/workflows/execution-session.js';
+import { initializeMemoryAppSettings } from './helpers/memory-app-settings.js';
+
+test.beforeEach(() => initializeMemoryAppSettings());
+test.after(() => configureAppSettingsBackendForTests(null));
 
 test('evaluations do not persist a capture withheld by the execution session', async (t) => {
   const originalRun = ExecutionSession.prototype.run;

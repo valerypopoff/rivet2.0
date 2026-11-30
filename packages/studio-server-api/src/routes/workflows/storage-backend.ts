@@ -1,47 +1,5 @@
+import type { ProjectReferenceLoader, ResolvedSubgraphProject, SubgraphProjectTarget } from '@valerypopoff/rivet2-node';
 import type { ServerResponse } from 'node:http';
-import { getPublicEndpointLookups } from '../../public-endpoint-lookups.js';
-import { createLegacyWorkflowCommands } from './legacy-workflow-commands.js';
-import { recordingMemory } from './recording-memory.js';
-import type { ExecutionRecorder } from '@valerypopoff/rivet2-core';
-import type { ProjectReferenceQuery } from './managed/reference-index.js';
-import { REFERENCE_QUERY_TIMEOUT_MS } from './managed/reference-query.js';
-import { constants as fsConstants } from 'node:fs';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import type {
-  HostedProjectStorageLoadResult as LoadHostedProjectResult,
-  HostedProjectStorageSaveResult as SaveHostedProjectResult,
-  HostedProjectStorageSaveOptions,
-  WorkflowRepositories,
-  WorkflowExecutionDefinition,
-  WorkflowPublishedExecutionTarget,
-  WorkflowRecordingPageQuery,
-  WorkflowPublicationRepository,
-  PersistWorkflowExecutionRecordingOptions,
-  WorkflowWebAppAccessPolicy as WebAppAccessPolicy,
-} from './data-backend.js';
-export type { HostedProjectSaveIntent, WorkflowWebAppAccessPolicy as WebAppAccessPolicy } from './data-backend.js';
-import {
-  getWorkflowStorageServices,
-  peekWorkflowStorageServices,
-  disposeWorkflowStorageServices,
-} from './storage-composition.js';
-import type {
-  ResolvedSubgraphProject,
-  SubgraphProjectTarget,
-  ProjectReferenceLoader,
-  ProjectId,
-} from '@valerypopoff/rivet2-node';
-import type {
-  WorkflowFolderItem,
-  WorkflowProjectDownloadVersion,
-  WorkflowProjectItem,
-  WorkflowProjectPathMove,
-  WorkflowProjectWebAppsResponse,
-  WorkflowPublishedVersionRestoreResponse,
-  WorkflowPublishedVersionSummary,
-  WorkflowPublishedVersionsResponse,
-} from '../../../../studio-server-shared/workflow-types.js';
 import type {
   WorkflowRecordingRunsPageResponse,
   WorkflowRecordingRunSummary,
@@ -51,143 +9,108 @@ import type {
   WorkflowRunStatisticsResponse,
   WorkflowRunStatisticsSurface,
 } from '../../../../studio-server-shared/workflow-recording-types.js';
-import { getWorkflowsRoot } from '../../security.js';
+import type {
+  WorkflowFolderItem,
+  WorkflowProjectDownloadVersion,
+  WorkflowProjectItem,
+  WorkflowProjectPathMove,
+  WorkflowProjectWebAppsResponse,
+  WorkflowPublishedVersionRestoreResponse,
+  WorkflowPublishedVersionsResponse,
+  WorkflowPublishedVersionSummary,
+} from '../../../../studio-server-shared/workflow-types.js';
+import type { HostedEvaluationCoordinator } from '../../evaluation-runs/hosted-coordinator.js';
+import type { RivetStudioEvaluationStore } from '../../evaluation-runs/store.js';
+import type { RivetStudioLLMProfileHealthStore } from '../../llm-profile-health/store.js';
+import { getPublicEndpointLookups } from '../../public-endpoint-lookups.js';
 import type { RuntimeHealthCheckContext } from '../../runtime-health.js';
 import { createHttpError } from '../../utils/httpError.js';
-import { getWorkflowStorageBackendMode } from './storage-config.js';
-import type { WorkflowPublicationCommand } from './publication-command.js';
+import type {
+  HostedProjectStorageSaveOptions,
+  HostedProjectStorageLoadResult as LoadHostedProjectResult,
+  PersistWorkflowExecutionRecordingOptions,
+  HostedProjectStorageSaveResult as SaveHostedProjectResult,
+  WorkflowWebAppAccessPolicy as WebAppAccessPolicy,
+  WorkflowExecutionDefinition,
+  WorkflowPublicationRepository,
+  WorkflowPublishedExecutionTarget,
+  WorkflowRecordingPageQuery,
+  WorkflowRepositories,
+} from './data-backend.js';
 import type { ManagedReconciliationFindingDetailQuery } from './managed/reconciliation.js';
-import { ensureWorkflowsRoot } from './fs-helpers.js';
+import type { ProjectReferenceQuery } from './managed/reference-index.js';
+import { REFERENCE_QUERY_TIMEOUT_MS } from './managed/reference-query.js';
+import type { WorkflowPublicationCommand } from './publication-command.js';
+import { recordingMemory, type RecordingCapture } from './recording-memory.js';
 import {
-  deleteWorkflowRecording,
-  listWorkflowRecordingRunsPage,
-  getWorkflowRunStatistics,
-  listWorkflowRunStatisticsCatalog,
-  listWorkflowRecordingWorkflows,
-  persistWorkflowExecutionRecording,
-  readWorkflowRecordingArtifact,
-  getWorkflowRecordingSummary,
-  initializeWorkflowRecordingQueuePolicy,
   disposeWorkflowRecordingQueuePolicy,
-} from './recordings.js';
+  initializeWorkflowRecordingQueuePolicy,
+} from './recording-persistence.js';
 import { shouldSnapshotWorkflowRecordingDatasets } from './recordings-config.js';
+import {
+  disposeWorkflowStorageServices,
+  getWorkflowStorageServices,
+  peekWorkflowStorageServices,
+} from './storage-composition.js';
+import { getWorkflowStorageBackendMode } from './storage-config.js';
 import { getManagedWorkflowProjectVirtualPath } from './virtual-paths.js';
-import { checkFilesystemProjectTransactionHealth } from './filesystem-project-transactions.js';
-import type { RivetStudioLLMProfileHealthStore } from '../../llm-profile-health/store.js';
-import type { RivetStudioEvaluationStore } from '../../evaluation-runs/store.js';
-import type { HostedEvaluationCoordinator } from '../../evaluation-runs/hosted-coordinator.js';
-import {
-  getLegacyWorkflowTree,
-  listLegacyHostedProjectPaths,
-  loadLegacyHostedProject,
-  saveLegacyHostedProject,
-} from './legacy-project-storage.js';
-import {
-  createLegacyExecutionProjectReferenceLoader,
-  invalidateFilesystemExecutionMaterializations,
-  markFilesystemExecutionStructureDirty,
-  invalidateFilesystemExecutionMove,
-  resolveLegacyPublishedExecutionProject,
-  resolveLegacyPublishedExecutionTarget,
-  resolveLegacyLatestExecutionProject,
-  resolveLegacyPublishedWebAppExecutionProject,
-  resolveLegacyLatestWebAppExecutionProject,
-  resolveLegacyWebAppAccessPolicy,
-  loadLegacySubgraphTarget,
-} from './legacy-execution-storage.js';
+export type { HostedProjectSaveIntent, WorkflowWebAppAccessPolicy as WebAppAccessPolicy } from './data-backend.js';
 
 type ExecutionProjectResult = WorkflowExecutionDefinition;
 
-export function getLocalWorkflowActiveWriteCount(): number {
-  return peekWorkflowStorageServices()?.getLocalActiveWriteCount() ?? 0;
-}
-export function getLocalWorkflowPendingCatalogOperationCount(): number {
-  return peekWorkflowStorageServices()?.getLocalPendingOperationCount() ?? 0;
-}
 const getManagedBackend = () => getWorkflowStorageServices().getManaged();
-export const usesManagedNamespace = () => getWorkflowStorageServices().mode === 'managed';
+export const usesManagedNamespace = () => true;
 export async function mutateStructuralWithBackend(
   command: import('../../../../studio-server-shared/workflow-mutation-contract.js').StructuralCommand,
   mutation: import('../../../../studio-server-shared/workflow-mutation-contract.js').StructuralMutation,
 ) {
-  if (!usesManagedNamespace()) throw createHttpError(409, 'Structural admission requires managed storage.');
   return (await getManagedBackend()).mutateStructural(command, mutation);
 }
 export async function recoverStructuralWithBackend(operationId: string, hash: string) {
-  if (!usesManagedNamespace()) throw createHttpError(409, 'Structural admission requires managed storage.');
   return (await getManagedBackend()).recoverStructural(operationId, hash);
 }
 export function requireGuardedNamespaceMutations(): void {
-  if (getWorkflowStorageServices().mode === 'managed')
-    throw createHttpError(
-      428,
-      'Refresh Rivet before changing project locations. Identity-guarded namespace mutations are required.',
-    );
+  throw createHttpError(
+    428,
+    'Refresh Rivet before changing project locations. Identity-guarded namespace mutations are required.',
+  );
 }
 export async function mutateWorkflowNamespaceWithBackend(
   request: import('../../../../studio-server-shared/workflow-namespace-types.js').WorkflowNamespaceMutation,
 ) {
-  if (getWorkflowStorageServices().mode !== 'managed')
-    throw createHttpError(409, 'Guarded namespace mutations require managed storage.');
   return (await getManagedBackend()).mutateNamespace(request);
 }
 export async function recoverWorkflowNamespaceWithBackend(
   request: import('../../../../studio-server-shared/workflow-namespace-types.js').WorkflowNamespaceMutation,
 ) {
-  if (getWorkflowStorageServices().mode !== 'managed')
-    throw createHttpError(409, 'Guarded namespace mutations require managed storage.');
   return (await getManagedBackend()).recoverNamespace(request);
 }
 export async function getExplicitBundleService() {
   const services = getWorkflowStorageServices();
-  if (services.mode !== 'managed')
-    throw createHttpError(409, 'Explicit bundles require PostgreSQL and S3 storage.', { expose: true });
   return (await services.getManaged()).bundles;
-}
-const resetFilesystemLLMProfileHealthForProject = (id: ProjectId) =>
-  getWorkflowStorageServices().resetLocalProjectHealth(id);
-function usesDatabaseCatalog(): boolean {
-  return getWorkflowStorageServices().mode !== 'legacy';
 }
 
 function withWorkflowPublicationRepository<T>(
   run: (repository: WorkflowPublicationRepository) => Promise<T>,
 ): Promise<T> {
-  return delegate('publications', run, () => run(legacyCommands));
+  return delegate('publications', run);
 }
 
 export async function listManagedReconciliationFindingDetailsWithBackend(
   query: ManagedReconciliationFindingDetailQuery,
 ) {
-  if (getWorkflowStorageServices().mode !== 'managed') {
-    throw createHttpError(409, 'Detailed reconciliation findings require managed workflow storage.', { expose: true });
-  }
   return (await getManagedBackend()).listManagedReconciliationFindingDetails(query);
 }
 
 async function delegate<T, K extends keyof WorkflowRepositories>(
   repository: K,
   managedFn: (backend: WorkflowRepositories[K]) => Promise<T>,
-  fsFn: () => Promise<T>,
 ): Promise<T> {
-  if (usesDatabaseCatalog()) {
-    const backend = await getWorkflowStorageServices().getRepository(repository);
-    return managedFn(backend);
-  }
-
-  return fsFn();
+  return managedFn(await getWorkflowStorageServices().getRepository(repository));
 }
-
-const legacyCommands = createLegacyWorkflowCommands({
-  markFilesystemExecutionStructureDirty,
-  invalidateFilesystemExecutionMove,
-  resetFilesystemLLMProfileHealthForProject,
-  getEvaluationStore,
-});
 
 let indexedReferenceChecks = 0;
 export async function readIndexedProjectReferencesWithBackend(query: ProjectReferenceQuery) {
-  if (!usesManagedNamespace()) return null;
   query.signal.throwIfAborted();
   if (indexedReferenceChecks >= 2) throw createHttpError(503, 'Reference checks are busy. Try again shortly.');
   indexedReferenceChecks++;
@@ -195,16 +118,11 @@ export async function readIndexedProjectReferencesWithBackend(query: ProjectRefe
   const bounded = AbortSignal.any([query.signal, AbortSignal.timeout(REFERENCE_QUERY_TIMEOUT_MS)]);
   // Include shared backend initialization in the request budget. Its lifecycle
   // remains owned by storage services even if this caller stops waiting.
-  const work = delegate(
-    'projects',
-    async (backend) => {
-      bounded.throwIfAborted();
-      if (!backend.readIndexedProjectReferences)
-        throw createHttpError(503, 'Indexed reference checking is unavailable.');
-      return backend.readIndexedProjectReferences({ ...query, signal: bounded });
-    },
-    async () => null,
-  ).finally(() => {
+  const work = delegate('projects', async (backend) => {
+    bounded.throwIfAborted();
+    if (!backend.readIndexedProjectReferences) throw createHttpError(503, 'Indexed reference checking is unavailable.');
+    return backend.readIndexedProjectReferences({ ...query, signal: bounded });
+  }).finally(() => {
     indexedReferenceChecks--;
   });
   let abort: () => void = () => {};
@@ -227,27 +145,8 @@ export async function readIndexedProjectReferencesWithBackend(query: ProjectRefe
   }
 }
 
-async function delegateWithWorkflowsRoot<T, K extends keyof WorkflowRepositories>(
-  repository: K,
-  managedFn: (backend: WorkflowRepositories[K]) => Promise<T>,
-  fsFn: (root: string) => Promise<T>,
-): Promise<T> {
-  return delegate(repository, managedFn, async () => fsFn(await ensureWorkflowsRoot()));
-}
-
 export async function checkWorkflowStorageHealth(context?: RuntimeHealthCheckContext): Promise<void> {
-  if (getWorkflowStorageServices().mode === 'sqlite') {
-    await (await getWorkflowStorageServices().getLocal()).checkHealth(context);
-    return;
-  }
-  if (getWorkflowStorageServices().mode === 'managed') {
-    await (await getManagedBackend()).checkHealth(context);
-    return;
-  }
-
-  const root = await ensureWorkflowsRoot();
-  checkFilesystemProjectTransactionHealth(root);
-  await fs.access(root, fsConstants.R_OK | fsConstants.W_OK);
+  await (await getManagedBackend()).checkHealth(context);
 }
 
 export async function initializeWorkflowStorage(): Promise<void> {
@@ -256,11 +155,7 @@ export async function initializeWorkflowStorage(): Promise<void> {
 }
 
 export async function getWorkflowTree() {
-  const tree = await delegate(
-    'projects',
-    async (backend) => backend.getTree(),
-    () => getLegacyWorkflowTree(),
-  );
+  const tree = await delegate('projects', async (backend) => backend.getTree());
   return {
     ...tree,
     capabilities: {
@@ -273,18 +168,12 @@ export async function getWorkflowTree() {
 }
 
 export async function listHostedProjectPaths(): Promise<string[]> {
-  return delegate(
-    'projects',
-    async (backend) => backend.listProjectPathsForHostedIo(),
-    () => listLegacyHostedProjectPaths(),
-  );
+  return delegate('projects', async (backend) => backend.listProjectPathsForHostedIo());
 }
 
 export async function loadHostedProject(projectPath: string): Promise<LoadHostedProjectResult> {
-  return delegate<LoadHostedProjectResult, 'projects'>(
-    'projects',
-    async (backend) => backend.loadHostedProject(projectPath),
-    () => loadLegacyHostedProject(projectPath),
+  return delegate<LoadHostedProjectResult, 'projects'>('projects', async (backend) =>
+    backend.loadHostedProject(projectPath),
   );
 }
 
@@ -292,34 +181,20 @@ export async function saveHostedProject(options: HostedProjectStorageSaveOptions
   // Capture before backend acquisition or writer waits so persistence, revision
   // checks and derived statistics describe the same submitted bytes.
   options = structuredClone(options);
-  return delegate<SaveHostedProjectResult, 'projects'>(
-    'projects',
-    async (backend) => backend.saveHostedProject(options),
-    () => saveLegacyHostedProject(options, invalidateFilesystemExecutionMaterializations),
+  return delegate<SaveHostedProjectResult, 'projects'>('projects', async (backend) =>
+    backend.saveHostedProject(options),
   );
 }
 
 export async function readManagedHostedText(filePath: string): Promise<string> {
-  if (!usesDatabaseCatalog()) {
-    throw createHttpError(400, 'Managed workflow storage is disabled');
-  }
-
   return (await getWorkflowStorageServices().getRepository('projects')).readHostedText(filePath);
 }
 
 export async function managedHostedPathExists(filePath: string): Promise<boolean> {
-  if (!usesDatabaseCatalog()) {
-    return false;
-  }
-
   return (await getWorkflowStorageServices().getRepository('projects')).hostedPathExists(filePath);
 }
 
 export async function readManagedHostedRelativeProject(relativeFrom: string, projectFilePath: string): Promise<string> {
-  if (!usesDatabaseCatalog()) {
-    throw createHttpError(400, 'Managed workflow storage is disabled');
-  }
-
   return (await getWorkflowStorageServices().getRepository('projects')).resolveManagedRelativeProjectText(
     relativeFrom,
     projectFilePath,
@@ -329,11 +204,7 @@ export async function readManagedHostedRelativeProject(relativeFrom: string, pro
 export async function listWorkflowRecordingWorkflowsWithBackend(
   includeEvidence = false,
 ): Promise<WorkflowRecordingWorkflowListResponse> {
-  return delegateWithWorkflowsRoot(
-    'recordings',
-    async (backend) => backend.listWorkflowRecordingWorkflows(includeEvidence),
-    async (root) => listWorkflowRecordingWorkflows(root),
-  );
+  return delegate('recordings', async (backend) => backend.listWorkflowRecordingWorkflows(includeEvidence));
 }
 
 export async function listWorkflowRecordingRunsPageWithBackend(
@@ -351,36 +222,20 @@ export async function listWorkflowRecordingRunsPageWithBackend(
   } = query;
   const inputFilter = query.inputFilter ? structuredClone(query.inputFilter) : null;
   const runScope = query.runScope ?? (inputFilter ? 'roots' : 'all');
-  return delegateWithWorkflowsRoot(
-    'recordings',
-    async (backend) =>
-      backend.listWorkflowRecordingRunsPage({
-        includeEvidence: query.includeEvidence,
-        workflowId,
-        page,
-        pageSize,
-        statusFilter,
-        inputFilter,
-        inputCursor,
-        signal,
-        inputAfter,
-        includeSubgraphRuns,
-        runScope,
-      }),
-    async (root) =>
-      listWorkflowRecordingRunsPage(
-        root,
-        workflowId,
-        page,
-        pageSize,
-        statusFilter,
-        inputFilter,
-        inputCursor,
-        signal,
-        inputAfter,
-        includeSubgraphRuns,
-        runScope,
-      ),
+  return delegate('recordings', async (backend) =>
+    backend.listWorkflowRecordingRunsPage({
+      includeEvidence: query.includeEvidence,
+      workflowId,
+      page,
+      pageSize,
+      statusFilter,
+      inputFilter,
+      inputCursor,
+      signal,
+      inputAfter,
+      includeSubgraphRuns,
+      runScope,
+    }),
   );
 }
 
@@ -394,28 +249,19 @@ export async function getEvaluationStore(): Promise<RivetStudioEvaluationStore> 
 
 /** Returns the durable hosted-Evaluations scheduler only in managed storage mode. */
 export async function getHostedEvaluationCoordinator(): Promise<HostedEvaluationCoordinator | null> {
-  if (getWorkflowStorageServices().mode !== 'managed') return null;
   return (await getManagedBackend()).getHostedEvaluationCoordinator();
 }
 
 export async function listWorkflowRunStatisticsCatalogWithBackend(
   surface: WorkflowRunStatisticsSurface,
 ): Promise<WorkflowRunStatisticsCatalogResponse> {
-  return delegateWithWorkflowsRoot(
-    'recordings',
-    async (backend) => backend.listWorkflowRunStatisticsCatalog(surface),
-    async (root) => listWorkflowRunStatisticsCatalog(root, surface),
-  );
+  return delegate('recordings', async (backend) => backend.listWorkflowRunStatisticsCatalog(surface));
 }
 
 export async function getWorkflowRunStatisticsWithBackend(
   query: WorkflowRunStatisticsQuery,
 ): Promise<WorkflowRunStatisticsResponse> {
-  return delegateWithWorkflowsRoot(
-    'recordings',
-    async (backend) => backend.getWorkflowRunStatistics(query),
-    async (root) => getWorkflowRunStatistics(root, query),
-  );
+  return delegate('recordings', async (backend) => backend.getWorkflowRunStatistics(query));
 }
 
 export async function disposeWorkflowStorage(): Promise<void> {
@@ -435,29 +281,17 @@ export async function readWorkflowRecordingArtifactWithBackend(
   recordingId: string,
   artifact: 'recording' | 'replay-project' | 'replay-dataset',
 ): Promise<string> {
-  return delegateWithWorkflowsRoot(
-    'recordings',
-    async (backend) => backend.readWorkflowRecordingArtifact(recordingId, artifact),
-    async (root) => readWorkflowRecordingArtifact(root, recordingId, artifact),
-  );
+  return delegate('recordings', async (backend) => backend.readWorkflowRecordingArtifact(recordingId, artifact));
 }
 
 export async function getWorkflowRecordingSummaryWithBackend(
   recordingId: string,
 ): Promise<WorkflowRecordingRunSummary> {
-  return delegateWithWorkflowsRoot(
-    'recordings',
-    async (backend) => backend.getWorkflowRecordingSummary(recordingId),
-    async (root) => getWorkflowRecordingSummary(root, recordingId),
-  );
+  return delegate('recordings', async (backend) => backend.getWorkflowRecordingSummary(recordingId));
 }
 
 export async function deleteWorkflowRecordingWithBackend(recordingId: string): Promise<void> {
-  await delegateWithWorkflowsRoot(
-    'recordings',
-    async (backend) => backend.deleteWorkflowRecording(recordingId),
-    async (root) => deleteWorkflowRecording(root, recordingId),
-  );
+  await delegate('recordings', async (backend) => backend.deleteWorkflowRecording(recordingId));
   // Explicit operator deletion deliberately overrides an active suspension's
   // temporary retention hold. The recording is already gone if the health-store
   // status update is temporarily unavailable, so do not turn a successful delete
@@ -478,68 +312,38 @@ export async function moveWorkflowItemWithBackend(
   project?: WorkflowProjectItem;
   movedProjectPaths: WorkflowProjectPathMove[];
 }> {
-  return delegate<Awaited<ReturnType<typeof moveWorkflowItemWithBackend>>, 'projects'>(
-    'projects',
-    async (backend) =>
-      itemType === 'project'
-        ? backend.moveWorkflowProject(sourceRelativePath, destinationFolderRelativePath)
-        : backend.moveWorkflowFolder(sourceRelativePath, destinationFolderRelativePath),
-    () =>
-      itemType === 'project'
-        ? legacyCommands.moveWorkflowProject(sourceRelativePath, destinationFolderRelativePath)
-        : legacyCommands.moveWorkflowFolder(sourceRelativePath, destinationFolderRelativePath),
+  return delegate<Awaited<ReturnType<typeof moveWorkflowItemWithBackend>>, 'projects'>('projects', async (backend) =>
+    itemType === 'project'
+      ? backend.moveWorkflowProject(sourceRelativePath, destinationFolderRelativePath)
+      : backend.moveWorkflowFolder(sourceRelativePath, destinationFolderRelativePath),
   );
 }
 
 export async function createWorkflowFolderItemWithBackend(name: string, parentRelativePath: string) {
-  return delegate(
-    'projects',
-    async (backend) => backend.createWorkflowFolderItem(name, parentRelativePath),
-    () => legacyCommands.createWorkflowFolderItem(name, parentRelativePath),
-  );
+  return delegate('projects', async (backend) => backend.createWorkflowFolderItem(name, parentRelativePath));
 }
 
 export async function renameWorkflowFolderItemWithBackend(relativePath: string, newName: string) {
-  return delegate(
-    'projects',
-    async (backend) => backend.renameWorkflowFolderItem(relativePath, newName),
-    () => legacyCommands.renameWorkflowFolderItem(relativePath, newName),
-  );
+  return delegate('projects', async (backend) => backend.renameWorkflowFolderItem(relativePath, newName));
 }
 
 export async function deleteWorkflowFolderItemWithBackend(relativePath: string) {
-  return delegate(
-    'projects',
-    async (backend) => backend.deleteWorkflowFolderItem(relativePath),
-    () => legacyCommands.deleteWorkflowFolderItem(relativePath),
-  );
+  return delegate('projects', async (backend) => backend.deleteWorkflowFolderItem(relativePath));
 }
 
 export async function createWorkflowProjectItemWithBackend(folderRelativePath: string, name: string) {
-  return delegate(
-    'projects',
-    async (backend) => backend.createWorkflowProjectItem(folderRelativePath, name),
-    () => legacyCommands.createWorkflowProjectItem(folderRelativePath, name),
-  );
+  return delegate('projects', async (backend) => backend.createWorkflowProjectItem(folderRelativePath, name));
 }
 
 export async function renameWorkflowProjectItemWithBackend(relativePath: string, newName: string) {
-  return delegate(
-    'projects',
-    async (backend) => backend.renameWorkflowProjectItem(relativePath, newName),
-    () => legacyCommands.renameWorkflowProjectItem(relativePath, newName),
-  );
+  return delegate('projects', async (backend) => backend.renameWorkflowProjectItem(relativePath, newName));
 }
 
 export async function duplicateWorkflowProjectItemWithBackend(
   relativePath: string,
   version: WorkflowProjectDownloadVersion,
 ) {
-  return delegate(
-    'projects',
-    async (backend) => backend.duplicateWorkflowProjectItem(relativePath, version),
-    () => legacyCommands.duplicateWorkflowProjectItem(relativePath, version),
-  );
+  return delegate('projects', async (backend) => backend.duplicateWorkflowProjectItem(relativePath, version));
 }
 
 export async function uploadWorkflowProjectItemWithBackend(
@@ -547,10 +351,8 @@ export async function uploadWorkflowProjectItemWithBackend(
   fileName: string,
   contents: string,
 ) {
-  return delegate(
-    'projects',
-    async (backend) => backend.uploadWorkflowProjectItem(folderRelativePath, fileName, contents),
-    () => legacyCommands.uploadWorkflowProjectItem(folderRelativePath, fileName, contents),
+  return delegate('projects', async (backend) =>
+    backend.uploadWorkflowProjectItem(folderRelativePath, fileName, contents),
   );
 }
 
@@ -558,27 +360,15 @@ export async function readWorkflowProjectDownloadWithBackend(
   relativePath: string,
   version: WorkflowProjectDownloadVersion,
 ) {
-  return delegate(
-    'projects',
-    async (backend) => backend.readWorkflowProjectDownload(relativePath, version),
-    () => legacyCommands.readWorkflowProjectDownload(relativePath, version),
-  );
+  return delegate('projects', async (backend) => backend.readWorkflowProjectDownload(relativePath, version));
 }
 
 export async function readWorkflowProjectReferenceSnapshotsWithBackend(relativePath: string) {
-  return delegate(
-    'projects',
-    async (backend) => backend.readWorkflowProjectReferenceSnapshots(relativePath),
-    () => legacyCommands.readWorkflowProjectReferenceSnapshots(relativePath),
-  );
+  return delegate('projects', async (backend) => backend.readWorkflowProjectReferenceSnapshots(relativePath));
 }
 
 export async function listWorkflowProjectReferenceCatalogWithBackend() {
-  return delegate(
-    'projects',
-    async (backend) => backend.listWorkflowProjectReferenceCatalog(),
-    () => legacyCommands.listWorkflowProjectReferenceCatalog(),
-  );
+  return delegate('projects', async (backend) => backend.listWorkflowProjectReferenceCatalog());
 }
 
 export async function listWorkflowPublishedVersionsWithBackend(
@@ -606,6 +396,22 @@ export async function readWorkflowPublishedVersionPreviewWithBackend(
 
 export async function readWorkflowReferenceOverviewWithBackend() {
   return withWorkflowPublicationRepository(async (backend) => backend.readWorkflowReferenceOverview?.() ?? null);
+}
+
+export async function recoverWorkflowReferencesWithBackend(
+  scope: import('../../../../studio-server-shared/workflow-types.js').WorkflowReferenceRecoveryScope,
+  signal: AbortSignal,
+  authorized: () => boolean,
+) {
+  return withWorkflowPublicationRepository(
+    async (backend) =>
+      backend.recoverProjectReferences?.(scope, signal, authorized) ?? {
+        scope,
+        status: 'unavailable' as const,
+        sources: [],
+        repaired: 0,
+      },
+  );
 }
 
 export async function readWorkflowBundleReferenceDetailsWithBackend(bundleId: string) {
@@ -734,11 +540,7 @@ export async function executeWorkflowPublicationCommandWithBackend(
 }
 
 export async function deleteWorkflowProjectItemWithBackend(relativePath: string) {
-  return delegate(
-    'projects',
-    async (backend) => backend.deleteWorkflowProjectItem(relativePath),
-    () => legacyCommands.deleteWorkflowProjectItem(relativePath),
-  );
+  return delegate('projects', async (backend) => backend.deleteWorkflowProjectItem(relativePath));
 }
 
 export async function resolvePublishedExecutionTarget(
@@ -747,42 +549,27 @@ export async function resolvePublishedExecutionTarget(
   client?: ServerResponse,
 ): Promise<WorkflowPublishedExecutionTarget | null> {
   const services = getWorkflowStorageServices();
-  if (services.mode === 'legacy') return resolveLegacyPublishedExecutionTarget(endpointName);
   const resolve = async () =>
     (await services.getRepository('execution')).resolvePublishedExecutionTarget(endpointName, requireFreshPointer);
-  return services.mode === 'managed' && requireFreshPointer && client
-    ? getPublicEndpointLookups().resolve(client, resolve)
-    : resolve();
+  return requireFreshPointer && client ? getPublicEndpointLookups().resolve(client, resolve) : resolve();
 }
 
 export async function resolvePublishedExecutionProject(
   endpointName: string,
   requireFreshPointer = false,
 ): Promise<ExecutionProjectResult | null> {
-  if (usesDatabaseCatalog()) {
-    return (await getWorkflowStorageServices().getRepository('execution')).loadPublishedExecutionProject(
-      endpointName,
-      requireFreshPointer,
-    );
-  }
-
-  return resolveLegacyPublishedExecutionProject(endpointName);
+  return (await getWorkflowStorageServices().getRepository('execution')).loadPublishedExecutionProject(
+    endpointName,
+    requireFreshPointer,
+  );
 }
 
 export async function resolvePublishedWebAppExecutionProject(slug: string): Promise<ExecutionProjectResult | null> {
-  if (usesDatabaseCatalog()) {
-    return (await getWorkflowStorageServices().getRepository('execution')).loadPublishedWebAppExecutionProject(slug);
-  }
-
-  return resolveLegacyPublishedWebAppExecutionProject(slug);
+  return (await getWorkflowStorageServices().getRepository('execution')).loadPublishedWebAppExecutionProject(slug);
 }
 
 export async function resolveLatestWebAppExecutionProject(slug: string): Promise<ExecutionProjectResult | null> {
-  if (usesDatabaseCatalog()) {
-    return (await getWorkflowStorageServices().getRepository('execution')).loadLatestWebAppExecutionProject(slug);
-  }
-
-  return resolveLegacyLatestWebAppExecutionProject(slug);
+  return (await getWorkflowStorageServices().getRepository('execution')).loadLatestWebAppExecutionProject(slug);
 }
 
 /** Reads the current app binding and allowlist without loading project data. */
@@ -790,78 +577,47 @@ export async function resolveWebAppAccessPolicy(
   slug: string,
   expectedProjectVirtualPath?: string,
 ): Promise<WebAppAccessPolicy | null> {
-  if (getWorkflowStorageServices().mode === 'sqlite') {
-    const policy = await (
-      await getWorkflowStorageServices().getRepository('execution')
-    ).resolveWebAppAccessPolicy(slug);
-    return policy == null
-      ? null
-      : {
-          projectVirtualPath: path.join(getWorkflowsRoot(), ...policy.relativePath.split('/')),
-          uiGraphId: policy.uiGraphId,
-          allowedEmails: policy.allowedEmails,
-          bindingId: `filesystem:${policy.appId}`,
-        };
-  }
-  if (getWorkflowStorageServices().mode === 'managed') {
-    const policy = await (await getManagedBackend()).resolveWebAppAccessPolicy(slug);
-    return policy == null
-      ? null
-      : {
-          projectVirtualPath: getManagedWorkflowProjectVirtualPath(policy.relativePath),
-          uiGraphId: policy.uiGraphId,
-          allowedEmails: policy.allowedEmails,
-          bindingId: `managed:${policy.appId}`,
-        };
-  }
-
-  return resolveLegacyWebAppAccessPolicy(slug, expectedProjectVirtualPath);
+  const policy = await (await getManagedBackend()).resolveWebAppAccessPolicy(slug);
+  return policy == null
+    ? null
+    : {
+        projectVirtualPath: getManagedWorkflowProjectVirtualPath(policy.relativePath),
+        uiGraphId: policy.uiGraphId,
+        allowedEmails: policy.allowedEmails,
+        bindingId: `managed:${policy.appId}`,
+      };
 }
 
 export async function resolveLatestExecutionProject(
   endpointName: string,
   requireFreshPointer = false,
 ): Promise<ExecutionProjectResult | null> {
-  if (usesDatabaseCatalog()) {
-    return (await getWorkflowStorageServices().getRepository('execution')).loadLatestExecutionProject(
-      endpointName,
-      requireFreshPointer,
-    );
-  }
-
-  return resolveLegacyLatestExecutionProject(endpointName);
+  return (await getWorkflowStorageServices().getRepository('execution')).loadLatestExecutionProject(
+    endpointName,
+    requireFreshPointer,
+  );
 }
 
 export async function createExecutionProjectReferenceLoader(projectPath: string) {
-  return delegate<ProjectReferenceLoader, 'execution'>(
-    'execution',
-    async (backend) => backend.createProjectReferenceLoader(),
-    () => createLegacyExecutionProjectReferenceLoader(projectPath),
+  return delegate<ProjectReferenceLoader, 'execution'>('execution', async (backend) =>
+    backend.createProjectReferenceLoader(),
   );
 }
 
 export function createExecutionSubgraphProjectLoader() {
   return {
     async validateTarget(target: SubgraphProjectTarget): Promise<void> {
-      await delegate(
-        'execution',
-        async (backend) => backend.validateSubgraphTarget?.(target),
-        async () => {},
-      );
+      await delegate('execution', async (backend) => backend.validateSubgraphTarget?.(target));
     },
     async loadTarget(target: SubgraphProjectTarget): Promise<ResolvedSubgraphProject> {
-      return delegate(
-        'execution',
-        async (backend) => backend.loadSubgraphTarget(target),
-        () => loadLegacySubgraphTarget(target),
-      );
+      return delegate('execution', async (backend) => backend.loadSubgraphTarget(target));
     },
   };
 }
 
 export async function persistWorkflowExecutionRecordingWithBackend(
   options: PersistWorkflowExecutionRecordingOptions,
-  retainedCapture?: ExecutionRecorder,
+  retainedCapture?: RecordingCapture,
 ): Promise<string | undefined> {
   // Every recording surface, including editor uploads and called-project runs,
   // must honor the same server-side dataset retention policy.
@@ -875,12 +631,9 @@ export async function persistWorkflowExecutionRecordingWithBackend(
       permittedOptions.executedDatasets,
     ],
     async () => {
-      if (usesDatabaseCatalog()) {
-        return await (
-          await getWorkflowStorageServices().getRepository('recordings')
-        ).persistWorkflowExecutionRecording(permittedOptions);
-      }
-      return await persistWorkflowExecutionRecording({ workflowsRoot: getWorkflowsRoot(), ...permittedOptions });
+      return await (
+        await getWorkflowStorageServices().getRepository('recordings')
+      ).persistWorkflowExecutionRecording(permittedOptions);
     },
     retainedCapture,
   );

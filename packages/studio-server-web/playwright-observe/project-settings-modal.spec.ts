@@ -616,6 +616,29 @@ test.describe('Project settings modal', () => {
     expect(trackers.endpointPublishRequests[1]?.preconditions?.expectedDraftRevisionId).toBe('revision-2');
   });
 
+  test('a rejected publication preserves the edited endpoint and requires a fresh review', async ({ page }) => {
+    const project = createProjectSettingsFixture('library-validation');
+    const trackers = createProjectSettingsRouteTrackers();
+    await installProjectSettingsRoutes(page, project, trackers);
+    const { modal } = await openProjectSettingsModal(page, project);
+    const endpoint = modal.locator('input').first();
+    await endpoint.fill('my-reviewed-endpoint');
+    const message = 'This change would break the published web app in Book reader. Library node missing-source is unavailable.';
+    await page.route('**/api/workflows/projects/publish', route => route.fulfill({
+      status: 409, json: { error: message, code: 'publication_dependency_invalid' },
+    }), { times: 1 });
+    const publish = modal.getByRole('button', { name: 'Publish', exact: true });
+    await publish.click();
+    await expect(page.getByText(message, { exact: false })).toBeVisible();
+    await expect(endpoint).toHaveValue('my-reviewed-endpoint');
+    await expect(publish).toBeDisabled();
+    await modal.getByRole('button', { name: 'Review latest' }).click();
+    await expect(endpoint).toHaveValue('my-reviewed-endpoint');
+    await publish.click();
+    await expect(modal.locator('.project-status-badge.published')).toBeVisible();
+    expect(trackers.endpointPublishRequests).toHaveLength(1);
+  });
+
   test('a newer publication found after web-app publish requires review', async ({ page }) => {
     const project = createProjectSettingsFixture('codex-web-app-post-publish-race');
     project.webApps = [
@@ -740,7 +763,7 @@ test.describe('Project settings modal', () => {
       allowedEmails: ['colleague@example.com'],
     };
     project.settings.publicationVersion = '1';
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
     await modal.getByRole('button', { name: 'Internal network only', exact: true }).click();
     await expect(modal.getByRole('button', { name: 'Review latest' })).toBeVisible();
     await modal.getByRole('button', { name: 'Review latest' }).click();
@@ -963,7 +986,7 @@ test.describe('Project settings modal', () => {
     expect(second.y).toBeGreaterThan(first.y + first.height);
     expect(second.x).toBeCloseTo(first.x);
     expect(second.width).toBeCloseTo(first.width);
-    await expect(projectSettingsSections.getByRole('tab', { name: 'Endpoint' })).toHaveAttribute(
+    await expect(projectSettingsSections.getByRole('tab', { name: 'Endpoint', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
     );
@@ -985,7 +1008,7 @@ test.describe('Project settings modal', () => {
     await modal.getByRole('tab', { name: 'Web apps' }).click();
     await expect(modal).toContainText('No web apps in the project.');
     await expect(deleteButton).toHaveCount(0);
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
     await expect(deleteButton).toHaveCount(0);
 
     const endpointInput = modal.locator('#workflow-project-endpoint-name');
@@ -1047,7 +1070,7 @@ test.describe('Project settings modal', () => {
     await modal.getByRole('tab', { name: 'Danger zone' }).click();
     await expect(deleteButton).toBeVisible();
     await expect(deleteButton).toBeDisabled();
-    await modal.getByRole('tab', { name: 'Endpoint' }).click();
+    await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
 
     page.once('dialog', (dialog) => dialog.accept());
     await modal.getByRole('button', { name: 'Unpublish' }).click();
@@ -1173,7 +1196,7 @@ test.describe('Project settings modal', () => {
 
     const { modal } = await openProjectSettingsModal(page, project);
     await expect(page.locator('.workflow-project-context-menu')).toHaveCount(0);
-    await expect(modal.getByRole('tab', { name: 'Endpoint' })).toHaveAttribute('aria-selected', 'true');
+    await expect(modal.getByRole('tab', { name: 'Endpoint', exact: true })).toHaveAttribute('aria-selected', 'true');
     await modal.getByRole('tab', { name: 'Web apps' }).click();
     await expect(modal.getByRole('tab', { name: 'Web apps' })).toHaveAttribute('aria-selected', 'true');
     const deleteButton = modal.getByRole('button', { name: 'Delete project' });

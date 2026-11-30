@@ -48,7 +48,7 @@ const metadata = {
   runKind: 'published' as const,
 };
 
-test('durable recording defaults on and preserves explicit opt-out', async () => {
+void test('durable recording defaults on and preserves explicit opt-out', async () => {
   const key = 'RIVET_RECORDING_DURABILITY_ENABLED';
   for (const [value, enabled] of [
     [undefined, true],
@@ -69,7 +69,7 @@ test('durable recording defaults on and preserves explicit opt-out', async () =>
   });
 });
 
-test('failed trace preparation holds its reservation until sibling compression settles', () => {
+void test('failed trace preparation holds its reservation until sibling compression settles', () => {
   const compiled = new URL(
     import.meta.url.endsWith('.ts') ? '../../dist/studio-server-api/src/' : '../',
     import.meta.url,
@@ -111,7 +111,7 @@ test('failed trace preparation holds its reservation until sibling compression s
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
-test('history distinguishes accepted execution, expired ownership and deleted replay readiness', () => {
+void test('history distinguishes accepted execution, expired ownership and deleted replay readiness', () => {
   const row = {
     run_id: randomUUID(),
     created_at: new Date(),
@@ -128,7 +128,7 @@ test('history distinguishes accepted execution, expired ownership and deleted re
   assert.equal(evidenceSummary({ ...row, availability: 'deleted', handoff_ready: true }).handoffReady, false);
 });
 
-test('recording registration does not delay graph execution or completion', { timeout: 5_000 }, async (t) => {
+void test('recording registration does not delay graph execution or completion', { timeout: 5_000 }, async (t) => {
   const calls: string[] = [],
     outcomes: RunEvidenceOutcome[] = [];
   let accept!: () => void;
@@ -161,7 +161,7 @@ test('recording registration does not delay graph execution or completion', { ti
   assert.equal(snapshot.evidenceHandle?.id, handle.id);
   assert.equal(outcomes[0]?.state, 'succeeded');
 });
-test('recording registration failure cannot reject an otherwise successful graph', async (t) => {
+void test('recording registration failure cannot reject an otherwise successful graph', async (t) => {
   t.mock.method(console, 'error', () => {});
   const calls: string[] = [];
   const session = new ExecutionSession(
@@ -180,7 +180,7 @@ test('recording registration failure cannot reject an otherwise successful graph
   assert.notEqual(result.recorder, null);
   assert.equal(result.failure, undefined);
 });
-test('a recording outcome-write failure cannot replace successful graph results', async (t) => {
+void test('a recording outcome-write failure cannot replace successful graph results', async (t) => {
   t.mock.method(console, 'error', () => {});
   const calls: string[] = [],
     handle = { id: randomUUID(), token: randomUUID() };
@@ -200,7 +200,7 @@ test('a recording outcome-write failure cannot replace successful graph results'
   assert.deepEqual(calls, ['execute', 'dispose']);
 });
 
-test('a failed child-coverage write does not suppress the known root outcome', async (t) => {
+void test('a failed child-coverage write does not suppress the known root outcome', async (t) => {
   t.mock.method(console, 'error', () => {});
   const calls: string[] = [];
   let savedOutcome: RunEvidenceOutcome | undefined;
@@ -226,7 +226,7 @@ test('a failed child-coverage write does not suppress the known root outcome', a
   assert.equal(savedOutcome?.state, 'failed');
   assert.equal(savedIncompleteChildren, true);
 });
-test('durable upload retries classify transient storage errors without retrying bad content or permissions', () => {
+void test('durable upload retries classify transient storage errors without retrying bad content or permissions', () => {
   assert.equal(retryableRecordingStorageError({ $metadata: { httpStatusCode: 503 } }), true);
   assert.equal(retryableRecordingStorageError({ code: 'ECONNRESET' }), true);
   assert.equal(retryableRecordingStorageError({ $metadata: { httpStatusCode: 403 } }), false);
@@ -235,7 +235,66 @@ test('durable upload retries classify transient storage errors without retrying 
   assert.equal(validEvidenceHandle({ id: 'not-a-run', token: randomUUID() }), false);
 });
 
-test('a still-running processor never receives a fabricated terminal outcome', async () => {
+void test('a missing transferred capture keeps the known outcome and completes its evidence before releasing ownership', async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const pending = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const owner = {
+    handle: { id: randomUUID(), token: randomUUID() },
+    repository: {
+      outcome: async (_handle: unknown, outcome: RunEvidenceOutcome) => {
+        calls.push(outcome.state);
+      },
+      unavailable: async (_handle: unknown, reason: string) => {
+        calls.push(reason);
+        started();
+        await gate;
+      },
+      release: () => {
+        calls.push('release');
+      },
+    } as unknown as RunEvidenceRepository,
+  };
+  const completed = completeRunEvidence(owner, { state: 'succeeded' }, undefined, 'serialization_failed');
+  try {
+    await pending;
+    assert.deepEqual(calls, ['succeeded', 'serialization_failed']);
+  } finally {
+    release();
+  }
+  await completed;
+  assert.deepEqual(calls, ['succeeded', 'serialization_failed', 'release']);
+});
+
+void test('an outcome-write failure does not suppress a known missing recording', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const calls: string[] = [];
+  const owner = {
+    handle: { id: randomUUID(), token: randomUUID() },
+    repository: {
+      outcome: async () => {
+        calls.push('outcome');
+        throw new Error('outcome write failed');
+      },
+      unavailable: async (_handle: unknown, reason: string) => {
+        calls.push(reason);
+      },
+      release: () => {
+        calls.push('release');
+      },
+    } as unknown as RunEvidenceRepository,
+  };
+  await completeRunEvidence(owner, { state: 'succeeded' }, undefined, 'serialization_failed');
+  assert.deepEqual(calls, ['outcome', 'serialization_failed', 'release']);
+});
+
+void test('a still-running processor never receives a fabricated terminal outcome', async () => {
   const outcomes: RunEvidenceOutcome[] = [];
   const unavailableReasons: string[] = [];
   const processor = fakeProcessor([], async () => {
@@ -263,7 +322,7 @@ test('a still-running processor never receives a fabricated terminal outcome', a
   assert.deepEqual(unavailableReasons, ['capture_incomplete']);
 });
 
-test('unfinished capture is withheld even when durable metadata is disabled', async () => {
+void test('unfinished capture is withheld even when durable metadata is disabled', async () => {
   const processor = fakeProcessor([], async () => {
     throw new Error('observation lost');
   });
@@ -274,7 +333,7 @@ test('unfinished capture is withheld even when durable metadata is disabled', as
   assert.equal(result.evidenceHandle, undefined);
 });
 
-test('slow or failing asynchronous metadata never holds the execution result', { timeout: 5_000 }, async (t) => {
+void test('slow or failing asynchronous metadata never holds the execution result', { timeout: 5_000 }, async (t) => {
   t.mock.method(console, 'error', () => {});
   let release!: () => void, entered!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -322,7 +381,7 @@ test('slow or failing asynchronous metadata never holds the execution result', {
   await success.evidenceCompletion;
 });
 
-test('repeated missing child captures enqueue one update after registration', { timeout: 5_000 }, async (t) => {
+void test('repeated missing child captures enqueue one update after registration', { timeout: 5_000 }, async (t) => {
   let register!: () => void;
   const registration = new Promise<void>((resolve) => {
     register = resolve;
@@ -345,7 +404,7 @@ test('repeated missing child captures enqueue one update after registration', { 
   assert.equal(updates, 1);
 });
 
-test('background metadata drain includes follow-up work and survives a failed job', async () => {
+void test('background metadata drain includes follow-up work and survives a failed job', async () => {
   const calls: string[] = [];
   const failure = deferEvidenceWork(async () => {
     throw new Error('expected failure');
@@ -363,7 +422,7 @@ test('background metadata drain includes follow-up work and survives a failed jo
   assert.equal(pendingEvidenceWorkCount(), 0);
 });
 
-test('deferred raw captures stay count-bounded without serializing in admission', async (t) => {
+void test('deferred raw captures stay count-bounded without serializing in admission', async (t) => {
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
   const store = createWorkflowRecordingStore({
@@ -392,7 +451,7 @@ test('deferred raw captures stay count-bounded without serializing in admission'
   await store.flush();
   assert.equal(serialized, accepted);
 });
-test('accepted recording captures survive disabling recording without bypassing queue limits', async (t) => {
+void test('accepted recording captures survive disabling recording without bypassing queue limits', async (t) => {
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
   await withScopedEnv(['RIVET_RECORDINGS_ENABLED'], { RIVET_RECORDINGS_ENABLED: 'false' }, async () => {
@@ -418,7 +477,7 @@ test('accepted recording captures survive disabling recording without bypassing 
   });
 });
 
-test('retained-payload budget bounds queued memory even when the count limit is unlimited', async (t) => {
+void test('retained-payload budget bounds queued memory even when the count limit is unlimited', async (t) => {
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
   const store = createWorkflowRecordingStore({

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { assertLegacyEndpointCanBeRestored } from '../endpoint-release-graphs.js';
 import { downloadEndpointRelease } from './endpoint-release-download.js';
 import {
-  loadEndpointReleaseArtifacts,
   readEndpointReleasePreviewArtifact,
   readEndpointRelease,
 } from './endpoint-release-reader.js';
@@ -46,6 +45,14 @@ import type { ManagedWorkflowContext } from './context.js';
 import type { ManagedWorkflowDbClient } from './db.js';
 import { toIsoString } from './mappers.js';
 import type { PublishedVersionRow, RevisionRow, WebAppPublicationRow, WorkflowRow } from './types.js';
+import {
+  acquirePublicationInspector,
+  inspectPublicationArtifact,
+  publicationPreparationBudget,
+  queuedPublicationCommand,
+} from '../publication-inspector.js';
+import { readPublicationMetadata } from './publication-db.js';
+import { MAX_ENDPOINT_RELEASE_BYTES } from './endpoint-release-manifest.js';
 
 type ManagedWorkflowPublicationServiceDependencies = {
   context: ManagedWorkflowContext;
@@ -178,15 +185,33 @@ export function createManagedWorkflowPublicationService(options: ManagedWorkflow
     kind: 'publish-endpoint' | 'publish-web-apps',
   ) => {
     await deps.initialize();
-    const workflow = await deps.getWorkflowByRelativePath(deps.pool, relativePath);
+    const workflow = await readPublicationMetadata(deps.pool, (client) =>
+      deps.getWorkflowByRelativePath(client, relativePath),
+    );
     if (!workflow) throw createHttpError(404, 'Project not found');
     assertManagedPublicationPreconditions(workflow, preconditions, kind);
-    const revision = await deps.getRevision(deps.pool, workflow.current_draft_revision_id);
+    const revision = await readPublicationMetadata(deps.pool, (client) =>
+      deps.getRevision(client, workflow.current_draft_revision_id),
+    );
     if (!revision) throw createHttpError(500, 'Current workflow revision could not be loaded');
     if (revision.workflow_id !== workflow.workflow_id || revision.revision_id !== workflow.current_draft_revision_id)
       throw createHttpError(500, 'Current workflow revision has a mismatched identity');
-    const contents = await deps.readRevisionContents(revision);
-    const project = loadProjectFromString(contents.contents);
+    const { signal } = publicationPreparationBudget();
+    const contents = await context.blobStore.getText(revision.project_blob_key, {
+      signal,
+      maxBytes: MAX_ENDPOINT_RELEASE_BYTES,
+    });
+    const datasetsContents = revision.dataset_blob_key
+      ? await context.blobStore.getText(revision.dataset_blob_key, {
+          signal,
+          maxBytes: MAX_ENDPOINT_RELEASE_BYTES - Buffer.byteLength(contents),
+        })
+      : null;
+    const inspector = context.publicationInspector ?? acquirePublicationInspector();
+    const project = await inspectPublicationArtifact(inspector, revision, contents, datasetsContents).finally(
+      () => context.publicationInspector ? undefined : inspector.dispose(),
+    );
+    if (!project.datasetsValid) throw createHttpError(503, 'The saved project dataset is invalid.');
     if (project.metadata.id !== revision.workflow_id)
       throw createHttpError(500, 'Current workflow artifact has a mismatched project identity');
     return { revision, project, workflow };
@@ -318,7 +343,7 @@ export function createManagedWorkflowPublicationService(options: ManagedWorkflow
     throw createHttpError(404, 'Published version not found');
   };
 
-  return {
+  const service = {
     async listWorkflowPublishedVersions(relativePath: unknown): Promise<WorkflowPublishedVersionsResponse> {
       const normalizedRelativePath = normalizeManagedWorkflowRelativePath(relativePath, { allowProjectFile: true });
       await deps.initialize();
@@ -590,7 +615,7 @@ export function createManagedWorkflowPublicationService(options: ManagedWorkflow
         throw conflict('The project at this path changed. Review the publication again.');
       if (source.releaseId) {
         const release = await readEndpointRelease(deps.pool, source.releaseId, source.revision.workflow_id, revisionId);
-        await loadEndpointReleaseArtifacts(context, release);
+        await prepareEndpointRelease(context, source.revision.workflow_id, revisionId, 'published', { captured: release });
       } else {
         const contents = await deps.readRevisionContents(source.revision);
         const project = loadProjectFromString(contents.contents);
@@ -712,12 +737,15 @@ export function createManagedWorkflowPublicationService(options: ManagedWorkflow
       const normalizedPublications = normalizeWebAppPublicationDrafts(publications);
 
       const prepared = await prepareDraftPublication(normalizedRelativePath, preconditions, 'publish-web-apps');
-      const uiGraphsById = new Map(getUiGraphsFromProject(prepared.project).map((graph) => [graph.uiGraphId, graph]));
       for (const publication of normalizedPublications) {
-        if (!uiGraphsById.has(publication.uiGraphId)) throw createHttpError(404, 'Web app not found');
+        if (!Object.hasOwn(prepared.project.apps, publication.uiGraphId)) throw createHttpError(404, 'Web app not found');
       }
+      const validation = await prepareEndpointRelease(context, prepared.workflow.workflow_id, prepared.revision.revision_id, 'latest', {
+        uiGraphIds: normalizedPublications.map((publication) => publication.uiGraphId),
+      });
 
       return deps.withTransaction(async (client, hooks) => {
+        await validatePreparedEndpointReleases(client, [validation]);
         const workflow = await deps.getWorkflowByRelativePath(client, normalizedRelativePath, { forUpdate: true });
         if (!workflow) {
           throw createHttpError(404, 'Project not found');
@@ -1017,5 +1045,12 @@ export function createManagedWorkflowPublicationService(options: ManagedWorkflow
         return deps.mapWorkflowRowToProjectItem(unpublishedWorkflow);
       });
     },
+  };
+  return {
+    ...service,
+    publishWorkflowProjectItem: queuedPublicationCommand(service.publishWorkflowProjectItem),
+    publishWorkflowProjectWebApps: queuedPublicationCommand(service.publishWorkflowProjectWebApps),
+    restoreWorkflowPublishedVersion: queuedPublicationCommand(service.restoreWorkflowPublishedVersion),
+    reviewEndpointRelease: queuedPublicationCommand(service.reviewEndpointRelease),
   };
 }

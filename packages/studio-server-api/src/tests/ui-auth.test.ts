@@ -1,3 +1,4 @@
+import express, { type Request } from 'express';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
@@ -5,18 +6,17 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import express, { type Request } from 'express';
+import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 
 import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
-import { createServerUiOAuthAuthorizationRedirect, getServerUiAuthMode } from '../server-ui-auth.js';
-import { createWebAppOAuthAuthorizationRedirect } from '../web-app-oauth.js';
 import { requireOperatorAuth, requireVmMigrationOperatorAuth } from '../middleware/auth.js';
-import { uiAuthRouter } from '../routes/ui-auth.js';
 import { appSettingsRouter } from '../routes/app-settings.js';
-import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
+import { uiAuthRouter } from '../routes/ui-auth.js';
+import { createServerUiOAuthAuthorizationRedirect, getServerUiAuthMode } from '../server-ui-auth.js';
 import { writeTrustedClientSettings } from '../trusted-client-settings.js';
-import { getVmMigrationSourceInventory } from '../vm-migration-service.js';
 import { addUiAuthErrorToReturnTo, removeUiAuthErrorFromReturnTo, sanitizeUiAuthReturnTo } from '../ui-auth-utils.js';
+import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
+import { createWebAppOAuthAuthorizationRedirect } from '../web-app-oauth.js';
 
 const SERVER_UI_AUTH_ENV_KEYS = [
   'RIVET_ENABLE_DEVELOPMENT_AUTH',
@@ -73,7 +73,7 @@ async function withServerUiAuthEnv(values: ServerUiAuthEnv, run: () => Promise<v
       }
     }
 
-    await run();
+    await withMemoryAppSettings(async () => run());
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     for (const [key, value] of previous) {
@@ -173,51 +173,15 @@ test('VM migration needs no enablement flag but requires a real operator session
         ).status,
         403,
       );
-      // Status was once registered before the migration-specific gate.
+      // Retired storage routes are absent even when auth mode permits ordinary access.
       assert.equal(
         (
           await fetch(`${baseUrl}/api/app-settings/vm-migration`, {
             headers: trustedProxyHeaders(),
           })
         ).status,
-        403,
+        404,
       );
-    });
-  });
-});
-
-test('migration status and action admission share source safety checks without opt-in', async () => {
-  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key', RIVET_VM_MIGRATION_EDITOR_CONTROL: '1' }, async () => {
-    await withUiAuthServer(async (baseUrl) => {
-      const readStatus = async () => {
-        const response = await fetch(`${baseUrl}/api/app-settings/vm-migration`, {
-          headers: trustedProxyHeaders({ cookie: `rivet_ui_token=${getExpectedUiSessionToken()}` }),
-        });
-        assert.equal(response.status, 200);
-        return response.json();
-      };
-      const available = await readStatus();
-      assert.equal(available.available, true);
-      assert.equal(available.unavailableReason, null);
-      process.env.RIVET_VM_MIGRATION_ENABLED = '0';
-      assert.equal((await readStatus()).available, true);
-      for (const [name, value, reason] of [
-        ['RIVET_LOCAL_METADATA_CONTROL_ROOT', '/owned-fixture-control', /local SQLite metadata/],
-        ['RIVET_DEPLOYMENT_TOPOLOGY', 'replicated', /single-host source/],
-        ['RIVET_VM_MIGRATION_EDITOR_CONTROL', '0', /supervised backend/],
-      ] as const) {
-        const previous = process.env[name];
-        process.env[name] = value;
-        try {
-          const status = await readStatus();
-          assert.equal(status.available, false);
-          assert.match(status.unavailableReason, reason);
-          await assert.rejects(getVmMigrationSourceInventory(), reason);
-        } finally {
-          if (previous === undefined) delete process.env[name];
-          else process.env[name] = previous;
-        }
-      }
     });
   });
 });
@@ -359,7 +323,11 @@ test('OAuth signing-secret precedence preserves the UI-only key fallback', async
     assert.equal(signature, createHmac('sha256', secret).update(payload!).digest('base64url'));
   };
   for (const { settings, secret, visitorAllowed } of [
-    { settings: { sessionSecret: 'session-secret', clientSecret: 'client-secret' }, secret: 'session-secret', visitorAllowed: true },
+    {
+      settings: { sessionSecret: 'session-secret', clientSecret: 'client-secret' },
+      secret: 'session-secret',
+      visitorAllowed: true,
+    },
     { settings: { clientSecret: 'client-secret' }, secret: 'client-secret', visitorAllowed: true },
     { settings: {}, secret: 'key-secret', visitorAllowed: false },
   ]) {
@@ -468,7 +436,7 @@ test('server UI dummy OAuth creates an admin session and rejects non-admin email
         const migrationStatus = await fetch(`${baseUrl}/api/app-settings/vm-migration`, {
           headers: trustedProxyHeaders({ cookie: `rivet_ui_oauth_session=${sessionCookie}` }),
         });
-        assert.equal(migrationStatus.status, 200);
+        assert.equal(migrationStatus.status, 404);
 
         const logout = await fetch(`${baseUrl}/ui-auth/logout?return_to=%2F`, {
           redirect: 'manual',

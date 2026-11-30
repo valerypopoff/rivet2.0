@@ -1,5 +1,7 @@
 # VM local storage to managed PostgreSQL and S3 migration
 
+> Historical reference (2026-11-29): the live SQLite/file backend and its upgrade UI have been retired. Use PostgreSQL and S3-compatible storage, including local PostgreSQL/MinIO. Only offline source-format readers and guarded import/recovery remain supported. See [the retirement record](local-storage-retirement.md).
+
 The ten VM migration HTTP handlers and request schemas live in
 `routes/vm-migration-http.ts`; `routes/app-settings.ts` installs their prefix
 operator guard before registering handlers and supplies the existing 16 KiB

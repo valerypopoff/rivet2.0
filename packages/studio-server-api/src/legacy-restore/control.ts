@@ -70,6 +70,7 @@ export function canProceedAfterRestoreValidationFailure(operation: RestoreOperat
 export class LegacyRestoreControl {
   readonly pool: Pool;
   readonly #recordingLocks = new WeakSet<PoolClient>();
+  #disposePromise: Promise<void> | undefined;
   constructor(
     config: PoolConfig,
     private readonly secret: string,
@@ -261,8 +262,8 @@ export class LegacyRestoreControl {
       (await client.query('SELECT pg_try_advisory_lock($1,$2) AS acquired', [...RESTORE_LOCK])).rows[0]?.acquired,
     );
   }
-  async dispose() {
-    await this.pool.end();
+  dispose(): Promise<void> {
+    return (this.#disposePromise ??= Promise.resolve().then(() => this.pool.end()));
   }
   async forgetPayload(id: string) {
     await this.pool.query(

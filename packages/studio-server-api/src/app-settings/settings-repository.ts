@@ -1,14 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
-import { SqliteAppSettingsBackend } from './sqlite-settings-store.js';
-import { getLocalMetadataServingSelection } from '../local-metadata/serving-selection.js';
-import { assertLocalMetadataWritesAllowed } from '../local-metadata/write-admission.js';
 
 import type { RuntimeHealthCheckContext } from '../runtime-health.js';
-import { writeJsonSettingsFile } from '../settings-file-writer.js';
 import {
   createPostgresAppSettingsBackendFromEnv,
   getManagedSettingsWriteRetryLimit,
@@ -62,7 +55,6 @@ const requestRepositories = new Set<VersionedSettingsRepository<unknown>>();
 const requestSettingsStorage = new AsyncLocalStorage<SettingsRequestStore>();
 // Limit callers released by a single shared freshness check.
 const MAX_QUEUED_FRESHNESS_CALLERS = 8;
-let settingsPollTimer: NodeJS.Timeout | undefined;
 let sharedBackend: AppSettingsBackend | null = null;
 let sharedBackendInitialization: Promise<void> | null = null;
 let unsubscribeSharedBackend: (() => void) | undefined;
@@ -118,10 +110,6 @@ function parseStoredObject(text: string, descriptor: SettingsRepositoryDescripto
   return { ...stored, version: descriptor.currentVersion };
 }
 
-function isMissingFileError(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === 'ENOENT';
-}
-
 function reportSettingsIssue(level: 'error' | 'warn', message: string, error?: unknown): void {
   try {
     if (error === undefined) console[level](message);
@@ -129,22 +117,6 @@ function reportSettingsIssue(level: 'error' | 'warn', message: string, error?: u
   } catch {
     // Diagnostics must not change settings persistence or refresh outcomes.
   }
-}
-
-function getLegacySettingsPath(settingsPath: string): string | null {
-  const legacyRoot = process.env.RIVET_APP_SETTINGS_LEGACY_ROOT?.trim();
-  const appDataRoot = process.env.RIVET_APP_DATA_ROOT?.trim();
-  if (!legacyRoot || !appDataRoot) {
-    return null;
-  }
-
-  const relativePath = path.relative(path.resolve(appDataRoot), path.resolve(settingsPath));
-  const segments = relativePath.split(path.sep);
-  if (segments.length !== 2 || segments[0] !== 'settings' || path.extname(segments[1] ?? '') !== '.json') {
-    return null;
-  }
-
-  return path.join(path.resolve(legacyRoot), 'settings', segments[1]!);
 }
 
 export class VersionedSettingsRepository<T> {
@@ -163,7 +135,6 @@ export class VersionedSettingsRepository<T> {
   }
   readonly #cache = new Map<string, SettingsSnapshot<T>>();
   readonly #errors = new Map<string, unknown>();
-  readonly #fileSignatures = new Map<string, string>();
   readonly #listeners = new Set<(snapshot: SettingsSnapshot<T>) => void>();
   readonly #operationQueues = new Map<string, Promise<unknown>>();
   readonly #queuedFreshnessChecks = new Map<string, { promise: Promise<SettingsSnapshot<T>>; callers: number }>();
@@ -198,7 +169,13 @@ export class VersionedSettingsRepository<T> {
       throw new Error(`Managed app setting "${this.descriptor.key}" was read before repository initialization.`);
     }
 
-    return this.#loadSync(settingsPath);
+    // Module construction can read defaults before initialization. Never read
+    // a local settings file or cache this provisional value as a database row.
+    return Object.freeze({
+      path: settingsPath,
+      revision: 'uninitialized',
+      value: freezeValue(this.descriptor.getDefault()),
+    });
   }
 
   async read(): Promise<SettingsSnapshot<T>> {
@@ -222,15 +199,17 @@ export class VersionedSettingsRepository<T> {
       if (initialized) {
         return initialized;
       }
-      return sharedBackend ? this.#initializeManaged(settingsPath) : this.#refreshNow(settingsPath);
+      if (!sharedBackend) throw new Error('PostgreSQL app settings must be initialized before use.');
+      return this.#initializeManaged(settingsPath);
     });
   }
 
   async refresh(): Promise<SettingsSnapshot<T>> {
     const settingsPath = this.descriptor.getPath();
-    return this.#enqueueOperation(settingsPath, () =>
-      sharedBackend ? this.#refreshManagedNow(settingsPath) : this.#refreshNow(settingsPath),
-    );
+    return this.#enqueueOperation(settingsPath, () => {
+      if (!sharedBackend) throw new Error('PostgreSQL app settings must be initialized before use.');
+      return this.#refreshManagedNow(settingsPath);
+    });
   }
 
   async refreshIfChanged(): Promise<void> {
@@ -246,18 +225,8 @@ export class VersionedSettingsRepository<T> {
         // authoritative check begun after its call, with writes kept in order.
         if (this.#queuedFreshnessChecks.get(settingsPath)?.promise === refresh)
           this.#queuedFreshnessChecks.delete(settingsPath);
-        if (sharedBackend) return this.#refreshManagedNow(settingsPath);
-
-        try {
-          const signature = await this.#readFileSignature(settingsPath);
-          const cached = this.#cache.get(settingsPath);
-          if (cached && this.#fileSignatures.get(settingsPath) === signature && !this.#errors.has(settingsPath))
-            return cached;
-          return await this.#refreshNow(settingsPath);
-        } catch (error) {
-          this.#errors.set(settingsPath, error);
-          throw error;
-        }
+        if (!sharedBackend) throw new Error('PostgreSQL app settings must be initialized before use.');
+        return this.#refreshManagedNow(settingsPath);
       });
       this.#queuedFreshnessChecks.set(settingsPath, { promise: refresh, callers: 1 });
     }
@@ -272,23 +241,8 @@ export class VersionedSettingsRepository<T> {
   async update(updateValue: (current: Readonly<T>) => T, expectedRevision?: string): Promise<SettingsSnapshot<T>> {
     const settingsPath = this.descriptor.getPath();
     return this.#enqueueOperation(settingsPath, async () => {
-      if (sharedBackend) {
-        return this.#updateManaged(settingsPath, updateValue, expectedRevision);
-      }
-
-      const current = await this.#refreshNow(settingsPath);
-      if (expectedRevision && expectedRevision !== current.revision) {
-        throw new SettingsRevisionConflictError();
-      }
-      const nextValue = updateValue(current.value);
-      const serialized = {
-        version: this.descriptor.currentVersion,
-        ...this.descriptor.serialize(nextValue),
-      };
-      await writeJsonSettingsFile(settingsPath, serialized, this.descriptor.mode ?? 0o600);
-      const snapshot = this.#remember(settingsPath, nextValue);
-      this.#fileSignatures.set(settingsPath, await this.#readFileSignature(settingsPath));
-      return snapshot;
+      if (!sharedBackend) throw new Error('PostgreSQL app settings must be initialized before writes.');
+      return this.#updateManaged(settingsPath, updateValue, expectedRevision);
     });
   }
 
@@ -296,14 +250,12 @@ export class VersionedSettingsRepository<T> {
     if (settingsPath) {
       this.#cache.delete(settingsPath);
       this.#errors.delete(settingsPath);
-      this.#fileSignatures.delete(settingsPath);
       this.#sharedRevisions.delete(settingsPath);
       return;
     }
 
     this.#cache.clear();
     this.#errors.clear();
-    this.#fileSignatures.clear();
     this.#sharedRevisions.clear();
   }
 
@@ -317,7 +269,6 @@ export class VersionedSettingsRepository<T> {
     requestRepositories.delete(this as VersionedSettingsRepository<unknown>);
     this.#cache.clear();
     this.#errors.clear();
-    this.#fileSignatures.clear();
     this.#sharedRevisions.clear();
     this.#listeners.clear();
     this.#operationQueues.clear();
@@ -342,48 +293,8 @@ export class VersionedSettingsRepository<T> {
     if (existing) {
       return this.#rememberManaged(settingsPath, existing);
     }
-    if (sharedBackend instanceof SqliteAppSettingsBackend && !this.descriptor.optionalRestore)
-      throw new Error(`Selected local generation is missing the ${this.descriptor.key} settings domain.`);
-
-    let initialValue: T | undefined;
-    let sourceHash: string | null = null;
-    const legacySettingsPath = getLegacySettingsPath(settingsPath);
-    if (legacySettingsPath) {
-      try {
-        const legacyStat = await fsp.lstat(legacySettingsPath);
-        if (legacyStat.isFile() && !legacyStat.isSymbolicLink()) {
-          const sourceText = await fsp.readFile(legacySettingsPath, 'utf8');
-          initialValue = this.#parse(sourceText);
-          sourceHash = createHash('sha256').update(sourceText).digest('hex');
-        }
-      } catch (error) {
-        if (!isMissingFileError(error)) {
-          reportSettingsIssue(
-            'warn',
-            `[app-settings] Ignoring unusable legacy ${this.descriptor.key} settings and using the candidate bootstrap.`,
-          );
-        }
-      }
-    }
-
-    if (initialValue === undefined) {
-      try {
-        const sourceText = await fsp.readFile(settingsPath, 'utf8');
-        initialValue = this.#parse(sourceText);
-        sourceHash = createHash('sha256').update(sourceText).digest('hex');
-      } catch (error) {
-        if (!isMissingFileError(error)) {
-          const recovered = this.descriptor.recoverReadError?.(error);
-          if (recovered === undefined) {
-            throw error;
-          }
-          initialValue = recovered;
-        } else {
-          initialValue = this.descriptor.getManagedBootstrap?.() ?? this.descriptor.getDefault();
-        }
-      }
-    }
-
+    const initialValue = this.descriptor.getManagedBootstrap?.() ?? this.descriptor.getDefault();
+    const sourceHash = null;
     const serialized = {
       version: this.descriptor.currentVersion,
       ...this.descriptor.serialize(initialValue),
@@ -452,27 +363,6 @@ export class VersionedSettingsRepository<T> {
     return this.#remember(settingsPath, parsed);
   }
 
-  async #refreshNow(settingsPath: string): Promise<SettingsSnapshot<T>> {
-    try {
-      const snapshot = this.#remember(settingsPath, this.#parse(await fsp.readFile(settingsPath, 'utf8')));
-      this.#fileSignatures.set(settingsPath, await this.#readFileSignature(settingsPath));
-      return snapshot;
-    } catch (error) {
-      return this.#handleReadError(settingsPath, error);
-    }
-  }
-
-  #loadSync(settingsPath: string): SettingsSnapshot<T> {
-    try {
-      const snapshot = this.#remember(settingsPath, this.#parse(fs.readFileSync(settingsPath, 'utf8')));
-      const stat = fs.statSync(settingsPath);
-      this.#fileSignatures.set(settingsPath, `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`);
-      return snapshot;
-    } catch (error) {
-      return this.#handleReadError(settingsPath, error);
-    }
-  }
-
   #parse(text: string): T {
     try {
       const stored = parseStoredObject(text, this.descriptor as SettingsRepositoryDescriptor<unknown>);
@@ -481,22 +371,6 @@ export class VersionedSettingsRepository<T> {
       if (!this.descriptor.recoverParseError) throw error;
       return this.descriptor.recoverParseError(error);
     }
-  }
-
-  #handleReadError(settingsPath: string, error: unknown): SettingsSnapshot<T> {
-    if (isMissingFileError(error)) {
-      this.#fileSignatures.set(settingsPath, 'missing');
-      return this.#remember(settingsPath, this.descriptor.getDefault());
-    }
-
-    const recovered = this.descriptor.recoverReadError?.(error);
-    if (recovered !== undefined) {
-      this.#fileSignatures.set(settingsPath, 'invalid');
-      return this.#remember(settingsPath, recovered);
-    }
-
-    this.#errors.set(settingsPath, error);
-    throw error;
   }
 
   #remember(settingsPath: string, value: T): SettingsSnapshot<T> {
@@ -533,18 +407,6 @@ export class VersionedSettingsRepository<T> {
     }
     return snapshot;
   }
-
-  async #readFileSignature(settingsPath: string): Promise<string> {
-    try {
-      const stat = await fsp.stat(settingsPath);
-      return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-    } catch (error) {
-      if (isMissingFileError(error)) {
-        return 'missing';
-      }
-      throw error;
-    }
-  }
 }
 
 function subscribeToSharedBackend(backend: AppSettingsBackend): void {
@@ -562,44 +424,22 @@ function subscribeToSharedBackend(backend: AppSettingsBackend): void {
 }
 async function initializeSharedBackend(): Promise<void> {
   if (sharedBackendInitialization) return sharedBackendInitialization;
-  const local = getLocalMetadataServingSelection();
-  if ((!local && !isPostgresAppSettingsBackendEnabled()) || sharedBackend) {
-    return;
-  }
-
+  if (sharedBackend) return;
+  if (!isPostgresAppSettingsBackendEnabled())
+    throw new Error(
+      'Rivet Server requires PostgreSQL app settings. Set RIVET_APP_SETTINGS_BACKEND=postgres; local file and SQLite settings are retired.',
+    );
   let retainFailedInitialization = false;
   sharedBackendInitialization = (async () => {
-    let convertLegacy = false;
-    if (local) {
-      try {
-        assertLocalMetadataWritesAllowed();
-        convertLegacy = true;
-      } catch {
-        // Paused generations must retain their certified physical contents.
-      }
-    }
-    const backend = local
-      ? new SqliteAppSettingsBackend({
-          databasePath: local.settingsDatabasePath,
-          encryptionSecret: process.env.RIVET_LOCAL_METADATA_ENCRYPTION_KEY || '',
-          // Never change a certified paused candidate's fingerprint. Legacy
-          // conversion happens after the operator resumes and restarts.
-          convertLegacy,
-          requireExisting: true,
-          assertWritable: assertLocalMetadataWritesAllowed,
-        })
-      : createPostgresAppSettingsBackendFromEnv();
+    const backend = createPostgresAppSettingsBackendFromEnv();
     try {
       await backend.initialize();
       sharedBackend = backend;
-      if (local) invalidateAppSettingsRepositories();
       subscribeToSharedBackend(backend);
     } catch (error) {
       try {
         await backend.dispose();
       } catch (cleanupError) {
-        // Preserve the failed owner rather than allowing file fallback or a
-        // replacement while listener/pool termination is unconfirmed.
         sharedBackend ??= backend;
         retainFailedInitialization = true;
         throw new AggregateError([error, cleanupError], 'Settings initialization and cleanup failed.');
@@ -607,34 +447,18 @@ async function initializeSharedBackend(): Promise<void> {
       throw error;
     }
   })();
-
   const initialization = sharedBackendInitialization;
   try {
     await initialization;
   } finally {
-    if (!retainFailedInitialization && sharedBackendInitialization === initialization) {
+    if (!retainFailedInitialization && sharedBackendInitialization === initialization)
       sharedBackendInitialization = null;
-    }
   }
 }
 
 export async function initializeAppSettingsRepositories(): Promise<void> {
   await initializeSharedBackend();
   await Promise.all([...repositories].map((repository) => repository.initialize()));
-  if (!sharedBackend && !settingsPollTimer) {
-    settingsPollTimer = setInterval(() => {
-      for (const repository of repositories) {
-        void repository.refreshIfChanged().catch((error) => {
-          reportSettingsIssue(
-            'error',
-            `[app-settings] Failed to refresh ${repository.descriptor.key} settings:`,
-            error,
-          );
-        });
-      }
-    }, 5_000);
-    settingsPollTimer.unref?.();
-  }
 }
 
 export function captureRestoreSettings(): Array<{
@@ -700,8 +524,8 @@ export async function checkAppSettingsRepositoriesHealth(context?: RuntimeHealth
   for (const repository of repositories) repository.readSync();
 }
 
-export function getAppSettingsBackendKind(): 'file' | 'postgres' | 'sqlite' {
-  return sharedBackend instanceof SqliteAppSettingsBackend ? 'sqlite' : sharedBackend ? 'postgres' : 'file';
+export function getAppSettingsBackendKind(): 'uninitialized' | 'postgres' {
+  return sharedBackend ? 'postgres' : 'uninitialized';
 }
 
 export async function configureAppSettingsBackendForTests(backend: AppSettingsBackend | null): Promise<void> {
@@ -717,10 +541,6 @@ export async function configureAppSettingsBackendForTests(backend: AppSettingsBa
 }
 
 export async function disposeAppSettingsRepositories(): Promise<void> {
-  if (settingsPollTimer) {
-    clearInterval(settingsPollTimer);
-    settingsPollTimer = undefined;
-  }
   const initialization = sharedBackendInitialization;
   await initialization?.catch(() => undefined);
   // Initialization can install the subscription while disposal is waiting.

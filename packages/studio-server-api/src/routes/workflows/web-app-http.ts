@@ -27,6 +27,7 @@ import {
   type RivetWebAppActionResult,
   type UiComponentId,
   type UiGraph,
+  type NodeCreateProcessorOptions,
 } from '@valerypopoff/rivet2-node';
 import { registerActiveHttpExecution } from '../../active-http-executions.js';
 import { PublishedExecutionAdmissionError } from '../../published-execution-admission.js';
@@ -53,6 +54,10 @@ import { readRuntimeLimitSettingsSync } from '../../runtime-limit-settings.js';
 import { getWorkflowExecutionRecorderOptions, isWorkflowRecordingEnabled } from './recordings-config.js';
 import type { WorkflowRecordingExecutionIdentity } from '@valerypopoff/rivet-studio-server-shared/workflow-recording-types.js';
 import { ExecutionSession } from './execution-session.js';
+import type { HostedExecutionRuntime } from '../../hosted-execution/runtime.js';
+import type { ExecutionReservation } from '../../hosted-execution/supervisor.js';
+import { runIsolatedWebAppHttp } from '../../hosted-execution/web-app.js';
+import { HostedExecutionCapacityError } from '../../hosted-execution/capacity-error.js';
 import { executionRunEvidenceInput, beginRunEvidence } from './run-evidence.js';
 import {
   type WorkflowExecutionProject,
@@ -199,7 +204,8 @@ function authorizeWebAppRequestBeforeResolve(
       sendHtmlWithDuration(res, 403, renderWebAppOriginDeniedHtml(req), requestStartedAt);
     } else {
       sendWebAppRejection(req, res, requestKind, () =>
-        sendWebAppAuthJsonError(res, requestStartedAt, 403, 'Cross-origin web app request denied', 'origin_forbidden'));
+        sendWebAppAuthJsonError(res, requestStartedAt, 403, 'Cross-origin web app request denied', 'origin_forbidden'),
+      );
     }
     return false;
   }
@@ -255,7 +261,8 @@ function authorizeWebAppRequestBeforeResolve(
   }
 
   sendWebAppRejection(req, res, requestKind, () =>
-    sendWebAppAuthJsonError(res, requestStartedAt, 401, 'OAuth login required', 'oauth_required'));
+    sendWebAppAuthJsonError(res, requestStartedAt, 401, 'OAuth login required', 'oauth_required'),
+  );
   return false;
 }
 
@@ -286,7 +293,8 @@ function authorizeResolvedWebAppRequest(
   }
 
   sendWebAppRejection(req, res, requestKind, () =>
-    sendWebAppAuthJsonError(res, requestStartedAt, 403, 'Forbidden', 'oauth_forbidden'));
+    sendWebAppAuthJsonError(res, requestStartedAt, 403, 'Forbidden', 'oauth_forbidden'),
+  );
   return false;
 }
 
@@ -299,24 +307,19 @@ function sendHtmlWithDuration(res: Response, statusCode: number, html: string, r
 }
 
 function sendWebAppActionErrorWithDuration(res: Response, error: unknown, requestStartedAt: number): void {
-  const status =
-    error instanceof RivetWebAppActionHttpError || error instanceof PublishedExecutionAdmissionError
-      ? error.status
-      : 500;
-  if (status >= 500 && !(error instanceof PublishedExecutionAdmissionError)) {
+  const admission = error instanceof PublishedExecutionAdmissionError || error instanceof HostedExecutionCapacityError;
+  const status = error instanceof RivetWebAppActionHttpError || admission ? error.status : 500;
+  if (status >= 500 && !admission) {
     console.error('Rivet web app action failed:', error);
   }
-  if (error instanceof PublishedExecutionAdmissionError) {
+  if (admission) {
     res.set('Retry-After', String(error.retryAfterSeconds));
   }
   const message =
-    status >= 500 && !(error instanceof RivetWebAppActionHttpError || error instanceof PublishedExecutionAdmissionError)
+    status >= 500 && !(error instanceof RivetWebAppActionHttpError || admission)
       ? 'Internal server error'
       : getWorkflowErrorMessage(error);
-  const code =
-    error instanceof RivetWebAppActionHttpError || error instanceof PublishedExecutionAdmissionError
-      ? error.code
-      : undefined;
+  const code = error instanceof RivetWebAppActionHttpError || admission ? error.code : undefined;
   sendJsonWithDuration(
     res,
     status,
@@ -354,6 +357,7 @@ type WebAppActionExecutionSnapshot = WorkflowExecutionRecordingSnapshot & {
   result?: RivetWebAppActionResult;
   executionError?: unknown;
   executionIdentity: WorkflowRecordingExecutionIdentity;
+  response?: { json: string | undefined; durationMs: number };
 };
 
 function getWebAppActionState(body: Record<string, unknown>): Record<string, unknown> {
@@ -401,7 +405,9 @@ async function runRecordedWebAppAction(
     enableRemoteDebugger?: boolean;
     webAppSlug: string;
     runKind: 'published' | 'latest';
+    requestStartedAt: number;
   },
+  reservation?: ExecutionReservation,
 ): Promise<WebAppActionExecutionSnapshot> {
   const componentId = getWebAppActionComponentId(req.body);
   const requestRevisionKey = getOptionalWebAppActionRevisionKey(req.body);
@@ -441,6 +447,51 @@ async function runRecordedWebAppAction(
     string,
     LooseDataValue
   >;
+  if (reservation) {
+    const runtime = processorOptions as NodeCreateProcessorOptions;
+    const recording = isWorkflowRecordingEnabled();
+    const recorderOptions = getWorkflowExecutionRecorderOptions();
+    const snapshot = await runIsolatedWebAppHttp({
+      reservation,
+      definition: {
+        key: `${executionProject.projectVirtualPath}\n${executionProject.revisionKey}`,
+        project: executionProject.project,
+        projectPath: executionProject.projectVirtualPath,
+      },
+      request: {
+        purpose: 'web-app-http',
+        graph: component.action.graphId,
+        httpAction: {
+          action: component.action,
+          ...(processorOptions.storedValueStore ? {} : { browserStorage: actionStorage }),
+        },
+        inputs,
+        context: runtime.context ?? {},
+        environment: runtime.executionEnvironment,
+        recording,
+        recordingOptions: {
+          includeTrace: recorderOptions.includeTrace,
+          includePartialOutputs: recorderOptions.includePartialOutputs,
+        },
+        telemetry: !!codeRunnerTelemetry,
+        correlationId: executionIdentity.correlationId!,
+        requestStartedNs:
+          process.hrtime.bigint() - BigInt(Math.round((performance.now() - options.requestStartedAt) * 1e6)),
+      },
+      runtime,
+      signal: options.abortSignal,
+      observe(outcome) {
+        if (codeRunnerTelemetry && outcome.telemetry) Object.assign(codeRunnerTelemetry, outcome.telemetry);
+      },
+      options: {
+        recording,
+        recorderOptions,
+        evidence: executionRunEvidenceInput(executionProject, executionIdentity, options.webAppSlug, options.runKind),
+        beginEvidence: beginRunEvidence,
+      },
+    });
+    return { ...snapshot, executionError: snapshot.failure?.error, executionIdentity };
+  }
   const browserStoredValues = processorOptions.storedValueStore
     ? undefined
     : createRivetStoredValueSnapshotStore(actionStorage);
@@ -506,12 +557,14 @@ async function resolveWebAppExecutionProject(
     return null;
   }
   if (!executionProject) {
-    sendWebAppRejection(req, res, requestKind, () => sendJsonWithDuration(
-      res,
-      404,
-      { error: routeKind === 'published' ? 'Published Rivet web app not found' : 'Latest Rivet web app not found' },
-      requestStartedAt,
-    ));
+    sendWebAppRejection(req, res, requestKind, () =>
+      sendJsonWithDuration(
+        res,
+        404,
+        { error: routeKind === 'published' ? 'Published Rivet web app not found' : 'Latest Rivet web app not found' },
+        requestStartedAt,
+      ),
+    );
     return null;
   }
 
@@ -573,15 +626,17 @@ function prepareWebAppActionBeforeBody(routeKind: WebAppRouteKind) {
     const releasePreflight = acquireWebAppActionPreflight();
     if (!releasePreflight) {
       res.setHeader('Retry-After', '1');
-      sendRejectedBodyResponse(req, res, () => sendJsonWithDuration(
-        res,
-        503,
-        {
-          error: 'Web app action preparation is temporarily exhausted.',
-          code: 'web_app_action_preflight_capacity_exhausted',
-        },
-        requestStartedAt,
-      ));
+      sendRejectedBodyResponse(req, res, () =>
+        sendJsonWithDuration(
+          res,
+          503,
+          {
+            error: 'Web app action preparation is temporarily exhausted.',
+            code: 'web_app_action_preflight_capacity_exhausted',
+          },
+          requestStartedAt,
+        ),
+      );
       return;
     }
 
@@ -616,7 +671,8 @@ function prepareWebAppActionBeforeBody(routeKind: WebAppRouteKind) {
       }
       if (!uiGraph) {
         sendRejectedBodyResponse(req, res, () =>
-          sendJsonWithDuration(res, 404, { error: 'Rivet web app not found' }, requestStartedAt));
+          sendJsonWithDuration(res, 404, { error: 'Rivet web app not found' }, requestStartedAt),
+        );
         return;
       }
 
@@ -699,7 +755,12 @@ async function handleWebAppJsonRequest(req: Request, res: Response, routeKind: W
   }
 }
 
-async function handleWebAppActionRequest(req: Request, res: Response, routeKind: WebAppRouteKind): Promise<void> {
+async function handleWebAppActionRequest(
+  req: Request,
+  res: Response,
+  routeKind: WebAppRouteKind,
+  executionRuntime?: HostedExecutionRuntime,
+): Promise<void> {
   const prepared = preparedWebAppActions.get(req);
   if (!prepared) {
     throw createHttpError(500, 'Web app action authorization was not prepared.');
@@ -718,14 +779,25 @@ async function handleWebAppActionRequest(req: Request, res: Response, routeKind:
     const permit = routeKind === 'published' ? acquirePublishedExecutionPermit('web-app-action') : null;
     const activeExecution = registerActiveHttpExecution();
     let execution: WebAppActionExecutionSnapshot;
+    let reservation: ExecutionReservation | undefined;
     try {
-      execution = await runRecordedWebAppAction(resolved.executionProject, uiGraph, req, codeRunnerTelemetry, {
-        abortSignal: activeExecution.signal,
-        enableRemoteDebugger: routeKind === 'latest',
-        webAppSlug: resolved.slug,
-        runKind: routeKind,
-      });
+      reservation = executionRuntime?.reserve(routeKind === 'published' ? 'published' : 'control');
+      execution = await runRecordedWebAppAction(
+        resolved.executionProject,
+        uiGraph,
+        req,
+        codeRunnerTelemetry,
+        {
+          abortSignal: activeExecution.signal,
+          enableRemoteDebugger: routeKind === 'latest',
+          webAppSlug: resolved.slug,
+          runKind: routeKind,
+          requestStartedAt,
+        },
+        reservation,
+      );
     } finally {
+      reservation?.dispose();
       activeExecution.release();
       permit?.release();
     }
@@ -742,7 +814,10 @@ async function handleWebAppActionRequest(req: Request, res: Response, routeKind:
       return;
     }
 
-    sendJsonWithDuration(res, 200, execution.result, requestStartedAt);
+    if (execution.response) {
+      res.set('x-duration-ms', String(execution.response.durationMs));
+      res.status(200).type('application/json').send(execution.response.json);
+    } else sendJsonWithDuration(res, 200, execution.result, requestStartedAt);
   } catch (error) {
     setCodeRunnerTelemetryHeaders(res, codeRunnerTelemetry);
     sendWebAppActionErrorWithDuration(res, error, requestStartedAt);
@@ -751,48 +826,34 @@ async function handleWebAppActionRequest(req: Request, res: Response, routeKind:
   }
 }
 
-publishedWebAppsRouter.get(
-  '/:slug/app.json',
-  asyncHandler(async (req, res) => {
-    await handleWebAppJsonRequest(req, res, 'published');
-  }),
-);
-
-publishedWebAppsRouter.post(
-  '/:slug/actions/run',
-  prepareWebAppActionBeforeBody('published'),
-  createJsonBodyParser(getPreparedWebAppActionBodyLimit),
-  asyncHandler(async (req, res) => {
-    await handleWebAppActionRequest(req, res, 'published');
-  }),
-);
-
-publishedWebAppsRouter.get(
-  '/:slug',
-  asyncHandler(async (req, res) => {
-    await handleWebAppHtmlRequest(req, res, 'published');
-  }),
-);
-
-latestWebAppsRouter.get(
-  '/:slug/app.json',
-  asyncHandler(async (req, res) => {
-    await handleWebAppJsonRequest(req, res, 'latest');
-  }),
-);
-
-latestWebAppsRouter.post(
-  '/:slug/actions/run',
-  prepareWebAppActionBeforeBody('latest'),
-  createJsonBodyParser(getPreparedWebAppActionBodyLimit),
-  asyncHandler(async (req, res) => {
-    await handleWebAppActionRequest(req, res, 'latest');
-  }),
-);
-
-latestWebAppsRouter.get(
-  '/:slug',
-  asyncHandler(async (req, res) => {
-    await handleWebAppHtmlRequest(req, res, 'latest');
-  }),
-);
+function mountWebAppRoutes(router: Router, kind: WebAppRouteKind, runtime?: HostedExecutionRuntime): void {
+  router.get(
+    '/:slug/app.json',
+    asyncHandler(async (req, res) => {
+      await handleWebAppJsonRequest(req, res, kind);
+    }),
+  );
+  router.post(
+    '/:slug/actions/run',
+    prepareWebAppActionBeforeBody(kind),
+    createJsonBodyParser(getPreparedWebAppActionBodyLimit),
+    asyncHandler(async (req, res) => {
+      await handleWebAppActionRequest(req, res, kind, runtime);
+    }),
+  );
+  router.get(
+    '/:slug',
+    asyncHandler(async (req, res) => {
+      await handleWebAppHtmlRequest(req, res, kind);
+    }),
+  );
+}
+export function createWebAppRouters(runtime: HostedExecutionRuntime) {
+  const publishedWebAppsRouter = Router(),
+    latestWebAppsRouter = Router();
+  mountWebAppRoutes(publishedWebAppsRouter, 'published', runtime);
+  mountWebAppRoutes(latestWebAppsRouter, 'latest', runtime);
+  return { publishedWebAppsRouter, latestWebAppsRouter };
+}
+mountWebAppRoutes(publishedWebAppsRouter, 'published');
+mountWebAppRoutes(latestWebAppsRouter, 'latest');

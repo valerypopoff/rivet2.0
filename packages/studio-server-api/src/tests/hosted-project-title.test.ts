@@ -1,30 +1,16 @@
 import assert from 'node:assert/strict';
 // test-style: fixture-read: reads serialized project fixtures and test-owned persisted artifacts, never implementation source.
+import { loadProjectAndAttachedDataFromString, serializeProject } from '@valerypopoff/rivet2-node';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import test from 'node:test';
-import { loadProjectAndAttachedDataFromString, serializeDatasets, serializeProject } from '@valerypopoff/rivet2-node';
 
+import { createBlankProjectFile } from '../routes/workflows/fs-helpers.js';
 import { normalizeHostedProjectTitle } from '../routes/workflows/hosted-project-contents.js';
-import { createManagedWorkflowRevisionService } from '../routes/workflows/managed/revisions.js';
 import { createManagedWorkflowCatalogService } from '../routes/workflows/managed/catalog.js';
 import * as managedMappers from '../routes/workflows/managed/mappers.js';
+import { createManagedWorkflowRevisionService } from '../routes/workflows/managed/revisions.js';
 import type { RevisionRow, TransactionHooks, WorkflowRow } from '../routes/workflows/managed/types.js';
 import { getManagedWorkflowProjectVirtualPath } from '../routes/workflows/virtual-paths.js';
-import { createWorkflowTestRoots, resetWorkflowTestRoots } from './helpers/workflow-fixtures.js';
-
-const { tempRoot, workflowsRoot, recordingsRoot, appDataRoot } =
-  await createWorkflowTestRoots('rivet-hosted-project-title-');
-
-process.env.RIVET_STORAGE_MODE = 'filesystem';
-process.env.RIVET_WORKFLOWS_ROOT = workflowsRoot;
-process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = recordingsRoot;
-process.env.RIVET_APP_DATA_ROOT = appDataRoot;
-
-const workflowStorageBackend = await import('../routes/workflows/storage-backend.js');
-const workflowFs = await import('../routes/workflows/fs-helpers.js');
-const filesystemTransactions = await import('../routes/workflows/filesystem-project-transactions.js');
 
 function rewriteProjectMetadata(contents: string, metadata: { title: string; description: string }): string {
   const [project, attachedData] = loadProjectAndAttachedDataFromString(contents);
@@ -47,25 +33,8 @@ function rewriteProjectId(contents: string, projectId: string): string {
   return serialized;
 }
 
-function createDatasetsContents(value: string): string {
-  return serializeDatasets([
-    {
-      meta: {
-        id: 'dataset-1' as never,
-        projectId: 'project-1' as never,
-        name: 'Hosted save fixture',
-        description: '',
-      },
-      data: {
-        id: 'dataset-1' as never,
-        rows: [{ id: 'row-1', data: [value] }],
-      },
-    },
-  ]);
-}
-
 function createWorkflowProjectContents(workflow: WorkflowRow): string {
-  return rewriteProjectId(workflowFs.createBlankProjectFile(workflow.name), workflow.workflow_id);
+  return rewriteProjectId(createBlankProjectFile(workflow.name), workflow.workflow_id);
 }
 
 function createWorkflowRow(overrides: Partial<WorkflowRow> = {}): WorkflowRow {
@@ -99,14 +68,6 @@ function createRevisionRow(workflowId: string, revisionId: string): RevisionRow 
   };
 }
 
-test.beforeEach(async () => {
-  await resetWorkflowTestRoots({ workflowsRoot, recordingsRoot, appDataRoot });
-});
-
-test.after(async () => {
-  await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-});
-
 test('hosted project title normalization rejects invalid project contents as a bad request', (t) => {
   const loggedWarnings: unknown[][] = [];
   t.mock.method(console, 'warn', (...args: unknown[]) => {
@@ -123,329 +84,6 @@ test('hosted project title normalization rejects invalid project contents as a b
   );
   assert.equal(loggedWarnings.length, 1);
   assert.match(String(loggedWarnings[0]?.[0]), /Failed to deserialize project/);
-});
-
-test('filesystem saveHostedProject rewrites the YAML title to the file tree name', async () => {
-  const suffix = randomUUID();
-  const renamedName = `Renamed Tree Name ${suffix}`;
-  const projectPath = path.join(workflowsRoot, `${renamedName}.rivet-project`);
-  await fs.writeFile(projectPath, workflowFs.createBlankProjectFile(renamedName), 'utf8');
-  const loaded = await workflowStorageBackend.loadHostedProject(projectPath);
-
-  const result = await workflowStorageBackend.saveHostedProject({
-    projectPath,
-    contents: rewriteProjectMetadata(loaded.contents, {
-      title: 'Editor Settings Name',
-      description: 'description from editor save',
-    }),
-    datasetsContents: loaded.datasetsContents,
-  });
-  assert.equal(result.path, projectPath);
-  assert.equal(result.project, null);
-  assert.equal(result.created, false);
-  assert.match(result.revisionId ?? '', /^fs-sha256:[a-f0-9]{64}$/);
-
-  const saved = await fs.readFile(projectPath, 'utf8');
-  const [savedProject] = loadProjectAndAttachedDataFromString(saved);
-  assert.equal(savedProject.metadata.title, renamedName);
-  assert.equal(savedProject.metadata.description, 'description from editor save');
-});
-
-for (const phase of ['queued', 'promoted'] as const) {
-  test(`hosted save captures its request before ${phase} caller changes`, async (t) => {
-    const name = `Captured ${phase}`;
-    const projectPath = path.join(workflowsRoot, `${name}.rivet-project`);
-    const original = workflowFs.createBlankProjectFile(name);
-    await fs.writeFile(projectPath, original, 'utf8');
-    const submitted = rewriteProjectMetadata(original, { title: name, description: 'submitted edit' });
-    const submittedDatasets = createDatasetsContents('submitted data');
-    const options = { projectPath, contents: submitted, datasetsContents: submittedDatasets };
-    const changeCaller = () => {
-      options.contents = rewriteProjectMetadata(original, { title: name, description: 'later caller edit' });
-      options.datasetsContents = createDatasetsContents('later caller data');
-    };
-    if (phase === 'promoted') {
-      const rename = fs.rename;
-      t.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
-        await rename(...args);
-        if (String(args[1]) === projectPath) changeCaller();
-      });
-    }
-    const pending = workflowStorageBackend.saveHostedProject(options);
-    if (phase === 'queued') changeCaller();
-    const saved = await pending;
-    const loaded = await workflowStorageBackend.loadHostedProject(projectPath);
-    assert.equal(loaded.contents, submitted);
-    assert.equal(loaded.datasetsContents, submittedDatasets);
-    assert.equal(saved.revisionId, loaded.revisionId);
-    const tree = await workflowStorageBackend.getWorkflowTree();
-    assert.equal(tree.projects.find((item) => item.absolutePath === projectPath)?.revisionId, loaded.revisionId);
-  });
-}
-
-test('filesystem saveHostedProject rejects an existing path owned by another project', async () => {
-  const suffix = randomUUID();
-  const projectPath = path.join(workflowsRoot, `Target ${suffix}.rivet-project`);
-  const sidecars = workflowFs.getProjectSidecarPaths(projectPath);
-  const targetContents = workflowFs.createBlankProjectFile(`Target ${suffix}`);
-  const sourceContents = workflowFs.createBlankProjectFile(`Source ${suffix}`);
-  const targetDatasets = createDatasetsContents('target');
-
-  await fs.writeFile(projectPath, targetContents, 'utf8');
-  await fs.writeFile(sidecars.dataset, targetDatasets, 'utf8');
-
-  await assert.rejects(
-    workflowStorageBackend.saveHostedProject({
-      projectPath,
-      contents: sourceContents,
-      datasetsContents: createDatasetsContents('source'),
-    }),
-    (error: unknown) => {
-      assert.equal((error as { status?: number }).status, 409);
-      assert.match((error as Error).message, /belongs to a different project/i);
-      return true;
-    },
-  );
-
-  assert.equal(await fs.readFile(projectPath, 'utf8'), targetContents);
-  assert.equal(await fs.readFile(sidecars.dataset, 'utf8'), targetDatasets);
-});
-
-for (const edited of ['project', 'dataset'] as const) {
-  test(`filesystem in-place save rejects a remote ${edited} edit made after load`, async () => {
-    const suffix = randomUUID();
-    const projectName = `Conflict protected ${suffix}`;
-    const projectPath = path.join(workflowsRoot, `${projectName}.rivet-project`);
-    const sidecars = workflowFs.getProjectSidecarPaths(projectPath);
-    const initialContents = workflowFs.createBlankProjectFile(projectName);
-    const [initialProject] = loadProjectAndAttachedDataFromString(initialContents);
-    const initialDatasets = createDatasetsContents('initial');
-    await fs.writeFile(projectPath, initialContents, 'utf8');
-    await fs.writeFile(sidecars.dataset, initialDatasets, 'utf8');
-
-    const opened = await workflowStorageBackend.loadHostedProject(projectPath);
-    assert.match(opened.revisionId ?? '', /^fs-sha256:[a-f0-9]{64}$/);
-
-    const remoteContents =
-      edited === 'project'
-        ? rewriteProjectMetadata(initialContents, {
-            title: projectName,
-            description: 'remote administrator edit',
-          })
-        : initialContents;
-    const remoteDatasets = edited === 'dataset' ? createDatasetsContents('remote') : initialDatasets;
-    await fs.writeFile(projectPath, remoteContents, 'utf8');
-    await fs.writeFile(sidecars.dataset, remoteDatasets, 'utf8');
-    const remote = await workflowStorageBackend.loadHostedProject(projectPath);
-    assert.notEqual(remote.revisionId, opened.revisionId);
-
-    await assert.rejects(
-      workflowStorageBackend.saveHostedProject({
-        projectPath,
-        contents: rewriteProjectMetadata(initialContents, {
-          title: projectName,
-          description: 'local editor edit',
-        }),
-        datasetsContents: initialDatasets,
-        projectId: initialProject.metadata.id,
-        saveIntent: 'in-place',
-        expectedRevisionId: opened.revisionId,
-      }),
-      (error: unknown) => {
-        assert.equal((error as { status?: number }).status, 409);
-        assert.match((error as Error).message, /changed since it was opened/i);
-        return true;
-      },
-    );
-
-    assert.equal(await fs.readFile(projectPath, 'utf8'), remoteContents);
-    assert.equal(await fs.readFile(sidecars.dataset, 'utf8'), remoteDatasets);
-
-    const saved = await workflowStorageBackend.saveHostedProject({
-      projectPath,
-      contents: rewriteProjectMetadata(remoteContents, {
-        title: projectName,
-        description: 'local editor edit after choosing keep mine',
-      }),
-      datasetsContents: remoteDatasets,
-      projectId: initialProject.metadata.id,
-      saveIntent: 'in-place',
-      expectedRevisionId: remote.revisionId,
-    });
-    assert.notEqual(saved.revisionId, remote.revisionId);
-    const [persistedProject] = loadProjectAndAttachedDataFromString(await fs.readFile(projectPath, 'utf8'));
-    assert.equal(persistedProject.metadata.description, 'local editor edit after choosing keep mine');
-  });
-}
-
-test('filesystem in-place save follows a project moved by another administrator instead of recreating its stale path', async () => {
-  const suffix = randomUUID();
-  const oldName = `Open before move ${suffix}`;
-  const movedName = `Moved while open ${suffix}`;
-  const oldPath = path.join(workflowsRoot, `${oldName}.rivet-project`);
-  const movedFolder = path.join(workflowsRoot, `Moved folder ${suffix}`);
-  const movedPath = path.join(movedFolder, `${movedName}.rivet-project`);
-  const originalContents = workflowFs.createBlankProjectFile(oldName);
-  const [originalProject] = loadProjectAndAttachedDataFromString(originalContents);
-  const locallyEditedContents = rewriteProjectMetadata(originalContents, {
-    title: oldName,
-    description: 'local edit made after the remote move',
-  });
-
-  await fs.writeFile(oldPath, originalContents, 'utf8');
-  await fs.mkdir(movedFolder, { recursive: true });
-  await fs.rename(oldPath, movedPath);
-
-  const saved = await workflowStorageBackend.saveHostedProject({
-    projectPath: oldPath,
-    contents: locallyEditedContents,
-    datasetsContents: null,
-    projectId: originalProject.metadata.id,
-    saveIntent: 'in-place',
-  });
-
-  assert.equal(saved.path, movedPath);
-  assert.equal(saved.created, false);
-  await assert.rejects(fs.access(oldPath));
-  const [persistedProject] = loadProjectAndAttachedDataFromString(await fs.readFile(movedPath, 'utf8'));
-  assert.equal(persistedProject.metadata.id, originalProject.metadata.id);
-  assert.equal(persistedProject.metadata.title, movedName);
-  assert.equal(persistedProject.metadata.description, 'local edit made after the remote move');
-});
-
-test('filesystem in-place save refuses a deleted project rather than recreating it at the stale path', async () => {
-  const suffix = randomUUID();
-  const projectName = `Deleted while open ${suffix}`;
-  const projectPath = path.join(workflowsRoot, `${projectName}.rivet-project`);
-  const originalContents = workflowFs.createBlankProjectFile(projectName);
-  const [originalProject] = loadProjectAndAttachedDataFromString(originalContents);
-
-  await fs.writeFile(projectPath, originalContents, 'utf8');
-  await fs.unlink(projectPath);
-
-  await assert.rejects(
-    workflowStorageBackend.saveHostedProject({
-      projectPath,
-      contents: rewriteProjectMetadata(originalContents, {
-        title: projectName,
-        description: 'must not create a replacement file',
-      }),
-      datasetsContents: null,
-      projectId: originalProject.metadata.id,
-      saveIntent: 'in-place',
-    }),
-    (error: unknown) => {
-      assert.equal((error as { status?: number }).status, 409);
-      assert.match((error as Error).message, /no longer exists/i);
-      return true;
-    },
-  );
-  await assert.rejects(fs.access(projectPath));
-});
-
-test('filesystem saveHostedProject serializes concurrent creates for one target path', async () => {
-  const suffix = randomUUID();
-  const projectPath = path.join(workflowsRoot, `Concurrent ${suffix}.rivet-project`);
-  const firstContents = workflowFs.createBlankProjectFile(`First ${suffix}`);
-  const secondContents = workflowFs.createBlankProjectFile(`Second ${suffix}`);
-  const firstDatasets = createDatasetsContents('first');
-  const secondDatasets = createDatasetsContents('second');
-
-  const [firstResult, secondResult] = await Promise.allSettled([
-    workflowStorageBackend.saveHostedProject({
-      projectPath,
-      contents: firstContents,
-      datasetsContents: firstDatasets,
-    }),
-    workflowStorageBackend.saveHostedProject({
-      projectPath,
-      contents: secondContents,
-      datasetsContents: secondDatasets,
-    }),
-  ]);
-
-  assert.deepEqual(
-    [firstResult.status, secondResult.status].sort(),
-    ['fulfilled', 'rejected'],
-    'exactly one concurrent create should commit',
-  );
-  const rejectedResult = firstResult.status === 'rejected' ? firstResult : secondResult;
-  assert.equal(rejectedResult.status, 'rejected');
-  assert.equal((rejectedResult.reason as { status?: number }).status, 409);
-  assert.match((rejectedResult.reason as Error).message, /belongs to a different project/i);
-
-  const [savedProject] = loadProjectAndAttachedDataFromString(await fs.readFile(projectPath, 'utf8'));
-  const firstCreateWon = firstResult.status === 'fulfilled';
-  const [expectedProject] = loadProjectAndAttachedDataFromString(firstCreateWon ? firstContents : secondContents);
-  assert.equal(savedProject.metadata.id, expectedProject.metadata.id);
-  assert.equal(
-    await fs.readFile(workflowFs.getProjectSidecarPaths(projectPath).dataset, 'utf8'),
-    firstCreateWon ? firstDatasets : secondDatasets,
-  );
-});
-
-test('filesystem saveHostedProject reports pending transaction cleanup as retryable', async (t) => {
-  const errors: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => errors.push(args));
-  const suffix = randomUUID();
-  const projectName = `Pending cleanup ${suffix}`;
-  const projectPath = path.join(workflowsRoot, `${projectName}.rivet-project`);
-  const initialContents = workflowFs.createBlankProjectFile(projectName);
-  const savedContents = rewriteProjectMetadata(initialContents, {
-    title: projectName,
-    description: 'committed before cleanup became unavailable',
-  });
-  await fs.writeFile(projectPath, initialContents, 'utf8');
-
-  try {
-    await assert.rejects(
-      filesystemTransactions.saveFilesystemProjectTransaction({
-        root: workflowsRoot,
-        projectPath,
-        projectContents: savedContents,
-        datasetsContents: null,
-        onCheckpoint: (checkpoint) => {
-          if (checkpoint === 'committed') {
-            throw new filesystemTransactions.FilesystemProjectTransactionInterruption(checkpoint);
-          }
-        },
-      }),
-      filesystemTransactions.FilesystemProjectTransactionInterruption,
-    );
-    const transactionsRoot = path.join(workflowsRoot, filesystemTransactions.FILESYSTEM_PROJECT_TRANSACTIONS_DIR);
-    const [transactionId] = await fs.readdir(transactionsRoot);
-    assert.ok(transactionId);
-    const transactionPath = path.join(transactionsRoot, transactionId);
-    const unexpectedPath = path.join(transactionPath, 'unexpected-leftover');
-    await fs.writeFile(unexpectedPath, 'preserve the journal', 'utf8');
-
-    await assert.rejects(
-      workflowStorageBackend.saveHostedProject({
-        projectPath,
-        contents: savedContents,
-        datasetsContents: null,
-      }),
-      (error: unknown) => {
-        assert.equal((error as { status?: number }).status, 503);
-        assert.match((error as Error).message, /awaiting transaction cleanup/i);
-        return true;
-      },
-    );
-    await assert.rejects(
-      workflowStorageBackend.createWorkflowFolderItemWithBackend(`Blocked mutation ${suffix}`, ''),
-      (error: unknown) => {
-        assert.equal((error as { status?: number }).status, 503);
-        assert.match((error as Error).message, /awaiting transaction cleanup/i);
-        return true;
-      },
-    );
-    assert.equal(errors.length, 2);
-
-    await fs.unlink(unexpectedPath);
-    await filesystemTransactions.recoverFilesystemProjectTransactions(workflowsRoot);
-  } finally {
-    await fs.rm(projectPath, { force: true });
-  }
 });
 
 test('managed saveHostedProject stores revisions with the YAML title matching the tree name', async () => {
@@ -532,7 +170,7 @@ test('managed saveHostedProject stores revisions with the YAML title matching th
   await assert.rejects(
     revisionService.saveHostedProject({
       projectPath: getManagedWorkflowProjectVirtualPath(workflow.relative_path),
-      contents: workflowFs.createBlankProjectFile('Different project'),
+      contents: createBlankProjectFile('Different project'),
       datasetsContents: null,
       expectedRevisionId: workflow.current_draft_revision_id,
     }),

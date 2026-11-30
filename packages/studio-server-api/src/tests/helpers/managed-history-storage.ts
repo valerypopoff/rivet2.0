@@ -2,6 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { runtimeTestRepo } from './runtime-test-entry.js';
 
 const images = {
   postgres: 'postgres:16.8-alpine',
@@ -48,7 +51,7 @@ export async function startManagedHistoryStorage() {
   let pool: Pool | undefined;
   try {
     const { pullImageWithRetry } = await import(
-      new URL('../../../../../deploy/studio-server/scripts/lib/docker-image-pull.mjs', import.meta.url).href
+      pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/docker-image-pull.mjs')).href
     );
     for (const image of Object.values(images)) {
       try {

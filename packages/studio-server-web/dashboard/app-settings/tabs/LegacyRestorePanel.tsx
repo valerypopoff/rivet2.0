@@ -83,7 +83,7 @@ export function LegacyRestorePanel() {
         nonJsonErrorMessage: `Restore request was rejected by the gateway (HTTP ${response.status}). Check the gateway upload limit and server logs before retrying.`,
       });
       if (mounted.current) {
-        setStatus({ available: true, ...value });
+        setStatus(Object.assign({ available: true }, value));
         setConfirmation('');
       }
       if (action === 'start' && !new URLSearchParams(window.location.search).has('restore-legacy-backup'))

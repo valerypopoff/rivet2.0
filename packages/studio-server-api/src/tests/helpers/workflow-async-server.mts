@@ -1,41 +1,45 @@
-import fs from 'node:fs/promises';
+import type { ChartNode, DataId, PortId } from '@valerypopoff/rivet2-node';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { monitorEventLoopDelay, performance, PerformanceObserver } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ChartNode, DataId, PortId } from '@valerypopoff/rivet2-node';
 import type { seedHostedSubgraphFixture } from './hosted-subgraph-fixture.js';
 
 if (!process.send || !process.env.RIVET_ASYNC_TEST_ROOT) throw new Error('Requires the isolated async test harness');
+// A preload may disconnect the owning test before this module begins. Do not
+// create storage or child processes after their fixture owner has gone away.
+if (!process.connected) process.exit(0);
 const root = process.env.RIVET_ASYNC_TEST_ROOT;
-if (process.env.RIVET_ASYNC_TEST_COST_PROVIDER_URL) {
-  const providerUrl = new URL(process.env.RIVET_ASYNC_TEST_COST_PROVIDER_URL);
-  if (providerUrl.protocol !== 'http:' || providerUrl.hostname !== '127.0.0.1')
-    throw new Error('Requires local cost provider');
-  const nativeFetch = globalThis.fetch;
-  globalThis.fetch = (input, init) => {
-    // Test-only URL redirection; preserve the actual HTTP client and adapter.
-    if (String(input) === 'https://api.typesafe.ai/v1/systemone')
-      return nativeFetch(`${providerUrl.href.replace(/\/$/, '')}/v1/systemone`, init);
-    if (String(input) === 'https://openrouter.ai/api/v1/chat/completions')
-      return nativeFetch(`${providerUrl.href.replace(/\/$/, '')}/v1/chat/completions`, init);
-    return nativeFetch(input, init);
-  };
-}
+const startupBegan = performance.now();
+const startupPhase = (phase: string) =>
+  console.log(`[async-test-startup] ${phase} after ${Math.round(performance.now() - startupBegan)}ms`);
+startupPhase('configure settings');
 const endpointName = process.env.RIVET_ASYNC_TEST_ENDPOINT_NAME || 'async-acceptance';
 await fs.mkdir(path.join(root, 'app', 'settings'), { recursive: true });
 await fs.mkdir(path.join(root, 'workflows'), { recursive: true });
-if (process.env.RIVET_ASYNC_TEST_STORAGE) {
-  await fs.writeFile(
-    path.join(root, 'app', 'settings', 'deployment-storage.json'),
-    process.env.RIVET_ASYNC_TEST_STORAGE,
-  );
-}
+if (!process.env.RIVET_ASYNC_TEST_STORAGE) throw new Error('Managed fixture storage is required.');
+const managedSettings = JSON.parse(process.env.RIVET_ASYNC_TEST_STORAGE);
+Object.assign(process.env, {
+  RIVET_APP_SETTINGS_BACKEND: 'postgres',
+  RIVET_APP_SETTINGS_DATABASE_URL: managedSettings.databaseConnectionString,
+  RIVET_DEPLOYMENT_DATABASE_SSL_MODE: managedSettings.databaseSslMode ?? 'disable',
+  RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
+});
+const settings = await import('../../app-settings/settings-repository.js');
+await settings.configureAppSettingsBackendForTests(
+  (await import('../../app-settings/managed-settings-store.js')).createPostgresAppSettingsBackendFromEnv(),
+);
+await (await import('./seed-deployment-storage.js')).seedDeploymentStorageSettings(managedSettings);
 const storage = await import('../../routes/workflows/storage-backend.js');
 const rivet = await import('@valerypopoff/rivet2-node');
 const { ManagedRecordingEvidence } = await import('../../routes/workflows/managed/recording-evidence.js');
 const canShareReplayProject = ManagedRecordingEvidence.prototype.canShareReplayProject;
+startupPhase('initialize settings repositories');
+await settings.initializeAppSettingsRepositories();
+startupPhase('initialize workflow storage');
 await storage.initializeWorkflowStorage();
+startupPhase('prepare fixture project');
 if (process.env.RIVET_ASYNC_TEST_BENCHMARK === 'true') {
   const { writeRunRecordingsSettings } = await import('../../routes/workflows/recordings-config.js');
   await writeRunRecordingsSettings({
@@ -161,6 +165,7 @@ if (!resume) {
   if (typeof contents !== 'string') throw new Error('Expected serialized project');
   await storage.saveHostedProject({ projectPath: created.absolutePath, contents, datasetsContents: null });
   const reviewed = await storage.listWorkflowProjectWebAppsWithBackend(created.relativePath);
+  startupPhase('publish fixture endpoint');
   await storage.executeWorkflowPublicationCommandWithBackend({
     kind: 'publish-endpoint',
     relativePath: created.relativePath,
@@ -175,13 +180,14 @@ if (!resume) {
 }
 if (process.env.RIVET_ASYNC_TEST_FAILURE === 'serialization') {
   const { default: express } = await import('express');
-  const json = express.response.json;
-  express.response.json = function (body) {
+  const send = express.response.send;
+  express.response.send = function (body) {
     if (this.statusCode === 200 && this.req.originalUrl.startsWith('/workflows/'))
       throw new Error('response fixture failure');
-    return json.call(this, body);
+    return send.call(this, body);
   };
 }
+startupPhase('start API');
 await import('../../server.js');
 const baseUrl = `http://127.0.0.1:${process.env.PORT}`;
 for (let attempt = 0; ; attempt++) {
@@ -191,6 +197,7 @@ for (let attempt = 0; ; attempt++) {
   if (attempt === 300) throw new Error('Test API did not become ready');
   await delay(100);
 }
+startupPhase('API ready');
 let hostedSubgraphFixture: Awaited<ReturnType<typeof seedHostedSubgraphFixture>> | undefined;
 const benchmarkHelpers = process.env.RIVET_ASYNC_TEST_BENCHMARK_HELPER
   ? await import(process.env.RIVET_ASYNC_TEST_BENCHMARK_HELPER)

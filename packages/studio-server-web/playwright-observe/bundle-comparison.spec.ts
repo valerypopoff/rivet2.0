@@ -1218,6 +1218,7 @@ test('bundle submenu supports keyboard navigation and removed rows remain inspec
       ),
   ).toEqual([
     'Download bundle',
+    'Project connections',
     'Duplicate bundle',
     'Convert to ordinary folder',
     '---',

@@ -1,25 +1,39 @@
-import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
-import { sanitizeWorkflowName } from './fs-helpers.js';
 import { Router, type Request, type Response } from 'express';
-import { scheduledRunsRouter } from '../../scheduled-runs/router.js';
-import { localCatalogExecutorIoRouter } from '../../local-metadata/executor-io-route.js';
-import { projectBundleRouter } from './project-bundle-router.js';
-import { bundlesRouter } from './bundles-router.js';
-import { namespaceRouter } from './namespace-router.js';
-import { requireGuardedNamespaceMutations } from './storage-backend.js';
-import { usesManagedNamespace, mutateStructuralWithBackend } from './storage-backend.js';
-import { requireStructuralMutation, structuralMutationSchema } from './structural-contract.js';
-import { listIncomingProjectReferences } from './project-references.js';
 import { z } from 'zod';
+import { scheduledRunsRouter } from '../../scheduled-runs/router.js';
+import { bundlesRouter } from './bundles-router.js';
+import { sanitizeWorkflowName } from './fs-helpers.js';
+import { namespaceRouter } from './namespace-router.js';
+import { projectBundleRouter } from './project-bundle-router.js';
+import { listIncomingProjectReferences } from './project-references.js';
+import {
+  registerWorkflowPublicationHttpRoutes,
+  registerWorkflowPublishedVersionHttpRoutes,
+} from './publication-http.js';
 import { registerWorkflowRecordingHttpRoutes } from './recording-http.js';
-import { registerWorkflowPublicationHttpRoutes, registerWorkflowPublishedVersionHttpRoutes } from './publication-http.js';
+import {
+  mutateStructuralWithBackend,
+  requireGuardedNamespaceMutations,
+  usesManagedNamespace,
+} from './storage-backend.js';
+import { requireStructuralMutation, structuralMutationSchema } from './structural-contract.js';
+import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
 
-import { validateBody } from '../../middleware/validate.js';
-import { createControlPlaneJsonBodyParser } from '../../middleware/body-parsers.js';
-import { asyncHandler } from '../../utils/asyncHandler.js';
+import {
+  assembleRegistry,
+  getProjectStreamableGraphOutputNodeIdsByGraph,
+  resolveBuiltInPlugin,
+  type ProjectId,
+} from '@valerypopoff/rivet2-node';
+import { isTrustedExecutorRequest } from '../../auth.js';
+import { readExecutionEnvironmentVariables } from '../../environment-variable-settings.js';
 import { requireAuth } from '../../middleware/auth.js';
+import { createControlPlaneJsonBodyParser } from '../../middleware/body-parsers.js';
+import { validateBody } from '../../middleware/validate.js';
+import { asyncHandler } from '../../utils/asyncHandler.js';
 import { badRequest, createHttpError } from '../../utils/httpError.js';
 import { createResponseTimingMiddleware } from '../../utils/responseTiming.js';
+import { evaluationRunsRouter } from './evaluation-runs.js';
 import {
   internalLatestWorkflowsRouter,
   internalPublishedWorkflowsRouter,
@@ -28,14 +42,16 @@ import {
   publishedWebAppsRouter,
   publishedWorkflowsRouter,
 } from './execution.js';
+import { llmProfileHealthRouter } from './llm-profile-health.js';
+import { localEditorRecordingsRouter } from './local-editor-recordings.js';
 import {
+  createExecutionSubgraphProjectLoader,
   createWorkflowFolderItemWithBackend,
   createWorkflowProjectItemWithBackend,
   deleteWorkflowFolderItemWithBackend,
   deleteWorkflowProjectItemWithBackend,
   duplicateWorkflowProjectItemWithBackend,
   getWorkflowTree,
-  createExecutionSubgraphProjectLoader,
   listManagedReconciliationFindingDetailsWithBackend,
   moveWorkflowItemWithBackend,
   readWorkflowProjectDownloadWithBackend,
@@ -43,30 +59,18 @@ import {
   renameWorkflowProjectItemWithBackend,
   uploadWorkflowProjectItemWithBackend,
 } from './storage-backend.js';
-import { localEditorRecordingsRouter } from './local-editor-recordings.js';
 import { createWorkflowDownloadContentDisposition } from './workflow-download.js';
-import { llmProfileHealthRouter } from './llm-profile-health.js';
-import { evaluationRunsRouter } from './evaluation-runs.js';
 import {
   getWorkflowTreeSyncState,
   notifyWorkflowTreeChanged,
   openWorkflowTreeEventStream,
 } from './workflow-tree-events.js';
-import { readExecutionEnvironmentVariables } from '../../environment-variable-settings.js';
-import { isTrustedExecutorRequest } from '../../auth.js';
-import {
-  assembleRegistry,
-  getProjectStreamableGraphOutputNodeIdsByGraph,
-  resolveBuiltInPlugin,
-  type ProjectId,
-} from '@valerypopoff/rivet2-node';
 
 export const workflowsRouter = Router();
 workflowsRouter.use('/scheduled-runs', scheduledRunsRouter);
 workflowsRouter.use('/project-bundles', projectBundleRouter);
 workflowsRouter.use('/bundles', bundlesRouter);
 workflowsRouter.use('/namespace', namespaceRouter);
-workflowsRouter.use('/local-catalog-io', localCatalogExecutorIoRouter);
 const timing = createResponseTimingMiddleware();
 const jsonBody = createControlPlaneJsonBodyParser();
 
@@ -511,14 +515,6 @@ workflowsRouter.delete(
   }),
 );
 
-export {
-  internalLatestWorkflowsRouter,
-  internalPublishedWorkflowsRouter,
-  latestWebAppsRouter,
-  latestWorkflowsRouter,
-  publishedWebAppsRouter,
-  publishedWorkflowsRouter,
-};
 export type {
   LatestWorkflowMatch,
   PublishedWorkflowMatch,
@@ -530,3 +526,11 @@ export type {
   WorkflowProjectSettingsDraft,
   WorkflowProjectStatus,
 } from './types.js';
+export {
+  internalLatestWorkflowsRouter,
+  internalPublishedWorkflowsRouter,
+  latestWebAppsRouter,
+  latestWorkflowsRouter,
+  publishedWebAppsRouter,
+  publishedWorkflowsRouter,
+};

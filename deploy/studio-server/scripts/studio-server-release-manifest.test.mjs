@@ -40,7 +40,6 @@ import {
 import { assertRecordingReaderInventory, assertRecordingReleaseSettled } from './lib/recording-reader-inventory.mjs';
 import { releaseOperationJournalName } from './lib/release-operation-journal.mjs';
 import { serveRecordingTransitionGuard, assertRecordingTransitionGuard } from './lib/recording-transition-guard.mjs';
-import { pinRehearsalImages } from './local-upgrade-rehearsal-safety.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const digest = (letter) => `sha256:${letter.repeat(64)}`;
@@ -69,27 +68,6 @@ test('reused component provenance survives normalization/promotion and is bound 
     promotionEvidence: { workflow: 'Build Images', runId: '123', runAttempt: 1 },
   });
   assert.deepEqual(published.imageOrigins, imageOrigins);
-  const inspections = Object.fromEntries(
-    ['api', 'web', 'proxy'].map((name) => [
-      name,
-      {
-        Id: digest('f'),
-        RepoDigests: [`${normalized.images[name].repository}@${normalized.images[name].digest}`],
-        Config: {
-          Labels: {
-            'org.opencontainers.image.revision': name === 'proxy' ? previous.source.sha : normalized.source.sha,
-          },
-        },
-      },
-    ]),
-  );
-  assert.doesNotThrow(() => pinRehearsalImages(inspections, normalized.source.sha, normalized));
-  const relabelled = structuredClone(inspections);
-  relabelled.proxy.Config.Labels['org.opencontainers.image.revision'] = normalized.source.sha;
-  assert.throws(() => pinRehearsalImages(relabelled, normalized.source.sha, normalized), /provenance/);
-  const wrongBytes = structuredClone(inspections);
-  wrongBytes.proxy.RepoDigests = [];
-  assert.throws(() => pinRehearsalImages(wrongBytes, normalized.source.sha, normalized), /immutable manifest/);
   assert.throws(() =>
     assertStudioServerReleaseManifest({
       ...normalized,

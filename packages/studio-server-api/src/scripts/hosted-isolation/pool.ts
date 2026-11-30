@@ -41,6 +41,8 @@ type PoolOptions = {
   lifecycle: 'reuse' | 'retire';
   maxQueued?: number;
   maxQueuedBytes?: number;
+  /** Feasibility experiment only; omission preserves Node's default. */
+  youngGenerationSizeMb?: number;
 };
 
 /** Gate A only: fixed immutable fixture per pool, no production routes or owners.
@@ -55,18 +57,26 @@ export class PrototypePool {
   #startupFailure?: Error;
   #created = 0;
   readonly #definition: PrototypeDefinition;
-  readonly #options: Required<PoolOptions>;
+  readonly #options: PoolOptions & { maxQueued: number; maxQueuedBytes: number };
 
   constructor(definition: PrototypeDefinition, options: PoolOptions) {
     if (!Number.isInteger(options.size) || options.size < 1 || options.size > 8)
       throw new Error('Prototype thread count must be 1..8.');
     if (options.lifecycle !== 'reuse' && options.lifecycle !== 'retire')
       throw new Error('Invalid prototype lifecycle.');
+    if (
+      options.youngGenerationSizeMb !== undefined &&
+      (!Number.isInteger(options.youngGenerationSizeMb) ||
+        options.youngGenerationSizeMb < 1 ||
+        options.youngGenerationSizeMb > 64)
+    )
+      throw new Error('Prototype young-generation size must be 1..64 MB.');
     this.#options = {
       size: options.size,
       lifecycle: options.lifecycle,
       maxQueued: options.maxQueued ?? 16,
       maxQueuedBytes: options.maxQueuedBytes ?? 2 * 1024 * 1024,
+      youngGenerationSizeMb: options.youngGenerationSizeMb,
     };
     for (const value of [this.#options.maxQueued, this.#options.maxQueuedBytes]) {
       if (!Number.isSafeInteger(value) || value < 1)
@@ -190,6 +200,11 @@ export class PrototypePool {
         worker = new Worker(new URL('./worker.js', import.meta.url), {
           workerData: { definition: this.#definition, servicePort: port2 },
           transferList: [port2],
+          ...(this.#options.youngGenerationSizeMb === undefined
+            ? {}
+            : {
+                resourceLimits: { maxYoungGenerationSizeMb: this.#options.youngGenerationSizeMb },
+              }),
         });
       } catch (error) {
         port1.close();

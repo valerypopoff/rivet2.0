@@ -343,6 +343,7 @@ export class HostedIOProvider implements IOProvider {
   }
 
   async saveGraphData(graphData: NodeGraph): Promise<void> {
+    const data = serializeGraph(graphData) as string;
     // Use browser FSA API for graph export
     if ('showSaveFilePicker' in window) {
       try {
@@ -350,16 +351,15 @@ export class HostedIOProvider implements IOProvider {
           suggestedName: `${graphData.metadata?.name ?? 'graph'}.rivet-graph`,
         });
         const writable = await fileHandle.createWritable();
-        await writable.write(serializeGraph(graphData) as string);
+        await writable.write(data);
         await writable.close();
         return;
-      } catch {
-        // User cancelled
-        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        throw error;
       }
     }
     // Fallback: download
-    const data = serializeGraph(graphData) as string;
     const blob = new Blob([data], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

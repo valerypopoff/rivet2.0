@@ -21,10 +21,10 @@ remains failed; quarantine and its recovery lock are not authority to retry or d
 Keep these installation-specific targets in operator-owned values; the shared
 production overlay retains its conservative admission default.
 
-| Environment              | Execution minimum | Active published runs per Pod | CPU / RAM requests per execution Pod |
-| ------------------------ | ----------------- | ----------------------------- | ------------------------------------ |
-| Production default       | 2                 | 32                            | 2 CPUs / 4 GiB                       |
-| Retained staging default | 1                 | 4                             | 500m / 1 GiB                         |
+| Environment                 | Execution minimum | Active published runs per Pod | CPU / RAM requests per execution Pod |
+| --------------------------- | ----------------- | ----------------------------- | ------------------------------------ |
+| Production isolation target | 2                 | 32                            | 2 CPUs / 8 GiB                       |
+| Retained staging default    | 1                 | 4                             | 500m / 1 GiB                         |
 
 `publishedExecutionAdmission.maxActiveRunsPerPod` owns
 `RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS`; keep admission in
@@ -38,6 +38,18 @@ as well as CPU: at its 60% slot target, 39 active runs across two 32-slot worker
 recommend a third worker, subject to the existing observation/cooldown rules.
 CPU/RAM here are requests. Preserve existing limits and ephemeral-storage
 settings; a new 4-GiB hard limit requires separate workload evidence.
+
+The isolation target was revised from 4 to 8 GiB after bounded qualification on
+2026-11-28. With 32 initialized execution processes, four simultaneous 100-MiB
+uploads OOM-killed the 4-GiB test container, while the direct baseline passed.
+The unchanged isolated runtime passed the same diagnostic at 8 GiB, peaking at
+6,183,047,168 bytes with zero OOM events and clean process/database settlement.
+This is a local pressure check, not completed latency qualification or a change
+already applied to production. Preserve the failed 4-GiB receipts; do not report
+them as passed. The larger request increases reserved RAM and infrastructure
+cost. CPU requests, 32-run admission and upload/recording limits are unchanged.
+Keep the existing memory-limit policy; this example does not add a hard limit.
+See the [qualification follow-up](hosted-execution-isolation-qualification.md#large-body-concurrency-follow-up-2026-11-28).
 
 The [production override](../../deploy/studio-server/examples/execution-production.values.example.yaml)
 and [idle staging override](../../deploy/studio-server/examples/execution-staging.values.example.yaml)
@@ -61,7 +73,7 @@ a fragment, not a complete installation configuration):
     "executionProfile": {
       "minReplicas": 2,
       "maxActiveRunsPerPod": 32,
-      "requests": { "cpu": "2", "memory": "4Gi" }
+      "requests": { "cpu": "2", "memory": "8Gi" }
     }
   },
   "staging": {

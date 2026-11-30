@@ -1,6 +1,7 @@
 import type { HostedRouteConfig, WorkflowProjectItem, WorkflowProjectStatus } from './types';
 import {
   getWorkflowProjectEndpointStatus,
+  getWorkflowReferenceProjectId,
   type WorkflowPublicationReferenceChanges,
 } from './workflowProjectPublicationStatus';
 
@@ -70,7 +71,11 @@ export function getPublishedItems(
           label: webApp.uiGraphName,
           project,
           route: buildPublishedRoute(routeConfig.publishedAppsBasePath, webApp.slug),
-          status: webApp.status === 'unpublished_changes' ? 'unpublished_changes' : 'published',
+          status:
+            webApp.status === 'unpublished_changes' ||
+            references?.changedByWebApp?.get(getWorkflowReferenceProjectId(project))?.has(webApp.uiGraphId)
+              ? 'unpublished_changes'
+              : 'published',
         });
       }
 

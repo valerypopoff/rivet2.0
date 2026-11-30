@@ -23,6 +23,9 @@ import {
   type RivetWebAppCreateProcessorOptions,
   type RivetWebAppHandlerOptions,
   type RivetWebAppActionResult,
+  type PreparedRivetWebAppAction,
+  type RivetWebAppActionController,
+  type RunRivetWebAppActionOptions,
 } from './webAppHandler.js';
 import type { RivetWebAppRunCoordinator } from './webAppRunCoordinator.js';
 import { createInMemoryRivetWebAppRunStore } from './webAppRunStore.js';
@@ -77,6 +80,13 @@ export type RivetWebAppSocketSession = {
   onActionFinish?: RivetWebAppHandlerOptions['onActionFinish'];
   onActionStart?: RivetWebAppHandlerOptions['onActionStart'];
   onProcessorPrepared?: (context: RivetWebAppProcessorPreparedContext) => Promise<void> | void;
+  /** Hosted drivers own their processor preparation/recording hooks. Default
+   * Node/Desktop callers keep the existing GraphProcessor callback below. */
+  prepareAction?: (
+    project: Project,
+    options: RunRivetWebAppActionOptions,
+    identity: { runId: string; requestId: string },
+  ) => Promise<PreparedRivetWebAppAction<RivetWebAppActionController>>;
   onRunFailed?: (context: RivetWebAppRunFailedContext) => Promise<void> | void;
   onRunFinished?: (context: RivetWebAppRunFinishedContext) => Promise<void> | void;
   ownerScope: string;
@@ -272,9 +282,11 @@ export function createRivetWebAppWebSocketGateway(
   const activeRuns = createWebAppActiveRunRegistry();
   const runPermitReleases = new Map<string, () => void>();
   const pendingRunSetups = new Map<string, Promise<RivetWebAppStoredRun | undefined>>();
+  const actionTasks = new Set<Promise<void>>();
   const connections = new Set<WebSocket>();
   let draining = false;
   let disposed = false;
+  let disposal: Promise<void> | undefined;
 
   const browserStorageHosts = new Map<string, { host: RivetWebAppBrowserStorageRpcHost; socket: WebSocket }>();
   const activeRunOwnerSockets = new Map<string, WebSocket>();
@@ -362,7 +374,9 @@ export function createRivetWebAppWebSocketGateway(
     closeSocketForAuthorization(
       socket,
       authorization === 'unavailable' ? 1013 : 1008,
-      authorization === 'unavailable' ? 'Web app authorization is temporarily unavailable' : 'Web app access was revoked',
+      authorization === 'unavailable'
+        ? 'Web app authorization is temporarily unavailable'
+        : 'Web app access was revoked',
     );
     return authorization;
   };
@@ -387,6 +401,13 @@ export function createRivetWebAppWebSocketGateway(
       activeRuns.finish(runId, fallbackOwnerScope);
     } finally {
       releasePermit?.();
+    }
+  };
+  const finishSettledRun = async (runId: string): Promise<void> => {
+    try {
+      await journal.waitForTerminal(runId);
+    } finally {
+      finishRun(runId);
     }
   };
   const replay = (socket: WebSocket, run: RivetWebAppStoredRun, afterSequence: number): number => {
@@ -499,6 +520,7 @@ export function createRivetWebAppWebSocketGateway(
     if (!active) return false;
 
     active.abortController.abort(new Error('Cancelled by user.'));
+    active.durableLeaseActive = false;
     const callbacks = journal.getCallbacks(run.runId);
     if (callbacks) callbacks.error = new Error('Cancelled by user.');
     try {
@@ -510,7 +532,8 @@ export function createRivetWebAppWebSocketGateway(
         }),
       );
     } finally {
-      finishRun(run.runId);
+      // A terminal journal event fences writes, but non-cooperative Code may
+      // still be running. Its original task retains capacity through settlement.
       void active.processor?.abort(false, 'Cancelled by user.').catch(reportError);
     }
   };
@@ -536,8 +559,20 @@ export function createRivetWebAppWebSocketGateway(
       return cancelOwnedRun(run);
     },
   });
+  const invalidateRunLease = (runId: string): void => {
+    const active = activeRuns.get(runId);
+    if (!active || !active.durableLeaseActive) return;
+    const error = 'Web app action ownership lease was lost.';
+    active.interruptionError = error;
+    active.durableLeaseActive = false;
+    active.abortController.abort(new Error(error));
+    void active.processor?.abort(false, error).catch(reportError);
+  };
   const recoverExpiredRuns = async (error: string): Promise<RivetWebAppStoredRun[]> => {
     const interruptedRuns = await store.interruptExpiredRuns(error);
+    // Explicit recovery can also discover our own expired runs. Fence them
+    // before a terminal callback waits for the very execution it must stop.
+    for (const run of interruptedRuns) invalidateRunLease(run.runId);
     await journal.publishInterruptedRuns(interruptedRuns);
     return interruptedRuns;
   };
@@ -546,14 +581,9 @@ export function createRivetWebAppWebSocketGateway(
     leaseDurationMs,
     leaseId,
     leaseRenewIntervalMs,
+    onLeaseInvalidated: invalidateRunLease,
     async onLeaseLost(runId, recoveredAsInterrupted) {
-      const active = activeRuns.get(runId);
-      if (!active || !active.durableLeaseActive) return;
-      const error = 'Web app action ownership lease was lost.';
-      active.interruptionError = error;
-      active.abortController.abort(new Error(error));
-      void active.processor?.abort(false, error).catch(reportError);
-      finishRun(runId);
+      if (!activeRuns.get(runId)?.interruptionError) return;
       if (recoveredAsInterrupted) return;
 
       const terminalEvent = (await store.getRun(runId))?.events.at(-1);
@@ -589,7 +619,11 @@ export function createRivetWebAppWebSocketGateway(
       } else if (run.componentId !== message.componentId) {
         reject(socket, message.requestId, createRequestIdConflictError());
       } else {
-        if (await authorizeSocketOperation(socket, session, 'action-start', () => rejectPolicyRevokedAction(socket, message.requestId)) !== 'authorized') {
+        if (
+          (await authorizeSocketOperation(socket, session, 'action-start', () =>
+            rejectPolicyRevokedAction(socket, message.requestId),
+          )) !== 'authorized'
+        ) {
           return;
         }
         await attachRun(socket, run, 0);
@@ -622,7 +656,11 @@ export function createRivetWebAppWebSocketGateway(
           reject(socket, message.requestId, createRequestIdConflictError());
           return;
         }
-        if (await authorizeSocketOperation(socket, session, 'action-start', () => rejectPolicyRevokedAction(socket, message.requestId)) !== 'authorized') {
+        if (
+          (await authorizeSocketOperation(socket, session, 'action-start', () =>
+            rejectPolicyRevokedAction(socket, message.requestId),
+          )) !== 'authorized'
+        ) {
           return;
         }
         await attachRun(socket, existing, 0);
@@ -659,9 +697,7 @@ export function createRivetWebAppWebSocketGateway(
       createdRunId = runId;
       const authorization = await authorizeSocketOperation(socket, session, 'action-start', () => {});
       if (authorization !== 'authorized') {
-        throw authorization === 'unavailable'
-          ? createActionUnavailableError()
-          : createAccessRevokedError();
+        throw authorization === 'unavailable' ? createActionUnavailableError() : createAccessRevokedError();
       }
       const created = await store.createRun({
         componentId: message.componentId,
@@ -682,9 +718,7 @@ export function createRivetWebAppWebSocketGateway(
       // row is interrupted by the ordinary setup-failure cleanup below.
       const postCreateAuthorization = await authorizeSocketOperation(socket, session, 'action-start', () => {});
       if (postCreateAuthorization !== 'authorized') {
-        throw postCreateAuthorization === 'unavailable'
-          ? createActionUnavailableError()
-          : createAccessRevokedError();
+        throw postCreateAuthorization === 'unavailable' ? createActionUnavailableError() : createAccessRevokedError();
       }
       if (!created.created) {
         activeRuns.release(session.ownerScope, runId);
@@ -760,7 +794,7 @@ export function createRivetWebAppWebSocketGateway(
       });
 
       try {
-        const prepared = await prepareRivetWebAppAction(session.project, {
+        const prepareOptions: RunRivetWebAppActionOptions = {
           componentId: message.componentId,
           createProcessorOptions: withAbortSignal(session.createProcessorOptions, abortController.signal),
           onActionError: session.onActionError,
@@ -776,7 +810,27 @@ export function createRivetWebAppWebSocketGateway(
           llmProfileHealthStore: session.llmProfileHealthStore,
           storage: message.storage,
           uiGraph: session.uiGraph,
-        });
+        };
+        let prepared: PreparedRivetWebAppAction<RivetWebAppActionController>;
+        let notifyPrepared: (() => Promise<void>) | undefined;
+        if (session.prepareAction) {
+          if (session.onProcessorPrepared) throw new Error('Hosted preparation owns its processor hooks.');
+          prepared = await session.prepareAction(session.project, prepareOptions, {
+            runId,
+            requestId: message.requestId,
+          });
+        } else {
+          const local = await prepareRivetWebAppAction(session.project, prepareOptions);
+          prepared = local;
+          notifyPrepared = async () => {
+            await session.onProcessorPrepared?.({
+              actionContext: local.context,
+              processor: local.processor,
+              requestId: message.requestId,
+              runId,
+            });
+          };
+        }
         try {
           activeRun.processor = prepared.processor;
           let resolvePreparation!: () => void;
@@ -792,12 +846,7 @@ export function createRivetWebAppWebSocketGateway(
             runId,
           });
           try {
-            await session.onProcessorPrepared?.({
-              actionContext: prepared.context,
-              processor: prepared.processor,
-              requestId: message.requestId,
-              runId,
-            });
+            await notifyPrepared?.();
           } finally {
             resolvePreparation();
             const callbacks = journal.getCallbacks(runId);
@@ -819,7 +868,7 @@ export function createRivetWebAppWebSocketGateway(
           }).catch(reportError);
         });
 
-        void prepared
+        const execution = prepared
           .run()
           .then(
             async (result) => {
@@ -861,8 +910,18 @@ export function createRivetWebAppWebSocketGateway(
               return appendAndBroadcast(runId, createRunErrorEvent(activeRun, message.requestId, runId, error));
             },
           )
-          .catch((error) => handleTerminalPersistenceError(runId, error))
-          .finally(() => finishRun(runId));
+          .catch((error) => handleTerminalPersistenceError(runId, error));
+        try {
+          await execution;
+        } finally {
+          // Rejected/cancelled foreground work can still own executing nodes
+          // or async branches. Release the permit only after they settle.
+          try {
+            if (prepared.processor.isRunning) await prepared.processor.waitForRunCompletion().catch(reportError);
+          } finally {
+            await finishSettledRun(runId);
+          }
+        }
       } catch (error) {
         try {
           const callbacks = journal.getCallbacks(runId);
@@ -871,7 +930,7 @@ export function createRivetWebAppWebSocketGateway(
         } catch (storeError) {
           handleTerminalPersistenceError(runId, storeError);
         }
-        finishRun(runId);
+        await finishSettledRun(runId);
       }
     } catch (error) {
       if (createdRunId) {
@@ -903,39 +962,51 @@ export function createRivetWebAppWebSocketGateway(
   };
 
   return {
-    async dispose(disposeOptions = {}) {
-      if (disposed) return;
+    dispose(disposeOptions = {}) {
+      if (disposal) return disposal;
       disposed = true;
       draining = true;
-      await leaseManager.dispose();
-      for (const socket of connections) safeSend(socket, { type: 'server.draining' });
-      try {
-        await Promise.all([...pendingRunSetups.values()]);
-        if (disposeOptions.interrupt) {
-          const pendingEventWrites = journal.pendingWrites();
-          for (const [runId, active] of activeRuns.entries()) {
-            const error = 'Web app action server stopped before the run completed.';
-            active.interruptionError = error;
-            const callbacks = journal.getCallbacks(runId);
-            if (callbacks) callbacks.error = new Error(error);
-            active.abortController.abort(new Error(error));
-            void active.processor?.abort(false, error).catch(reportError);
-            finishRun(runId);
+      const pending = (async () => {
+        await leaseManager.dispose();
+        for (const socket of connections) safeSend(socket, { type: 'server.draining' });
+        try {
+          await Promise.all([...pendingRunSetups.values()]);
+          if (disposeOptions.interrupt) {
+            const pendingEventWrites = journal.pendingWrites();
+            for (const [runId, active] of activeRuns.entries()) {
+              const error = 'Web app action server stopped before the run completed.';
+              active.interruptionError = error;
+              active.durableLeaseActive = false;
+              const callbacks = journal.getCallbacks(runId);
+              if (callbacks) callbacks.error = new Error(error);
+              active.abortController.abort(new Error(error));
+              void active.processor?.abort(false, error).catch(reportError);
+            }
+            await Promise.all(pendingEventWrites);
+            const interruptedRuns = await store.interruptRunsByLease(
+              leaseId,
+              'Web app action server stopped before the run completed.',
+            );
+            await journal.publishInterruptedRuns(interruptedRuns);
           }
-          await Promise.all(pendingEventWrites);
-          const interruptedRuns = await store.interruptRunsByLease(
-            leaseId,
-            'Web app action server stopped before the run completed.',
-          );
-          await journal.publishInterruptedRuns(interruptedRuns);
+          // Includes in-flight preparation and tasks already marked cancelled or
+          // interrupted. Storage must not close beneath their accepted work.
+          await Promise.allSettled([...actionTasks]);
+        } finally {
+          remoteRunSubscriptions.dispose();
+          unregisterCoordinator?.();
+          for (const socket of connections) socket.close(1012, 'Web app action server restarting');
+          connections.clear();
+          journal.clearSubscribers();
         }
-      } finally {
-        remoteRunSubscriptions.dispose();
-        unregisterCoordinator?.();
-        for (const socket of connections) socket.close(1012, 'Web app action server restarting');
-        connections.clear();
-        journal.clearSubscribers();
-      }
+      })();
+      disposal = pending;
+      void pending.catch(() => {
+        // A failed store/cleanup pass keeps admissions fenced, but the owning
+        // server lifecycle must be able to retry disposal after recovery.
+        if (disposal === pending) disposal = undefined;
+      });
+      return pending;
     },
     drain(options = {}) {
       draining = true;
@@ -972,22 +1043,48 @@ export function createRivetWebAppWebSocketGateway(
           transferTimeoutMs: browserStorageLimits.transferTimeoutMs,
         },
         async onActionCancel(runId) {
-          if (await authorizeSocketOperation(socket, session, 'action-cancel', () => rejectPolicyRevokedRun(socket, runId)) !== 'authorized') return;
+          if (
+            (await authorizeSocketOperation(socket, session, 'action-cancel', () =>
+              rejectPolicyRevokedRun(socket, runId),
+            )) !== 'authorized'
+          )
+            return;
           const run = await store.getRun(runId);
           if (!canDeliverRunResult(socket)) return;
           if (!run || run.ownerScope !== session.ownerScope) {
             rejectRun(socket, runId);
           } else if (run.status !== 'running') {
-            if (await authorizeSocketOperation(socket, session, 'action-cancel', () => rejectPolicyRevokedRun(socket, runId)) !== 'authorized') return;
+            if (
+              (await authorizeSocketOperation(socket, session, 'action-cancel', () =>
+                rejectPolicyRevokedRun(socket, runId),
+              )) !== 'authorized'
+            )
+              return;
             replay(socket, run, 0);
           } else {
-            if (await authorizeSocketOperation(socket, session, 'action-cancel', () => rejectPolicyRevokedRun(socket, runId)) !== 'authorized') return;
+            if (
+              (await authorizeSocketOperation(socket, session, 'action-cancel', () =>
+                rejectPolicyRevokedRun(socket, runId),
+              )) !== 'authorized'
+            )
+              return;
             await cancelRun(socket, run);
           }
         },
         onActionStart: async (message) => {
-          if (await authorizeSocketOperation(socket, session, 'action-start', () => rejectPolicyRevokedAction(socket, message.requestId)) !== 'authorized') return;
-          await startAction(socket, session, message);
+          if (
+            (await authorizeSocketOperation(socket, session, 'action-start', () =>
+              rejectPolicyRevokedAction(socket, message.requestId),
+            )) !== 'authorized'
+          )
+            return;
+          const task = startAction(socket, session, message);
+          actionTasks.add(task);
+          try {
+            await task;
+          } finally {
+            actionTasks.delete(task);
+          }
         },
         onStorageBinary(frame) {
           const handled = [...browserStorageHosts.values()].some(
@@ -1021,13 +1118,23 @@ export function createRivetWebAppWebSocketGateway(
         onError: reportError,
         onInvalidMessage: (requestId, error) => reject(socket, requestId, error),
         async onRunResume(runId, lastSequence) {
-          if (await authorizeSocketOperation(socket, session, 'run-resume', () => rejectPolicyRevokedRun(socket, runId)) !== 'authorized') return;
+          if (
+            (await authorizeSocketOperation(socket, session, 'run-resume', () =>
+              rejectPolicyRevokedRun(socket, runId),
+            )) !== 'authorized'
+          )
+            return;
           const run = await store.getRun(runId);
           if (!canDeliverRunResult(socket)) return;
           if (!run || run.ownerScope !== session.ownerScope) {
             rejectRun(socket, runId);
           } else {
-            if (await authorizeSocketOperation(socket, session, 'run-resume', () => rejectPolicyRevokedRun(socket, runId)) !== 'authorized') return;
+            if (
+              (await authorizeSocketOperation(socket, session, 'run-resume', () =>
+                rejectPolicyRevokedRun(socket, runId),
+              )) !== 'authorized'
+            )
+              return;
             await attachRun(socket, run, lastSequence);
           }
         },

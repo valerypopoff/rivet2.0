@@ -3,6 +3,13 @@ import type { ScheduledOccurrence } from '../../../studio-server-shared/schedule
 import { ScheduledRunStore, type ClaimedRun, type ScheduledRunScope } from './store.js';
 import { beginScheduledActivity } from './activity.js';
 import { settleBeforeDeadline } from '../shutdown-deadline.js';
+import type { ExecutionLease } from '../hosted-execution/supervisor.js';
+
+export type ScheduledExecutionPermit = {
+  release(): void;
+  execution?: ExecutionLease;
+  scope?: ScheduledRunScope;
+};
 
 export class ScheduledRunService {
   readonly owner = randomUUID();
@@ -23,12 +30,13 @@ export class ScheduledRunService {
       job: ClaimedRun,
       owner: string,
       signal: AbortSignal,
+      execution?: ExecutionLease,
     ) => Promise<Partial<ScheduledOccurrence>>,
     private readonly mayStart: () => boolean = () => true,
     private readonly maxConcurrent = 2,
     private readonly options: {
       scope?: ScheduledRunScope;
-      acquirePermit?: () => { release(): void } | undefined;
+      acquirePermit?: () => ScheduledExecutionPermit | undefined;
     } = {},
   ) {}
   start() {
@@ -57,7 +65,7 @@ export class ScheduledRunService {
   private async pollOnce() {
     if (this.stopping || this.draining || !this.mayStart()) return;
     const releaseActivity = beginScheduledActivity();
-    let permit: { release(): void } | undefined;
+    let permit: ScheduledExecutionPermit | undefined;
     let job: ClaimedRun | undefined;
     try {
       permit = this.active.size < this.maxConcurrent ? this.options.acquirePermit?.() : undefined;
@@ -65,7 +73,7 @@ export class ScheduledRunService {
       // Keep due-time/lease reconciliation alive while every local slot is busy.
       // Zero permits housekeeping but never another claim, even if a locally
       // unwinding execution's durable lease has already expired.
-      job = await this.store.tick(this.owner, capacity ? this.maxConcurrent : 0, this.options.scope);
+      job = await this.store.tick(this.owner, capacity ? this.maxConcurrent : 0, permit?.scope ?? this.options.scope);
     } catch (error) {
       this.retirementFailure ??= new Error('Scheduled claim ownership is unconfirmed.');
       releaseActivity();
@@ -104,7 +112,7 @@ export class ScheduledRunService {
         try {
           if (this.stopping || !this.mayStart()) controller.abort();
           controller.signal.throwIfAborted();
-          result = await this.run(claimed, this.owner, controller.signal);
+          result = await this.run(claimed, this.owner, controller.signal, permit?.execution);
         } catch {
           result = {
             status: controller.signal.aborted ? 'interrupted' : 'failed',

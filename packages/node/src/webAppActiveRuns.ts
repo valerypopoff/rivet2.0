@@ -1,11 +1,11 @@
-import type { prepareRivetWebAppAction } from './webAppHandler.js';
+import type { RivetWebAppActionController } from './webAppHandler.js';
 
 export type ActiveWebAppRun = {
   abortController: AbortController;
   durableLeaseActive: boolean;
   interruptionError?: string;
   ownerScope: string;
-  processor?: Awaited<ReturnType<typeof prepareRivetWebAppAction>>['processor'];
+  processor?: RivetWebAppActionController;
 };
 
 export function createWebAppActiveRunRegistry() {

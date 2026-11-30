@@ -22,7 +22,7 @@ import { WorkflowPublicationStatusText, useWorkflowPublicationReferences } from 
 import {
   getWorkflowProjectContribution,
   getWorkflowProjectEndpointStatus,
-  getWorkflowProjectSummaryStatus,
+  getWorkflowProjectEndpointSummaryStatus,
   getWorkflowReferenceProjectId,
 } from './workflowProjectPublicationStatus';
 import { useProjectSettingsActions } from './useProjectSettingsActions';
@@ -193,7 +193,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
   const displayedProjectStatus = getWorkflowProjectEndpointStatus(displayProject, references);
   // This tab describes the endpoint; an independently published app does not
   // make an unpublished endpoint appear published or change its action guards.
-  const endpointSummary = getWorkflowProjectSummaryStatus(displayProject, references, displayProject.settings.status);
+  const endpointSummary = getWorkflowProjectEndpointSummaryStatus(displayProject, references);
   const contribution = getWorkflowProjectContribution(displayProject, references);
   const baseFileName = useMemo(() => activeProject.fileName.replace(/\.[^.]+$/, ''), [activeProject.fileName]);
   const publishedEndpointName =
@@ -243,7 +243,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
           ['web-apps', 'Web apps'],
           ['llm-health', 'LLM profile suspension'],
           ['classifier-health', 'Decision AI profile suspension'],
-          ['history', 'Published revision history'],
+          ['history', 'Published endpoint revision history'],
           ['danger', 'Danger zone'],
         ] as const
       ).map(([id, label]) => (
@@ -271,7 +271,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
         <div className="active-project-status-row">
           {!isUnpublishedProject || !contribution ? (
             <span className={`project-status-badge ${displayedProjectStatus}`}>
-              <WorkflowPublicationStatusText project={displayProject} status={endpointSummary} />
+              <WorkflowPublicationStatusText project={displayProject} status={endpointSummary} endpointOnly />
             </span>
           ) : null}
           {contribution ? (
@@ -371,7 +371,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
     >
       <h3>Delete project</h3>
       <p className="project-settings-help">
-        Deleting this project is permanent and cannot be undone. Its saved datasets, published revision history, and run
+        Deleting this project is permanent and cannot be undone. Its saved datasets, published endpoint revision history, and run
         recordings are also deleted. Other projects and scheduled runs that use it may stop working. Download a backup
         before deleting it.
       </p>
@@ -613,7 +613,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
                     />
                   ) : null}
                   {activeTab === 'history' ? (
-                    <div className="project-settings-tab-panel" role="tabpanel" aria-label="Published revision history">
+                    <div className="project-settings-tab-panel" role="tabpanel" aria-label="Published endpoint revision history">
                       <WorkflowPublishedVersionHistoryPanel
                         project={displayProject}
                         isOpen={isOpen}

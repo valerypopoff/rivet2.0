@@ -2,19 +2,38 @@ import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { syncDirectory, writeDurableExclusive } from '../routes/workflows/filesystem-transaction-primitives.js';
-import type { LocalMetadataSourceRoots } from './source-identity.js';
-import type { LocalMetadataCandidateReport } from './stage-local-metadata-candidate.js';
 import {
   LOCAL_UPGRADE_FAILURE_REASONS,
   type LocalUpgradeFailureReason,
 } from '../../../studio-server-shared/local-upgrade-types.js';
+import { syncDirectory, writeDurableExclusive } from '../routes/workflows/filesystem-transaction-primitives.js';
+import type { LocalMetadataSourceRoots } from './source-identity.js';
 import {
-  LOCAL_UPGRADE_STAGES,
   LOCAL_UPGRADE_FAILURE_CODES,
-  type LocalUpgradeStage,
+  LOCAL_UPGRADE_STAGES,
   type LocalUpgradeFailure,
+  type LocalUpgradeStage,
 } from './upgrade-diagnostics.js';
+type LocalMetadataCandidateReport = {
+  reportVersion: 1;
+  activationReady: false;
+  sourceIdentity: string;
+  sourceFingerprint: string;
+  folders: number;
+  projects: number;
+  publishedVersions: number;
+  publishedWebApps: number;
+  recordings: number;
+  appSettingsDomains: number;
+  runtimeLibraryPackages: number;
+  servingChecks: {
+    projects: number;
+    endpoints: number;
+    webApps: number;
+    publishedVersions: number;
+    recordings: number;
+  };
+};
 
 export type LocalUpgradeJob = {
   id: string;

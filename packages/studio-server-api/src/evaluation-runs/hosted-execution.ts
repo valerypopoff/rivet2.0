@@ -8,7 +8,6 @@ import { ExecutionSession } from '../routes/workflows/execution-session.js';
 import {
   createProcessor,
   deserializeDatasets,
-  type ExecutionRecorder,
   NodeDatasetProvider,
   type LooseDataValue,
 } from '@valerypopoff/rivet2-node';
@@ -24,9 +23,16 @@ import {
 import type { RivetStudioLLMProfileHealthStore } from '../llm-profile-health/store.js';
 import type { RivetStudioEvaluationStore } from './store.js';
 import type { HostedEvaluationGraphRunner } from './hosted-coordinator.js';
-import { recordingMemory } from '../routes/workflows/recording-memory.js';
+import {
+  recordingMemory,
+  EncodedRecordingCapture,
+  type RecordingCapture,
+} from '../routes/workflows/recording-memory.js';
+import type { ExecutionLease } from '../hosted-execution/supervisor.js';
+import { runIsolatedSession } from '../hosted-execution/session.js';
 
 type HostedEvaluationExecutionDependencies = {
+  executionLease?: ExecutionLease;
   evaluationStore: Pick<RivetStudioEvaluationStore, 'putRecording'> &
     Partial<Pick<RivetStudioEvaluationStore, 'getRecording'>>;
   llmProfileHealthStore: RivetStudioLLMProfileHealthStore | undefined;
@@ -65,7 +71,7 @@ export function createHostedEvaluationGraphRunner(
   return async ({ project, graphId, inputs, signal, metadata, projectPath, datasetsContents, contextValues }) => {
     const startedAt = Date.now();
     const captured = createEvaluationEventCollector('full');
-    let recorder: ExecutionRecorder | undefined;
+    let recorder: RecordingCapture | undefined;
     const reference = createTemporaryReference();
     let persistedReference: EvaluationRecordingReference | undefined;
     let preparedRecording: EvaluationRecordingArtifact | undefined;
@@ -73,7 +79,8 @@ export function createHostedEvaluationGraphRunner(
     let session: ExecutionSession | undefined;
 
     const persistRecording = async (): Promise<EvaluationRecordingReference | undefined> => {
-      if (!recorder || recorder.events.length === 0) return undefined;
+      if (!recorder || (!(recorder instanceof EncodedRecordingCapture) && recorder.events.length === 0))
+        return undefined;
       preparedRecording ??= {
         projectId: project.metadata.id,
         runId: metadata.evaluationRunId,
@@ -129,32 +136,64 @@ export function createHostedEvaluationGraphRunner(
           getProfileHealth: async () => dependencies.llmProfileHealthStore,
         },
       );
-      processor = createProcessor(project, {
+      const processorOptions = {
         ...runtime,
         graph: graphId,
         inputs: toLooseInputValues(inputs),
         context: toLooseContextValues(contextValues),
         evaluation: metadata,
-      });
-      processor.processor.on('llmCallFinished', captured.llmCallFinished);
-      processor.processor.on('llmProfileAttempt', captured.llmProfileAttempt);
-      processor.processor.on('toolCallFinished', captured.toolCallFinished);
-      session = new ExecutionSession(processor, {
-        recording: true,
-        recorderOptions: { createCapturePolicy: recordingMemory.createCapturePolicy },
-      });
-      recorder = session.recorder!;
-      const outcome = await session.run();
-      recorder = outcome.recorder ?? undefined;
-      if (outcome.failure) throw outcome.failure.error;
-      const outputs = outcome.outputs!;
+      };
+      let portableOutputs: Record<string, PortableJson>;
+      if (dependencies.executionLease) {
+        const outcome = await runIsolatedSession({
+          reservation: dependencies.executionLease,
+          definition: { key: randomUUID(), project, projectPath },
+          request: {
+            purpose: 'evaluation',
+            evaluation: metadata,
+            graph: graphId,
+            inputs: processorOptions.inputs,
+            context: processorOptions.context,
+            environment: runtime.executionEnvironment,
+            recording: true,
+            recordingOptions: {},
+            correlationId: `${metadata.evaluationRunId}:${metadata.caseId}:${metadata.trialIndex}:${metadata.phase}`,
+            requestStartedNs: process.hrtime.bigint(),
+          },
+          runtime,
+          signal,
+          options: { recording: true },
+        });
+        recorder = outcome.encodedRecording;
+        if (outcome.evaluation) {
+          Object.assign(captured.metrics, outcome.evaluation.metrics);
+          if (Array.isArray(outcome.evaluation.providerAttempts))
+            captured.providerAttempts.push(...outcome.evaluation.providerAttempts);
+        }
+        if (outcome.failure) throw outcome.failure.error;
+        if (!outcome.evaluation) throw new Error('Evaluation execution did not return its outcome.');
+        portableOutputs = outcome.evaluation.outputs;
+      } else {
+        processor = createProcessor(project, processorOptions);
+        processor.processor.on('llmCallFinished', captured.llmCallFinished);
+        processor.processor.on('llmProfileAttempt', captured.llmProfileAttempt);
+        processor.processor.on('toolCallFinished', captured.toolCallFinished);
+        session = new ExecutionSession(processor, {
+          recording: true,
+          recorderOptions: { createCapturePolicy: recordingMemory.createCapturePolicy },
+        });
+        recorder = session.recorder!;
+        const outcome = await session.run();
+        recorder = outcome.recorder ?? undefined;
+        if (outcome.failure) throw outcome.failure.error;
+        portableOutputs = Object.fromEntries(
+          Object.entries(outcome.outputs!).map(([key, value]) => {
+            assertPortableJson(value.value, `graph output ${key}`);
+            return [key, value.value];
+          }),
+        );
+      }
       captured.metrics.durationMs = Date.now() - startedAt;
-      const portableOutputs = Object.fromEntries(
-        Object.entries(outputs).map(([key, value]) => {
-          assertPortableJson(value.value, `graph output ${key}`);
-          return [key, value.value];
-        }),
-      );
       await persistRecording().catch(() => {
         console.warn('[hosted-evaluations] Graph completed, but its recording could not be saved.');
       });
@@ -176,6 +215,7 @@ export function createHostedEvaluationGraphRunner(
         ...(captured.providerAttempts.length === 0 ? {} : { providerAttempts: captured.providerAttempts }),
       });
     } finally {
+      if (recorder) recordingMemory.discard(recorder);
       if (session?.recorder) recordingMemory.discard(session.recorder);
       // The session owns disposal once constructed, including late failures.
       if (!session) processor?.dispose();

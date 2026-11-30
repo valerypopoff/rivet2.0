@@ -1,100 +1,102 @@
 import 'dotenv/config';
-import { getScheduledRunScope, ownsMaintenance } from './ha-control-plane.js';
-import { assertHousekeepingWorkerOwnership } from './housekeeping-owner.js';
-import { ServerResourceLifecycle, ServerStartupCancelledError } from './server-resource-lifecycle.js';
-import {
-  initializeScheduledRuns,
-  stopScheduledRuns,
-  drainScheduledRunsAcceptedWork,
-  beginScheduledRunsDrain,
-} from './scheduled-runs/runtime.js';
-import { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
-import { createRetirementHttpConnections } from './retirement-http-connections.js';
-import { closeHttpServerBeforeDeadline, settleBeforeDeadline } from './shutdown-deadline.js';
-import { projectBundleJobs } from './routes/workflows/project-bundle-jobs.js';
 import { createServer } from 'node:http';
-import {
-  beginWorkflowStorageRetirement,
-  checkWorkflowStorageHealth,
-  drainWorkflowStorageAcceptedWork,
-  disposeWorkflowStorage,
-  initializeWorkflowStorage,
-  getHostedEvaluationCoordinator,
-} from './routes/workflows/storage-backend.js';
-import { installExecutorOwnerRouting, readOwnerRoutingConfig } from './ha-owner-routing.js';
-import { beginPassiveStreamRetirement, isVmMigrationMaintenanceActive } from './vm-migration-maintenance.js';
-import { configureRequestReceiveDeadlines } from './legacy-restore/receive-deadline.js';
 import { Pool } from 'pg';
-import { reconcileRuntimeLibraries } from './runtime-libraries/startup.js';
-import {
-  beginRuntimeLibrariesDrain,
-  drainRuntimeLibrariesAcceptedWork,
-  checkRuntimeLibrariesHealth,
-  disposeRuntimeLibrariesBackend,
-} from './runtime-libraries/backend.js';
-import {
-  disposeLatestWorkflowRemoteDebugger,
-  beginLatestWorkflowRemoteDebuggerDrain,
-  initializeLatestWorkflowRemoteDebugger,
-} from './latestWorkflowRemoteDebugger.js';
-import { initializeWebAppActionWebSockets, type WebAppActionWebSocketRuntime } from './web-app-action-websocket.js';
-import { getHostedEvaluationsCoordinatorConfig } from './hosted-evaluations-config.js';
-import { disposeWorkflowRecordingInputExtractor } from './routes/workflows/recording-input-extractor.js';
-import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
-import { getPublishedExecutionAdmission } from './published-execution-admission.js';
-import { bindPublishedExecutionSettings } from './published-execution-settings.js';
-import { startResourceMonitoring, stopResourceMonitoring } from './resource-monitoring/runtime.js';
+import { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
 import {
   abortActiveHttpExecutions,
   beginActiveHttpExecutionDrain,
   getActiveHttpExecutionCount,
 } from './active-http-executions.js';
-import { getApiRuntimeProfile, isControlPlaneApiProfile, isPublishedExecutionApiProfile } from './runtime-profile.js';
-import { assertApiRuntimeProfileStartupPreconditions, createApiApp } from './app.js';
-import {
-  checkAppSettingsRepositoriesHealth,
-  disposeAppSettingsRepositories,
-  initializeAppSettingsRepositories,
-  captureRestoreSettings,
-  installRestoreSettings,
-} from './app-settings/settings-repository.js';
-import { getRuntimeHealthOptionsFromEnv, RuntimeHealthController, type RuntimeHealthCheck } from './runtime-health.js';
-import { configureStudioMetrics } from './metrics.js';
-import {
-  getDeploymentStorageBootstrapDrift,
-  readDeploymentStorageRuntimeSettingsSync,
-} from './deployment-storage-settings.js';
-import { nodeExecutorProxySettingsRepository } from './node-executor-proxy-settings.js';
-import { isReleaseMaintenanceActive } from './release-maintenance.js';
-import { initializeLocalMetadataServing, assertLocalMetadataWritesAllowed } from './local-metadata/runtime-control.js';
-import { getLocalMetadataServingSelection } from './local-metadata/serving-selection.js';
-import { initializeLocalRuntimeLibraryAuthority } from './local-metadata/runtime-library-authority.js';
-import { enableWorkflowRecordingMigrationCopyMode } from './routes/workflows/recordings.js';
-import { getManagedWorkflowStorageConfig, isManagedWorkflowStorageEnabled } from './routes/workflows/storage-config.js';
-import { getManagedDbPoolConfig } from './routes/workflows/managed/db.js';
-import { assertVmMigrationTargetMayServe } from './vm-migration-target-gate.js';
-import { LegacyRestoreControl, acquireRestoreServingLease, restoreBlocksServing } from './legacy-restore/control.js';
-import { requestRestoreEndpoint } from './legacy-restore/internal-http.js';
-import {
-  LegacyRestoreService,
-  setLegacyRestoreService,
-  setLegacyRestorePaused,
-  setLegacyRestoreWarmup,
-  isLegacyRestorePaused,
-  getLegacyRestoreActiveRequests,
-  setLegacyRestoreWorkspaceEpoch,
-} from './legacy-restore/service.js';
 import {
   getPostgresAppSettingsPoolConfigFromEnv,
   isPostgresAppSettingsBackendEnabled,
 } from './app-settings/managed-settings-store.js';
+import {
+  captureRestoreSettings,
+  checkAppSettingsRepositoriesHealth,
+  disposeAppSettingsRepositories,
+  initializeAppSettingsRepositories,
+  installRestoreSettings,
+} from './app-settings/settings-repository.js';
+import { assertApiRuntimeProfileStartupPreconditions, createApiApp } from './app.js';
+import {
+  getDeploymentStorageBootstrapDrift,
+  readDeploymentStorageRuntimeSettingsSync,
+} from './deployment-storage-settings.js';
+import { getScheduledRunScope, ownsMaintenance } from './ha-control-plane.js';
+import { installExecutorOwnerRouting, readOwnerRoutingConfig } from './ha-owner-routing.js';
+import { getHostedEvaluationsCoordinatorConfig } from './hosted-evaluations-config.js';
+import { HostedExecutionRuntime } from './hosted-execution/runtime.js';
+import { installHostedExecutionRuntime } from './hosted-execution/serving-runtime.js';
+import { assertHousekeepingWorkerOwnership } from './housekeeping-owner.js';
+import {
+  beginLatestWorkflowRemoteDebuggerDrain,
+  disposeLatestWorkflowRemoteDebugger,
+  initializeLatestWorkflowRemoteDebugger,
+} from './latestWorkflowRemoteDebugger.js';
+import { acquireRestoreServingLease, LegacyRestoreControl, restoreBlocksServing } from './legacy-restore/control.js';
+import { requestRestoreEndpoint } from './legacy-restore/internal-http.js';
+import { configureRequestReceiveDeadlines } from './legacy-restore/receive-deadline.js';
+import {
+  getLegacyRestoreActiveRequests,
+  isLegacyRestorePaused,
+  LegacyRestoreService,
+  setLegacyRestorePaused,
+  setLegacyRestoreService,
+  setLegacyRestoreWarmup,
+  setLegacyRestoreWorkspaceEpoch,
+} from './legacy-restore/service.js';
+import { configureStudioMetrics } from './metrics.js';
+import { nodeExecutorProxySettingsRepository } from './node-executor-proxy-settings.js';
+import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
+import { getPublishedExecutionAdmission } from './published-execution-admission.js';
+import { bindPublishedExecutionSettings, getHostedPublishedExecutionCapacity } from './published-execution-settings.js';
+import { isReleaseMaintenanceActive } from './release-maintenance.js';
+import { startResourceMonitoring, stopResourceMonitoring } from './resource-monitoring/runtime.js';
+import { createRetirementHttpConnections } from './retirement-http-connections.js';
+import { getManagedDbPoolConfig } from './routes/workflows/managed/db.js';
+import { projectBundleJobs } from './routes/workflows/project-bundle-jobs.js';
+import { disposeWorkflowRecordingInputExtractor } from './routes/workflows/recording-input-extractor.js';
+import {
+  beginWorkflowStorageRetirement,
+  checkWorkflowStorageHealth,
+  disposeWorkflowStorage,
+  drainWorkflowStorageAcceptedWork,
+  getHostedEvaluationCoordinator,
+  initializeWorkflowStorage,
+} from './routes/workflows/storage-backend.js';
+import { getManagedWorkflowStorageConfig, isManagedWorkflowStorageEnabled } from './routes/workflows/storage-config.js';
+import { getRuntimeHealthOptionsFromEnv, RuntimeHealthController, type RuntimeHealthCheck } from './runtime-health.js';
+import {
+  beginRuntimeLibrariesDrain,
+  checkRuntimeLibrariesHealth,
+  disposeRuntimeLibrariesBackend,
+  drainRuntimeLibrariesAcceptedWork,
+} from './runtime-libraries/backend.js';
+import { reconcileRuntimeLibraries } from './runtime-libraries/startup.js';
+import { getApiRuntimeProfile, isControlPlaneApiProfile, isPublishedExecutionApiProfile } from './runtime-profile.js';
+import {
+  beginScheduledRunsDrain,
+  drainScheduledRunsAcceptedWork,
+  initializeScheduledRuns,
+  stopScheduledRuns,
+} from './scheduled-runs/runtime.js';
+import { ServerResourceLifecycle, ServerStartupCancelledError } from './server-resource-lifecycle.js';
+import { closeHttpServerBeforeDeadline, settleBeforeDeadline } from './shutdown-deadline.js';
+import { beginPassiveStreamRetirement, isVmMigrationMaintenanceActive } from './vm-migration-maintenance.js';
+import { assertVmMigrationTargetMayServe } from './vm-migration-target-gate.js';
+import { initializeWebAppActionWebSockets, type WebAppActionWebSocketRuntime } from './web-app-action-websocket.js';
 
 const PORT = parseInt(process.env.PORT ?? '3100', 10);
 const apiRuntimeProfile = getApiRuntimeProfile();
 const metrics = configureStudioMetrics(apiRuntimeProfile);
+const executionRuntime = new HostedExecutionRuntime(apiRuntimeProfile, () => {
+  const admission = getPublishedExecutionAdmission().getSnapshot();
+  return getHostedPublishedExecutionCapacity(apiRuntimeProfile, admission);
+});
+installHostedExecutionRuntime(executionRuntime);
 let webAppActionWebSockets: WebAppActionWebSocketRuntime | null = null;
 let executionPolicy: ReturnType<typeof bindPublishedExecutionSettings> | undefined;
-let disposeLocalRuntimeLibraryAuthority: (() => void) | undefined;
 let releaseRestoreLease: (() => Promise<void>) | undefined;
 let restoreLeasePool: Pool | undefined;
 let legacyRestoreControl: LegacyRestoreControl | undefined;
@@ -102,6 +104,13 @@ let legacyRestoreService: LegacyRestoreService | undefined;
 let restorePoll: NodeJS.Timeout | undefined;
 let restoreControlOnly = false;
 const runtimeHealthChecks: RuntimeHealthCheck[] = [
+  {
+    name: 'execution-workers',
+    failureCode: 'execution_workers_unavailable',
+    async check() {
+      executionRuntime.checkHealth();
+    },
+  },
   {
     name: 'app-settings',
     failureCode: 'app_settings_unavailable',
@@ -175,6 +184,7 @@ const retirement =
       )
     : undefined;
 const app = createApiApp(apiRuntimeProfile, {
+  executionRuntime,
   health: runtimeHealth,
   metrics,
   requestWork,
@@ -247,6 +257,11 @@ async function waitForActiveHttpExecutions(deadline: number): Promise<boolean> {
 const resources = new ServerResourceLifecycle([
   { name: 'resource-monitoring', beginDrain: stopResourceMonitoring, dispose: stopResourceMonitoring },
   {
+    name: 'hosted-execution',
+    beginDrain: () => executionRuntime.beginDrain(),
+    dispose: () => executionRuntime.close(),
+  },
+  {
     name: 'scheduled-runs',
     beginDrain: beginScheduledRunsDrain,
     dispose: () => stopScheduledRuns(0).then(() => undefined),
@@ -264,13 +279,6 @@ const resources = new ServerResourceLifecycle([
   { name: 'bundle-exports', dispose: () => projectBundleJobs.dispose() },
   { name: 'workflow-storage', dispose: disposeWorkflowStorage },
   { name: 'runtime-libraries', beginDrain: beginRuntimeLibrariesDrain, dispose: disposeRuntimeLibrariesBackend },
-  {
-    name: 'local-runtime-library-authority',
-    dispose() {
-      disposeLocalRuntimeLibraryAuthority?.();
-      disposeLocalRuntimeLibraryAuthority = undefined;
-    },
-  },
   {
     name: 'execution-policy',
     dispose() {
@@ -568,11 +576,19 @@ async function startServer(): Promise<void> {
       return;
     }
     await resources.initialize(async () => {
-      await initializeLocalMetadataServing();
+      if (!isPostgresAppSettingsBackendEnabled())
+        throw new Error('Rivet Server requires PostgreSQL app settings. Local file and SQLite storage are retired.');
+      for (const name of ['RIVET_WORKFLOW_STORAGE_BACKEND', 'RIVET_DEPLOYMENT_STORAGE_MODE']) {
+        const value = process.env[name]?.trim();
+        if (value && value !== 'managed')
+          throw new Error(
+            name +
+              ' selects retired local storage. Configure PostgreSQL and object storage before starting; existing data was not changed.',
+          );
+      }
       // A paused migration survives a process restart. Disable source recording
       // retention before storage initialization can run its startup cleanup.
       const vmMigrationPaused = isVmMigrationMaintenanceActive();
-      if (vmMigrationPaused) enableWorkflowRecordingMigrationCopyMode();
       if (isPublishedExecutionApiProfile(apiRuntimeProfile)) {
         getPublishedExecutionAdmission();
       }
@@ -588,7 +604,11 @@ async function startServer(): Promise<void> {
       }
       await initializeAppSettingsRepositories();
       if (isPublishedExecutionApiProfile(apiRuntimeProfile)) {
-        executionPolicy = bindPublishedExecutionSettings(getPublishedExecutionAdmission());
+        executionPolicy = bindPublishedExecutionSettings(getPublishedExecutionAdmission(), process.env, (value) => {
+          void executionRuntime.setPublishedLimit(value).catch(() => {
+            console.error('[hosted-execution] Published capacity could not be prepared; readiness remains fenced.');
+          });
+        });
       }
       assertStartupActive();
       if (isManagedWorkflowStorageEnabled()) {
@@ -601,21 +621,6 @@ async function startServer(): Promise<void> {
       }
       assertApiRuntimeProfileStartupPreconditions(apiRuntimeProfile);
       let startManagedRuntimeLibraries: (() => Promise<void>) | undefined;
-      if (getLocalMetadataServingSelection()) {
-        if (readDeploymentStorageRuntimeSettingsSync().storageMode !== 'filesystem')
-          throw new Error('Local SQLite generation must keep local artifact storage selected.');
-        const apply = (
-          globalThis as typeof globalThis & {
-            __rivetApplyNodeExecutorProxySettings?: (settings: unknown) => Promise<void>;
-          }
-        ).__rivetApplyNodeExecutorProxySettings;
-        if (!apply) throw new Error('Local SQL runtime bootstrap is not installed.');
-        await apply(nodeExecutorProxySettingsRepository.readSync().value);
-        disposeLocalRuntimeLibraryAuthority = await initializeLocalRuntimeLibraryAuthority(
-          getLocalMetadataServingSelection()!,
-          assertLocalMetadataWritesAllowed,
-        );
-      }
       if (process.env.RIVET_DEPLOYMENT_TOPOLOGY === 'replicated') {
         const storageSettings = readDeploymentStorageRuntimeSettingsSync();
         const mismatchedFields =
@@ -648,8 +653,10 @@ async function startServer(): Promise<void> {
       // release layout. Keep the frozen runtime-library tree untouched too.
       if (!vmMigrationPaused) await reconcileRuntimeLibraries();
       assertStartupActive();
+      await executionRuntime.prepare();
+      assertStartupActive();
       if (apiRuntimeProfile !== 'evaluation') {
-        webAppActionWebSockets = await initializeWebAppActionWebSockets(server);
+        webAppActionWebSockets = await initializeWebAppActionWebSockets(server, executionRuntime);
       }
       assertStartupActive();
       await runtimeHealth.start();

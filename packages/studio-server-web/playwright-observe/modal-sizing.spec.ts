@@ -169,7 +169,7 @@ test('project settings uses vertical sections on wide and narrow viewports', asy
     'LLM profile suspension',
     'Decision AI profile suspension',
     '---',
-    'Published revision history',
+    'Published endpoint revision history',
     '---',
     'Danger zone',
   ]);

@@ -20,6 +20,7 @@ import { verifyManagedEvaluationHistoryCursorContract } from './helpers/evaluati
 import { verifyHostedEvaluationProjectionContract } from './helpers/hosted-evaluation-projection-contract.js';
 import { verifyHostedEvaluationConcurrencyContract } from './helpers/hosted-evaluation-concurrency-contract.js';
 import { verifyHostedEvaluationHttpContract } from './helpers/hosted-evaluation-http-contract.js';
+import { verifyWebAppPhysicalOwnershipContract } from './helpers/web-app-physical-ownership-contract.js';
 import { verifyWorkflowPublicationContract } from './helpers/workflow-publication-contract.js';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import { getManagedWorkflowStorageConfigFromSettings } from '../routes/workflows/storage-config.js';
@@ -86,6 +87,7 @@ try {
     }
   }
   await migrateManagedWorkflowSchema(pool);
+  await verifyWebAppPhysicalOwnershipContract(pool);
   await verifyManagedEvaluationHistoryCursorContract(pool);
   await verifyHostedEvaluationProjectionContract(pool);
   await verifyHostedEvaluationConcurrencyContract(pool);
@@ -130,6 +132,7 @@ try {
     RIVET_DEPLOYMENT_STORAGE_SEED_MISSING: '1',
     RIVET_APP_DATA_ROOT: settingsRoot,
     RIVET_KEY: 'async-fixture-settings-key',
+    RIVET_APP_SETTINGS_ENCRYPTION_KEY: 'async-fixture-key',
     RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING: databaseConnectionString,
     RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'disable',
     RIVET_DEPLOYMENT_STORAGE_MODE: 'managed',
@@ -520,7 +523,11 @@ try {
 
   // A second API process must resolve the first process's published project
   // from PostgreSQL and object storage, including after the first exits.
+  // Match the default Helm execution profile: declared worker capacity remains
+  // usable even when its separate HTTP admission gate is disabled.
   secondApi = await startAsyncWorkflowProcess({
+    apiProfile: 'execution',
+    admissionMode: 'disabled',
     endpointName: 'async-acceptance-secondary',
     projectName: 'Async acceptance secondary',
     storage: storageSettings,

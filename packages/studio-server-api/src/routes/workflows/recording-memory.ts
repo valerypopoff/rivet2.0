@@ -193,9 +193,9 @@ class CaptureReservation {
     if (this.#closed || !this.pool.resize(this.bytes, bytes)) throw new RecordingMemoryCapacityError();
     this.bytes = bytes;
   }
-  reserveWrite(): void {
+  reserveWrite(multiplier: 2 | 4 = 2): void {
     if (!this.#writeReserved) {
-      this.resize(Math.max(4096, this.bytes * 2));
+      this.resize(Math.max(4096, this.bytes * multiplier));
       this.#writeReserved = true;
     }
   }
@@ -209,13 +209,36 @@ class CaptureReservation {
   }
 }
 
+/** Encoded worker capture. Its lease is obtained before the transport allocates
+ * a second copy; persistence borrows the same lease instead of decoding events. */
+const encodedCaptures = new WeakMap<EncodedRecordingCapture, string>();
+export class EncodedRecordingCapture {
+  constructor(
+    readonly characters: number,
+    readonly createdAt: string,
+  ) {
+    Object.freeze(this);
+  }
+  get serialized(): string | undefined {
+    return encodedCaptures.get(this);
+  }
+}
+export type RecordingCapture = ExecutionRecorder | EncodedRecordingCapture;
+export type RecordingCreditLease = {
+  readonly bytes: number;
+  readonly captures: number;
+  resize(bytes: number, captures?: number): boolean;
+  release(): void;
+};
+
 /** One accounting owner, shared by captures and direct prepared uploads. No IO. */
 export class RecordingMemoryBudget {
   #bytes = 0;
   #captures = 0;
   #rejections = 0;
-  #reservations = new WeakMap<ExecutionRecorder, CaptureReservation>();
+  #reservations = new WeakMap<RecordingCapture, CaptureReservation>();
   readonly #limits: Limits;
+  #externalBudget?: (totalBytes: number, captures: number) => boolean;
   constructor(limits: Partial<Limits> = {}) {
     this.#limits = { ...defaultLimits, ...limits };
   }
@@ -231,17 +254,66 @@ export class RecordingMemoryBudget {
     this.#rejections++;
   }
   resize(previous: number, next: number): boolean {
-    if (this.#bytes - previous + next > this.#limits.bytes) return false;
-    this.#bytes += next - previous;
+    return this.#update(this.#bytes - previous + next, this.#captures);
+  }
+  #update(total: number, captures: number): boolean {
+    if (total > this.#limits.bytes || captures > this.#limits.captures) return false;
+    const growing = total > this.#bytes || captures > this.#captures;
+    try {
+      if (this.#externalBudget?.(total, captures) === false && growing) return false;
+    } catch {
+      if (growing) return false;
+      // The parent retains a conservative charge after an uncertain refund.
+    }
+    this.#bytes = total;
+    this.#captures = captures;
     return true;
   }
+  /** Execution children mirror their estimated bytes in the parent budget. */
+  setExternalBudget(resize: (totalBytes: number, captures: number) => boolean): void {
+    if (this.#bytes || this.#captures || this.#externalBudget)
+      throw new Error('Recording accounting is already active.');
+    this.#externalBudget = resize;
+  }
+  createCreditLease(): RecordingCreditLease {
+    let bytes = 0;
+    let captures = 0;
+    let closed = false;
+    return {
+      get bytes() {
+        return bytes;
+      },
+      get captures() {
+        return captures;
+      },
+      resize: (next, nextCaptures = captures) => {
+        if (
+          closed ||
+          !Number.isSafeInteger(next) ||
+          next < 0 ||
+          !Number.isSafeInteger(nextCaptures) ||
+          nextCaptures < 0 ||
+          !this.#update(this.#bytes - bytes + next, this.#captures - captures + nextCaptures)
+        )
+          return false;
+        bytes = next;
+        captures = nextCaptures;
+        return true;
+      },
+      release: () => {
+        if (closed) return;
+        this.#update(this.#bytes - bytes, this.#captures - captures);
+        bytes = 0;
+        captures = 0;
+        closed = true;
+      },
+    };
+  }
   release(bytes: number): void {
-    this.#bytes -= bytes;
-    this.#captures--;
+    this.#update(this.#bytes - bytes, this.#captures - 1);
   }
   #acquire(recorder?: ExecutionRecorder): CaptureReservation {
-    if (this.#captures >= this.#limits.captures) throw new RecordingMemoryCapacityError();
-    this.#captures++;
+    if (!this.#update(this.#bytes, this.#captures + 1)) throw new RecordingMemoryCapacityError();
     const reservation = new CaptureReservation(this, this.#limits, recorder?.events);
     if (recorder) this.#reservations.set(recorder, reservation);
     return reservation;
@@ -254,11 +326,56 @@ export class RecordingMemoryBudget {
       throw error;
     }
   };
-  retainedBytes(recorder: ExecutionRecorder): number {
+  reserveEncodedCapture(characters: number, createdAt: string): EncodedRecordingCapture {
+    if (
+      !Number.isSafeInteger(characters) ||
+      characters < 0 ||
+      typeof createdAt !== 'string' ||
+      !Number.isFinite(Date.parse(createdAt))
+    )
+      throw new Error('Invalid encoded recording offer.');
+    const capture = new EncodedRecordingCapture(characters, createdAt);
+    let reservation: CaptureReservation | undefined;
+    try {
+      reservation = this.#acquire();
+      // The incoming IPC buffer and decoded UTF-16 string can coexist. Keep
+      // this credit until queue admission replaces it with the retained size.
+      reservation.resize(Math.max(4096, characters * 4 + 128));
+      this.#reservations.set(capture, reservation);
+      return capture;
+    } catch (error) {
+      this.reject();
+      reservation?.release();
+      throw error;
+    }
+  }
+  acceptEncodedCapture(capture: EncodedRecordingCapture, serialized: string): void {
+    if (
+      !this.#reservations.has(capture) ||
+      capture.serialized !== undefined ||
+      typeof serialized !== 'string' ||
+      serialized.length !== capture.characters
+    )
+      throw new Error('Encoded recording does not match its reserved transfer.');
+    encodedCaptures.set(capture, serialized);
+  }
+  retainedBytes(recorder: RecordingCapture): number {
     return this.#reservations.get(recorder)?.bytes ?? 0;
   }
   /** Recheck the completed capture and its queue-owned snapshots before admission. */
-  retain(recorder: ExecutionRecorder, value: unknown): boolean {
+  retain(recorder: RecordingCapture, value: unknown): boolean {
+    if (recorder instanceof EncodedRecordingCapture) {
+      try {
+        const reservation = this.#reservations.get(recorder);
+        if (!reservation || recorder.serialized === undefined) throw new RecordingMemoryCapacityError();
+        reservation.resize(reservation.measure([value]) + recorder.characters * 2 + 128);
+        return true;
+      } catch {
+        this.reject();
+        this.discard(recorder);
+        return false;
+      }
+    }
     if (recorder.captureDiscarded) return false;
     try {
       const reservation = this.#reservations.get(recorder) ?? this.#acquire(recorder);
@@ -270,7 +387,11 @@ export class RecordingMemoryBudget {
       return false;
     }
   }
-  serialize(recorder: ExecutionRecorder, retained: unknown[] = []): string {
+  serialize(recorder: RecordingCapture, retained: unknown[] = []): string {
+    if (recorder instanceof EncodedRecordingCapture) {
+      if (!this.retain(recorder, retained)) throw new RecordingMemoryCapacityError();
+      return recorder.serialized!;
+    }
     if (recorder.captureDiscarded) throw new RecordingMemoryCapacityError();
     try {
       const reservation = this.#reservations.get(recorder) ?? this.#acquire(recorder);
@@ -286,18 +407,23 @@ export class RecordingMemoryBudget {
       throw error;
     }
   }
-  discard(recorder: ExecutionRecorder): void {
-    recorder.discard();
+  discard(recorder: RecordingCapture): void {
+    if (recorder instanceof EncodedRecordingCapture) encodedCaptures.delete(recorder);
+    else recorder.discard();
     this.#reservations.get(recorder)?.release();
     this.#reservations.delete(recorder);
   }
-  prepared<T>(values: unknown[], run: () => Promise<T>, recorder?: ExecutionRecorder): Promise<T> {
+  prepared<T>(values: unknown[], run: () => Promise<T>, recorder?: RecordingCapture): Promise<T> {
     const capture = recorder && this.#reservations.get(recorder);
+    if (recorder instanceof EncodedRecordingCapture && (!capture || recorder.serialized === undefined))
+      return Promise.reject(new RecordingMemoryCapacityError());
     if (capture) {
       // The settled capture was already inspected. Borrow its lease instead of
       // walking the same project again or counting it as another capture.
       try {
-        capture.reserveWrite();
+        // An encoded handoff no longer retains the raw event reservation. Use
+        // the standalone-upload allowance for UTF-8 and codec buffers instead.
+        capture.reserveWrite(recorder instanceof EncodedRecordingCapture ? 4 : 2);
         return run();
       } catch (error) {
         if (isRecordingMemoryCapacityError(error)) this.reject();

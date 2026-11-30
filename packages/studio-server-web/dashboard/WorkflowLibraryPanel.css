@@ -68,6 +68,11 @@
   max-width: 100%;
 }
 
+.workflow-project-relationship-switcher {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+
 .publication-reference-link {
   position: relative;
   padding: 0;
@@ -107,6 +112,12 @@
 .reference-coverage-note {
   font-size: 11px;
   opacity: 0.8;
+}
+
+.project-settings-modal-title.workflow-reference-details-title {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .workflow-reference-project-heading {
@@ -347,6 +358,7 @@
 [data-testid='workflow-bundle-delete-modal--blanket'],
 [data-testid='workflow-bundle-merge-modal--blanket'],
 [data-testid='workflow-bundle-compare-modal--blanket'],
+[data-testid='bundle-project-connections-modal--blanket'],
 [data-testid='workflow-reference-details-modal--blanket'],
 [data-testid='workflow-published-version-history-modal--blanket'],
 [data-testid='app-settings-modal--blanket'] {
@@ -367,6 +379,7 @@
 [data-testid='workflow-bundle-delete-modal'],
 [data-testid='workflow-bundle-merge-modal'],
 [data-testid='workflow-bundle-compare-modal'],
+[data-testid='bundle-project-connections-modal'],
 [data-testid='workflow-reference-details-modal'],
 [data-testid='workflow-published-version-history-modal'],
 [data-testid='app-settings-modal'] {
@@ -418,6 +431,7 @@
 [data-testid='workflow-bundle-conversion-error-modal--body'],
 [data-testid='workflow-bundle-delete-modal--body'],
 [data-testid='workflow-bundle-compare-modal--body'],
+[data-testid='bundle-project-connections-modal--body'],
 [data-testid='workflow-reference-details-modal--body'],
 [data-testid='workflow-published-version-history-modal--body'],
 [data-testid='app-settings-modal--body'] {
@@ -690,6 +704,17 @@
   max-width: 100%;
 }
 
+.workflow-library-panel .project-summary-relationship-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin-top: 4px;
+  padding-top: 8px;
+}
+
 .workflow-library-panel .active-project-status-line {
   display: flex;
   align-items: flex-start;
@@ -777,13 +802,6 @@
   min-width: 0;
   overflow-wrap: anywhere;
   line-height: 18px;
-}
-
-.workflow-library-panel .project-summary-contribution-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
 }
 
 .workflow-library-panel .project-summary-notice {

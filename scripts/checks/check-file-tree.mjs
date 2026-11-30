@@ -125,6 +125,24 @@ if (codeRunnerBarrelPath) {
   process.exitCode = 1;
 }
 
+// Offline backup formats must never become live storage owners again.
+const retiredServerStoragePath = findRuntimeDependencyPath(
+  importBoundaryReports,
+  'packages/studio-server-api/src/serve.ts',
+  new Set([
+    'packages/studio-server-api/src/app-settings/sqlite-settings-store.ts',
+    'packages/studio-server-api/src/evaluation-runs/filesystem-store.ts',
+    'packages/studio-server-api/src/llm-profile-health/filesystem-store.ts',
+    'packages/studio-server-api/src/routes/workflows/legacy-project-storage.ts',
+    'packages/studio-server-api/src/routes/workflows/legacy-workflow-commands.ts',
+    'packages/studio-server-api/src/local-metadata/workflow-catalog.ts',
+  ]),
+);
+if (retiredServerStoragePath) {
+  console.error(`Serving must use PostgreSQL and object storage: ${retiredServerStoragePath.join(' -> ')}`);
+  process.exitCode = 1;
+}
+
 if (packageDeepImports.length > 0) {
   console.error('Package source deep imports are not allowed:');
   for (const report of packageDeepImports) console.error(`  - ${formatEdge(report)}`);

@@ -11,6 +11,28 @@ export const RESOURCE_PERIODS: Record<ResourcePeriod, { duration: number; step: 
   '7d': { duration: 604800000, step: 1800000 },
 };
 
+export type ResourceStatisticsState = {
+  sum: number;
+  weight: number;
+  peak: number;
+  histogram: Record<string, number>;
+};
+
+/** Merge distributions before calculating percentiles; empty coverage keeps observed peaks. */
+export function mergeResourceStatistics(parts: readonly (ResourceStatisticsState | undefined)[]) {
+  let merged: ResourceStatisticsState | undefined;
+  for (const part of parts) {
+    if (!part) continue;
+    merged ??= { sum: 0, weight: 0, peak: part.peak, histogram: {} };
+    merged.sum += part.sum;
+    merged.weight += part.weight;
+    merged.peak = Math.max(merged.peak, part.peak);
+    for (const [upper, weight] of Object.entries(part.histogram))
+      merged.histogram[upper] = (merged.histogram[upper] ?? 0) + weight;
+  }
+  return merged;
+}
+
 /** Mergeable minute histograms keep long-range reads off individual samples. */
 export function summarizeResourceSamples(
   samples: readonly Pick<ResourceSample, 'durationMs' | 'cpuMillicores' | 'memoryBytes' | 'workingSetBytes'>[],
@@ -37,12 +59,7 @@ export function summarizeResourceSamples(
   return summary;
 }
 
-export function resourceStatistics(raw?: {
-  sum: number;
-  weight: number;
-  peak: number;
-  histogram: Record<string, number>;
-}): ResourceStatistics {
+export function resourceStatistics(raw?: ResourceStatisticsState): ResourceStatistics {
   if (!raw) return { average: null, p95: null, peak: null, coverageMs: 0 };
   if (!raw.weight) return { average: null, p95: null, peak: raw.peak, coverageMs: 0 };
   const bins = Object.entries(raw.histogram ?? {})

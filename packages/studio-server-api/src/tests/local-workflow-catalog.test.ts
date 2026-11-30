@@ -9,33 +9,32 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 import {
-  LocalWorkflowCatalog,
-  type LocalRuntimeLibraryState,
-  type LocalRecordingCatalogSnapshot,
-  type LocalWorkflowCatalogSnapshot,
-} from '../local-metadata/workflow-catalog.js';
-import { stageFrozenRecordingCatalog, stageFrozenWorkflowCatalog } from '../local-metadata/stage-workflow-catalog.js';
-import { checkLocalWorkflowSource, collectSourceWorkflows } from '../local-metadata/filesystem-workflow-source.js';
-import {
   collectSourceRecordings,
   iterateSourceRecordingImports,
 } from '../local-metadata/filesystem-recording-source.js';
+import { checkLocalWorkflowSource, collectSourceWorkflows } from '../local-metadata/filesystem-workflow-source.js';
+import { ImmutableLocalArtifactStore } from '../local-metadata/immutable-artifact-store.js';
+import { stageFrozenRecordingCatalog, stageFrozenWorkflowCatalog } from '../local-metadata/stage-workflow-catalog.js';
+import { localUpgradeFailure, localUpgradeSourceReference } from '../local-metadata/upgrade-diagnostics.js';
+import {
+  LocalWorkflowCatalog,
+  type LocalRecordingCatalogSnapshot,
+  type LocalRuntimeLibraryState,
+  type LocalWorkflowCatalogSnapshot,
+} from '../local-metadata/workflow-catalog.js';
 import {
   createBlankProjectFile,
   getWorkflowDatasetPath,
   getWorkflowProjectSettingsPath,
 } from '../routes/workflows/fs-helpers.js';
+import { createWorkflowPublicationStateHashFromContents } from '../routes/workflows/publication.js';
 import {
   readFilesystemPublishedVersionsForMigration,
   validateFilesystemPublishedVersionArchiveForMigration,
 } from '../routes/workflows/published-versions.js';
-import { createWorkflowPublicationStateHashFromContents } from '../routes/workflows/publication.js';
 import { getRecordingArtifactPath } from '../routes/workflows/recordings-artifacts.js';
 import { decodeMigrationSourceUtf8 } from '../scripts/migration-source-utf8.js';
-import { ImmutableLocalArtifactStore } from '../local-metadata/immutable-artifact-store.js';
 import { withEnvOverride } from './helpers/workflow-api-harness.js';
-import { localUpgradeFailure, localUpgradeSourceReference } from '../local-metadata/upgrade-diagnostics.js';
-import { verifySqliteWorkflowServing } from '../local-metadata/verify-serving-candidate.js';
 
 function project(overrides: Partial<LocalWorkflowCatalogSnapshot> = {}): LocalWorkflowCatalogSnapshot {
   const relativePath = overrides.relativePath ?? 'folder/story.rivet-project';
@@ -1800,130 +1799,6 @@ test('frozen filesystem tree stages into the catalog and can be verified without
       }
     });
   } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
-
-test('frozen conversion preserves shared preferences and project-scoped legacy web-app bindings', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-shared-endpoint-source-'));
-  const sourceRoot = path.join(root, 'workflows');
-  const databasePath = path.join(root, 'catalog.sqlite');
-  const artifactRoot = path.join(root, 'objects');
-  const catalog = new LocalWorkflowCatalog({ databasePath, artifactRoot });
-  try {
-    await fs.mkdir(path.join(sourceRoot, '.published'), { recursive: true });
-    await withEnvOverride('RIVET_EXTRA_ROOTS', root, async () => {
-      const originals = new Map<string, string>();
-      const write = async (file: string, contents: string) => {
-        originals.set(file, contents);
-        await fs.writeFile(file, contents);
-      };
-      for (const name of ['archived', 'copy', 'live']) {
-        await write(path.join(sourceRoot, `${name}.rivet-project`), createBlankProjectFile(name));
-      }
-      const initial = await collectSourceWorkflows(sourceRoot);
-      const publishedAt = '2026-01-01T00:00:00.000Z';
-      for (const source of initial) {
-        const file = path.join(sourceRoot, source.relativePath);
-        const versionId = `${source.name}-version`;
-        const stateHash = createWorkflowPublicationStateHashFromContents(source.contents, null, 'shared');
-        await write(
-          getWorkflowProjectSettingsPath(file),
-          JSON.stringify({
-            endpointName: 'shared',
-            publicationVersion: '2',
-            publishedWebApps:
-              source.name === 'copy'
-                ? []
-                : [
-                    {
-                      uiGraphId: 'shared-ui',
-                      slug: `${source.name}-app`,
-                      publishedSnapshotId: versionId,
-                      publishedAt,
-                    },
-                  ],
-            ...(source.name === 'copy' ? {} : { lastPublishedAt: publishedAt }),
-            ...(source.name === 'live'
-              ? { publishedEndpointName: 'shared', publishedSnapshotId: versionId, publishedStateHash: stateHash }
-              : {}),
-          }),
-        );
-        if (source.name === 'copy') continue;
-        await write(path.join(sourceRoot, '.published', `${versionId}.rivet-project`), source.contents);
-        await write(
-          path.join(sourceRoot, '.published', `${versionId}.json`),
-          JSON.stringify({
-            version: 1,
-            id: versionId,
-            projectId: source.workflowId,
-            projectName: source.name,
-            relativePath: source.relativePath,
-            endpointName: 'shared',
-            publishedAt,
-            stateHash,
-          }),
-        );
-      }
-      const sources = await collectSourceWorkflows(sourceRoot);
-      assert.equal(sources.filter((source) => source.publishedContents !== null).length, 1);
-      assert.deepEqual(
-        sources.flatMap((source) => source.publishedWebApps.map((app) => app.appId)),
-        ['legacy:shared-ui', 'legacy:shared-ui'],
-      );
-      assert.deepEqual(await checkLocalWorkflowSource(sourceRoot), { projects: 3, folders: 0 });
-      const assertFrozen = async () => {};
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const report = await stageFrozenWorkflowCatalog({ sourceRoot, catalog, assertFrozen });
-        assert.deepEqual(report, { folders: 0, projects: 3, publishedVersions: 2, publishedWebApps: 2 });
-      }
-      catalog.close();
-      const report = await verifySqliteWorkflowServing({
-        databasePath,
-        artifactRoot,
-        virtualRoot: sourceRoot,
-        folders: [],
-        projects: sources,
-        recordings: [],
-        assertFrozen,
-      });
-      assert.deepEqual(report, { projects: 3, endpoints: 2, publishedVersions: 2, webApps: 2, recordings: 0 });
-      // A real slug conflict must fail inspection, not first surface after backup/copy.
-      const archivedPath = path.join(sourceRoot, 'archived.rivet-project');
-      const settingsFile = getWorkflowProjectSettingsPath(archivedPath);
-      const settings = JSON.parse(originals.get(settingsFile)!);
-      settings.publishedWebApps[0].slug = 'LIVE-APP';
-      await fs.writeFile(settingsFile, JSON.stringify(settings));
-      await assert.rejects(checkLocalWorkflowSource(sourceRoot), (error) => {
-        const failure = localUpgradeFailure('workflows', error);
-        assert.equal(failure.reason, 'publication-route-conflict');
-        assert.ok(failure.sourceReference);
-        return true;
-      });
-      await fs.writeFile(settingsFile, originals.get(settingsFile)!);
-      const activeSettings = JSON.parse(originals.get(settingsFile)!);
-      Object.assign(activeSettings, {
-        endpointName: 'SHARED',
-        publishedEndpointName: 'shared',
-        publishedSnapshotId: 'archived-version',
-        publishedStateHash: createWorkflowPublicationStateHashFromContents(
-          originals.get(archivedPath)!,
-          null,
-          'shared',
-        ),
-      });
-      await fs.writeFile(settingsFile, JSON.stringify(activeSettings));
-      await assert.rejects(checkLocalWorkflowSource(sourceRoot), (error) => {
-        const failure = localUpgradeFailure('workflows', error);
-        assert.equal(failure.reason, 'publication-route-conflict');
-        assert.equal(failure.sourceReference, localUpgradeSourceReference('live.rivet-project'));
-        return true;
-      });
-      await fs.writeFile(settingsFile, originals.get(settingsFile)!);
-      for (const [file, contents] of originals) assert.equal(await fs.readFile(file, 'utf8'), contents);
-    });
-  } finally {
-    catalog.close();
     await fs.rm(root, { recursive: true, force: true });
   }
 });

@@ -17,6 +17,198 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Windows shallow-checkout fixture: November 30, 2026
+
+The local root style gate reproduced a Windows-only lazy-fetch failure in the
+change-classification fixture. Cloning its temporary origin through a native
+Windows path left Git unable to fetch a promised blob during sparse checkout.
+The fixture now uses an explicit file URL, matching the existing migration-history
+fixture. All 13 change-policy cases pass without weakening shallow-history,
+missing-object or exact-commit assertions. This is a fixture portability repair,
+not a claim of faster hosted workflows.
+
+The first connection-map push also exposed a stale exact-menu expectation in
+the Bundle Merge browser suite: the implemented **Project connections** action
+was missing from its expected Bundle actions list. The regression now includes
+that item in its actual position, retaining the complete menu order, separators
+and both source/destination bundle checks.
+
+That run also reproduced the 45-second API-fixture startup failure in API shard
+2 and editor shards 1, 3 and 5. Local startup phase receipts showed the fixture spending
+time in publication preparation before starting the actual API. The publication
+parser and graph-call inspector imported the full Node SDK even though their
+operations are pure. They now import the same authoritative functions through
+Core's lightweight serialization/reference entrypoints. A subprocess regression
+forbids loading the root execution SDK or provider SDKs during compiled publication
+inspection. Library, Data Bus, continuation, graph and dataset checks are retained.
+
+One local cold-import comparison fell from 5,904 ms to 1,240 ms. This is diagnostic
+evidence, not a hosted startup or endpoint-performance qualification. The fixture
+now reports its startup phase on timeout; its 45-second deadline, runtime worker
+counts, native process ownership and all production safeguards remain unchanged.
+
+Replacement verification `46324572614` passed the API shards and the Subgraph
+and cost-statistics editor journeys, but the scheduled-run journey still reached
+the 45-second deadline during API startup. Its fixture had finished publication
+preparation at 17.5 seconds and then started two four-worker pools, although the
+journey only executes Saved latest schedules. It now selects the control profile
+and retains its normal four-worker pool, as the Subgraph fixture already does.
+No published endpoint is invoked by this journey; published-schedule capacity
+remains covered by the managed scheduling suite. Authentication, uncertain
+acknowledgements, cross-project recordings, restart, retry, cancellation and all
+deadlines remain in the same browser test. This is a test-scope correction, not
+a production capacity change or proof of faster hosted startup.
+The complete headless scheduled-run journey passed locally with the same-commit
+compiled API (1.6 minutes), including its real restart and recording assertions.
+Formatting, test-style, documentation-link and current dependency-audit checks
+also passed. The replacement hosted run must still establish completion.
+
+The next verification (`46326385567`) exposed a separate recurrence during
+supervised restore: a worker reached its unchanged 30-second startup deadline
+when the control, execution and evaluation processes restarted together. Their
+initial fixture launches were already sequential, but later generations were
+not. The two simulated remote peers now share one startup slot until the newly
+launched process is ready or exits, including standby and warmup generations.
+Already-ready peers continue running. Normal serving is still asserted for all
+roles together after restore, along with each peer's required restarts and both
+original/modified-backup rounds. Production startup, worker counts, recovery
+fences and observation windows are unchanged.
+
+That run also reproduced startup failures in the async lifecycle and cost
+statistics fixtures. Endpoint-only lifecycle tests now start the execution
+profile with the same four published workers, without an unused control pool.
+The live-policy case keeps a combined server and starts at two published workers,
+the maximum its shrink/grow assertions use. The cost journey uses separate
+control and execution APIs, prepared in order against the same owned database;
+control serves statistics/latest debugging, and the execution API serves real
+published endpoints and HTTP/WebSocket app actions with enforced admission.
+All provider-call counts, recorded costs, cancellations and debugger replay
+assertions remain. The four control workers and existing deadlines are retained.
+
+A two-start local bytecode-cache comparison did not show a useful improvement
+(36.2 versus 36.1 seconds including storage setup), so that experiment was removed.
+It is not a production performance measurement or an optimization being shipped.
+Both real supervised restore rounds passed locally, including the modified
+archive's explicit override. The complete cost-statistics browser journey passed
+against the separate API profiles in 59.5 seconds, with its existing assertions
+and deadlines. All nine real async lifecycle tests passed in 233.9 seconds.
+Hosted replacement completion remains required.
+
+Verification `46329294205` passed every API shard, scheduled-run editor coverage
+and the complete managed/migration lanes, but the cost browser journey reached
+its overall timeout during teardown. Its trace showed that every cost, provider,
+recording and debugger assertion had already passed. The test waited for route
+handlers while the still-open dashboard continued polling and holding streams.
+Teardown now navigates to `about:blank` before draining routes and closing the
+page, matching the existing scheduled-run teardown. API processes remain alive
+until the intercepted requests settle; the 180-second test limit is unchanged.
+The complete journey passed locally through the digest-pinned CI Chromium
+container and its loopback tunnel in 59.1 seconds, including cleanup.
+
+## Verification fixture repairs: November 29, 2026
+
+The first develop verification after the version bump (`46251930923`, source
+`904be93e573566644749cb2630f004ec7be62c8b`) exposed fixture setup gaps. The main
+Build and Developer Desktop Release workflows passed independently.
+
+- The isolated-endpoint contract must explicitly disable bearer authentication
+  before its parity requests. The production default remains authenticated;
+  the later real 401 check still proves rejection happens before dispatch.
+- Managed async acceptance seeds settings with the same explicit encryption
+  key used by its child APIs. A developer's ambient key must not mask a mismatch.
+- The run-cost fixture migrates its owned PostgreSQL database before starting
+  the API, which verifies the existing schema. Externally supplied fixture
+  storage remains the caller's responsibility to provision.
+- Mock workflow-tree projects include the required `publishedWebApps` array,
+  including projects with no apps. Omitting it crashed publication-status
+  calculation before the streaming-node assertions could run.
+- The real scheduled-run browser journey seeds, edits, deletes and restores its
+  projects through authenticated, guarded managed APIs. File writes no longer
+  populate the retired local catalog. Its identity assertions follow the managed
+  tree contract; lost acknowledgements, missing targets, retry and cancellation
+  checks remain in the same journey.
+- Editor CI and managed async acceptance select `RIVET_API_TEST_RUNTIME=prebuilt`
+  for API fixtures from the verified, same-commit build they already download.
+  The async fixture honors that selection for startup, restarts and its
+  cost-provider preload. Missing
+  compiled entries fail explicitly. Source mode remains available locally;
+  repeated source transformations in API and execution-worker startup are
+  unnecessary in CI. The 30-second worker deadline, 45-second API startup
+  deadline, browser expectations and 12-minute editor step limit are retained.
+
+Before repushing, local validation passed the repository style/CI contracts,
+`actionlint`, API compilation, the production-runtime endpoint contract, full
+managed async acceptance in source mode, and 18 headless browser cases across
+the hosted Subgraph, run-cost, scheduled-run and streaming-node suites. The
+scheduled-run journey was rerun after replacing its retired filesystem setup.
+Fresh npm and Rust audits passed the existing policies. Hosted completion and
+queueing must still be assessed from the replacement workflow's exact source
+SHA; these local results are not a hosted timing measurement.
+
+The replacement Build (`46258019657`) caught formatting in the added managed
+runtime guard. The follow-up applies Prettier to that guard and passes the exact
+`yarn prettier:check` command. A formatting-only follow-up can be classified as
+irrelevant to Studio Server, so manually dispatch full verification at the final
+develop SHA if its push cancels the preceding full run.
+
+The full replacement verification (`46258436905`, source `3d63374503b3023976f16a676cad2873253bce11`)
+confirmed the endpoint/auth, async settings, managed scheduled-run setup and tree
+mock repairs. Build `46258415482` passed. Full verification still exposed separate
+follow-up failures:
+
+- The parent-loss proof must provision managed runtime-library settings before
+  entering its authored loop. Its observer now owns disposable PostgreSQL/MinIO
+  and passes the same encrypted settings to the process deliberately killed.
+  `--managed-settings=<private file>` supports the existing isolated `pg` and
+  `objectstore` qualification network. Process identities, activation, the
+  30-second authored-loop bound and 12-second reaping proof remain unchanged.
+- Recording maintenance journeys no longer assume the live API's settings table
+  is empty. The fixture seeds one explicit key for its API and operator children;
+  recompression and compaction read that same encrypted row, and transition
+  checks preserve it after their deliberate invalid-address case. No projected
+  local settings file or deletion of the API's settings row is needed. The full
+  managed recording suite passed locally, including real transition leases,
+  proxy ownership-loss settlement, reader gates, receipts and recovery.
+- Cold process startup exceeded the unchanged deadlines in the editor and
+  supervised-restore jobs. A separate two-CPU Linux native-filesystem probe
+  prepared the combined eight-worker fixture in 33.6 seconds; Windows bind-mount
+  probes exceeded 45 seconds and cannot establish hosted timing. The Subgraph
+  browser fixture now uses the control profile matching its separate editor
+  executor, avoiding an unused published pool. The sequential cost-statistics
+  journey uses one published worker and retains four control workers. Supervised
+  restore prepares control/editor, execution and evaluation in order on the
+  shared CI runner, retaining real peer restart loops throughout restore. This
+  changes test preparation, not production capacity or observation windows.
+- Concurrent startup-failure/shutdown cleanup could close the restore control
+  pool twice. Disposal now shares its original settlement and failure. The
+  focused regression passed for both successful and rejected cleanup.
+
+Hosted replacement conclusions remain required; passing local checks or reducing
+fixture work does not by itself establish a hosted reliability or speedup claim.
+Follow-up local validation passed all five real Subgraph/cost browser journeys,
+the complete managed recording durability lane, both supervised restore rounds
+(original and modified archive with explicit override), the shared-disposal
+regression, and the Linux authored-loop/detached-child reaping proof. These runs
+kept their existing startup, shutdown, observation and reaping deadlines.
+
+## Storage retirement: November 29, 2026
+
+SQLite/file serving and its online conversion UI are retired. The API selection
+no longer repeats the local-upgrade runtime suite, and the editor selection
+replaces the upgrade screens with the managed-only Settings check. Image smoke
+uses the supported PostgreSQL/MinIO Compose builder; the obsolete online SQLite
+conversion rehearsal is removed. Offline legacy import and supervised restore
+remain in the migration lane. HA, scan evidence and production transition gates
+are retained. These are coverage changes for a removed backend, not a measured
+hosted performance improvement. See [the retirement record](local-storage-retirement.md).
+
+The managed candidate-image smoke uses HTTP/WebSocket/API probes. Its unused
+Playwright server, browser-image download and empty browser artifact upload are
+removed with the retired upgrade rehearsal. Editor shards and the HA scenario
+retain their real browser checks and their pinned-runtime/cleanup policy.
+The metrics contract follows the smoke's `backend:8080` service, with behavioral
+Compose-model coverage for API-only metrics opt-in. No hosted saving is claimed.
+
 ## Current priorities: November 22, 2026
 
 Use this ranking for new performance work; later sections retain earlier evidence

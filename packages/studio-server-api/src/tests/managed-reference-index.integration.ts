@@ -21,6 +21,11 @@ import {
 import { createManagedWorkflowRevisionFactory } from '../routes/workflows/managed/revision-factory.js';
 import { readIndexedProjectReferences, INCOMING_REFERENCE_SQL } from '../routes/workflows/managed/reference-index.js';
 import { queryReferences } from '../routes/workflows/managed/reference-query.js';
+import { readSavedProjectReferenceOverview } from '../routes/workflows/managed/saved-project-reference-overview.js';
+import {
+  readLivePublicationReferenceOverview,
+  LIVE_PUBLICATION_REFERENCE_REVISIONS_SQL,
+} from '../routes/workflows/managed/web-app-reference-overview.js';
 import { backfillProjectReferences } from '../routes/workflows/managed/reference-backfill.js';
 import { scanIncomingProjectReferences } from '../routes/workflows/project-references.js';
 import type { WorkflowProjectReferenceSnapshot } from '../routes/workflows/project-reference-snapshots.js';
@@ -209,6 +214,15 @@ try {
       { source: { kind: 'published-endpoint', label: 'caller-endpoint' }, contents: serialized(published) },
       { source: { kind: 'published-web-app', label: 'caller-app' }, contents: serialized(published) },
     );
+  const savedReferences = await readSavedProjectReferenceOverview(pool);
+  const savedCaller = savedReferences.find((item) => item.projectId === 'caller')!;
+  assert.equal(savedCaller.revisionId, draft.revision_id);
+  assert.equal(savedCaller.complete, true);
+  assert.deepEqual(savedCaller.projects.map((item) => item.projectId).sort(), ['other', 'target']);
+  assert.equal(savedCaller.projects.find((item) => item.projectId === 'target')?.relativePath, 'target.rivet-project');
+  assert.equal(savedCaller.projects.find((item) => item.projectId === 'other')?.relativePath, null);
+  assert.deepEqual(savedReferences.find((item) => item.projectId === 'target')?.projects, []);
+  assert.equal(reads.length, 0, 'Saved reference metadata must not read project artifacts.');
   for (let i = 0; i < 320; i++) await add(project(`unrelated-${String(i).padStart(3, '0')}`, Array(200).fill('other')));
   // Historic revisions are intentionally irrelevant to live dependency checks.
   await pool.query(
@@ -278,6 +292,9 @@ try {
     true,
   );
   assert.equal((await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal })).complete, false);
+  const incompleteSaved = (await readSavedProjectReferenceOverview(pool)).find((item) => item.projectId === 'caller')!;
+  assert.equal(incompleteSaved.complete, false);
+  assert.deepEqual(incompleteSaved.projects, []);
   await pool.query('UPDATE workflow_revisions SET reference_summary = $1::jsonb WHERE revision_id = $2', [
     JSON.stringify(draft.reference_summary),
     draft.revision_id,
@@ -717,7 +734,190 @@ try {
       await exited;
     }
   }
-  console.log('Reference summary migration, writer, parity, coverage, backfill, deadlines and HTTP latency passed.');
+  // Publication markers use the same active web-app roots as incoming reference
+  // diagnostics, but follow live dependency selectors without loading artifacts.
+  await add(project('app-leaf'));
+  await pool.query('UPDATE workflows SET published_revision_id=current_draft_revision_id WHERE workflow_id=$1', [
+    'app-leaf',
+  ]);
+  await add(project('app-declared'));
+  const appHelper = project('app-helper', ['app-leaf', 'app-helper']);
+  appHelper.references = [{ id: 'app-declared' as ProjectId, title: 'Declared helper', hintPaths: [] }];
+  (appHelper.graphs['main' as GraphId]!.nodes[0] as SubGraphNode).data.targetVersion = 'published';
+  (appHelper.graphs['main' as GraphId]!.nodes[1] as SubGraphNode).data.targetVersion = 'latest';
+  await add(appHelper);
+  const appRoot = await add(project('app-owner', ['app-helper']));
+  await add(project('draft-only'));
+  const saveDraft = async (value: Project) => {
+    const revision = await factory.createRevision(value.metadata.id, serialized(value), null);
+    const lease = await pool!.connect();
+    try {
+      await factory.insertRevision(lease, revision);
+      await lease.query('UPDATE workflows SET current_draft_revision_id=$1 WHERE workflow_id=$2', [
+        revision.revision_id,
+        value.metadata.id,
+      ]);
+    } finally {
+      lease.release();
+    }
+  };
+  await saveDraft(project('app-owner', ['draft-only']));
+  await saveDraft(project('app-leaf', ['draft-only']));
+  await pool.query(
+    `INSERT INTO workflow_web_apps(app_id,workflow_id,revision_id,ui_graph_id,slug,slug_lookup_name)
+    VALUES ('app-binding','app-owner',$1,'app','app','app')`,
+    [appRoot.revision_id],
+  );
+  reads.length = 0;
+  let appsOverview = await readLivePublicationReferenceOverview(pool);
+  assert.equal(appsOverview.complete, true);
+  assert.equal(appsOverview.webApps[0]!.coverage, 'complete');
+  assert.deepEqual(appsOverview.webApps[0]!.dependencies.map((item) => item.projectId).sort(), [
+    'app-declared',
+    'app-helper',
+    'app-leaf',
+  ]);
+  assert.ok(appsOverview.webApps[0]!.dependencies.every((item) => !item.changed && !item.unavailable));
+  const legacyRoot = await add(project('legacy-live-endpoint', ['app-helper']));
+  const legacyRoots = [{ projectId: 'legacy-live-endpoint', revisionId: legacyRoot.revision_id }];
+  let combinedOverview = await readLivePublicationReferenceOverview(pool, legacyRoots);
+  assert.equal(combinedOverview.complete, true);
+  assert.equal(combinedOverview.publicationsComplete, true);
+  assert.equal(combinedOverview.endpoints[0]!.coverage, 'complete');
+  assert.deepEqual(combinedOverview.endpoints[0]!.dependencies.map((item) => item.projectId).sort(), [
+    'app-declared',
+    'app-helper',
+    'app-leaf',
+  ]);
+  await add(project('app-current-leaf'));
+  await saveDraft(project('app-helper', ['app-current-leaf']));
+  appsOverview = await readLivePublicationReferenceOverview(pool);
+  assert.deepEqual(appsOverview.webApps[0]!.dependencies.map((item) => item.projectId).sort(), [
+    'app-current-leaf',
+    'app-helper',
+  ]);
+  assert.ok(
+    appsOverview.webApps[0]!.dependencies.every((item) => !item.changed),
+    'Saved latest uses the newly saved dependency immediately.',
+  );
+  combinedOverview = await readLivePublicationReferenceOverview(pool, legacyRoots);
+  assert.deepEqual(combinedOverview.endpoints[0]!.dependencies.map((item) => item.projectId).sort(), [
+    'app-current-leaf',
+    'app-helper',
+  ]);
+  assert.equal(reads.length, 0, 'Live legacy discovery does not read project or dataset blobs.');
+  await saveDraft(appHelper);
+  await pool.query('UPDATE workflows SET published_revision_id=NULL WHERE workflow_id=$1', ['app-leaf']);
+  appsOverview = await readLivePublicationReferenceOverview(pool);
+  assert.deepEqual(
+    appsOverview.webApps[0]!.dependencies.find((item) => item.projectId === 'app-leaf'),
+    {
+      projectId: 'app-leaf',
+      name: 'app-leaf',
+      relativePath: 'app-leaf.rivet-project',
+      changed: true,
+      unavailable: true,
+    },
+  );
+  await pool.query('UPDATE workflow_revisions SET reference_summary=$2::jsonb WHERE revision_id=$1', [
+    appRoot.revision_id,
+    JSON.stringify({
+      version: 1,
+      state: 'complete',
+      projectId: 'app-owner',
+      projectTargets: [
+        { projectId: 'app-helper', version: 'latest' },
+        { projectId: 'app-helper', version: ['latest'] },
+      ],
+    }),
+  ]);
+  appsOverview = await readLivePublicationReferenceOverview(pool);
+  assert.equal(
+    appsOverview.complete,
+    false,
+    "A malformed selector cannot borrow another valid edge's metadata coverage.",
+  );
+  assert.equal(appsOverview.webApps[0]!.coverage, 'project-only');
+  await pool.query('UPDATE workflow_revisions SET reference_summary=NULL WHERE revision_id=$1', [
+    legacyRoot.revision_id,
+  ]);
+  combinedOverview = await readLivePublicationReferenceOverview(pool, legacyRoots);
+  assert.equal(combinedOverview.complete, false);
+  assert.equal(combinedOverview.publicationsComplete, true, 'Incomplete dependencies do not hide a publication.');
+  assert.equal(combinedOverview.endpoints[0]!.coverage, 'project-only');
+  await pool.query('UPDATE workflow_revisions SET reference_summary=NULL WHERE revision_id=$1', [appRoot.revision_id]);
+  appsOverview = await readLivePublicationReferenceOverview(pool);
+  assert.equal(appsOverview.complete, false);
+  assert.equal(appsOverview.webApps[0]!.coverage, 'project-only');
+  await pool.query("DELETE FROM workflow_web_apps WHERE app_id='app-binding'");
+  const remainingApps = await readLivePublicationReferenceOverview(pool);
+  assert.equal(remainingApps.complete, true);
+  assert.ok(!remainingApps.webApps.some((app) => app.projectId === 'app-owner'));
+  assert.ok(
+    remainingApps.webApps.some((app) => app.projectId === 'caller'),
+    'Unpublishing one app preserves other active publications.',
+  );
+  assert.equal(reads.length, 0, 'Publication overview never reads project blobs, including incomplete metadata.');
+
+  await pool.query(`INSERT INTO workflow_web_apps(app_id,workflow_id,revision_id,ui_graph_id,slug,slug_lookup_name)
+    SELECT 'limit-app-'||n, 'caller', (SELECT current_draft_revision_id FROM workflows WHERE workflow_id='caller'),
+      'limit-ui-'||n, 'limit-slug-'||n, 'limit-slug-'||n FROM generate_series(1,1001) n`);
+  assert.equal(
+    (await readLivePublicationReferenceOverview(pool)).publicationsComplete,
+    false,
+    'The publication limit must not be confused with a complete list of partially indexed publications.',
+  );
+  await pool.query("DELETE FROM workflow_web_apps WHERE app_id LIKE 'limit-app-%'");
+
+  // Exercise the database traversal limit itself, rather than only the size of
+  // the final response. A sort before LIMIT would traverse this whole chain.
+  await pool.query(`INSERT INTO workflows(workflow_id,name,file_name,relative_path,folder_relative_path,current_draft_revision_id)
+    SELECT 'bounded-'||n, 'Bounded '||n, 'bounded-'||n||'.rivet-project', 'bounded-'||n||'.rivet-project', '', 'bounded-revision-'||n
+    FROM generate_series(1,5000) n`);
+  await pool.query(`INSERT INTO workflow_revisions(revision_id,workflow_id,project_blob_key,reference_summary)
+    SELECT 'bounded-revision-'||n, 'bounded-'||n, 'unused', jsonb_build_object(
+      'version',1,'state','complete','projectId','bounded-'||n,'projectTargets',
+      CASE WHEN n<5000 THEN jsonb_build_array(jsonb_build_object('projectId','bounded-'||(n+1),'version','latest')) ELSE '[]'::jsonb END)
+    FROM generate_series(1,5000) n`);
+  await pool.query(`INSERT INTO workflow_web_apps(app_id,workflow_id,revision_id,ui_graph_id,slug,slug_lookup_name)
+    VALUES ('bounded-binding','bounded-1','bounded-revision-1','bounded-app','bounded-app','bounded-app')`);
+  const boundedPlan = (
+    await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${LIVE_PUBLICATION_REFERENCE_REVISIONS_SQL}`, [1, [], []])
+  ).rows[0]['QUERY PLAN'][0];
+  const recursiveRows: number[] = [];
+  const visitBoundedPlan = (node: Record<string, unknown>) => {
+    if (node['Node Type'] === 'Recursive Union') recursiveRows.push(Number(node['Actual Rows']));
+    for (const child of (node.Plans ?? []) as Record<string, unknown>[]) visitBoundedPlan(child);
+  };
+  visitBoundedPlan(boundedPlan.Plan);
+  assert.equal(recursiveRows.length, 1);
+  assert.ok(recursiveRows[0]! <= 4001, `The SQL traversal must stop at its node budget; visited ${recursiveRows[0]}.`);
+  const boundedApps = await readLivePublicationReferenceOverview(pool);
+  assert.equal(boundedApps.complete, false);
+  assert.equal(boundedApps.webApps.find((app) => app.projectId === 'bounded-1')?.coverage, 'project-only');
+  await pool.query(
+    `INSERT INTO workflow_folders(relative_path,name,parent_relative_path,bundle_id)
+    VALUES ('bounded-scope','Bounded scope','',$1)`,
+    [randomUUID()],
+  );
+  await pool.query(`UPDATE workflows SET folder_relative_path='bounded-scope', relative_path='bounded-scope/'||file_name
+    WHERE workflow_id LIKE 'bounded-%' AND workflow_id<>'bounded-1'`);
+  const forbiddenBranch = await readLivePublicationReferenceOverview(pool);
+  assert.equal(forbiddenBranch.complete, true, 'An inaccessible branch must not consume the traversal budget.');
+  const forbiddenDependencies = forbiddenBranch.webApps.find((app) => app.projectId === 'bounded-1')!.dependencies;
+  assert.equal(forbiddenDependencies.length, 1);
+  assert.equal(forbiddenDependencies[0]!.projectId, 'bounded-2');
+  assert.equal(forbiddenDependencies[0]!.unavailable, true);
+  await pool.query(`UPDATE workflow_revisions SET reference_summary=jsonb_set(reference_summary,'{projectTargets,0,version}','"project-reference"'::jsonb)
+    WHERE revision_id='bounded-revision-1'`);
+  assert.equal(
+    (await readLivePublicationReferenceOverview(pool)).complete,
+    false,
+    'Declared references keep their existing cross-bundle access and still consume the normal traversal budget.',
+  );
+  console.log(
+    'Reference summary migration, writer, parity, coverage, backfill, deadlines, HTTP latency and app publication overview passed.',
+  );
 } finally {
   if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
   await pool?.end();

@@ -372,7 +372,9 @@ export class LatestDebuggerRelay {
           writer.wake = undefined;
           this.#pump(client, writer);
         });
-        writer.wake.unref();
+        // Pending replay must wake the poll loop even when the observer is in
+        // another process and the API has no unrelated traffic. There is only
+        // one scheduled write per observer; disposal cancels this immediate.
       });
     } catch {
       this.#forget(client, writer);

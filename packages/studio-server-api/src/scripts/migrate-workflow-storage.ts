@@ -1,18 +1,36 @@
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { assertPortableRuntimeTree } from '../legacy-restore/native-runtime.js';
-import { withLocalSourceBudget, localSourceBundleLimit } from '../local-metadata/source-budget.js';
-import { LocalUpgradeDiagnosticError } from '../local-metadata/upgrade-diagnostics.js';
-import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
+import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { config as loadDotEnv } from 'dotenv';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { config as loadDotEnv } from 'dotenv';
+import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
-import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { assertPortableRuntimeTree } from '../legacy-restore/native-runtime.js';
+import { localSourceBundleLimit, withLocalSourceBudget } from '../local-metadata/source-budget.js';
+import { LocalUpgradeDiagnosticError } from '../local-metadata/upgrade-diagnostics.js';
+import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 
-import { listWorkflowFolders } from '../routes/workflows/workflow-query.js';
+import { iterateSourceRecordings } from '../local-metadata/filesystem-recording-source.js';
+import {
+  collectSourceWorkflows,
+  iterateSourceWorkflows,
+  type SourceWorkflow,
+} from '../local-metadata/filesystem-workflow-source.js';
+import { initializeFilesystemProjectTransactions } from '../routes/workflows/filesystem-project-transactions.js';
+import { syncDirectory, writeDurableExclusive } from '../routes/workflows/filesystem-transaction-primitives.js';
 import { getWorkflowRecordingMetadataPath } from '../routes/workflows/fs-helpers.js';
+import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
+import { createManagedWorkflowS3ClientConfig } from '../routes/workflows/managed/blob-store.js';
+import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
+import type { ManagedWorkflowMigrationSnapshot } from '../routes/workflows/managed/types.js';
+import {
+  getRecordingArtifactPath,
+  readArtifactBytes,
+  readArtifactText,
+} from '../routes/workflows/recordings-artifacts.js';
+import { listWorkflowRecordingWorkflowStatsRows } from '../routes/workflows/recordings-db.js';
+import { readStoredWorkflowRecordingMetadata } from '../routes/workflows/recordings-metadata.js';
 import {
   enableWorkflowRecordingMigrationCopyMode,
   initializeWorkflowRecordingStorage,
@@ -20,38 +38,7 @@ import {
   listWorkflowRecordingWorkflows,
   readWorkflowRecordingArtifact,
 } from '../routes/workflows/recordings.js';
-import { listWorkflowRecordingWorkflowStatsRows } from '../routes/workflows/recordings-db.js';
-import { readStoredWorkflowRecordingMetadata } from '../routes/workflows/recordings-metadata.js';
-import {
-  getRecordingArtifactPath,
-  readArtifactBytes,
-  readArtifactText,
-} from '../routes/workflows/recordings-artifacts.js';
-import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
-import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
-import { createManagedWorkflowS3ClientConfig } from '../routes/workflows/managed/blob-store.js';
-import type { ManagedWorkflowMigrationSnapshot } from '../routes/workflows/managed/types.js';
-import { initializeFilesystemProjectTransactions } from '../routes/workflows/filesystem-project-transactions.js';
-import { syncDirectory, writeDurableExclusive } from '../routes/workflows/filesystem-transaction-primitives.js';
-import type { VmMigrationVerificationReport } from '../vm-migration-service.js';
-import { collectSourceAppSettings, migrateAppSettings } from './migrate-app-settings.js';
-import { migrateOperationalSqlite, validateOperationalMigrationSource } from './migrate-operational-sqlite.js';
-import {
-  migrateRuntimeLibraries,
-  readSourceRuntimeSelection,
-  validateRuntimeLibraryDirectory,
-  assertRuntimeLibraryArchiveSpace,
-} from './migrate-runtime-libraries.js';
-import { createPrecopyAwareMigrationBlobStore, precopyMigrationTexts } from './migration-precopy.js';
-import { fingerprintVmMigrationSourceParts, readVmMigrationSourceParts } from './vm-migration-source-manifest.js';
-import { recordMigrationProgress } from './migration-progress.js';
-import {
-  collectSourceWorkflows,
-  iterateSourceWorkflows,
-  type SourceWorkflow,
-} from '../local-metadata/filesystem-workflow-source.js';
-import { iterateSourceRecordings } from '../local-metadata/filesystem-recording-source.js';
-import { SqliteMigrationSource } from './sqlite-migration-source.js';
+import { listWorkflowFolders } from '../routes/workflows/workflow-query.js';
 import {
   acquireVmMigrationImporterLock,
   assertVmMigrationSourceManifest,
@@ -63,15 +50,38 @@ import {
   migrationTargetIdentity,
   verifyVmMigrationTargetGate,
 } from '../vm-migration-target-gate.js';
+import { collectSourceAppSettings, migrateAppSettings } from './migrate-app-settings.js';
+import { migrateOperationalSqlite, validateOperationalMigrationSource } from './migrate-operational-sqlite.js';
+import {
+  assertRuntimeLibraryArchiveSpace,
+  migrateRuntimeLibraries,
+  readSourceRuntimeSelection,
+  validateRuntimeLibraryDirectory,
+} from './migrate-runtime-libraries.js';
 import {
   collectFolderPaths,
+  fingerprintWorkflowMigrationState,
   flattenProjects,
   flattenProjectsFromRecordingSummary,
-  fingerprintWorkflowMigrationState,
   readWorkflowMigrationTargetConfig,
   type VerificationSummary,
   verifyMigrationState,
 } from './migrate-workflow-storage-lib.js';
+import { createPrecopyAwareMigrationBlobStore, precopyMigrationTexts } from './migration-precopy.js';
+import { recordMigrationProgress } from './migration-progress.js';
+import { SqliteMigrationSource } from './sqlite-migration-source.js';
+import { fingerprintVmMigrationSourceParts, readVmMigrationSourceParts } from './vm-migration-source-manifest.js';
+type VmMigrationVerificationReport = {
+  projects: number;
+  folders: number;
+  recordings: number;
+  publishedEndpoints: number;
+  publishedWebApps: number;
+  evaluationAndHealthRows: number;
+  runtimeLibraryPackages: number;
+  appSettingsDomains: number;
+  checked: readonly string[];
+};
 
 function loadNearestEnvFile(startDir: string): void {
   let currentDir = path.resolve(startDir);
@@ -306,7 +316,6 @@ async function importSourceRecordings(
             workflowId: sourceWorkflow.workflowId,
             page: page,
             pageSize: pageSize,
-            statusFilter: 'all',
           })
         : await listWorkflowRecordingRunsPage(root, sourceWorkflow.workflowId, page, pageSize, 'all');
       for (const run of runsPage.runs) {
@@ -515,7 +524,6 @@ async function verifyMigration(
             workflowId: sourceWorkflow.workflowId,
             page: page,
             pageSize: 100,
-            statusFilter: 'all',
           })
         : await listWorkflowRecordingRunsPage(root, sourceWorkflow.workflowId, page, 100, 'all');
       const targetRuns = await backend.listWorkflowRecordingRunsPage({

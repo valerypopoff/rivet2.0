@@ -395,8 +395,12 @@ across their spacing, including virtualized rows, and stops at the last card.
 Chronological remains the default. Alphabetical order uses
 the same displayed name as the card, with chronology and recording ID resolving
 ties. The choice affects that family only, including Related sub-runs groups,
-and does not reorder primary runs or alter filtering/pagination. It is retained
-while the group is collapsed or virtualized and resets with a new result view.
+and does not reorder primary runs or alter filtering/pagination. The modal owns
+sorting alongside family expansion, so both survive temporary dismissal and
+reopening (including opening a replay), as well as collapse and virtualization.
+Both reset with a new result view or an explicit close that ends the session.
+The browser regression verifies the selected control, actual child order and
+unchanged request count after reopening, plus chronological defaults in a new session.
 Changing order uses the already-loaded metadata, makes no requests and never
 opens a replay. Each child remains a separately measured virtual row.
 

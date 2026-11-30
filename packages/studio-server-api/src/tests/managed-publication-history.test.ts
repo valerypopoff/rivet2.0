@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadProjectFromString, serializeProject } from '@valerypopoff/rivet2-node';
+import {
+  loadProjectFromString,
+  serializeProject,
+  SubGraphNodeImpl,
+  type GraphId,
+  type UiGraphId,
+} from '@valerypopoff/rivet2-node';
 import type { Pool, PoolClient } from 'pg';
 
 import type { ManagedWorkflowContext } from '../routes/workflows/managed/context.js';
@@ -18,6 +24,7 @@ import type {
 } from '../routes/workflows/managed/types.js';
 import { createBlankProjectFile } from '../routes/workflows/fs-helpers.js';
 import { createWebAppProjectWithUiGraphs } from './helpers/workflow-web-app-fixtures.js';
+import { acquirePublicationInspector } from '../routes/workflows/publication-inspector.js';
 
 type QueryRecord = {
   sql: string;
@@ -31,6 +38,10 @@ type EndpointSyncCall = {
 };
 
 const now = '2026-05-21T10:00:00.000Z';
+// Match the managed context lifetime: parsing is shared, but preparation caches
+// and every fixture's workflow state remain scoped to one command/test.
+const publicationInspector = acquirePublicationInspector();
+test.after(() => publicationInspector.dispose());
 
 test('publication command policy classifies every active mutation and rejects unknown kinds', () => {
   for (const kind of ['publish-endpoint', 'publish-web-apps'] as const) {
@@ -159,13 +170,15 @@ function createPublicationHarness(
   const readPointers = (ids: unknown) => {
     assert.ok(Array.isArray(ids));
     return {
-      rows: ids.includes(workflow.workflow_id) ? [{ ...workflow, bundle_id: null, bundle_relative_path: null }] : [],
+      rows: ids.includes(workflow.workflow_id)
+        ? [{ ...(mutated ? workflowAfterMutation : workflow), bundle_id: null, bundle_relative_path: null }]
+        : [],
     };
   };
 
   const client = {
     async query(sql: string, params: unknown[] = []) {
-      clientQueries.push({ sql, params });
+      if (!/^(SELECT|BEGIN|COMMIT|ROLLBACK)/.test(normalizeSql(sql))) clientQueries.push({ sql, params });
       if (sql.includes(dependencyPointerQuery)) return readPointers(params[0]);
       if (normalizeSql(sql).startsWith('UPDATE workflows')) mutated = true;
       if (normalizeSql(sql).startsWith('UPDATE workflows SET publication_version = publication_version + 1')) {
@@ -248,7 +261,23 @@ function createPublicationHarness(
   };
 
   const context = {
+    publicationInspector,
     pool: {
+      async connect() {
+        return {
+          release() {},
+          async query(sql: string, params: unknown[] = []) {
+            if (sql.includes(dependencyPointerQuery)) return readPointers(params[0]);
+            if (
+              /^(BEGIN|COMMIT|ROLLBACK|SELECT set_config)/.test(
+                normalizeSql(sql),
+              )
+            )
+              return { rows: [] };
+            throw new Error(`Unexpected preparation SQL: ${sql}`);
+          },
+        };
+      },
       async query(sql: string, params: unknown[]) {
         assert.ok(sql.includes(dependencyPointerQuery), sql);
         return readPointers(params[0]);
@@ -367,6 +396,25 @@ function createPublicationHarness(
   };
 }
 
+function publishDraft(
+  harness: ReturnType<typeof createPublicationHarness>,
+  surface: 'endpoint' | 'web-app',
+  preconditions = harness.reviewedPreconditions,
+) {
+  return surface === 'web-app'
+    ? harness.service.publishWorkflowProjectWebApps(
+        'Main.rivet-project', [{ uiGraphId: 'ui-current', slug: 'current' }], preconditions,
+      )
+    : harness.service.publishWorkflowProjectItem('Main.rivet-project', { endpointName: 'current' }, preconditions);
+}
+
+function assertNoPublicationChanges(harness: ReturnType<typeof createPublicationHarness>) {
+  assert.deepEqual(harness.clientQueries, []);
+  assert.deepEqual(harness.queryOneCalls.filter(({ sql }) => /^(INSERT|UPDATE|DELETE)\b/.test(normalizeSql(sql))), []);
+  assert.deepEqual(harness.endpointSyncCalls, []);
+  assert.deepEqual(harness.invalidationRequests, []);
+}
+
 test('managed policy and restore commands retain reviewed state while waiting for a workflow lock', async () => {
   for (const kind of [
     'endpoint-access',
@@ -379,7 +427,9 @@ test('managed policy and restore commands retain reviewed state while waiting fo
     let expected!: ReturnType<typeof createPublicationHarness>['reviewedPreconditions'];
     const harness = createPublicationHarness({
       workflow,
-      publishedVersions: [createPublishedVersion({ version_id: 'version-a', revision_id: workflow.current_draft_revision_id })],
+      publishedVersions: [
+        createPublishedVersion({ version_id: 'version-a', revision_id: workflow.current_draft_revision_id }),
+      ],
       revisions: [createRevision({ revision_id: workflow.current_draft_revision_id })],
       beforeWorkflowRead: () => {
         workflow.publication_version = '8';
@@ -552,6 +602,67 @@ test('managed endpoint publish rejects a revision whose selected Main Graph no l
   );
 });
 
+test('managed activation rejects missing library definitions before any publication writes', async () => {
+  const project = loadProjectFromString(createManagedWebAppProjectContents([['ui-current', 'Current App']]));
+  project.graphs[project.metadata.mainGraphId!]!.nodes.push({
+    ...SubGraphNodeImpl.create(), type: 'nodePrefabInstance', data: { prefabId: 'lost-definition' },
+  });
+  const contents = serializeProject(project);
+  assert.equal(typeof contents, 'string');
+  const harness = createPublicationHarness({ revisionContents: { 'draft-revision': contents as string } });
+
+  await assert.rejects(
+    publishDraft(harness, 'endpoint'),
+    /library.*lost-definition/i,
+  );
+  await assert.rejects(
+    publishDraft(harness, 'web-app'),
+    /library.*lost-definition/i,
+  );
+  assertNoPublicationChanges(harness);
+});
+
+test('managed web-app activation validates only selected actions and rechecks the reviewed revision', async () => {
+  const project = loadProjectFromString(createManagedWebAppProjectContents([
+    ['ui-current', 'Current App'], ['ui-invalid', 'Invalid App'],
+  ]));
+  const invalidAction = project.uiGraphs!['ui-invalid' as UiGraphId]!.components[0]!;
+  assert.ok(invalidAction.type === 'button');
+  invalidAction.action.graphId = 'missing-graph' as GraphId;
+  const brokenId = 'broken-unused' as GraphId;
+  project.graphs[brokenId] = {
+    metadata: { id: brokenId, name: 'Unused broken graph' },
+    nodes: [{ ...SubGraphNodeImpl.create(), type: 'nodePrefabInstance', data: { prefabId: 'lost-definition' } }],
+    connections: [],
+  };
+  const contents = serializeProject(project);
+  assert.equal(typeof contents, 'string');
+  const harness = createPublicationHarness({ revisionContents: { 'draft-revision': contents as string } });
+  await assert.rejects(harness.service.publishWorkflowProjectWebApps(
+    'Main.rivet-project', [{ uiGraphId: 'ui-invalid', slug: 'invalid' }], harness.reviewedPreconditions,
+  ), { status: 400 });
+  assertNoPublicationChanges(harness);
+  await harness.service.publishWorkflowProjectWebApps(
+    'Main.rivet-project', [{ uiGraphId: 'ui-current', slug: 'valid' }], harness.reviewedPreconditions,
+  );
+  assert.equal(harness.clientQueries.filter(({ sql }) => /INSERT INTO workflow_web_apps/.test(sql)).length, 1);
+  assert.deepEqual(harness.invalidationCommits, ['workflow-a']);
+
+  const workflow = createWorkflow();
+  const raced = createPublicationHarness({
+    workflow,
+    revisionContents: { 'draft-revision': contents as string },
+    beforeArtifactRead: () => { workflow.current_draft_revision_id = 'concurrent-edit'; },
+  });
+  await assert.rejects(
+    raced.service.publishWorkflowProjectWebApps(
+      'Main.rivet-project', [{ uiGraphId: 'ui-current', slug: 'raced' }], raced.reviewedPreconditions,
+    ),
+    { status: 409 },
+  );
+  assertNoPublicationChanges(raced);
+});
+
 test('managed publication backfills legacy current versions before new publishes', async () => {
   const legacyPublishedAt = '2026-05-20T08:30:00.000Z';
   const workflow = createWorkflow({
@@ -631,31 +742,9 @@ test('managed publication backfills legacy current versions before new publishes
   assert.equal(project.settings.status, 'published');
 });
 
-test('managed publishing rejects a stale revision before preparing artifacts without mutations', async () => {
-  const { service, clientQueries, endpointSyncCalls, invalidationRequests, workflowLookups } =
-    createPublicationHarness();
-  await assert.rejects(
-    service.publishWorkflowProjectItem(
-      'Main.rivet-project',
-      {
-        endpointName: 'new-endpoint',
-      },
-      { expectedProjectId: 'workflow-a', expectedPublicationVersion: '0', expectedDraftRevisionId: 'older-revision' },
-    ),
-    {
-      status: 409,
-      message: 'Publishing failed because the project changed. Review the latest saved version before trying again.',
-    },
-  );
-  assert.deepEqual(clientQueries, []);
-  assert.deepEqual(endpointSyncCalls, []);
-  assert.deepEqual(invalidationRequests, []);
-  assert.equal(workflowLookups[0]?.forUpdate, false);
-});
-
 test('managed publication rejects mismatched revision and artifact identities before taking a writer lock', async () => {
   for (const mismatch of ['revision', 'artifact'] as const) {
-    for (const webApp of [false, true]) {
+    for (const surface of ['endpoint', 'web-app'] as const) {
       const harness = createPublicationHarness({
         revisions: [createRevision(mismatch === 'revision' ? { workflow_id: 'wrong-project' } : {})],
         revisionContents: {
@@ -665,24 +754,12 @@ test('managed publication rejects mismatched revision and artifact identities be
               : createManagedWebAppProjectContents([['ui-current', 'Current']]),
         },
       });
-      const pending = webApp
-        ? harness.service.publishWorkflowProjectWebApps(
-            'Main.rivet-project',
-            [{ uiGraphId: 'ui-current', slug: 'current' }],
-            harness.reviewedPreconditions,
-          )
-        : harness.service.publishWorkflowProjectItem(
-            'Main.rivet-project',
-            { endpointName: 'current' },
-            harness.reviewedPreconditions,
-          );
-      await assert.rejects(pending, { status: 500 });
+      await assert.rejects(publishDraft(harness, surface), { status: 500 });
       assert.deepEqual(
         harness.workflowLookups.map((lookup) => lookup.forUpdate),
         [false],
       );
-      assert.deepEqual(harness.clientQueries, []);
-      assert.deepEqual(harness.invalidationRequests, []);
+      assertNoPublicationChanges(harness);
     }
   }
 });
@@ -693,7 +770,7 @@ test('publication rechecks identity, draft and publication under lock after arti
     { publication_version: '1' },
     { workflow_id: 'replacement-project' },
   ]) {
-    for (const webApp of [false, true]) {
+    for (const surface of ['endpoint', 'web-app'] as const) {
       const workflow = createWorkflow();
       const harness = createPublicationHarness({
         workflow,
@@ -702,30 +779,18 @@ test('publication rechecks identity, draft and publication under lock after arti
           if (forUpdate) Object.assign(workflow, change);
         },
       });
-      const pending = webApp
-        ? harness.service.publishWorkflowProjectWebApps(
-            'Main.rivet-project',
-            [{ uiGraphId: 'ui-current', slug: 'current' }],
-            harness.reviewedPreconditions,
-          )
-        : harness.service.publishWorkflowProjectItem(
-            'Main.rivet-project',
-            { endpointName: 'current' },
-            harness.reviewedPreconditions,
-          );
-      await assert.rejects(pending, { status: 409 });
+      await assert.rejects(publishDraft(harness, surface), { status: 409 });
       assert.deepEqual(
         harness.workflowLookups.map((lookup) => lookup.forUpdate),
         [false, true],
       );
-      assert.ok(harness.clientQueries.every(({ sql }) => normalizeSql(sql).startsWith('SELECT ')));
-      assert.deepEqual(harness.invalidationRequests, []);
+      assertNoPublicationChanges(harness);
     }
   }
 });
 
 test('publication owns reviewed preconditions across asynchronous artifact preparation', async () => {
-  for (const webApp of [false, true]) {
+  for (const surface of ['endpoint', 'web-app'] as const) {
     const workflow = createWorkflow();
     let expected!: ReturnType<typeof createPublicationHarness>['reviewedPreconditions'];
     const harness = createPublicationHarness({
@@ -737,60 +802,44 @@ test('publication owns reviewed preconditions across asynchronous artifact prepa
       },
     });
     expected = harness.reviewedPreconditions;
-    const pending = webApp
-      ? harness.service.publishWorkflowProjectWebApps(
-          'Main.rivet-project',
-          [{ uiGraphId: 'ui-current', slug: 'current' }],
-          expected,
-        )
-      : harness.service.publishWorkflowProjectItem('Main.rivet-project', { endpointName: 'current' }, expected);
-    await assert.rejects(pending, { status: 409 });
-    assert.ok(harness.clientQueries.every(({ sql }) => normalizeSql(sql).startsWith('SELECT ')));
-    assert.deepEqual(harness.invalidationRequests, []);
+    await assert.rejects(publishDraft(harness, surface, expected), { status: 409 });
+    assertNoPublicationChanges(harness);
   }
 });
 
-test('managed web-app publishing rejects stale draft, publication, and project identity before preparation', async () => {
+test('managed publishing rejects stale reviewed fields before reading artifacts or taking a writer lock', async () => {
+  for (const surface of ['endpoint', 'web-app'] as const) {
+    const harness = createPublicationHarness({
+      beforeArtifactRead: () => assert.fail('Stale publication must not read artifacts'),
+    });
+    for (const [field, value, code] of [
+      ['expectedDraftRevisionId', 'older-revision', 'publication_draft_changed'],
+      ['expectedPublicationVersion', '999', 'publication_state_changed'],
+      ['expectedProjectId', 'other-project', 'publication_project_changed'],
+    ] as const) {
+      await assert.rejects(publishDraft(harness, surface, { ...harness.reviewedPreconditions, [field]: value }), {
+        status: 409,
+        code,
+        ...(field === 'expectedDraftRevisionId' ? {
+          message: 'Publishing failed because the project changed. Review the latest saved version before trying again.',
+        } : {}),
+      });
+    }
+    assertNoPublicationChanges(harness);
+    assert.deepEqual(harness.workflowLookups.map(({ forUpdate }) => forUpdate), [false, false, false]);
+  }
+});
+
+test('a successful web-app publication invalidates the prior review', async () => {
   const harness = createPublicationHarness({
     workflow: createWorkflow({ publication_version: '3' }),
     revisionContents: { 'draft-revision': createManagedWebAppProjectContents([['ui-current', 'Current Web App']]) },
   });
-  const publish = (preconditions: {
-    expectedProjectId: string;
-    expectedDraftRevisionId: string;
-    expectedPublicationVersion: string;
-  }) =>
-    harness.service.publishWorkflowProjectWebApps(
-      'Main.rivet-project',
-      [{ uiGraphId: 'ui-current', slug: 'current-app' }],
-      preconditions,
-    );
-  const expected = {
-    expectedProjectId: 'workflow-a',
-    expectedDraftRevisionId: 'draft-revision',
-    expectedPublicationVersion: '3',
-  };
-
-  await assert.rejects(publish({ ...expected, expectedDraftRevisionId: 'old-revision' }), {
-    status: 409,
-    code: 'publication_draft_changed',
-  });
-  await assert.rejects(publish({ ...expected, expectedPublicationVersion: '2' }), {
-    status: 409,
-    code: 'publication_state_changed',
-  });
-  await assert.rejects(publish({ ...expected, expectedProjectId: 'other-project' }), {
-    status: 409,
-    code: 'publication_project_changed',
-  });
-  assert.deepEqual(harness.clientQueries, []);
-  assert.deepEqual(harness.invalidationRequests, []);
-  assert.ok(harness.workflowLookups.every(({ forUpdate }) => !forUpdate));
-
-  const published = await publish(expected);
+  const expected = harness.reviewedPreconditions;
+  const published = await publishDraft(harness, 'web-app', expected);
   assert.equal(published.settings.publicationVersion, '4');
   assert.deepEqual(harness.invalidationRequests, ['workflow-a']);
-  await assert.rejects(publish(expected), { status: 409, code: 'publication_state_changed' });
+  await assert.rejects(publishDraft(harness, 'web-app', expected), { status: 409, code: 'publication_state_changed' });
   assert.deepEqual(harness.invalidationRequests, ['workflow-a']);
 });
 

@@ -29,6 +29,10 @@ import { createDebuggerProcessorAttachments } from './debuggerProcessorAttachmen
 import type { DebuggerSessions } from './debuggerSessions.js';
 
 export { DEBUGGER_HEARTBEAT_INTERVAL_MS, DEBUGGER_HEARTBEAT_TIMEOUT_MS } from './debuggerHeartbeat.js';
+export type DebuggerProcessor = Pick<
+  GraphProcessor,
+  'id' | 'on' | 'off' | 'abort' | 'pause' | 'resume' | 'userInput' | 'preloadNodeData'
+>;
 
 export interface RivetDebuggerServer {
   on: Emittery<DebuggerEvents>['on'];
@@ -36,10 +40,10 @@ export interface RivetDebuggerServer {
 
   webSocketServer: WebSocketServer;
 
-  broadcast(processor: GraphProcessor, message: string, data: unknown, requestId?: RemoteRunRequestId): void;
+  broadcast(processor: DebuggerProcessor, message: string, data: unknown, requestId?: RemoteRunRequestId): void;
 
-  attach(processor: GraphProcessor, requestId?: RemoteRunRequestId): void;
-  detach(processor: GraphProcessor): void;
+  attach(processor: DebuggerProcessor, requestId?: RemoteRunRequestId): void;
+  detach(processor: DebuggerProcessor): void;
 }
 
 export interface DebuggerEvents {
@@ -63,10 +67,10 @@ export type DynamicGraphRun = (data: DynamicGraphRunOptions) => Promise<void>;
 
 export function startDebuggerServer(
   options: {
-    getClientsForProcessor?: (processor: GraphProcessor, allClients: WebSocket[]) => WebSocket[];
+    getClientsForProcessor?: (processor: DebuggerProcessor, allClients: WebSocket[]) => WebSocket[];
     getClientDebuggerState?: (client: WebSocket) => DebuggerClientState;
     getDatasetProviderForClient?: (client: WebSocket) => DebuggerDatasetProvider | undefined;
-    getProcessorsForClient?: (client: WebSocket, allProcessors: GraphProcessor[]) => GraphProcessor[];
+    getProcessorsForClient?: (client: WebSocket, allProcessors: DebuggerProcessor[]) => DebuggerProcessor[];
     datasetProvider?: DebuggerDatasetProvider;
     server?: WebSocketServer;
     /** Upgrade and periodic authorization. The host must bound async work and supply its own deadline. */
@@ -75,7 +79,7 @@ export function startDebuggerServer(
     isAcceptingConnections?: (request: IncomingMessage) => boolean;
     sessions?: DebuggerSessions;
     /** Hosting adapters can relay observations/controls without owning processors. */
-    transformBroadcast?: (payload: string, processor: GraphProcessor, message: string, data: unknown) => string;
+    transformBroadcast?: (payload: string, processor: DebuggerProcessor, message: string, data: unknown) => string;
     /** Host-owned protocol: true consumes the frame before any legacy handler. */
     interceptMessage?: (client: WebSocket, payload: string) => boolean | Promise<boolean>;
     /**
@@ -164,7 +168,7 @@ export function startDebuggerServer(
   });
 
   function broadcastDebuggerMessage(
-    processor: GraphProcessor,
+    processor: DebuggerProcessor,
     message: string,
     data: unknown,
     requestId?: RemoteRunRequestId,

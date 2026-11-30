@@ -48,6 +48,13 @@ test('overlap renders one backend, existing RWO storage and backend-only same-no
   assert.equal(spec.affinity.podAntiAffinity, undefined);
   assert.ok(!spec.topologySpreadConstraints?.length);
   assert.equal(spec.containers.find((c) => c.name === 'backend').resources.requests.memory, '1536Mi');
+  assert.deepEqual(spec.containers.find((c) => c.name === 'backend').command, [
+    '/sbin/tini',
+    '-s',
+    '--',
+    'node',
+    '/opt/rivet/backend-supervisor.mjs',
+  ]);
   const claim = resources.find((r) => r.kind === 'PersistentVolumeClaim');
   assert.deepEqual(claim.spec.accessModes, ['ReadWriteOnce']);
   assert.equal(
@@ -59,6 +66,7 @@ test('overlap renders one backend, existing RWO storage and backend-only same-no
   );
   assert.ok(execution.spec.template.spec.affinity.podAntiAffinity);
   const runtime = execution.spec.template.spec.containers.find((c) => c.name === 'api');
+  assert.deepEqual(runtime.command, ['/sbin/tini', '-s', '--', 'node', '/opt/rivet/backend-supervisor.mjs']);
   assert.equal(runtime.env.find((entry) => entry.name === 'RIVET_HA_CONTROL_PLANE_MODE').value, 'singleton-overlap');
   assert.equal(
     resources.some((r) => r.metadata.labels?.['app.kubernetes.io/component'] === 'maintenance'),

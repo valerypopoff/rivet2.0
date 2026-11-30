@@ -12,7 +12,7 @@ import {
   type Project,
 } from '@valerypopoff/rivet2-core';
 import { createChildPlaybackFixture } from '../../app/src/hooks/fixtures/childPlaybackRecording.js';
-import { mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import type { WorkflowRecordingRunSummary } from '../../studio-server-shared/workflow-recording-types';
 import { bindSharedReplayProjectId, serializeSharedReplayProject } from '@valerypopoff/rivet2-core/serialization';
 
@@ -149,6 +149,7 @@ test('full output stays with its recording tab across playback, switching and cl
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await authenticateIfNeeded(page);
   await waitForDashboardReady(page);
   const editor = page.frameLocator('iframe.dashboard-editor-frame');
   const modal = editor.getByTestId('fullscreen-output-modal');
@@ -469,6 +470,7 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
       return route.fallback();
     });
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await authenticateIfNeeded(page);
     await waitForDashboardReady(page);
     const editor = page.frameLocator('iframe.dashboard-editor-frame');
     if (kind === 'child') {
@@ -488,6 +490,10 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
     await modal.getByRole('button', { name: 'Show sub-runs', exact: true }).click();
     const childRow = modal.locator('.run-recordings-run').filter({ hasText: 'Called graph: Child main' });
     await expect(childRow).toBeVisible();
+    if (kind === 'legacy child') {
+      await expect(childRow.locator('.run-recordings-badge.suspicious')).toHaveText('No final result');
+      await expect(childRow).toContainText('The run ended without a confirmed final result.');
+    }
     await childRow.locator('.run-recordings-run-open-button').click();
     await expect(modal).toBeHidden();
     const recordingInfo = editor.getByRole('region', { name: 'Loaded recording', exact: true });
@@ -585,7 +591,7 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
     await expect(rows).toHaveCount(1);
     await expect(recordingInfo.locator('.loaded-recording-tag')).toHaveCount(1);
     await expect(rows.locator('.loaded-recording-tag')).toHaveText(
-      child.status === 'failed' ? 'Failed' : child.status === 'suspicious' ? 'Suspicious' : 'Succeeded',
+      child.status === 'failed' ? 'Failed' : child.status === 'suspicious' ? 'No final result' : 'Succeeded',
     );
     expect(await rows.evaluate((row) => row.firstElementChild?.classList.contains('loaded-recording-tag'))).toBe(true);
     await expect(rows.locator(':scope > span')).toContainText(/\d{4}/);

@@ -1,16 +1,14 @@
-import type { RuntimeLibraryJobObserver } from './job-observation.js';
 import type { RuntimeLibrarySnapshot } from '@valerypopoff/rivet-studio-server-bootstrap/runtime-release-cache';
+import type { RuntimeLibraryJobObserver } from './job-observation.js';
 
 import type { RuntimeHealthCheckContext } from '../runtime-health.js';
 
 import type {
   RuntimeLibrariesState,
-  RuntimeLibraryReplicaCleanupResult,
   RuntimeLibraryJobState,
   RuntimeLibraryPackageSpec,
+  RuntimeLibraryReplicaCleanupResult,
 } from '../../../studio-server-shared/runtime-library-types.js';
-import { createFilesystemRuntimeLibrariesBackend } from './filesystem-backend.js';
-import { getRuntimeLibrariesBackendMode } from './config.js';
 import { ManagedRuntimeLibrariesBackend } from './managed/backend.js';
 import { RuntimeLibraryServices } from './services.js';
 
@@ -36,10 +34,7 @@ let draining = false;
 export function getRuntimeLibrariesBackend(): RuntimeLibrariesBackend {
   if (!services) {
     if (draining) throw new Error('Runtime-library services are draining.');
-    const mode = getRuntimeLibrariesBackendMode();
-    services = new RuntimeLibraryServices(() =>
-      mode === 'managed' ? new ManagedRuntimeLibrariesBackend() : createFilesystemRuntimeLibrariesBackend(),
-    );
+    services = new RuntimeLibraryServices(() => new ManagedRuntimeLibrariesBackend());
   }
   return services.get();
 }

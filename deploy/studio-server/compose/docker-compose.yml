@@ -126,6 +126,7 @@ services:
     restart: 'no'
   api:
     image: ${RIVET_API_IMAGE:-ghcr.io/valerypopoff/rivet2.0-studio-server/api:${RIVET_IMAGE_TAG:-latest}}
+    init: true
     entrypoint: ['node', '/opt/rivet/backend-supervisor.mjs']
     build:
       context: ../../..

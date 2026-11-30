@@ -1005,7 +1005,7 @@ void test('Compose and candidate smoke keep metrics enabled only on the direct A
   assert.match(candidateSmoke, /RIVET_METRICS_ENABLED: 'true'/);
   assert.match(
     candidateSmoke,
-    /async function assertDirectApiMetrics\([\s\S]*?http:\/\/127\.0\.0\.1:80\/metrics[\s\S]*?\[\.\.\.composeArgs, 'exec', '-T', 'api', 'node', '-e', probeScript\]/,
+    /async function assertDirectApiMetrics\([\s\S]*?http:\/\/127\.0\.0\.1:8080\/metrics[\s\S]*?\[\.\.\.composeArgs, 'exec', '-T', 'backend', 'node', '-e', probeScript\]/,
   );
   assert.match(candidateSmoke, /await assertDirectApiMetrics\(composeArgs, env\);/);
 });

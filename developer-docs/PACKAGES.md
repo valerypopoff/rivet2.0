@@ -2,6 +2,34 @@
 
 > Detailed package-by-package reference for the current monorepo.
 
+## Version update 2026-11-29 — execution isolation and publication reliability
+
+App Executor last changed version in `aa50e6a79`; the other release tracks last
+changed in `6bff66b76`. This review covers subsequent changes through `f6322ce63`.
+
+| Packages                        | Version             | Changes since the last bump                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| All five Studio Server packages | `1.45.0` → `1.46.0` | Adds supervised process isolation for hosted graph execution, recording Subgraph names, sub-run sorting and diagnostics, richer publication/reference navigation and simpler fresh bundle downloads. Includes resource-history, recording/playback and publication-validation fixes, plus removal of retired local serving implementations. All five packages have local changes and keep the product version. |
+| Core, Node, CLI, Evaluations    | `2.34.1` → `2.35.0` | Core adds optional recorded Subgraph display metadata and public Node Library inspection/materialization helpers. Node adds debugger attachment/proxy and web-app action lifecycle extension APIs. CLI and Evaluations have no package-local implementation changes and follow public npm lockstep.                                                                                                            |
+| App                             | `2.39.3` → `2.40.0` | Adds recorded Subgraph project/graph-name presentation. Fixes recording import/replacement ownership and preserves Node Library definitions or effective nodes across graph/node transfer and standalone export.                                                                                                                                                                                               |
+| App Executor                    | `2.24.2` → `2.24.3` | Compatible rebuild with the changed bundled Core/Node implementations; no package-local source changes since its last version bump.                                                                                                                                                                                                                                                                            |
+| Docs                            | `2.33.1` → `2.33.2` | Clarifies the existing Published endpoint revision history label in the user guide; no new documentation-site feature.                                                                                                                                                                                                                                                                                         |
+
+The additive SDK and App/Server capabilities warrant minor releases. The executor
+rebuild and documentation correction warrant patch releases. The supported Server
+entry point already required PostgreSQL/managed storage at the version baseline;
+removing unreachable local serving implementations does not remove a supported
+serving configuration. Explicit offline backup/import compatibility remains.
+
+Tauri/Cargo metadata follows App, and the CLI Docker fallback follows the public
+npm family. Dependency ranges, managed schema 23 and Helm metadata are unchanged.
+Captured web-app releases and per-app history remain
+[deferred future work](studio-server/published-revision-history-plan.md#future-work-captured-web-apps-deferred).
+These versions do not imply publication, deployment or hosted qualification.
+
+See [release preparation](BUILD-AND-CI.md#prepared-release-versions-2026-11-29)
+for the metadata and security checks.
+
 ## Version update 2026-11-26 — recording storage and reliability
 
 Every release track last changed version in `aa50e6a79`. This review covers

@@ -1,39 +1,21 @@
 import { createHash } from 'node:crypto';
-import { isExecutorRuntimeEntryProcess, shouldBootstrapManagedRuntimeLibrariesInCurrentProcess } from './config.mjs';
-import {
-  applyManagedNodeExecutorProxySettings,
-  loadAndApplyNodeExecutorProxySettings,
-  setupNodeExecutorProxySettingsPolling,
-} from './node-executor-proxy-settings.mjs';
+import { isExecutorRuntimeEntryProcess } from './config.mjs';
+import { applyManagedNodeExecutorProxySettings } from './node-executor-proxy-settings.mjs';
 import {
   disposeManagedRuntimeLibrariesSync,
-  setupManagedRuntimeLibrariesSync,
   startManagedRuntimeLibrariesFromSettings,
 } from './runtime-libraries-sync.mjs';
 
-const replicated = process.env.RIVET_DEPLOYMENT_TOPOLOGY === 'replicated';
-const localSqlite = !!process.env.RIVET_LOCAL_METADATA_BOOT_GENERATION;
-const fileFree = replicated || localSqlite;
+if (process.env.RIVET_LOCAL_METADATA_BOOT_GENERATION || process.env.RIVET_LOCAL_METADATA_CONTROL_ROOT)
+  throw new Error('Local SQLite serving is retired. Use PostgreSQL and object storage.');
+
 const executor = process.env.RIVET_RUNTIME_PROCESS_ROLE === 'executor' && isExecutorRuntimeEntryProcess();
-let disposeNodeExecutorProxySettingsPolling = () => {};
 let disposeRemoteSettingsPolling = () => {};
 globalThis.__rivetDisposeManagedRuntimeLibraries = disposeManagedRuntimeLibrariesSync;
+globalThis.__rivetApplyNodeExecutorProxySettings = applyManagedNodeExecutorProxySettings;
+globalThis.__rivetStartManagedRuntimeLibraries = startManagedRuntimeLibrariesFromSettings;
 
-if (!fileFree) {
-  await loadAndApplyNodeExecutorProxySettings({
-    clearBeforeLoad: true,
-    clearWhenMissing: true,
-    quiet: true,
-  });
-  disposeNodeExecutorProxySettingsPolling = setupNodeExecutorProxySettingsPolling();
-  globalThis.__rivetReloadNodeExecutorProxySettings = () =>
-    loadAndApplyNodeExecutorProxySettings({ clearBeforeLoad: true, clearWhenMissing: true, quiet: true });
-} else {
-  globalThis.__rivetApplyNodeExecutorProxySettings = applyManagedNodeExecutorProxySettings;
-  globalThis.__rivetStartManagedRuntimeLibraries = startManagedRuntimeLibrariesFromSettings;
-}
-
-if (fileFree && executor) {
+if (executor) {
   const url = process.env.RIVET_EXECUTOR_RUNTIME_CONFIG_URL?.trim();
   const sharedKey = process.env.RIVET_KEY?.trim();
   const parsedUrl = url ? new URL(url) : null;
@@ -61,15 +43,7 @@ if (fileFree && executor) {
     });
     if (!response.ok) throw new Error(`Runtime configuration service returned ${response.status}.`);
     const settings = await response.json();
-    if (localSqlite) {
-      if (
-        !settings ||
-        settings.protocolVersion !== 2 ||
-        settings.generationId !== process.env.RIVET_LOCAL_METADATA_BOOT_GENERATION ||
-        settings.runtimeCacheRoot !== process.env.RIVET_RUNTIME_LIBRARIES_ROOT
-      )
-        throw new Error('Local executor runtime configuration differs from its supervised generation.');
-    } else if (
+    if (
       !settings ||
       settings.protocolVersion !== 1 ||
       settings.storage?.storageMode !== 'managed' ||
@@ -94,11 +68,11 @@ if (fileFree && executor) {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
   }
-  if (!localSqlite && process.env.RIVET_LEGACY_RESTORE_ENABLED === '1') {
+  if (process.env.RIVET_LEGACY_RESTORE_ENABLED === '1') {
     const { startRestoreParticipant } = await import('./legacy-restore-participant.mjs');
     await startRestoreParticipant(settings.storage, disposeManagedRuntimeLibrariesSync);
   }
-  if (!localSqlite) await startManagedRuntimeLibrariesFromSettings(settings.storage);
+  await startManagedRuntimeLibrariesFromSettings(settings.storage);
   let refreshInFlight = false;
   let refreshFailureReported = false;
   const poller = setInterval(() => {
@@ -128,18 +102,10 @@ if (fileFree && executor) {
   };
 }
 
-const shouldBootstrapManagedRuntimeLibraries = !localSqlite && shouldBootstrapManagedRuntimeLibrariesInCurrentProcess();
-
-if (shouldBootstrapManagedRuntimeLibraries) {
-  setupManagedRuntimeLibrariesSync().catch((error) => {
-    console.error('[runtime-libraries] Failed to initialize managed runtime-library sync:', error);
-  });
-}
-
 let runtimeLibrariesSyncDisposed = false;
 
 async function disposeRuntimeLibrariesSyncSafely() {
-  if ((!shouldBootstrapManagedRuntimeLibraries && !replicated) || runtimeLibrariesSyncDisposed) {
+  if (runtimeLibrariesSyncDisposed) {
     return;
   }
 
@@ -152,13 +118,11 @@ async function disposeRuntimeLibrariesSyncSafely() {
 }
 
 process.once('SIGINT', () => {
-  disposeNodeExecutorProxySettingsPolling();
   disposeRemoteSettingsPolling();
   void disposeRuntimeLibrariesSyncSafely();
 });
 
 process.once('SIGTERM', () => {
-  disposeNodeExecutorProxySettingsPolling();
   disposeRemoteSettingsPolling();
   void disposeRuntimeLibrariesSyncSafely();
 });

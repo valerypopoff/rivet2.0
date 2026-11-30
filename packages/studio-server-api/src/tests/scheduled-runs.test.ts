@@ -1,26 +1,30 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { nextOccurrence, latestOccurrence, validateScheduledRun } from '../scheduled-runs/calendar.js';
-import { ScheduledRunStore } from '../scheduled-runs/store.js';
-import { ScheduledRunService } from '../scheduled-runs/service.js';
-import { getActiveScheduledRunCount } from '../scheduled-runs/activity.js';
-import type { ScheduledRunDraft } from '../../../studio-server-shared/scheduled-run-types.js';
+import { test } from 'node:test';
 import type { Pool } from 'pg';
-import { randomUUID } from 'node:crypto';
-import { awaitPreparation } from '../scheduled-runs/cancellation.js';
+import type { ScheduledRunDraft } from '../../../studio-server-shared/scheduled-run-types.js';
 import { assertLocalOperationalSchema } from '../local-metadata/operational-schema.js';
+import { getActiveScheduledRunCount } from '../scheduled-runs/activity.js';
+import { latestOccurrence, nextOccurrence, validateScheduledRun } from '../scheduled-runs/calendar.js';
+import { awaitPreparation } from '../scheduled-runs/cancellation.js';
+import { ScheduledRunService } from '../scheduled-runs/service.js';
+import { ScheduledRunStore } from '../scheduled-runs/store.js';
+import { createLegacyScheduleFixture } from './helpers/legacy-schedule-fixture.js';
 
 const initial = Date.parse('2026-01-01T00:00:00Z');
 
 test('scoped workers partition recurrence and claims before acceptance without starving other scopes', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-scopes-'));
   let now = initial;
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => now);
-  t.after(async () => { await store.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => now);
+  t.after(async () => {
+    await store.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
   const latest = await store.save(draft({ version: 'latest', enabled: true }));
   const published = await store.save(draft({ version: 'published', enabled: true }));
   now = Math.max(latest.nextAt!, published.nextAt!);
@@ -38,18 +42,53 @@ test('scoped workers partition recurrence and claims before acceptance without s
 
 test('schedule admission reserves before claiming and holds its permit through durable outcome', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-permit-'));
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => initial);
-  let capacity = false, released = 0;
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => initial);
+  let capacity = false,
+    released = 0;
   let finish!: () => void;
-  const wait = new Promise<void>((r) => { finish = r; });
+  const wait = new Promise<void>((r) => {
+    finish = r;
+  });
+  const other = await store.save(draft({ enabled: false, version: 'latest' }));
+  const otherOccurrence = await store.runNow(other.id, other.revision);
   const schedule = await store.save(draft({ enabled: false, version: 'published' }));
   const occurrence = await store.runNow(schedule.id, schedule.revision);
-  const service = new ScheduledRunService(store, async (job, owner) => {
-    assert.equal(await store.accept(job.occurrence.id, owner, { graphId: 'g' }), true);
-    await wait;
-    return { status: 'succeeded' };
-  }, () => true, 1, { scope: 'published', acquirePermit: () => capacity ? { release() { released++; } } : undefined });
-  t.after(async () => { finish(); await service.stop(1000); await fs.rm(root, { recursive: true, force: true }); });
+  const execution = {
+    async run() {
+      throw new Error('The scheduler does not invoke graphs itself.');
+    },
+    dispose() {},
+  };
+  const service = new ScheduledRunService(
+    store,
+    async (job, owner, _signal, reservedExecution) => {
+      assert.equal(job.draft.version, 'published');
+      assert.equal(reservedExecution, execution);
+      assert.equal(await store.accept(job.occurrence.id, owner, { graphId: 'g' }), true);
+      await wait;
+      return { status: 'succeeded' };
+    },
+    () => true,
+    1,
+    {
+      scope: 'all',
+      acquirePermit: () =>
+        capacity
+          ? {
+              scope: 'published',
+              execution,
+              release() {
+                released++;
+              },
+            }
+          : undefined,
+    },
+  );
+  t.after(async () => {
+    finish();
+    await service.stop(1000);
+    await fs.rm(root, { recursive: true, force: true });
+  });
   await service.tick();
   assert.equal((await store.list()).history.find((r) => r.id === occurrence.id)?.status, 'queued');
   capacity = true;
@@ -59,11 +98,12 @@ test('schedule admission reserves before claiming and holds its permit through d
   await service.drainAcceptedWork();
   assert.equal(released, 1);
   assert.equal((await store.list()).history.find((r) => r.id === occurrence.id)?.status, 'succeeded');
+  assert.equal((await store.list()).history.find((r) => r.id === otherOccurrence.id)?.status, 'queued');
 });
 
 test('scheduled-run retirement lets accepted work finish without claiming another run or closing its store', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-drain-'));
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => initial);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => initial);
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => {
     finish = resolve;
@@ -111,7 +151,7 @@ test('scheduled-run retirement lets accepted work finish without claiming anothe
 
 test('scheduled retirement includes a claim acknowledged after the retirement request', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-claim-drain-'));
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => initial);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => initial);
   const claim = store.tick.bind(store);
   let releaseClaim!: () => void;
   let releaseRun!: () => void;
@@ -159,7 +199,7 @@ test('scheduled retirement includes a claim acknowledged after the retirement re
 test('the original three-table scheduler upgrades atomically without changing its schedules, history or binding', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-schema-'));
   const file = path.join(root, 's.sqlite');
-  let store = ScheduledRunStore.sqlite(file, () => initial);
+  let store = createLegacyScheduleFixture(file, () => initial);
   t.after(async () => {
     await store.close();
     await fs.rm(root, { recursive: true, force: true });
@@ -183,7 +223,7 @@ test('the original three-table scheduler upgrades atomically without changing it
     exec.call(this, sql);
     if (sql.includes('PRAGMA user_version=1')) throw new Error('Interrupted before schema commit');
   });
-  assert.throws(() => ScheduledRunStore.sqlite(file), /Interrupted before schema commit/);
+  assert.throws(() => createLegacyScheduleFixture(file), /Interrupted before schema commit/);
   failure.mock.restore();
   const rolledBack = new DatabaseSync(file, { readOnly: true });
   assert.equal(rolledBack.prepare('PRAGMA user_version').get()!.user_version, 0);
@@ -193,7 +233,7 @@ test('the original three-table scheduler upgrades atomically without changing it
   );
   rolledBack.close();
 
-  store = ScheduledRunStore.sqlite(file, () => initial);
+  store = createLegacyScheduleFixture(file, () => initial);
   await store.bindInstallation('original');
   assert.deepEqual(await store.list(), before);
   await store.close();
@@ -202,13 +242,13 @@ test('the original three-table scheduler upgrades atomically without changing it
   assert.equal(upgraded.prepare('SELECT COUNT(*) AS count FROM rivet_schedule_requests').get()!.count, 0);
   upgraded.exec('DROP TABLE rivet_schedule_requests');
   upgraded.close();
-  assert.throws(() => ScheduledRunStore.sqlite(file), /missing tables/);
+  assert.throws(() => createLegacyScheduleFixture(file), /missing tables/);
 });
 
 test('unmarked current scheduler databases retain receipts; unknown or incomplete schemas never receive DDL', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-schema-'));
   const file = path.join(root, 's.sqlite');
-  let store = ScheduledRunStore.sqlite(file, () => initial);
+  let store = createLegacyScheduleFixture(file, () => initial);
   t.after(async () => {
     await store.close();
     await fs.rm(root, { recursive: true, force: true });
@@ -219,7 +259,7 @@ test('unmarked current scheduler databases retain receipts; unknown or incomplet
   const unmarked = new DatabaseSync(file);
   unmarked.exec('PRAGMA user_version=0');
   unmarked.close();
-  store = ScheduledRunStore.sqlite(file, () => initial);
+  store = createLegacyScheduleFixture(file, () => initial);
   assert.equal((await store.save(draft({ enabled: false }), undefined, 0, key)).id, saved.id);
   await store.close();
 
@@ -248,7 +288,7 @@ test('unmarked current scheduler databases retain receipts; unknown or incomplet
     const schema = database.prepare('SELECT name,sql FROM sqlite_master ORDER BY name').all();
     const version = database.prepare('PRAGMA user_version').get();
     database.close();
-    assert.throws(() => ScheduledRunStore.sqlite(damaged), expected);
+    assert.throws(() => createLegacyScheduleFixture(damaged), expected);
     const unchanged = new DatabaseSync(damaged, { readOnly: true });
     assert.deepEqual(unchanged.prepare('SELECT name,sql FROM sqlite_master ORDER BY name').all(), schema);
     assert.deepEqual(unchanged.prepare('PRAGMA user_version').get(), version);
@@ -296,7 +336,7 @@ const draft = (overrides: Partial<ScheduledRunDraft> = {}): ScheduledRunDraft =>
 test('active runs remain discoverable and queue retirement retains exactly 1,000 terminal entries', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-history-'));
   const file = path.join(root, 's.sqlite');
-  const store = ScheduledRunStore.sqlite(file, () => initial);
+  const store = createLegacyScheduleFixture(file, () => initial);
   t.after(async () => {
     await store.close();
     await fs.rm(root, { recursive: true, force: true });
@@ -456,7 +496,7 @@ test('calendar preserves elapsed intervals and defines DST, month and once bound
 test('request acknowledgements survive restart, completion and deletion without duplicating actions', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-requests-'));
   const file = path.join(root, 's.sqlite');
-  let store = ScheduledRunStore.sqlite(file, () => initial);
+  let store = createLegacyScheduleFixture(file, () => initial);
   t.after(async () => {
     await store.close();
     await fs.rm(root, { recursive: true, force: true });
@@ -481,7 +521,7 @@ test('request acknowledgements survive restart, completion and deletion without 
   assert.equal((await store.retry(a.id, retryKey)).id, retry.id);
   await store.delete(s.id, s.revision);
   await store.close();
-  store = ScheduledRunStore.sqlite(file, () => initial + 60_000);
+  store = createLegacyScheduleFixture(file, () => initial + 60_000);
   assert.equal((await store.save(draft({ enabled: false }), undefined, 0, createKey)).id, s.id);
   assert.equal((await store.runNow(s.id, s.revision, runKey)).id, a.id);
   assert.equal((await store.list()).schedules.length, 0);
@@ -513,7 +553,7 @@ test('receipt retention protects active work and capacity rejection rolls back t
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-capacity-'));
   const file = path.join(root, 's.sqlite');
   let now = initial;
-  const store = ScheduledRunStore.sqlite(file, () => now);
+  const store = createLegacyScheduleFixture(file, () => now);
   const db = new DatabaseSync(file);
   t.after(async () => {
     db.close();
@@ -550,7 +590,7 @@ test('receipt retention protects active work and capacity rejection rolls back t
 test('shutdown aborts accepted work but does not close storage beneath late recording cleanup', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: initial });
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-stop-'));
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => initial);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => initial);
   let complete!: () => void;
   let signal!: AbortSignal;
   let closed = false;
@@ -652,8 +692,8 @@ test('durable queue handles CAS, competing claims, overlap, cancellation and wor
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedules-')),
     file = path.join(root, 'scheduled-runs.sqlite');
   let now = initial;
-  const a = ScheduledRunStore.sqlite(file, () => now),
-    b = ScheduledRunStore.sqlite(file, () => now);
+  const a = createLegacyScheduleFixture(file, () => now),
+    b = createLegacyScheduleFixture(file, () => now);
   t.after(async () => {
     await a.close();
     await b.close();
@@ -692,7 +732,7 @@ test('catch-up capacity deadlines survive restart and expired queues do not bloc
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-lateness-'));
   const file = path.join(root, 's.sqlite');
   let now = initial;
-  let store = ScheduledRunStore.sqlite(file, () => now);
+  let store = createLegacyScheduleFixture(file, () => now);
   t.after(async () => {
     await store.close();
     await fs.rm(root, { recursive: true, force: true });
@@ -722,7 +762,7 @@ test('catch-up capacity deadlines survive restart and expired queues do not bloc
     await store.runNow(s.id, s.revision);
   }
   await store.close();
-  store = ScheduledRunStore.sqlite(file, () => now);
+  store = createLegacyScheduleFixture(file, () => now);
   now += 900_001;
   const freshSchedule = await store.save(draft({ enabled: false }));
   const fresh = await store.runNow(freshSchedule.id, freshSchedule.revision);
@@ -737,7 +777,7 @@ test('catch-up capacity deadlines survive restart and expired queues do not bloc
 test('busy workers still reconcile due work without claiming beyond their local capacity', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-busy-'));
   let now = initial;
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => now);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => now);
   let complete!: () => void;
   let executions = 0;
   const service = new ScheduledRunService(
@@ -793,7 +833,7 @@ test('busy workers still reconcile due work without claiming beyond their local 
 test('downtime skips or catches up only latest; restoration pauses copied schedules', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedules-'));
   let now = initial;
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => now);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => now);
   t.after(async () => {
     await store.close();
     await fs.rm(root, { recursive: true, force: true });
@@ -813,14 +853,14 @@ test('downtime skips or catches up only latest; restoration pauses copied schedu
   const db = new DatabaseSync(path.join(root, 's.sqlite'));
   db.exec('DROP TABLE rivet_schedule_runs');
   db.close();
-  assert.throws(() => ScheduledRunStore.sqlite(path.join(root, 's.sqlite')), /missing tables/);
+  assert.throws(() => createLegacyScheduleFixture(path.join(root, 's.sqlite')), /missing tables/);
 });
 
 test('maintenance fences preparation; execution failure does not retry automatically', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedules-'));
   let now = initial,
     allowed = false;
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => now);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => now);
   const service = new ScheduledRunService(
     store,
     async (job, owner) => {
@@ -853,7 +893,7 @@ test('outcome commit failure cannot relabel successful execution or cause an aut
   let now = initial,
     executions = 0,
     commits = 0;
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => now);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => now);
   const finish = store.finish.bind(store);
   store.finish = async (...args) => {
     if (++commits === 1) throw new Error('Fixture outcome storage failure');
@@ -884,7 +924,7 @@ test('outcome commit failure cannot relabel successful execution or cause an aut
 
 test('scheduled retirement retains the store and activity through an outstanding terminal heartbeat', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-retire-heartbeat-'));
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => initial);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => initial);
   let finishRun!: () => void, finishHeartbeat!: (valid: boolean) => void;
   const run = new Promise<void>((resolve) => {
     finishRun = resolve;
@@ -925,7 +965,7 @@ test('scheduled retirement retains the store and activity through an outstanding
 
 test('a lost scheduled ownership acknowledgement cannot report a successfully drained owner', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-retire-ownership-'));
-  const store = ScheduledRunStore.sqlite(path.join(root, 's.sqlite'), () => initial);
+  const store = createLegacyScheduleFixture(path.join(root, 's.sqlite'), () => initial);
   let executed = 0;
   t.mock.method(store, 'finish', async () => false);
   const service = new ScheduledRunService(store, async () => {

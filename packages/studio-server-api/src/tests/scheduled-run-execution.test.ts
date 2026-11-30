@@ -1,28 +1,30 @@
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import express, { type ErrorRequestHandler } from 'express';
-import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import type { AddressInfo } from 'node:net';
-import { ScheduledRunStore } from '../scheduled-runs/store.js';
-import { projectBundleFixture } from './helpers/project-bundle-fixture.js';
-import { getActiveScheduledRunCount } from '../scheduled-runs/activity.js';
-import { withAsyncDeadline } from './helpers/workflow-async-process.js';
-import { ExecutionSession } from '../routes/workflows/execution-session.js';
 import {
-  ExecutionRecorder,
-  NodeDatasetProvider,
   CodeNodeImpl,
+  ExecutionRecorder,
   GraphOutputNodeImpl,
+  NodeDatasetProvider,
   serializeProject,
 } from '@valerypopoff/rivet2-node';
+import express, { type ErrorRequestHandler } from 'express';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Pool } from 'pg';
+import { ExecutionSession } from '../routes/workflows/execution-session.js';
+import { remapBundleProject } from '../routes/workflows/remap-bundle-project.js';
+import { getManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
+import { getActiveScheduledRunCount } from '../scheduled-runs/activity.js';
+import { ScheduledRunStore } from '../scheduled-runs/store.js';
+import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
+import { projectBundleFixture } from './helpers/project-bundle-fixture.js';
+import { withAsyncDeadline } from './helpers/workflow-async-process.js';
 
 test('scheduled root uses real cross-project execution and root/child recording wiring', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-scheduled-execution-'));
   const keys = [
     'RIVET_WORKSPACE_ROOT',
     'RIVET_WORKFLOWS_ROOT',
@@ -36,25 +38,44 @@ test('scheduled root uses real cross-project execution and root/child recording 
     'RIVET_KEY',
   ];
   const previous = keys.map((k) => process.env[k]);
+  const suite = await createManagedWorkflowSuiteHarness();
+  const root = suite.tempRoot;
   delete process.env.RIVET_LOCAL_METADATA_CONTROL_ROOT;
   process.env.RIVET_KEY = 'scheduled-http-fixture-only';
   process.env.RIVET_WORKSPACE_ROOT = root;
   process.env.RIVET_WORKFLOWS_ROOT = path.join(root, 'workflows');
   process.env.RIVET_APP_DATA_ROOT = path.join(root, 'app-data');
-  process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = path.join(root, 'recordings');
-  process.env.RIVET_RUNTIME_LIBRARIES_ROOT = path.join(root, 'libraries');
-  process.env.RIVET_STORAGE_MODE = 'filesystem';
+  process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = suite.recordingsRoot;
+  process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
   process.env.RIVET_RECORDINGS_ENABLED = 'true';
   process.env.RIVET_RECORDINGS_DATASET_MODE = 'none';
-  for (const dir of ['workflows', 'app-data', 'recordings', 'libraries']) await fs.mkdir(path.join(root, dir));
+  await suite.initialize();
   const fixture = projectBundleFixture();
-  await fs.writeFile(path.join(root, 'workflows', 'root.rivet-project'), fixture.root.projectContents);
-  await fs.writeFile(path.join(root, 'workflows', 'child.rivet-project'), fixture.child.projectContents);
   const storage = await import('../routes/workflows/storage-backend.js');
-  const recordings = await import('../routes/workflows/recordings.js');
+  const recordings = await import('../routes/workflows/recording-persistence.js');
+  const parent = await storage.createWorkflowProjectItemWithBackend('', 'root');
+  const child = await storage.createWorkflowProjectItemWithBackend('', 'child');
+  const ids = new Map([
+    [fixture.root.project.metadata.id, parent.projectMetadataId! as typeof fixture.root.project.metadata.id],
+    [fixture.child.project.metadata.id, child.projectMetadataId! as typeof fixture.child.project.metadata.id],
+  ]);
+  for (const [source, target] of [
+    [fixture.root, parent],
+    [fixture.child, child],
+  ] as const) {
+    remapBundleProject(source.project, ids);
+    source.projectContents = serializeProject(source.project) as string;
+    await storage.saveHostedProject({
+      projectPath: target.absolutePath,
+      contents: source.projectContents,
+      datasetsContents: null,
+    });
+  }
   const { runScheduledGraph } = await import('../scheduled-runs/runner.js');
   const runtime = await import('../scheduled-runs/runtime.js');
-  const store = ScheduledRunStore.sqlite(path.join(root, 'schedules.sqlite'));
+  const store = ScheduledRunStore.postgres(
+    new Pool({ connectionString: getManagedWorkflowStorageConfig().databaseUrl }),
+  );
   try {
     await storage.initializeWorkflowStorage();
     const schedule = await store.save({
@@ -201,7 +222,7 @@ test('scheduled root uses real cross-project execution and root/child recording 
         inputId: 'value' as never,
       },
     ];
-    const rootPath = path.join(root, 'workflows', 'root.rivet-project');
+    const rootPath = parent.absolutePath;
     await storage.saveHostedProject({
       projectPath: rootPath,
       contents: serializeProject(warningProject) as string,
@@ -354,10 +375,6 @@ test('scheduled root uses real cross-project execution and root/child recording 
         await responseSettled;
         await fs.writeFile(marker, JSON.stringify({ version: 1, enteredAt: new Date().toISOString() }));
         assert.ok(getActiveScheduledRunCount() >= 1);
-        const { localStorageDrainSnapshot } = await import('../vm-migration-service.js');
-        const drain = await localStorageDrainSnapshot();
-        assert.equal(drain.ready, false);
-        assert.ok(drain.blockers.includes('Scheduled runs'));
         assert.equal(
           (
             await fetch(`${base}/${saved.id}/run`, {
@@ -389,8 +406,7 @@ test('scheduled root uses real cross-project execution and root/child recording 
   } finally {
     await runtime.stopScheduledRuns(0);
     await store.close();
-    await storage.disposeWorkflowStorage();
-    await recordings.resetWorkflowRecordingStorageForTests();
+    await suite.cleanupWorkflowSuite();
     for (let i = 0; i < keys.length; i++) {
       if (previous[i] === undefined) delete process.env[keys[i]!];
       else process.env[keys[i]!] = previous[i];

@@ -1,4 +1,5 @@
 import type { ChartNode } from './NodeBase.js';
+import type { NodeGraph } from './NodeGraph.js';
 import type { NodePrefabId, Project } from './Project.js';
 
 export const NODE_PREFAB_INSTANCE_TYPE = 'nodePrefabInstance';
@@ -16,6 +17,59 @@ const BLOCKED_NODE_PREFAB_SOURCE_TYPES = new Set([
   'referencedGraphAlias',
   NODE_PREFAB_INSTANCE_TYPE,
 ]);
+
+export type NodePrefabIntegrityIssue = {
+  code: 'missing-library-id' | 'missing-library-definition' | 'invalid-library-definition';
+  nodeId: string;
+  prefabId?: string;
+};
+
+/** Authoring/publication inspection only; ordinary execution keeps its existing resolver. */
+export function inspectNodePrefabInstance(
+  project: Pick<Project, 'nodePrefabs'>,
+  node: ChartNode,
+): NodePrefabIntegrityIssue | undefined {
+  if (!isNodePrefabInstanceNode(node)) return undefined;
+  const prefabId = getNodePrefabInstancePrefabId(node);
+  if (!prefabId) return { code: 'missing-library-id', nodeId: node.id };
+  const definition = Object.hasOwn(project.nodePrefabs ?? {}, prefabId) ? project.nodePrefabs?.[prefabId] : undefined;
+  if (!definition) return { code: 'missing-library-definition', nodeId: node.id, prefabId };
+  const source = definition.sourceNode;
+  if (
+    definition.id !== prefabId ||
+    !source ||
+    typeof source !== 'object' ||
+    typeof source.id !== 'string' ||
+    !source.id ||
+    typeof source.type !== 'string' ||
+    !source.type ||
+    !canUseNodeAsPrefabSource(source) ||
+    !source.visualData ||
+    typeof source.visualData !== 'object' ||
+    Array.isArray(source.visualData)
+  )
+    return { code: 'invalid-library-definition', nodeId: node.id, prefabId };
+  return undefined;
+}
+
+export function assertGraphLibraryDefinitions(project: Pick<Project, 'nodePrefabs'>, graph: NodeGraph): void {
+  for (const node of graph.nodes) {
+    const issue = inspectNodePrefabInstance(project, node);
+    if (issue)
+      throw new Error(
+        `Library node ${issue.prefabId ?? '(no definition selected)'} is unavailable at ${graph.metadata?.name ?? graph.metadata?.id ?? 'graph'} / ${node.title || node.id} (${node.id}).`,
+      );
+  }
+}
+
+/** Portable graph files have no project library; copy effective nodes without mutating their owner. */
+export function materializeGraphLibraryNodes(project: Project, graph: NodeGraph): NodeGraph {
+  assertGraphLibraryDefinitions(project, graph);
+  return {
+    ...structuredClone(graph),
+    nodes: graph.nodes.map((node) => structuredClone(resolveNodePrefabInstance(project, node))),
+  };
+}
 
 export function isNodePrefabInstanceNode(node: ChartNode | undefined): node is NodePrefabInstanceNode {
   return node?.type === NODE_PREFAB_INSTANCE_TYPE;

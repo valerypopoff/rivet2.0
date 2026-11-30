@@ -216,6 +216,21 @@ describe('workspaceTransitions', () => {
     });
   });
 
+  void test('returning from the node library restores the same graph viewport; reselecting a graph still centers it', () => {
+    const graph = makeGraph('current', 'Current', [{ id: 'n-1' } as any]);
+    const options = {
+      currentGraph: graph,
+      graphToLoad: graph,
+      lastSavedPositions: { current: { x: 270, y: 230, zoom: 1 } } as Record<GraphId, any>,
+      previousNavigationStack: { stack: [], index: 0 },
+    };
+    assert.deepEqual(createGraphSwitchTransition(options).viewport, { type: 'center' });
+    assert.deepEqual(createGraphSwitchTransition({ ...options, restoreSavedViewport: true }).viewport, {
+      type: 'saved',
+      position: { x: 270, y: 230, zoom: 1 },
+    });
+  });
+
   test('mergeCurrentGraphIntoProject replaces the current graph in project state', () => {
     const oldGraph = makeGraph('g-1', 'Old');
     const newGraph = makeGraph('g-1', 'New');
@@ -351,5 +366,4 @@ describe('workspaceTransitions', () => {
     assert.equal(shouldPersistProjectBeforeLoad({ currentProjectHasOpenTab: true, project }), true);
     assert.equal(shouldPersistProjectBeforeLoad({ currentProjectHasOpenTab: false, project }), false);
   });
-
 });

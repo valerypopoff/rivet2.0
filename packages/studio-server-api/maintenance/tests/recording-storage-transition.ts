@@ -48,7 +48,11 @@ function contains(error: unknown, pattern: RegExp): boolean {
 }
 
 /** Runs inside the recording-durability lane's database; no new fixture services. */
-export async function verifyRecordingStorageTransition(pool: Pool, storage: ManagedWorkflowStorageConfig) {
+export async function verifyRecordingStorageTransition(
+  pool: Pool,
+  storage: ManagedWorkflowStorageConfig,
+  secret: string,
+) {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-recording-transition-')));
   const identity = {
     context: 'fixture-context',
@@ -56,7 +60,6 @@ export async function verifyRecordingStorageTransition(pool: Pool, storage: Mana
     release: 'rivet',
     namespaceUid: 'fixture-namespace-uid',
   };
-  const secret = 'recording-transition-owned-fixture-key';
   const key = deploymentStorageSettingsRepository.descriptor.key;
   const settings = new PostgresAppSettingsBackend({
     poolConfig: getManagedDbPoolConfig(storage),
@@ -64,7 +67,6 @@ export async function verifyRecordingStorageTransition(pool: Pool, storage: Mana
   });
   const disposers: Array<() => unknown> = [];
   const failures: unknown[] = [];
-  let inserted = false;
   const configuration: RecordingTransitionConfiguration = {
     protocol: 1,
     identity,
@@ -80,24 +82,11 @@ export async function verifyRecordingStorageTransition(pool: Pool, storage: Mana
   const input = { identity, configuration, interrupts: new EventEmitter() };
   try {
     await settings.initialize();
-    assert.equal((await pool.query('SELECT 1 FROM app_settings WHERE setting_key=$1', [key])).rowCount, 0);
-    const storedSettings = {
-      version: 1,
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseSslMode: storage.databaseSslMode,
-      databaseConnectionString: storage.databaseUrl,
-      objectStorageBucket: storage.objectStorageBucket,
-      objectStorageEndpoint: storage.objectStorageEndpoint,
-      objectStorageRegion: storage.objectStorageRegion,
-      objectStoragePrefix: storage.objectStoragePrefix,
-      objectStorageForcePathStyle: storage.objectStorageForcePathStyle,
-      storageAccessKeyId: storage.objectStorageAccessKeyId,
-      storageAccessKey: storage.objectStorageSecretAccessKey,
-    };
-    const initial = await settings.write({ key, expectedRevision: null, schemaVersion: 1, value: storedSettings });
-    assert.ok(initial);
-    inserted = true;
+    const settingsRow = await settings.read(key);
+    assert.ok(settingsRow, 'The fixture API and transition operator must share their encrypted settings.');
+    assert.equal(settingsRow.value.databaseConnectionString, storage.databaseUrl);
+    const storedSettings = settingsRow.value;
+    const initial = settingsRow;
     const overridden = new URL(storage.databaseUrl);
     overridden.searchParams.set('host', overridden.hostname);
     const changed = await settings.write({
@@ -596,9 +585,6 @@ if(process.argv.includes('--ignore-stop')) process.stdin.resume();`,
     for (const dispose of [
       ...disposers.reverse(),
       () => settings.dispose(),
-      async () => {
-        if (inserted) await pool.query('DELETE FROM app_settings WHERE setting_key=$1', [key]);
-      },
       () => fs.rm(directory, { recursive: true, force: true }),
     ]) {
       try {

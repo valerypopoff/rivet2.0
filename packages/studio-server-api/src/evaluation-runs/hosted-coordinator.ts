@@ -61,6 +61,10 @@ export type HostedEvaluationGraphRunner = (
     contextValues: Record<string, PortableJson>;
   },
 ) => ReturnType<EvaluationGraphRunner>;
+export type HostedEvaluationExecutionReservation = {
+  runGraph: HostedEvaluationGraphRunner;
+  release(): void;
+};
 
 export type HostedEvaluationCoordinatorStatus = {
   enabled: boolean;
@@ -88,6 +92,7 @@ export class HostedEvaluationCoordinator {
   readonly #active = new Map<Promise<void>, ActiveHostedJob>();
   readonly #config: HostedEvaluationsCoordinatorConfig;
   readonly #graphRunner: HostedEvaluationGraphRunner;
+  readonly #acquireExecution?: () => HostedEvaluationExecutionReservation | undefined;
   readonly #runStore: PostgresRivetEvaluationStore;
   readonly #workerId = `evaluation-worker:${process.env.HOSTNAME?.trim() || 'local'}:${process.pid}:${randomUUID()}`;
   #loopPromise: Promise<void> | undefined;
@@ -102,10 +107,12 @@ export class HostedEvaluationCoordinator {
     runStore: PostgresRivetEvaluationStore;
     config: HostedEvaluationsCoordinatorConfig;
     runGraph: HostedEvaluationGraphRunner;
+    acquireExecution?: () => HostedEvaluationExecutionReservation | undefined;
   }) {
     this.#runStore = input.runStore;
     this.#config = input.config;
     this.#graphRunner = input.runGraph;
+    this.#acquireExecution = input.acquireExecution;
     this.#jobs = new HostedEvaluationJobStore({
       pool: input.pool,
       runStore: input.runStore,
@@ -289,14 +296,29 @@ export class HostedEvaluationCoordinator {
         void this.#refreshMetrics();
         await this.#jobs.recoverExpiredLeases();
         while (!this.#stopping && !this.#retiring && this.#active.size < this.#config.workerConcurrency) {
-          const claim = await this.#jobs.claimNext();
-          if (!claim) break;
+          const execution = this.#acquireExecution?.();
+          if (this.#acquireExecution && !execution) break;
+          let claim: Awaited<ReturnType<HostedEvaluationJobStore['claimNext']>>;
+          try {
+            claim = await this.#jobs.claimNext();
+          } catch (error) {
+            execution?.release();
+            throw error;
+          }
+          if (!claim) {
+            execution?.release();
+            break;
+          }
           if (this.#stopping || this.#retiring) {
-            await this.#jobs.releaseUnacceptedClaim(claim.job);
+            try {
+              await this.#jobs.releaseUnacceptedClaim(claim.job);
+            } finally {
+              execution?.release();
+            }
             break;
           }
           const controller = new AbortController();
-          const task: Promise<void> = this.#executeClaim(claim, controller)
+          const task: Promise<void> = this.#executeClaim(claim, controller, execution?.runGraph ?? this.#graphRunner)
             .catch((error) => {
               // Includes acceptance and failure-reporting awaits outside execution's try.
               // Never let a lost acknowledgement become a successful empty drain.
@@ -304,6 +326,11 @@ export class HostedEvaluationCoordinator {
               console.error('[hosted-evaluations] Worker ownership failed:', error);
             })
             .finally(() => {
+              try {
+                execution?.release();
+              } catch {
+                this.#retirementFailure ??= new Error('Hosted Evaluation execution capacity release is unconfirmed.');
+              }
               this.#active.delete(task);
               void this.#refreshMetrics();
               this.#notify();
@@ -346,7 +373,11 @@ export class HostedEvaluationCoordinator {
     }
   }
 
-  async #executeClaim(claim: { run: HostedRunRow; job: HostedJobRow }, controller: AbortController): Promise<void> {
+  async #executeClaim(
+    claim: { run: HostedRunRow; job: HostedJobRow },
+    controller: AbortController,
+    runGraph: HostedEvaluationGraphRunner,
+  ): Promise<void> {
     if (!(await this.#jobs.accept(claim.job))) return;
     let heartbeatWork: Promise<void> | undefined;
     const heartbeat = setInterval(
@@ -397,7 +428,7 @@ export class HostedEvaluationCoordinator {
         trialId: claim.job.job_id,
         signal: controller.signal,
         runGraph: (input) =>
-          this.#graphRunner({
+          runGraph({
             ...input,
             projectPath: snapshot.projectPath,
             ...(snapshot.datasetsContents === undefined ? {} : { datasetsContents: snapshot.datasetsContents }),

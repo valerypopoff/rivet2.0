@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { graphState } from '../state/graph.js';
-import { projectMetadataState, savedGraphsState } from '../state/savedGraphs.js';
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
+import { graphState, isReadOnlyGraphState } from '../state/graph.js';
+import { projectMetadataState, savedGraphsState, projectState, replaceProjectGraphs } from '../state/savedGraphs.js';
 import { useDeleteGraphs } from './useDeleteGraph.js';
 import { useLoadGraph } from './useLoadGraph.js';
 import { useDuplicateGraph } from './useDuplicateGraph.js';
@@ -11,7 +11,11 @@ import { useStableCallback } from './useStableCallback.js';
 import { expandedFoldersState } from '../state/ui';
 import { toast } from 'react-toastify';
 import { clipboardState } from '../state/clipboard.js';
-import { buildPastedGraphs, copyFolderToClipboard, copyGraphToClipboard } from '../domain/graphEditing/graphClipboardActions.js';
+import {
+  prepareGraphPaste,
+  copyFolderToClipboard,
+  copyGraphToClipboard,
+} from '../domain/graphEditing/graphClipboardActions.js';
 import { useFuseSearch } from './useFuseSearch';
 import {
   buildUniqueNewFolderPath,
@@ -24,6 +28,7 @@ import {
 } from '../domain/graphEditing/graphListActions.js';
 
 export function useGraphOperations() {
+  const store = useStore();
   const projectMetadata = useAtomValue(projectMetadataState);
   const setProjectMetadata = useSetAtom(projectMetadataState);
   const [savedGraphs, setSavedGraphs] = useAtom(savedGraphsState);
@@ -47,7 +52,10 @@ export function useGraphOperations() {
   // Track folders on deletion or creation, so that empty folders aren't automatically deleted.
   const [folderNames, setFolderNames] = useState<string[]>([]);
 
-  const folderedGraphs = useMemo(() => createFolderedGraphs(filteredGraphs, folderNames), [filteredGraphs, folderNames]);
+  const folderedGraphs = useMemo(
+    () => createFolderedGraphs(filteredGraphs, folderNames),
+    [filteredGraphs, folderNames],
+  );
   const allFolderedGraphs = useMemo(() => createFolderedGraphs(savedGraphs, folderNames), [savedGraphs, folderNames]);
   const allFolderPaths = useMemo(() => preserveFolderNames(allFolderedGraphs), [allFolderedGraphs]);
 
@@ -57,27 +65,50 @@ export function useGraphOperations() {
   const importGraph = useImportGraph();
 
   const copyGraph = useStableCallback((savedGraph: NodeGraph) => {
-    const copied = copyGraphToClipboard(savedGraph, graph);
-    if (copied) setClipboard(copied);
+    try {
+      const copied = copyGraphToClipboard(savedGraph, store.get(graphState), store.get(projectState));
+      if (copied) setClipboard(copied);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not copy graph');
+    }
   });
 
   const copyFolder = useStableCallback((folderPath: string) => {
-    const copied = copyFolderToClipboard(folderPath, savedGraphs, graph);
-    if (copied) setClipboard(copied);
+    try {
+      const copied = copyFolderToClipboard(
+        folderPath,
+        store.get(savedGraphsState),
+        store.get(graphState),
+        store.get(projectState),
+      );
+      if (copied) setClipboard(copied);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not copy folder');
+    }
   });
 
   const pasteGraphs = useStableCallback((destinationFolderPath?: string) => {
-    if (clipboard?.type !== 'graphs') return;
-
-    setSavedGraphs((prev) => [
-      ...prev,
-      ...buildPastedGraphs({
+    if (clipboard?.type !== 'graphs' || store.get(isReadOnlyGraphState)) return;
+    try {
+      const project = store.get(projectState);
+      const prepared = prepareGraphPaste({
         clipboard,
+        project,
         destinationFolderPath,
-        destinationGraphs: prev,
+        destinationGraphs: Object.values(project.graphs),
         destinationFolderPaths: allFolderPaths,
-      }),
-    ]);
+      });
+      const graphs = {
+        ...project.graphs,
+        ...Object.fromEntries(prepared.graphs.map((item) => [item.metadata!.id!, item])),
+      };
+      store.set(
+        projectState,
+        replaceProjectGraphs({ ...project, nodePrefabs: prepared.nodePrefabs }, graphs, project.metadata.mainGraphId),
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not paste graphs');
+    }
   });
 
   const setExpandedFolders = useSetAtom(expandedFoldersState);
@@ -143,7 +174,10 @@ export function useGraphOperations() {
   const handleDeleteFolder = useStableCallback((folderName: string) => {
     const nextSavedGraphs = deleteFolderGraphs(savedGraphs, folderName);
     const deletedGraphIds = savedGraphs
-      .filter((savedGraph) => !nextSavedGraphs.some((nextSavedGraph) => nextSavedGraph.metadata?.id === savedGraph.metadata?.id))
+      .filter(
+        (savedGraph) =>
+          !nextSavedGraphs.some((nextSavedGraph) => nextSavedGraph.metadata?.id === savedGraph.metadata?.id),
+      )
       .map((savedGraph) => savedGraph.metadata?.id)
       .filter((id): id is NonNullable<typeof id> => id != null);
     const deletion = deleteGraphs(deletedGraphIds);

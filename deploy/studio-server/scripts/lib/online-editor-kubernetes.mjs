@@ -148,13 +148,21 @@ export function onlineEditorTemplates(source, backend) {
   const bootstrap = structuredClone(final);
   const name = backend.metadata.name;
   const container = backendContainer(bootstrap);
-  assert.deepEqual(container.command, ['node', '/opt/rivet/backend-supervisor.mjs']);
+  const legacyCommand = ['node', '/opt/rivet/backend-supervisor.mjs'];
+  const reapingCommand = ['/sbin/tini', '-s', '--', ...legacyCommand];
+  // Older immutable releases lack tini. Preserve the exact admitted launcher
+  // during adoption; never remove a new release's process-tree reaper.
+  assert.ok(
+    isDeepStrictEqual(container.command, legacyCommand) || isDeepStrictEqual(container.command, reapingCommand),
+    'Online editor adoption requires a known backend launcher',
+  );
+  const launch = container.command.join(' ');
   assert.ok(!container.args && !container.env.some((entry) => entry.name === fence));
   assert.match(name, /^[a-z0-9-]+$/);
   container.command = ['/bin/sh', '-ec'];
   container.args = [
     `case "$RIVET_POD_NAME" in ${name}-0) export RIVET_HA_CONTROL_PLANE_MODE=singleton ;; ${name}-1) ;; *) exit 1 ;; esac
-exec node /opt/rivet/backend-supervisor.mjs`,
+exec ${launch}`,
   ];
   const fenced = structuredClone(bootstrap);
   backendContainer(fenced).env.push({ name: fence, value: `${name}-0` });

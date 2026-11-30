@@ -575,6 +575,19 @@ assert.equal(
   findStep(studioJobs['api-tests'], 'Run API test shard', 'API tests').env?.RIVET_API_TEST_RUNTIME,
   'prebuilt',
 );
+assert.equal(
+  findStep(studioJobs['editor-regression'], 'Run hosted editor regressions', 'Editor regressions').env
+    ?.RIVET_API_TEST_RUNTIME,
+  'prebuilt',
+);
+assert.equal(
+  findStep(
+    studioJobs['deployment-contracts'],
+    'Verify async endpoint completion with managed storage',
+    'Managed contracts',
+  ).env?.RIVET_API_TEST_RUNTIME,
+  'prebuilt',
+);
 assert.deepEqual(asArray(studioJobs['build-studio-server'].needs), ['changes', 'source-contracts']);
 assert.deepEqual(asArray(studioJobs['api-tests'].needs), ['changes', 'build-studio-server']);
 assert.deepEqual(asArray(studioJobs['web-tests'].needs), ['changes', 'build-studio-server']);
@@ -786,7 +799,10 @@ for (const jobName of ['api-tests', 'web-tests', 'editor-regression', 'deploymen
     'Verify restored compiled workspace dependencies',
     `${jobName} job`,
   );
-  assert.equal(restoredStudioArtifactVerification.run, 'yarn check:compiled-workspace-exports');
+  assert.equal(
+    restoredStudioArtifactVerification.run.trim(),
+    'node deploy/studio-server/scripts/build-execution-owner.mjs --restore\nyarn check:compiled-workspace-exports',
+  );
   assert.ok(
     studioJobs[jobName].steps.indexOf(compiledStudioArtifactDownload) <
       studioJobs[jobName].steps.indexOf(restoredStudioArtifactVerification),
@@ -976,10 +992,14 @@ assert.equal(
   imageJobs['fast-container-smoke'].env.STUDIO_SERVER_CANDIDATE_MANIFEST,
   'artifacts/studio-server-release-manifest/candidate-release-manifest.json',
 );
-for (const [id, before] of [
-  ['fast-container-smoke', 'Exercise Candidate Image Set'],
-  ['managed-kubernetes-release-gate', 'Create Disposable Kind Cluster'],
-]) {
+// Candidate smoke uses HTTP/WebSockets; its old browser consumer was the retired SQLite rehearsal.
+assert.equal(imageJobs['fast-container-smoke'].container, undefined, 'Candidate smoke needs host Docker access.');
+assert.equal(
+  imageJobs['fast-container-smoke'].steps.some((step) => step.id === 'browser-runtime'),
+  false,
+  'Do not provision an unused browser runtime for the HTTP/WebSocket image smoke.',
+);
+for (const [id, before] of [['managed-kubernetes-release-gate', 'Create Disposable Kind Cluster']]) {
   const job = id === 'managed-kubernetes-release-gate' ? haScenario : imageJobs[id];
   for (const key of [
     'RIVET_CI_BROWSER_IMAGE',

@@ -207,7 +207,10 @@ test('maintenance chart keeps validation reachable without admitting work, and g
     'autoscaling.backend.enabled=false',
   ]);
   const resources = deploymentYaml.parseAllDocuments(rendered).map((document) => document.toJS());
-  assert.equal(resources.some(resource => resource.kind === 'HorizontalPodAutoscaler'), false);
+  assert.equal(
+    resources.some((resource) => resource.kind === 'HorizontalPodAutoscaler'),
+    false,
+  );
   const workloads = resources.filter((resource) => ['Deployment', 'StatefulSet'].includes(resource.kind));
   for (const workload of workloads) {
     const env = workload.spec!.template!.spec.containers.find(
@@ -400,7 +403,10 @@ test('rendered chart keeps control-plane and execution-plane API env contracts d
   );
   assert.match(renderedChart, /name: backend-health\s*\n\s*containerPort: 21890/);
   assert.match(renderedChart, /name: RIVET_BACKEND_EXECUTOR_PORT\s*\n\s*value: "21889"/);
-  assert.match(renderedChart, /command:\s*\["node", "\/opt\/rivet\/backend-supervisor\.mjs"\]/);
+  assert.match(
+    backendWorkload,
+    /command:\s*\["\/sbin\/tini", "-s", "--", "node", "\/opt\/rivet\/backend-supervisor\.mjs"\]/,
+  );
   assert.match(
     renderedChart,
     /name: RIVET_EXECUTOR_RUNTIME_CONFIG_URL\s*\n\s*value: "http:\/\/127\.0\.0\.1:8080\/internal\/executor-runtime-config"/,
@@ -1215,12 +1221,20 @@ test('chart validation keeps the default singleton and explicitly guarded HA bou
   assert.ok(!backend.spec!.template!.spec.volumes.some((v) => v.name === 'legacy-restore'));
   assert.equal(owners.filter((d) => d.spec!.template!.spec.volumes.some((v) => v.name === 'legacy-restore')).length, 1);
   const guarded = await renderLocalKubernetesChartWithOverrides([
-    'ha.enabled=true', 'replicaCount.backend=2', 'postgres.maxConnections=250',
+    'ha.enabled=true',
+    'replicaCount.backend=2',
+    'postgres.maxConnections=250',
     ...owners.map((owner, index) => `ha.rolloutResourceVersions.${owner.metadata!.name}=${index + 100}`),
   ]);
-  const guardedOwners = deploymentYaml.parseAllDocuments(guarded).map(d => d.toJS()).filter(d => d.kind === 'StatefulSet');
+  const guardedOwners = deploymentYaml
+    .parseAllDocuments(guarded)
+    .map((d) => d.toJS())
+    .filter((d) => d.kind === 'StatefulSet');
   for (const [index, owner] of owners.entries())
-    assert.equal(guardedOwners.find(d => d.metadata?.name === owner.metadata!.name)?.metadata?.resourceVersion, String(index + 100));
+    assert.equal(
+      guardedOwners.find((d) => d.metadata?.name === owner.metadata!.name)?.metadata?.resourceVersion,
+      String(index + 100),
+    );
 });
 
 test('chart budgets PostgreSQL connections against the maximum execution replica count', async () => {

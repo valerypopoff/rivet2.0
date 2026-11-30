@@ -13,7 +13,9 @@ import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useIOProvider } from '../providers/ProvidersContext.js';
 import { type NativeWindowHandle } from '../utils/platform/core.js';
 import { getCurrentWindowHandle } from '../utils/platform/window.js';
-import { openedProjectsSortedIdsState } from '../state/savedGraphs.js';
+import { openedProjectsSortedIdsState, projectState } from '../state/savedGraphs.js';
+import { materializeGraphLibraryNodes } from '@valerypopoff/rivet2-core';
+import { toast } from 'react-toastify';
 import { selectedOpeningProjectTabIdState } from '../state/openingProjectTabs.js';
 import {
   isProjectWorkspaceSelected,
@@ -88,6 +90,7 @@ export function useMenuCommands(
   const hostUiConfig = useRivetAppHostUiConfig();
   const ioProvider = useIOProvider();
   const [graphData] = useAtom(graphState);
+  const project = useAtomValue(projectState);
   const openOverlay = useAtomValue(overlayOpenState);
   const openedProjectIds = useAtomValue(openedProjectsSortedIdsState);
   const selectedOpeningProjectTabId = useAtomValue(selectedOpeningProjectTabIdState);
@@ -147,7 +150,15 @@ export function useMenuCommands(
           saveProjectAs();
         })
         .with('export_graph', () => {
-          ioProvider.saveGraphData(graphData);
+          try {
+            const portable = materializeGraphLibraryNodes(project, graphData);
+            void ioProvider.saveGraphData(portable).catch((error) => {
+              if (error instanceof DOMException && error.name === 'AbortError') return;
+              toast.error(error instanceof Error ? error.message : 'Could not export graph');
+            });
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not export graph');
+          }
         })
         .with('import_graph', () => {
           importGraph();
@@ -184,6 +195,7 @@ export function useMenuCommands(
     loadProject,
     setSettingsOpen,
     graphData,
+    project,
     onRunGraph,
     ioProvider,
     loadRecording,

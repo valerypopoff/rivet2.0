@@ -1,7 +1,7 @@
 import type { DataValue, GraphId, Project, UiGraph } from '@valerypopoff/rivet2-node';
 import type { ExecutionSessionResult } from '../../routes/workflows/execution-session.js';
 
-/** Local Gate A protocol. It is deliberately not a serving configuration/API. */
+/** Local isolation-probe protocol. It is deliberately not a serving configuration/API. */
 export type PrototypeDefinition = {
   project: Project;
   projectPath: string;
@@ -10,6 +10,12 @@ export type PrototypeDefinition = {
 };
 
 export type PrototypeRequest = {
+  /** Real-route pilot only: use this request's resolved revision and the real
+   * managed-library preparation. Never a production execution switch. */
+  endpoint?: {
+    definition: PrototypeDefinition;
+    recorderOptions: { includePartialOutputs?: boolean; includeTrace?: boolean };
+  };
   /** Exclusive external request bytes, never a buffer backing shared graph data. */
   inputJson?: ArrayBuffer;
   inputs?: Record<string, DataValue>;

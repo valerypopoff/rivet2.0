@@ -149,7 +149,7 @@ export const WorkflowPublishedVersionHistoryPanel: FC<WorkflowPublishedVersionHi
       .catch((err: any) => {
         if (!cancelled) {
           setReview(null);
-          setError(err.message || 'Failed to load published revision history');
+          setError(err.message || 'Failed to load published endpoint revision history');
         }
       })
       .finally(() => {
@@ -546,7 +546,7 @@ export const WorkflowPublishedVersionHistoryPanel: FC<WorkflowPublishedVersionHi
             ))}
           </div>
           {shouldShowPagination ? (
-            <div className="published-version-history-pagination" aria-label="Published revision history pages">
+            <div className="published-version-history-pagination" aria-label="Published endpoint revision history pages">
               <button
                 type="button"
                 className="published-version-history-page-button"

@@ -6,11 +6,13 @@ import test from 'node:test';
 
 import * as tar from 'tar';
 
-import { ManagedRuntimeLibrariesLocalCache } from '../runtime-libraries/managed/local-cache.js';
-import { readManifest } from '../runtime-libraries/manifest.js';
-import { selectRuntimeLibrarySource } from '@valerypopoff/rivet-studio-server-bootstrap/runtime-release-cache';
-import type { ManagedRuntimeLibrariesConfig } from '../runtime-libraries/config.js';
+import {
+  readRuntimeCacheManifest,
+  selectRuntimeLibrarySource,
+} from '@valerypopoff/rivet-studio-server-bootstrap/runtime-release-cache';
 import { createRequire } from 'node:module';
+import type { ManagedRuntimeLibrariesConfig } from '../runtime-libraries/config.js';
+import { ManagedRuntimeLibrariesLocalCache } from '../runtime-libraries/managed/local-cache.js';
 import { withScopedEnv } from './helpers/runtime-library-harness.js';
 
 // test-style: fixture-read: verifies only package archives and cache files created by this test.
@@ -126,7 +128,7 @@ test('a forced local-cache refresh waits for an older sync and publishes the new
     await Promise.all([olderSync, forcedRefresh, concurrentForcedRefresh]);
 
     assert.equal(releaseQueries, 2);
-    assert.equal(readManifest().activeReleaseId, 'release-new');
+    assert.equal(readRuntimeCacheManifest(runtimeRoot).activeReleaseId, 'release-new');
     const selected = selectRuntimeLibrarySource(runtimeRoot);
     assert.equal(await fs.readFile(path.join(selected.directory!, 'marker.txt'), 'utf8'), 'new');
     assert.equal((await fs.readdir(runtimeRoot)).filter((name) => name.startsWith('cache-')).length, 2);

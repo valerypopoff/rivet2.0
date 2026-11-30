@@ -237,6 +237,8 @@ export async function verifySupervisedLegacyRestore({
     RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
     RIVET_MANAGED_MAINTENANCE_ENABLED: 'false',
     RIVET_HOSTED_EVALUATIONS_ENABLED: 'false',
+    RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE: 'enforce',
+    RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: '4',
     RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED: 'false',
     RIVET_RUNTIME_LIBRARIES_REPLICA_TIER: 'none',
     RIVET_LEGACY_RESTORE_ENABLED: '1',
@@ -284,37 +286,69 @@ export async function verifySupervisedLegacyRestore({
   };
   const peers = [];
   let stopping = false;
-  for (const [role, rolePort] of [
-    ['execution', executionPort],
-    ['evaluation', evaluationPort],
-  ]) {
+  let supervisorError;
+  let peerStartup = Promise.resolve();
+  const startPeer = (role, rolePort) => {
     const owner = { child: undefined, task: undefined, starts: 0 };
     owner.task = (async () => {
       while (!stopping) {
-        const child = spawn(process.execPath, [api], {
-          cwd: repoRoot,
-          env: {
-            ...env,
-            PORT: String(rolePort),
-            RIVET_API_PROFILE: role,
-            RIVET_RUNTIME_PROCESS_ROLE: 'api',
-            RIVET_APP_DATA_ROOT: directories[role],
-            RIVET_RUNTIME_LIBRARIES_ROOT: path.join(directories[role], 'libraries'),
-            RIVET_RUNNER_SLOT_ID: `restore-${role}`,
-            ...(overlap
-              ? { RIVET_PROCESS_INCARNATION: randomUUID(), RIVET_ROLLING_RETIREMENT_TOKEN: randomUUID() }
-              : {}),
-          },
-          stdio: 'inherit',
-        });
-        owner.child = child;
-        owner.starts++;
-        await once(child, 'close');
+        // These stand in for independently provisioned Pods. Serialize their
+        // cold starts on the shared CI runner after every restore generation,
+        // not just their first launch. Ready processes continue running.
+        const previousStartup = peerStartup;
+        let releaseStartup;
+        peerStartup = new Promise((resolve) => (releaseStartup = resolve));
+        let closed;
+        try {
+          await previousStartup;
+          if (stopping) return;
+          const child = spawn(process.execPath, [api], {
+            cwd: repoRoot,
+            env: {
+              ...env,
+              PORT: String(rolePort),
+              RIVET_API_PROFILE: role,
+              RIVET_RUNTIME_PROCESS_ROLE: 'api',
+              RIVET_APP_DATA_ROOT: directories[role],
+              RIVET_RUNTIME_LIBRARIES_ROOT: path.join(directories[role], 'libraries'),
+              RIVET_RUNNER_SLOT_ID: `restore-${role}`,
+              ...(overlap
+                ? { RIVET_PROCESS_INCARNATION: randomUUID(), RIVET_ROLLING_RETIREMENT_TOKEN: randomUUID() }
+                : {}),
+            },
+            stdio: 'inherit',
+          });
+          owner.child = child;
+          owner.starts++;
+          let exited = false;
+          closed = once(child, 'close');
+          void closed.then(
+            () => (exited = true),
+            () => (exited = true),
+          );
+          await eventually(`${role} process ${owner.starts} startup`, async () => {
+            if (stopping || exited) return true;
+            // Standby and warmup readiness both release the startup slot. The
+            // final assertion still requires every peer to serve normally.
+            return fetch(`http://127.0.0.1:${rolePort}/readyz`, { signal: AbortSignal.timeout(1000) })
+              .then(async (response) => {
+                await response.json();
+                return response.ok;
+              })
+              .catch(() => false);
+          });
+        } finally {
+          releaseStartup();
+        }
+        await closed;
         if (!stopping) await delay(250);
       }
     })();
+    void owner.task.catch((error) => {
+      supervisorError ??= error;
+    });
     peers.push(owner);
-  }
+  };
   const signals = new EventEmitter();
   const supervisor = runBackendSupervisor({
     env,
@@ -331,7 +365,6 @@ export async function verifySupervisedLegacyRestore({
     shutdownTimeoutMs: overlap ? 130_000 : 15_000,
   });
   // Attach immediately so a failed child cannot produce an unhandled rejection while polling.
-  let supervisorError;
   supervisor.then(
     (code) => {
       if (!stopping) supervisorError = new Error(`Supervisor exited before verification (${code}).`);
@@ -395,6 +428,23 @@ export async function verifySupervisedLegacyRestore({
       .catch(() => false);
   let acceptedId;
   try {
+    // Production profiles have separate CPU reservations. This fixture shares
+    // one CI runner: prepare each real process before cold-starting the next,
+    // while retaining all peer restart loops during the coordinated restore.
+    await eventually('initial control and editor readiness', async () => {
+      if (supervisorError) throw supervisorError;
+      return healthy(healthPort);
+    });
+    for (const [role, rolePort] of [
+      ['execution', executionPort],
+      ['evaluation', evaluationPort],
+    ]) {
+      startPeer(role, rolePort);
+      await eventually(`initial ${role} readiness`, async () => {
+        if (supervisorError) throw supervisorError;
+        return healthy(rolePort);
+      });
+    }
     await eventually('initial server and editor readiness', async () => {
       if (supervisorError) throw supervisorError;
       if (!(await healthy(healthPort)) || !(await healthy(executionPort)) || !(await healthy(evaluationPort)))

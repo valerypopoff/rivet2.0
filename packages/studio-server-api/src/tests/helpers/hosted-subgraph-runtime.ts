@@ -124,6 +124,9 @@ export async function startHostedSubgraphRuntime(topology: 'single-host' | 'repl
     });
     await s3.send(new CreateBucketCommand({ Bucket: 'subgraph-fixture' }));
     api = await startAsyncWorkflowProcess({
+      // This journey runs editor/Subgraph services through its separate Node
+      // executor. It does not serve published HTTP workflows.
+      apiProfile: 'control',
       requireUiAuth: true,
       storage: {
         version: 1,

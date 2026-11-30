@@ -1,15 +1,26 @@
 import type { Pool, PoolClient, QueryConfig } from 'pg';
+import { performance } from 'node:perf_hooks';
 import type {
   ResourceHistory,
   ResourceInstanceHistory,
   ResourcePeriod,
+  ResourcePoolHistory,
   ResourceReport,
 } from '@valerypopoff/rivet-studio-server-shared/resource-monitoring-types.js';
-import { RESOURCE_PERIODS, resourceStatistics, fillResourceHistory, summarizeResourceSamples } from './history.js';
+import {
+  RESOURCE_PERIODS,
+  resourceStatistics,
+  fillResourceHistory,
+  summarizeResourceSamples,
+  mergeResourceStatistics,
+  type ResourceStatisticsState,
+} from './history.js';
 import { RESOURCE_SAMPLE_MS, RESOURCE_STALE_MS } from './sampler.js';
 
 export const RESOURCE_RETENTION_MS = 7 * 86400000;
 export const RESOURCE_MAX_INSTANCES = 64;
+const RESOURCE_HISTORY_CHUNK_MS = 6 * 3600000;
+const RESOURCE_HISTORY_READ_MS = 8000;
 const query = (text: string, values?: unknown[]): QueryConfig & { query_timeout: number } => ({
   text,
   values,
@@ -45,11 +56,16 @@ WHERE EXCLUDED.revision>existing.revision`;
 
 // Aggregate on PostgreSQL, not by transferring seven days of raw samples to
 // every browser. At most 64 instances and 337 chart points per series emerge.
-const HISTORY_SQL = `WITH selected AS MATERIALIZED (
+// Membership scans use only overlapping lifetimes and four small columns.
+// A lifetime starting at a batch end can count in its last slot: keep <=.
+const createHistorySql = (batched: boolean) => `WITH selected AS MATERIALIZED (
   SELECT *,CASE WHEN source='node-process' THEN 'process' ELSE 'container' END AS scope,
     CASE WHEN role='control' THEN 'control' ELSE 'execution' END AS pool_role
   FROM resource_monitoring_instances WHERE installation=$1 AND last_at >= $2
   ORDER BY last_at DESC,incarnation LIMIT 64
+), pool_members AS MATERIALIZED (
+  SELECT scope,pool_role,first_at,last_at FROM selected
+  ${batched ? 'WHERE first_at <= $6 AND last_at >= $5' : ''}
 ), observations AS MATERIALIZED (
   SELECT i.incarnation,i.pool_role,i.scope,b.bucket_at,b.summary<>'{}'::jsonb AS summarized,s.at,
     GREATEST(0,LEAST(s.at,$3)-GREATEST(s.at-s."durationMs",$2)) AS weight,
@@ -60,12 +76,13 @@ const HISTORY_SQL = `WITH selected AS MATERIALIZED (
     "cpuMillicores" double precision,"memoryBytes" double precision,"workingSetBytes" double precision,
     "activeRuns" double precision,"runLimit" double precision)
   WHERE b.installation=$1 AND b.bucket_at >= $2-60000 AND b.bucket_at <= $3
+    ${batched ? 'AND b.bucket_at >= $5 AND b.bucket_at < $6' : ''}
     AND s.at >= $2 AND s.at <= $3
 ), aligned AS (
   SELECT *,floor(at/5000)*5000 AS slot FROM observations
 ), pool_observations AS MATERIALIZED (
   SELECT a.scope,a.pool_role,a.slot AS at,MIN(a.weight) AS weight,COUNT(*)::int AS reporters,
-    COUNT(*)=(SELECT count(*) FROM selected i WHERE i.scope=a.scope AND i.pool_role=a.pool_role
+    COUNT(*)=(SELECT count(*) FROM pool_members i WHERE i.scope=a.scope AND i.pool_role=a.pool_role
       AND i.first_at <= a.slot+5000 AND i.last_at>=a.slot)
       AND MAX(a.at)-MIN(a.at)<=1000 AND MIN(a.weight)>=4500 AND MAX(a.weight)<=5500 AS complete,
     CASE WHEN COUNT(a.cpu)=COUNT(*) THEN SUM(a.cpu) END AS cpu,SUM(a.memory) AS memory,
@@ -87,6 +104,7 @@ const HISTORY_SQL = `WITH selected AS MATERIALIZED (
   FROM resource_monitoring_minutes b JOIN selected i USING(installation,incarnation)
   CROSS JOIN LATERAL jsonb_each(b.summary) f CROSS JOIN LATERAL jsonb_each(f.value) bin
   WHERE b.installation=$1 AND b.bucket_at >= $2+12500 AND b.bucket_at+60000 <= $3
+    ${batched ? 'AND b.bucket_at >= $5 AND b.bucket_at < $6' : ''}
   UNION ALL
   SELECT id,field,CASE WHEN value=0 THEN 0 ELSE power(1.05,ceil(ln(value)/ln(1.05))) END,
     weight,value*weight,value FROM field_values WHERE value IS NOT NULL
@@ -133,12 +151,61 @@ SELECT jsonb_build_object(
     FROM pool_series p LEFT JOIN stats st ON st.id='pool:'||p.scope||':'||p.pool_role),'[]'::jsonb),
   'omittedInstances',GREATEST(0,(SELECT count(*) FROM resource_monitoring_instances WHERE installation=$1 AND last_at >= $2)-64)
 ) AS data`;
+const HISTORY_SQL = createHistorySql(false);
+const BATCHED_HISTORY_SQL = createHistorySql(true);
 
-type RawStats = Parameters<typeof resourceStatistics>[0];
+type RawSeries = {
+  stats: Record<string, ResourceStatisticsState>;
+  points: ResourceInstanceHistory['points'];
+};
+type RawInstance = Omit<ResourceInstanceHistory, 'cpu' | 'memory' | 'workingSet'> & RawSeries;
+type RawPool = Omit<ResourcePoolHistory, 'cpu' | 'memory'> & RawSeries;
+type RawHistory = { instances: RawInstance[]; pools: RawPool[]; omittedInstances: number };
+
+function mergeHistoryChunks(chunks: RawHistory[]): RawHistory {
+  if (chunks.length === 1) return chunks[0]!;
+  const instances = new Map<string, RawInstance[]>();
+  const pools = new Map<string, RawPool[]>();
+  for (const chunk of chunks) {
+    for (const instance of chunk.instances) {
+      const parts = instances.get(instance.identity.incarnation) ?? [];
+      parts.push(instance);
+      instances.set(instance.identity.incarnation, parts);
+    }
+    for (const pool of chunk.pools) {
+      const key = `${pool.scope}:${pool.role}`;
+      const parts = pools.get(key) ?? [];
+      parts.push(pool);
+      pools.set(key, parts);
+    }
+  }
+  const mergeSeries = (parts: RawSeries[]): RawSeries => {
+    const stats: RawSeries['stats'] = {};
+    for (const field of new Set(parts.flatMap((part) => Object.keys(part.stats)))) {
+      const merged = mergeResourceStatistics(parts.map((part) => part.stats[field]));
+      if (merged) stats[field] = merged;
+    }
+    return { stats, points: parts.flatMap((part) => part.points).sort((a, b) => a.at - b.at) };
+  };
+  return {
+    instances: [...instances.values()].map((parts) => ({ ...parts[0]!, ...mergeSeries(parts) })),
+    pools: [...pools.values()].map((parts) => ({
+      ...parts[0]!,
+      ...mergeSeries(parts),
+      latest: parts.reduce<RawPool['latest']>(
+        (latest, part) => (part.latest && (!latest || part.latest.at > latest.at) ? part.latest : latest),
+        null,
+      ),
+    })),
+    omittedInstances: Math.max(0, ...chunks.map((chunk) => Number(chunk.omittedInstances))),
+  };
+}
+
 export class ResourceMonitoringStore {
   constructor(
     private readonly pool: Pool,
     private readonly installation: string,
+    private readonly monotonic = () => performance.now(),
   ) {}
 
   private async transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -185,21 +252,40 @@ export class ResourceMonitoringStore {
   async history(period: ResourcePeriod, now: number): Promise<ResourceHistory> {
     const { duration, step } = RESOURCE_PERIODS[period],
       from = now - duration;
-    const result = await this.transaction((client) =>
-      client.query(query(HISTORY_SQL, [this.installation, from, now, step])),
-    );
-    const raw = result.rows[0].data as {
-      instances: Array<ResourceInstanceHistory & { stats: Record<string, RawStats> }>;
-      pools: Array<{
-        scope: 'container' | 'process';
-        role: 'execution' | 'control';
-        stats: Record<string, RawStats>;
-        points: ResourceInstanceHistory['points'];
-        latest: ResourceInstanceHistory['points'][number] | null;
-      }>;
-      omittedInstances: number;
+    const deadline = this.monotonic() + RESOURCE_HISTORY_READ_MS;
+    const remaining = () => {
+      const milliseconds = Math.floor(deadline - this.monotonic());
+      if (milliseconds <= 0)
+        throw Object.assign(Error('Resource history read exceeded its budget'), {
+          code: 'RESOURCE_HISTORY_READ_TIMEOUT',
+        });
+      return Math.min(5000, milliseconds);
     };
-    return {
+    const chunks = await this.transaction(async (client) => {
+      if (period !== '7d') {
+        const result = await client.query(query(HISTORY_SQL, [this.installation, from, now, step]));
+        return [result.rows[0].data as RawHistory];
+      }
+      // One snapshot and one global 64-session selection across every batch.
+      // Whole chart bins stay together; weights still use the original range.
+      await client.query(query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'));
+      const chunkMs = Math.max(step, Math.floor(RESOURCE_HISTORY_CHUNK_MS / step) * step);
+      const parts: RawHistory[] = [];
+      for (let at = Math.floor((from - 60000) / chunkMs) * chunkMs; at <= now; at += chunkMs) {
+        await client.query(query(`SET LOCAL statement_timeout='${remaining()}ms'`));
+        const result = await client.query(
+          query(BATCHED_HISTORY_SQL, [this.installation, from, now, step, at, at + chunkMs]),
+        );
+        remaining();
+        const part = result.rows[0].data as RawHistory;
+        parts.push(part);
+        if (!part.instances.length) break; // The stable global selection is empty.
+      }
+      return parts;
+    });
+    if (period === '7d') remaining();
+    const raw = mergeHistoryChunks(chunks);
+    const data: ResourceHistory = {
       available: true,
       error: null,
       period,
@@ -224,6 +310,8 @@ export class ResourceMonitoringStore {
         points: fillResourceHistory(pool.points, from, now, step),
       })),
     };
+    if (period === '7d') remaining();
+    return data;
   }
 
   async cleanup(now: number): Promise<void> {

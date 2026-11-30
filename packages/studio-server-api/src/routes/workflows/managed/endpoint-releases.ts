@@ -1,20 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { loadProjectFromString, type GraphId, type Project } from '@valerypopoff/rivet2-node';
-import { badRequest, conflict } from '../../../utils/httpError.js';
-import { assertEndpointDatasetReadable, listEndpointGraphCalls } from '../endpoint-release-graphs.js';
+import { type GraphId } from '@valerypopoff/rivet2-node';
+import { badRequest, conflict, createHttpError } from '../../../utils/httpError.js';
+import {
+  acquirePublicationInspector,
+  inspectPublicationArtifact,
+  withPublicationPreparation,
+} from '../publication-inspector.js';
+import { publicationEntryGraphs, type PublicationProjectInspection } from '../publication-inspection.js';
+import type { RevisionRow } from './types.js';
 import type { ManagedWorkflowContext } from './context.js';
 import type { ManagedWorkflowDbClient } from './db.js';
 import {
-  ENDPOINT_RELEASE_IO_TIMEOUT_MS,
   endpointReleaseTargetKey,
   MAX_ARTIFACTS,
-  MAX_BINDINGS,
   MAX_ENDPOINT_RELEASE_BYTES,
   type EndpointReleaseManifest,
-  type EndpointReleaseReference,
   type EndpointReleaseSelector,
 } from './endpoint-release-manifest.js';
-import { readEndpointArtifact, type EndpointReleasePin } from './endpoint-release-reader.js';
+import { type EndpointReleasePin, type StoredEndpointRelease } from './endpoint-release-reader.js';
 import {
   readDependencyPointers,
   selectDependencyRevision,
@@ -22,9 +25,19 @@ import {
 } from './endpoint-release-selection.js';
 import { isSubgraphReferenceInScope } from './subgraph-access.js';
 import { lockBundleTopology } from './topology-lock.js';
+import { readPublicationMetadata } from './publication-db.js';
+import { walkPublicationGraphs } from '../publication-graph-walk.js';
 
-const MAX_GRAPHS = 12_000;
-type ReleaseContext = Pick<ManagedWorkflowContext, 'pool' | 'queries' | 'blobStore'>;
+export type PublicationReadContext = Pick<
+  ManagedWorkflowContext,
+  'pool' | 'queries' | 'blobStore' | 'publicationInspector'
+>;
+type ReleaseContext = PublicationReadContext;
+
+export type PublicationPreparationOptions = { signal?: AbortSignal } & (
+  | { captured: StoredEndpointRelease; uiGraphIds?: never }
+  | { captured?: never; uiGraphIds?: readonly string[] }
+);
 type Selection = { projectId: string; selector: EndpointReleaseSelector; revisionId: string; fromDraft: boolean };
 type Scope = { callerId: string; targetId: string };
 export type PreparedEndpointRelease = {
@@ -46,23 +59,61 @@ export async function prepareEndpointRelease(
   rootWorkflowId: string,
   rootRevisionId: string,
   rootSelector: 'latest' | 'published',
+  options: PublicationPreparationOptions = {},
 ): Promise<PreparedEndpointRelease> {
-  const signal = AbortSignal.timeout(ENDPOINT_RELEASE_IO_TIMEOUT_MS);
+  return withPublicationPreparation(async (signal) => {
+    const inspector = context.publicationInspector ?? acquirePublicationInspector();
+    try {
+      return await preparePublication(
+        context,
+        rootWorkflowId,
+        rootRevisionId,
+        rootSelector,
+        options,
+        signal,
+        inspector,
+      );
+    } finally {
+      if (!context.publicationInspector) await inspector.dispose();
+    }
+  }, options.signal);
+}
+
+async function preparePublication(
+  context: ReleaseContext,
+  rootWorkflowId: string,
+  rootRevisionId: string,
+  rootSelector: 'latest' | 'published',
+  options: PublicationPreparationOptions,
+  signal: AbortSignal,
+  inspector: ReturnType<typeof acquirePublicationInspector>,
+): Promise<PreparedEndpointRelease> {
   const pointers = new Map<string, EndpointDependencyPointer>();
   const pins = new Map<string, EndpointReleasePin>();
-  const projects = new Map<string, Project>();
+  const projects = new Map<string, PublicationProjectInspection>();
   const display = new Map<string, EndpointReleaseManifest['projects'][number]>();
   const selections = new Map<string, Selection>();
   const scopes = new Map<string, Scope>();
-  const references: EndpointReleaseReference[] = [];
   let bytes = 0;
-  let graphCount = 0;
 
   const pointerFor = async (projectId: string) => {
     signal.throwIfAborted();
     let pointer = pointers.get(projectId);
     if (!pointer) {
-      pointer = (await readDependencyPointers(context.pool, [projectId])).get(projectId);
+      const captured = options.captured?.manifest.projects.find((project) => project.projectId === projectId);
+      pointer = captured
+        ? {
+            workflow_id: projectId,
+            name: captured.name,
+            relative_path: captured.relativePath,
+            current_draft_revision_id: captured.artifactId,
+            published_revision_id: captured.artifactId,
+            bundle_id: null,
+            bundle_relative_path: captured.bundleRelativePath ?? null,
+          }
+        : (await readPublicationMetadata(context.pool, (client) => readDependencyPointers(client, [projectId]))).get(
+            projectId,
+          );
       if (!pointer) throw conflict(`Referenced project ${projectId} is missing.`);
       pointers.set(projectId, pointer);
     }
@@ -72,31 +123,54 @@ export async function prepareEndpointRelease(
     projectId: string,
     selector: EndpointReleaseSelector,
     expectedRevisionId?: string,
+    callerId?: string,
   ): Promise<string> => {
     const pointer = await pointerFor(projectId);
-    const revisionId = selectDependencyRevision(pointer, selector);
+    const fixed = options.captured && projectId === rootWorkflowId && expectedRevisionId;
+    const capturedTarget = options.captured?.targets.get(endpointReleaseTargetKey(projectId, selector));
+    if (options.captured && !fixed && (!capturedTarget || !callerId || !capturedTarget.callerProjectIds.has(callerId)))
+      throw conflict('A dependency was not captured for this caller.');
+    const revisionId =
+      fixed || (options.captured ? capturedTarget?.artifactId : selectDependencyRevision(pointer, selector));
     if (!revisionId)
       throw conflict(`${pointer.name} has no ${selector === 'published' ? 'published' : 'saved'} revision.`);
     if (expectedRevisionId && revisionId !== expectedRevisionId)
       throw conflict('The project changed while preparing the publication. Review it again.');
-    selections.set(endpointReleaseTargetKey(projectId, selector), {
-      projectId,
-      selector,
-      revisionId,
-      fromDraft: selector === 'latest' || (selector === 'project-reference' && !pointer.published_revision_id),
-    });
+    if (!fixed && !options.captured)
+      selections.set(endpointReleaseTargetKey(projectId, selector), {
+        projectId,
+        selector,
+        revisionId,
+        fromDraft: selector === 'latest' || (selector === 'project-reference' && !pointer.published_revision_id),
+      });
+    return loadArtifact(projectId, revisionId);
+  };
+  const loadArtifact = async (projectId: string, revisionId: string): Promise<string> => {
     if (projects.has(revisionId)) return revisionId;
+    const pointer = await pointerFor(projectId);
     if (projects.size >= MAX_ARTIFACTS) throw badRequest('The endpoint references too many project revisions.');
-    const revision = await context.queries.getRevision(context.pool, revisionId);
-    if (!revision || revision.workflow_id !== projectId)
+    const revision =
+      options.captured?.pins.get(revisionId) ??
+      (await readPublicationMetadata(context.pool, (client) => context.queries.getRevision(client, revisionId)));
+    if (!revision || ('workflow_id' in revision && revision.workflow_id !== projectId))
       throw conflict(`The revision for ${pointer.name} is unavailable.`);
-    const { contents, datasetsContents } = await readEndpointArtifact(context, revision, signal);
+    const contents = await context.blobStore.getText(revision.project_blob_key, {
+      signal,
+      maxBytes: MAX_ENDPOINT_RELEASE_BYTES - bytes,
+    });
+    const datasetsContents = revision.dataset_blob_key
+      ? await context.blobStore.getText(revision.dataset_blob_key, {
+          signal,
+          maxBytes: MAX_ENDPOINT_RELEASE_BYTES - bytes - Buffer.byteLength(contents),
+        })
+      : null;
     bytes += Buffer.byteLength(contents) + Buffer.byteLength(datasetsContents ?? '');
     if (bytes > MAX_ENDPOINT_RELEASE_BYTES)
       throw badRequest('The endpoint revision exceeds the total artifact size limit.');
-    const project = loadProjectFromString(contents);
+    const project = await inspectPublicationArtifact(inspector, revision, contents, datasetsContents);
     // The bytes of an unreadable legacy dataset prove that it cannot serve as a rollback point.
-    assertEndpointDatasetReadable(datasetsContents, rootSelector === 'published' ? 409 : 503);
+    if (!project.datasetsValid)
+      throw createHttpError(rootSelector === 'published' ? 409 : 503, 'The captured endpoint dataset is invalid.');
     if (project.metadata.id !== projectId)
       throw conflict(`The revision for ${pointer.name} has a different project identity.`);
     projects.set(revisionId, project);
@@ -107,116 +181,46 @@ export async function prepareEndpointRelease(
       name: pointer.name,
       relativePath: pointer.relative_path,
       ...(pointer.bundle_relative_path ? { bundleRelativePath: pointer.bundle_relative_path } : {}),
-      savedAt: new Date(revision.created_at).toISOString(),
+      savedAt: options.captured
+        ? options.captured.projects.get(revisionId)!.savedAt
+        : new Date((revision as RevisionRow).created_at).toISOString(),
     });
     return revisionId;
   };
   const rootArtifactId = await select(rootWorkflowId, rootSelector, rootRevisionId);
-  const entryGraphId = projects.get(rootArtifactId)?.metadata.mainGraphId;
-  if (!entryGraphId) throw badRequest('Select a main graph before publishing the endpoint.');
-  const legacyLoaders = new Map<string, Map<string, string>>();
-  const addReference = (reference: EndpointReleaseReference) => {
-    if (references.length >= MAX_BINDINGS) throw badRequest('The endpoint has too many graph references.');
-    references.push(reference);
-  };
-
-  // Legacy reference loading is eager, with project IDs visited once per owner.
-  const loadDeclaredReferences = async (ownerId: string) => {
-    const cached = legacyLoaders.get(ownerId);
-    if (cached) return cached;
-    const owner = projects.get(ownerId)!;
-    const loaded = new Map<string, string>([[owner.metadata.id, ownerId]]);
-    const pending = [ownerId];
-    while (pending.length) {
-      const sourceArtifactId = pending.pop()!;
-      for (const reference of projects.get(sourceArtifactId)?.references ?? []) {
-        let id = loaded.get(reference.id);
-        if (!id) {
-          id = await select(reference.id, 'project-reference');
-          loaded.set(reference.id, id);
-          pending.push(id);
-        }
-        if (id !== ownerId)
-          addReference({
-            sourceArtifactId,
-            sourceGraphId: '',
-            nodeId: '',
-            targetArtifactId: id,
-            targetGraphId: '',
-            selector: 'project-reference',
-          });
-      }
-    }
-    legacyLoaders.set(ownerId, loaded);
-    return loaded;
-  };
-
-  const visited = new Set<string>();
-  const active = new Set<string>();
-  const dynamicLocalProjects = new Set<string>();
-  const visit = async (artifactId: string, graphId: GraphId, depth: number, crossProject: boolean) => {
-    signal.throwIfAborted();
-    if (depth > 64) throw badRequest('The endpoint graph dependency depth exceeds 64.');
-    const key = JSON.stringify([artifactId, graphId]);
-    if (active.has(key) && crossProject) throw badRequest(`A project dependency cycle reaches graph ${graphId}.`);
-    if (visited.has(key)) return;
-    if (++graphCount > MAX_GRAPHS) throw badRequest('The endpoint references too many graphs.');
-    visited.add(key);
-    active.add(key);
-    const owner = projects.get(artifactId)!;
-    const legacy = await loadDeclaredReferences(artifactId);
-    const { calls, callsAnyLocalGraph } = listEndpointGraphCalls(owner, graphId);
-    if (callsAnyLocalGraph) dynamicLocalProjects.add(artifactId);
-    for (const call of calls) {
-      if (!call.targetProjectId) {
-        await visit(artifactId, call.targetGraphId, depth + 1, false);
-        continue;
-      }
-
-      const selector = call.selector!;
-      let child: string;
-      try {
-        if (selector === 'project-reference') {
-          const declared = legacy.get(call.targetProjectId);
-          if (!declared || declared === artifactId)
-            throw badRequest('This target is absent from the project reference list.');
-          child = declared;
-        } else {
-          const callerPointer = await pointerFor(owner.metadata.id);
-          const targetPointer = await pointerFor(call.targetProjectId);
-          assertScope(callerPointer, targetPointer);
-          scopes.set(JSON.stringify([callerPointer.workflow_id, targetPointer.workflow_id]), {
-            callerId: callerPointer.workflow_id,
-            targetId: targetPointer.workflow_id,
-          });
-          child = await select(call.targetProjectId, selector);
-        }
-        if (!Object.hasOwn(projects.get(child)!.graphs, call.targetGraphId))
-          throw badRequest(`Graph ${call.targetGraphId} is absent from ${display.get(child)!.name}.`);
-      } catch (error) {
-        if (!(error instanceof Error) || !('status' in error) || Number(error.status) >= 500) throw error;
-        const graphName = owner.graphs[graphId]?.metadata?.name ?? graphId;
-        throw conflict(`${display.get(artifactId)!.name} / ${graphName} / ${call.node.title}: ${error.message}`);
-      }
-      addReference({
-        sourceArtifactId: artifactId,
-        sourceGraphId: graphId,
-        nodeId: call.node.id,
-        targetArtifactId: child,
-        targetGraphId: call.targetGraphId,
-        selector,
-      });
-      await visit(child, call.targetGraphId, depth + 1, true);
-    }
-    active.delete(key);
-  };
-  await visit(rootArtifactId, entryGraphId, 0, false);
-  // Potential targets are independent graph entries, not one recursive chain.
-  for (const artifactId of dynamicLocalProjects) {
-    for (const graphId of Object.keys(projects.get(artifactId)!.graphs) as GraphId[]) {
-      await visit(artifactId, graphId, 0, false);
-    }
+  const root = projects.get(rootArtifactId)!;
+  if (options.captured) {
+    // Restore retains the original inventory checks, including artifacts that
+    // are pinned but not reached by the current graph walk.
+    for (const artifact of options.captured.manifest.projects)
+      await loadArtifact(artifact.projectId, artifact.artifactId);
+    if (root.metadata.mainGraphId !== options.captured.manifest.entryGraphId)
+      throw createHttpError(503, 'The captured endpoint entry graph does not match.');
+    if (options.captured.manifest.references.some((edge) =>
+      (edge.sourceGraphId && !Object.hasOwn(projects.get(edge.sourceArtifactId)!.graphs, edge.sourceGraphId)) ||
+      (edge.targetGraphId && !Object.hasOwn(projects.get(edge.targetArtifactId)!.graphs, edge.targetGraphId))
+    )) throw createHttpError(503, 'A graph in the captured revision is unavailable.');
   }
+  const entryGraphIds = publicationEntryGraphs(root, options.uiGraphIds);
+  const entryGraphId = entryGraphIds[0] ?? ('__ui_only__' as GraphId);
+  const references = await walkPublicationGraphs({
+    rootArtifactId,
+    entryGraphIds,
+    signal,
+    project: (artifactId) => projects.get(artifactId)!,
+    reference: (sourceArtifactId, projectId) =>
+      select(projectId, 'project-reference', undefined, projects.get(sourceArtifactId)!.metadata.id),
+    target: async (sourceArtifactId, projectId, selector) => {
+      const ownerId = projects.get(sourceArtifactId)!.metadata.id;
+      const callerPointer = await pointerFor(ownerId),
+        targetPointer = await pointerFor(projectId);
+      if (!options.captured) {
+        assertScope(callerPointer, targetPointer);
+        scopes.set(JSON.stringify([ownerId, projectId]), { callerId: ownerId, targetId: projectId });
+      }
+      return select(projectId, selector, undefined, ownerId);
+    },
+  });
   const manifest: EndpointReleaseManifest = {
     version: 1,
     rootArtifactId,

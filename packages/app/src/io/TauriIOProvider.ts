@@ -35,6 +35,7 @@ export class TauriIOProvider implements PathBasedIOProvider {
   }
 
   async saveGraphData(graphData: NodeGraph) {
+    const data = serializeGraph(graphData) as string;
     const filePath = await saveDialog({
       filters: [
         {
@@ -45,8 +46,6 @@ export class TauriIOProvider implements PathBasedIOProvider {
       title: 'Save graph',
       defaultPath: `${graphData.metadata?.name ?? 'graph'}.rivet-graph`,
     });
-
-    const data = serializeGraph(graphData) as string;
 
     if (filePath) {
       await nativeWriteFile({

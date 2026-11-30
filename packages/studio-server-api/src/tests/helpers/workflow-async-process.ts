@@ -1,13 +1,17 @@
 import { fork } from 'node:child_process';
-import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { Pool } from 'pg';
+import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
+import { startManagedHistoryStorage } from './managed-history-storage.js';
+import { runtimeTestEntry } from './runtime-test-entry.js';
 
 type AsyncWorkflowOptions = {
   apiProfile?: 'combined' | 'control' | 'execution';
+  admissionMode?: 'enforce' | 'disabled';
   hostedEvaluations?: boolean;
   endpointBearerAuth?: boolean;
   benchmarkHelper?: string;
@@ -23,6 +27,7 @@ type AsyncWorkflowOptions = {
   storage?: Record<string, unknown>;
   failure?: 'foreground' | 'serialization';
   requireUiAuth?: boolean;
+  appSettingsEncryptionKey?: string;
   costProviderUrl?: string;
   projectPayloadBytes?: number;
   workflowMaintenance?: boolean;
@@ -56,7 +61,38 @@ export async function startAsyncWorkflowProcess(options: AsyncWorkflowOptions = 
     if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1') throw Error('The echo fixture must be local');
   }
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-async-acceptance-'));
-  return startOwnedProcess(root, options, false);
+  const owned = options.storage ? undefined : await startManagedHistoryStorage();
+  const storage = options.storage ?? {
+    storageMode: 'managed',
+    databaseMode: 'managed',
+    databaseSslMode: 'disable',
+    databaseConnectionString: owned!.databaseUrl,
+    storageUrl: owned!.objectStorageUrl + '/async-fixture',
+    objectStorageBucket: 'async-fixture',
+    objectStorageEndpoint: owned!.objectStorageUrl,
+    objectStorageRegion: 'us-east-1',
+    objectStoragePrefix: 'workflows/',
+    objectStorageForcePathStyle: true,
+    storageAccessKeyId: 'rivet-history',
+    storageAccessKey: 'local-verification-only',
+  };
+  let closing: Promise<void> | undefined;
+  const closeStorage = () => (closing ??= owned?.close() ?? Promise.resolve());
+  try {
+    if (owned) {
+      const pool = new Pool({ connectionString: owned.databaseUrl, connectionTimeoutMillis: 1000 });
+      try {
+        await migrateManagedWorkflowSchema(pool);
+      } finally {
+        await pool.end();
+      }
+    }
+    return await startOwnedProcess(root, { ...options, storage }, false, closeStorage);
+  } catch (error) {
+    await closeStorage();
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+    throw error;
+  }
 }
 
 /** Restart only a root created by this harness; never accept arbitrary host paths. */
@@ -64,7 +100,13 @@ async function startOwnedProcess(
   root: string,
   options: AsyncWorkflowOptions,
   resume: boolean,
+  closeStorage: () => Promise<void>,
 ): Promise<AsyncWorkflowProcess> {
+  const entry = runtimeTestEntry(
+    'tests/helpers/workflow-async-server.mjs',
+    import.meta.url.endsWith('.js') ? 'prebuilt' : undefined,
+  );
+  const compiled = entry.length === 1;
   const maxActiveRuns = options.maxActiveRuns ?? 4;
   const reservation = net.createServer();
   await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
@@ -83,6 +125,7 @@ async function startOwnedProcess(
     RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'libraries'),
     RIVET_PROJECT_BUNDLE_SCRATCH_ROOT: path.join(root, 'exports'),
     RIVET_KEY: 'async-fixture-key',
+    RIVET_APP_SETTINGS_ENCRYPTION_KEY: options.appSettingsEncryptionKey ?? 'async-fixture-key',
     RIVET_REQUIRE_UI_GATE_KEY: options.requireUiAuth ? 'true' : 'false',
     RIVET_SERVER_UI_AUTH_MODE: options.requireUiAuth ? 'key' : 'none',
     RIVET_ENABLE_DEVELOPMENT_AUTH: 'false',
@@ -97,13 +140,13 @@ async function startOwnedProcess(
     ...(options.workflowMaintenance === false ? { RIVET_MANAGED_MAINTENANCE_ENABLED: 'false' } : {}),
     ...(options.holdRecordingWork ? { RIVET_ASYNC_TEST_HOLD_RECORDING_WORK: 'true' } : {}),
     RIVET_SHUTDOWN_GRACE_SECONDS: String(options.graceSeconds ?? 2),
-    RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE: 'enforce',
+    RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE: options.admissionMode ?? 'enforce',
     RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: String(maxActiveRuns),
     ...(options.liveExecutionPolicy || options.resourceMonitoring
       ? {
           RIVET_LEGACY_RESTORE_INSTALLATION: 'fixture/async',
           RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({
-            mode: 'enforce',
+            mode: options.admissionMode ?? 'enforce',
             maxActiveRunsPerPod: maxActiveRuns,
           }),
         }
@@ -128,16 +171,18 @@ async function startOwnedProcess(
       ? { RIVET_ASYNC_TEST_PROJECT_BYTES: String(options.projectPayloadBytes) }
       : {}),
   });
-  const compiled = import.meta.url.endsWith('.js');
-  const child = fork(
-    new URL(compiled ? './workflow-async-server.mjs' : './workflow-async-server.mts', import.meta.url),
-    [],
-    {
-      env,
-      execArgv: compiled ? [] : ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href],
-      silent: true,
-    },
-  );
+  if (options.costProviderUrl) {
+    const shim = new URL(
+      compiled ? './cost-provider-shim.mjs' : './cost-provider-shim.mts',
+      pathToFileURL(entry.at(-1)!),
+    );
+    env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${shim.href}`].filter(Boolean).join(' ');
+  }
+  const child = fork(entry.at(-1)!, [], {
+    env,
+    execArgv: entry.slice(0, -1),
+    silent: true,
+  });
   let logs = '';
   child.stdout!.on('data', (chunk) => {
     logs += chunk;
@@ -237,24 +282,36 @@ async function startOwnedProcess(
       exited,
       async restart() {
         await stop();
-        return startOwnedProcess(root, options, true);
+        return startOwnedProcess(root, options, true, closeStorage);
       },
       get logs() {
         return logs;
       },
       async persistedMetadata() {
-        const recordingsRoot = path.join(root, 'recordings');
-        const files = await fs.readdir(recordingsRoot, { recursive: true });
-        const metadata = [];
-        for (const file of files.filter((file) => file.endsWith('.json'))) {
-          const value = JSON.parse(await fs.readFile(path.join(recordingsRoot, file), 'utf8'));
-          if (value.endpointNameAtExecution === 'async-acceptance') metadata.push(value);
+        const pool = new Pool({
+          connectionString: String(options.storage!.databaseConnectionString),
+          connectionTimeoutMillis: 1000,
+        });
+        try {
+          return (
+            await pool.query('SELECT status FROM workflow_recordings WHERE endpoint_name_at_execution = $1', [
+              options.endpointName ?? 'async-acceptance',
+            ])
+          ).rows;
+        } finally {
+          await pool.end();
         }
-        return metadata;
       },
       async close() {
-        await stop();
-        await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        try {
+          await stop();
+        } finally {
+          try {
+            await closeStorage();
+          } finally {
+            await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          }
+        }
       },
     };
   } catch (error) {

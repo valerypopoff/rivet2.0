@@ -1,7 +1,3 @@
-import fs from 'node:fs/promises';
-import { recordingMemory } from './recording-memory.js';
-import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
 import {
   loadProjectFromFile,
   serializeDatasets,
@@ -10,19 +6,21 @@ import {
   type CombinedDataset,
   type Project,
 } from '@valerypopoff/rivet2-node';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
-import type { RecordingRunScope } from './recording-workflow-scope.js';
 import type {
-  WorkflowRecordingFilterStatus,
   WorkflowRecordingExecutionIdentity,
-  WorkflowRunCost,
+  WorkflowRecordingFilterStatus,
   WorkflowRecordingInputFilter,
-  WorkflowRecordingRunsPageResponse,
   WorkflowRecordingRunKind,
+  WorkflowRecordingRunsPageResponse,
   WorkflowRecordingRunSummary,
   WorkflowRecordingStatus,
   WorkflowRecordingWorkflowListResponse,
   WorkflowRecordingWorkflowSummary,
+  WorkflowRunCost,
   WorkflowRunStatisticsCatalogResponse,
   WorkflowRunStatisticsQuery,
   WorkflowRunStatisticsResponse,
@@ -30,39 +28,6 @@ import type {
 } from '../../../../studio-server-shared/workflow-recording-types.js';
 import { sumWorkflowRecordingCounts } from '../../../../studio-server-shared/workflow-recording-types.js';
 import { createHttpError } from '../../utils/httpError.js';
-import {
-  countWorkflowRecordingRuns,
-  deleteEmptyWorkflowRecordingWorkflows,
-  deleteWorkflowRecordingWorkflowRow,
-  getWorkflowRecordingIndexRevision,
-  getWorkflowRecordingRunRow,
-  getWorkflowRecordingStorageState,
-  getWorkflowRecordingScopeCounts,
-  hasWorkflowRecordingRuns,
-  getWorkflowRecordingWorkflowRowsBySourceProjectPath,
-  listWorkflowRecordingBundlePaths,
-  listWorkflowRecordingRunRowsByWorkflowId,
-  listWorkflowRecordingRunRowsForWorkflowWindow,
-  listWorkflowRecordingRunRowsForWorkflow,
-  listWorkflowRecordingStatisticsCatalogRows,
-  listWorkflowRecordingStatisticsRows,
-  listWorkflowRecordingWorkflowStatsRows,
-  resetWorkflowRecordingDatabaseForTests,
-  setWorkflowRecordingStorageState,
-  upsertWorkflowRecordingBundle,
-  type WorkflowRecordingRunRow,
-} from './recordings-db.js';
-import { createWorkflowRecordingStore, type RecordingQueueAdmission } from './recordings-store.js';
-import {
-  notifyRecordingPersisted,
-  reportRecordingFailure,
-  type RecordingDiagnosticContext,
-} from './recording-diagnostics.js';
-import {
-  assertLegacyRecordingCompression,
-  getWorkflowRecordingRuntimeConfig,
-  isWorkflowRecordingEnabled,
-} from './recordings-config.js';
 import {
   ensureWorkflowRecordingsRoot,
   getWorkflowRecordingBundlePath,
@@ -72,6 +37,16 @@ import {
   pathExists,
   PROJECT_EXTENSION,
 } from './fs-helpers.js';
+import { notifyRecordingPersisted } from './recording-diagnostics.js';
+import { getFilesystemRecordingInputCacheKey, workflowRecordingInputCache } from './recording-input-cache.js';
+import {
+  createWorkflowRecordingInputAfter,
+  filterRecordingInputWindows,
+  isRequestIdInputFilter,
+  parseWorkflowRecordingInputAfter,
+} from './recording-input-filter.js';
+import { buildWorkflowRunStatistics, buildWorkflowRunStatisticsCatalog } from './recording-statistics.js';
+import type { RecordingRunScope } from './recording-workflow-scope.js';
 import {
   getRecordingArtifactPath,
   readArtifactCompressedBuffer,
@@ -80,21 +55,41 @@ import {
   type WorkflowRecordingArtifactKind,
 } from './recordings-artifacts.js';
 import {
+  assertLegacyRecordingCompression,
+  getWorkflowRecordingRuntimeConfig,
+  isWorkflowRecordingEnabled,
+} from './recordings-config.js';
+import {
+  countWorkflowRecordingRuns,
+  deleteEmptyWorkflowRecordingWorkflows,
+  deleteWorkflowRecordingWorkflowRow,
+  getWorkflowRecordingIndexRevision,
+  getWorkflowRecordingRunRow,
+  getWorkflowRecordingScopeCounts,
+  getWorkflowRecordingStorageState,
+  getWorkflowRecordingWorkflowRowsBySourceProjectPath,
+  hasWorkflowRecordingRuns,
+  listWorkflowRecordingBundlePaths,
+  listWorkflowRecordingRunRowsByWorkflowId,
+  listWorkflowRecordingRunRowsForWorkflow,
+  listWorkflowRecordingRunRowsForWorkflowWindow,
+  listWorkflowRecordingStatisticsCatalogRows,
+  listWorkflowRecordingStatisticsRows,
+  listWorkflowRecordingWorkflowStatsRows,
+  resetWorkflowRecordingDatabaseForTests,
+  setWorkflowRecordingStorageState,
+  upsertWorkflowRecordingBundle,
+  type WorkflowRecordingRunRow,
+} from './recordings-db.js';
+import {
   cleanupWorkflowRecordingStorage,
   deleteRecordingRun,
   rebuildWorkflowRecordingIndex,
   removeEmptyWorkflowProjectRecordingsRoot,
 } from './recordings-maintenance.js';
 import { type StoredWorkflowRecordingMetadataV3 } from './recordings-metadata.js';
+import { createWorkflowRecordingStore } from './recordings-store.js';
 import { getWorkflowProject } from './workflow-query.js';
-import {
-  createWorkflowRecordingInputAfter,
-  filterRecordingInputWindows,
-  isRequestIdInputFilter,
-  parseWorkflowRecordingInputAfter,
-} from './recording-input-filter.js';
-import { getFilesystemRecordingInputCacheKey, workflowRecordingInputCache } from './recording-input-cache.js';
-import { buildWorkflowRunStatistics, buildWorkflowRunStatisticsCatalog } from './recording-statistics.js';
 
 type PersistWorkflowExecutionRecordingOptions = {
   createdAt?: string;
@@ -169,39 +164,13 @@ export async function prepareWorkflowRecordingsForVmMigration(): Promise<void> {
   await workflowRecordingStore.flush();
 }
 
-export function enqueueWorkflowExecutionRecordingPersistence(
-  task: () => Promise<void>,
-  context?: RecordingDiagnosticContext,
-  retainedBytes = 0,
-  admission?: RecordingQueueAdmission,
-): boolean {
-  try {
-    return workflowRecordingStore.enqueuePersistence(task, context, retainedBytes, admission);
-  } catch (error) {
-    // Callers keep ownership of rejected captures. A closed/stale policy must
-    // follow that same path without replacing the already-known graph outcome.
-    reportRecordingFailure(error, { ...context, phase: 'admission' });
-    return false;
-  }
-}
-
-export function initializeWorkflowRecordingQueuePolicy(): Promise<void> {
-  return workflowRecordingStore.initializeQueuePolicy();
-}
-
-/** Called only after the serving storage owner has confirmed its drain/close. */
-export function disposeWorkflowRecordingQueuePolicy(): void {
-  workflowRecordingStore.disposeQueuePolicy();
-}
-
-export async function flushWorkflowExecutionRecordingPersistence(): Promise<void> {
-  await workflowRecordingStore.flush();
-}
-
-/** A process-local queue snapshot; it never performs I/O during a metrics scrape. */
-export function getWorkflowExecutionRecordingPersistenceMetrics() {
-  return { ...workflowRecordingStore.getPersistenceMetrics(), memory: recordingMemory.snapshot() };
-}
+export {
+  disposeWorkflowRecordingQueuePolicy,
+  enqueueWorkflowExecutionRecordingPersistence,
+  flushWorkflowExecutionRecordingPersistence,
+  getWorkflowExecutionRecordingPersistenceMetrics,
+  initializeWorkflowRecordingQueuePolicy,
+} from './recording-persistence.js';
 
 function toWorkflowRecordingRunSummary(row: WorkflowRecordingRunRow): WorkflowRecordingRunSummary {
   return {

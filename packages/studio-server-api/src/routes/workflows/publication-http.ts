@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { WORKFLOW_PUBLISHED_VERSION_COMMENT_MAX_LENGTH } from '../../../../studio-server-shared/workflow-types.js';
 import { validateBody } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { isControlPlaneApiProfile } from '../../runtime-profile.js';
+import { createHttpError } from '../../utils/httpError.js';
+import { ownReferenceRecoveryRequest } from './reference-recovery-http.js';
+import { createJsonBodyParser } from '../../middleware/body-parsers.js';
+import { REFERENCE_RECOVERY_LIMITS } from './reference-recovery-limits.js';
 import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
 import { notifyWorkflowTreeChanged } from './workflow-tree-events.js';
 import { createWorkflowDownloadContentDisposition } from './workflow-download.js';
@@ -12,6 +17,7 @@ import {
   listWorkflowPublishedVersionsWithBackend,
   readWorkflowHistoryPreviewWithBackend,
   readWorkflowReferenceOverviewWithBackend,
+  recoverWorkflowReferencesWithBackend,
   reviewEndpointReleaseWithBackend,
   readWorkflowPublishedVersionDownloadWithBackend,
   readWorkflowPublishedVersionPreviewWithBackend,
@@ -42,7 +48,10 @@ const publishProjectSchema = z
     settings: z
       .object({
         endpointName: z.string(),
-        releaseReviewToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+        releaseReviewToken: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional(),
         acknowledgeMissingRollback: z.boolean().optional(),
         // Accept the old duplicate field only when it agrees with the one
         // authoritative revision token; it is not forwarded to storage.
@@ -150,7 +159,10 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     asyncHandler(async (req, res) => {
       const { relativePath, versionId } = req.body as z.infer<typeof publishedVersionDownloadSchema>;
       const download = await readWorkflowPublishedVersionDownloadWithBackend(relativePath, versionId);
-      res.setHeader('Content-Type', typeof download.contents === 'string' ? 'application/x-yaml; charset=utf-8' : 'application/zip');
+      res.setHeader(
+        'Content-Type',
+        typeof download.contents === 'string' ? 'application/x-yaml; charset=utf-8' : 'application/zip',
+      );
       res.setHeader('Content-Disposition', createWorkflowDownloadContentDisposition(download.fileName));
       res.status(200).send(download.contents);
     }),
@@ -214,9 +226,39 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
 }
 
 export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, jsonBody: RequestHandler): void {
-  workflowsRouter.get('/projects/reference-overview', asyncHandler(async (_req, res) => {
-    res.json(await readWorkflowReferenceOverviewWithBackend());
-  }));
+  workflowsRouter.get(
+    '/projects/reference-overview',
+    asyncHandler(async (_req, res) => {
+      res.json(await readWorkflowReferenceOverviewWithBackend());
+    }),
+  );
+  if (isControlPlaneApiProfile()) {
+    const id = z.string().min(1).max(256);
+    const recoveryScope = z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('bundle'), bundleId: z.string().uuid() }).strict(),
+      z.object({ kind: z.literal('references'), projectId: id, revisionId: id }).strict(),
+      z.object({ kind: z.literal('contributes'), projectId: id }).strict(),
+    ]);
+    workflowsRouter.post(
+      '/projects/reference-recovery',
+      createJsonBodyParser(() => REFERENCE_RECOVERY_LIMITS.bodyBytes),
+      validateBody(recoveryScope),
+      asyncHandler(async (req, res) => {
+        const owner = ownReferenceRecoveryRequest(req, res);
+        try {
+          const result = await recoverWorkflowReferencesWithBackend(req.body, owner.signal, owner.authorized);
+          if (!owner.authorized()) throw createHttpError(403, 'Forbidden');
+          owner.signal.throwIfAborted();
+          res.json(result);
+        } catch (error) {
+          if (!owner.authorized()) throw createHttpError(403, 'Forbidden');
+          throw error;
+        } finally {
+          owner.cleanup();
+        }
+      }),
+    );
+  }
   const releaseReviewSchema = z.object({
     relativePath: workflowPathSchema,
     preconditions: draftPublicationPreconditionsSchema,
