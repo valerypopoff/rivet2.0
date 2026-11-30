@@ -21,6 +21,20 @@ and passed the unchanged Trivy policy with zero High/Critical findings. The
 toolchain also passed its real verifier. Full final-image and both-architecture scans remain
 required in the replacement Build Images workflow.
 
+## Registry publication recovery (November 30, 2026)
+
+Build Images `46340708370` passed both qualification-image scans and then GHCR
+rejected the actor push with `unknown blob`. This is separate from vulnerability
+policy; the registry's internal reason was not established. Publication now
+retries that exact exit-1 response at most twice, after one and two seconds,
+without rebuilding or retagging different content. Each attempt rechecks the
+tag's image ID against the admitted archive. Re-uploading those identical image
+blobs is idempotent. Authentication failures, timeouts and combined/unknown
+diagnostics are not retried. The final immutable digest acknowledgement and
+matching local repository-digest checks still gate the publication receipt.
+Deterministic regressions cover recovery, retry exhaustion, refusal of other
+errors, changed image identity and a mismatched final receipt.
+
 ## Alpine XML and font libraries (November 22, 2026)
 
 The [proxy scan](https://github.com/valerypopoff/rivet2.0/actions/runs/44955294272/job/137004350908)
