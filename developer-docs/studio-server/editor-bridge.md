@@ -656,6 +656,22 @@ configured content fields. Full IDs and partial IDs match case-insensitively,
 including queries shorter than six characters. ID matches use the same result
 navigation as other node matches, including nodes in another graph.
 
+Search indexes the complete text of configured content fields, including Code,
+Code (legacy) and Object JSON templates; the former 12,000-character prefix limit
+does not apply to text. Structured non-text values still use the bounded,
+cycle-safe serializer. The index is memoized between query edits. Result snippets
+reuse its normalized text and collect at most five 300-character excerpts (plus
+ellipsis markers), without constructing a range for every occurrence. Dense
+matches cannot expand a preview to the entire document; occurrence totals still
+count the full content. The shortcut browser suite also searches beyond the old
+cutoff in all three node types and opens the matching node in another graph.
+Snippet and highlight offsets share a source-position mapping for characters
+that expand when lowercased, preserving the location of matches after them.
+The mapping runs only when normalization changes the text length, walks the
+needed prefix once, and retains only the requested range boundaries.
+See the [completed implementation plan](project-wide-search-plan.md) for scope
+and regression checks.
+
 Subgraph nodes are also searchable by their referenced project title and graph
 name in This project, Same bundle and Other projects modes. Results identify
 and open the calling node, including calls in unopened graphs and the node

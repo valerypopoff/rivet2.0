@@ -7,6 +7,7 @@ const MAX_SERIALIZED_DEPTH = 5;
 const MAX_CONTAINER_ENTRIES = 50;
 const CONTENT_SNIPPET_CONTEXT_CHARS = 90;
 const MAX_CONTENT_SNIPPETS = 5;
+const MAX_CONTENT_SNIPPET_CHARS = 300;
 
 export type GraphSearchItem = {
   kind: 'graph' | 'node';
@@ -261,6 +262,9 @@ export function isNodeGraphSearchMatch(match: GraphSearchMatch): match is GraphS
 }
 
 export function serializeGraphSearchValue(value: unknown): string {
+  // Text editor contents must remain fully searchable; only structured previews are truncated.
+  if (typeof value === 'string') return value;
+
   const seen = new WeakSet<object>();
 
   const serialized = serializeValue(value, {
@@ -317,28 +321,76 @@ export function getSynchronousSearchableEditorDataKeys(loadEditors: () => unknow
   return Array.isArray(editors) ? getSearchableEditorDataKeys(editors as SearchableEditorDefinition[]) : [];
 }
 
-export function getGraphSearchContentSnippets(content: string, queryTerms: readonly string[]): string[] {
+export function getGraphSearchContentSnippets(
+  content: string,
+  queryTerms: readonly string[],
+  normalizedContent = normalizeSearchText(content),
+): string[] {
   const terms = queryTerms.map((term) => normalizeSearchText(term)).filter(Boolean);
 
   if (terms.length === 0 || content.length === 0) {
     return [];
   }
 
-  const normalizedContent = normalizeSearchText(content);
-  const matchRanges = getSearchTermRanges(normalizedContent, terms);
+  const matches = terms.map((term) => ({ term, index: normalizedContent.indexOf(term) }));
+  const ranges: Array<{ start: number; end: number }> = [];
+  // Merge matches in source order without allocating a range for every occurrence.
+  while (true) {
+    let next: (typeof matches)[number] | undefined;
+    for (const match of matches) {
+      if (match.index >= 0 && (!next || match.index < next.index)) next = match;
+    }
+    if (!next) break;
 
-  if (matchRanges.length === 0) {
-    return [];
+    const start = Math.max(0, next.index - CONTENT_SNIPPET_CONTEXT_CHARS);
+    const end = Math.min(
+      normalizedContent.length,
+      next.index + next.term.length + CONTENT_SNIPPET_CONTEXT_CHARS,
+      start + MAX_CONTENT_SNIPPET_CHARS,
+    );
+    const previous = ranges[ranges.length - 1];
+    if (previous && start <= previous.end && end - previous.start <= MAX_CONTENT_SNIPPET_CHARS) {
+      previous.end = Math.max(previous.end, end);
+    } else {
+      if (ranges.length === MAX_CONTENT_SNIPPETS) break;
+      ranges.push({ start, end });
+    }
+    next.index = normalizedContent.indexOf(next.term, next.index + next.term.length);
   }
 
-  const expandedRanges = matchRanges.map((range) => ({
-    start: Math.max(0, range.start - CONTENT_SNIPPET_CONTEXT_CHARS),
-    end: Math.min(content.length, range.end + CONTENT_SNIPPET_CONTEXT_CHARS),
-  }));
+  return mapNormalizedSearchRanges(content, normalizedContent, ranges).map((range) =>
+    formatContentSnippet(content, range),
+  );
+}
 
-  return mergeRanges(expandedRanges)
-    .slice(0, MAX_CONTENT_SNIPPETS)
-    .map((range) => formatContentSnippet(content, range));
+/** Lowercasing can expand characters (for example İ), so its offsets may differ from the source. */
+export function mapNormalizedSearchRanges(
+  text: string,
+  normalizedText: string,
+  ranges: Array<{ start: number; end: number }>,
+): Array<{ start: number; end: number }> {
+  if (text.length === normalizedText.length) return ranges;
+
+  const boundaries = [...new Set(ranges.flatMap((range) => [range.start, range.end]))].sort((a, b) => a - b);
+  const offsets = new Map<number, { start: number; end: number }>();
+  let sourceOffset = 0;
+  let normalizedOffset = 0;
+  // Walk only as far as the requested ranges, without retaining a per-character index.
+  for (const boundary of boundaries) {
+    while (sourceOffset < text.length) {
+      const character = String.fromCodePoint(text.codePointAt(sourceOffset)!);
+      const nextOffset = normalizedOffset + character.toLowerCase().length;
+      if (nextOffset > boundary) break;
+      sourceOffset += character.length;
+      normalizedOffset = nextOffset;
+    }
+    const insideCharacter = boundary > normalizedOffset && sourceOffset < text.length;
+    offsets.set(boundary, {
+      start: sourceOffset,
+      end: sourceOffset + (insideCharacter ? String.fromCodePoint(text.codePointAt(sourceOffset)!).length : 0),
+    });
+  }
+  return ranges.map((range) => ({ start: offsets.get(range.start)!.start, end: offsets.get(range.end)!.end }));
 }
 
 export function clampGraphSearchSelectedIndex(selectedIndex: number, matchCount: number): number {
@@ -531,7 +583,11 @@ function findGraphSearchMatches(
       nodeTitle: item.title.trim() || item.nodeType,
       nodeType: item.nodeType,
       locations: getMatchLocations(item, queryTerms),
-      contentSnippets: getGraphSearchContentSnippets(item.joinedData, getSnippetTerms(item, queryTerms)),
+      contentSnippets: getGraphSearchContentSnippets(
+        item.joinedData,
+        getSnippetTerms(item, queryTerms),
+        item.fields.find((field) => field.location === 'node content')?.normalizedText,
+      ),
       occurrenceCount: countSearchItemOccurrences(item, queryTerms),
     };
   });
@@ -583,46 +639,6 @@ function countSearchFieldOccurrences(field: GraphSearchField, term: string): num
   }
 
   return occurrenceCount;
-}
-
-function getSearchTermRanges(content: string, queryTerms: readonly string[]): Array<{ start: number; end: number }> {
-  const ranges: Array<{ start: number; end: number }> = [];
-
-  for (const term of queryTerms) {
-    let startIndex = 0;
-
-    while (startIndex < content.length) {
-      const matchIndex = content.indexOf(term, startIndex);
-
-      if (matchIndex === -1) {
-        break;
-      }
-
-      ranges.push({
-        start: matchIndex,
-        end: matchIndex + term.length,
-      });
-      startIndex = matchIndex + Math.max(term.length, 1);
-    }
-  }
-
-  return ranges.sort((a, b) => a.start - b.start || a.end - b.end);
-}
-
-function mergeRanges(ranges: Array<{ start: number; end: number }>): Array<{ start: number; end: number }> {
-  const merged: Array<{ start: number; end: number }> = [];
-
-  for (const range of ranges) {
-    const previous = merged[merged.length - 1];
-
-    if (previous && range.start <= previous.end) {
-      previous.end = Math.max(previous.end, range.end);
-    } else {
-      merged.push({ ...range });
-    }
-  }
-
-  return merged;
 }
 
 function formatContentSnippet(content: string, range: { start: number; end: number }): string {

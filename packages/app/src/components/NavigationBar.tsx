@@ -30,6 +30,7 @@ import {
   getGraphSearchStats,
   formatGraphSearchStats,
   groupGraphSearchMatches,
+  mapNormalizedSearchRanges,
   NODE_LIBRARY_GRAPH_SEARCH_ID,
   type GraphSearchNodeMatch,
   type GraphSearchStats,
@@ -929,12 +930,12 @@ const HighlightedText: FC<HighlightedTextProps> = ({
 
   // Find all matching ranges
   const ranges: Range[] = [];
+  const textLower = text.toLowerCase();
 
   searchWords.forEach((word) => {
-    const textLower = text.toLowerCase();
     let startIndex = 0;
 
-    while (startIndex < text.length) {
+    while (startIndex < textLower.length) {
       const matchIndex = textLower.indexOf(word, startIndex);
       if (matchIndex === -1) break;
 
@@ -951,7 +952,7 @@ const HighlightedText: FC<HighlightedTextProps> = ({
   }
 
   // Sort ranges by start position
-  const sortedRanges = ranges.sort((a, b) => a.start - b.start);
+  const sortedRanges = mapNormalizedSearchRanges(text, textLower, ranges).sort((a, b) => a.start - b.start);
 
   // Merge overlapping ranges
   const mergedRanges = sortedRanges.reduce<Range[]>((acc, curr) => {

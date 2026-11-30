@@ -127,6 +127,49 @@ test('Ctrl+F finds full and partial node IDs in another graph', async ({ page })
   await expect(editor.locator('[data-nodeid="Q7_z"]').first()).toBeVisible();
 });
 
+test('Ctrl+F finds the end of large Code and Object values in another graph', async ({ page }) => {
+  const nodes = [
+    {
+      id: 'large-code',
+      type: 'codeNew',
+      title: 'Large code',
+      data: { code: `${'// padding\n'.repeat(4_000)}return "DeepCodeTail";` },
+    },
+    {
+      id: 'large-legacy-code',
+      type: 'code',
+      title: 'Large legacy code',
+      data: {
+        code: `${'// padding\n'.repeat(4_000)}return { output1: "DeepLegacyTail" };`,
+        inputNames: [],
+        outputNames: ['output1'],
+      },
+    },
+    {
+      id: 'large-object',
+      type: 'object',
+      title: 'Large object',
+      data: { jsonTemplate: JSON.stringify({ padding: 'İ'.repeat(40_000), tail: 'DeepObjectTail' }) },
+    },
+  ].map((node) => ({ ...node, visualData: { x: 300, y: 200, width: 250 } }));
+  const editor = await openSeededEditorProject(page, 'full-content-search', 'Full content search', [
+    { id: 'large-values', name: 'Large values', nodes },
+  ]);
+  await editor.locator('.node-canvas').click();
+  await page.keyboard.press(`${shortcutModifier}+F`);
+  const search = visibleGraphSearchInput(editor);
+  for (const query of ['deepcodetail', 'deeplegacytail', 'deepobjecttail']) {
+    await search.fill(query);
+    await expect(editor.locator('.search-result-row')).toHaveCount(1);
+    await expect(editor.locator('.search-result-graph-name')).toHaveText('Large values');
+    await expect(editor.locator('.search-result-content-snippet')).toContainText(new RegExp(query, 'i'));
+    await expect(editor.locator('.search-result-content-snippet .highlighted')).toHaveText(new RegExp(query, 'i'));
+  }
+  await editor.locator('.search-result-row').click();
+  await expect(editor.locator('.graph-item.selected[data-graphid="large-values"]')).toBeVisible();
+  await expect(editor.locator('[data-nodeid="large-object"]').first()).toBeVisible();
+});
+
 test('Ctrl+F finds Subgraph targets in unopened graphs across all project modes and versions', async ({ page }) => {
   const call = (id: string, data: Record<string, unknown>) => ({
     id,
