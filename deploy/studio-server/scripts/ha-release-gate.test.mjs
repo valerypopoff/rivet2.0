@@ -460,6 +460,19 @@ test('predecessor schema verification respects the rollback floor without concea
   );
   assert.equal(JSON.parse(artifacts.get('previous-api-schema-compatibility.json')).skipped, false);
   assert.deepEqual(verificationJob.spec.template.spec.imagePullSecrets, [{ name: 'registry' }]);
+  const verify = verificationJob.spec.template.spec.containers[0];
+  assert.deepEqual(verify.command, [
+    'node',
+    '/app/packages/studio-server-api/dist/studio-server-api/src/scripts/migrate-managed-workflow-schema.js',
+    'verify',
+  ]);
+  const env = Object.fromEntries(verify.env.map(({ name, value }) => [name, value]));
+  assert.equal(env.RIVET_DEPLOYMENT_TOPOLOGY, 'replicated');
+  assert.equal(env.RIVET_APP_SETTINGS_BACKEND, undefined);
+  assert.equal(env.RIVET_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION, '17');
+  assert.equal(env.RIVET_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION, '17');
+  assert.equal(verificationJob.spec.activeDeadlineSeconds, 180);
+  assert.ok(calls[1].includes('--timeout=210s'));
   gate.config.imagePullSecrets = [];
   gate.config.imagePullPolicy = 'IfNotPresent';
   await ManagedReleaseGate.prototype.verifyPreviousApiSchemaCompatibility.call(gate);

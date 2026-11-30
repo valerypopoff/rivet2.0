@@ -162,15 +162,9 @@ spec:
         - name: verify
           image: ${imageReference(image)}
           imagePullPolicy: ${config.imagePullPolicy ?? 'Always'}
-          command: ["/bin/sh", "-ec"]
-          args:
-            - >-
-              . /opt/rivet/lib/load-env.sh;
-              load_optional_dotenv /vault/dotenv;
-              node /opt/rivet/lib/bootstrap-deployment-storage-settings.mjs;
-              RIVET_APP_SETTINGS_BACKEND=file node /app/packages/studio-server-api/dist/studio-server-api/src/scripts/migrate-managed-workflow-schema.js verify
+          command: ["node", "/app/packages/studio-server-api/dist/studio-server-api/src/scripts/migrate-managed-workflow-schema.js", "verify"]
           env:
-            - { name: RIVET_APP_DATA_ROOT, value: /var/tmp/rivet-previous-api-schema-verify }
+            - { name: RIVET_DEPLOYMENT_TOPOLOGY, value: replicated }
             - { name: RIVET_DEPLOYMENT_STORAGE_MODE, value: managed }
             - { name: RIVET_DEPLOYMENT_DATABASE_MODE, value: managed }
             - { name: RIVET_DEPLOYMENT_DATABASE_SSL_MODE, value: disable }

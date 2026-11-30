@@ -153,6 +153,18 @@ continuity, recording or cleanup proof was shortened. The focused HA tests and
 both actual predecessor/current chart renders passed; the full hosted upgrade
 remains a required replacement check.
 
+The final main recheck `46344724001` exposed a second predecessor-fixture
+assumption after the latest image became the predecessor: its schema Job wrote
+a local settings file and selected `RIVET_APP_SETTINGS_BACKEND=file`. Managed-only
+images correctly did not consume that retired configuration. The Job now runs
+the existing schema CLI directly with `RIVET_DEPLOYMENT_TOPOLOGY=replicated`,
+using its explicit database/object-storage environment. Both the older and
+current CLI implementations support that path. It still invokes only `verify`,
+with the same schema range, 180-second Job deadline and 210-second wait.
+The actual CLI reproduced the obsolete-file failure against disposable
+PostgreSQL, passed with the managed environment and rejected an out-of-range
+schema. No serving startup, database migration or production setting changed.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source
