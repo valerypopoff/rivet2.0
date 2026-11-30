@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -36,6 +37,31 @@ const fixture = (t, mode, fault, schemaChange = false, recordingCoordination = t
   createDeploymentCommandFixture(t, mode, fault, schemaChange, recordingCoordination, {
     commandTool: commandTools.file,
   });
+
+test('deployment stand-in retains native Helm failure output and releases its state lock', async (t) => {
+  const directory = await createFixtureDirectory(root);
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  await fs.writeFile(path.join(directory, 'state.json'), JSON.stringify({ namespace: 'fixture' }));
+  await fs.writeFile(
+    path.join(directory, 'lint'),
+    'process.stdout.write("synthetic Helm lint failure\\n"); process.stderr.write("synthetic native detail\\n"); process.exit(7);',
+  );
+  const result = spawnSync(process.execPath, [commandTools.file, 'helm', 'lint', '--namespace', 'fixture'], {
+    cwd: directory,
+    encoding: 'utf8',
+    windowsHide: true,
+    env: {
+      ...createDeploymentCommandEnvironment(),
+      RIVET_COMMAND_FIXTURE: directory,
+      RIVET_FIXTURE_REAL_HELM: process.execPath,
+    },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /synthetic Helm lint failure/);
+  assert.match(result.stderr, /synthetic native detail/);
+  await assert.rejects(fs.stat(path.join(directory, 'state.lock')), { code: 'ENOENT' });
+});
 
 test('deployment fixtures exclude inherited operator archival and coordination bindings', () => {
   const environment = { KEEP_FIXTURE_VALUE: 'preserved' };
@@ -673,7 +699,7 @@ describe('isolated deployment command journeys', { concurrency: 3 }, () => {
       const f = await fixture(t, 'rolling', 'wrongInstallation');
       const result = await f.invoke();
       assert.equal(result.code, 1, result.stdout + result.stderr);
-      assert.match(result.stderr, /receipt belongs to another attempt or installation/);
+      assert.match(result.stderr, /receipt belongs to another attempt or installation/, result.stdout + result.stderr);
       assert.deepEqual(
         (await f.stages()).map((r) => r.stage),
         ['preflight'],

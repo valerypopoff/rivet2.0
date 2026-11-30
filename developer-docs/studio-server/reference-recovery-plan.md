@@ -34,8 +34,13 @@ contract suite. These results do not establish production runtime headroom.
 The broader local deployment-command run passed 1,402 cases, skipped four and
 failed one: the wrong-installation receipt case stopped in Helm lint before its
 intended assertion. That case passed unchanged in isolation; the lint failure's
-cause is unresolved. The complete Kubernetes verification command therefore
-did not pass, and this is not a production qualification receipt.
+cause is unresolved. That Kubernetes verification attempt did not pass and
+is not a production qualification receipt. The November 30 follow-up fixed
+lost native-command diagnostics and repeated the case with the originally
+selected Helm version; see [the investigation](deployment-operations.md#windows-helm-lint-investigation-30-november-2026).
+The full follow-up Kubernetes verification passed (1,404 tests, four existing
+skips, and all lint/render checks). Passing reruns must not be described as a
+root-cause fix or production qualification.
 The chart includes the extra owned session for every serving control process
 and a possible editor surge in its PostgreSQL capacity guard. An installation
 that fit the previous budget exactly must supply verified headroom before

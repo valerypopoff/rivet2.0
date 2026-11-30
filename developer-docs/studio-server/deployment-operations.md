@@ -2295,3 +2295,30 @@ performs the successful acceptance-only retry. Application
 journeys and backup bytes here are explicitly synthetic fixture evidence, not
 production restore tests or provider qualification. Temporary fixture commits
 are confined to the test repository; the user's branch is never committed.
+
+### Windows Helm lint investigation (30 November 2026)
+
+One full local verification failed in the wrong-installation receipt case:
+real Helm exited during lint, before the expected receipt rejection. The
+stand-in discarded Helm's stdout, which can contain the actual lint error;
+the assertion also omitted stdout when reporting an unexpected error. Both
+diagnostic gaps are now covered. The stand-in retains both native output
+streams and still fails immediately, releases its state lock and never retries
+the command. A regression uses a failing synthetic native command to verify
+those boundaries. This changes test diagnostics only, not deployment behavior.
+
+The original lint cause remains unresolved. The first isolated retry was not
+equivalent: sandbox access selected cached Helm 3.20.1, whereas the failing run
+used installed Helm 3.20.2. With 3.20.2 explicitly selected, twelve concurrent
+repetitions of the receipt case, sixty concurrent lints of fixed inputs and the
+complete 33-case deployment-command suite passed. These reruns do not establish
+why the original command failed. Full `verify-kubernetes.mjs` then passed with
+the same installed Helm: 1,404 passed, four existing skips, plus 29 Linux
+housekeeping tests and all local/production chart lint/render checks. The final
+diagnostic regression, formatting, test-style, documentation-link and fresh
+JavaScript/Rust audit checks also passed. This is local verification, not hosted
+CI or production qualification. Original and follow-up logs are retained under
+the Git-ignored `artifacts/desktop-tauri2-adjacent-review-20261130/` and
+`artifacts/helm-lint-investigation-20261130/`. On recurrence, retain the exact
+command, both output streams, Helm version and fixture inputs before cleanup;
+do not suppress lint, retry a deployment, or change safety deadlines to pass.

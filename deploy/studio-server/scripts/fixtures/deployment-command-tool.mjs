@@ -591,6 +591,8 @@ try {
   const result = kind === 'helm' ? helm() : kubectl();
   process.stdout.write(output(result));
 } catch (error) {
+  if (error.stdout) process.stdout.write(error.stdout);
+  if (error.stderr) process.stderr.write(error.stderr);
   process.stderr.write(error.message);
   process.exitCode = 1;
 } finally {
