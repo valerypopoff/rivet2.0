@@ -1302,8 +1302,12 @@ opening a project leaves focus to the normal editor flow.
 
 When an affected map or relationship view opens, automatic reference recovery can
 inspect exact saved artifacts on the separate control service when explicitly
-enabled with `RIVET_REFERENCE_RECOVERY_ENABLED=1`. It defaults off pending endpoint
-latency, concurrent control-memory and staging qualification. Known direct
+enabled with `RIVET_REFERENCE_RECOVERY_ENABLED=1`. Supported Compose commands
+forward that setting (including a tier-specific override) only to control.
+The production Helm overlay selects `referenceRecovery.enabled=true` for the
+next qualified rollout; the base chart remains off and maintenance validation
+disables it. Endpoint-latency, concurrent control-memory and staging qualification
+remain required before production activation. Known direct
 connections remain visible during the check; unresolved projects, graphs and nodes
 appear in expandable **Reference details**, with the existing **Open project** action.
 Missing library definitions cannot be recreated from a file that no longer contains them.

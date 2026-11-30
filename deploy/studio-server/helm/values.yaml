@@ -106,6 +106,11 @@ metrics:
     enabled: false
     additionalLabels: {}
 
+referenceRecovery:
+  # Bounded automatic reference inspection on the dedicated control API only.
+  # Production policy opts in; other installations must enable this deliberately.
+  enabled: false
+
 # Disabled unless every API process uses managed PostgreSQL. Control accepts
 # submissions; only the isolated evaluation/combined development profile
 # claims durable batch trials. `execution` capacity remains public-only.

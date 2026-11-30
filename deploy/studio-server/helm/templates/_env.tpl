@@ -231,6 +231,8 @@
   value: {{ .port | quote }}
 - name: RIVET_API_PROFILE
   value: {{ .profile | quote }}
+- name: RIVET_REFERENCE_RECOVERY_ENABLED
+  value: {{ ternary "1" "0" (and (eq .profile "control") $root.Values.referenceRecovery.enabled (not $root.Values.workflowSchema.maintenanceValidation) (not (default false $root.haMaintenance))) | quote }}
 {{- if $root.Values.ha.enabled }}
 {{- /* A paired pool retains its published schedule scope and pod template
       while the editor changes to overlap. */}}

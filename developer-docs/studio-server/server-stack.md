@@ -37,6 +37,19 @@ an omitted or blank value uses the enabled default. The launcher validates it
 before startup and projects the normalized value into both API roles. Changing
 this switch does not change the installation's storage identity or credentials.
 
+Automatic project-reference inspection is separately opt-in. Set
+`RIVET_REFERENCE_RECOVERY_ENABLED=1` in the shared `.env`, or
+`RIVET_DEV_REFERENCE_RECOVERY_ENABLED=1` to select only development. The same
+`STAGING`/`PROD` tier overrides are supported. Values accept `true`/`1` and
+`false`/`0`, with omitted/blank settings off. The launcher enables only the
+control backend and explicitly disables execution; migration does not inherit
+the setting. It changes no storage identity or credentials. Apply environment
+changes to the existing installation; an already-running API needs recreation.
+See the [reference recovery plan](reference-recovery-plan.md) for the retained
+limits and outstanding production qualification. Kubernetes uses the chart-owned
+`referenceRecovery.enabled`; its production overlay prepares activation on the
+next qualified rollout. This is separate from changing a live production release.
+
 Only the proxy is published, on loopback by default. Ports default to dev 8080,
 staging 8082, production 8083. Configure an authenticated TLS gateway before
 public exposure. PostgreSQL, MinIO/console and internal API/executor ports are

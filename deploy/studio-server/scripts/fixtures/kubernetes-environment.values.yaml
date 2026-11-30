@@ -7,6 +7,9 @@ auth:
   keySecretName: verification-auth
 postgres:
   connectionStringSecretName: verification-postgres
+  # Synthetic capacity for the maximum replica shape plus reference inspection.
+  # This is not a declaration of production database capacity.
+  maxConnections: 201
 objectStorage:
   bucket: verification-bucket
   region: verification-region
