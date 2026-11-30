@@ -63,6 +63,37 @@ compiled API (1.6 minutes), including its real restart and recording assertions.
 Formatting, test-style, documentation-link and current dependency-audit checks
 also passed. The replacement hosted run must still establish completion.
 
+The next verification (`46326385567`) exposed a separate recurrence during
+supervised restore: a worker reached its unchanged 30-second startup deadline
+when the control, execution and evaluation processes restarted together. Their
+initial fixture launches were already sequential, but later generations were
+not. The two simulated remote peers now share one startup slot until the newly
+launched process is ready or exits, including standby and warmup generations.
+Already-ready peers continue running. Normal serving is still asserted for all
+roles together after restore, along with each peer's required restarts and both
+original/modified-backup rounds. Production startup, worker counts, recovery
+fences and observation windows are unchanged.
+
+That run also reproduced startup failures in the async lifecycle and cost
+statistics fixtures. Endpoint-only lifecycle tests now start the execution
+profile with the same four published workers, without an unused control pool.
+The live-policy case keeps a combined server and starts at two published workers,
+the maximum its shrink/grow assertions use. The cost journey uses separate
+control and execution APIs, prepared in order against the same owned database;
+control serves statistics/latest debugging, and the execution API serves real
+published endpoints and HTTP/WebSocket app actions with enforced admission.
+All provider-call counts, recorded costs, cancellations and debugger replay
+assertions remain. The four control workers and existing deadlines are retained.
+
+A two-start local bytecode-cache comparison did not show a useful improvement
+(36.2 versus 36.1 seconds including storage setup), so that experiment was removed.
+It is not a production performance measurement or an optimization being shipped.
+Both real supervised restore rounds passed locally, including the modified
+archive's explicit override. The complete cost-statistics browser journey passed
+against the separate API profiles in 59.5 seconds, with its existing assertions
+and deadlines. All nine real async lifecycle tests passed in 233.9 seconds.
+Hosted replacement completion remains required.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source

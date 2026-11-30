@@ -42,16 +42,28 @@ test('real bundle costs survive recording, failed background work and a statisti
     throw error;
   }
   const api = await startAsyncWorkflowProcess({
+    apiProfile: 'control',
     costProviderUrl: providerUrl,
     storage: storage.settings,
-    maxActiveRuns: 1,
   }).catch(async (error) => {
     await provider?.close();
     await storage.close();
     throw error;
   });
+  let executionApi: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
   let retiringRoutes = false;
   try {
+    // Match production ownership and prepare each pool independently on the
+    // shared test runner. Statistics/latest use control; published work uses
+    // the separate execution API with its real enforced admission policy.
+    executionApi = await startAsyncWorkflowProcess({
+      apiProfile: 'execution',
+      costProviderUrl: providerUrl,
+      storage: storage.settings,
+      maxActiveRuns: 1,
+      endpointName: 'cost-execution-fixture',
+      projectName: 'Cost execution fixture',
+    });
     const fixture = await api.command<{ workflowId: string; endpointName: string }>('seed-cost');
     const proxyToken = createHash('sha256').update('async-fixture-key:proxy-auth').digest('hex');
     await page.route('**/api/**', async (route) => {
@@ -92,7 +104,7 @@ test('real bundle costs survive recording, failed background work and a statisti
       return response.json();
     };
     for (const [index, model] of ['jev-1.14.0', 'unpriced-fixture', 'fixture-denied'].entries()) {
-      const response = await page.request.post(`${api.baseUrl}/workflows/${fixture.endpointName}`, {
+      const response = await page.request.post(`${executionApi.baseUrl}/workflows/${fixture.endpointName}`, {
         data: { model, questions: { questionId: 'q', type: 'noul', instructions: 'Check fixture' }, state: '' },
       });
       expect(response.ok(), await response.text()).toBe(true);
@@ -144,14 +156,14 @@ test('real bundle costs survive recording, failed background work and a statisti
     expect(await (await page.request.get(`${providerUrl}/__requests`)).json()).toEqual(requests);
 
     // The same mixed-model bundle is also a real published web-app action.
-    const html = await (await page.request.get(`${api.baseUrl}/apps/cost-app`)).text();
+    const html = await (await page.request.get(`${executionApi.baseUrl}/apps/cost-app`)).text();
     const revisionKey = extractWebAppRevisionKey(html);
     const request = {
       model: 'jev-1.14.0',
       questions: { questionId: 'q', type: 'noul', instructions: 'Check fixture' },
       state: '',
     };
-    const http = await page.request.post(`${api.baseUrl}/apps/cost-app/actions/run`, {
+    const http = await page.request.post(`${executionApi.baseUrl}/apps/cost-app/actions/run`, {
       data: { componentId: 'cost-run', revisionKey, state: { request } },
     });
     expect(http.ok(), await http.text()).toBe(true);
@@ -164,9 +176,12 @@ test('real bundle costs survive recording, failed background work and a statisti
     await expect.poll(async () => (await statistics(target)).cost.completeCount).toBe(1);
 
     for (const cancelled of [false, true]) {
-      const socket = await connectWebSocket(`${api.baseUrl.replace('http:', 'ws:')}/apps/cost-app/actions/ws`, {
-        headers: { origin: api.baseUrl },
-      });
+      const socket = await connectWebSocket(
+        `${executionApi.baseUrl.replace('http:', 'ws:')}/apps/cost-app/actions/ws`,
+        {
+          headers: { origin: executionApi.baseUrl },
+        },
+      );
       const parser = (raw: { toString(): string }) => {
         const data = JSON.parse(raw.toString());
         return { message: data.type as string, data };
@@ -215,7 +230,7 @@ test('real bundle costs survive recording, failed background work and a statisti
     // The same real runtime/storage pipeline must respect authored prices,
     // including a custom child model and an LLM provider that reports a different USD cost.
     const priced = await api.command<{ workflowId: string; endpointName: string }>('seed-cost-priced');
-    const pricedResponse = await page.request.post(`${api.baseUrl}/workflows/${priced.endpointName}`, {
+    const pricedResponse = await page.request.post(`${executionApi.baseUrl}/workflows/${priced.endpointName}`, {
       data: { ...request, model: 'unpriced-fixture' },
     });
     expect(pricedResponse.ok(), await pricedResponse.text()).toBe(true);
@@ -302,6 +317,8 @@ test('real bundle costs survive recording, failed background work and a statisti
     }
   } catch (error) {
     await test.info().attach('owned-api-log', { body: api.logs, contentType: 'text/plain' });
+    if (executionApi)
+      await test.info().attach('owned-execution-api-log', { body: executionApi.logs, contentType: 'text/plain' });
     throw error;
   } finally {
     retiringRoutes = true;
@@ -311,7 +328,11 @@ test('real bundle costs survive recording, failed background work and a statisti
       await page.close();
     } finally {
       try {
-        await api.close();
+        try {
+          await executionApi?.close();
+        } finally {
+          await api.close();
+        }
       } finally {
         try {
           await provider?.close();

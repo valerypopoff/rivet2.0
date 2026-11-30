@@ -19,7 +19,7 @@ test('workflow fixture exits when its owner disconnects before readiness', { tim
   try {
     await fs.writeFile(preload, 'if (process.connected) process.disconnect();\n');
     process.env.NODE_OPTIONS = `${previousOptions ?? ''} --import=${pathToFileURL(preload).href}`;
-    await assert.rejects(startAsyncWorkflowProcess(), {
+    await assert.rejects(startAsyncWorkflowProcess({ apiProfile: 'execution' }), {
       message: /API exited during startup/,
       exitCode: 0,
       signalCode: null,
@@ -33,30 +33,34 @@ test('workflow fixture exits when its owner disconnects before readiness', { tim
   }
 });
 
-test('owning IPC disconnect settles a held reply and rejects closed-channel commands', { timeout: 60_000 }, async () => {
-  const api = await startAsyncWorkflowProcess();
-  const pending = assert.rejects(api.command('hold-recordings-reply'), /API exited/);
-  const settlements = [pending.catch(() => undefined)];
-  try {
-    assert.equal(await api.command('wait-recordings-reply'), true);
-    const disconnected = assert.rejects(api.command('disconnect-parent'), /API exited/);
-    settlements.push(disconnected.catch(() => undefined));
-    assert.equal(await withAsyncDeadline(api.exited, 'exit after owning IPC disconnect', 5_000), 0, api.logs);
-    await disconnected;
-    await pending;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await assert.rejects(withAsyncDeadline(api.command('snapshot'), 'closed IPC rejection'), {
-        code: 'ERR_IPC_CHANNEL_CLOSED',
-      });
-    }
-  } finally {
+test(
+  'owning IPC disconnect settles a held reply and rejects closed-channel commands',
+  { timeout: 60_000 },
+  async () => {
+    const api = await startAsyncWorkflowProcess({ apiProfile: 'execution' });
+    const pending = assert.rejects(api.command('hold-recordings-reply'), /API exited/);
+    const settlements = [pending.catch(() => undefined)];
     try {
-      await api.close();
+      assert.equal(await api.command('wait-recordings-reply'), true);
+      const disconnected = assert.rejects(api.command('disconnect-parent'), /API exited/);
+      settlements.push(disconnected.catch(() => undefined));
+      assert.equal(await withAsyncDeadline(api.exited, 'exit after owning IPC disconnect', 5_000), 0, api.logs);
+      await disconnected;
+      await pending;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(withAsyncDeadline(api.command('snapshot'), 'closed IPC rejection'), {
+          code: 'ERR_IPC_CHANNEL_CLOSED',
+        });
+      }
     } finally {
-      await Promise.all(settlements);
+      try {
+        await api.close();
+      } finally {
+        await Promise.all(settlements);
+      }
     }
-  }
-});
+  },
+);
 
 test(
   'live UI policy changes preserve a real accepted endpoint tail and recording without restarting the server',
@@ -77,7 +81,7 @@ test(
     );
     let api: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
     try {
-      api = await startAsyncWorkflowProcess({ liveExecutionPolicy: true });
+      api = await startAsyncWorkflowProcess({ liveExecutionPolicy: true, maxActiveRuns: 2 });
       const url = `${api.baseUrl}/api/app-settings/published-execution`;
       const headers = {
         'x-rivet-proxy-auth': createHash('sha256').update('async-fixture-key:proxy-auth').digest('hex'),
@@ -126,7 +130,7 @@ test(
 );
 
 test('foreground execution failure preserves the HTTP error and failed recording', { timeout: 60_000 }, async () => {
-  const api = await startAsyncWorkflowProcess({ failure: 'foreground' });
+  const api = await startAsyncWorkflowProcess({ apiProfile: 'execution', failure: 'foreground' });
   try {
     const response = await fetch(`${api.baseUrl}/workflows/async-acceptance`, {
       method: 'POST',
@@ -160,10 +164,12 @@ for (const disconnect of [false, true]) {
           started();
         }),
       );
-      const api = await startAsyncWorkflowProcess({ failure: 'serialization' }).catch(async (error) => {
-        await tail.close();
-        throw error;
-      });
+      const api = await startAsyncWorkflowProcess({ apiProfile: 'execution', failure: 'serialization' }).catch(
+        async (error) => {
+          await tail.close();
+          throw error;
+        },
+      );
       const abort = new AbortController();
       let replied = false;
       const responsePromise = fetch(`${api.baseUrl}/workflows/async-acceptance`, {
@@ -228,7 +234,7 @@ for (const finishWithinGrace of [true, false]) {
           void gate.then(() => res.end('completed before shutdown'));
         }),
       );
-      const api = await startAsyncWorkflowProcess({ graceSeconds: 1 }).catch(async (error) => {
+      const api = await startAsyncWorkflowProcess({ apiProfile: 'execution', graceSeconds: 1 }).catch(async (error) => {
         await tail.close();
         throw error;
       });
@@ -269,7 +275,7 @@ test(
         pending.set(req.url!, res);
       }),
     );
-    const api = await startAsyncWorkflowProcess().catch(async (error) => {
+    const api = await startAsyncWorkflowProcess({ apiProfile: 'execution' }).catch(async (error) => {
       await tail.close();
       throw error;
     });
