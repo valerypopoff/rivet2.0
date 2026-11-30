@@ -1061,10 +1061,13 @@ checks the draft revision the user confirmed. Stale/replaced sources or targets
 return 409 without modifying data. Even an empty bundle must use the dedicated
 name-confirmed bundle deletion route, not ordinary folder deletion.
 Old path-only HTTP mutation routes return 428 with refresh guidance after their
-existing body validation. Trusted internal catalog calls retain their explicit
-API. The [project-tree route cleanup plan](project-tree-route-refactor-plan.md)
-covers removing unreachable HTTP alternatives while preserving these responses
-and the guarded write/recovery contracts.
+existing body validation. Folder/project creation, project copying and project
+upload call the guarded structural owner directly; there is no alternate HTTP
+write path or storage-mode selector. The old move, rename and delete handlers
+retain their parsers and schemas but contain only the compatibility rejection.
+Trusted internal catalog calls retain their explicit API. The
+[project-tree route cleanup record](project-tree-route-refactor-plan.md)
+documents the preserved admission, result and recovery contracts.
 
 One managed transaction owns the topology lock, receipt check, identity checks,
 catalog operation and durable result. The catalog reuses that transaction; it
@@ -1132,6 +1135,10 @@ wrappers. A committed result is returned even after later moves or deletion.
 Save As retains its ability to create missing folders: the browser captures the
 deepest existing ancestor identity and target revision. The writer verifies that
 ancestor and the still-missing chain before creating it under the topology lease.
+The browser uses the same shared virtual-path normalization as the API for this
+lookup. Accepted backslashes and trailing whitespace in the relative path must
+not make an existing folder appear missing. The original submitted path remains
+unchanged in the write and receipt hash.
 Ordinary saves remain immutable-project/revision-bound and do not take a global
 topology lock for content-only edits. A lost acknowledgement never reruns a save.
 This does not expose a new hosted File-menu action: hosted mode still hides Save
@@ -1355,6 +1362,11 @@ while the editor is unavailable, followed by a new authority capture/read when
 it becomes ready. `hosted-save-as.spec.ts` mounts the real workspace and
 `HostedIOProvider` against disposable PostgreSQL/MinIO: a fork opens a second tab,
 its next save updates the new identity, and the original revision stays intact.
+The same journey covers a mixed-separator Save As path into an existing folder
+and drops its committed response: receipt lookup recovers the new copy without
+repeating the write or changing either previously saved project.
+Run this source-host Save As check explicitly; the standard preview-based editor
+CI selection does not include it.
 The latter uses a source Vite host (like `desktop-project-bundle.spec.ts`), not the
 compiled preview profile; it also exercises the actual bundle upload/delete
 modals after target replacement, with committed and unknown acknowledgements.

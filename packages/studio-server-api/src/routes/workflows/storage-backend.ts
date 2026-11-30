@@ -59,7 +59,6 @@ export type { HostedProjectSaveIntent, WorkflowWebAppAccessPolicy as WebAppAcces
 type ExecutionProjectResult = WorkflowExecutionDefinition;
 
 const getManagedBackend = () => getWorkflowStorageServices().getManaged();
-export const usesManagedNamespace = () => true;
 export async function mutateStructuralWithBackend(
   command: import('../../../../studio-server-shared/workflow-mutation-contract.js').StructuralCommand,
   mutation: import('../../../../studio-server-shared/workflow-mutation-contract.js').StructuralMutation,
@@ -69,7 +68,7 @@ export async function mutateStructuralWithBackend(
 export async function recoverStructuralWithBackend(operationId: string, hash: string) {
   return (await getManagedBackend()).recoverStructural(operationId, hash);
 }
-export function requireGuardedNamespaceMutations(): void {
+export function requireGuardedNamespaceMutations(): never {
   throw createHttpError(
     428,
     'Refresh Rivet before changing project locations. Identity-guarded namespace mutations are required.',
@@ -159,10 +158,10 @@ export async function getWorkflowTree() {
   return {
     ...tree,
     capabilities: {
-      explicitBundles: usesManagedNamespace(),
-      namespaceMutations: usesManagedNamespace(),
-      bundleMerge: usesManagedNamespace(),
-      bundleCompare: usesManagedNamespace(),
+      explicitBundles: true,
+      namespaceMutations: true,
+      bundleMerge: true,
+      bundleCompare: true,
     },
   };
 }
@@ -319,41 +318,8 @@ export async function moveWorkflowItemWithBackend(
   );
 }
 
-export async function createWorkflowFolderItemWithBackend(name: string, parentRelativePath: string) {
-  return delegate('projects', async (backend) => backend.createWorkflowFolderItem(name, parentRelativePath));
-}
-
-export async function renameWorkflowFolderItemWithBackend(relativePath: string, newName: string) {
-  return delegate('projects', async (backend) => backend.renameWorkflowFolderItem(relativePath, newName));
-}
-
-export async function deleteWorkflowFolderItemWithBackend(relativePath: string) {
-  return delegate('projects', async (backend) => backend.deleteWorkflowFolderItem(relativePath));
-}
-
 export async function createWorkflowProjectItemWithBackend(folderRelativePath: string, name: string) {
   return delegate('projects', async (backend) => backend.createWorkflowProjectItem(folderRelativePath, name));
-}
-
-export async function renameWorkflowProjectItemWithBackend(relativePath: string, newName: string) {
-  return delegate('projects', async (backend) => backend.renameWorkflowProjectItem(relativePath, newName));
-}
-
-export async function duplicateWorkflowProjectItemWithBackend(
-  relativePath: string,
-  version: WorkflowProjectDownloadVersion,
-) {
-  return delegate('projects', async (backend) => backend.duplicateWorkflowProjectItem(relativePath, version));
-}
-
-export async function uploadWorkflowProjectItemWithBackend(
-  folderRelativePath: string,
-  fileName: string,
-  contents: string,
-) {
-  return delegate('projects', async (backend) =>
-    backend.uploadWorkflowProjectItem(folderRelativePath, fileName, contents),
-  );
 }
 
 export async function readWorkflowProjectDownloadWithBackend(

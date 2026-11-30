@@ -4,6 +4,27 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-11-30 - Managed project-tree HTTP ownership
+
+The four creation routes now call the guarded structural owner directly. Five
+older path-only mutation routes retain body parsing, validation and their exact
+428 response; their unreachable writes are removed. The always-true managed
+selector and six unused facade helpers are gone. Used trusted catalog helpers,
+Save As admission, tree capabilities, storage ownership and transactions remain
+unchanged.
+
+The HTTP characterization in `api-profile.test.ts` was established before the
+cleanup. Keep its rejection precedence, unchanged-data, default-version and
+receipt/replay checks alongside the real PostgreSQL/MinIO smoke and browser
+authoring/move/Save As journeys. See the
+[implementation and validation record](project-tree-route-refactor-plan.md).
+
+The adjacent review also reproduced a Save As failure for accepted paths with
+backslashes or trailing whitespace. Its destination-identity lookup now uses
+the shared virtual-path parser while preserving the original request and
+receipt hash. The browser regression covers a committed write whose response
+is lost, then recovered without another write.
+
 ## 2026-11-30 - Shared Response Inspector presentation
 
 Core owns adjacent profile-evidence grouping, provider labels and outcome classification

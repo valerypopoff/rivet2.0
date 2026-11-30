@@ -12,9 +12,12 @@ import {
 } from './publication-http.js';
 import { registerWorkflowRecordingHttpRoutes } from './recording-http.js';
 import {
+  createExecutionSubgraphProjectLoader,
+  getWorkflowTree,
+  listManagedReconciliationFindingDetailsWithBackend,
   mutateStructuralWithBackend,
+  readWorkflowProjectDownloadWithBackend,
   requireGuardedNamespaceMutations,
-  usesManagedNamespace,
 } from './storage-backend.js';
 import { requireStructuralMutation, structuralMutationSchema } from './structural-contract.js';
 import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
@@ -31,7 +34,7 @@ import { requireAuth } from '../../middleware/auth.js';
 import { createControlPlaneJsonBodyParser } from '../../middleware/body-parsers.js';
 import { validateBody } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { badRequest, createHttpError } from '../../utils/httpError.js';
+import { createHttpError } from '../../utils/httpError.js';
 import { createResponseTimingMiddleware } from '../../utils/responseTiming.js';
 import { evaluationRunsRouter } from './evaluation-runs.js';
 import {
@@ -44,21 +47,6 @@ import {
 } from './execution.js';
 import { llmProfileHealthRouter } from './llm-profile-health.js';
 import { localEditorRecordingsRouter } from './local-editor-recordings.js';
-import {
-  createExecutionSubgraphProjectLoader,
-  createWorkflowFolderItemWithBackend,
-  createWorkflowProjectItemWithBackend,
-  deleteWorkflowFolderItemWithBackend,
-  deleteWorkflowProjectItemWithBackend,
-  duplicateWorkflowProjectItemWithBackend,
-  getWorkflowTree,
-  listManagedReconciliationFindingDetailsWithBackend,
-  moveWorkflowItemWithBackend,
-  readWorkflowProjectDownloadWithBackend,
-  renameWorkflowFolderItemWithBackend,
-  renameWorkflowProjectItemWithBackend,
-  uploadWorkflowProjectItemWithBackend,
-} from './storage-backend.js';
 import { createWorkflowDownloadContentDisposition } from './workflow-download.js';
 import {
   getWorkflowTreeSyncState,
@@ -321,17 +309,8 @@ workflowsRouter.post(
   '/move',
   jsonBody,
   validateBody(moveSchema),
-  asyncHandler(async (req, res) => {
-    const { itemType, sourceRelativePath, destinationFolderRelativePath } = req.body as z.infer<typeof moveSchema>;
+  asyncHandler(async () => {
     requireGuardedNamespaceMutations();
-    if (itemType === 'project' || itemType === 'folder') {
-      const result = await moveWorkflowItemWithBackend(itemType, sourceRelativePath, destinationFolderRelativePath);
-      if (itemType === 'folder' || result.movedProjectPaths.length > 0) notifyWorkflowTreeChanged(req);
-      res.json(result);
-      return;
-    }
-
-    throw badRequest('Invalid itemType');
   }),
 );
 
@@ -341,12 +320,10 @@ workflowsRouter.post(
   validateBody(createFolderSchema),
   asyncHandler(async (req, res) => {
     const { name, parentRelativePath } = req.body as z.infer<typeof createFolderSchema>;
-    const folder = usesManagedNamespace()
-      ? await mutateStructuralWithBackend(
-          { operation: 'create-folder', input: { name, parentRelativePath } },
-          requireStructuralMutation(req.body.mutation, req),
-        )
-      : await createWorkflowFolderItemWithBackend(name, parentRelativePath);
+    const folder = await mutateStructuralWithBackend(
+      { operation: 'create-folder', input: { name, parentRelativePath } },
+      requireStructuralMutation(req.body.mutation, req),
+    );
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ folder });
   }),
@@ -357,12 +334,8 @@ workflowsRouter.patch(
   timing,
   jsonBody,
   validateBody(renameFolderSchema),
-  asyncHandler(async (req, res) => {
-    const { relativePath, newName } = req.body as z.infer<typeof renameFolderSchema>;
+  asyncHandler(async () => {
     requireGuardedNamespaceMutations();
-    const result = await renameWorkflowFolderItemWithBackend(relativePath, newName);
-    notifyWorkflowTreeChanged(req);
-    res.json(result);
   }),
 );
 
@@ -370,12 +343,8 @@ workflowsRouter.delete(
   '/folders',
   jsonBody,
   validateBody(deleteFolderSchema),
-  asyncHandler(async (req, res) => {
-    const { relativePath } = req.body as z.infer<typeof deleteFolderSchema>;
+  asyncHandler(async () => {
     requireGuardedNamespaceMutations();
-    await deleteWorkflowFolderItemWithBackend(relativePath);
-    notifyWorkflowTreeChanged(req);
-    res.json({ deleted: true });
   }),
 );
 
@@ -385,12 +354,10 @@ workflowsRouter.post(
   validateBody(createProjectSchema),
   asyncHandler(async (req, res) => {
     const { folderRelativePath, name } = req.body as z.infer<typeof createProjectSchema>;
-    const project = usesManagedNamespace()
-      ? await mutateStructuralWithBackend(
-          { operation: 'create-project', input: { name, parentRelativePath: folderRelativePath } },
-          requireStructuralMutation(req.body.mutation, req),
-        )
-      : await createWorkflowProjectItemWithBackend(folderRelativePath, name);
+    const project = await mutateStructuralWithBackend(
+      { operation: 'create-project', input: { name, parentRelativePath: folderRelativePath } },
+      requireStructuralMutation(req.body.mutation, req),
+    );
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ project });
   }),
@@ -400,12 +367,8 @@ workflowsRouter.patch(
   '/projects',
   jsonBody,
   validateBody(renameProjectSchema),
-  asyncHandler(async (req, res) => {
-    const { relativePath, newName } = req.body as z.infer<typeof renameProjectSchema>;
+  asyncHandler(async () => {
     requireGuardedNamespaceMutations();
-    const result = await renameWorkflowProjectItemWithBackend(relativePath, newName);
-    if (result.movedProjectPaths.length > 0) notifyWorkflowTreeChanged(req);
-    res.json(result);
   }),
 );
 
@@ -415,12 +378,10 @@ workflowsRouter.post(
   validateBody(duplicateProjectSchema),
   asyncHandler(async (req, res) => {
     const { relativePath, version } = req.body as z.infer<typeof duplicateProjectSchema>;
-    const project = usesManagedNamespace()
-      ? await mutateStructuralWithBackend(
-          { operation: 'copy-project', input: { relativePath, version: version ?? 'live' } },
-          requireStructuralMutation(req.body.mutation, req),
-        )
-      : await duplicateWorkflowProjectItemWithBackend(relativePath, version ?? 'live');
+    const project = await mutateStructuralWithBackend(
+      { operation: 'copy-project', input: { relativePath, version: version ?? 'live' } },
+      requireStructuralMutation(req.body.mutation, req),
+    );
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ project });
   }),
@@ -432,12 +393,10 @@ workflowsRouter.post(
   validateBody(uploadProjectSchema),
   asyncHandler(async (req, res) => {
     const { folderRelativePath, fileName, contents } = req.body as z.infer<typeof uploadProjectSchema>;
-    const project = usesManagedNamespace()
-      ? await mutateStructuralWithBackend(
-          { operation: 'upload-project', input: { parentRelativePath: folderRelativePath, fileName, contents } },
-          requireStructuralMutation(req.body.mutation, req),
-        )
-      : await uploadWorkflowProjectItemWithBackend(folderRelativePath, fileName, contents);
+    const project = await mutateStructuralWithBackend(
+      { operation: 'upload-project', input: { parentRelativePath: folderRelativePath, fileName, contents } },
+      requireStructuralMutation(req.body.mutation, req),
+    );
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ project });
   }),
@@ -506,12 +465,8 @@ workflowsRouter.delete(
   '/projects',
   jsonBody,
   validateBody(pathOnlySchema),
-  asyncHandler(async (req, res) => {
-    const { relativePath } = req.body as z.infer<typeof pathOnlySchema>;
+  asyncHandler(async () => {
     requireGuardedNamespaceMutations();
-    const projectId = await deleteWorkflowProjectItemWithBackend(relativePath);
-    notifyWorkflowTreeChanged(req);
-    res.json({ deleted: true, projectId });
   }),
 );
 

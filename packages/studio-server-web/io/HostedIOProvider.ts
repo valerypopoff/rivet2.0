@@ -27,6 +27,7 @@ import { RIVET_API_BASE_URL } from '../../studio-server-shared/hosted-env';
 import { requestStructuralMutation } from '../dashboard/workflowNamespaceMutations';
 import { apiReadBinary, apiReadText } from '../../studio-server-shared/api';
 import {
+  getManagedWorkflowRelativePathFromVirtualPath,
   getWorkflowPublishedVersionPreviewFromVirtualProjectPath,
   MANAGED_WORKFLOW_VIRTUAL_ROOT,
   type WorkflowPublishedVersionPreviewReference,
@@ -123,7 +124,9 @@ async function apiSaveProject(options: {
 }> {
   if (options.saveIntent === 'save-as' && (await getWorkflowStorageBackend()) === 'managed') {
     const tree = await fetchWorkflowTree();
-    const relative = options.path.slice(MANAGED_WORKFLOW_VIRTUAL_ROOT.length).replace(/^\/+/, '');
+    // Match the API's path lookup without changing the bytes bound to the receipt.
+    const relative = getManagedWorkflowRelativePathFromVirtualPath(options.path);
+    if (relative == null) throw new Error('Expected managed workflow project path');
     const parent = relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '';
     const folders = [...tree.folders],
       projects = [...tree.projects];
