@@ -623,6 +623,7 @@ async function main() {
   let pool: Pool | undefined, s3: S3Client | undefined;
   const contexts: Array<ReturnType<typeof createManagedWorkflowContext>> = [];
   let api: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
+  let controlApi: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
   let catalogBackend: ManagedWorkflowBackend | undefined;
   let tail: Awaited<ReturnType<typeof listenTestServer>> | undefined;
   let holdTail = false;
@@ -1119,9 +1120,17 @@ async function main() {
         tailEntered?.();
       }),
     );
-    api = await startAsyncWorkflowProcess(apiOptions);
+    // Prepare each production role independently so a single readiness window
+    // does not include cold-starting both four-worker pools.
+    controlApi = await startAsyncWorkflowProcess({
+      ...apiOptions,
+      apiProfile: 'control',
+      projectName: 'Recording control fixture',
+      endpointName: 'recording-control-fixture',
+    });
+    api = await startAsyncWorkflowProcess({ ...apiOptions, apiProfile: 'execution' });
     const readTraceFromApi = async (id: string) => {
-      const result = await fetch(`${api!.baseUrl}/api/workflows/recordings/${id}/recording`, {
+      const result = await fetch(`${controlApi!.baseUrl}/api/workflows/recordings/${id}/recording`, {
         headers: proxyHeaders,
         signal: AbortSignal.timeout(5000),
       });
@@ -1161,7 +1170,7 @@ async function main() {
     );
     console.log('Real API route accepted, executed and durably recorded an asynchronous graph.');
 
-    const localUrl = api.baseUrl + '/api/workflows/local-editor-recordings';
+    const localUrl = controlApi.baseUrl + '/api/workflows/local-editor-recordings';
     const capabilityResponse = await fetch(localUrl + '/capability', { headers: proxyHeaders });
     assert.equal(capabilityResponse.status, 200, await capabilityResponse.clone().text());
     const capability = (await capabilityResponse.json()) as { durability?: string };
@@ -1258,6 +1267,7 @@ async function main() {
     await api.close();
     api = await startAsyncWorkflowProcess({
       ...apiOptions,
+      apiProfile: 'execution',
       projectName: 'Recording latency fixture',
       endpointName: 'latency-fixture',
       holdRecordingWork: true,
@@ -1471,7 +1481,7 @@ async function main() {
     );
     await verifyRecordingStorageTransition(pool, config, apiOptions.appSettingsEncryptionKey);
     await verifyHistoricalRecordingCompaction(context, {
-      baseUrl: api.baseUrl,
+      baseUrl: controlApi.baseUrl,
       headers: proxyHeaders,
       appSettingsEncryptionKey: apiOptions.appSettingsEncryptionKey,
       storageConfig: config,
@@ -1480,7 +1490,7 @@ async function main() {
       traffic: measurePerformance ? { run: timedRequest, settle: waitIdle } : undefined,
       copyBackup,
     });
-    await verifySharedReplayProjects(context, fresh, config, api.baseUrl, measurePerformance, copyBackup);
+    await verifySharedReplayProjects(context, fresh, config, controlApi.baseUrl, measurePerformance, copyBackup);
     if (measurePerformance) {
       await api.close();
       api = undefined;
@@ -1494,6 +1504,7 @@ async function main() {
     releaseTail();
     await api?.command('release-recording-work').catch(() => undefined);
     await api?.close();
+    await controlApi?.close();
     await catalogBackend?.dispose();
     await tail?.close();
     for (const context of contexts) await context.dispose();

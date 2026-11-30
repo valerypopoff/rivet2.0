@@ -9,6 +9,17 @@ The workflow and local regression checks are implemented. A full exact-image
 Kind certificate and the queue-inclusive hosted timing trials remain required
 before enabling the early path by default; local mocks are not that certificate.
 
+Mixed-version upgrade preparation must pair predecessor images with the
+predecessor's exact Helm chart. The November 30 main run `46333075874` exposed
+an invalid pairing: the current chart required Tini inside an older image that
+did not contain it. Before creating the disposable namespace, the gate now
+materializes only the chart from the promoted predecessor's source commit and
+verifies its full chart digest. Candidate rollout and candidate recovery proofs
+continue to use the current chart. Missing history, unsafe chart entries and
+digest mismatches fail closed; none authorize a bootstrap substitute or a
+shorter observation window. Shallow-history, digest-rejection and rendered
+startup-contract checks passed locally. The real hosted upgrade remains required.
+
 ## Objective and measured limit
 
 Move candidate-independent preparation off the critical path of `Build Images`

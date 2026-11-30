@@ -118,8 +118,26 @@ test('bundle project connections shows the full neighborhood and opens a selecte
       },
     });
   });
-  let failWorker = true;
-  await page.route('**/*elk-worker*', (route) => (failWorker ? route.abort() : route.continue()));
+  // Background overview refreshes must not recover the worker before Retry is clicked.
+  await page.addInitScript(() => {
+    document.addEventListener(
+      'click',
+      (event) => {
+        const button = event.target instanceof Element ? event.target.closest('button') : null;
+        if (
+          button?.textContent?.trim() === 'Retry' &&
+          button.closest('[data-testid="bundle-project-connections-modal"]')
+        ) {
+          document.documentElement.dataset.connectionWorkerReady = 'true';
+        }
+      },
+      true,
+    );
+  });
+  await page.route('**/*elk-worker*', async (route) => {
+    const ready = await page.evaluate(() => document.documentElement.dataset.connectionWorkerReady === 'true');
+    return ready ? route.continue() : route.abort();
+  });
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await authenticateIfNeeded(page);
   await waitForDashboardReady(page);
@@ -138,7 +156,6 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   await expect(backdrop).toHaveCSS('background-color', 'rgba(0, 0, 0, 0.56)');
   await expect(backdrop).toHaveCSS('backdrop-filter', 'blur(2px)');
   await expect(modal.getByRole('alert')).toContainText('Could not arrange project connections.');
-  failWorker = false;
   await modal.getByRole('button', { name: 'Retry', exact: true }).click();
   const map = modal.getByRole('group', { name: 'Project connections map', exact: true });
   const members = map.getByRole('region', { name: 'Bundle projects', exact: true });

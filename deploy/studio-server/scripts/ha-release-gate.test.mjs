@@ -1292,18 +1292,22 @@ test('mixed HA baseline installs the predecessor exact schema without changing t
   };
   const gate = new HaReleaseGate(config, 'unused', 'unused');
   let baseline;
+  let selectedChart;
   gate.assertLocalContext = async () => {};
   gate.kubectl = async () => ({ stdout: '' });
   gate.createNamespace = async () => {};
   gate.createRegistrySecret = async () => {};
   gate.installDependencies = async () => {};
-  gate.apply = async (values) => {
+  gate.apply = async (values, _name, options) => {
     baseline = values;
+    selectedChart = options.chartDirectory;
   };
   gate.openProxy = async () => 'http://fixture';
   gate.exercisePersistence = async () => ({});
   try {
-    await gate.prepare(previousImages, previousSchema);
+    const previousChart = path.join(dir, 'verified-predecessor-chart');
+    await gate.prepare(previousImages, previousSchema, previousChart);
+    assert.equal(selectedChart, previousChart);
     assert.deepEqual(baseline.workflowSchema.compatibility, {
       minimumVersion: previousSchema.version,
       maximumVersion: previousSchema.version,

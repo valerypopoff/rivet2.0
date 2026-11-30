@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHaProofTiming } from './lib/ha-proof-timing.mjs';
 import {
@@ -18,6 +18,8 @@ import { manageHaKindCluster } from './ha-kind-cluster.mjs';
 import { establishHaRecoveryBaseline } from './lib/ha-release-recovery-probes.mjs';
 import { createStudioServerReleaseManifest } from './lib/studio-server-release-manifest.mjs';
 import { HA_BROWSER_CONTRACT } from './lib/ha-release-evidence.mjs';
+import { materializeHaBaselineChart } from './lib/ha-baseline-chart.mjs';
+import { readHelmChartIdentity, promoteStudioServerReleaseManifest } from './lib/studio-server-release-manifest.mjs';
 
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url));
 const runIdentity = { repository: 'valerypopoff/rivet2.0', runId: '123', runAttempt: 1 };
@@ -28,6 +30,83 @@ const images = Object.fromEntries(
   ]),
 );
 const ref = (image) => `${image.repository}@${image.digest}`;
+
+test('mixed HA baseline restores the exact predecessor chart from shallow history without changing the checkout', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-ha-chart-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const origin = path.join(dir, 'origin');
+  const chart = path.join(origin, 'deploy/studio-server/helm');
+  await fs.mkdir(path.join(chart, 'templates'), { recursive: true });
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], {
+      cwd,
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git(origin, 'init', '-q');
+  await fs.writeFile(path.join(chart, 'Chart.yaml'), 'apiVersion: v2\nname: rivet\nversion: 1.0.0\n');
+  const workload = path.join(chart, 'templates/workload.yaml');
+  await fs.writeFile(workload, 'command: [node, /opt/rivet/backend-supervisor.mjs]\n');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-qm', 'predecessor');
+  const sha = git(origin, 'rev-parse', 'HEAD');
+  const candidate = fixture(sha).candidate;
+  candidate.chart = readHelmChartIdentity(origin);
+  const previous = promoteStudioServerReleaseManifest(candidate, {
+    promotionEvidence: { workflow: 'Build Images', runId: '123', runAttempt: 1 },
+  });
+  const newCommand = 'command: [/sbin/tini, -s, --, node, /opt/rivet/backend-supervisor.mjs]\n';
+  await fs.writeFile(workload, newCommand);
+  git(origin, 'commit', '-qam', 'candidate requires init');
+  const checkout = path.join(dir, 'checkout');
+  git(dir, 'clone', '-q', '--depth=1', pathToFileURL(origin).href, checkout);
+  const restored = await materializeHaBaselineChart({
+    rootDir: checkout,
+    artifactsDir: path.join(dir, 'artifacts'),
+    manifest: previous,
+  });
+  assert.equal(
+    (await fs.readFile(path.join(restored, 'templates/workload.yaml'), 'utf8')).replace(/\r\n/g, '\n'),
+    'command: [node, /opt/rivet/backend-supervisor.mjs]\n',
+  );
+  assert.equal(
+    (await fs.readFile(path.join(checkout, 'deploy/studio-server/helm/templates/workload.yaml'), 'utf8')).replace(
+      /\r\n/g,
+      '\n',
+    ),
+    newCommand,
+  );
+  await assert.rejects(
+    materializeHaBaselineChart({
+      rootDir: checkout,
+      artifactsDir: path.join(dir, 'artifacts'),
+      manifest: { ...previous, chart: { ...previous.chart, contentDigest: `sha256:${'0'.repeat(64)}` } },
+    }),
+    /does not match release manifest chart/,
+  );
+  await assert.rejects(
+    materializeHaBaselineChart({
+      rootDir: checkout,
+      artifactsDir: path.join(dir, 'artifacts'),
+      manifest: candidate,
+    }),
+    /promoted/,
+  );
+  const chartPath = 'deploy/studio-server/helm/Chart.yaml';
+  const blob = git(checkout, 'rev-parse', `HEAD:${chartPath}`);
+  git(checkout, 'update-index', '--cacheinfo', `120000,${blob},${chartPath}`);
+  git(checkout, 'commit', '-qm', 'unsafe chart link');
+  await assert.rejects(
+    materializeHaBaselineChart({
+      rootDir: checkout,
+      artifactsDir: path.join(dir, 'artifacts'),
+      manifest: { ...previous, source: { ...previous.source, sha: git(checkout, 'rev-parse', 'HEAD') } },
+    }),
+    /only regular files/,
+  );
+});
 
 function fixture(sha = 'a'.repeat(40)) {
   const candidate = createStudioServerReleaseManifest({
