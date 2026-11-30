@@ -15,6 +15,7 @@ async function openSeededEditorProject(
   idPrefix: string,
   title: string,
   extraGraphs: SeedHostedEditorProjectOptions['extraGraphs'] = [],
+  configureRoutes?: () => Promise<void>,
 ): Promise<FrameLocator> {
   await seedHostedEditorProject(page, {
     graphId: `${idPrefix}-graph`,
@@ -54,6 +55,7 @@ async function openSeededEditorProject(
     }),
   );
 
+  await configureRoutes?.();
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await authenticateIfNeeded(page);
   await waitForDashboardReady(page);
@@ -123,6 +125,99 @@ test('Ctrl+F finds full and partial node IDs in another graph', async ({ page })
   await editor.locator('.search-result-row').click();
   await expect(editor.locator('.graph-item.selected[data-graphid="node-id-target-graph"]')).toBeVisible();
   await expect(editor.locator('[data-nodeid="Q7_z"]').first()).toBeVisible();
+});
+
+test('Ctrl+F finds Subgraph targets in unopened graphs across all project modes and versions', async ({ page }) => {
+  const call = (id: string, data: Record<string, unknown>) => ({
+    id,
+    type: 'subGraph',
+    title: 'Subgraph',
+    data,
+    visualData: { x: 300, y: 200, width: 250 },
+  });
+  const previews = (id: string, title: string, name: string) => ({
+    metadata: { id, title, description: '' },
+    graphs: { target: { metadata: { id: 'target', name }, nodes: [], connections: [] } },
+    plugins: [],
+  });
+  const requests: string[] = [];
+  let release!: () => void;
+  const namesReady = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const editor = await openSeededEditorProject(
+    page,
+    'subgraph-search',
+    'Lookup workspace',
+    [
+      { id: 'local-target', name: 'Normalize addresses' },
+      {
+        id: 'callers',
+        name: 'Callers',
+        nodes: [
+          call('local-call', { graphId: 'local-target' }),
+          call('bundle-call', { graphId: 'target', targetScope: 'same-bundle', targetProjectId: 'shared' }),
+          call('bundle-duplicate', { graphId: 'target', targetScope: 'same-bundle', targetProjectId: 'shared' }),
+          call('other-latest', { graphId: 'target', targetScope: 'other-projects', targetProjectId: 'renderer' }),
+          call('other-published', {
+            graphId: 'target',
+            targetScope: 'other-projects',
+            targetProjectId: 'renderer',
+            targetVersion: 'published',
+          }),
+        ],
+      },
+    ],
+    async () => {
+      await page.route('**/api/workflows/subgraph-projects/*/preview?*', async (route) => {
+        const url = new URL(route.request().url());
+        expect(url.searchParams.get('callerProjectId')).toBe('subgraph-search-project');
+        const id = url.pathname.split('/')[4]!;
+        const version = url.searchParams.get('version');
+        requests.push(`${id}:${version}`);
+        await namesReady;
+        const project =
+          id === 'shared'
+            ? previews(id, 'Shared profiles', 'Decode profile')
+            : version === 'published'
+              ? previews(id, 'Published renderer', 'Create report')
+              : previews(id, 'Saved renderer', 'Draft report');
+        await route.fulfill({ json: { project } });
+      });
+    },
+  );
+  try {
+    await editor.locator('.node-canvas').click();
+    await page.keyboard.press(`${shortcutModifier}+F`);
+    const search = visibleGraphSearchInput(editor);
+    await search.fill('Published renderer');
+    await expect(editor.getByRole('status').filter({ hasText: 'Loading Subgraph names' })).toBeVisible();
+    await expect.poll(() => requests.length).toBe(2);
+    release();
+    for (const [query, ids] of [
+      ['Published renderer', ['other-published']],
+      ['create REPORT', ['other-published']],
+      ['saved renderer', ['other-latest']],
+      ['draft report', ['other-latest']],
+      ['shared profiles', ['bundle-call', 'bundle-duplicate']],
+      ['decode profile', ['bundle-call', 'bundle-duplicate']],
+      ['normalize addresses', ['local-call']],
+      ['lookup workspace', ['local-call']],
+    ] as const) {
+      await search.fill(query);
+      await expect(editor.locator('.search-result-row')).toHaveCount(ids.length);
+      await expect(editor.locator('.search-result-graph-name').filter({ hasText: 'Callers' })).toBeVisible();
+      // Snippets make it clear why the caller was found even though its title is just Subgraph.
+      await expect(editor.locator('.search-result-content-snippet').first()).toContainText(new RegExp(query, 'i'));
+    }
+    expect(requests.sort()).toEqual(['renderer:latest', 'renderer:published', 'shared:latest']);
+    await search.fill('Published renderer');
+    await editor.locator('.search-result-row').click();
+    await expect(editor.locator('.graph-item.selected[data-graphid="callers"]')).toBeVisible();
+    await expect(editor.locator('[data-nodeid="other-published"]').first()).toBeVisible();
+  } finally {
+    release();
+  }
 });
 
 test('graph folder toggles preserve search while ordinary outside clicks and explicit dismissal still work', async ({

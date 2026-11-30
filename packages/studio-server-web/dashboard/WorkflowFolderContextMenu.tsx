@@ -238,27 +238,6 @@ export const WorkflowFolderContextMenu: FC<WorkflowFolderContextMenuProps> = ({
             <BundleTransferIcon direction="down" />
             <span>Download bundle</span>
           </button>
-          {bundleActions.connections && (
-            <button
-              type="button"
-              className="workflow-project-context-menu-item"
-              role="menuitem"
-              onClick={bundleActions.connections}
-            >
-              <svg
-                className="workflow-project-context-menu-item-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path d="M7 6h10M7 6v12h10" stroke="currentColor" strokeWidth="1.5" />
-                <circle cx="5" cy="6" r="3" fill="currentColor" />
-                <circle cx="19" cy="6" r="3" fill="currentColor" />
-                <circle cx="19" cy="18" r="3" fill="currentColor" />
-              </svg>
-              Project connections
-            </button>
-          )}
           <button
             type="button"
             className="workflow-project-context-menu-item"
@@ -312,6 +291,30 @@ export const WorkflowFolderContextMenu: FC<WorkflowFolderContextMenuProps> = ({
               </button>
             </>
           ) : null}
+          {bundleActions.connections && (
+            <>
+              <div className="workflow-project-context-menu-separator" role="separator" aria-hidden="true" />
+              <button
+                type="button"
+                className="workflow-project-context-menu-item"
+                role="menuitem"
+                onClick={bundleActions.connections}
+              >
+                <svg
+                  className="workflow-project-context-menu-item-icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M7 6h10M7 6v12h10" stroke="currentColor" strokeWidth="1.5" />
+                  <circle cx="5" cy="6" r="3" fill="currentColor" />
+                  <circle cx="19" cy="6" r="3" fill="currentColor" />
+                  <circle cx="19" cy="18" r="3" fill="currentColor" />
+                </svg>
+                Project connections
+              </button>
+            </>
+          )}
         </BundleActionsSubmenu>
       ) : bundleActions?.canConvert ? (
         <button

@@ -580,7 +580,7 @@ test.describe('Published endpoint revision history', () => {
     await expect(targetRow.getByRole('img', { name: 'Contributes to published' })).toBeVisible();
   });
 
-  test('saved dependency changes update endpoint markers and bundle reference details open the project', async ({
+  test('saved dependency changes update endpoint markers and the bundle reference link opens project connections', async ({
     page,
   }) => {
     const bundleId = 'test-bundle-id';
@@ -661,6 +661,18 @@ test.describe('Published endpoint revision history', () => {
         json: {
           complete: false,
           bundles: [{ bundleId, count: 2, complete: true }],
+          savedProjects: [root, helper, external, secondary, omitted].map((project) => ({
+            projectId: project.projectMetadataId,
+            revisionId: project.revisionId,
+            complete: true,
+            projects: (project === root ? [helper, external] : project === helper ? [external, secondary] : []).map(
+              (target) => ({
+                projectId: target.projectMetadataId,
+                name: target.name,
+                relativePath: target.relativePath,
+              }),
+            ),
+          })),
           endpoints: [
             {
               projectId: root.projectMetadataId,
@@ -681,36 +693,6 @@ test.describe('Published endpoint revision history', () => {
         },
       }),
     );
-    const use = (source: WorkflowProjectItem, sourceGraphName: string, nodeTitle: string) => ({
-      sourcePath: source.relativePath,
-      sourceName: source.name,
-      sourceGraphName,
-      nodeTitle,
-      selector: 'latest',
-      savedAt,
-    });
-    await page.route('**/api/workflows/bundles/test-bundle-id/external-references', (route) =>
-      route.fulfill({
-        json: {
-          complete: true,
-          projects: [
-            {
-              projectId: external.projectMetadataId,
-              name: external.name,
-              relativePath: external.relativePath,
-              uses: [use(helper, 'Main', 'Call shared'), use(root, 'Main', 'Load settings')],
-            },
-            {
-              projectId: secondary.projectMetadataId,
-              name: secondary.name,
-              relativePath: secondary.relativePath,
-              uses: [use(helper, 'Main', 'Call shared'), use(helper, 'Recovery', 'Call fallback')],
-            },
-          ],
-        },
-      }),
-    );
-
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await authenticateIfNeeded(page);
     await waitForDashboardReady(page);
@@ -746,38 +728,18 @@ test.describe('Published endpoint revision history', () => {
     await expect(bundleItem).toHaveCSS('background-color', 'rgba(255, 255, 255, 0.08)');
     await label.click();
     await expect(folder).toHaveAttribute('aria-expanded', 'false');
-    const details = page.getByRole('dialog', { name: 'External references' });
-    await expect(page.getByTestId('workflow-reference-details-modal--blanket')).toHaveCSS(
+    const details = page.getByTestId('bundle-project-connections-modal');
+    await expect(page.getByTestId('bundle-project-connections-modal--blanket')).toHaveCSS(
       'background-color',
       'rgba(0, 0, 0, 0.56)',
     );
-    await expect(details.getByRole('heading', { level: 3 })).toHaveText([helper.name, root.name]);
-    const helperHeading = details.getByRole('heading', { name: helper.name, level: 3, exact: true });
-    await expect(helperHeading).toHaveAttribute('title', /Source revision saved/);
-    const helperGroup = helperHeading.locator('..');
-    const mainSite = helperGroup.getByText('Main / Call shared', { exact: true }).locator('..');
-    await expect(mainSite.getByRole('heading', { level: 4 })).toHaveText([external.name, secondary.name]);
-    const fallbackSite = helperGroup.getByText('Recovery / Call fallback', { exact: true }).locator('..');
-    await expect(fallbackSite.getByRole('heading', { level: 4 })).toHaveText(secondary.name);
-    const rootGroup = details.getByRole('heading', { name: root.name, level: 3, exact: true }).locator('..');
-    await expect(rootGroup.getByText('Main / Load settings', { exact: true })).toBeVisible();
-    await expect(rootGroup.getByRole('heading', { level: 4 })).toHaveText(external.name);
-    await expect(rootGroup).toHaveCSS('border-top-width', '1px');
-
-    const target = mainSite.getByRole('heading', { name: external.name, exact: true }).locator('../..');
-    const targetPath = target.getByText('Library/shared-library', { exact: true });
-    const openTarget = target.getByRole('button', { name: 'Open project', exact: true });
-    await expect(targetPath).toBeVisible();
+    await expect(details.getByRole('heading', { name: 'Test bundle: project connections', exact: true })).toBeVisible();
+    await expect(page.getByTestId('workflow-reference-details-modal')).toHaveCount(0);
+    const openTarget = details.getByRole('button', { name: `Open project ${external.name}`, exact: true });
+    await expect(details.locator('.connection-card-path').filter({ hasText: 'Library/shared-library' })).toBeVisible();
     await expect(openTarget).toBeVisible();
-    // Measure both elements in one frame: the opening dialog moves as a unit.
-    const gap = await target.evaluate((element) => {
-      const pathBounds = element.querySelector('.project-settings-help')!.getBoundingClientRect();
-      const buttonBounds = element.querySelector('button')!.getBoundingClientRect();
-      return buttonBounds.top - pathBounds.bottom;
-    });
-    expect(gap).toBeGreaterThanOrEqual(0);
     await openTarget.click();
-    await expect(details).toHaveCount(0);
+    await expect(details).toBeHidden();
     await expect
       .poll(() => trackers.projectLoadRequests.map((request) => request.path))
       .toContain(external.absolutePath);

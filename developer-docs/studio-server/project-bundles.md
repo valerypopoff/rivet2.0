@@ -1,9 +1,15 @@
 # Project bundles
 
 The project tree shows an external reference count for a bundle with saved
-references outside it. The count groups by target project. The details show
-the referring projects, graph calls and source revision save times.
+references outside it. The count groups by target project. Clicking it opens
+the same **Project connections** diagram as the bundle menu, with bundle members
+and external projects grouped separately. The former external-reference list
+dialog has been removed. Closing the diagram returns focus to the opening link
+or menu target without expanding or collapsing the bundle.
 **Open project** uses the normal editable editor tab.
+`bundle-project-connections.spec.ts` verifies both diagram entry points and focus
+restoration. Keep the ordered Bundle actions assertions in `bundle-merge.spec.ts`
+and `bundle-comparison.spec.ts` aligned with the final Project connections action.
 The shared bundle icon is an outlined box with a plain top face and inherits the surrounding text color.
 
 [Published endpoint revision history](workflow-publication.md#published-endpoint-revision-history)
@@ -46,7 +52,7 @@ but bundles cannot nest. Existing folders are not converted automatically.
 Conversion back to an ordinary folder removes grouping only. Projects, references
 and publications survive. Ordinary folders must be empty to delete; bundles have
 a separate recursive deletion flow.
-The bundle context menu groups Download, Duplicate, conversion, Merge and Compare
+The bundle context menu groups Download, Duplicate, conversion, Merge, Compare and Project connections
 under **Bundle actions**, immediately after Rename bundle. The submenu opens
 with hover, click, Enter/Space or ArrowRight/ArrowDown. Keyboard opening focuses
 the first action; Escape/ArrowLeft returns to its trigger.
@@ -59,7 +65,8 @@ instead of flipping it to the left. Busy/capability guards apply to its actions.
 The main menu tracks its virtual anchor while open and shifts vertically as well
 as horizontally, including after window resizing or reopening at another location.
 Download, Duplicate and Convert to ordinary folder form the first submenu group,
-followed by separate Merge and Compare groups. Duplicate reuses the project
+followed by separate Merge and Compare groups, then **Project connections** as
+the final action. Duplicate reuses the project
 menu's copy icon; conversion to an ordinary folder uses the folder icon.
 Separators appear only before available groups. New folder retains its separate
 section in the main menu.

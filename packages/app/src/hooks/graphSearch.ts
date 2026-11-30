@@ -22,6 +22,7 @@ export type GraphSearchItem = {
 export type GraphSearchNodeMetadata = {
   nodeTypeLabel?: string;
   searchableContentKeys?: readonly string[];
+  additionalContent?: string;
 };
 
 type SearchableEditorDefinition = {
@@ -89,7 +90,7 @@ export type GroupedGraphSearchMatches = {
 
 export function buildProjectGraphSearchItems(
   graphs: Record<GraphId, NodeGraph>,
-  getNodeMetadata: (node: ChartNode) => string | undefined | GraphSearchNodeMetadata,
+  getNodeMetadata: (node: ChartNode, graphId: GraphId) => string | undefined | GraphSearchNodeMetadata,
 ): GraphSearchItem[] {
   return getUniqueGraphEntriesById(graphs).flatMap(({ graph, graphId }) =>
     buildGraphSearchItems(graph, getNodeMetadata, graphId),
@@ -98,7 +99,7 @@ export function buildProjectGraphSearchItems(
 
 export function buildGraphSearchItems(
   graph: NodeGraph,
-  getNodeMetadata: (node: ChartNode) => string | undefined | GraphSearchNodeMetadata,
+  getNodeMetadata: (node: ChartNode, graphId: GraphId) => string | undefined | GraphSearchNodeMetadata,
   fallbackGraphId?: GraphId,
 ): GraphSearchItem[] {
   const graphId = graph.metadata?.id ?? fallbackGraphId ?? ('' as GraphId);
@@ -121,8 +122,13 @@ export function buildGraphSearchItems(
   };
 
   const nodeItems = graph.nodes.map((node) => {
-    const metadata = normalizeGraphSearchNodeMetadata(getNodeMetadata(node));
-    const joinedData = serializeSearchableContentFields(node.data, metadata.searchableContentKeys);
+    const metadata = normalizeGraphSearchNodeMetadata(getNodeMetadata(node, graphId));
+    const joinedData = [
+      serializeSearchableContentFields(node.data, metadata.searchableContentKeys),
+      metadata.additionalContent ? serializeGraphSearchValue(metadata.additionalContent) : undefined,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     const title = node.title ?? '';
     const description = node.description ?? '';
     const nodeType = metadata.nodeTypeLabel ?? node.type;
@@ -447,6 +453,7 @@ function normalizeSearchText(text: string): string {
 function normalizeGraphSearchNodeMetadata(metadata: string | undefined | GraphSearchNodeMetadata): {
   nodeTypeLabel: string | undefined;
   searchableContentKeys: readonly string[];
+  additionalContent?: string;
 } {
   if (typeof metadata === 'string' || metadata == null) {
     return {
@@ -458,6 +465,7 @@ function normalizeGraphSearchNodeMetadata(metadata: string | undefined | GraphSe
   return {
     nodeTypeLabel: metadata.nodeTypeLabel,
     searchableContentKeys: metadata.searchableContentKeys ?? [],
+    additionalContent: metadata.additionalContent,
   };
 }
 
@@ -623,7 +631,9 @@ function formatContentSnippet(content: string, range: { start: number; end: numb
   return `${prefix}${content.slice(range.start, range.end).trim()}${suffix}`;
 }
 
-function getUniqueGraphEntriesById(graphs: Record<GraphId, NodeGraph>): Array<{ graphId: GraphId; graph: NodeGraph }> {
+export function getUniqueGraphEntriesById(
+  graphs: Record<GraphId, NodeGraph>,
+): Array<{ graphId: GraphId; graph: NodeGraph }> {
   const uniqueGraphs = new Map<GraphId, NodeGraph>();
 
   Object.entries(graphs).forEach(([recordKey, graph]) => {

@@ -659,6 +659,13 @@ export const NavigationBar: FC = () => {
               </button>
             </Tooltip>
           </div>
+          {searching.referenceStatus && (
+            <div className="search-results-summary" role="status">
+              {searching.referenceStatus === 'loading'
+                ? 'Loading Subgraph names…'
+                : 'Some Subgraph names could not be loaded.'}
+            </div>
+          )}
           {graphSearchHasResults && (
             <GraphSearchResults
               groups={graphSearchGroups}

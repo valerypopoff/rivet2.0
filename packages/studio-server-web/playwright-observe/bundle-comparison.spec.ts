@@ -1218,13 +1218,14 @@ test('bundle submenu supports keyboard navigation and removed rows remain inspec
       ),
   ).toEqual([
     'Download bundle',
-    'Project connections',
     'Duplicate bundle',
     'Convert to ordinary folder',
     '---',
     'Merge into another bundle…',
     '---',
     'Compare with another bundle…',
+    '---',
+    'Project connections',
   ]);
   for (const name of ['Duplicate bundle', 'Convert to ordinary folder']) {
     await expect(submenu.getByRole('menuitem', { name, exact: true }).locator('svg')).toBeVisible();
@@ -1288,7 +1289,7 @@ test('bundle submenu supports keyboard navigation and removed rows remain inspec
   await page.keyboard.press('Enter');
   await expect(page.getByRole('menuitem', { name: 'Download bundle', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(page.getByRole('menuitem', { name: 'Compare with another bundle…', exact: true })).toBeFocused();
+  await expect(page.getByRole('menuitem', { name: 'Project connections', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(trigger).toBeFocused();
   await page.keyboard.press('Space');

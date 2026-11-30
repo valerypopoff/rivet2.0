@@ -101,7 +101,7 @@ test('bundle project connections shows the full neighborhood and opens a selecte
       json: {
         complete: true,
         publicationsComplete: true,
-        bundles: [],
+        bundles: [{ bundleId: 'pipeline', count: 2, complete: true }],
         endpoints: projects
           .filter((item) => item.settings.status !== 'unpublished')
           .map((item) => ({ projectId: item.id, coverage: 'complete', dependencies: [] })),
@@ -135,6 +135,8 @@ test('bundle project connections shows the full neighborhood and opens a selecte
     );
   });
   await page.route('**/*elk-worker*', async (route) => {
+    // Vite's URL import boots the app; fail only the worker itself.
+    if (new URL(route.request().url()).searchParams.has('url')) return route.continue();
     const ready = await page.evaluate(() => document.documentElement.dataset.connectionWorkerReady === 'true');
     return ready ? route.continue() : route.abort();
   });
@@ -239,7 +241,13 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   await expect(modal).toBeHidden();
   await expect(bundle).toBeFocused();
   await expect.poll(() => page.workers().filter((worker) => worker.url().includes('elk-worker')).length).toBe(0);
-  await openMap();
+  const externalLink = page.getByRole('button', { name: '2 external references', exact: true });
+  await externalLink.click();
+  await expect(map.locator('[data-project-node]')).toHaveCount(9);
+  await expect(page.getByTestId('workflow-reference-details-modal')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(externalLink).toBeFocused();
+  await externalLink.click();
   await expect(map.locator('[data-project-node]')).toHaveCount(9);
   await page.setViewportSize({ width: 620, height: 720 });
   const body = modal.locator('[data-testid="bundle-project-connections-modal--body"]');

@@ -3,13 +3,11 @@ import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getWorkflowReleaseSelectorLabel } from '../../studio-server-shared/workflow-types';
 import type {
-  WorkflowBundleReferenceDetails,
-  WorkflowFolderItem,
   WorkflowProjectItem,
   WorkflowReferenceOverview,
   WorkflowReleaseDependencyStatus,
 } from '../../studio-server-shared/workflow-types';
-import { fetchWorkflowBundleReferenceDetails, fetchWorkflowReferenceOverview } from './workflowApi';
+import { fetchWorkflowReferenceOverview } from './workflowApi';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { useWorkflowReferenceRecovery } from './useWorkflowReferenceRecovery';
 import { WorkflowReferenceDiagnostics } from './WorkflowReferenceDiagnostics';
@@ -25,7 +23,6 @@ const projectPath = (value: string) => value.replace(/\.rivet-project$/i, '');
 const EMPTY_RECOVERY_CACHE: ReferenceRecoveryCache = new Map();
 const NO_REFRESH = () => {};
 type ReferenceDialog =
-  | { bundle: WorkflowFolderItem }
   | { callerId: string; endpointOnly?: boolean }
   | { projectId: string; view: 'contributes' | 'references' };
 type ReferenceTarget = Pick<WorkflowReleaseDependencyStatus, 'projectId' | 'name' | 'relativePath'>;
@@ -45,35 +42,6 @@ function groupReferencesByBundle<T extends ReferenceTarget>(
     { title: 'In the same bundle', projects: inBundle },
     { title: 'External references', projects: external },
   ].filter((group) => group.projects.length > 0);
-}
-
-type BundleReferenceSource = {
-  name: string;
-  savedAt: string;
-  sites: Map<string, Map<string, ReferenceTarget>>;
-};
-
-function groupBundleReferences(projects: WorkflowBundleReferenceDetails['projects']) {
-  const sources = new Map<string, BundleReferenceSource>();
-  for (const target of projects) {
-    for (const use of target.uses) {
-      let source = sources.get(use.sourcePath);
-      if (!source) {
-        source = { name: use.sourceName, savedAt: use.savedAt, sites: new Map() };
-        sources.set(use.sourcePath, source);
-      }
-
-      const location =
-        [use.sourceGraphName, use.nodeTitle].filter(Boolean).join(' / ') || 'Reference location unavailable';
-      let targets = source.sites.get(location);
-      if (!targets) {
-        targets = new Map();
-        source.sites.set(location, targets);
-      }
-      targets.set(target.projectId, target);
-    }
-  }
-  return [...sources].sort(([left], [right]) => left.localeCompare(right));
 }
 
 type ReferenceUI = ReturnType<typeof buildWorkflowPublicationReferences> & {
@@ -210,25 +178,6 @@ export function WorkflowReferenceDetailsModal({
   onOpen(project: WorkflowProjectItem): void;
   onClose(): void;
 }) {
-  const [details, setDetails] = useState<WorkflowBundleReferenceDetails | null>(null);
-  const [error, setError] = useState('');
-  const bundleId = 'bundle' in dialog ? dialog.bundle.bundleId : null;
-  useEffect(() => {
-    if (!bundleId) return;
-    const controller = new AbortController();
-    void fetchWorkflowBundleReferenceDetails(bundleId, controller.signal).then(
-      (response) => {
-        if (!controller.signal.aborted) {
-          setDetails(response);
-          if (!response) setError('External references are unavailable.');
-        }
-      },
-      (caught: Error) => {
-        if (!controller.signal.aborted) setError(caught.message);
-      },
-    );
-    return () => controller.abort();
-  }, [bundleId]);
   const context = useWorkflowPublicationReferences();
   const byId = new Map(projects.map((project) => [getWorkflowReferenceProjectId(project), project]));
   const relationshipId = 'projectId' in dialog ? dialog.projectId : undefined;
@@ -269,12 +218,9 @@ export function WorkflowReferenceDetailsModal({
       (byId.get(left.projectId)?.name ?? left.name).localeCompare(byId.get(right.projectId)?.name ?? right.name) ||
       left.projectId.localeCompare(right.projectId),
   );
-  const title =
-    'bundle' in dialog
-      ? 'External references'
-      : relationshipId
-        ? `${relationshipProject?.name ?? 'This project'}: project relationships`
-        : 'Changes in referenced projects';
+  const title = relationshipId
+    ? `${relationshipProject?.name ?? 'This project'}: project relationships`
+    : 'Changes in referenced projects';
   const endpointOnly = 'callerId' in dialog && dialog.endpointOnly;
   const unverified = endpointOnly ? context?.unverifiedByEndpoint : context?.unverifiedByCaller;
   const changes = endpointOnly ? context?.changedByEndpoint : context?.changedByCaller;
@@ -283,10 +229,6 @@ export function WorkflowReferenceDetailsModal({
     'callerId' in dialog
       ? changes?.get(dialog.callerId) ?? (context?.checking || callerUnverified ? undefined : [])
       : undefined;
-  const sources = useMemo(
-    () => (bundleId && details ? groupBundleReferences(details.projects) : undefined),
-    [bundleId, details],
-  );
   const contributingProjects = relationshipId
     ? [...(context?.callersByDependency.get(relationshipId) ?? [])]
         .flatMap((id) => {
@@ -297,14 +239,11 @@ export function WorkflowReferenceDetailsModal({
           (left, right) => left.name.localeCompare(right.name) || left.relativePath.localeCompare(right.relativePath),
         )
     : undefined;
-  const loading =
-    'bundle' in dialog
-      ? !sources
-      : showingContributions
-        ? !context || (context.checking && !contributingProjects?.length)
-        : showingReferences
-          ? !savedReferences && !!context?.checking
-          : !changedDependencies;
+  const loading = showingContributions
+    ? !context || (context.checking && !contributingProjects?.length)
+    : showingReferences
+      ? !savedReferences && !!context?.checking
+      : !changedDependencies;
   const callerBundleId = 'callerId' in dialog ? byId.get(dialog.callerId)?.bundleId : undefined;
   const changedGroups = groupReferencesByBundle(changedDependencies ?? [], callerBundleId, byId);
   const referencedGroups = groupReferencesByBundle(referencedProjects ?? [], relationshipProject?.bundleId, byId);
@@ -420,38 +359,10 @@ export function WorkflowReferenceDetailsModal({
                 }}
               />
             )}
-            {error && (
-              <p className="workflow-project-bundle-error" role="alert">
-                {error}
-              </p>
-            )}
-            {loading && !error && (
+            {loading && (
               <div role="status">{callerUnverified ? 'Dependency status is unavailable.' : 'Checking references…'}</div>
             )}
             {callerUnverified && !loading && <div role="status">Some dependency references could not be verified.</div>}
-            {details && !details.complete && (
-              <div role="status">Some saved references are still being indexed or could not be listed.</div>
-            )}
-            {sources?.length === 0 && <div>No references to show.</div>}
-            {sources?.map(([sourcePath, source]) => (
-              <section key={sourcePath} className="workflow-external-reference-source">
-                <h3
-                  title={`${projectPath(sourcePath)}\nSource revision saved ${new Date(source.savedAt).toLocaleString()}`}
-                >
-                  {source.name}
-                </h3>
-                {[...source.sites]
-                  .sort(([left], [right]) => left.localeCompare(right))
-                  .map(([location, targets]) => (
-                    <div key={location} className="workflow-external-reference-site">
-                      <p className="project-settings-help">{location}</p>
-                      <div className="workflow-reference-use workflow-external-reference-targets">
-                        {[...targets.values()].map((target) => renderProjectHeading(target))}
-                      </div>
-                    </div>
-                  ))}
-              </section>
-            ))}
             {changedDependencies?.length === 0 && <div>No changed referenced projects.</div>}
             {showingContributions && contributingProjects?.length === 0 && !loading && (
               <div>No published projects are currently known to use this project.</div>
