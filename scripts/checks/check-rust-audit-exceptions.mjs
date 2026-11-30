@@ -75,8 +75,22 @@ const parseAuditReport = (path) => {
   if (!Array.isArray(document?.vulnerabilities?.list)) {
     throw new Error('Rust audit report must contain vulnerabilities.list.');
   }
+  const { vulnerabilities, settings } = document;
+  const hasFindings = vulnerabilities.list.length > 0;
+  if (vulnerabilities.count !== vulnerabilities.list.length || vulnerabilities.found !== hasFindings) {
+    throw new Error('Rust audit report summary does not match its vulnerability list.');
+  }
+  if (
+    !settings ||
+    settings.severity !== null ||
+    ['target_arch', 'target_os', 'ignore'].some((key) => !Array.isArray(settings[key]) || settings[key].length !== 0)
+  ) {
+    throw new Error(
+      'Rust audit report must be unfiltered, with explicit empty target/ignore filters and no severity threshold.',
+    );
+  }
 
-  return document.vulnerabilities.list.map((finding) => {
+  return vulnerabilities.list.map((finding) => {
     const advisoryId = finding?.advisory?.id;
     const packageName = finding?.package?.name;
     if (typeof advisoryId !== 'string' || typeof packageName !== 'string') {
@@ -86,10 +100,9 @@ const parseAuditReport = (path) => {
   });
 };
 
-// This review is for Tauri's signed Windows updater, not arbitrary ZIP consumers.
-// Parse only Cargo's generated package records; a changed identity/graph requires
-// a fresh reachability review even when cargo-audit reports the same advisory ID.
-const zipReview = {
+// The exceptions cover these exact desktop chains, not arbitrary consumers.
+// A changed identity/graph requires re-review even if the advisory ID is unchanged.
+const reviewedCrates = {
   zip: {
     version: '0.6.6',
     checksum: '760394e246e4c28189f19d488c058bf16f564016aefac5d32bb1f3b51d5e9261',
@@ -98,9 +111,29 @@ const zipReview = {
     version: '1.8.3',
     checksum: '3ae1f57c291a6ab8e1d2e6b8ad0a35ff769c9925deb8a89de85425ff08762d0c',
   },
+  h2: {
+    version: '0.3.27',
+    checksum: '0beca50380b1fc32983fc1cb4587bfa4bb9e78fc259aad4a0032d2080309222d',
+  },
+  hyper: {
+    version: '0.14.32',
+    checksum: '41dfc780fdec9373c01bae43289ea34c972e40ee3c9f6b3c8801a35f35586ce7',
+  },
+  'hyper-tls': {
+    version: '0.5.0',
+    checksum: 'd6183ddfa99b85da61a140bea0efc93fdf56ceaa041b37d553518030827f9905',
+  },
+  reqwest: {
+    version: '0.11.27',
+    checksum: 'dd67538700a17451e7cba03ac727fb961abb7607553461627b97de0b89cf4a62',
+  },
 };
-const checkZipDependencyScope = (path) => {
-  const packages = readFileSync(path, 'utf8')
+const reviewedConsumers = {
+  zip: { zip: ['tauri'] },
+  h2: { h2: ['hyper', 'reqwest'], hyper: ['hyper-tls', 'reqwest'], 'hyper-tls': ['reqwest'], reqwest: ['tauri'] },
+};
+const parseLockfile = (path) =>
+  readFileSync(path, 'utf8')
     .split(/^\[\[package\]\]\s*$/m)
     .slice(1)
     .map((record) => {
@@ -110,19 +143,29 @@ const checkZipDependencyScope = (path) => {
         version: field('version'),
         checksum: field('checksum'),
         source: field('source'),
-        dependencies: record.match(/^dependencies = \[([\s\S]*?)\]/m)?.[1] ?? '',
+        dependencies: [...(record.match(/^dependencies = \[([\s\S]*?)\]/m)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map(
+          (match) => match[1].split(' ')[0],
+        ),
       };
     });
-  const matchesReview = (name, matches) =>
+const matchesReview = (name, packages) => {
+  const matches = packages.filter((entry) => entry.name === name);
+  return (
     matches.length === 1 &&
-    matches[0].name === name &&
     matches[0].source === 'registry+https://github.com/rust-lang/crates.io-index' &&
-    matches[0].version === zipReview[name].version &&
-    matches[0].checksum === zipReview[name].checksum;
-  const zipPackages = packages.filter((entry) => entry.name === 'zip');
-  const consumers = packages.filter((entry) => /"zip(?: [^"]+)?"/.test(entry.dependencies));
-  return matchesReview('zip', zipPackages) && matchesReview('tauri', consumers);
+    matches[0].version === reviewedCrates[name].version &&
+    matches[0].checksum === reviewedCrates[name].checksum
+  );
 };
+const checkDependencyScope = (name, packages) =>
+  Object.entries(reviewedConsumers[name]).every(([dependency, expectedConsumers]) => {
+    const consumers = packages.filter((entry) => entry.dependencies.includes(dependency));
+    return (
+      matchesReview(dependency, packages) &&
+      consumers.length === expectedConsumers.length &&
+      expectedConsumers.every((consumer) => matchesReview(consumer, packages) && matchesReview(consumer, consumers))
+    );
+  });
 
 const { exceptionsPath, auditConfigPath, auditReportPath, lockfilePath } = parseArguments(process.argv.slice(2));
 const exceptions = loadExceptions(exceptionsPath);
@@ -131,10 +174,22 @@ const configuredIds = new Set(ignoredAdvisories);
 const documentedIds = new Set(exceptions.map((exception) => exception.advisoryId));
 const problems = [];
 
-if (exceptions.some((exception) => exception.packages.includes('zip')) && !checkZipDependencyScope(lockfilePath)) {
-  problems.push(
-    'ZIP exceptions require the reviewed zip 0.6.6 with Tauri 1.8.3 as its only consumer; re-review changed versions, checksums or consumers.',
-  );
+const scopedPackages = Object.keys(reviewedConsumers).filter((name) =>
+  exceptions.some((exception) => exception.packages.includes(name)),
+);
+if (scopedPackages.length > 0) {
+  const packages = parseLockfile(lockfilePath);
+  for (const name of scopedPackages) {
+    if (!checkDependencyScope(name, packages)) {
+      const scope =
+        name === 'zip'
+          ? 'reviewed zip 0.6.6 with Tauri 1.8.3 as its only consumer'
+          : 'reviewed h2 scope (h2 0.3.27, hyper 0.14.32, hyper-tls 0.5.0, reqwest 0.11.27 and Tauri 1.8.3)';
+      problems.push(
+        `${name === 'zip' ? 'ZIP' : 'h2'} exceptions require the ${scope}; re-review changed versions, checksums or consumers.`,
+      );
+    }
+  }
 }
 
 if (configuredIds.size !== ignoredAdvisories.length) {
@@ -170,12 +225,12 @@ if (auditReportPath) {
       problems.push(`${finding.key} is an unreviewed Rust vulnerability.`);
     }
     if (
-      finding.packageName === 'zip' &&
+      Object.hasOwn(reviewedConsumers, finding.packageName) &&
       documentedFindings.has(finding.key) &&
-      finding.packageVersion !== zipReview.zip.version
+      finding.packageVersion !== reviewedCrates[finding.packageName].version
     ) {
       problems.push(
-        `${finding.key} version ${finding.packageVersion ?? '(missing)'} is outside the reviewed ZIP scope.`,
+        `${finding.key} version ${finding.packageVersion ?? '(missing)'} is outside the reviewed ${finding.packageName === 'zip' ? 'ZIP' : 'h2'} scope.`,
       );
     }
   }

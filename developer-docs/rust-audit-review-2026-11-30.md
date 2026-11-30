@@ -7,12 +7,13 @@ This extends the previous cutoff by one week. It does not patch the crates or
 certify the desktop as free of these vulnerabilities.
 
 The authoritative per-advisory reasons and dates live in
-[rust-audit-exceptions.json](../security/rust-audit-exceptions.json). The unchanged
+[rust-audit-exceptions.json](../security/rust-audit-exceptions.json). The
 [checker](../scripts/checks/check-rust-audit-exceptions.mjs) still rejects expired,
-stale, undocumented and new findings, and ZIP dependency identities/consumers
+stale, undocumented and new findings, and h2/ZIP dependency identities/consumers
 outside the reviewed scope. The [Cargo ignores](../packages/app/src-tauri/.cargo/audit.toml)
-contain the same seven IDs. No audit step, application dependency, feature,
-updater signature check or endpoint execution behavior is changed.
+contain the same seven IDs. Both audit passes remain required. Application
+dependencies, features, updater signature checks and endpoint execution behavior
+are preserved.
 
 ## Current dependency and source evidence
 
@@ -27,6 +28,13 @@ Those releases cannot satisfy the current Tauri 1 dependency constraints.
 Tauri 1.8.3 uses reqwest 0.11.27 / hyper 0.14.32 / h2 0.3.27. The equivalent
 ZIP feature tree confirms Tauri is the sole consumer and enables no ZIP features;
 in particular `aes-crypto` remains disabled.
+
+The checker also enforces the reviewed HTTP chain: registry h2 0.3.27 is consumed
+only by Hyper 0.14.32 and reqwest 0.11.27; Hyper is consumed only by Hyper-TLS 0.5.0
+and reqwest; Hyper-TLS only by reqwest; reqwest only by Tauri 1.8.3. Every identity
+is checksum-pinned. An extra version or consumer, changed source/checksum, or
+missing/different h2 version in the audit report fails the exception policy.
+This enforces the review boundary; it does not mitigate the accepted h2 risk.
 
 The cached crate archives for Tauri, ZIP, h2, hyper and reqwest matched their
 Cargo.lock SHA-256 checksums. The inspected unpacked manifests matched the
@@ -78,12 +86,43 @@ suite. Validate that the actual policy passes after the old December 1 cutoff
 and fails at the new December 8 cutoff, using a child-process clock fixture;
 never change the host clock or add a CI expiry bypass.
 
-Local verification on November 30 passed all 19 maintained policy tests, the
+The policy requires Cargo's explicit unfiltered settings (no ignored advisories,
+OS/architecture filters or severity threshold). The report's `count` and `found`
+must agree with its vulnerability list. CI preserves unexpected scanner exits;
+only normal status 0/1 proceeds to policy validation, followed by the configured
+audit. Do not restore `|| true` around the scanner.
+
+Local verification on November 30 passed all 44 maintained policy tests, the
 fresh-report policy check, configured Cargo audit, JavaScript audit and full
 repository style checks. Four child-clock probes confirmed that the previous
 policy rejects all seven at December 1 UTC, the reviewed policy passes that
 instant and its inclusive December 7 expiry, and all seven are rejected at
-December 8 UTC. The checker implementation was unchanged.
+December 8 UTC. Permanent child-process clock tests additionally cover the final
+valid UTC millisecond and the first rejected instant in both UTC and Tbilisi.
+No production clock override or expiry bypass was added.
+
+Reassessment reproduced the initial h2 scope gap using the real seven-exception
+policy: a changed vulnerable h2 version and an extra native HTTP consumer both
+passed. Regression tests now reject those changes, including indirect consumers
+through Hyper, Hyper-TLS and reqwest. ZIP and h2 use one lockfile parser and scope
+validator. All 44 policy cases share one temporary-fixture/CLI runner, including
+cleanup when fixture setup fails and clock preloads confined to the child. The
+seven exception IDs, expiry dates, dependency lockfile and desktop/server
+behavior are unchanged.
+
+Adjacent checks reproduced two further gaps: a real Cargo report filtered to
+Windows still passed as "unfiltered", and the workflow hid statuses 2 and 143
+after valid JSON was emitted. The checker now rejects filtered, missing-setting
+and inconsistent-summary reports. Bash probes of the actual workflow step prove
+normal statuses 0/1 proceed while 2/143 fail before policy validation. Regression
+cases retain acceptance of a complete empty report and the current seven-finding
+report. The normal warning policy, exception scope/expiry and desktop signing
+and deployment safeguards are unchanged.
+
+Commit preparation additionally runs `yarn prettier:check` and
+`actionlint -shellcheck= -pyflakes= .github/workflows/build.yml` alongside the
+policy/CI contract checks. Local checks do not replace a successful hosted run
+after a future push.
 
 Before the next expiry, replace the legacy Tauri HTTP/updater dependency chain
 with patched supported dependencies, or perform another explicit scoped review

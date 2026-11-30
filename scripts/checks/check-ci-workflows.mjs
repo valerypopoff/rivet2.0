@@ -437,6 +437,14 @@ assert.equal(
   'Build must not duplicate the graph asset check already owned by test:style.',
 );
 assert.equal(buildJobs['javascript-audit']['timeout-minutes'], 20, 'JavaScript audit must have a bounded job timeout.');
+const rustPolicyStep = findStep(buildJobs['rust-audit'], 'Verify current Rust audit exception policy', 'Rust audit');
+assert.equal(rustPolicyStep.shell, 'bash');
+assert.match(rustPolicyStep.run, /cargo audit --json --file packages\/app\/src-tauri\/Cargo\.lock\b/);
+assert.doesNotMatch(rustPolicyStep.run, /\|\|\s*(?:true\b|:)/, 'Rust audit must preserve unexpected process failures.');
+assert.match(rustPolicyStep.run, /node scripts\/checks\/check-rust-audit-exceptions\.mjs --audit-report/);
+const configuredRustAudit = findStep(buildJobs['rust-audit'], 'Audit Rust dependencies', 'Rust audit');
+assert.equal(configuredRustAudit['working-directory'], 'packages/app/src-tauri');
+assert.equal(configuredRustAudit.run, 'cargo audit --no-fetch');
 assert.equal(
   findStep(buildJobs['javascript-audit'], 'Audit JavaScript dependencies', 'JavaScript-audit job').run,
   'yarn security:audit',

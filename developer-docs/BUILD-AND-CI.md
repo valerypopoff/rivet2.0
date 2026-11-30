@@ -1424,6 +1424,12 @@ constraint, scope, mitigation, owner, and re-review date, and is not expired.
 It also audits the same lockfile without those ignores before the normal audit,
 so a temporary Rust exception that no longer matches an advisory fails CI and
 must be removed. Remove it as soon as a compatible fix is available.
+The unfiltered report must explicitly declare empty advisory/target filters and
+no severity threshold; its finding count and presence flag must match its list.
+A filtered report can otherwise omit new vulnerabilities while still containing
+every approved finding. CI accepts only the scanner's normal exit codes 0/1
+before policy validation; unexpected exits and termination remain failures even
+if JSON has already been written. The configured audit still runs afterward.
 
 The November 9, 2026 SQLite repair upgrades the native evaluation-store dependency
 to `rusqlite 0.41.1` / `libsqlite3-sys 0.39.1`, bundling SQLite 3.54.1. This fixes
@@ -1450,7 +1456,13 @@ dependency/features and current consumers were rechecked. The h2 finding remains
 a real desktop HTTP/2 denial-of-service risk, including before updater signature
 verification; its renewal is explicit residual-risk acceptance. The ZIP findings
 retain their individual call-path justifications and exact dependency guard.
-The audit checker, ignores, lockfile, native behavior and server runtime are unchanged.
+The ignore IDs, lockfile, native behavior and server runtime are unchanged.
+The subsequent reassessment found that h2's documented scope was not enforced:
+the same advisory could approve another h2 version or an added HTTP consumer.
+The shared checker now also pins the reviewed h2/Hyper/Hyper-TLS/reqwest/Tauri
+identities and consumers, and requires the unfiltered h2 version to match.
+Changed sources, checksums, versions or consumers require a fresh review.
+Maintained tests cover both dependency scopes and the exact UTC/Tbilisi cutoff.
 Replace the legacy dependency chain and remove exceptions when a tested fix is
 available; do not carry this date forward without another scoped review.
 
@@ -1460,7 +1472,7 @@ those archives. Findings, dependency versions, consumers and updater call paths
 remain unchanged; the four ZIP exceptions were renewed with explicit approval.
 The original expiry is never silently ignored by CI.
 
-The refreshed unfiltered audit reports the existing h2 finding and four ZIP
+The November 17 unfiltered audit reported the existing h2 finding and four ZIP
 findings, including newly reported
 [RUSTSEC-2026-0429](https://github.com/rustsec/advisory-db/blob/main/crates/zip/RUSTSEC-2026-0429.md).
 The re-review verified the cached crate archive

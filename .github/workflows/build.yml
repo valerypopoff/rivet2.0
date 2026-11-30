@@ -285,7 +285,12 @@ jobs:
       - name: Verify current Rust audit exception policy
         shell: bash
         run: |
-          cargo audit --json --file packages/app/src-tauri/Cargo.lock > "$RUNNER_TEMP/rust-audit-unfiltered.json" || true
+          audit_status=0
+          cargo audit --json --file packages/app/src-tauri/Cargo.lock > "$RUNNER_TEMP/rust-audit-unfiltered.json" || audit_status=$?
+          case "$audit_status" in
+            0|1) ;;
+            *) echo "cargo audit failed with exit status $audit_status" >&2; exit "$audit_status" ;;
+          esac
           node scripts/checks/check-rust-audit-exceptions.mjs --audit-report "$RUNNER_TEMP/rust-audit-unfiltered.json"
       - name: Audit Rust dependencies
         working-directory: packages/app/src-tauri
