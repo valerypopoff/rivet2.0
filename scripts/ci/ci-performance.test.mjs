@@ -12,7 +12,7 @@ import {
 } from '../../deploy/studio-server/scripts/lib/image-dependency-layout.mjs';
 import { installDependencies } from './install-dependencies.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { editorCiSpecs, editorCiShards, selectEditorCiSpecs } from './editor-test-shards.mjs';
+import { editorCiSpecs, editorCiShards, selectEditorCiShard } from './editor-test-shards.mjs';
 import { desktopReleasePlan } from './desktop-release-plan.mjs';
 import { desktopBuildEvidence } from './desktop-build-evidence.mjs';
 import { createServer } from 'node:http';
@@ -620,22 +620,26 @@ test('balanced editor shards cover every selected spec exactly once and reject i
   assert.ok(editorCiSpecs.includes('passthrough-port-labels.spec.ts'));
   assert.ok(editorCiSpecs.includes('ha-browser-contracts.spec.ts'));
   assert.equal(new Set(editorCiSpecs).size, editorCiSpecs.length);
-  assert.deepEqual(selectEditorCiSpecs(), editorCiSpecs);
-  const selected = ['1/5', '2/5', '3/5', '4/5', '5/5'].flatMap(selectEditorCiSpecs);
+  assert.deepEqual(selectEditorCiShard(), { specs: editorCiSpecs, workers: 2 });
+  const selected = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].flatMap((name) => selectEditorCiShard(name).specs);
   assert.equal(new Set(selected).size, selected.length);
   assert.deepEqual(selected.sort(), [...editorCiSpecs].sort());
-  const weights = editorCiShards.map((shard) => shard.seconds);
+  const shared = editorCiShards.slice(0, -1);
+  assert.ok(shared.every((shard) => shard.workers === 2));
+  assert.deepEqual(selectEditorCiShard('6/6').specs, ['hosted-subgraph-auth.spec.ts']);
+  assert.equal(selectEditorCiShard('6/6').workers, 1);
+  const weights = shared.map((shard) => shard.seconds);
   assert.ok(Math.max(...weights) <= Math.min(...weights) * 1.05);
-  for (const invalid of ['', '0/5', '6/5', '1/2', '1/3', '1/4', '2/4', '3/4', '4/4', '1/5extra', '1/5\n'])
-    assert.throws(() => selectEditorCiSpecs(invalid), /RIVET_EDITOR_TEST_SHARD/);
+  for (const invalid of ['', '0/6', '7/6', '1/2', '1/3', '1/4', '1/5', '6/5', '1/6extra', '1/6\n'])
+    assert.throws(() => selectEditorCiShard(invalid), /RIVET_EDITOR_TEST_SHARD/);
 });
 
-test('editor shard work leaves headroom under the two-worker hosted step budget', () => {
-  assert.equal(editorCiShards.length, 5);
-  // At most 75% of the 12-minute, two-worker budget; setup, scheduling tails
+test('editor shard work leaves headroom under each hosted step budget', () => {
+  assert.equal(editorCiShards.length, 6);
+  // At most 75% of the 12-minute budget at the selected concurrency; setup, scheduling tails
   // and hosted-runner variance also consume wall time. Weights are work hints.
-  const workBudgetSeconds = 12 * 60 * 2 * 0.75;
   for (const shard of editorCiShards) {
+    const workBudgetSeconds = 12 * 60 * shard.workers * 0.75;
     assert.ok(shard.seconds <= workBudgetSeconds, `${shard.seconds}s of work exceeds the headroom budget`);
   }
 });
