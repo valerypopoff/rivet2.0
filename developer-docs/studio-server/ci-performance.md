@@ -108,8 +108,8 @@ container and its loopback tunnel in 59.1 seconds, including cleanup.
 Main Build Images `46333075874` exposed two further fixture races. The recording
 durability lane's four-request burst competed with an empty scheduler poll: the
 combined API legitimately reserves a published execution permit while checking
-its queue. Before testing all four endpoint slots, the fixture now drains that
-independent scheduler through its existing accepted-work settlement. Published
+its queue. The final fixture uses separate control/execution roles, as described
+below, so this scheduler does not compete for the four endpoint slots. Published
 admission remains enforced at four workers, and the held-recording assertions,
 request deadlines and production scheduling behavior are unchanged.
 The controlled PostgreSQL probe returned three successes and one capacity
@@ -118,6 +118,20 @@ The complete managed recording durability suite subsequently passed, including
 held writes, shared-snapshot blocking, recompression, transition ownership loss
 and restored-copy playback. Run this suite after `test:style` completes: that
 gate rebuilds SDK output and must not remove files beneath running API fixtures.
+
+Develop verification `46336532370` passed the connection-map shard but exposed
+a separate initial readiness failure in this durability fixture. Its combined
+API started both four-worker pools inside one readiness window. The fixture now
+prepares the normal control and execution roles separately, as the cost browser
+journey already does. Control owns recording reads/uploads; execution owns all
+public requests and the blocked-recording probes. Their shared managed store,
+encryption key, four control workers, four published workers and original
+startup/request deadlines are retained. The execution-only fixture has no
+competing scheduler, so the interim scheduler-drain test hook was removed.
+This changes fixture topology only.
+The complete managed durability suite passed locally with these separate roles,
+including the four-request blocked-write checks, CLI transition ownership loss,
+compaction and restored playback. The replacement hosted lane remains required.
 
 The connection-map retry test released its injected worker failure before
 clicking **Retry**. A background overview refresh could then finish the layout
