@@ -1,5 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { consumedMergePreviews, holdMergePreview, mergeRouteGate, test } from './helpers/bundleMergeFixture';
+import {
+  consumedMergePreviewCount,
+  consumedMergePreviews,
+  holdMergePreview,
+  mergeRouteGate,
+  test,
+} from './helpers/bundleMergeFixture';
 import type {
   BundleMergeChoices,
   BundleMergePreview,
@@ -1338,6 +1344,7 @@ for (const command of ['refresh', 'destination']) {
     const submit = modal.getByRole('button', { name: 'Merge projects', exact: true });
     await expect(submit).toBeEnabled();
     const before = reviews.length;
+    const consumedBefore = await consumedMergePreviewCount(page);
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
     let queued = modal.getByRole('button', { name: 'Refresh review', exact: true });
     if (command === 'destination') {
@@ -1371,9 +1378,10 @@ for (const command of ['refresh', 'destination']) {
       await expect(submit).toBeDisabled();
       await refresh.click();
       await page.clock.runFor(180);
-      await consumedMergePreviews(page, before + 1);
+      await consumedMergePreviews(page, consumedBefore + 1);
       await page.clock.runFor(16);
       await expect(submit).toBeEnabled();
+      expect(reviews).toHaveLength(before + 1);
       expect(reviews.at(-1)).toEqual(reviews[before - 1]);
       expect(writes).toBe(1);
     } finally {

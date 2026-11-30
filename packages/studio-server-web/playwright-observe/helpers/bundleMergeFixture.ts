@@ -74,8 +74,12 @@ export const test = base.extend<{ mergePreviewIsolation: void }>({
   ],
 });
 
+export function consumedMergePreviewCount(page: Page) {
+  return page.evaluate(() => (window as MergeWindow).__mergePreviewReads ?? 0);
+}
+
 export async function consumedMergePreviews(page: Page, count: number) {
-  await expect.poll(() => page.evaluate(() => (window as MergeWindow).__mergePreviewReads)).toBe(count);
+  await expect.poll(() => consumedMergePreviewCount(page)).toBe(count);
 }
 
 /** Hold already parsed bytes, so abort cannot hide a missing settlement fence. */
