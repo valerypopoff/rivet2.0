@@ -4,6 +4,32 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-12-01 - Explicit Node Library operations and recoverable history
+
+`nodeLibraryOperations.ts` owns source creation, editing, canvas changes,
+deletion, duplication and paste. The state adapter checks the current owner and
+prepares all affected graphs before publishing changes. `NodeLibraryBuilder`
+keeps rendering, selection and notifications. The arbitrary mutation callback
+is removed.
+
+History preparation and connection-recovery helpers are independent of state;
+the state adapter supplies the live node registry. Completed edit and Graph
+Builder history entries require their library captures. Preserve their distinct
+restoration orders and the existing transfer policies. A failed restoration
+must preserve graph, selection, recovery wires and both history stacks.
+
+The accompanying integrity fixes protect inactive library selections, make
+failed Cut non-destructive and reject new broken links during managed saves.
+Keyboard input guards are shared across clipboard and canvas commands so a
+dialog cannot paste or delete nodes behind itself. Keep the focused state and
+history tests, real managed-save contracts and browser ownership journeys.
+No validation is added to endpoint execution; captured web-app dependencies
+remain separate future work.
+
+See the [ownership and qualification record](node-library-ownership-refactor-plan.md)
+and [integrity fixes](node-library-integrity-fix-plan.md). They retain the local
+performance evidence and the unresolved attribution of the original damaged files.
+
 ## 2026-11-30 - Managed project-tree HTTP ownership
 
 The four creation routes now call the guarded structural owner directly. Five

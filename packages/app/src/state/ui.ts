@@ -5,6 +5,7 @@ import { createHybridStorage } from './storage.js';
 import { DEFAULT_MULTILINE_EDITOR_FONT_SIZE } from '../utils/multilineEditorFontSize.js';
 import { DEFAULT_UI_FONT_SIZE } from '../utils/uiFontSize.js';
 import { DEFAULT_LEFT_SIDEBAR_WIDTH } from '../utils/leftSidebarWidth.js';
+import type { NodesClipboardItem } from './clipboard.js';
 import type { ConnectedGraphInputUsage } from '../domain/graphEditing/graphInputUsage.js';
 import { DEFAULT_HORIZONTAL_MODAL_BOUNDS, type HorizontalModalBounds } from '../utils/fullScreenModalBounds.js';
 import type { NodeEditorGroupOpenState } from '../utils/nodeEditorGroupState.js';
@@ -43,6 +44,7 @@ export type DeleteGraphInputConfirmState = {
   nodeIds: NodeId[];
   usages: ConnectedGraphInputUsage[];
   target: GraphInputDeletionTarget;
+  cutCapture?: NodesClipboardItem;
 };
 
 export const deleteGraphInputConfirmState = atom<DeleteGraphInputConfirmState | null>(null);

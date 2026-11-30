@@ -686,6 +686,41 @@ Current performance-oriented hook boundaries now carry explicit contracts:
 
 ### Canvas edit history and wire-preview model
 
+Library source actions use `domain/nodeLibrary/nodeLibraryOperations.ts` and the
+single guarded writer `state/nodeLibrary.ts`; the view owns selection, keyboard
+behavior and notification presentation. These operations do not enter graph
+command history. Library-dependent history uses the state-independent
+`domain/nodeLibrary/nodeLibraryHistory.ts`; `state/nodeLibraryHistory.ts` supplies
+the live registry and publishes prepared results. Pure recovery-map helpers live
+in `domain/graphEditing/recoverableConnections.ts`, with compatibility re-exports
+from their old state module. Edit and Graph Builder preparation types are distinct
+from complete history entries, which require library captures. Existing per-owner
+multi-graph ordering is preserved instead of sharing a new orchestrator.
+Capture only definitions needed by the states an entry can restore, reusing
+unchanged captures within merged edits. Deletion remains possible for damaged
+nodes; an unsafe restoration reports an error without advancing history.
+Restoration retains newer valid definitions and reconciles both restored nodes
+and restored wires to existing linked neighbours before publishing state.
+Delete captures parked wires for Undo; undoing Add/Paste/Duplicate prunes recovery
+entries owned by removed nodes. Both Duplicate commands use the same preflight
+on their first application and Redo. Existing damaged selections are compared
+by identity and count, so removing a duplicate-ID variant remains a valid repair.
+Port inspection treats unresolved library definitions as unknown, preserving
+existing wires without restoring unverifiable parked wires. This applies when
+editing either endpoint and during library-wide source reconciliation; a known
+removed port still retires its wire normally.
+History restoration reads the live registry inside its write atom, and related
+graphs use the live registry during preparation. It converts Core's typed
+`UnknownNodeTypeError` into a controlled library-restoration rejection, leaving
+all state untouched and allowing retry after the plugin returns. Other plugin
+exceptions retain their original failure semantics.
+Whole-graph/related-graph history follows the same rule. Move and width-only
+commands need no library capture; resize currently restores whole nodes and does.
+Cut requires a successful exact capture, and delayed confirmation must still
+match its nodes, owning workspace and clipboard. See the
+[library integrity plan](studio-server/node-library-integrity-fix-plan.md) for
+the save policy and qualification evidence.
+
 Standard canvas edits are now expected to be command-backed rather than direct graph mutations.
 
 The current command-backed canvas surface includes:

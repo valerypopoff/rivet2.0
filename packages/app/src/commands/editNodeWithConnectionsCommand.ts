@@ -1,15 +1,12 @@
+import { useRestoreNodeLibraryGraph } from '../state/nodeLibraryHistory.js';
 import { useSetAtom } from 'jotai';
 import { type GraphCommandState, commandHistoryStackStatePerGraph, type CommandData, useCommand } from './Command';
 import { type NodeConnection, type ChartNode, type NodeId } from '@valerypopoff/rivet2-core';
-import { nodesState, connectionsState } from '../state/graph';
 import { useProjectNodeRegistry } from '../hooks/useProjectNodeRegistry';
 import { produce } from 'immer';
-import {
-  getRecoverableNodeConnectionsForNode,
-  recoverableNodeConnectionsStatePerGraph,
-  setRecoverableNodeConnectionsForGraphNode,
-} from '../state/recoverableNodeConnections';
+import { getRecoverableNodeConnectionsForNode } from '../state/recoverableNodeConnections';
 import { reconcileNodeEditConnections } from '../domain/graphEditing/editNodeConnectionRecovery';
+import { captureNodeLibrary, type NodeLibraryCapture } from '../domain/nodeLibrary/nodeLibraryHistory.js';
 
 const MERGE_WINDOW_MS = 5000;
 
@@ -22,6 +19,8 @@ type EditNodeWithConnectionsParams = {
 };
 
 type EditNodeWithConnectionsAppliedData = {
+  beforeLibrary: NodeLibraryCapture;
+  afterLibrary: NodeLibraryCapture;
   previousNode: ChartNode;
   previousConnections: NodeConnection[];
   previousRecoverableConnections: NodeConnection[];
@@ -71,11 +70,9 @@ function removeLastCommandHistoryEntryForGraph(
 }
 
 export function useEditNodeWithConnectionsCommand() {
-  const setNodes = useSetAtom(nodesState);
-  const setConnections = useSetAtom(connectionsState);
   const setCommandHistories = useSetAtom(commandHistoryStackStatePerGraph);
-  const setRecoverableNodeConnections = useSetAtom(recoverableNodeConnectionsStatePerGraph);
   const projectNodeRegistry = useProjectNodeRegistry();
+  const restore = useRestoreNodeLibraryGraph();
 
   const applyNodeAndConnections = (
     nodeId: NodeId,
@@ -83,12 +80,15 @@ export function useEditNodeWithConnectionsCommand() {
     nextConnections: readonly NodeConnection[],
     nextRecoverableConnections: readonly NodeConnection[],
     currentState: GraphCommandState,
+    library: NodeLibraryCapture,
   ) => {
-    setNodes(replaceNodeInGraph(currentState.nodes, nodeId, newNode));
-    setConnections(structuredClone([...nextConnections]));
-    setRecoverableNodeConnections((entries) =>
-      setRecoverableNodeConnectionsForGraphNode(entries, currentState.graphId, nodeId, nextRecoverableConnections),
-    );
+    restore({
+      state: currentState,
+      nodes: replaceNodeInGraph(currentState.nodes, nodeId, newNode),
+      connections: structuredClone([...nextConnections]),
+      captured: library,
+      recoverable: { ...currentState.recoverableNodeConnections, [nodeId]: [...nextRecoverableConnections] },
+    });
   };
 
   return useCommand<EditNodeWithConnectionsParams, EditNodeWithConnectionsAppliedData>({
@@ -107,6 +107,7 @@ export function useEditNodeWithConnectionsCommand() {
           appliedData.nextConnections,
           appliedData.nextRecoverableConnections,
           currentState,
+          appliedData.afterLibrary,
         );
 
         return appliedData;
@@ -118,6 +119,10 @@ export function useEditNodeWithConnectionsCommand() {
         currentState.recoverableNodeConnections,
         params.nodeId,
       );
+      const beforeLibrary = shouldMerge
+        ? lastCommand!.appliedData.beforeLibrary
+        : captureNodeLibrary(currentState.project, [params.previousNodeOverride ?? nodeToEdit]);
+      const afterLibrary = captureNodeLibrary(currentState.project, [params.newNode], beforeLibrary);
       // String-list editors first preserve their stable output and companion
       // ports. Reconcile that prepared state as well so generated inputs cannot
       // leave dangling wires or bypass normal recoverable-connection handling.
@@ -133,19 +138,21 @@ export function useEditNodeWithConnectionsCommand() {
       });
 
       if (shouldMerge) {
-        setCommandHistories((stacks) => removeLastCommandHistoryEntryForGraph(stacks, currentState.graphId));
-
         applyNodeAndConnections(
           params.nodeId,
           params.newNode,
           nextConnections,
           nextRecoverableConnections,
           currentState,
+          afterLibrary,
         );
+        setCommandHistories((stacks) => removeLastCommandHistoryEntryForGraph(stacks, currentState.graphId));
 
         const commandToMergeWith = lastCommand!;
 
         return {
+          beforeLibrary,
+          afterLibrary,
           previousNode: structuredClone(commandToMergeWith.appliedData.previousNode),
           previousConnections: structuredClone(commandToMergeWith.appliedData.previousConnections),
           previousRecoverableConnections: structuredClone(
@@ -162,9 +169,12 @@ export function useEditNodeWithConnectionsCommand() {
         nextConnections,
         nextRecoverableConnections,
         currentState,
+        afterLibrary,
       );
 
       return {
+        beforeLibrary,
+        afterLibrary,
         previousNode: structuredClone(params.previousNodeOverride ?? nodeToEdit),
         previousConnections: structuredClone(currentState.connections),
         previousRecoverableConnections: structuredClone(currentRecoverableConnections),
@@ -173,15 +183,13 @@ export function useEditNodeWithConnectionsCommand() {
       };
     },
     undo({ nodeId }, appliedData, currentState) {
-      setNodes(replaceNodeInGraph(currentState.nodes, nodeId, appliedData.previousNode));
-      setConnections(structuredClone(appliedData.previousConnections));
-      setRecoverableNodeConnections((entries) =>
-        setRecoverableNodeConnectionsForGraphNode(
-          entries,
-          currentState.graphId,
-          nodeId,
-          appliedData.previousRecoverableConnections,
-        ),
+      applyNodeAndConnections(
+        nodeId,
+        appliedData.previousNode,
+        appliedData.previousConnections,
+        appliedData.previousRecoverableConnections,
+        currentState,
+        appliedData.beforeLibrary,
       );
     },
   });

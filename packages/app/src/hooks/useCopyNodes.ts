@@ -24,15 +24,14 @@ export function useCopyNodes() {
     const copiedConnections = connections.filter((c) => nodeIds.has(c.inputNodeId) && nodeIds.has(c.outputNodeId));
 
     try {
-      store.set(
-        clipboardState,
-        structuredClone({
-          type: 'nodes' as const,
-          nodes,
-          connections: copiedConnections,
-          ...captureGraphLibrary([{ nodes, connections: copiedConnections }], store.get(projectState)),
-        }),
-      );
+      const captured = structuredClone({
+        type: 'nodes' as const,
+        nodes,
+        connections: copiedConnections,
+        ...captureGraphLibrary([{ nodes, connections: copiedConnections }], store.get(projectState)),
+      });
+      store.set(clipboardState, captured);
+      return captured;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not copy nodes');
     }

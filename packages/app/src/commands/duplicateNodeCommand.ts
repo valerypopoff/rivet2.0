@@ -1,15 +1,13 @@
+import { useRestoreNodeLibraryGraph } from '../state/nodeLibraryHistory.js';
 import { type ChartNode, type NodeConnection, type NodeId } from '@valerypopoff/rivet2-core';
-import { useSetAtom } from 'jotai';
-import { connectionsState, nodesState } from '../state/graph';
-import { duplicateNodeWithConnections } from '../domain/graphEditing/nodeActions.js';
+import { duplicateNodeWithConnections, deleteNodesFromGraph } from '../domain/graphEditing/nodeActions.js';
 import { useProjectNodeRegistry } from '../hooks/useProjectNodeRegistry';
 import { useCommand } from './Command';
-import { removeMatchingConnection } from '../domain/graphEditing/connectionActions.js';
+import { captureNodeLibrary, type NodeLibraryCapture } from '../domain/nodeLibrary/nodeLibraryHistory.js';
 
 export function useDuplicateNodeCommand() {
-  const setNodes = useSetAtom(nodesState);
-  const setConnections = useSetAtom(connectionsState);
   const projectNodeRegistry = useProjectNodeRegistry();
+  const restore = useRestoreNodeLibraryGraph();
 
   return useCommand<
     {
@@ -19,47 +17,41 @@ export function useDuplicateNodeCommand() {
       newNodeId: NodeId;
       duplicatedConnections: NodeConnection[];
       duplicatedNode: ChartNode;
+      library: NodeLibraryCapture;
     }
   >({
     type: 'duplicateNode',
     apply({ nodeId }, appliedData, currentState) {
-      if (appliedData) {
-        setNodes((prev) => [...prev, appliedData.duplicatedNode]);
-        setConnections((prev) => [...prev, ...appliedData.duplicatedConnections]);
-
-        return appliedData;
+      if (!appliedData) {
+        const node = currentState.nodes.find((candidate) => candidate.id === nodeId);
+        if (!node) throw new Error(`Node with id ${nodeId} not found`);
+        const { newNode, duplicatedIncomingConnections } = duplicateNodeWithConnections({
+          node,
+          connections: currentState.connections,
+          registry: projectNodeRegistry,
+        });
+        appliedData = {
+          newNodeId: newNode.id,
+          duplicatedConnections: duplicatedIncomingConnections,
+          duplicatedNode: newNode,
+          library: captureNodeLibrary(currentState.project, [newNode]),
+        };
       }
-
-      const node = currentState.nodes.find((candidate) => candidate.id === nodeId);
-
-      if (!node) {
-        throw new Error(`Node with id ${nodeId} not found`);
-      }
-
-      const { newNode, duplicatedIncomingConnections } = duplicateNodeWithConnections({
-        node,
-        connections: currentState.connections,
-        registry: projectNodeRegistry,
+      restore({
+        state: currentState,
+        nodes: [...currentState.nodes, appliedData.duplicatedNode],
+        connections: [...currentState.connections, ...appliedData.duplicatedConnections],
+        captured: appliedData.library,
       });
-
-      setNodes((prev) => [...prev, newNode]);
-      setConnections((prev) => [...prev, ...duplicatedIncomingConnections]);
-
-      return {
-        newNodeId: newNode.id,
-        duplicatedConnections: duplicatedIncomingConnections,
-        duplicatedNode: newNode,
-      };
+      return appliedData;
     },
     undo(_data, appliedData, currentState) {
-      setNodes(currentState.nodes.filter((node) => node.id !== appliedData.newNodeId));
-
-      const nextConnections = appliedData.duplicatedConnections.reduce(
-        (connections, connection) => removeMatchingConnection(connections, connection),
-        currentState.connections,
-      );
-
-      setConnections(nextConnections);
+      const { newNodes, newConnections } = deleteNodesFromGraph({
+        nodeIds: [appliedData.newNodeId],
+        nodes: currentState.nodes,
+        connections: currentState.connections,
+      });
+      restore({ state: currentState, nodes: newNodes, connections: newConnections, captured: {} });
     },
   });
 }

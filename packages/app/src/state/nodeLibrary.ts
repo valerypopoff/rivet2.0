@@ -1,6 +1,5 @@
 import { atom } from 'jotai';
-import { produce } from 'immer';
-import type { GraphId, NodePrefab, NodePrefabId, NodeRegistration, ProjectId } from '@valerypopoff/rivet2-core';
+import type { GraphId, NodeRegistration, ProjectId } from '@valerypopoff/rivet2-core';
 import { graphState, isReadOnlyGraphState } from './graph.js';
 import { projectState, referencedProjectsState } from './savedGraphs.js';
 import { nodeEditorSessionRevisionState } from './graphBuilder.js';
@@ -10,9 +9,22 @@ import {
   setRecoverableNodeConnectionsForGraph,
 } from './recoverableNodeConnections.js';
 import { reconcileNodePrefabInstanceConnectionsInGraph } from '../domain/nodeLibrary/nodePrefabConnectionRecovery.js';
+import {
+  prepareNodeLibraryOperation,
+  type NodeLibraryOperation,
+  type NodeLibraryOperationResult,
+} from '../domain/nodeLibrary/nodeLibraryOperations.js';
+
+export type NodeLibraryMutationResult =
+  | NodeLibraryOperationResult
+  | {
+      type: 'delete-failed';
+      blockedUsageLabels: string[];
+      error: unknown;
+    };
 
 /** One live, owner-checked transaction for sources and the graphs that link to them. */
-export const updateNodeLibraryState = atom(
+export const applyNodeLibraryOperationState = atom(
   null,
   (
     get,
@@ -21,9 +33,9 @@ export const updateNodeLibraryState = atom(
       projectId: ProjectId;
       revision: number;
       registry: NodeRegistration<any, any>;
-      update(prefabs: Record<NodePrefabId, NodePrefab>): void | false;
+      operation: NodeLibraryOperation;
     },
-  ) => {
+  ): NodeLibraryMutationResult => {
     const project = get(projectState);
     if (
       project.metadata.id !== input.projectId ||
@@ -31,17 +43,13 @@ export const updateNodeLibraryState = atom(
       get(projectWorkspaceTargetsState)[input.projectId]?.type !== 'nodeLibrary' ||
       get(isReadOnlyGraphState)
     )
-      return false;
+      return { type: 'ignored' };
 
-    let accepted = true;
-    const baseProject = produce(project, (draft) => {
-      draft.nodePrefabs ??= {};
-      accepted = input.update(draft.nodePrefabs as Record<NodePrefabId, NodePrefab>) !== false;
-      if (Object.keys(draft.nodePrefabs).length === 0) delete draft.nodePrefabs;
-    });
-    if (!accepted) return false;
-    const referencedProjects = get(referencedProjectsState);
     const liveGraph = get(graphState);
+    const prepared = prepareNodeLibraryOperation(project, liveGraph, input.operation);
+    const baseProject = prepared.project;
+    if (!baseProject) return prepared.result;
+    const referencedProjects = get(referencedProjectsState);
     const liveGraphId = liveGraph.metadata?.id;
     let recoverable = get(recoverableNodeConnectionsStatePerGraph);
     const graphs = { ...baseProject.graphs };
@@ -56,16 +64,24 @@ export const updateNodeLibraryState = atom(
       recoverable = setRecoverableNodeConnectionsForGraph(recoverable, graphId, result.recoverableConnections);
       return result.graph;
     };
-    for (const [graphId, graph] of Object.entries(graphs)) {
-      // The active graph is the live overlay, not the older project snapshot.
-      if (graphId !== liveGraphId)
-        graphs[graphId as GraphId] = reconcile(graph, (graph.metadata?.id ?? graphId) as GraphId);
+    let nextLiveGraph: typeof liveGraph;
+    try {
+      for (const [graphId, graph] of Object.entries(graphs)) {
+        // The active graph is the live overlay, not the older project snapshot.
+        if (graphId !== liveGraphId)
+          graphs[graphId as GraphId] = reconcile(graph, (graph.metadata?.id ?? graphId) as GraphId);
+      }
+      nextLiveGraph = reconcile(liveGraph, liveGraphId);
+    } catch (error) {
+      // Preserve blocked-use feedback even if another selected source cannot be deleted.
+      if (prepared.result.type === 'deleted')
+        return { type: 'delete-failed', blockedUsageLabels: prepared.result.blockedUsageLabels, error };
+      throw error;
     }
-    const nextLiveGraph = reconcile(liveGraph, liveGraphId);
     if (liveGraphId && liveGraphId in graphs) graphs[liveGraphId] = nextLiveGraph;
     set(projectState, { ...baseProject, graphs });
     set(graphState, nextLiveGraph);
     set(recoverableNodeConnectionsStatePerGraph, recoverable);
-    return true;
+    return prepared.result;
   },
 );

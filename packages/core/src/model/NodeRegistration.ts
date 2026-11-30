@@ -12,6 +12,13 @@ type RegisteredNodeInfo<T extends ChartNode> = {
   pluginImpl?: PluginNodeImpl<T>;
 };
 
+/** Preserve the public Error name/message while exposing the failed lookup to callers. */
+export class UnknownNodeTypeError extends Error {
+  constructor(readonly nodeType: string) {
+    super(`Unknown node type: ${nodeType}`);
+  }
+}
+
 export class NodeRegistration<NodeTypes extends string = never, Nodes extends ChartNode = never> {
   NodesType: Nodes = undefined!;
   NodeTypesType: NodeTypes = undefined!;
@@ -34,7 +41,7 @@ export class NodeRegistration<NodeTypes extends string = never, Nodes extends Ch
   #getInfo<T extends NodeTypes>(type: T): RegisteredNodeInfo<Extract<Nodes, { type: T }>> {
     const info = this.#infos[type];
     if (!info) {
-      throw new Error(`Unknown node type: ${type}`);
+      throw new UnknownNodeTypeError(type);
     }
 
     return info as unknown as RegisteredNodeInfo<Extract<Nodes, { type: T }>>;
@@ -137,7 +144,7 @@ export class NodeRegistration<NodeTypes extends string = never, Nodes extends Ch
   createDynamic(type: string): ChartNode {
     const implClass = this.#dynamicImpls[type];
     if (!implClass) {
-      throw new Error(`Unknown node type: ${type}`);
+      throw new UnknownNodeTypeError(type);
     }
     return implClass.impl.create(implClass.pluginImpl);
   }
@@ -154,12 +161,12 @@ export class NodeRegistration<NodeTypes extends string = never, Nodes extends Ch
     const ImplClass = this.#dynamicImpls[type];
 
     if (!ImplClass) {
-      throw new Error(`Unknown node type: ${type}`);
+      throw new UnknownNodeTypeError(type);
     }
 
     const impl = new ImplClass.impl(node, ImplClass.pluginImpl);
     if (!impl) {
-      throw new Error(`Unknown node type: ${type}`);
+      throw new UnknownNodeTypeError(type);
     }
 
     return impl;
@@ -172,7 +179,7 @@ export class NodeRegistration<NodeTypes extends string = never, Nodes extends Ch
   getDynamicDisplayName(type: string) {
     const displayName = Object.hasOwn(this.#infos, type) ? this.#infos[type as NodeTypes].displayName : undefined;
     if (!displayName) {
-      throw new Error(`Unknown node type: ${type}`);
+      throw new UnknownNodeTypeError(type);
     }
 
     return displayName;
@@ -194,7 +201,7 @@ export class NodeRegistration<NodeTypes extends string = never, Nodes extends Ch
     const info = this.#infos[type as NodeTypes];
 
     if (!info) {
-      throw new Error(`Unknown node type: ${type}`);
+      throw new UnknownNodeTypeError(type);
     }
 
     return info.plugin;

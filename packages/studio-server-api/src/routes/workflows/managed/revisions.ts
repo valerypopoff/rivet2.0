@@ -24,6 +24,7 @@ import {
 } from '../virtual-paths.js';
 import type { ManagedWorkflowContext } from './context.js';
 import { resolveManagedHostedProjectSaveTarget } from './revision-factory.js';
+import { getNodeLibrarySaveError } from './node-library-save-validation.js';
 import type {
   ImportManagedWorkflowOptions,
   LoadHostedProjectResult,
@@ -226,10 +227,21 @@ export function createManagedWorkflowRevisionService(options: ManagedWorkflowRev
             })
           : 'new-revision';
       const preparations = createPreparedRevisions(context.revisions, admission);
+      const librarySaveError =
+        observed && !currentContents
+          ? undefined
+          : getNodeLibrarySaveError(
+              normalized.project,
+              currentContents
+                ? () =>
+                    parseHostedProjectContents(currentContents.contents, 'Stored project could not be inspected')
+                      .project
+                : undefined,
+            );
       let preparedRevision: RevisionRow | null = null;
       try {
         preparedRevision =
-          saveTarget === 'current-draft' || saveTarget === 'published-revision'
+          librarySaveError || saveTarget === 'current-draft' || saveTarget === 'published-revision'
             ? null
             : await preparations.prepare(preparedId, options.contents, options.datasetsContents);
         const transact =
@@ -273,6 +285,7 @@ export function createManagedWorkflowRevisionService(options: ManagedWorkflowRev
             'Could not save project',
           );
           const { project: sourceProject, attachedData } = normalizedContents;
+          if (!workflow && librarySaveError) throw createHttpError(400, librarySaveError);
           // Existing projects already own their folder chain. Rewriting it here
           // acquires the bundle topology lock after the workflow row lock,
           // reversing duplication's lock order and needlessly blocking saves.
@@ -329,6 +342,7 @@ export function createManagedWorkflowRevisionService(options: ManagedWorkflowRev
               }
             }
 
+            if (librarySaveError) throw createHttpError(400, librarySaveError);
             const saveTarget = deps.resolveManagedHostedProjectSaveTarget({
               nextContents: {
                 contents,

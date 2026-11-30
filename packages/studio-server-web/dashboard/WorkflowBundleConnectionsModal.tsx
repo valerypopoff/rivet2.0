@@ -66,6 +66,7 @@ export function WorkflowBundleConnectionsModal({
     () => buildBundleProjectConnections(bundleId, bundle ? projects : [], recovered),
     [bundleId, bundle, projects, recovered],
   );
+  const unverified = graph.unverifiedProjects;
   const [arrangement, setArrangement] = useState<{
     graph: typeof graph;
     layout?: ProjectConnectionsLayout;
@@ -290,14 +291,32 @@ export function WorkflowBundleConnectionsModal({
               </div>
             </div>
           )}
-          {bundle && graph.incomplete && (
+          {bundle && (unverified.bundle > 0 || unverified.connected > 0 || unverified.elsewhere > 0) && (
             <>
-              <p role="status" className="connections-notice">
-                Some project references are unavailable. This map may be incomplete.
-              </p>
+              {unverified.bundle > 0 && (
+                <p role="status" className="connections-notice">
+                  References in {unverified.bundle} {unverified.bundle === 1 ? 'project' : 'projects'} in this bundle
+                  could not be fully checked. Connections may be missing.
+                </p>
+              )}
+              {unverified.connected > 0 && (
+                <p role="status" className="connections-notice">
+                  References in {unverified.connected} connected external{' '}
+                  {unverified.connected === 1 ? 'project' : 'projects'} could not be fully checked. Connections may be
+                  missing.
+                </p>
+              )}
+              {unverified.elsewhere > 0 && (
+                <p role="status" className="connections-notice">
+                  {unverified.elsewhere} other {unverified.elsewhere === 1 ? 'project' : 'projects'} could not be fully
+                  checked for incoming connections to this bundle.
+                </p>
+              )}
               <WorkflowReferenceDiagnostics
                 recovery={recovery}
                 projects={projects}
+                showDetails={false}
+                showRecheck={false}
                 onOpen={(project) => {
                   openingProject.current = true;
                   recovery.cancel();

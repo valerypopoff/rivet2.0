@@ -280,7 +280,7 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   );
 });
 
-test('reference recovery keeps the known map, locates failures, caches direct facts and cancels on close', async ({
+test('automatic reference recovery keeps the map, caches direct facts and cancels without diagnostic controls', async ({
   page,
 }) => {
   const projects = [
@@ -291,6 +291,7 @@ test('reference recovery keeps the known map, locates failures, caches direct fa
   await installProjectSettingsRoutes(page, projects, createProjectSettingsRouteTrackers());
   await installConnectionTree(page, projects);
   let available = true;
+  let bundleIncomplete = false;
   let failOverview = false;
   let overviewReads = 0;
   await page.route('**/api/workflows/projects/reference-overview', (route) => {
@@ -306,7 +307,7 @@ test('reference recovery keeps the known map, locates failures, caches direct fa
         savedProjects: projects.map((p) => ({
           projectId: p.id,
           revisionId: p.revisionId,
-          complete: p.id !== 'broken',
+          complete: p.id !== 'broken' && !(bundleIncomplete && p.id === 'root'),
           projects:
             p.id === 'root' ? [{ projectId: 'target', name: 'Target', relativePath: projects[1]!.relativePath }] : [],
         })),
@@ -318,36 +319,6 @@ test('reference recovery keeps the known map, locates failures, caches direct fa
   await page.route('**/api/workflows/projects/reference-recovery', async (route) => {
     attempts++;
     const attempt = attempts;
-    if (attempt === 2)
-      return route.fulfill({
-        json: {
-          scope: route.request().postDataJSON(),
-          status: 'cooldown',
-          sources: [],
-          repaired: 0,
-          retryAfterSeconds: 60,
-        },
-      });
-    if (attempt === 3)
-      return route.fulfill({
-        json: {
-          scope: route.request().postDataJSON(),
-          status: 'partial',
-          repaired: 0,
-          sources: [
-            {
-              projectId: 'broken',
-              revisionId: 'revision-1',
-              role: 'saved',
-              analysisVersion: 1,
-              targets: [],
-              complete: false,
-              truncated: false,
-              issues: [{ code: 'work-limit', component: 'artifact' }],
-            },
-          ],
-        },
-      });
     await new Promise<void>((resolve) => {
       gates.push(resolve);
     });
@@ -397,41 +368,46 @@ test('reference recovery keeps the known map, locates failures, caches direct fa
     await open();
     await expect.poll(() => attempts).toBe(1);
     await expect(modal.getByText('Checking missing references…', { exact: true })).toBeVisible();
+    await expect(
+      modal.getByText('1 other project could not be fully checked for incoming connections to this bundle.', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(modal.getByText(/Connections may be missing/)).toHaveCount(0);
+    await expect(modal.getByText('Reference details', { exact: true })).toHaveCount(0);
+    await expect(modal.getByRole('button', { name: 'Check again', exact: true })).toHaveCount(0);
     await expect(modal.locator('[data-project-node]')).toHaveCount(2);
     const readsBefore = overviewReads;
     failOverview = true;
     gates[0]!();
     await expect.poll(() => overviewReads).toBeGreaterThan(readsBefore);
     await expect(modal.locator('[data-project-node]')).toHaveCount(3);
+    await expect(
+      modal.getByText(
+        'References in 1 connected external project could not be fully checked. Connections may be missing.',
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(modal.getByText(/other project could not be fully checked/)).toHaveCount(0);
     await expect(modal.locator('[data-connection-from="root"][data-connection-to="target"]')).toHaveCount(1);
     failOverview = false;
     await modal.getByRole('button', { name: 'Refresh reference metadata', exact: true }).click();
-    await expect(modal.getByRole('button', { name: 'Check again', exact: true })).toBeVisible();
+    await expect(modal.getByRole('button', { name: 'Refresh reference metadata', exact: true })).toHaveCount(0);
     expect(attempts).toBe(1, 'A failed metadata refresh must not repeat the artifact request');
-    await modal.getByRole('button', { name: 'Check again', exact: true }).click();
-    await expect(modal.getByText('Reference checking is busy. Check again later.', { exact: true })).toBeVisible();
-    await expect(modal.locator('[data-project-node]')).toHaveCount(3);
-    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
-    await modal.locator('summary').filter({ hasText: 'Reference details' }).click();
-    await expect(modal.getByRole('region', { name: 'Reference diagnostics' })).toContainText(
-      'streaming/Extract / Code - extract',
-    );
-    await expect(modal.getByRole('region', { name: 'Reference diagnostics' })).toContainText(
-      'missing this library definition',
-    );
-    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
-    await modal.getByRole('button', { name: 'Check again', exact: true }).click();
-    await expect(modal.getByRole('region', { name: 'Reference diagnostics' })).toContainText(
-      'deferred by a work limit',
-    );
+    await expect(modal.getByText('Reference details', { exact: true })).toHaveCount(0);
+    await expect(modal.getByRole('button', { name: 'Check again', exact: true })).toHaveCount(0);
     await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
     await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
     await expect(modal).toBeHidden();
     await open();
     await expect(modal.locator('[data-project-node]')).toHaveCount(3);
-    expect(attempts).toBe(3, 'Reopening reuses revision-bound diagnostics without an automatic retry');
-    await modal.getByRole('button', { name: 'Check again', exact: true }).click();
-    await expect.poll(() => attempts).toBe(4);
+    expect(attempts).toBe(1, 'Reopening reuses revision-bound facts without an automatic retry');
+    await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
+    // A fresh page has no cached pass, so its automatic request can be held at close.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForDashboardReady(page);
+    await open();
+    await expect.poll(() => attempts).toBe(2);
     const cancelled = page.waitForEvent('requestfailed', (request) =>
       request.url().endsWith('/projects/reference-recovery'),
     );
@@ -439,17 +415,24 @@ test('reference recovery keeps the known map, locates failures, caches direct fa
     await cancelled;
     gates[1]!();
     await expect(modal).toBeHidden();
-    await open();
-    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
-    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="target"]')).toHaveCount(0);
-    await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
     available = false;
+    bundleIncomplete = true;
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitForDashboardReady(page);
     await open();
+    await expect(
+      modal.getByText(
+        'References in 1 project in this bundle could not be fully checked. Connections may be missing.',
+        {
+          exact: true,
+        },
+      ),
+    ).toBeVisible();
     await expect(modal).toContainText('Automatic inspection requires an available separate control service.');
     await expect(modal.getByRole('button', { name: 'Check again', exact: true })).toHaveCount(0);
-    expect(attempts).toBe(4);
+    await expect(modal.getByText('Reference details', { exact: true })).toHaveCount(0);
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="target"]')).toHaveCount(0);
+    expect(attempts).toBe(2);
   } finally {
     for (const release of gates) release();
   }

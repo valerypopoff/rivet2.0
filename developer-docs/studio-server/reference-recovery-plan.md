@@ -93,7 +93,22 @@ After the normal reference-overview request succeeds, start one optional recover
 pass if its Saved latest reference metadata is missing, outdated or incomplete.
 Recreate recoverable metadata from the exact saved artifacts, refresh the normal
 overview, and merge any verified partial direct references into the advisory map.
-Explain unresolved project/graph/node problems in expandable details.
+Keep Project connections limited to the map, scoped warnings and inspection
+status. It does not show **Reference details** or **Check again**. Detailed
+project/graph/node diagnostics and explicit rechecking remain in Project relationships.
+
+Project connections warnings count unverified sources separately within the
+bundle, among its connected external projects (including unavailable targets),
+and elsewhere in the library. The last group warns about potentially unknown
+incoming connections without labeling the selected bundle's references broken.
+Classification uses the current displayed connections after recovery overlays;
+it does not change recovery scope, coverage requirements or the diagnostic data.
+The warning refinement passed all 12 connection-map unit tests, the publication
+TypeScript check and both headless Project connections journeys on 30 November
+2026. The recovery journey checks warning reclassification after a discovered
+incoming connection, bundle-local failure, cached facts, automatic inspection and
+cancellation. It also verifies that the removed controls stay absent. The shared
+diagnostics component retains both controls by default for Project relationships.
 
 Apply the same lifetime rules to the **Project relationships** modal. Its
 **References** view concerns the selected project's Saved latest revision. Its
@@ -103,8 +118,9 @@ draft is not a substitute for inspecting a different published revision.
 
 There is one automatic pass per scope/view in a modal session. Switching back to
 an already visited view, a tree refresh, completion of recovery, and the recovery's
-own catalog notification must not start another automatic pass. **Check again**
-is an explicit, separately bounded action. No startup scan, periodic repair loop,
+own catalog notification must not start another automatic pass. In Project
+relationships, **Check again** is an explicit, separately bounded action.
+Project connections has no manual artifact-recheck action. No startup scan, periodic repair loop,
 durable job queue or background work after its owning viewer leaves is introduced.
 
 ## Findings that govern the design
@@ -529,16 +545,18 @@ Integrate with `WorkflowPublicationReferences.tsx`,
   do not create an alternate transitive publication calculation in the browser.
 - On completion or uncertain acknowledgement, refresh the normal overview once.
   Do not automatically repeat the POST. Limits/busy/errors leave a usable partial
-  view and an explicit **Check again** action, subject to server cooldowns.
+  view. Project relationships offers an explicit **Check again** action, subject
+  to server cooldowns; Project connections shows status without that control.
 - Returning to a visited view reuses accepted results. A new saved revision
   invalidates old facts/diagnostics; fresh normal metadata may resolve the issue
   without another scan. There is no automatic continuation until everything passes.
 
 ### 6. Make remaining problems actionable without cluttering the map
 
-Replace the lone generic warning with a short incomplete-coverage summary and
-expandable **Reference details**. Keep details outside the graph surface.
-Preserve a clear warning even when the details are collapsed.
+Replace the lone generic warning with a scoped incomplete-coverage summary.
+Project connections does not render diagnostic details or the manual recheck
+control. Project relationships retains expandable **Reference details** and
+**Check again**; these visibility choices do not change the recovered data.
 
 Group problems by source project and saved/publication role. Show current project
 name, extension-free path, the affected graph/node names where known, a plain

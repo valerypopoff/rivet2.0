@@ -3681,3 +3681,86 @@ graphs and selected web-app actions outside execution and database write locks.
 See [the focused plan](publication-integrity-plan.md) for scope and validation.
 The broader live Saved latest write-enforcement work is archived separately and
 is not enabled by this change. Managed schema and resource defaults remain unchanged.
+
+### Library history and save integrity
+
+The [library integrity plan](node-library-integrity-fix-plan.md) owns the current
+fixes and validation record. `NodePrefabReferences.ts` enumerates the current
+selection and every saved variant; usage badges and deletion guards count one
+use per graph/node/definition, including inactive variants and disabled nodes.
+
+The [library ownership refactor](node-library-ownership-refactor-plan.md) records
+the implementation and validation. `nodeLibraryOperations.ts` owns explicit
+create, update, canvas-change, delete, duplicate and paste preparation.
+`state/nodeLibrary.ts` checks the current owner, reconciles all graphs and commits
+source/graph/recovery changes together. The component retains interaction,
+selection and messages; a failed mixed deletion still reports blocked uses and
+propagates its original error. Source operations do not add command history.
+Bulk deletion builds its live reference index once per attempt, on the first
+recognized source. Empty or unknown selections do not trigger a graph scan;
+there is no retained reference cache to become stale across edits.
+
+`node-library-references.spec.ts` covers source creation, mixed paste with
+unsupported-node reporting, duplication, Alt-drag, deletion and history recovery
+in the browser. Reuse the Object and Code cases in `node-editor-ownership.spec.ts`
+for source editing, source/project switches and saved-content checks.
+
+Graph clipboard shortcuts, library paste and canvas/component Delete and Space
+shortcuts share `utils/editorInputLock.ts` for DOM input ownership. Respect
+consumed events, IME composition, text controls, dialog focus and host input locks
+before handling a shortcut; also check the live overlay state. `useGlobalHotkey`
+retains its caller's text-input option, but dialogs and host locks always block
+it. A focused dialog button must not paste or delete a source behind the dialog.
+The library browser journey covers both boundaries, and the component-builder
+controller test verifies that ordinary deletion works after the input lock clears.
+
+Keep reference policy, source transactions, history and browser tests at their
+own boundaries. Clipboard admission scenarios share one mounted fixture; the
+Delete/Undo case covers definition and parked-wire recovery together, including
+Redo and a second Undo. Do not duplicate those journeys for each individual
+guard. The component-controller fixture restores exact global property
+descriptors and the prior React test flag, including after unmount failure.
+
+Recovery-map helpers live in `domain/graphEditing/recoverableConnections.ts`;
+the state module retains its atom and compatibility exports. History preparation
+has no state imports. `state/nodeLibraryHistory.ts` owns the live-registry lookup
+and publication. Complete edit/Graph Builder history entries require captures;
+their intermediate builders have separate types. The two graph-restoration
+orders and existing transfer policies remain separate. Static-data cache writes
+retain their existing asynchronous lifecycle after successful source edits.
+
+`nodeLibraryHistory.ts` captures only required valid definitions. Node-restoring
+commands and Graph Builder history restore a missing captured definition, retain
+a newer valid current definition, and reconcile recoverable connections before
+publishing state. Unsafe restoration leaves the history position unchanged.
+Delete/Undo carries parked connections with the removed nodes. Undo of Add,
+Paste and Duplicate removes only those nodes' recovery entries; a rejected
+single-node Duplicate cannot bypass the shared preparation step.
+Capturing history remains tolerant of existing damage so deletion and repair
+edits are possible. Cut deletes only successfully copied nodes; delayed Graph
+Input confirmation also verifies the original nodes and clipboard.
+
+Authoring port inspection treats a missing/invalid library definition as unknown
+ports, like an unresolved Subgraph. Preserve existing wires until the definition
+can be checked; do not restore parked wires through unknown ports. Once a valid
+definition is available, normal connection validation still applies. First-time
+Add must reach the shared validation guard even if source geometry is absent.
+Undo/Redo resolves plugin availability from the current registry. If a required
+type is unavailable, the user sees an error naming it and asking them to
+enable/reload its plugin before retrying; graph and history state stay unchanged.
+
+Ordinary managed saves apply `node-library-save-validation.ts` outside SQL locks.
+New targets require valid library links. Existing targets may retain or remove
+the exact stored draft's unresolved links, but cannot add new ones. Current and
+variant selections are distinct; variant IDs survive reordering. Duplicate or
+missing IDs use issue counts rather than array positions, so deleting damaged
+variants is allowed but duplicating their damage is rejected. Renaming
+a graph/title is harmless, while copying a broken link to a new graph/node is new
+damage. HTTP 400 retains the editor's unsaved changes. Fresh target identity,
+revision conflicts and committed structural receipts retain precedence.
+
+This is a save/authoring check, not a new deserialization rule. Historical files,
+raw imports/backups, recordings and execution remain readable. Imported legacy
+damage can be repaired in place; a new Save As target cannot inherit the source's
+repair exemption. No inspector is called by endpoint execution or ordinary
+reference reads, and no schema, worker, capacity or timeout setting changes.

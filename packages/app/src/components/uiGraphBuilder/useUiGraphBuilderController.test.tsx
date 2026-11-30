@@ -12,21 +12,23 @@ import {
   type UiGraphId,
 } from '@valerypopoff/rivet2-core';
 import { useCallback, useState } from 'react';
+import { createStore, Provider } from 'jotai';
 import { useUiGraphBuilderController } from './useUiGraphBuilderController.js';
+import { overlayOpenState } from '../../state/ui.js';
 
 test('builder controller owns selection, confirmed deletion, keyboard deletion, and insertion', async () => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/' });
-  const previousGlobals = {
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    window: globalThis.window,
+  const globals = {
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    window: dom.window,
+    IS_REACT_ACT_ENVIRONMENT: true,
   };
-  Object.defineProperties(globalThis, {
-    document: { configurable: true, value: dom.window.document },
-    HTMLElement: { configurable: true, value: dom.window.HTMLElement },
-    window: { configurable: true, value: dom.window },
-  });
-  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const previousGlobals = new Map(
+    Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+  );
+  for (const [key, value] of Object.entries(globals))
+    Object.defineProperty(globalThis, key, { configurable: true, value });
 
   const project = makeProject();
   const initialUiGraph = project.uiGraphs!['app' as UiGraphId]!;
@@ -51,12 +53,57 @@ test('builder controller owns selection, confirmed deletion, keyboard deletion, 
   };
 
   const root = createRoot(dom.window.document.getElementById('root')!);
+  const store = createStore();
   try {
-    await act(async () => root.render(<Harness />));
+    await act(async () =>
+      root.render(
+        <Provider store={store}>
+          <Harness />
+        </Provider>,
+      ),
+    );
     const initialComponentId = initialUiGraph.components[0]!.id;
 
     await act(async () => latest.controller.activateSettingsComponent(initialComponentId));
     assert.deepEqual([...latest.controller.selectedComponentIdSet], [initialComponentId]);
+
+    const assertIgnoredDelete = async (options: KeyboardEventInit = {}, target: EventTarget = dom.window) => {
+      const event = new dom.window.KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        code: 'Delete',
+        ...options,
+      });
+      await act(async () => target.dispatchEvent(event));
+      assert.equal(event.defaultPrevented, false);
+      assert.deepEqual(latest.controller.pendingDeleteComponentIds, []);
+      assert.equal(latest.uiGraph, initialUiGraph);
+      assert.deepEqual([...latest.controller.selectedComponentIdSet], [initialComponentId]);
+    };
+    const dialog = dom.window.document.createElement('dialog');
+    dialog.setAttribute('open', '');
+    const dialogButton = dom.window.document.createElement('button');
+    dialog.append(dialogButton);
+    dom.window.document.body.append(dialog);
+    dialogButton.focus();
+    await assertIgnoredDelete({}, dialogButton);
+    dialog.remove();
+
+    const app = dom.window.document.getElementById('root')!;
+    app.classList.add('app');
+    app.setAttribute('inert', '');
+    await assertIgnoredDelete();
+    app.removeAttribute('inert');
+    store.set(overlayOpenState, 'evaluations');
+    await assertIgnoredDelete();
+    store.set(overlayOpenState, undefined);
+    await assertIgnoredDelete({ isComposing: true });
+
+    const consumedDelete = new dom.window.KeyboardEvent('keydown', { cancelable: true, code: 'Delete' });
+    consumedDelete.preventDefault();
+    await act(async () => dom.window.dispatchEvent(consumedDelete));
+    assert.deepEqual(latest.controller.pendingDeleteComponentIds, []);
+    assert.equal(latest.uiGraph, initialUiGraph);
 
     const deleteEvent = new dom.window.KeyboardEvent('keydown', { cancelable: true, code: 'Delete' });
     await act(async () => dom.window.dispatchEvent(deleteEvent));
@@ -84,14 +131,15 @@ test('builder controller owns selection, confirmed deletion, keyboard deletion, 
     assert.equal(secondDeleteEvent.defaultPrevented, true);
     assert.deepEqual(latest.controller.pendingDeleteComponentIds, [replacementId]);
   } finally {
-    await act(async () => root.unmount());
-    dom.window.close();
-    Object.defineProperties(globalThis, {
-      document: { configurable: true, value: previousGlobals.document },
-      HTMLElement: { configurable: true, value: previousGlobals.HTMLElement },
-      window: { configurable: true, value: previousGlobals.window },
-    });
-    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      dom.window.close();
+      for (const [key, descriptor] of previousGlobals) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    }
   }
 });
 

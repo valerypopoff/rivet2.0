@@ -9,7 +9,11 @@ export type ConnectionProject = {
   relativePath?: string | null;
 };
 export type ProjectConnection = { from: string; to: string };
-export type BundleProjectConnections = { nodes: ConnectionProject[]; edges: ProjectConnection[]; incomplete: boolean };
+export type BundleProjectConnections = {
+  nodes: ConnectionProject[];
+  edges: ProjectConnection[];
+  unverifiedProjects: { bundle: number; connected: number; elsewhere: number };
+};
 
 const compareProjects = (a: ConnectionProject, b: ConnectionProject) =>
   Number(b.member) - Number(a.member) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
@@ -30,11 +34,9 @@ export function buildBundleProjectConnections(
   }
   const edges = new Map<string, ProjectConnection>();
   const adjacent = new Map<string, Set<string>>();
-  let incomplete = false;
   for (const project of projects) {
     const id = getWorkflowReferenceProjectId(project);
     const saved = references.get(id);
-    if (!saved?.complete) incomplete = true;
     for (const target of saved?.projects ?? []) {
       if (target.projectId === id) continue;
       if (!nodes.has(target.projectId))
@@ -68,11 +70,24 @@ export function buildBundleProjectConnections(
     }
   }
   const included = [...nodes.values()].filter((node) => connected.has(node.id)).sort(compareProjects);
+  const unverifiedProjects = { bundle: 0, connected: 0, elsewhere: 0 };
+  if (included.length) {
+    for (const node of nodes.values()) {
+      if (node.project && references.get(node.id)?.complete) continue;
+      if (connected.has(node.id)) {
+        if (node.member) unverifiedProjects.bundle++;
+        else unverifiedProjects.connected++;
+      } else if (node.project) {
+        // These sources may contain incoming connections that are not known yet.
+        unverifiedProjects.elsewhere++;
+      }
+    }
+  }
   return {
     nodes: included,
     edges: [...edges.values()]
       .filter((edge) => connected.has(edge.from) && connected.has(edge.to))
       .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
-    incomplete: included.length > 0 && (incomplete || included.some((node) => !node.project)),
+    unverifiedProjects,
   };
 }

@@ -11,7 +11,7 @@ import {
   type RecoverableNodeConnectionsByNode,
   getRecoverableNodeConnectionsForNode,
   setRecoverableNodeConnectionsForNode,
-} from '../../state/recoverableNodeConnections.js';
+} from '../graphEditing/recoverableConnections.js';
 
 export type ReconcileNodePrefabInstanceConnectionsResult = {
   graph: NodeGraph;
