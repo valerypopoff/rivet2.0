@@ -70,6 +70,10 @@ the final action. Duplicate reuses the project
 menu's copy icon; conversion to an ordinary folder uses the folder icon.
 Separators appear only before available groups. New folder retains its separate
 section in the main menu.
+The older-server compatibility case in `bundle-comparison.spec.ts` also checks
+the full action order: unavailable Merge/Compare actions stay hidden, while
+Project connections retains its own final group. This prevents legacy capability
+fixtures from enforcing the menu layout that preceded the connections action.
 
 ### Comparing bundles
 

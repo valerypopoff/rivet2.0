@@ -1149,11 +1149,15 @@ test('older APIs keep normal bundle actions and hide unsupported comparison', as
   const f = await fixture(page, false);
   await page.getByRole('button', { name: /^(Expand|Collapse) Working bundle$/ }).click({ button: 'right' });
   await openBundleActions(page);
-  await expect(page.getByRole('menuitem', { name: 'Download bundle', exact: true })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Compare with another bundle…', exact: true })).toHaveCount(0);
   const submenu = page.getByRole('menu', { name: 'Bundle actions', exact: true });
-  await expect(submenu.locator(':scope > [role="separator"]')).toHaveCount(0);
-  await expect(submenu.locator(':scope > :last-child')).toHaveText('Convert to ordinary folder');
+  await expect(submenu.getByRole('menuitem')).toHaveText([
+    'Download bundle',
+    'Duplicate bundle',
+    'Convert to ordinary folder',
+    'Project connections',
+  ]);
+  await expect(submenu.locator(':scope > [role="separator"]')).toHaveCount(1);
+  await expect(submenu.locator(':scope > [role="separator"] + :last-child')).toHaveText('Project connections');
   expect(f.reads).toHaveLength(0);
 });
 
