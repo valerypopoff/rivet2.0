@@ -94,6 +94,17 @@ against the separate API profiles in 59.5 seconds, with its existing assertions
 and deadlines. All nine real async lifecycle tests passed in 233.9 seconds.
 Hosted replacement completion remains required.
 
+Verification `46329294205` passed every API shard, scheduled-run editor coverage
+and the complete managed/migration lanes, but the cost browser journey reached
+its overall timeout during teardown. Its trace showed that every cost, provider,
+recording and debugger assertion had already passed. The test waited for route
+handlers while the still-open dashboard continued polling and holding streams.
+Teardown now navigates to `about:blank` before draining routes and closing the
+page, matching the existing scheduled-run teardown. API processes remain alive
+until the intercepted requests settle; the 180-second test limit is unchanged.
+The complete journey passed locally through the digest-pinned CI Chromium
+container and its loopback tunnel in 59.1 seconds, including cleanup.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source

@@ -322,8 +322,10 @@ test('real bundle costs survive recording, failed background work and a statisti
     throw error;
   } finally {
     retiringRoutes = true;
-    // Stop dashboard polling and settle intercepted requests before its API disappears.
+    // Stop the document's pollers and streams before waiting for their route
+    // handlers; waiting while the dashboard is live can deadlock teardown.
     try {
+      if (!page.isClosed()) await page.goto('about:blank');
       await page.unrouteAll({ behavior: 'wait' });
       await page.close();
     } finally {
