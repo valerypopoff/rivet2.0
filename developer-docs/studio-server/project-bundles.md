@@ -412,6 +412,11 @@ Merge and explicit-bundle browser scenarios share a fallback API guard that
 blocks ambient requests and rejects unclaimed mutations. Keep debounce and no-op
 request counts in the clock-controlled merge case, rather than adding sleeps or
 duplicating full browser journeys.
+The queued-command cases measure dispatched previews and consumed JSON responses
+separately. A superseded preview may reach the route fixture and then be aborted
+before its body is parsed; snapshot the consumed-response counter before expecting
+the next consumed response. Keep the independent exact request-count assertion so
+the test still detects an unexpected preview or repeated mutation.
 
 **Delete bundle** is available for empty and non-empty bundles. The shared modal
 requires an exact, case-sensitive name match (no trimming) before enabling its
