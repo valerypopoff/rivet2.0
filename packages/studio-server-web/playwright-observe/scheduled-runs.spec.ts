@@ -136,7 +136,9 @@ scheduledTest(
 test('scheduled UI uses authenticated real API, survives lost acknowledgements and executes recorded cross-project work', async ({
   page,
 }) => {
-  let api = await startAsyncWorkflowProcess();
+  // This journey runs Saved latest schedules on the control service. It never
+  // calls a published endpoint, so do not prewarm an unused published pool.
+  let api = await startAsyncWorkflowProcess({ apiProfile: 'control' });
   let received!: () => void;
   const requestReceived = new Promise<void>((resolve) => {
     received = resolve;

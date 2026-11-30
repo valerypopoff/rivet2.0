@@ -47,6 +47,22 @@ evidence, not a hosted startup or endpoint-performance qualification. The fixtur
 now reports its startup phase on timeout; its 45-second deadline, runtime worker
 counts, native process ownership and all production safeguards remain unchanged.
 
+Replacement verification `46324572614` passed the API shards and the Subgraph
+and cost-statistics editor journeys, but the scheduled-run journey still reached
+the 45-second deadline during API startup. Its fixture had finished publication
+preparation at 17.5 seconds and then started two four-worker pools, although the
+journey only executes Saved latest schedules. It now selects the control profile
+and retains its normal four-worker pool, as the Subgraph fixture already does.
+No published endpoint is invoked by this journey; published-schedule capacity
+remains covered by the managed scheduling suite. Authentication, uncertain
+acknowledgements, cross-project recordings, restart, retry, cancellation and all
+deadlines remain in the same browser test. This is a test-scope correction, not
+a production capacity change or proof of faster hosted startup.
+The complete headless scheduled-run journey passed locally with the same-commit
+compiled API (1.6 minutes), including its real restart and recording assertions.
+Formatting, test-style, documentation-link and current dependency-audit checks
+also passed. The replacement hosted run must still establish completion.
+
 ## Verification fixture repairs: November 29, 2026
 
 The first develop verification after the version bump (`46251930923`, source
