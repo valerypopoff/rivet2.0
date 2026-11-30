@@ -1437,9 +1437,22 @@ The November 2, 2026 ZIP re-review is deliberately limited to registry `zip 0.6.
 with registry `tauri 1.8.3` as its sole consumer. The exception checker pins both
 crate checksums, rejects extra consumers/versions in the generated Cargo lockfile,
 and requires the unfiltered audit's ZIP version to match. These are temporary
-reachability exceptions until **2026-11-30**, not patched dependencies or blanket
+reachability exceptions, not patched dependencies or blanket
 permission to extract untrusted archives. Do not disable the audit, broaden the
 version pins or remove the updater merely to make CI green.
+
+The [November 30, 2026 re-review](./rust-audit-review-2026-11-30.md) retains exactly
+one h2 and six ZIP findings through **2026-12-07 UTC**, a one-week extension of
+the previous cutoff. CI rejects them from **04:00 Tbilisi on December 8**.
+The refreshed unfiltered audit still reports all seven; crates.io offers no
+compatible patched Tauri 1 / h2 0.3 / zip 0.6 update. Archive checksums, Windows
+dependency/features and current consumers were rechecked. The h2 finding remains
+a real desktop HTTP/2 denial-of-service risk, including before updater signature
+verification; its renewal is explicit residual-risk acceptance. The ZIP findings
+retain their individual call-path justifications and exact dependency guard.
+The audit checker, ignores, lockfile, native behavior and server runtime are unchanged.
+Replace the legacy dependency chain and remove exceptions when a tested fix is
+available; do not carry this date forward without another scoped review.
 
 The November 17 re-review refreshed the unfiltered audit and verified the exact
 crate archives against Cargo.lock, then matched the reviewed source files against
