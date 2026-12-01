@@ -156,10 +156,14 @@ export async function executeProviderPhase({
     } else {
       await step('dependencies', () => gate.installDependencies());
       await step('routing', () => gate.createPublicRoute());
-      await step('installation', () =>
+      const initialManifest = operation.sizingRequests
+        ? operation.candidate
+        : gate.currentManifest ?? operation.previous;
+      await step('installation', async () =>
         gate.apply(
-          gate.values(images, true, operation.sizingRequests ? operation.candidate : gate.currentManifest),
+          gate.values(images, true, initialManifest),
           operation.sizingRequests ? 'provider-sizing-installation.json' : 'provider-predecessor.json',
+          operation.sizingRequests ? undefined : { chartDirectory: await gate.predecessorChart(initialManifest) },
         ),
       );
     }

@@ -543,6 +543,9 @@ for (const fault of ['none', 'admission', 'lost-ack', 'interrupt'])
     const { ReusableProviderGate, executeProviderPhase, withManagedGateSignal, waitForManagedGateCommands } =
       await import(pathToFileURL(path.join(output, 'driver/provider.mjs')));
     const gate = new ReusableProviderGate(op, settings(), f.state, folder);
+    // This native transport fixture uses synthetic commit IDs with the current
+    // chart. Exact historical chart selection is covered by the Git/packet test.
+    gate.predecessorChart = async () => path.join(rootDir, 'deploy/studio-server/helm');
     const app = await persistenceFixture(t, { headers: () => gate.probeHeaders, key: () => gate.secrets.rivetKey });
     gate.config.baseUrl = app.origin;
     const positive = (type) => ({ type, status: 'True', observedGeneration: 1 });

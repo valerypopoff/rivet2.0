@@ -153,6 +153,23 @@ continuity, recording or cleanup proof was shortened. The focused HA tests and
 both actual predecessor/current chart renders passed; the full hosted upgrade
 remains a required replacement check.
 
+The December 1 production qualification exposed the same boundary in the hosted
+provider's **fresh** staging bootstrap. Retained staging had previously hidden
+it: the provider reused the current chart for old images, so the November 27
+image could not execute the newer `/sbin/tini` command. Kind's existing baseline
+chart fix was correct but did not cover this separate caller.
+The hosted coordinator now packages the predecessor's exact, digest-verified
+chart before creating the isolated actor. It transfers only bounded chart files,
+without Git credentials or production settings. The offline actor validates the
+chart digest again before using it for initial installation. Candidate upgrades
+continue using the current chart and Tini. Sizing and retained-application paths
+retain their existing behavior. Tests cover old/current command separation,
+tampered contents, traversal/size rejection, actor transfer and provider selection.
+The local focused tests passed (117 passed, one existing skip), as did the native
+CI-toolchain suite (207 passed, one existing optional skip). The actual installed
+November 27 chart also round-tripped as a 53-file, 299,802-byte packet with the
+original commands preserved. Hosted replacement qualification remains required.
+
 The final main recheck `46344724001` exposed a second predecessor-fixture
 assumption after the latest image became the predecessor: its schema Job wrote
 a local settings file and selected `RIVET_APP_SETTINGS_BACKEND=file`. Managed-only

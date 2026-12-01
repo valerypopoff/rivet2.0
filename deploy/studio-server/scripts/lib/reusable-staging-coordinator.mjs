@@ -183,6 +183,7 @@ export async function prepareStagingActor(
     bundle,
     digest,
     privateDirectory,
+    predecessorChart,
     wait = waitForStagingActor,
     persist = async () => {},
     actorWatchIntervalMs = 5000,
@@ -361,6 +362,11 @@ export async function prepareStagingActor(
   for (const name of await fs.readdir(bundle)) {
     const bytes = await fs.readFile(path.join(bundle, name));
     files[name] = { bytes: bytes.toString('base64'), hash: hash(bytes) };
+  }
+  if (predecessorChart) {
+    const bytes = Buffer.from(JSON.stringify(predecessorChart));
+    assert.ok(bytes.length <= 1024 * 1024, 'Predecessor chart packet exceeds transfer bounds');
+    files['predecessor-chart.json'] = { bytes: bytes.toString('base64'), hash: hash(bytes) };
   }
   const kubeconfig = {
     apiVersion: 'v1',

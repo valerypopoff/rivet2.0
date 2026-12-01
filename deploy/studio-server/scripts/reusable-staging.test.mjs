@@ -300,6 +300,43 @@ test('retained preparation preserves the installed staging manifest instead of i
   assert.deepEqual(calls, [tested, candidate]);
 });
 
+test('fresh provider preparation starts a predecessor with its own chart and leaves sizing on the candidate chart', async () => {
+  for (const sizing of [false, true]) {
+    const previous = { images: { api: 'old' } },
+      candidate = { images: { api: 'new' } };
+    const calls = [];
+    const gate = {
+      verifySharedPrerequisites: async () => {},
+      values: (images, _singleton, manifest = candidate) => ({ images, manifest }),
+      verifyAdmission: async () => {},
+      installDependencies: async () => calls.push('dependencies'),
+      createPublicRoute: async () => calls.push('route'),
+      predecessorChart: async (manifest) => {
+        assert.equal(manifest, previous);
+        calls.push('predecessor-chart');
+        return '/verified-predecessor-chart';
+      },
+      apply: async (values, name, options) => {
+        assert.equal(values.manifest, sizing ? candidate : previous);
+        assert.equal(name, sizing ? 'provider-sizing-installation.json' : 'provider-predecessor.json');
+        assert.deepEqual(options, sizing ? undefined : { chartDirectory: '/verified-predecessor-chart' });
+        throw Error('verified installation boundary');
+      },
+    };
+    const state = { admission: async () => {}, change: async () => {}, namespace: async () => {} };
+    await assert.rejects(
+      executeProviderPhase({
+        phase: 'prepare',
+        operation: { previous, candidate, ...(sizing ? { sizingRequests: {} } : {}) },
+        state,
+        gate,
+      }),
+      /verified installation boundary/,
+    );
+    assert.deepEqual(calls, ['dependencies', 'route', ...(!sizing ? ['predecessor-chart'] : [])]);
+  }
+});
+
 test('workload admission uses server dry runs and records provider adjustments without enforcing exact resources', async () => {
   const resources = { requests: { cpu: '50m', memory: '128Mi' } };
   const desired = ['Deployment', 'StatefulSet', 'Job'].map((kind, i) => ({
