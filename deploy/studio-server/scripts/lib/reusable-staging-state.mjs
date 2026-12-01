@@ -8,6 +8,9 @@ import { observeStagingJanitor } from './staging-janitor-health.mjs';
 import { sizingRequests } from './resource-sizing.mjs';
 import { executionProfile } from './execution-profile.mjs';
 import { retainedApplicationSettings, RetainedStagingApplication } from './retained-staging-application.mjs';
+import { assertStagingTarget } from './staging-target-identity.mjs';
+import { sharedStaging, namespaceAccessBindings } from './shared-staging-access.mjs';
+import { verifyStagingIsolation } from './staging-isolation-policy.mjs';
 
 export const stagingOwner = 'rivet.dev/qualification-operation';
 export const stagingRegistry = 'rivet.dev/qualification-registry';
@@ -17,6 +20,13 @@ const dns = (value) => {
   return value;
 };
 export function reusableStagingSettings(value) {
+  const settings = stagingSettingsShape(value);
+  assertStagingTarget(settings);
+  return settings;
+}
+
+/** Pure shape validation before credential reads; this does not authorize a target. */
+export function stagingSettingsShape(value) {
   if (value.executionProfile) {
     value = { ...value, executionProfile: executionProfile(value.executionProfile, { staging: true }) };
     assert.ok(
@@ -53,7 +63,6 @@ export function reusableStagingSettings(value) {
   assert.equal(value.protocol, 1);
   assert.equal(value.mode, 'reusable-cluster');
   assert.match(value.projectId, /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
-  assert.notEqual(value.projectId, 'wartime-storyteller');
   assert.match(value.projectNumber, /^[1-9][0-9]+$/);
   for (const key of ['clusterUid', 'gatewayUid']) assert.ok(typeof value[key] === 'string' && value[key]);
   assert.ok(typeof value.context === 'string' && value.context && !/[\r\n\0]/.test(value.context));
@@ -140,6 +149,12 @@ export class ReusableStagingState {
     if (operation.retainedApplication) this.application = new RetainedStagingApplication(this);
   }
   async cluster() {
+    assertStagingTarget(this.settings);
+    assert.deepEqual(
+      this.operation.staging.productionExclusion,
+      this.settings.productionExclusion,
+      'Operation production exclusion differs from its checked settings',
+    );
     assert.equal(this.operation.projectId, this.settings.projectId);
     assert.equal(this.operation.projectNumber, this.settings.projectNumber);
     assert.equal(this.operation.staging.clusterUid, this.settings.clusterUid);
@@ -158,6 +173,10 @@ export class ReusableStagingState {
     );
     assert.equal(gateway?.metadata.uid, this.settings.gatewayUid, 'Shared staging Gateway changed');
     assert.ok(!gateway.metadata.deletionTimestamp);
+    if (sharedStaging(this.settings) && !this.isolationVerified) {
+      await verifyStagingIsolation(this.settings, (path) => this.api.json('GET', path));
+      this.isolationVerified = true;
+    }
   }
   async read() {
     await this.cluster();
@@ -312,7 +331,41 @@ export class ReusableStagingState {
       });
       if (this.application) await this.application.namespaceCreated(current.metadata.uid);
     }
+    if (sharedStaging(this.settings)) await this.ensureNamespaceAccess(current);
     return current;
+  }
+  async ensureNamespaceAccess(namespace) {
+    const uid = namespace.metadata.uid;
+    if (this.namespaceAccessVerified === uid) return;
+    for (const desired of namespaceAccessBindings(this.settings, namespace.metadata.name, uid)) {
+      const name = desired.metadata.name;
+      const collection = `/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace.metadata.name}/rolebindings`;
+      let binding = await this.api.json('GET', `${collection}/${name}`);
+      const { record } = await this.read();
+      const intent = record.namespaceAccess?.[name];
+      if (!binding) {
+        assert.ok(!intent, 'Namespace access CREATE is uncertain; inspect without replay');
+        await this.change((next) => {
+          next.namespaceAccess ??= {};
+          next.namespaceAccess[name] = { namespaceUid: uid, issued: true };
+        });
+        binding = await this.api.json('POST', collection, desired);
+      } else {
+        assert.ok(intent?.issued && intent.namespaceUid === uid, 'Pre-existing namespace access is not owned');
+      }
+      assert.ok(binding.metadata.uid && !binding.metadata.deletionTimestamp);
+      assert.equal(binding.metadata.name, name);
+      assert.equal(binding.metadata.namespace, namespace.metadata.name);
+      assert.equal(binding.metadata.annotations?.['rivet.dev/namespace-uid'], uid);
+      assert.deepEqual(binding.roleRef, desired.roleRef);
+      assert.deepEqual(binding.subjects, desired.subjects);
+      if (intent?.uid) assert.equal(binding.metadata.uid, intent.uid, 'Namespace access was replaced');
+      else
+        await this.change((next) => {
+          next.namespaceAccess[name].uid = binding.metadata.uid;
+        });
+    }
+    this.namespaceAccessVerified = uid;
   }
   async admission() {
     const { record } = await this.read();

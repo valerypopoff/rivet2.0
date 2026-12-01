@@ -1,5 +1,24 @@
 # Automated release qualification
 
+The [staging project migration](staging-project-migration-plan.md) moves
+the reusable foundation into `wartime-storyteller` while keeping a dedicated
+cluster. It identifies the current same-project guard, workload-identity risks,
+shared release authentication, data preservation and cutover gates. It has not
+been activated. Local implementation requires a live, hash-bound production
+exclusion and enforcing native admission/RBAC controls for shared-project
+staging; the destructive temporary-environment project ban remains in force.
+`qualification_only=true` together with `deploy_production=false` runs normal
+staging checks without publishing or deploying. The deployment flag alone still
+permits publication to the shared production manifest pointer. The new mode
+rejects production reuse, recovery, preflight and sizing inputs before cloud access.
+
+Shared-project preparation verifies production and staging identities before
+any evidence lock or janitor mutation. Its generated namespace-scoped roles
+retain secret/exec access only in staging, and namespace-access CREATE intents
+are journaled so a lost response can be inspected without replay. The generated
+native policies are checked against their live specs before work begins. This
+code remains subject to the migration plan's hosted activation gates.
+
 Fresh provider staging installs the predecessor with the chart from that exact
 release, verified against its promoted manifest. The hosted coordinator packages
 at most 512 KiB of regular chart files for the offline actor; no Git credentials
@@ -1835,3 +1854,16 @@ To activate: review the generated package/manifests, approve shared infrastructu
 runner/IAM and idle/test budgets, install and verify the independent janitor, then
 run a separately approved isolated GKE window. Nothing in the local implementation
 or tests applies those manifests, enables the workflow or qualifies a release.
+
+### Shared-project staging access
+
+A staging cluster in the production GCP project additionally requires the checked
+`productionExclusion` binding and `sharedProjectAccess`. The latter names the
+existing CI `coordinatorServiceAccount`, the staging-only `actorServiceAccount`
+and its bounded `workloadServiceAccounts` allowlist. The package generates native
+admission policies and namespace roles from those settings. Hosted preparation
+refuses missing, modified or ill-typed policies before making preparation writes.
+Autopilot-added selector exclusions are accepted only for its managed namespaces;
+excluding a staging, production or arbitrary user namespace is rejected. See the
+[staging migration plan](staging-project-migration-plan.md) for provisioning and
+cutover gates.

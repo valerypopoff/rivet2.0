@@ -1,0 +1,14 @@
+diff --git a/lib/install.js b/lib/install.js
+index 3580cdd003b210dd1a93baa759c7cddb05e8c79d..7b06353e841bb7b8c8f3f22a450ccba934a7532b 100644
+--- a/lib/install.js
++++ b/lib/install.js
+@@ -231,7 +231,8 @@ async function install (gyp, argv) {
+                 contentShasums[filename] = checksum
+                 log.verbose('content checksum', filename, checksum)
+               }),
+-              tar.extract({
++              input => tar.extract({
++                input,
+                 strip: 1,
+                 cwd: tarExtractDir,
+                 filter: isValid,

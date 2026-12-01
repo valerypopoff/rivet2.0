@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createGunzip } from 'node:zlib';
-import { Transform } from 'node:stream';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import * as tar from 'tar';
 import { restoreBrowserBackupArchive, verifyLegacyBackupDirectory } from '../local-metadata/browser-backup.js';
@@ -121,82 +122,73 @@ export async function prepareLegacyArchive(
   const links = new Set<string>();
   const excluded = new Set<string>();
   let expandedBytes = 0;
-  const parser = new tar.Parser({
-    strict: true,
-    maxMetaEntrySize: 64 * 1024,
-    onReadEntry: (entry) => {
-      try {
-        const name = archiveEntryPath(entry.path, options.allowModifiedBackup === true);
-        if (entries.has(name) || entries.size >= LEGACY_RESTORE_LIMITS.entries)
-          throw new Error('Duplicate backup entry or entry limit exceeded.');
+  const parser = new tar.Parser({ strict: true, maxMetaEntrySize: 64 * 1024 });
+  const inspectEntries = () => {
+    for (let event = parser.next(); event; event = parser.next()) {
+      if (event.type !== 'entry') continue;
+      const entry = event.entry;
+      const name = archiveEntryPath(entry.path, options.allowModifiedBackup === true);
+      if (entries.has(name) || entries.size >= LEGACY_RESTORE_LIMITS.entries)
+        throw new Error('Duplicate backup entry or entry limit exceeded.');
+      if (
+        !['File', 'Directory', 'SymbolicLink'].includes(entry.type) ||
+        entry.mode === undefined ||
+        entry.mode & 0o6000
+      )
+        throw new Error('Unsupported backup entry.');
+      expandedBytes += entry.size;
+      if (!Number.isSafeInteger(expandedBytes) || expandedBytes > LEGACY_RESTORE_LIMITS.expandedBytes)
+        throw new Error('Expanded backup exceeds its limit.');
+      const ignored = options.allowModifiedBackup && (name === '.' || isMacMetadata(name));
+      if (ignored && entry.type !== (name === '.' ? 'Directory' : 'File')) throw new Error('Unsupported backup entry.');
+      if (entry.type === 'SymbolicLink') {
+        const target = entry.linkpath;
         if (
-          !['File', 'Directory', 'SymbolicLink'].includes(entry.type) ||
-          entry.mode === undefined ||
-          entry.mode & 0o6000
+          !name.startsWith('runtimeLibraries/') ||
+          !target ||
+          target.includes('\\') ||
+          target.includes('\0') ||
+          path.posix.isAbsolute(target) ||
+          /^[A-Za-z]:/.test(target)
         )
-          throw new Error('Unsupported backup entry.');
-        expandedBytes += entry.size;
-        if (!Number.isSafeInteger(expandedBytes) || expandedBytes > LEGACY_RESTORE_LIMITS.expandedBytes)
-          throw new Error('Expanded backup exceeds its limit.');
-        const ignored = options.allowModifiedBackup && (name === '.' || isMacMetadata(name));
-        if (ignored && entry.type !== (name === '.' ? 'Directory' : 'File'))
-          throw new Error('Unsupported backup entry.');
-        if (entry.type === 'SymbolicLink') {
-          const target = entry.linkpath;
-          if (
-            !name.startsWith('runtimeLibraries/') ||
-            !target ||
-            target.includes('\\') ||
-            target.includes('\0') ||
-            path.posix.isAbsolute(target) ||
-            /^[A-Za-z]:/.test(target)
-          )
-            throw new Error('Unsafe backup link.');
-          const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(name), target));
-          if (!resolved.startsWith('runtimeLibraries/')) throw new Error('Backup link escapes runtime libraries.');
-          links.add(name);
-        }
-        entries.set(name, entry.type);
-        if (ignored) excluded.add(entry.path);
-        entry.resume();
-      } catch (error) {
-        parser.abort(error as Error);
+          throw new Error('Unsafe backup link.');
+        const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(name), target));
+        if (!resolved.startsWith('runtimeLibraries/')) throw new Error('Backup link escapes runtime libraries.');
+        links.add(name);
       }
-    },
-  });
-  await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(archive);
-    const unzip = createGunzip();
-    let bytes = 0;
-    const bound = new Transform({
-      transform(chunk: Buffer, _encoding, done) {
-        bytes += chunk.length;
-        // Count real decompressed bytes too, including headers/padding; declared file sizes cannot hide a gzip bomb.
-        done(
-          bytes > LEGACY_RESTORE_LIMITS.expandedBytes + LEGACY_RESTORE_LIMITS.entries * 1024
-            ? new Error('Expanded backup exceeds its limit.')
-            : null,
-          chunk,
-        );
+      entries.set(name, entry.type);
+      if (ignored) excluded.add(entry.path);
+    }
+  };
+  let bytes = 0;
+  await pipeline(
+    createReadStream(archive),
+    createGunzip(),
+    new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        try {
+          bytes += chunk.length;
+          // Count real decompressed bytes too, including headers/padding; declared file sizes cannot hide a gzip bomb.
+          if (bytes > LEGACY_RESTORE_LIMITS.expandedBytes + LEGACY_RESTORE_LIMITS.entries * 1024)
+            throw new Error('Expanded backup exceeds its limit.');
+          parser.push(chunk);
+          inspectEntries();
+          done();
+        } catch (error) {
+          done(error as Error);
+        }
       },
-    });
-    let failed = false;
-    const fail = (error: Error) => {
-      if (failed) return;
-      failed = true;
-      stream.destroy();
-      unzip.destroy();
-      bound.destroy();
-      parser.abort(error);
-      reject(error);
-    };
-    parser.once('end', resolve);
-    stream.once('error', fail);
-    unzip.once('error', fail);
-    bound.once('error', fail);
-    parser.once('error', fail);
-    stream.pipe(unzip).pipe(bound).pipe(parser);
-  });
+      final(done) {
+        try {
+          parser.end();
+          inspectEntries();
+          done();
+        } catch (error) {
+          done(error as Error);
+        }
+      },
+    }),
+  );
   for (const name of entries.keys()) {
     let parent = path.posix.dirname(name);
     while (parent !== '.') {

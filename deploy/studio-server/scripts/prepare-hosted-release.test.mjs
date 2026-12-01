@@ -9,6 +9,7 @@ import { prepareHostedRelease, cleanupHostedStagingSetup } from './prepare-hoste
 import { waitForStagingJanitor, observeStagingJanitor } from './lib/staging-janitor-health.mjs';
 import { stagingCoordinatorControlRole, stagingCoordinatorRunnerRole } from './lib/staging-coordinator-access.mjs';
 import { spawnSync } from 'node:child_process';
+import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
 
 const setupCause = (error) => (error.cause instanceof AggregateError ? error.cause.errors[0] : error.cause ?? error);
 
@@ -112,9 +113,9 @@ async function fixture(t, failedStep) {
   const job = path.join(directory, 'rivet-staging');
   const readManifest = (file) => JSON.parse(readFileSync(path.join(job, file), 'utf8'));
   const action = (step) => {
-    // Local compilation and exact janitor update validation must precede every
-    // provider command, lock acquisition and remote evidence write.
-    if (!events.length) {
+    // Identity observation is read-only. Compilation still precedes every
+    // remote write, including the evidence lock.
+    if (['acquire', 'upload', 'receipt', 'create-code', 'apply'].includes(step)) {
       assert.ok(existsSync(path.join(job, 'package/driver/provider.mjs')));
       assert.ok(existsSync(path.join(job, 'package/driver/driver.json')));
       assert.equal(readManifest('janitor-code.json').immutable, true);
@@ -153,11 +154,31 @@ async function fixture(t, failedStep) {
         environment: { ...environment, RIVET_DEPLOYMENT_CONFIGURATION: JSON.stringify(configuration) },
         publicationFile,
         run: (this.run = (bin, args) => {
+          if (args.includes('production-context')) {
+            action('production-identity');
+            if (args.includes('config')) return 'https://production.invalid';
+            return JSON.stringify({
+              metadata: {
+                uid: args.includes('kube-system')
+                  ? 'production-cluster-uid'
+                  : this.productionNamespaceUid ?? 'production-uid',
+              },
+            });
+          }
+          if (args.some((arg) => arg.startsWith('validatingadmission'))) {
+            action('isolation-policy');
+            if (this.missingIsolationPolicy) return '';
+            const resource = args[args.indexOf('get') + 1];
+            const name = args[args.indexOf('get') + 2];
+            const kind = resource.startsWith('validatingadmissionpolicies.') ? 'ValidatingAdmissionPolicy' : 'ValidatingAdmissionPolicyBinding';
+            const desired = stagingIsolationObjects(configuration.staging).find((p) => p.kind === kind && p.metadata.name === name);
+            return JSON.stringify({ ...desired, metadata: { ...desired.metadata, uid: 'policy-' + name } });
+          }
           const ns = args[args.indexOf('--namespace') + 1];
           const allowed = (verb, resource) => {
             const [name, ...group] = resource.split('.');
             const apiGroup = group.join('.') || ({ deployments: 'apps', jobs: 'batch' }[name] ?? '');
-            const role = ns === 'test-control' ? this.controlRole : this.runnerRole;
+            const role = ns === this.controlRole.metadata.namespace ? this.controlRole : this.runnerRole;
             return role.rules.some(
               (r) => r.apiGroups.includes(apiGroup) && r.resources.includes(name) && r.verbs.includes(verb),
             );
@@ -172,7 +193,7 @@ async function fixture(t, failedStep) {
             if (!allowed(args[at + 1], resource)) throw new Error('forbidden: staging setup permission denied');
             return 'yes';
           }
-          if (args.includes('get') && ['test-control', 'test-runner'].includes(ns)) {
+          if (args.includes('get') && [this.controlRole.metadata.namespace, this.runnerRole.metadata.namespace].includes(ns)) {
             assert.ok(
               allowed('get', args[args.indexOf('get') + 1]),
               'Runtime read is not covered by the installed namespace Role',
@@ -300,7 +321,7 @@ async function fixture(t, failedStep) {
   };
 }
 
-test('hosted staging compiles and validates the local package before accessing the provider or lock', async (t) => {
+test('hosted staging observes identities and compiles before acquiring a lock or writing shared state', async (t) => {
   const f = await fixture(t);
   await f.prepare();
   for (const [first, next] of [
@@ -318,6 +339,51 @@ test('hosted staging compiles and validates the local package before accessing t
   const jobEnv = await fs.readFile(f.jobEnv, 'utf8');
   assert.match(jobEnv, /RIVET_QUALIFICATION_LOCK_GENERATION=51\n/);
   assert.ok(!jobEnv.includes('RIVET_DEPLOYMENT_CONFIGURATION'));
+});
+
+test('changed production namespace is rejected before any cloud write', async (t) => {
+  const f = await fixture(t);
+  f.productionNamespaceUid = 'replacement';
+  await assert.rejects(f.prepare(), (e) => /Production namespace changed/.test(setupCause(e).message));
+  assert.ok(f.events.length > 0);
+  assert.ok(f.events.every((e) => ['credentials', 'production-identity'].includes(e)));
+});
+
+test('shared-project preparation binds live production identity and requires every enforcing policy', async (t) => {
+  for (const missing of [false, true]) await t.test(missing ? 'missing policy' : 'verified policy', async (t) => {
+    const f = await fixture(t);
+    const s = f.configuration.staging, p = f.configuration.production;
+    p.projectId = 'wartime-storyteller';
+    Object.assign(s, {
+      projectId: p.projectId, projectNumber: '530337102725',
+      controlNamespace: 'rivet-staging-control', runnerNamespace: 'rivet-staging-runners', gatewayNamespace: 'rivet-staging-edge',
+      productionExclusion: { projectId: p.projectId, clusterName: p.clusterName, region: p.region,
+        clusterUid: 'production-cluster-uid', clusterServer: 'https://production.invalid', namespace: p.namespace, namespaceUid: p.namespaceUid },
+      sharedProjectAccess: { coordinatorServiceAccount: 'rivet-staging-coordinator@unstructured-448515.iam.gserviceaccount.com',
+        actorServiceAccount: 'rivet-staging-reader@wartime-storyteller.iam.gserviceaccount.com',
+        workloadServiceAccounts: ['rivet-staging-reader@wartime-storyteller.iam.gserviceaccount.com'] },
+    });
+    f.configuration.janitorServiceAccount = s.sharedProjectAccess.actorServiceAccount;
+    f.controlRole = stagingCoordinatorControlRole(s.controlNamespace);
+    f.runnerRole = stagingCoordinatorRunnerRole(s.runnerNamespace);
+    f.missingIsolationPolicy = missing;
+    if (missing) {
+      await assert.rejects(f.prepare(), (e) => /admission protection is missing/.test(setupCause(e).message));
+      assert.ok(!f.events.includes('acquire') && !f.events.includes('apply'));
+    } else {
+      await f.prepare();
+      assert.ok(f.events.indexOf('isolation-policy') < f.events.indexOf('acquire'));
+      const stored = JSON.parse(await fs.readFile(path.join(path.dirname(f.setupFile), 'package/driver/settings.json'), 'utf8'));
+      assert.deepEqual(stored.productionExclusion, s.productionExclusion);
+    }
+  });
+});
+
+test('a staging identity pointing to production is rejected before acquiring evidence or updating the janitor', async (t) => {
+  const f = await fixture(t);
+  f.configuration.staging.clusterUid = 'production-cluster-uid';
+  await assert.rejects(f.prepare(), (e) => /share the production cluster/.test(setupCause(e).message));
+  assert.ok(f.events.every((e) => ['credentials', 'production-identity'].includes(e)));
 });
 
 test('staging reuses exact immutable cleanup-worker code and rejects different code before applying a workload', async (t) => {
@@ -577,10 +643,7 @@ test('provider failures do not retry mutations or release a lock with uncertain 
       assert.ok(!f.events.includes('release'));
       assert.equal(existsSync(f.jobEnv), false);
       if (step === 'credentials')
-        assert.ok(
-          f.privateEvidence.some((item) => item.name.endsWith('preparation-failure.json')),
-          'Cluster credential failures must also survive hosted-runner loss',
-        );
+        assert.equal(f.privateEvidence, undefined, 'No cloud write is allowed before identities are verified');
     });
 });
 
@@ -592,7 +655,14 @@ test('a valid-looking context for the wrong cluster stops before locking or Kube
   });
   assert.deepEqual(
     f.events.filter((e) => e !== 'receipt'),
-    ['credentials', 'credentials', 'cluster-identity'],
+    [
+      'credentials',
+      'credentials',
+      'production-identity',
+      'production-identity',
+      'production-identity',
+      'cluster-identity',
+    ],
   );
   assert.equal(existsSync(f.jobEnv), false);
 });

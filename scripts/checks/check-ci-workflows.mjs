@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { parseDocument } from 'yaml';
 import { imagePlatforms, nginxImage, runtimeNodeImage, esbuildCompilerImage } from '../ci/scan-container-images.mjs';
 import { browserCiEndpoint } from '../ci/verify-browser-environment.mjs';
@@ -96,6 +97,7 @@ assert.deepEqual(Object.keys(automaticQualification.on.workflow_dispatch.inputs)
   'build_run_id',
   'tooling_run_id',
   'deploy_production',
+  'qualification_only',
   'sizing_requests',
   'qualified_publication_run_id',
   'recovered_operation_uri',
@@ -103,7 +105,10 @@ assert.deepEqual(Object.keys(automaticQualification.on.workflow_dispatch.inputs)
   'production_preflight_only',
 ]);
 assert.equal(automaticQualification.concurrency['cancel-in-progress'], false);
-assert.equal(automaticQualification.jobs.built.if, "${{ inputs.qualified_publication_run_id == '' }}");
+assert.equal(
+  automaticQualification.jobs.built.if,
+  "${{ inputs.qualified_publication_run_id == '' || inputs.qualification_only }}",
+);
 assert.equal(automaticQualification.jobs.qualified.if, "${{ inputs.qualified_publication_run_id == '' }}");
 assert.equal(automaticQualification.jobs.built.steps[0].run, 'test "$GITHUB_REF" = refs/heads/main');
 assert.equal(automaticQualification.jobs.qualified.environment, 'rivet-managed-staging');
@@ -112,6 +117,24 @@ assert.equal(automaticQualification.jobs.qualified.permissions['id-token'], 'wri
 assert.equal(automaticQualification.jobs.qualified.env.RIVET_QUALIFICATION_ENVIRONMENT_MODE, 'reusable-cluster');
 assert.equal(automaticQualification.on.workflow_dispatch.inputs.deploy_production.type, 'boolean');
 assert.equal(automaticQualification.on.workflow_dispatch.inputs.deploy_production.default, true);
+assert.deepEqual(automaticQualification.on.workflow_dispatch.inputs.qualification_only, {
+  description:
+    'Run normal staging qualification and cleanup without publishing or deploying. Requires deploy_production=false.',
+  type: 'boolean',
+  default: false,
+});
+assert.equal(automaticQualification.env.RIVET_QUALIFICATION_ONLY, '${{ inputs.qualification_only }}');
+const releaseModeCheck = automaticQualification.jobs.built.steps.findIndex((s) =>
+  s.run?.endsWith('execute-runtime-qualification.mjs validate-mode'),
+);
+assert.ok(
+  releaseModeCheck > 0 &&
+    releaseModeCheck <
+      automaticQualification.jobs.built.steps.findIndex((s) =>
+        s.run?.endsWith('execute-runtime-qualification.mjs validate-run-id'),
+      ),
+  'Reject contradictory qualification-only inputs before artifacts or cloud access',
+);
 assert.equal(automaticQualification.jobs.qualified.needs, 'built');
 assert.equal(automaticQualification.on.workflow_dispatch.inputs.tooling_run_id.default, '');
 assert.equal(automaticQualification.jobs.built.env.TOOLING_RUN_ID, '${{ inputs.tooling_run_id }}');
@@ -208,6 +231,7 @@ assert.ok(
 assert.deepEqual(automaticQualification.jobs.deploy.needs, ['qualified', 'publish']);
 assert.equal(automaticQualification.jobs.preflight, undefined);
 assert.match(automaticQualification.jobs.deploy.if, /!cancelled\(\)/);
+assert.match(automaticQualification.jobs.deploy.if, /!inputs\.qualification_only &&/);
 assert.match(
   automaticQualification.jobs.deploy.if,
   /qualified_publication_run_id != '' && needs\.qualified\.result == 'skipped' && needs\.publish\.result == 'skipped'/,
@@ -218,7 +242,7 @@ assert.match(
 );
 assert.equal(
   automaticQualification.jobs.publish.if,
-  "${{ inputs.qualified_publication_run_id == '' && inputs.sizing_requests == '' }}",
+  "${{ !inputs.qualification_only && inputs.qualified_publication_run_id == '' && inputs.sizing_requests == '' }}",
 );
 assert.equal(automaticQualification.on.workflow_dispatch.inputs.build_run_id.required, undefined);
 const productionSteps = automaticQualification.jobs.deploy.steps;
@@ -1088,6 +1112,39 @@ for (const file of [
   assert.ok(refs.length && refs.every((reference) => reference === nginxImage), `${file}: NGINX reference drift`);
 }
 assert.match(read('deploy/studio-server/images/proxy/Dockerfile'), /brotli-libs>=1\.2\.1-r0/);
+for (const service of ['api', 'executor', 'web', 'proxy', 'janitor', 'qualification']) {
+  const dockerfile = read(`deploy/studio-server/images/${service}/Dockerfile`);
+  const runtime =
+    service === 'qualification'
+      ? dockerfile.slice(dockerfile.indexOf('AS qualification-toolchain'))
+      : dockerfile.slice(dockerfile.lastIndexOf('\nFROM '));
+  for (const dependency of ['libcrypto3', 'libssl3']) {
+    assert.ok(
+      runtime.includes(`'${dependency}>=3.5.9-r2'`),
+      `${service}: patched OpenSSL must be installed in the runtime stage`,
+    );
+  }
+}
+const apiDependencies = createRequire(path.join(rootDir, 'packages/studio-server-api/package.json'));
+const expectedJanitorWs = apiDependencies('ws/package.json').version;
+const expectedPnpmSpawn = '7.1.2';
+assert.ok(
+  read('deploy/studio-server/images/api/Dockerfile').includes(
+    `--save-exact undici@6.29.1 cross-spawn@${expectedPnpmSpawn}`,
+  ),
+  'Global pnpm must receive the audited cross-spawn version',
+);
+assert.ok(
+  read('deploy/studio-server/images/api/Dockerfile').includes(
+    'mv /tmp/rivet-npm-security/node_modules/cross-spawn /usr/local/lib/node_modules/pnpm/dist/node_modules/cross-spawn',
+  ),
+  'The separate pnpm dependency copy must be updated',
+);
+assert.ok(
+  read('deploy/studio-server/images/janitor/Dockerfile').includes(`--save-exact ws@${expectedJanitorWs}`),
+  'Janitor inline ws installation must match the audited workspace resolution',
+);
+
 for (const service of ['proxy', 'api']) {
   const dockerfile = read(`deploy/studio-server/images/${service}/Dockerfile`);
   const runtime = service === 'api' ? dockerfile.slice(dockerfile.lastIndexOf('\nFROM ')) : dockerfile;
@@ -1187,7 +1244,7 @@ const janitorDockerfile = read('deploy/studio-server/images/janitor/Dockerfile')
 const janitorBases = [...janitorDockerfile.matchAll(/^FROM (node:[^\s]+)/gm)];
 assert.ok(janitorBases.length && janitorBases.every((match) => match[1] === runtimeNodeImage));
 assert.match(janitorDockerfile, /USER 10001:10001/);
-assert.match(janitorDockerfile, /ws@8\.21\.0/);
+
 const actorDockerfile = read('deploy/studio-server/images/qualification/Dockerfile');
 const actorGlobPruning = actorDockerfile.indexOf('node /tmp/remove-runtime-build-globs.mjs /app/node_modules');
 assert.ok(

@@ -11599,7 +11599,7 @@ const RAW_RUNTIME_STATE =
           ["lodash", "npm:4.18.1"],\
           ["mustache", "npm:4.2.0"],\
           ["uuid", "npm:9.0.0"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "packagePeers": [\
           "@types/mustache",\
@@ -11623,7 +11623,7 @@ const RAW_RUNTIME_STATE =
           ["lodash", "npm:4.18.1"],\
           ["mustache", "npm:4.2.0"],\
           ["uuid", "npm:9.0.0"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "packagePeers": [\
           "@types/mustache",\
@@ -11657,7 +11657,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@google/genai", "npm:0.12.0"],\
           ["google-auth-library", "npm:9.15.1"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"],\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"],\
           ["zod", "npm:4.6.7"],\
           ["zod-to-json-schema", "virtual:022ec71fcbd3aaca95a09d0399ce2f73f80ea645854f70c01e9a9b7b93a0bfc155764b07750925259280ef034572394046ac91aa3ae23cf7f49c1e395031d073#npm:3.25.2"]\
         ],\
@@ -11679,7 +11679,7 @@ const RAW_RUNTIME_STATE =
           ["google-auth-library", "npm:10.9.0"],\
           ["p-retry", "npm:4.6.2"],\
           ["protobufjs", "npm:7.6.5"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "packagePeers": [\
           "@modelcontextprotocol/sdk",\
@@ -11821,16 +11821,6 @@ const RAW_RUNTIME_STATE =
         "packagePeers": [\
           "@types/react",\
           "react"\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@isaacs/fs-minipass", [\
-      ["npm:4.0.1", {\
-        "packageLocation": "./.yarn/cache/@isaacs-fs-minipass-npm-4.0.1-677026e841-4412e9e671.zip/node_modules/@isaacs/fs-minipass/",\
-        "packageDependencies": [\
-          ["@isaacs/fs-minipass", "npm:4.0.1"],\
-          ["minipass", "npm:7.1.3"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -16805,7 +16795,7 @@ const RAW_RUNTIME_STATE =
           ["vite-plugin-svgr", "virtual:c72650afd8d8ecff5306990489065a4e0c34d2b88c4acd8d3577f92d5cf46b6fcfd28624afe640ea0bc70671a30a586d15077b1a64459cd4c0f76ed3d182f496#npm:4.5.0"],\
           ["vite-plugin-top-level-await", "virtual:c72650afd8d8ecff5306990489065a4e0c34d2b88c4acd8d3577f92d5cf46b6fcfd28624afe640ea0bc70671a30a586d15077b1a64459cd4c0f76ed3d182f496#npm:1.6.0"],\
           ["vite-tsconfig-paths", "virtual:c72650afd8d8ecff5306990489065a4e0c34d2b88c4acd8d3577f92d5cf46b6fcfd28624afe640ea0bc70671a30a586d15077b1a64459cd4c0f76ed3d182f496#npm:4.3.2"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"],\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"],\
           ["yaml", "npm:2.9.0"],\
           ["yargs", "npm:17.7.2"],\
           ["zod", "npm:4.6.7"]\
@@ -16869,10 +16859,10 @@ const RAW_RUNTIME_STATE =
           ["lru-cache", "npm:11.5.2"],\
           ["minimatch", "npm:9.0.9"],\
           ["pg", "virtual:668cddd326b5f0a1981852c2dc80c14fc090ce7a477f27bc1bcddd3cf96423fa9e489b3293fc7c9581b9ba191a14e68c0d4a8e20b9889c9c281a75031b348f7e#npm:8.23.0"],\
-          ["tar", "npm:7.5.22"],\
+          ["tar", "patch:tar@npm%3A8.0.4#~/.yarn/patches/tar-npm-8.0.4-34d983c411.patch::version=8.0.4&hash=83c7b8"],\
           ["tsx", "npm:4.23.0"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"],\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"],\
           ["yazl", "npm:3.3.1"],\
           ["zod", "npm:4.6.7"]\
         ],\
@@ -16887,7 +16877,7 @@ const RAW_RUNTIME_STATE =
           ["@smithy/node-http-handler", "npm:4.11.3"],\
           ["@valerypopoff/rivet-studio-server-bootstrap", "workspace:packages/studio-server-bootstrap"],\
           ["pg", "virtual:668cddd326b5f0a1981852c2dc80c14fc090ce7a477f27bc1bcddd3cf96423fa9e489b3293fc7c9581b9ba191a14e68c0d4a8e20b9889c9c281a75031b348f7e#npm:8.23.0"],\
-          ["tar", "npm:7.5.22"],\
+          ["tar", "patch:tar@npm%3A8.0.4#~/.yarn/patches/tar-npm-8.0.4-34d983c411.patch::version=8.0.4&hash=83c7b8"],\
           ["undici", "npm:6.29.1"]\
         ],\
         "linkType": "SOFT"\
@@ -17238,7 +17228,7 @@ const RAW_RUNTIME_STATE =
           ["tsx", "npm:4.23.0"],\
           ["type-fest", "npm:4.34.1"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -18264,7 +18254,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/assemblyai-npm-4.6.0-b8890b6dbd-332d7135c9.zip/node_modules/assemblyai/",\
         "packageDependencies": [\
           ["assemblyai", "npm:4.6.0"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -19407,13 +19397,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/chownr-npm-1.1.4-5bd400ab08-115648f8eb.zip/node_modules/chownr/",\
         "packageDependencies": [\
           ["chownr", "npm:1.1.4"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["npm:3.0.0", {\
-        "packageLocation": "./.yarn/cache/chownr-npm-3.0.0-5275e85d25-b63cb1f73d.zip/node_modules/chownr/",\
-        "packageDependencies": [\
-          ["chownr", "npm:3.0.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -23651,7 +23634,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/faye-websocket-npm-0.11.4-1f0de76de9-22433c14c6.zip/node_modules/faye-websocket/",\
         "packageDependencies": [\
           ["faye-websocket", "npm:0.11.4"],\
-          ["websocket-driver", "npm:0.7.5"]\
+          ["websocket-driver", "npm:0.8.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -24120,7 +24103,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/unplugged/fsevents-patch-19706e7e35/node_modules/fsevents/",\
         "packageDependencies": [\
           ["fsevents", "patch:fsevents@npm%3A2.3.2#optional!builtin<compat/fsevents>::version=2.3.2&hash=df0bf1"],\
-          ["node-gyp", "npm:12.4.0"]\
+          ["node-gyp", "patch:node-gyp@npm%3A12.4.0#~/.yarn/patches/node-gyp-npm-12.4.0-f7babd45bd.patch::version=12.4.0&hash=8a79f4"]\
         ],\
         "linkType": "HARD"\
       }],\
@@ -24128,7 +24111,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/unplugged/fsevents-patch-6b67494872/node_modules/fsevents/",\
         "packageDependencies": [\
           ["fsevents", "patch:fsevents@npm%3A2.3.3#optional!builtin<compat/fsevents>::version=2.3.3&hash=df0bf1"],\
-          ["node-gyp", "npm:12.4.0"]\
+          ["node-gyp", "patch:node-gyp@npm%3A12.4.0#~/.yarn/patches/node-gyp-npm-12.4.0-f7babd45bd.patch::version=12.4.0&hash=8a79f4"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -25162,20 +25145,20 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["http-proxy-middleware", [\
-      ["npm:2.0.10", {\
-        "packageLocation": "./.yarn/cache/http-proxy-middleware-npm-2.0.10-2b15026740-efa8b5d4de.zip/node_modules/http-proxy-middleware/",\
+      ["npm:2.0.12", {\
+        "packageLocation": "./.yarn/cache/http-proxy-middleware-npm-2.0.12-36c4b80108-63e159d2d1.zip/node_modules/http-proxy-middleware/",\
         "packageDependencies": [\
-          ["http-proxy-middleware", "npm:2.0.10"]\
+          ["http-proxy-middleware", "npm:2.0.12"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:fea16150ab830e5cdaa1b9dbaaf4da95efe49d6bff52a88aa199266b3708c575822ba0bafb6c0bed112678a8bc48529e6e619ff452275e2e0b65b92d8a2138c3#npm:2.0.10", {\
-        "packageLocation": "./.yarn/__virtual__/http-proxy-middleware-virtual-07354b282a/0/cache/http-proxy-middleware-npm-2.0.10-2b15026740-efa8b5d4de.zip/node_modules/http-proxy-middleware/",\
+      ["virtual:fea16150ab830e5cdaa1b9dbaaf4da95efe49d6bff52a88aa199266b3708c575822ba0bafb6c0bed112678a8bc48529e6e619ff452275e2e0b65b92d8a2138c3#npm:2.0.12", {\
+        "packageLocation": "./.yarn/__virtual__/http-proxy-middleware-virtual-6a4d14e8dc/0/cache/http-proxy-middleware-npm-2.0.12-36c4b80108-63e159d2d1.zip/node_modules/http-proxy-middleware/",\
         "packageDependencies": [\
           ["@types/express", "npm:4.17.25"],\
           ["@types/http-proxy", "npm:1.17.11"],\
           ["http-proxy", "npm:1.18.1"],\
-          ["http-proxy-middleware", "virtual:fea16150ab830e5cdaa1b9dbaaf4da95efe49d6bff52a88aa199266b3708c575822ba0bafb6c0bed112678a8bc48529e6e619ff452275e2e0b65b92d8a2138c3#npm:2.0.10"],\
+          ["http-proxy-middleware", "virtual:fea16150ab830e5cdaa1b9dbaaf4da95efe49d6bff52a88aa199266b3708c575822ba0bafb6c0bed112678a8bc48529e6e619ff452275e2e0b65b92d8a2138c3#npm:2.0.12"],\
           ["is-glob", "npm:4.0.3"],\
           ["is-plain-obj", "npm:3.0.0"],\
           ["micromatch", "npm:4.0.8"]\
@@ -26389,7 +26372,7 @@ const RAW_RUNTIME_STATE =
           ["whatwg-encoding", "npm:3.1.1"],\
           ["whatwg-mimetype", "npm:4.0.0"],\
           ["whatwg-url", "npm:14.2.0"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"],\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"],\
           ["xml-name-validator", "npm:5.0.0"]\
         ],\
         "packagePeers": [\
@@ -28220,16 +28203,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["minizlib", [\
-      ["npm:3.1.0", {\
-        "packageLocation": "./.yarn/cache/minizlib-npm-3.1.0-6680befdba-f47365cc2c.zip/node_modules/minizlib/",\
-        "packageDependencies": [\
-          ["minipass", "npm:7.1.3"],\
-          ["minizlib", "npm:3.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["mkdirp-classic", [\
       ["npm:0.5.3", {\
         "packageLocation": "./.yarn/cache/mkdirp-classic-npm-0.5.3-3b5c991910-3f4e088208.zip/node_modules/mkdirp-classic/",\
@@ -28537,17 +28510,17 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["node-gyp", [\
-      ["npm:12.4.0", {\
-        "packageLocation": "./.yarn/unplugged/node-gyp-npm-12.4.0-f7babd45bd/node_modules/node-gyp/",\
+      ["patch:node-gyp@npm%3A12.4.0#~/.yarn/patches/node-gyp-npm-12.4.0-f7babd45bd.patch::version=12.4.0&hash=8a79f4", {\
+        "packageLocation": "./.yarn/unplugged/node-gyp-patch-68f71cabc5/node_modules/node-gyp/",\
         "packageDependencies": [\
           ["env-paths", "npm:2.2.1"],\
           ["exponential-backoff", "npm:3.1.3"],\
           ["graceful-fs", "npm:4.2.11"],\
-          ["node-gyp", "npm:12.4.0"],\
+          ["node-gyp", "patch:node-gyp@npm%3A12.4.0#~/.yarn/patches/node-gyp-npm-12.4.0-f7babd45bd.patch::version=12.4.0&hash=8a79f4"],\
           ["nopt", "npm:9.0.0"],\
           ["proc-log", "npm:6.1.0"],\
           ["semver", "npm:7.7.1"],\
-          ["tar", "npm:7.5.22"],\
+          ["tar", "patch:tar@npm%3A8.0.4#~/.yarn/patches/tar-npm-8.0.4-34d983c411.patch::version=8.0.4&hash=83c7b8"],\
           ["tinyglobby", "npm:0.2.17"],\
           ["undici", "npm:6.29.1"],\
           ["which", "npm:6.0.1"]\
@@ -34066,7 +34039,7 @@ const RAW_RUNTIME_STATE =
           ["faye-websocket", "npm:0.11.4"],\
           ["sockjs", "npm:0.3.24"],\
           ["uuid", "npm:8.3.2"],\
-          ["websocket-driver", "npm:0.7.5"]\
+          ["websocket-driver", "npm:0.8.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -34634,15 +34607,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["tar", [\
-      ["npm:7.5.22", {\
-        "packageLocation": "./.yarn/cache/tar-npm-7.5.22-4f603e5fa8-129606384b.zip/node_modules/tar/",\
+      ["patch:tar@npm%3A8.0.4#~/.yarn/patches/tar-npm-8.0.4-34d983c411.patch::version=8.0.4&hash=83c7b8", {\
+        "packageLocation": "./.yarn/cache/tar-patch-834d7c5d89-78e83e767a.zip/node_modules/tar/",\
         "packageDependencies": [\
-          ["@isaacs/fs-minipass", "npm:4.0.1"],\
-          ["chownr", "npm:3.0.0"],\
-          ["minipass", "npm:7.1.3"],\
-          ["minizlib", "npm:3.1.0"],\
-          ["tar", "npm:7.5.22"],\
-          ["yallist", "npm:5.0.0"]\
+          ["tar", "patch:tar@npm%3A8.0.4#~/.yarn/patches/tar-npm-8.0.4-34d983c411.patch::version=8.0.4&hash=83c7b8"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -36400,7 +36368,7 @@ const RAW_RUNTIME_STATE =
           ["picocolors", "npm:1.0.0"],\
           ["sirv", "npm:2.0.4"],\
           ["webpack-bundle-analyzer", "npm:4.10.2"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -36462,7 +36430,7 @@ const RAW_RUNTIME_STATE =
           ["connect-history-api-fallback", "npm:2.0.0"],\
           ["express", "npm:4.22.2"],\
           ["graceful-fs", "npm:4.2.11"],\
-          ["http-proxy-middleware", "virtual:fea16150ab830e5cdaa1b9dbaaf4da95efe49d6bff52a88aa199266b3708c575822ba0bafb6c0bed112678a8bc48529e6e619ff452275e2e0b65b92d8a2138c3#npm:2.0.10"],\
+          ["http-proxy-middleware", "virtual:fea16150ab830e5cdaa1b9dbaaf4da95efe49d6bff52a88aa199266b3708c575822ba0bafb6c0bed112678a8bc48529e6e619ff452275e2e0b65b92d8a2138c3#npm:2.0.12"],\
           ["ipaddr.js", "npm:2.4.0"],\
           ["launch-editor", "npm:2.14.2"],\
           ["open", "npm:10.2.0"],\
@@ -36476,7 +36444,7 @@ const RAW_RUNTIME_STATE =
           ["webpack-cli", null],\
           ["webpack-dev-middleware", "virtual:fea16150ab830e5cdaa1b9dbaaf4da95efe49d6bff52a88aa199266b3708c575822ba0bafb6c0bed112678a8bc48529e6e619ff452275e2e0b65b92d8a2138c3#npm:7.4.6"],\
           ["webpack-dev-server", "virtual:7cfe31e9f32d2617c0f37c3a88fd4b887e8d0e1ba340c2a903e169e69aa67c21974113c8544848339d8e46d929fcc66966391fb75e96adca377d3ade12c36884#npm:5.2.6"],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "packagePeers": [\
           "@types/webpack-cli",\
@@ -36549,22 +36517,22 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["websocket-driver", [\
-      ["npm:0.7.5", {\
-        "packageLocation": "./.yarn/cache/websocket-driver-npm-0.7.5-6b2cf62650-0671fef8c7.zip/node_modules/websocket-driver/",\
+      ["npm:0.8.2", {\
+        "packageLocation": "./.yarn/cache/websocket-driver-npm-0.8.2-81a6512f3e-84c02ec1eb.zip/node_modules/websocket-driver/",\
         "packageDependencies": [\
           ["http-parser-js", "npm:0.5.8"],\
           ["safe-buffer", "npm:5.2.1"],\
-          ["websocket-driver", "npm:0.7.5"],\
-          ["websocket-extensions", "npm:0.1.4"]\
+          ["websocket-driver", "npm:0.8.2"],\
+          ["websocket-extensions", "npm:0.3.0"]\
         ],\
         "linkType": "HARD"\
       }]\
     ]],\
     ["websocket-extensions", [\
-      ["npm:0.1.4", {\
-        "packageLocation": "./.yarn/cache/websocket-extensions-npm-0.1.4-be839a9e56-b5399b487d.zip/node_modules/websocket-extensions/",\
+      ["npm:0.3.0", {\
+        "packageLocation": "./.yarn/cache/websocket-extensions-npm-0.3.0-75f75d1c5f-256ec7be28.zip/node_modules/websocket-extensions/",\
         "packageDependencies": [\
-          ["websocket-extensions", "npm:0.1.4"]\
+          ["websocket-extensions", "npm:0.3.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -36772,21 +36740,21 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["ws", [\
-      ["npm:8.21.0", {\
-        "packageLocation": "./.yarn/cache/ws-npm-8.21.0-7629fe02dd-0884119564.zip/node_modules/ws/",\
+      ["npm:8.23.1", {\
+        "packageLocation": "./.yarn/cache/ws-npm-8.23.1-03d6b9d48e-298cbfe364.zip/node_modules/ws/",\
         "packageDependencies": [\
-          ["ws", "npm:8.21.0"]\
+          ["ws", "npm:8.23.1"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0", {\
-        "packageLocation": "./.yarn/__virtual__/ws-virtual-4ed4dd78db/0/cache/ws-npm-8.21.0-7629fe02dd-0884119564.zip/node_modules/ws/",\
+      ["virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1", {\
+        "packageLocation": "./.yarn/__virtual__/ws-virtual-3cd6ef455b/0/cache/ws-npm-8.23.1-03d6b9d48e-298cbfe364.zip/node_modules/ws/",\
         "packageDependencies": [\
           ["@types/bufferutil", null],\
           ["@types/utf-8-validate", null],\
           ["bufferutil", null],\
           ["utf-8-validate", null],\
-          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.21.0"]\
+          ["ws", "virtual:3fb85cabf578e555681617dde86c6d3e8bb09b034041a2715ad0b7191a8b57cd858a88db356af310ff8b15df244adc8d7c82e129e7e52aecfe0b1e06697972bb#npm:8.23.1"]\
         ],\
         "packagePeers": [\
           "@types/bufferutil",\
@@ -36876,13 +36844,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/yallist-npm-3.1.1-a568a556b4-9af0a4329c.zip/node_modules/yallist/",\
         "packageDependencies": [\
           ["yallist", "npm:3.1.1"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["npm:5.0.0", {\
-        "packageLocation": "./.yarn/cache/yallist-npm-5.0.0-8732dd9f1c-1884d272d4.zip/node_modules/yallist/",\
-        "packageDependencies": [\
-          ["yallist", "npm:5.0.0"]\
         ],\
         "linkType": "HARD"\
       }]\

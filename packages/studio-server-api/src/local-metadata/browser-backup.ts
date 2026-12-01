@@ -203,7 +203,7 @@ export async function restoreBrowserBackupArchive(
     strict: true,
     preservePaths: false,
     filter: (name) => includeEntry?.(name) ?? true,
-    onReadEntry: (entry) => {
+    onEntry: (entry) => {
       if (includeEntry && !includeEntry(entry.path)) return;
       if (!['File', 'Directory'].includes(entry.type)) return;
       const file = path.resolve(destination, entry.path);

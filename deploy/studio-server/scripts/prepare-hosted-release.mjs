@@ -6,11 +6,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parseAllDocuments } from 'yaml';
-import { packageReusableStaging } from './package-reusable-staging.mjs';
+import { packageReusableStaging, assertStagingJanitorAccount } from './package-reusable-staging.mjs';
 import { privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
 import { assertActionsQualificationWindow } from './lib/runtime-qualification-execution.mjs';
 import { waitForStagingJanitor, observeStagingJanitor } from './lib/staging-janitor-health.mjs';
-import { stagingOwner } from './lib/reusable-staging-state.mjs';
+import { stagingOwner, stagingSettingsShape } from './lib/reusable-staging-state.mjs';
 import { assertStagingSetupAccess } from './lib/staging-coordinator-access.mjs';
 import {
   setupKubernetes,
@@ -21,6 +21,9 @@ import {
 } from './lib/hosted-staging-setup.mjs';
 import { deploymentFailureDetails } from './lib/deployment-diagnostics.mjs';
 import { sizingInput } from './lib/resource-sizing.mjs';
+import { qualificationOnlyInput } from './lib/release-execution-mode.mjs';
+import { assertStagingTarget } from './lib/staging-target-identity.mjs';
+import { verifyStagingIsolation } from './lib/staging-isolation-policy.mjs';
 import { executionPoolCapacityProfile } from './lib/runtime-qualification-installation.mjs';
 import { executionProfile, assertExecutionProfile } from './lib/execution-profile.mjs';
 import { validateRecordingTransitionConfiguration } from './lib/recording-transition-command.mjs';
@@ -113,6 +116,7 @@ async function prepareHostedReleaseWork(
 ) {
   assert.equal(environment.GITHUB_REF, 'refs/heads/main');
   assert.ok(['staging', 'production'].includes(mode));
+  assert.ok(!qualificationOnlyInput(environment) || mode === 'staging', 'Qualification-only cannot prepare production');
   const sizing = sizingInput(environment);
   assert.ok(!sizing || mode === 'staging', 'Sizing cannot prepare production access');
   assert.match(environment.GITHUB_RUN_ID ?? '', /^[1-9][0-9]*$/);
@@ -211,12 +215,61 @@ async function prepareHostedReleaseWork(
       assert.ok(image.startsWith(prefix));
       assert.match(image.slice(prefix.length), /^sha256:[a-f0-9]{64}$/);
     }
-    const settings = { ...s, actorImage: publication.actor.image, objectStorageImage: publication.minio.image };
+    const desired = { ...s, actorImage: publication.actor.image, objectStorageImage: publication.minio.image };
     if (sizing) {
-      settings.sizingRequests = sizing;
-      delete settings.requestContinuityProfile;
-      delete settings.developerOverlapProfile;
+      desired.sizingRequests = sizing;
+      delete desired.requestContinuityProfile;
+      delete desired.developerOverlapProfile;
     }
+    const initial = stagingSettingsShape(desired);
+    assertStagingJanitorAccount(initial, configuration.janitorServiceAccount);
+    // Reads only until both live identities have been checked. In particular,
+    // no evidence lock, failure upload or janitor write can precede this gate.
+    phase.name = 'credentials';
+    phase.authenticated = true;
+    credentials(p);
+    credentials(s);
+    phase.name = 'production-identity';
+    const productionRead = setupKubernetes(p, kubeconfig, run);
+    const productionSystem = productionRead('namespace', 'kube-system', null);
+    const productionNamespace = productionRead('namespace', p.namespace, null);
+    assert.ok(productionSystem?.metadata.uid && !productionSystem.metadata.deletionTimestamp);
+    assert.equal(productionNamespace?.metadata.uid, p.namespaceUid, 'Production namespace changed before preparation');
+    assert.ok(!productionNamespace.metadata.deletionTimestamp);
+    const productionServer = run('kubectl', [
+      '--kubeconfig',
+      kubeconfig,
+      '--context',
+      p.context,
+      'config',
+      'view',
+      '--minify',
+      '-o',
+      'jsonpath={.clusters[0].cluster.server}',
+    ]).trim();
+    const productionExclusion = {
+      projectId: p.projectId,
+      region: p.region,
+      clusterName: p.clusterName,
+      clusterUid: productionSystem.metadata.uid,
+      clusterServer: productionServer,
+      namespace: p.namespace,
+      namespaceUid: productionNamespace.metadata.uid,
+    };
+    if (s.productionExclusion)
+      assert.deepEqual(s.productionExclusion, productionExclusion, 'Stored production exclusion changed');
+    const settings = { ...initial, productionExclusion };
+    assertStagingTarget(settings);
+    phase.name = 'cluster-identity';
+    const read = setupKubernetes(s, kubeconfig, run);
+    const system = read('namespace', 'kube-system', null);
+    assert.equal(system?.metadata?.uid, s.clusterUid, 'Staging context points to another cluster');
+    assert.ok(!system.metadata.deletionTimestamp, 'Staging cluster identity is terminating');
+    await verifyStagingIsolation(settings, async (resource) => {
+      const parts = resource.split('/');
+      return read(`${parts.at(-2)}.admissionregistration.k8s.io`, parts.at(-1), null);
+    });
+    phase.name = 'package';
     const cloud = cloudEvidence({ bucket: configuration.evidenceBucket, prefix: 'qualification' });
     phase.cloud = cloud;
     const operationId = `rivet-q-${environment.GITHUB_RUN_ID}-${environment.GITHUB_RUN_ATTEMPT}`;
@@ -260,17 +313,6 @@ async function prepareHostedReleaseWork(
       RIVET_QUALIFICATION_PROJECT_NUMBER: s.projectNumber,
     });
     assertVariables(variables);
-    phase.name = 'credentials';
-    // The workflow has already authenticated to Google. Preserve credential-fetch
-    // failures privately too, even if cluster access itself is denied.
-    phase.authenticated = true;
-    credentials(p);
-    credentials(s);
-    phase.name = 'cluster-identity';
-    const read = setupKubernetes(s, kubeconfig, run);
-    const system = read('namespace', 'kube-system', null);
-    assert.equal(system?.metadata?.uid, s.clusterUid, 'Staging context points to another cluster');
-    assert.ok(!system.metadata.deletionTimestamp, 'Staging cluster identity is terminating');
     phase.name = 'permissions';
     assertStagingSetupAccess(s, kubeconfig, run);
     // Reject a known unresolved operation without taking a new lock. Repeat
@@ -290,7 +332,7 @@ async function prepareHostedReleaseWork(
       operationId,
       sourceSha: environment.GITHUB_SHA,
       bucket: configuration.evidenceBucket,
-      settings: s,
+      settings,
       deploymentUid: deployment.metadata.uid,
       baselineSpec: deployment.spec,
       baselineDriverDigest: baselineDigest,
