@@ -1,0 +1,92 @@
+diff --git a/dist/commonjs/server/index.js b/dist/commonjs/server/index.js
+index 60ad31e3633d901989ae42b0afc69c8c199eb325..7cad8e0658a8b794ac5de11469dbdfd6d5f16c31 100644
+--- a/dist/commonjs/server/index.js
++++ b/dist/commonjs/server/index.js
+@@ -73,7 +73,18 @@ Object.defineProperty(exports, "UnpackSync", { enumerable: true, get: function (
+ var codecs_js_2 = require("./codecs.js");
+ Object.defineProperty(exports, "zlibCodecs", { enumerable: true, get: function () { return codecs_js_2.zlibCodecs; } });
+ Object.defineProperty(exports, "codecStream", { enumerable: true, get: function () { return codecs_js_2.codecStream; } });
+-const fs = nodeFsPromises;
++// Yarn PnP's FileHandle.utimes is not implemented. Keep descriptor-based
++// timestamps through the equivalent Node callback API, including native installs.
++const fs = {
++    ...nodeFsPromises,
++    async open(...args) {
++        const handle = await nodeFsPromises.open(...args);
++        handle.utimes = (atime, mtime) => new Promise((resolve, reject) => {
++            nodeFs.futimes(handle.fd, atime, mtime, error => error ? reject(error) : resolve());
++        });
++        return handle;
++    },
++};
+ const fsSync = nodeFs;
+ const platform = process.platform === 'win32' ? 'win32' : 'posix';
+ const codecs = (0, codecs_js_1.zlibCodecs)();
+diff --git a/dist/esm/server/index.js b/dist/esm/server/index.js
+index cf7fb9e80911c89e74ae517951a87b34164b1774..9c339526cdf91dd6a688e18e8806da5311fbfa84 100644
+--- a/dist/esm/server/index.js
++++ b/dist/esm/server/index.js
+@@ -23,7 +23,18 @@ export { PackSync } from '../pack.js';
+ export { ReadEntrySync } from '../read-entry.js';
+ export { UnpackSync } from '../unpack.js';
+ export { zlibCodecs, codecStream } from './codecs.js';
+-const fs = nodeFsPromises;
++// Yarn PnP's FileHandle.utimes is not implemented. Keep descriptor-based
++// timestamps through the equivalent Node callback API, including native installs.
++const fs = {
++    ...nodeFsPromises,
++    async open(...args) {
++        const handle = await nodeFsPromises.open(...args);
++        handle.utimes = (atime, mtime) => new Promise((resolve, reject) => {
++            nodeFs.futimes(handle.fd, atime, mtime, error => error ? reject(error) : resolve());
++        });
++        return handle;
++    },
++};
+ const fsSync = nodeFs;
+ const platform = process.platform === 'win32' ? 'win32' : 'posix';
+ const codecs = zlibCodecs();
+diff --git a/package.json b/package.json
+index ae28eb9d4ffe53aa7ab7f7faf757b8d79e0abd5c..6bf736274a6b93c1b9ac13bf977e1610ff6b63cd 100644
+--- a/package.json
++++ b/package.json
+@@ -67,11 +67,11 @@
+       ".": {
+         "import": {
+           "types": "./dist/esm/server/index.d.ts",
+-          "default": "./dist/esm/server/index.min.js"
++          "default": "./dist/esm/server/index.js"
+         },
+         "require": {
+           "types": "./dist/commonjs/server/index.d.ts",
+-          "default": "./dist/commonjs/server/index.min.js"
++          "default": "./dist/commonjs/server/index.js"
+         }
+       },
+       "./core/raw": "./src/index.ts",
+@@ -94,11 +94,11 @@
+     ".": {
+       "import": {
+         "types": "./dist/esm/server/index.d.ts",
+-        "default": "./dist/esm/server/index.min.js"
++        "default": "./dist/esm/server/index.js"
+       },
+       "require": {
+         "types": "./dist/commonjs/server/index.d.ts",
+-        "default": "./dist/commonjs/server/index.min.js"
++        "default": "./dist/commonjs/server/index.js"
+       }
+     },
+     "./core/raw": {
+@@ -123,9 +123,9 @@
+     }
+   },
+   "type": "module",
+-  "main": "./dist/commonjs/server/index.min.js",
++  "main": "./dist/commonjs/server/index.js",
+   "types": "./dist/commonjs/server/index.d.ts",
+-  "module": "./dist/esm/server/index.min.js",
++  "module": "./dist/esm/server/index.js",
+   "allowScripts": {
+     "esbuild@0.28.0": true,
+     "node-bzip2@1.0.2": true

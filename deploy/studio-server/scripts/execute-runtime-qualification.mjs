@@ -40,6 +40,7 @@ import { runRecordingTransitionCommand } from './lib/recording-transition-comman
 import { privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
 import { coordinatorKubernetes, prepareStagingActor } from './lib/reusable-staging-coordinator.mjs';
 import { sizingInput } from './lib/resource-sizing.mjs';
+import { qualificationOnlyInput } from './lib/release-execution-mode.mjs';
 import { packageHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -87,6 +88,12 @@ const inspect = async () =>
   });
 
 async function main(mode) {
+  const qualificationOnly = qualificationOnlyInput(process.env);
+  assert.ok(
+    !qualificationOnly || !['deploy', 'preflight'].includes(mode),
+    'Qualification-only cannot access production writes',
+  );
+  if (mode === 'validate-mode') return;
   const sizing = sizingInput(process.env);
   assert.ok(
     !sizing || process.env.RIVET_QUALIFICATION_ENVIRONMENT_MODE !== 'temporary',
@@ -396,6 +403,18 @@ async function main(mode) {
       driverBundleSha256: bundleDigest,
       staging: {
         mode: 'reusable-cluster',
+        ...(settings.productionExclusion
+          ? Object.fromEntries(
+              [
+                'clusterName',
+                'region',
+                'controlNamespace',
+                'runnerNamespace',
+                'gatewayNamespace',
+                'productionExclusion',
+              ].map((key) => [key, settings[key]]),
+            )
+          : {}),
         clusterUid: process.env.RIVET_QUALIFICATION_CLUSTER_UID,
         clusterServer: process.env.RIVET_QUALIFICATION_CLUSTER_SERVER,
         gatewayUid: process.env.RIVET_QUALIFICATION_GATEWAY_UID,

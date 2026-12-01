@@ -7,13 +7,28 @@ import { build } from 'esbuild';
 import { stringify } from 'yaml';
 import { reusableStagingSettings } from './lib/reusable-staging-state.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { stagingActorRole } from './lib/reusable-staging-coordinator.mjs';
+import {
+  sharedStaging,
+  namespacedRules,
+  stagingBootstrapRole,
+  namespaceAccessBindings,
+  actorRole,
+  janitorRole,
+} from './lib/shared-staging-access.mjs';
+import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
+import { stagingCoordinatorControlRole, stagingCoordinatorRunnerRole } from './lib/staging-coordinator-access.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+export function assertStagingJanitorAccount(settings, googleServiceAccount) {
+  assert.match(googleServiceAccount, /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/);
+  assert.equal(googleServiceAccount.split('@')[1].split('.')[0], settings.projectId);
+}
+
 export function stagingJanitorObjects(settings, { image, code, driverDigest, googleServiceAccount }) {
   assert.match(image, /^[^\s@]+@sha256:[a-f0-9]{64}$/);
   assert.match(driverDigest, /^[a-f0-9]{64}$/);
-  assert.match(googleServiceAccount, /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/);
-  assert.equal(googleServiceAccount.split('@')[1].split('.')[0], settings.projectId);
+  assertStagingJanitorAccount(settings, googleServiceAccount);
   const namespace = settings.controlNamespace,
     name = 'rivet-qualification-janitor';
   const data = {
@@ -22,7 +37,7 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
   };
   const codeName = `${name}-${createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16)}`;
   const metadata = { name, namespace };
-  return [
+  const objects = [
     {
       apiVersion: 'v1',
       kind: 'ServiceAccount',
@@ -136,6 +151,100 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
       },
     },
   ];
+  if (sharedStaging(settings)) {
+    assert.ok(
+      settings.sharedProjectAccess.workloadServiceAccounts.includes(googleServiceAccount),
+      'Janitor cloud identity is not approved',
+    );
+    const janitor = objects.find((item) => item.kind === 'ClusterRole');
+    objects.push({
+      ...structuredClone(janitor),
+      metadata: { name: janitorRole },
+      rules: namespacedRules(janitor.rules),
+    });
+    janitor.rules = janitor.rules
+      .map((rule) => ({
+        ...rule,
+        resources: rule.resources.filter((resource) => ['namespaces', 'nodes', 'persistentvolumes'].includes(resource)),
+      }))
+      .filter((rule) => rule.resources.length);
+    janitor.rules.push({
+      apiGroups: ['admissionregistration.k8s.io'],
+      resources: ['validatingadmissionpolicies', 'validatingadmissionpolicybindings'],
+      verbs: ['get'],
+    });
+    const actor = stagingActorRole(actorRole);
+    actor.rules = namespacedRules(actor.rules);
+    const gateway = actor.rules.find((rule) => rule.resources.includes('gateways'));
+    gateway.resources = gateway.resources.filter((resource) => resource !== 'gateways');
+    actor.rules.push({
+      apiGroups: ['gateway.networking.k8s.io'],
+      resources: ['gateways'],
+      verbs: ['get', 'list', 'watch'],
+    });
+    const bootstrap = stagingBootstrapRole();
+    objects.push(
+      actor,
+      bootstrap,
+      { apiVersion: 'v1', kind: 'ServiceAccount', metadata: { name: actorRole, namespace: settings.runnerNamespace,
+        annotations: { 'iam.gke.io/gcp-service-account': settings.sharedProjectAccess.actorServiceAccount } } },
+      {
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRoleBinding',
+        metadata: { name: bootstrap.metadata.name },
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: bootstrap.metadata.name },
+        subjects: [{ kind: 'ServiceAccount', name: actorRole, namespace: settings.runnerNamespace }],
+      },
+      ...stagingIsolationObjects(settings),
+      ...[settings.controlNamespace, settings.runnerNamespace, settings.gatewayNamespace].flatMap((target) =>
+        namespaceAccessBindings(settings, target),
+      ),
+    );
+    const coordinator = [
+      {
+        kind: 'User',
+        apiGroup: 'rbac.authorization.k8s.io',
+        name: settings.sharedProjectAccess.coordinatorServiceAccount,
+      },
+    ];
+    const inspector = 'rivet-staging-inspector';
+    objects.push(
+      {
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRole',
+        metadata: { name: inspector },
+        rules: [
+          { apiGroups: [''], resources: ['namespaces'], verbs: ['get'] },
+          {
+            apiGroups: ['admissionregistration.k8s.io'],
+            resources: ['validatingadmissionpolicies', 'validatingadmissionpolicybindings'],
+            verbs: ['get'],
+          },
+        ],
+      },
+      {
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRoleBinding',
+        metadata: { name: inspector },
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: inspector },
+        subjects: coordinator,
+      },
+      ...[
+        stagingCoordinatorControlRole(settings.controlNamespace),
+        stagingCoordinatorRunnerRole(settings.runnerNamespace),
+      ].flatMap((role) => [
+        role,
+        {
+          apiVersion: 'rbac.authorization.k8s.io/v1',
+          kind: 'RoleBinding',
+          metadata: { ...role.metadata },
+          roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: role.metadata.name },
+          subjects: coordinator,
+        },
+      ]),
+    );
+  }
+  return objects;
 }
 const entries = ['qualification/provider-entry.mjs', 'reusable-staging-janitor.mjs'].map((file) =>
   path.join(root, 'deploy/studio-server/scripts', file),
