@@ -12,7 +12,7 @@ export type ProjectConnection = { from: string; to: string };
 export type BundleProjectConnections = {
   nodes: ConnectionProject[];
   edges: ProjectConnection[];
-  unverifiedProjects: { bundle: number; connected: number; elsewhere: number };
+  unverifiedProjects: { bundle: number; connected: number };
 };
 
 const compareProjects = (a: ConnectionProject, b: ConnectionProject) =>
@@ -32,12 +32,15 @@ export function buildBundleProjectConnections(
     const id = getWorkflowReferenceProjectId(project);
     nodes.set(id, { id, name: project.name, project, member: project.bundleId === bundleId });
   }
+  // Read references only from reachable catalog projects. Excluded consumers must
+  // not supply edges or display hints, and missing targets cannot own a summary.
+  const pending = [...nodes.values()].filter((node) => node.member).map((node) => node.id);
+  const includedIds = new Set(pending);
   const edges = new Map<string, ProjectConnection>();
-  const adjacent = new Map<string, Set<string>>();
-  for (const project of projects) {
-    const id = getWorkflowReferenceProjectId(project);
-    const saved = references.get(id);
-    for (const target of saved?.projects ?? []) {
+  for (let i = 0; i < pending.length; i++) {
+    const id = pending[i]!;
+    if (!nodes.get(id)?.project) continue;
+    for (const target of references.get(id)?.projects ?? []) {
       if (target.projectId === id) continue;
       if (!nodes.has(target.projectId))
         nodes.set(target.projectId, {
@@ -47,47 +50,22 @@ export function buildBundleProjectConnections(
           relativePath: target.relativePath,
         });
       edges.set(JSON.stringify([id, target.projectId]), { from: id, to: target.projectId });
-      for (const [from, to] of [
-        [id, target.projectId],
-        [target.projectId, id],
-      ] as const) {
-        const neighbors = adjacent.get(from) ?? new Set<string>();
-        neighbors.add(to);
-        adjacent.set(from, neighbors);
+      if (!includedIds.has(target.projectId)) {
+        includedIds.add(target.projectId);
+        pending.push(target.projectId);
       }
     }
   }
-  // Reachability selects projects only. Arrows above remain the declared direct references;
-  // never add transitive arrows or remove a direct edge because another path also exists.
-  const pending = [...nodes.values()].filter((node) => node.member).map((node) => node.id);
-  const connected = new Set(pending);
-  for (let i = 0; i < pending.length; i++) {
-    for (const id of adjacent.get(pending[i]!) ?? []) {
-      if (!connected.has(id)) {
-        connected.add(id);
-        pending.push(id);
-      }
-    }
-  }
-  const included = [...nodes.values()].filter((node) => connected.has(node.id)).sort(compareProjects);
-  const unverifiedProjects = { bundle: 0, connected: 0, elsewhere: 0 };
-  if (included.length) {
-    for (const node of nodes.values()) {
-      if (node.project && references.get(node.id)?.complete) continue;
-      if (connected.has(node.id)) {
-        if (node.member) unverifiedProjects.bundle++;
-        else unverifiedProjects.connected++;
-      } else if (node.project) {
-        // These sources may contain incoming connections that are not known yet.
-        unverifiedProjects.elsewhere++;
-      }
-    }
+  const included = pending.map((id) => nodes.get(id)!).sort(compareProjects);
+  const unverifiedProjects = { bundle: 0, connected: 0 };
+  for (const node of included) {
+    if (node.project && references.get(node.id)?.complete) continue;
+    if (node.member) unverifiedProjects.bundle++;
+    else unverifiedProjects.connected++;
   }
   return {
     nodes: included,
-    edges: [...edges.values()]
-      .filter((edge) => connected.has(edge.from) && connected.has(edge.to))
-      .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
+    edges: [...edges.values()].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
     unverifiedProjects,
   };
 }

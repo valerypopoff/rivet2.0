@@ -115,7 +115,12 @@ export function overlayRecoveredReferences(
     const targets = new Map((saved.get(source.projectId)?.projects ?? []).map((target) => [target.projectId, target]));
     for (const id of source.targets) {
       const target = byId.get(id);
-      targets.set(id, { projectId: id, name: target?.name ?? id, relativePath: target?.relativePath ?? null });
+      const known = targets.get(id);
+      targets.set(id, {
+        projectId: id,
+        name: target?.name ?? known?.name ?? id,
+        relativePath: target?.relativePath ?? known?.relativePath ?? null,
+      });
     }
     result.set(source.projectId, {
       projectId: source.projectId,

@@ -1267,7 +1267,9 @@ Unpublishing clears the current published pointer but keeps history rows/snapsho
 
 **Bundle actions → Project connections** opens a clustered map of Saved latest
 references. It includes every bundle member, including isolated projects, and
-the connected external projects in both directions. Arrows point from the
+external projects reached by following the members' outgoing dependencies
+recursively. Incoming consumers of a member or shared dependency do not appear
+unless the bundle also depends on them. Arrows point from the
 referencing project to the referenced project. These are declared saved
 references, not a trace of a particular execution or a frozen publication.
 Every arrow is a direct reference: `A → B → C` does not add `A → C`. If A also
@@ -1306,11 +1308,11 @@ not a candidate search on every open.
 
 The map never silently treats missing metadata as no references. Missing target
 projects remain visible with a disabled Open button. Warnings distinguish
-unverified projects in the selected bundle, unverified connected external
-projects, and other projects that could contain unknown incoming connections.
-An incomplete project elsewhere in the library does not imply a problem in the
-selected bundle's own references. All three cases retain automatic inspection
-and its status. Project connections omits **Reference details** and **Check again**;
+unverified projects in the selected bundle and unverified external dependencies.
+An incomplete incoming consumer elsewhere in the library produces no warning
+and does not trigger inspection for this diagram. Relevant missing metadata
+retains automatic inspection and its status. Project connections omits
+**Reference details** and **Check again**;
 the Project relationships modal still offers those controls.
 Layout failures, including worker load errors, offer an explicit
 retry. Drawing the map reuses the accepted reference overview; optional recovery
@@ -1353,8 +1355,9 @@ The [reference recovery plan](reference-recovery-plan.md) records the resource,
 validation and release gates. Implementation presence does not establish endpoint
 latency or control-memory qualification; production release requires that evidence.
 
-`tests/bundle-project-connections.test.ts` covers component membership, duplicate
-references, cycles, missing targets, separate groups and edge/card geometry with
+`tests/bundle-project-connections.test.ts` covers outgoing dependency membership,
+excluded incoming consumers, duplicate references, cycles, missing targets,
+separate groups and edge/card geometry with
 the real layout engine. The required editor browser selection includes
 `bundle-project-connections.spec.ts` for a densely connected graph, worker-load recovery,
 keyboard highlighting, focus return, narrow-screen scrolling and

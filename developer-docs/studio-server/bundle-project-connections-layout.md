@@ -4,10 +4,33 @@ The map uses `elkjs` 0.12.2 with ELK Layered, compound bundle/external groups,
 top-to-bottom flow, and orthogonal routes. It preserves the accepted Saved latest
 reference graph; layout choices never remove edges, change membership or claim
 that a publication uses the current saved dependency.
-Only declared direct references become edges. Connected-component discovery adds
-nodes to the map, not transitive edges; a genuine direct edge is retained when
-another multi-hop path connects the same projects. Unit and browser checks compare
-the full arrow set with the declared references.
+All bundle members remain visible, including isolated projects. Starting from
+those members, discovery follows outgoing references recursively. External
+consumers of a member or shared dependency are excluded unless the bundle also
+depends on them. Only declared direct references become edges; a genuine direct
+edge is retained when another multi-hop dependency path connects the same projects.
+Unit and browser checks compare the full arrow set within that dependency scope.
+
+Warnings count only unverified bundle members and their reachable external
+dependencies, including missing targets. Incomplete incoming consumers elsewhere
+do not trigger inspection or a warning. Automatic recovery retains its bounded
+request, revision checks, cache and cancellation; its results cannot broaden the
+map to incoming-only consumers. This selection is browser-side and adds no work
+to endpoint execution or ordinary catalog requests.
+
+The shared modal-sizing owner lets Project connections grow beyond the ordinary
+960px width to fit its diagram. It retains 16px viewport gutters and caps both
+the dialog and its Atlaskit positioner to the screen. A wider-than-screen diagram
+scrolls inside the modal; no resize listener or second graph layout is needed.
+
+The graph builder reads reference records only while visiting reachable catalog
+projects. Excluded consumers cannot supply name/path hints for unavailable targets.
+A target absent from the current catalog remains unavailable even if a stale
+summary for that identity exists; it cannot introduce further edges or imply
+complete coverage. Catalog metadata stays authoritative for available projects.
+An advisory recovery response contains target IDs, so it retains existing
+name/path hints when a target is absent from the catalog. Such a card stays
+unavailable and incomplete; a current catalog entry still overrides old hints.
 
 ## Layout study, 29 November 2026
 
@@ -104,9 +127,11 @@ Browser coverage separately checks real font measurement and wrapped paths.
 
 ## Regression ownership
 
-`tests/bundle-project-connections.test.ts` checks grouping and every retained edge,
-cycles within and across clusters, isolated nodes, non-overlapping cards and
-orthogonal routes outside unrelated cards. A dense fixture compares the selected
+`tests/bundle-project-connections.test.ts` checks outgoing dependency membership,
+excluded incoming consumers and their own dependencies, missing targets and scoped
+warnings, every retained direct edge, cycles within and across clusters, isolated
+nodes, non-overlapping cards and orthogonal routes outside unrelated cards. A
+dense fixture compares the selected
 refinement with the previous configuration, checking shorter routes without
 additional proper crossings.
 Shortcut cases cover the hierarchy return loop, unchanged port direction, card
@@ -119,7 +144,9 @@ opening, the shared modal theme/backdrop, and fixed-size arrowheads during hover
 It also checks tooltip removal and full wrapped external paths within card bounds,
 including Cyrillic/CJK path text and a two-line project name.
 It also checks narrower short-name cards and status-label fit.
-The incomplete-metadata warning remains visible independently of layout success.
+It excludes shared-library consumers with incomplete metadata without requesting
+recovery, and keeps incoming-only recovery facts outside the map. Relevant
+incomplete-metadata warnings remain visible independently of layout success.
 
 The review on 29 November 2026 ran the maintained frontend test selection (299 TypeScript tests
 and 39 development/production-serving tests), its four scoped TypeScript checks,
@@ -129,6 +156,17 @@ browser checks also cover the relationship switcher, current metadata/name refre
 same-bundle grouping, publication/app contribution states, context-menu geometry
 and bundle-submenu keyboard behavior. CI discovery includes 496 cases in 51 files;
 this records selection coverage, not a claim that the full browser suite ran locally.
+
+The dependency-scope fix was verified on 1 December 2026 with all 14 focused
+connection-map tests, 19 publication tests, the publication TypeScript check, a
+fresh production frontend build, and all three headless Project connections
+journeys against that build using the CI preview configuration and unchanged
+browser deadlines. The two shared
+modal-sizing journeys also passed. The wide-map case verifies expansion on a
+1920px viewport, clamping and scrolling at 1280px and 620px, and expansion again
+after resizing. Documentation-link and test-style checks also passed. The
+isolated preview exited normally after
+the browser checks.
 
 ## Primary references
 

@@ -45,11 +45,16 @@ export function WorkflowBundleConnectionsModal({
 }) {
   const references = useWorkflowPublicationReferences();
   const saved = references?.savedReferencesByProject ?? EMPTY_REFERENCES;
+  // Recovery eligibility uses canonical dependencies; recovered facts stay advisory.
+  const savedGraph = useMemo(
+    () => buildBundleProjectConnections(bundleId, bundle ? projects : [], saved),
+    [bundleId, bundle, projects, saved],
+  );
   const recovery = useWorkflowReferenceRecovery({
     scope: bundle ? { kind: 'bundle', bundleId } : undefined,
     overview: references?.overview,
     checking: references?.checking ?? true,
-    needed: projects.some((project) => !saved.get(project.projectMetadataId ?? project.id)?.complete),
+    needed: savedGraph.unverifiedProjects.bundle > 0 || savedGraph.unverifiedProjects.connected > 0,
     projects,
     cache: references?.recoveryCache ?? EMPTY_RECOVERY_CACHE,
     refresh: references?.refresh ?? NO_REFRESH,
@@ -59,12 +64,13 @@ export function WorkflowBundleConnectionsModal({
     finishClose();
   };
   const recovered = useMemo(
-    () => overlayRecoveredReferences(saved, recovery.sources, projects),
+    () => (recovery.sources.length ? overlayRecoveredReferences(saved, recovery.sources, projects) : saved),
     [saved, recovery.sources, projects],
   );
   const graph = useMemo(
-    () => buildBundleProjectConnections(bundleId, bundle ? projects : [], recovered),
-    [bundleId, bundle, projects, recovered],
+    () =>
+      recovered === saved ? savedGraph : buildBundleProjectConnections(bundleId, bundle ? projects : [], recovered),
+    [bundleId, bundle, projects, recovered, saved, savedGraph],
   );
   const unverified = graph.unverifiedProjects;
   const [arrangement, setArrangement] = useState<{
@@ -291,7 +297,7 @@ export function WorkflowBundleConnectionsModal({
               </div>
             </div>
           )}
-          {bundle && (unverified.bundle > 0 || unverified.connected > 0 || unverified.elsewhere > 0) && (
+          {bundle && (unverified.bundle > 0 || unverified.connected > 0) && (
             <>
               {unverified.bundle > 0 && (
                 <p role="status" className="connections-notice">
@@ -304,12 +310,6 @@ export function WorkflowBundleConnectionsModal({
                   References in {unverified.connected} connected external{' '}
                   {unverified.connected === 1 ? 'project' : 'projects'} could not be fully checked. Connections may be
                   missing.
-                </p>
-              )}
-              {unverified.elsewhere > 0 && (
-                <p role="status" className="connections-notice">
-                  {unverified.elsewhere} other {unverified.elsewhere === 1 ? 'project' : 'projects'} could not be fully
-                  checked for incoming connections to this bundle.
                 </p>
               )}
               <WorkflowReferenceDiagnostics

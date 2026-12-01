@@ -917,6 +917,11 @@ screens, including the editor iframe's narrower viewport. Popovers, menus and
 non-modal input-path suggestions are not affected. Height and content scrolling
 remain each dialog's responsibility. Do not add separate dashboard width props
 or page-specific width overrides; change the shared variables instead.
+Project connections has an explicit content-sizing exception in this same owner:
+it keeps the ordinary width as a minimum, grows to fit the diagram when space is
+available, and stays within the same viewport gutters. Both its dialog and its
+Atlaskit positioner use that policy; diagrams wider than the available viewport
+keep horizontal scrolling inside the modal.
 `dashboard/WorkflowLibraryPanel.css` owns the shared dark dialog surface, zero
 body padding and dimmed/blurred Atlaskit backdrop. Register each new dialog and
 its `--body`/`--blanket` IDs there. Bundle dialogs, including Compare bundles,
@@ -948,7 +953,7 @@ Hosted Settings and Project Settings navigation stacks above the content at
 editor viewport widths of 700px or less. This lives in `hosted-editor.css`,
 without changing standalone desktop styles or the shared outer dimensions.
 
-Verify with headless `yarn studio-server:ui:observe modal-sizing.spec.ts
+Verify with headless `yarn studio-server:ui:observe modal-sizing.spec.ts bundle-project-connections.spec.ts
 project-info-modal-sections.spec.ts hosted-file-menu.spec.ts scheduled-runs.spec.ts`.
 The sizing helper measures actual width, min/max constraints, centering and viewport gutters
 in the dialog's own document. Dashboard coverage includes stacked schedule dialogs
