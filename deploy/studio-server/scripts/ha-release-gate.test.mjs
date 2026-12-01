@@ -25,13 +25,15 @@ import {
   SCHEMA_PROBE_TIMING,
 } from './lib/schema-compatibility-probe.mjs';
 
-test('reviewed schema expands include resource telemetry without approving future migrations', () => {
+test('reviewed schema expands include workflow events without approving future migrations', () => {
   assert.doesNotThrow(() => assertProbedSchemaTransition(17, 18));
   assert.doesNotThrow(() => assertProbedSchemaTransition(18, 19));
   assert.doesNotThrow(() => assertProbedSchemaTransition(19, 20));
   assert.doesNotThrow(() => assertProbedSchemaTransition(20, 21));
   assert.doesNotThrow(() => assertProbedSchemaTransition(21, 22));
+  assert.doesNotThrow(() => assertProbedSchemaTransition(23, 24));
   assert.throws(() => assertProbedSchemaTransition(22, 23), /no reviewed mixed-writer probe/);
+  assert.throws(() => assertProbedSchemaTransition(23, 25), /no reviewed mixed-writer probe/);
   assert.throws(() => assertProbedSchemaTransition(17, 21), /no reviewed mixed-writer probe/);
 });
 import { ProviderHaReleaseGate, withProviderReadRetry } from './kubernetes-ha-provider-gate.mjs';

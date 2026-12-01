@@ -3,8 +3,8 @@ import { ModalTransition } from '@atlaskit/modal-dialog';
 import RecordingIcon from 'majesticons/line/video-line.svg?react';
 import SettingsCogIcon from 'majesticons/line/settings-cog-line.svg?react';
 import ScheduleIcon from 'majesticons/line/calendar-line.svg?react';
-import type { Dispatch, FC, SetStateAction } from 'react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Dispatch, FC, MouseEvent, SetStateAction } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ScheduledRunsModal } from './ScheduledRunsModal';
 import { requestScheduledRuns } from './scheduledRunApi';
 import type { ScheduledRunSummary } from '../../studio-server-shared/scheduled-run-types';
@@ -42,6 +42,7 @@ import {
   WorkflowPublicationReferenceContext,
   WorkflowReferenceDetailsModal,
 } from './WorkflowPublicationReferences';
+const WorkflowEventsModal = lazy(() => import('./WorkflowEventsModal'));
 
 interface WorkflowLibraryPanelProps {
   sendBundleComparison: BundleComparisonSend;
@@ -158,6 +159,26 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
     return () => onBundleComparisonNavigator?.(null);
   }, [comparison.navigate, onBundleComparisonNavigator]);
   const [scheduledRunsOpen, setScheduledRunsOpen] = useState(false);
+  const [actionsExpanded, setActionsExpanded] = useState(false);
+  const moreActionsButton = useRef<HTMLButtonElement>(null);
+  const collapseActionsButton = useRef<HTMLButtonElement>(null);
+  const expandActions = (event: MouseEvent<HTMLButtonElement>) => {
+    setActionsExpanded(true);
+    if (event.detail === 0) requestAnimationFrame(() => collapseActionsButton.current?.focus());
+  };
+  const collapseActions = (event: MouseEvent<HTMLButtonElement>) => {
+    setActionsExpanded(false);
+    if (event.detail === 0) requestAnimationFrame(() => moreActionsButton.current?.focus());
+  };
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const [eventsLoaded, setEventsLoaded] = useState(false);
+  const eventsOpener = useRef<HTMLElement | null>(null);
+  const closeWorkflowEvents = () => {
+    setEventsOpen(false);
+    requestAnimationFrame(() => {
+      if (eventsOpener.current?.isConnected) eventsOpener.current.focus({ preventScroll: true });
+    });
+  };
   const [connectionsBundle, setConnectionsBundle] = useState<{ id: string; opener?: HTMLElement } | null>(null);
   const [enabledScheduleCount, setEnabledScheduleCount] = useState<number | null>(null);
   useEffect(() => {
@@ -458,76 +479,130 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
             ) : null}
           </div>
 
-          <div className="panel-bottom-actions">
-            <div className={`panel-bottom-action-with-summary${runRecordingsRetained ? ' has-summary' : ''}`}>
-              <Button
-                appearance="subtle"
-                className="panel-bottom-button project-settings-secondary-button button-size-m"
-                onClick={openRunRecordingsModal}
-                title="Browse workflow run recordings and load them into the editor"
-              >
-                <span className="panel-bottom-button-icon" aria-hidden="true">
-                  <RecordingIcon />
-                </span>
-                <span className="panel-bottom-button-label">Run recordings</span>
-              </Button>
-              {runRecordingsRetained ? (
-                <div className="panel-bottom-action-summary">
-                  {runRecordingsFoundCount === null ? 'Found: —' : `Found: ${runRecordingsFoundCount}`}
-                </div>
-              ) : null}
-            </div>
-            <Button
-              appearance="subtle"
-              className="panel-bottom-button project-settings-secondary-button button-size-m"
-              onClick={() => openRunStatisticsModal()}
-              title="Compare recorded workflow and web app execution time"
-            >
-              <span className="panel-bottom-button-label">Run statistics</span>
-            </Button>
-            <Button
-              appearance="subtle"
-              className="panel-bottom-button project-settings-secondary-button button-size-m"
-              onClick={() => setPublishedItemsOpen(true)}
-              title="Browse published workflow endpoints and web apps"
-            >
-              <span className="panel-bottom-button-label">Published</span>
-            </Button>
-            <div className={`panel-bottom-action-with-summary${enabledScheduleCount ? ' has-summary' : ''}`}>
-              <Button
-                appearance="subtle"
-                className="panel-bottom-button project-settings-secondary-button button-size-m"
-                onClick={() => setScheduledRunsOpen(true)}
-                title="Schedule saved projects to run automatically"
-              >
-                <span className="panel-bottom-button-icon" aria-hidden="true">
-                  <ScheduleIcon />
-                </span>
-                <span className="panel-bottom-button-label">Scheduled runs</span>
-              </Button>
-              {enabledScheduleCount ? (
-                <div
-                  className="panel-bottom-action-summary"
-                  aria-label={`${enabledScheduleCount} enabled scheduled runs`}
+          <div className="panel-bottom-actions" role="group" aria-label="Server actions">
+            <div className="panel-bottom-primary-actions">
+              <div className={`panel-bottom-action-with-summary${runRecordingsRetained ? ' has-summary' : ''}`}>
+                <Button
+                  appearance="subtle"
+                  className="panel-bottom-button project-settings-secondary-button button-size-m"
+                  onClick={openRunRecordingsModal}
+                  title="Browse workflow run recordings and load them into the editor"
                 >
-                  Enabled: {enabledScheduleCount}
-                </div>
-              ) : null}
+                  <span className="panel-bottom-button-icon" aria-hidden="true">
+                    <RecordingIcon />
+                  </span>
+                  <span className="panel-bottom-button-label">Run recordings</span>
+                </Button>
+                {runRecordingsRetained ? (
+                  <div className="panel-bottom-action-summary">
+                    {runRecordingsFoundCount === null ? 'Found: —' : `Found: ${runRecordingsFoundCount}`}
+                  </div>
+                ) : null}
+              </div>
+              {actionsExpanded && (
+                <button
+                  type="button"
+                  className="panel-bottom-collapse-button"
+                  aria-label="Collapse actions"
+                  aria-expanded={true}
+                  aria-controls="server-extra-actions"
+                  title="Collapse actions"
+                  ref={collapseActionsButton}
+                  onClick={collapseActions}
+                >
+                  ×
+                </button>
+              )}
             </div>
-            <Button
-              appearance="subtle"
-              className="panel-bottom-button project-settings-secondary-button button-size-m"
-              onClick={() => setAppSettingsOpen(true)}
-              title="Open app settings"
-            >
-              <span className="panel-bottom-button-icon" aria-hidden="true">
-                <SettingsCogIcon />
-              </span>
-              <span className="panel-bottom-button-label">Settings</span>
-            </Button>
+            <div className="panel-bottom-extra-actions" id="server-extra-actions" hidden={!actionsExpanded}>
+              <Button
+                appearance="subtle"
+                className="panel-bottom-button project-settings-secondary-button button-size-m"
+                onClick={() => openRunStatisticsModal()}
+                title="Compare recorded workflow and web app execution time"
+              >
+                <span className="panel-bottom-button-label">Run statistics</span>
+              </Button>
+              <Button
+                appearance="subtle"
+                className="panel-bottom-button project-settings-secondary-button button-size-m"
+                onClick={() => setPublishedItemsOpen(true)}
+                title="Browse published workflow endpoints and web apps"
+              >
+                <span className="panel-bottom-button-label">Published</span>
+              </Button>
+              <Button
+                appearance="subtle"
+                className="panel-bottom-button project-settings-secondary-button button-size-m"
+                onClick={(event) => {
+                  eventsOpener.current = event.currentTarget;
+                  setEventsLoaded(true);
+                  setEventsOpen(true);
+                }}
+              >
+                <span className="panel-bottom-button-label">Workflow events</span>
+              </Button>
+              <div className={`panel-bottom-action-with-summary${enabledScheduleCount ? ' has-summary' : ''}`}>
+                <Button
+                  appearance="subtle"
+                  className="panel-bottom-button project-settings-secondary-button button-size-m"
+                  onClick={() => setScheduledRunsOpen(true)}
+                  title="Schedule saved projects to run automatically"
+                >
+                  <span className="panel-bottom-button-icon" aria-hidden="true">
+                    <ScheduleIcon />
+                  </span>
+                  <span className="panel-bottom-button-label">Scheduled runs</span>
+                </Button>
+                {enabledScheduleCount ? (
+                  <div
+                    className="panel-bottom-action-summary"
+                    aria-label={`${enabledScheduleCount} enabled scheduled runs`}
+                  >
+                    Enabled: {enabledScheduleCount}
+                  </div>
+                ) : null}
+              </div>
+              <Button
+                appearance="subtle"
+                className="panel-bottom-button project-settings-secondary-button button-size-m"
+                onClick={() => setAppSettingsOpen(true)}
+                title="Open app settings"
+              >
+                <span className="panel-bottom-button-icon" aria-hidden="true">
+                  <SettingsCogIcon />
+                </span>
+                <span className="panel-bottom-button-label">Settings</span>
+              </Button>
+            </div>
+            {!actionsExpanded && (
+              <Button
+                appearance="subtle"
+                className="panel-bottom-button project-settings-secondary-button button-size-m"
+                aria-label="Show all actions"
+                aria-expanded={false}
+                aria-controls="server-extra-actions"
+                title="Show all actions"
+                ref={moreActionsButton}
+                onClick={expandActions}
+              >
+                <span className="panel-bottom-button-label">
+                  <svg className="panel-bottom-more-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle cx="4" cy="12" r="2" />
+                    <circle cx="12" cy="12" r="2" />
+                    <circle cx="20" cy="12" r="2" />
+                  </svg>
+                </span>
+              </Button>
+            )}
           </div>
 
           <ModalTransition>
+            {eventsLoaded && (
+              <Suspense fallback={null}>
+                <WorkflowEventsModal open={eventsOpen} onClose={closeWorkflowEvents} />
+              </Suspense>
+            )}
             {connectionsBundle && (
               <WorkflowBundleConnectionsModal
                 key={connectionsBundle.id}

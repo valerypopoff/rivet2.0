@@ -7,7 +7,7 @@ test('Debug context nodes appear with their outputs and documentation in the edi
     (url) => url.pathname.startsWith('/api/'),
     (route) => route.fulfill({ status: 404, json: { error: 'Isolated editor fixture' } }),
   );
-  await mockHostedEditorBootstrap(page);
+  await mockHostedEditorBootstrap(page, { workflowEvents: true });
   const suffix = String(Date.now());
   const projectPath = `/workflows/Graph Call Path ${suffix}.rivet-project`;
   await seedHostedEditorProject(page, {
@@ -136,4 +136,19 @@ test('Debug context nodes appear with their outputs and documentation in the edi
     .locator('[aria-label="Run Activity"] .run-activity-row')
     .filter({ hasText: 'Excluded output' });
   await expect(excluded.locator('.run-activity-preview')).toHaveText('Not ran');
+
+  const activity = editor.locator('[aria-label="Run Activity"]');
+  await activity.getByRole('button', { name: 'Close Run Activity', exact: true }).click();
+  await expect(activity).toBeHidden();
+  await canvas.click({ button: 'right', position: { x: 750, y: 600 } });
+  await expect(search).toBeVisible();
+  await search.fill('');
+  await labels.filter({ hasText: /^Add node$/ }).click();
+  await labels.filter({ hasText: /^Debug$/ }).click();
+  await labels.filter({ hasText: /^Record event$/ }).click();
+  const eventNode = editor.locator('.node[data-nodeid]', {
+    has: editor.locator('.node-title', { hasText: /^Record event$/ }),
+  });
+  await expect(eventNode).toHaveCount(1);
+  await expect(eventNode.locator('.debug-node-title-icon path').first()).toHaveAttribute('d', titleIconPath!);
 });

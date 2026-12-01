@@ -167,6 +167,19 @@ export class StudioMetrics {
     this.incrementCounter('rivet_catalog_worker_events_total', { event });
   }
 
+  recordWorkflowEvent(outcome: 'recorded' | 'rejected' | 'unknown'): void {
+    this.incrementCounter('rivet_workflow_event_writes_total', { outcome });
+  }
+
+  recordWorkflowEventQuery(outcome: 'completed' | 'failed' | 'cancelled'): void {
+    this.incrementCounter('rivet_workflow_event_queries_total', { outcome });
+  }
+
+  recordWorkflowEventRetention(deleted: number, lagSeconds: number): void {
+    this.incrementCounter('rivet_workflow_event_retention_deleted_total', {}, deleted);
+    this.setMetricValue(this.#gauges, 'rivet_workflow_event_retention_lag_seconds', {}, () => lagSeconds);
+  }
+
   adjustCatalogState(delta: { pending: number; active: number; reservedBytes: number; workers: number }): void {
     if (!this.#enabled) return;
     for (const [name, value] of [

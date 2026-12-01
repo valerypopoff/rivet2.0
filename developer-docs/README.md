@@ -75,6 +75,8 @@ commands; the guides below describe implementation and verification.
 - [Bundle Merge Controller Refactor And Verification](./studio-server/bundle-merge-controller-refactor-plan.md)
 - [Editor Bridge](./studio-server/editor-bridge.md)
 - [Workflow Publication](./studio-server/workflow-publication.md)
+- [Workflow Events](./studio-server/workflow-events.md)
+- [Workflow Events: Implementation And Qualification Plan](./studio-server/workflow-events-plan.md)
 - [Recording Search Performance And Scope](./studio-server/recording-search-performance.md)
 - [Run Recordings Controller Refactor And Verification](./studio-server/run-recordings-controller-refactor-plan.md)
 - [Scheduled Runs](./studio-server/scheduled-runs.md)

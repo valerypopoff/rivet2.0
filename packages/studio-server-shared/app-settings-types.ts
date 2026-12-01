@@ -1,5 +1,13 @@
 export type AppSettingsSource = 'app-settings' | 'default';
 
+export type WorkflowEventSettings = {
+  enabled: boolean;
+  retentionDays: number;
+  updatedAt: string | null;
+  source: AppSettingsSource;
+};
+export type WorkflowEventSettingsDraft = Pick<WorkflowEventSettings, 'enabled' | 'retentionDays'>;
+
 export interface PublishedExecutionSettings {
   maxActiveRunsPerPod: number | null;
   deploymentDefault: number | null;

@@ -572,6 +572,7 @@ function createNodeProcessContext(
     projectReferenceLoader: runtimeOptions.projectReferenceLoader ?? new NodeProjectReferenceLoader(),
     subgraphProjectLoader: runtimeOptions.subgraphProjectLoader,
     onSubgraphProjectRun: runtimeOptions.onSubgraphProjectRun,
+    workflowEventSink: runtimeOptions.workflowEventSink,
     subgraphRecordingOptions: runtimeOptions.subgraphRecordingOptions,
     editorExecutionCache: runtimeOptions.editorExecutionCache,
     settings: resolveProcessSettings(

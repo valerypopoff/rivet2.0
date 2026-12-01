@@ -720,10 +720,11 @@ test.describe('Workflow library layout', () => {
     await waitForDashboardReady(page);
 
     const bottomActions = page.locator('.workflow-library-panel .panel-bottom-actions');
-    await expect(bottomActions.getByRole('button')).toHaveText([
+    await expect(bottomActions.locator('.panel-bottom-button-label')).toHaveText([
       'Run recordings',
       'Run statistics',
       'Published',
+      'Workflow events',
       'Scheduled runs',
       'Settings',
     ]);
@@ -733,7 +734,7 @@ test.describe('Workflow library layout', () => {
     await expect(recordingsButton.locator('svg')).toHaveCount(1);
     await expect(publishedButton.locator('svg')).toHaveCount(0);
     await expect(settingsButton.locator('svg')).toHaveCount(1);
-    await expect(bottomActions.locator('.panel-bottom-button-label')).toHaveCount(5);
+    await expect(bottomActions.locator('.panel-bottom-button-label')).toHaveCount(6);
     const folderRow = page.locator('.workflow-library-panel .folder-row');
     const folderLabel = folderRow.locator('.label');
     await expect(folderLabel).toBeVisible();

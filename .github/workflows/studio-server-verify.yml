@@ -458,6 +458,9 @@ jobs:
       - name: Verify PostgreSQL recording families, presence and query bounds
         if: matrix.lane == 'managed'
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:statistics-managed
+      - name: Verify durable workflow events and bounded analytics
+        if: matrix.lane == 'managed'
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:workflow-events-managed
       - name: Verify recording crash recovery and immutable handoffs
         if: matrix.lane == 'managed'
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:recording-durability-managed

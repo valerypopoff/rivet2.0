@@ -222,6 +222,7 @@ test('resource monitoring distinguishes container and process data, unknown allo
     'Web apps',
     'Environment variables',
     'Run recordings',
+    'Workflow events',
     'Shell execution',
     'Node executor proxy',
     'Runtime libraries',

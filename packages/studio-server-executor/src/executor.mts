@@ -4,6 +4,7 @@ import {
   WORKFLOW_RECORDING_CREATED_AT_HEADER,
 } from '../../studio-server-shared/workflow-recording-time.js';
 import { type SubgraphProjectRun } from '@valerypopoff/rivet2-node';
+import { createEditorWorkflowEventSink } from './workflowEvents.mjs';
 
 import { startAppExecutor } from '../../app-executor/bin/executorHost.mjs';
 import { HostedExecutorRecordingEvidence } from './recordingEvidence.mjs';
@@ -104,6 +105,10 @@ void startAppExecutor({
     await recordingEvidence.prepare(context);
     const { llmProfileHealthExecutionCorrelationId, recordSubgraphProjectRuns } = context;
     return {
+      workflowEventSink: createEditorWorkflowEventSink(
+        executionEnvironmentServiceUrl,
+        () => createProxyAuthenticationHeaders() as Record<string, string>,
+      ),
       executionEnvironment: await readExecutionEnvironment(),
       llmProfileHealthStore: healthStore,
       subgraphProjectLoader,

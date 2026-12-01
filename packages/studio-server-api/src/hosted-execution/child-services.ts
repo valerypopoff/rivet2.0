@@ -1,4 +1,5 @@
 import type { DatasetProvider, NodeCreateProcessorOptions, Project } from '@valerypopoff/rivet2-node';
+import { createWorkflowEventSink } from '@valerypopoff/rivet2-node';
 import type { ExecutionCapabilities } from './protocol.js';
 
 export type ServiceCall = <T>(method: string, args: unknown[]) => Promise<T>;
@@ -8,6 +9,7 @@ export function childRuntimeServices(
 ): Pick<
   NodeCreateProcessorOptions,
   | 'datasetProvider'
+  | 'workflowEventSink'
   | 'storedValueStore'
   | 'nativeApi'
   | 'projectReferenceLoader'
@@ -29,6 +31,13 @@ export function childRuntimeServices(
   });
   const providers = new WeakMap<Project, DatasetProvider>();
   return {
+    ...(caps.workflowEvents
+      ? {
+          workflowEventSink: createWorkflowEventSink((event, remainingMs) =>
+            call('events.append', [event, remainingMs]),
+          ),
+        }
+      : {}),
     datasetProvider: dataset(caps.dataset),
     ...(caps.storedValues
       ? {

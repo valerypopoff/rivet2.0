@@ -8,6 +8,7 @@ import { verifyFolderParentMigration } from './lib/verify-folder-parent-migratio
 import { verifyNamespaceMutations } from './lib/verify-namespace-mutations.mjs';
 import { probeSchemaLockContention, probeSchemaRepositories } from './lib/schema-compatibility-probe.mjs';
 import { verifySchemaImagePair } from './lib/verify-schema-image-pair.mjs';
+import { verifyWorkflowEventMigration } from './lib/verify-workflow-event-migration.mjs';
 
 // Use the API's compiled migration owner and dependency scope, just like the
 // migration image. No caller-provided database is accepted by this destructive test.
@@ -166,13 +167,13 @@ try {
         "SELECT to_jsonb(r) AS value FROM workflow_recordings r WHERE recording_id='before-expand'",
       )
     ).rows[0].value;
-    await verifySchemaImagePair(docker, containerId, process.env, { from: 21, to: 22 });
     await assert.rejects(
       migrateManagedWorkflowSchema(rollingPool, { migrationPolicy: 'rolling', logger: { log() {}, warn() {} } }),
       /requires maintenance/,
     );
     assert.equal(
-      (await rollingPool.query('SELECT max(version) AS version FROM managed_workflow_schema_migrations')).rows[0].version,
+      (await rollingPool.query('SELECT max(version) AS version FROM managed_workflow_schema_migrations')).rows[0]
+        .version,
       22,
     );
     assert.equal(
@@ -180,7 +181,7 @@ try {
       null,
     );
     const forward = await migrateManagedWorkflowSchema(rollingPool, { migrationPolicy: 'maintenance' });
-    assert.deepEqual(forward.appliedVersions, [23]);
+    assert.deepEqual(forward.appliedVersions, [23, 24]);
     await verifyManagedWorkflowSchema(rollingPool);
     assert.deepEqual(
       (
@@ -277,9 +278,52 @@ try {
     } finally {
       await rollingPool.query(`DROP SCHEMA ${schema} CASCADE`);
     }
-    console.log('Schema 22 -> 23 refused rolling mode and preserved existing records in maintenance mode.');
+    console.log(
+      `Schema 22 -> ${CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION} refused rolling mode and preserved existing records in maintenance mode.`,
+    );
   } finally {
     await rollingPool.end();
+  }
+
+  await pool.query('CREATE ROLE rivet_event_schema_owner LOGIN');
+  await pool.query('CREATE DATABASE rivet_event_upgrade_check OWNER rivet_event_schema_owner');
+  const eventPool = new Pool({
+    ...pool.options,
+    database: 'rivet_event_upgrade_check',
+    user: 'rivet_event_schema_owner',
+    max: 5,
+  });
+  try {
+    const modules = Object.fromEntries(
+      await Promise.all(
+        ['revision-factory', 'recordings', 'db', 'mappers'].map(async (name) => [
+          name === 'revision-factory' ? 'factory' : name,
+          await import(
+            `../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/${name}.js`
+          ),
+        ]),
+      ),
+    );
+    modules.migrations = { MANAGED_WORKFLOW_SCHEMA_MIGRATIONS };
+    modules.events = await import(
+      '../../../packages/studio-server-api/dist/studio-server-api/src/workflow-events/store.js'
+    );
+    await withSchemaEnvironment(migrationEnv, () =>
+      verifyWorkflowEventMigration(eventPool, {
+        migrations: MANAGED_WORKFLOW_SCHEMA_MIGRATIONS,
+        migrate: migrateManagedWorkflowSchema,
+        verify: verifyManagedWorkflowSchema,
+        modules,
+      }),
+    );
+    await verifySchemaImagePair(docker, containerId, process.env, {
+      from: 23,
+      to: 24,
+      database: 'rivet_event_upgrade_check',
+      user: 'rivet_event_schema_owner',
+    });
+  } finally {
+    await eventPool.end();
   }
 
   // Preserve strict validation: accepting real catalog formatting must not

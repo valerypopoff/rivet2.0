@@ -1609,6 +1609,9 @@ export class GraphProcessor {
     const isCurrentInvocation = () => this.#run.rootRunId === rootRunId && this.#run.graphRunId === graphRunId;
     this.#run.nodeProcessContextBase = {
       ...this.#run.context,
+      ...(this.#run.context.workflowEventSink
+        ? { workflowEventRootProjectId: this.getRootProcessor().#project.metadata.id }
+        : {}),
       getRunCostBreakdown: () => costLedger.breakdown(),
       abortGraph: (error) => {
         void (this.#abortOwnerOverride ?? this).abort(error === undefined, error);

@@ -6,6 +6,8 @@ import type { DebuggerConnectionPolicy } from '../utils/debuggerConnectionSettin
 export type RivetAppHostCapability = 'aiAssist' | 'aiGraphBuilder' | 'recordings' | 'evaluationInputCopy';
 
 export type RivetAppHostUiConfig = {
+  /** Server-only node availability; event writes still require the server's saved recording setting. */
+  workflowEvents?: boolean;
   /**
    * Optional host-level opt-outs for editor features. Every capability remains
    * enabled unless a host explicitly sets it to false.

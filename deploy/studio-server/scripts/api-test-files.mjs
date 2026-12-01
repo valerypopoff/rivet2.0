@@ -174,6 +174,8 @@ export const defaultApiTestFiles = [
   'src/tests/websocket-harness.test.ts',
   'src/tests/workflow-async-process.test.ts',
   'src/tests/workflow-contracts.test.ts',
+  'src/tests/workflow-events-routes.test.ts',
+  'src/tests/workflow-events.test.ts',
   'src/tests/workflow-publication-policy.test.ts',
   'src/tests/workflow-response.test.ts',
   'src/tests/workflow-storage-config.test.ts',

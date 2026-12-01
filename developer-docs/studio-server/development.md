@@ -17,6 +17,23 @@ They are import/recovery compatibility code, not a storage mode. Runtime-library
 package caches, temporary downloads and the guarded predecessor-image rollback
 projection remain local because they are not the authoritative server database.
 
+## Workflow events verification
+
+See [Workflow events](workflow-events.md) and its
+[implementation plan](workflow-events-plan.md) for the execution adapters,
+bounded storage/query contracts and local qualification results. The feature
+is disabled by default, including in the local stack. Enable it in Settings →
+Workflow events → Event recording and Save. The managed setting is shared by
+API roles; no environment edit or restart is needed. Days retained is saved in
+the same Settings tab and controls both query access and leased cleanup. Do not
+edit private credentials to exercise the feature.
+
+`yarn workspace @valerypopoff/rivet-studio-server-api test:workflow-events-managed`
+owns a disposable PostgreSQL fixture. Add `--browser` to the underlying `tsx`
+command when checking a built web preview; it runs the repository's headless
+Playwright runner against real event data. The ordinary correctness run does
+not need `--measure` or the longer `--query-study` qualification.
+
 ## Isolated latest-debugger verification
 
 ### Ownership and extension points
@@ -250,6 +267,12 @@ The supported server development command is `yarn studio-server:dev:local-storag
 [Supported Server Stack](./server-stack.md). Compose/bare-host material below is
 retained for historical migration and isolated compatibility fixtures, not new
 server deployments.
+
+Only frontend source is watched by this container launcher. After changing API
+code or its settings contracts, rerun `yarn studio-server:dev:local-storage` to
+build and activate the current images while retaining PostgreSQL/MinIO data.
+Restarting the existing API container alone still runs the old image. A newly
+rebuilt frontend can otherwise expose controls that the older API cannot serve.
 
 ### Development frontend source-read failures
 
@@ -3111,7 +3134,7 @@ When adding new code, keep the post-refactor ownership seams explicit instead of
   - `AppSettingsModal.tsx` stays a tab-composition shell; each settings domain owns its form hook under `packages/studio-server-web/dashboard/app-settings/`, and all forms use `useSettingsFormResource.ts` for revision-aware load/save/conflict handling. A tab save must send only its scoped draft and must not reset unsaved fields in another tab
   - keep the workflow-library header block at `37px` high without a bottom divider; the whole open-state header row is the collapse control with square hover corners and the sidebar icon before the `Rivet Studio Server` title; collapsed mode should be a persistent full-height `30px` rail button with a centered `>` chevron rather than a small header button, show the opened project's larger status dot in the former header slot only when its aggregate endpoint/web-app publication status is `Published` or `Unpublished changes`, keep the workflow tree mounted while folded, reveal the contents only after the reopen width animation completes, and keep resize behavior pointer-captured with a forgiving splitter hit target, no width transition while dragging, and fold/unfold thresholding at half the minimum sidebar width
   - single-clicking a project row should open it through the bridge as a preview tab; double-clicking, editing, running, saving, activating Remote Debugger on the active preview, or any unsafe replacement condition promotes that tab to persistent. For a not-yet-open workflow project, the dashboard should send the tree display title with `open-project`, and the iframe should call `RivetWorkspaceHost.startOpeningProjectTab(...)` before loading the file so Rivet owns the immediate tab/preloader UI. Finish that same tab with `finishOpeningProjectTab(...)` after `HostedIOProvider` returns the real snapshot, or cancel it on load/duplicate-id failure; never fake a temporary project snapshot or write upstream tab state directly. Preview replacement belongs in `usePreviewProjectLifecycle.ts` plus the serialized open handler in `useEditorCommandBridge.ts`, where the bridge can read Rivet's dirty/run/session state and close only clean known preview tabs through `RivetWorkspaceHost.closeProject(...)`. A single-click on an already-open persistent project should only activate that tab and should not close the current preview slot; the slot is replaced only when another not-yet-open project opens as preview. Keep the single-click preview debounce in `useWorkflowLibrarySelection.ts`, not per project row, so clicking a different row cancels any older pending preview open before it can reselect the previous project. When the active editor tab is the clean preview being replaced, use `replaceCurrent` through `RivetWorkspaceHost` instead of closing it first, so the dashboard does not blink back to a persistent tab while the next preview loads. When replacing an inactive preview, keep `DashboardPage.tsx`'s pending-open guard intact so intermediate active-project callbacks from closing the old preview do not briefly select the persistent project before the new preview opens. Pass `tabUi: { preview: true }` for preview opens/replaces and clear it with `setProjectTabUiState(..., { preview: false })` when promoting, so upstream Rivet owns the italic editor-tab rendering. Remote Debugger promotion should observe only Rivet's `external-debugger` executor-session target, not hosted internal executor reconnects. Project context-menu summaries do not switch editor tabs; row click/double-click owns open intent. Keep long project, graph and folder names wrapping in their rows. Tree project dots and the collapsed rail dot use aggregate publication status. The summary renders only published endpoint/app links, and `Save` appears only for the currently open dirty project. The summary layout and freshness rules are described below.
-  - keep bottom panel actions in the mounted workflow-library panel, ordered as `Run recordings`, `Run statistics`, and `Settings`; the app-level `Settings` modal uses a left vertical tab rail, shows general runtime config, owns the Run recordings retention form and Runtime libraries administration, and owns the Node executor proxy form plus websocket URL override fields
+  - keep bottom panel actions in the mounted workflow-library panel. They start compact with `Run recordings` and an ellipsis; expanding shows `Run recordings`, `Run statistics`, `Published`, `Workflow events`, `Scheduled runs`, and `Settings`. The top-right cross shares the first row and collapses the list. Only keyboard activation transfers focus to the replacement toggle; pointer activation does not. Keep recording/schedule counts and modal lifetimes independent of this display state. The app-level `Settings` modal uses a left vertical tab rail, shows general runtime config, owns the Run recordings retention form and Runtime libraries administration, and owns the Node executor proxy form plus websocket URL override fields
   - App settings navigation uses four groups separated by the shared project-settings divider: `General`; `Endpoints`, `Web apps`, `Environment variables`; `Run recordings`, `Shell execution`, `Node executor proxy`, `Runtime libraries`, `OAuth`; `Rivet Server UI access`, `Storage`, `Docker`, `Deployment`, `CPU and RAM monitoring`. Local storage upgrade and online migration tabs are retired. Tab IDs remain stable when display labels change.
   - `deployment-status.spec.ts` verifies the settings tab labels, order and divider positions, including mouse access to the last tab in a 1280×720 viewport. Update label-based consumers in `workflow-library-layout.spec.ts` when renaming tabs, while preserving their stable IDs and conditional migration controls.
   - Settings navigation tabs use natural height, a 34px minimum and symmetric vertical padding, so wrapped labels such as `CPU and RAM monitoring` remain inside the selected background. The desktop navigation scrolls independently; narrow layouts retain the shared layout scroller. Keep the scoped tab selector stronger than the shared project-tab styles so lazy stylesheet order cannot restore a fixed height.

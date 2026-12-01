@@ -52,7 +52,8 @@
     "test:recording-durability-managed": "tsx src/tests/recording-durability-managed.integration.ts",
     "recording-durability:measure": "tsx src/tests/recording-durability-managed.integration.ts --measure",
     "test:migration-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts",
-    "test:legacy-restore-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts --supervised-restore-only"
+    "test:legacy-restore-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts --supervised-restore-only",
+    "test:workflow-events-managed": "tsx src/tests/workflow-events-managed.integration.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.901.0",

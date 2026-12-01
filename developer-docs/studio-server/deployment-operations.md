@@ -800,7 +800,8 @@ leases are released only after the accepted queries settle.
 
 The reviewed behavioral matrix covers **17 → 18** (recording metadata),
 **18 → 19** (nullable revision reference summaries) and **19 → 20** (durable
-recording evidence). The revision-summary expansion additionally uses both
+recording evidence), **20 → 21** (resource history), **21 → 22** (captured
+endpoint releases), and **23 → 24** (workflow events). The revision-summary expansion additionally uses both
 image-owned revision writers and cross-reads, confirms NULL summaries from the
 predecessor and indexed summaries from the candidate, and tests contended DDL on
 `workflow_revisions`. The evidence expansion retains the ordinary recording and
@@ -824,13 +825,24 @@ then `yarn node deploy/studio-server/scripts/verify-managed-workflow-schema.mjs`
 The existing managed CI lane runs the real PostgreSQL migration/lock tests; no
 new CI job or cloud rehearsal is added. To exercise the same workers locally,
 set `RIVET_SCHEMA_PREDECESSOR_IMAGE` and `RIVET_SCHEMA_CANDIDATE_IMAGE` to cached
-immutable image IDs (19 and 20 for the current expansion). The schema gate creates its own loopback-only DB
+immutable image IDs (23 and 24 for the current expansion). The schema gate creates its own loopback-only DB
 and internal network, runs both participants, and removes only those resources.
 Optional `RIVET_SCHEMA_PREDECESSOR_MODULES`/`RIVET_SCHEMA_CANDIDATE_MODULES` mount
 compiled diagnostic source trees; such a run is explicitly **not exact-release
 image qualification**. The earlier 18 → 19 review used historical source
 `f6dcd0ce9` and a compiled candidate this way, separately from the actual
-PostgreSQL gate. The 19 → 20 release requires its own exact-image proof.
+PostgreSQL gate. Each new release requires its own exact-image proof.
+
+The 23 → 24 probe uses the candidate's actual event store while both versions
+write and read ordinary recordings. Its separate DDL case blocks creation of
+the new event table, requires the unchanged one-second lock timeout, and proves
+that existing-table reads/writes remain available. After the blocker is gone,
+the same DDL succeeds. The compiled PostgreSQL CI gate also upgrades a populated
+schema-23 database owned by a non-superuser: a deliberate mid-migration failure
+leaves no partial table or ledger entry, retry/concurrent startup applies the
+migration once, and existing projects, publications, recordings and encrypted
+settings remain unchanged. This is local source/compiled verification; the
+guarded staging release must still certify the actual immutable image pair.
 
 Customer execution continuity and developer editing remain separate contracts.
 These DB checks neither enable `singleton-overlap` nor qualify its placement,

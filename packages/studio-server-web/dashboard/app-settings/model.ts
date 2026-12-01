@@ -24,6 +24,7 @@ export type AppSettingsTab =
   | 'node-executor-proxy'
   | 'environment-variables'
   | 'run-recordings'
+  | 'workflow-events'
   | 'runtime-libraries'
   | 'web-apps'
   | 'oauth'

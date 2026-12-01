@@ -28,6 +28,31 @@ const docsRequire = createRequire(new URL('../../packages/docs/package.json', im
 const docsCoreRequire = createRequire(docsRequire.resolve('@docusaurus/core/package.json'));
 const webpackRequire = createRequire(docsCoreRequire.resolve('webpack-dev-server/package.json'));
 
+test('ESLint resolves patched cross-spawn and preserves literal Windows batch arguments', async (t) => {
+  const rootRequire = createRequire(new URL('../../package.json', import.meta.url));
+  const eslintRequire = createRequire(rootRequire.resolve('eslint/package.json'));
+  const [major, minor] = eslintRequire('cross-spawn/package.json').version.split('.').map(Number);
+  assert.equal(major, 7);
+  assert.ok(minor >= 1, 'cross-spawn must include the Windows batch-argument injection fix');
+  if (process.platform !== 'win32') return;
+
+  const directory = await fs.mkdtemp(join(os.tmpdir(), 'rivet-cross-spawn-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const batch = join(directory, 'argument probe.cmd');
+  await fs.writeFile(join(directory, 'probe.cjs'), 'process.stdout.write(JSON.stringify(process.argv.slice(2)));');
+  await fs.writeFile(batch, `@echo off\r\n"${process.execPath}" "%~dp0probe.cjs" %*\r\n`);
+  const args = ['space and "quotes"', '" & echo unexpected-command & "', '%RIVET_SPAWN_PROBE%', '!RIVET_SPAWN_PROBE!'];
+  const result = eslintRequire('cross-spawn').sync(batch, args, {
+    encoding: 'utf8',
+    timeout: 5000,
+    windowsHide: true,
+    env: { ...process.env, RIVET_SPAWN_PROBE: 'must-not-expand' },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), args);
+});
+
 test('documentation middleware cannot escape a non-slash-terminated asset prefix', { timeout: 20_000 }, async (t) => {
   const root = await fs.mkdtemp(join(os.tmpdir(), 'rivet-webpack-security-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

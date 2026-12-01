@@ -28,7 +28,10 @@ export function createIsolatedEndpointSession(
     let debuggerObserver: IsolatedDebugger | undefined;
     try {
       input.abortSignal?.throwIfAborted();
-      runtime = await createServingRuntimeOptions(input);
+      runtime = await createServingRuntimeOptions({
+        ...input,
+        workflowEventSource: input.executionScope === 'published' ? 'published-endpoint' : 'editor-server',
+      });
       input.abortSignal?.throwIfAborted();
       options = readOptions();
       debuggerObserver = input.remoteDebugger

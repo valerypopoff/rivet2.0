@@ -11,6 +11,10 @@ const load = (name) => import(pathToFileURL(`${root}/dist/studio-server-api/src/
 const [migrations, factory, recordings, db, mappers] = await Promise.all(
   ['schema-migrations', 'revision-factory', 'recordings', 'db', 'mappers'].map(load),
 );
+const events =
+  Number(process.env.RIVET_SCHEMA_PROBE_TARGET) === 24 && process.env.RIVET_SCHEMA_PROBE_ROLE === 'candidate'
+    ? await import(pathToFileURL(`${root}/dist/studio-server-api/src/workflow-events/store.js`))
+    : undefined;
 const version = migrations.CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION;
 assert.equal(version, Number(process.env.RIVET_SCHEMA_PROBE_VERSION), 'Probe used an unexpected image schema');
 if (process.env.RIVET_SCHEMA_PROBE_ROLE === 'candidate') {
@@ -33,7 +37,7 @@ try {
   });
   const result = await probeSchemaRepositories({
     pool,
-    modules: { migrations, factory, recordings, db, mappers },
+    modules: { migrations, factory, recordings, db, mappers, events },
     role: process.env.RIVET_SCHEMA_PROBE_ROLE,
     runId: process.env.RIVET_SCHEMA_PROBE_ID,
     version,

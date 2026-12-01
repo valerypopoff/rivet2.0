@@ -2,13 +2,8 @@ import { RIVET_API_BASE_URL } from '../../studio-server-shared/hosted-env';
 import type {
   JobStatus,
   RuntimeLibrariesState,
-  RuntimeLibraryEntry,
   RuntimeLibraryLogSource,
   RuntimeLibraryJobState,
-  RuntimeLibraryJobLogEntry,
-  RuntimeLibraryReplicaReadinessState,
-  RuntimeLibraryReplicaStatus,
-  RuntimeLibraryReplicaTierState,
 } from '../../studio-server-shared/runtime-library-types';
 import { parseJsonResponse } from './apiRequest';
 

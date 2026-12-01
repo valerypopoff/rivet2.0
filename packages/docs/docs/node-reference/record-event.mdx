@@ -1,0 +1,83 @@
+---
+id: record-event
+title: Record Event Node
+sidebar_label: Record Event
+---
+
+## Overview
+
+**Record event** stores a named JSON object in Rivet Server's workflow event history.
+Use it for lightweight business statistics, such as counting distinct users by
+workflow type over a date range. You do not need to create tables or primary keys.
+
+The node requires Rivet Server with **Event recording** enabled in
+**Settings → Workflow events** (select **Save**) and **Node** execution.
+It works in server endpoints, web-app actions, schedules, evaluations and Server
+editor runs. Browser and standalone execution return an unsupported-environment
+warning without saving anything.
+
+## Adding the node
+
+In the Rivet Server editor, choose **Add node → Debug → Record event**. The node
+uses the same bug icon as the other Debug nodes.
+
+## Inputs and outputs
+
+| Input      | Type     | Meaning                                                 |
+| ---------- | -------- | ------------------------------------------------------- |
+| Event name | `string` | Configured name, or an input when Use Input is enabled. |
+| Data       | `object` | The structured event to store.                          |
+
+| Output   | Type      | Meaning                                             |
+| -------- | --------- | --------------------------------------------------- |
+| Recorded | `boolean` | True only after the database confirms the event.    |
+| Result   | `object`  | `operationId`, `eventId`, `recordedAt` and `error`. |
+
+For example, set the event name to `workflow_step` and pass:
+
+```json
+{ "user_id": 89237523, "workflow_type": "normal" }
+```
+
+Your `id` or `user_id` is ordinary data, not a database key. Every live invocation
+creates its own event. Replaying a recording does not save new events. Events that
+were saved remain even if the workflow fails later.
+
+## Failures and limits
+
+Logging failures **do not stop the workflow**. The node shows a warning and returns
+`Recorded: false`. Inspect `Result.error`; `outcome: unknown` means the server could
+not confirm whether the write committed. Do not assume the event is absent or
+automatically rerun the workflow. `operationId` lets an operator look up the event.
+Stopping a workflow still cancels execution normally.
+
+Stored metadata includes project, graph and node names, execution identities and,
+when available, the project path, referenced revision and host correlation ID.
+Renaming or deleting a project does not rewrite this history. Unknown details
+remain empty; the server does not guess them from the current project tree.
+
+Data must be portable JSON: plain objects, arrays, strings, finite numbers,
+booleans and null. Limits are 64 KiB encoded data, eight nesting levels, 256 object
+properties and 4,096 values. Use strings for integer identifiers outside
+JavaScript's safe range. NUL characters, invalid Unicode, undefined values and
+cycles are rejected. Event names contain 1–128 characters.
+
+## Explore events
+
+Open **Workflow events** below the Server project tree. Choose a date range,
+optionally filter by project, source, event name and data fields, then select
+**Run query**. **Events** lists matching records; **Summary** counts events or
+distinct scalar values and can group by up to two fields.
+
+Field suggestions come from a small sample. Add a field manually when it does not
+appear; a JSON path such as `["a.b"]` addresses a literal key containing a dot.
+Comparisons distinguish numbers from strings. Missing and null are different;
+negative comparisons exclude missing, null and incompatible types. Text matching
+is case-sensitive. Counts cover stored events, not every attempted log write.
+Set **Days retained** in **Settings → Workflow events** to keep events for
+1–3650 days (default 30). The setting and recording switch survive restarts;
+select **Save** to apply them without restarting. Disabling recording stops new events;
+previously stored events remain available until their retention period expires.
+
+Use **Save query** to return to a filter later, **Columns** to choose table fields,
+and **Download CSV** to export the complete matching result within the export limits.

@@ -708,6 +708,19 @@ Managed runtime-library sync is part of that execution path too:
 - API replicas therefore reconcile the active managed runtime-library release through the same backend contract that the runtime-library admin surface exposes
 - that keeps published/latest route behavior aligned with runtime-library activation without making endpoint execution depend on a shared mounted `node_modules` tree
 
+## Workflow event access
+
+The [Workflow events](workflow-events.md) explorer's
+`/api/workflow-events/{capabilities,fields,query}` routes are mounted only behind
+the control-plane operator authentication boundary. Public endpoint callers
+and published web-app visitors do not receive access to stored events.
+
+The Server editor Node executor writes through `/internal/workflow-events`
+using both existing executor and trusted-proxy credentials, checked before
+body parsing. API-hosted runs use their bound service capability without an
+HTTP round trip. Browser processors have no append capability. Event input
+cannot choose server-owned source/provenance or replace authentication.
+
 ## Workflow execution auth
 
 Hosted Subgraph project selection uses authenticated `GET /api/workflows/subgraph-projects/:projectId/preview?version=latest|published`; the response contains only graph names and the boundary IDs, types, and editor hints needed for the picker, never Graph Input defaults or other executable configuration. Execution uses the corresponding `/execution` route to obtain an exact saved artifact and dataset snapshot. The packaged Node editor executor alone may call `/execution` with its service credential; it cannot call the operator-only preview. Both endpoints reject a missing Published target and ambiguous filesystem project IDs. The control-plane route is not a public workflow endpoint. Editor child-run replays use `POST /api/workflows/local-editor-recordings/subgraph-run`; the executor's service credential is allowlisted only for this upload and the execution fetch. API-hosted endpoint and web-app child runs persist through the ordinary recording backend without an HTTP round trip. Cross-project Subgraph targets retain the caller's endpoint authentication boundary: choosing a project does not publish it as a separate public endpoint.

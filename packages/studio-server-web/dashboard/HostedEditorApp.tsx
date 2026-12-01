@@ -10,6 +10,7 @@ import {
 import { EditorMessageBridge, type SavedProjectSignal } from './EditorMessageBridge';
 import {
   RIVET_EXECUTOR_WS_URL,
+  RIVET_WORKFLOW_EVENTS_AVAILABLE,
   RIVET_REMOTE_DEBUGGER_DEFAULT_WS,
   normalizeRuntimeWebSocketUrl,
 } from '../../studio-server-shared/hosted-env';
@@ -123,7 +124,7 @@ export const HostedEditorApp: FC = () => {
     <RivetAppHost
       executor={{ internalExecutorUrl: RIVET_EXECUTOR_WS_URL, resolveInternalHostedExecutorUrl }}
       providers={hostedRivetProviders}
-      ui={HOSTED_RIVET_UI}
+      ui={{ ...HOSTED_RIVET_UI, workflowEvents: RIVET_WORKFLOW_EVENTS_AVAILABLE }}
       onActiveProjectChanged={handleActiveProjectChanged}
       onOpenError={handleOpenError}
       onInitializationError={handleInitializationError}

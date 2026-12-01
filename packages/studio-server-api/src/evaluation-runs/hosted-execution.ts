@@ -70,6 +70,7 @@ export function createHostedEvaluationGraphRunner(
 ): HostedEvaluationGraphRunner {
   return async ({ project, graphId, inputs, signal, metadata, projectPath, datasetsContents, contextValues }) => {
     const startedAt = Date.now();
+    const correlationId = `${metadata.evaluationRunId}:${metadata.caseId}:${metadata.trialIndex}:${metadata.phase}`;
     const captured = createEvaluationEventCollector('full');
     let recorder: RecordingCapture | undefined;
     const reference = createTemporaryReference();
@@ -129,6 +130,8 @@ export function createHostedEvaluationGraphRunner(
           abortSignal: signal,
           projectPath,
           datasetProvider: new NodeDatasetProvider(datasetsContents ? deserializeDatasets(datasetsContents) : []),
+          workflowEventSource: 'evaluation',
+          correlationId,
         },
         {
           createProjectReferenceLoader: dependencies.createProjectReferenceLoader,
@@ -157,7 +160,7 @@ export function createHostedEvaluationGraphRunner(
             environment: runtime.executionEnvironment,
             recording: true,
             recordingOptions: {},
-            correlationId: `${metadata.evaluationRunId}:${metadata.caseId}:${metadata.trialIndex}:${metadata.phase}`,
+            correlationId,
             requestStartedNs: process.hrtime.bigint(),
           },
           runtime,

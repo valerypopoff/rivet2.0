@@ -1,4 +1,5 @@
 import type { Opaque } from 'type-fest';
+import type { WorkflowEventSink } from './WorkflowEvents.js';
 import type { ClassifierFailureKind, ClassifierAttemptUsage } from './classifier/types.js';
 import type { RunCostBreakdown } from './RunCostLedger.js';
 import {
@@ -220,6 +221,9 @@ export type ToolCallFinishedEvent = {
 };
 
 export type ProcessContext = {
+  /** Available only when a Server host supplies durable event storage. */
+  workflowEventSink?: WorkflowEventSink;
+  workflowEventRootProjectId?: string;
   settings: RuntimeSettings;
   nativeApi?: NativeApi;
 

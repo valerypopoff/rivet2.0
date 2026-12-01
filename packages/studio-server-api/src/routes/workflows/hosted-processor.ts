@@ -23,6 +23,7 @@ import type { HostedRunServices } from '../../hosted-execution/run-services.js';
 /** Common server runtime policy. Request transport and durable scheduling are
  * callers; neither may invent alternate credentials, datasets or child loaders. */
 export type HostedProcessorInput = {
+  workflowEventSource?: string;
   project: Project;
   datasetProvider: DatasetProvider;
   frozenReferences?: HostedRuntimeInput['frozenReferences'];
@@ -63,7 +64,11 @@ export async function createServingRuntimeOptions(
   return { ...runtime, ...(input.recording ? { onEncodedSubgraphProjectRun: enqueueSubgraphProjectRecording } : {}) };
 }
 export async function createHostedProcessor(input: HostedProcessorInput) {
-  const runtime = await createServingRuntimeOptions(input);
+  const runtime = await createServingRuntimeOptions({
+    ...input,
+    workflowEventSource:
+      input.workflowEventSource ?? (input.executionScope === 'published' ? 'published-endpoint' : 'editor-server'),
+  });
   return createProcessor(input.project, {
     ...runtime,
     returnWhenGraphOutputsReady: input.earlyOutputs ?? false,

@@ -58,6 +58,8 @@ export async function runScheduledGraph(
     throw new Error('Saved project snapshot is incomplete.');
   const recording = draft.record && isWorkflowRecordingEnabled();
   const input: HostedProcessorInput = {
+    workflowEventSource: 'scheduled',
+    definitionKey: resolved.revisionKey,
     project: resolved.project,
     datasetProvider: resolved.datasetProvider,
     projectPath: resolved.sourceProjectPath,

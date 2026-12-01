@@ -3,6 +3,7 @@ import {
   type DatasetProvider,
   type NodeCreateProcessorOptions,
   type SubgraphProjectRun,
+  type WorkflowEventSender,
 } from '@valerypopoff/rivet2-node';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { prepareRuntimeLibrariesForExecution } from '../runtime-libraries/backend.js';
@@ -13,6 +14,7 @@ import { acquireCaptureTurn } from './capture-turn.js';
 import { reportRecordingFailure } from '../routes/workflows/recording-diagnostics.js';
 
 export type HostedRunServices = NodeCreateProcessorOptions & {
+  appendWorkflowEvent?: WorkflowEventSender;
   onEncodedSubgraphProjectRun?: (run: EncodedSubgraphProjectRun) => void | Promise<void>;
 };
 const CHILD_RECORDING_QUEUE_YIELD_MS = 2;
@@ -39,6 +41,7 @@ export class RunServices {
       health: !!runtime.llmProfileHealthStore,
       references: !!runtime.projectReferenceLoader,
       subgraphs: !!runtime.subgraphProjectLoader,
+      ...(runtime.appendWorkflowEvent ? { workflowEvents: true } : {}),
       ...(runtime.storedValueStore ? { storedValues: true } : {}),
       ...(runtime.onSubgraphProjectRun || runtime.onEncodedSubgraphProjectRun
         ? {
@@ -51,6 +54,7 @@ export class RunServices {
         : {}),
     };
     this.#add('runtime.prepare', prepareRuntimeLibrariesForExecution);
+    if (runtime.appendWorkflowEvent) this.#add('events.append', runtime.appendWorkflowEvent);
     this.#add('capture.begin', () => {
       if (!this.#captureOpen) throw new Error('Recording handoff owner is closed.');
       const turn = acquireCaptureTurn();

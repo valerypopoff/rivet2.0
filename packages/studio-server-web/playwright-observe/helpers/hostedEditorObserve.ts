@@ -57,7 +57,7 @@ export async function authenticateIfNeeded(page: Page) {
  * the hosted shell still initializes its configuration and shared evaluation
  * library before it can mount the editor.
  */
-export async function mockHostedEditorBootstrap(page: Page): Promise<void> {
+export async function mockHostedEditorBootstrap(page: Page, options: { workflowEvents?: boolean } = {}): Promise<void> {
   // Isolated editor fixtures have no ambient server credentials. Avoid sending
   // optional provider lookups to a local API (or flooding CI's proxy logs).
   // A scenario can install its own more-specific route after this default.
@@ -79,6 +79,7 @@ export async function mockHostedEditorBootstrap(page: Page): Promise<void> {
         publishedAppsBasePath: '/apps',
         latestAppsBasePath: '/apps-latest',
         webAppsAuthMode: 'ui-gate',
+        workflowEvents: options.workflowEvents,
       },
     });
   });
@@ -102,7 +103,8 @@ export async function mockHostedEditorBootstrap(page: Page): Promise<void> {
   });
 }
 
-export async function waitForDashboardReady(page: Page) {
+/** Most feature fixtures use the full action menu; compact-menu checks opt out. */
+export async function waitForDashboardReady(page: Page, options: { expandActions?: boolean } = {}) {
   await page.locator('.dashboard-app-loading').waitFor({ state: 'hidden', timeout: 180_000 });
   const bootstrapFailure = page.getByRole('heading', { name: 'Rivet could not finish loading', exact: true });
   await page.locator('.workflow-library-panel').or(bootstrapFailure).first().waitFor({
@@ -111,6 +113,10 @@ export async function waitForDashboardReady(page: Page) {
   });
   if (await bootstrapFailure.isVisible()) {
     throw new Error('Rivet frontend bootstrap failed before the dashboard was ready');
+  }
+  if (options.expandActions !== false) {
+    const more = page.getByRole('button', { name: 'Show all actions', exact: true });
+    if (await more.isVisible()) await more.click();
   }
 }
 
