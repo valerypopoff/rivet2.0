@@ -70,6 +70,12 @@ try {
     const modules = `/usr/local/lib/node_modules/${manager}/${manager === 'pnpm' ? 'dist/' : ''}node_modules`;
     const gyp = createRequire(path.join(modules, 'node-gyp/package.json'));
     assert.equal(typeof gyp('./lib/build.js'), 'function', 'Linux native builds must load without Windows globs');
+    if (manager === 'pnpm') {
+      assert.equal(gyp('cross-spawn/package.json').version, '7.1.2');
+      const spawned = gyp('cross-spawn').sync(process.execPath, ['-p', '42'], { encoding: 'utf8' });
+      assert.equal(spawned.status, 0, spawned.stderr);
+      assert.equal(spawned.stdout.trim(), '42');
+    }
     for (const name of ['tinyglobby', 'picomatch'])
       assert.throws(() => gyp.resolve(name), { code: 'MODULE_NOT_FOUND' }, 'Omit the entire unused Windows parser');
     const project = path.join(directory, manager);

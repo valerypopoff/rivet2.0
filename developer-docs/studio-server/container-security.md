@@ -5,6 +5,27 @@ those audits does not certify NGINX, Alpine libraries or binaries copied into a
 container. Build Images now requires `scan-images` before promotion, alongside
 the existing functional, migration and HA gates. Scanning does not deploy anything.
 
+## OpenSSL image floors and janitor WebSocket pin: December 2, 2026
+
+The first migration build's fresh proxy scan found CVE-2026-124709 in
+`libcrypto3` and `libssl3` (`3.5.9-r0`) on both architectures. The pinned Node
+runtime base contains the same vulnerable revisions. All six shipped runtime
+stages now require `libcrypto3>=3.5.9-r2` and `libssl3>=3.5.9-r2`, invalidating
+those cached APK layers. The current Alpine repository supplied `3.5.10-r0`
+in the local pinned-base installation check. Final-image scans remain mandatory.
+
+The janitor installs its one WebSocket dependency outside Yarn. Its inline
+version now matches the audited workspace `ws 8.23.1`. The repository contract
+checks that match and the runtime OpenSSL floors, so a clean Yarn audit cannot
+hide either separate dependency boundary. No scan exemption or deployment
+safeguard was changed.
+
+The same image run found `cross-spawn 7.0.6` inside pnpm's separate global
+installation (CVE-2026-137199). The API image checks that expected original copy
+before replacing it with `7.1.2`; it does not change pnpm or its existing
+source-integrity guards. Final-image verification checks the installed version,
+a real spawned process and the existing offline package-install journey.
+
 ## JavaScript dependency refresh: December 2, 2026
 
 The fresh audit on main blocked staging-migration delivery. The scoped refresh

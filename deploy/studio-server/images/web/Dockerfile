@@ -128,7 +128,8 @@ ENV no_proxy=$no_proxy
 
 # The static server never installs packages at runtime. Do not ship the base
 # image's unused package managers and their separate vulnerable dependency trees.
-RUN rm -rf /usr/local/lib/node_modules/npm /opt/yarn-* && \
+RUN apk add --no-cache 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' && \
+    rm -rf /usr/local/lib/node_modules/npm /opt/yarn-* && \
     rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg && \
     addgroup -g 10001 -S rivet && \
     adduser -u 10001 -S -D -h /home/rivet -G rivet rivet && \
