@@ -18,7 +18,11 @@ import { manageHaKindCluster } from './ha-kind-cluster.mjs';
 import { establishHaRecoveryBaseline } from './lib/ha-release-recovery-probes.mjs';
 import { createStudioServerReleaseManifest } from './lib/studio-server-release-manifest.mjs';
 import { HA_BROWSER_CONTRACT } from './lib/ha-release-evidence.mjs';
-import { materializeHaBaselineChart } from './lib/ha-baseline-chart.mjs';
+import {
+  materializeHaBaselineChart,
+  packageHaBaselineChart,
+  restoreHaBaselineChart,
+} from './lib/ha-baseline-chart.mjs';
 import { readHelmChartIdentity, promoteStudioServerReleaseManifest } from './lib/studio-server-release-manifest.mjs';
 
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url));
@@ -77,6 +81,47 @@ test('mixed HA baseline restores the exact predecessor chart from shallow histor
       '\n',
     ),
     newCommand,
+  );
+  const packet = await packageHaBaselineChart({
+    rootDir: checkout,
+    artifactsDir: path.join(dir, 'package'),
+    manifest: previous,
+  });
+  const offline = await restoreHaBaselineChart({
+    packet: JSON.parse(JSON.stringify(packet)),
+    manifest: previous,
+    artifactsDir: path.join(dir, 'offline'),
+  });
+  assert.equal(
+    (await fs.readFile(path.join(offline, 'templates/workload.yaml'), 'utf8')).replace(/\r\n/g, '\n'),
+    'command: [node, /opt/rivet/backend-supervisor.mjs]\n',
+  );
+  await assert.rejects(
+    restoreHaBaselineChart({
+      packet: {
+        ...packet,
+        files: { ...packet.files, 'templates/workload.yaml': Buffer.from(newCommand).toString('base64') },
+      },
+      manifest: previous,
+      artifactsDir: path.join(dir, 'changed'),
+    }),
+    /does not match release manifest chart/,
+  );
+  await assert.rejects(
+    restoreHaBaselineChart({
+      packet: { formatVersion: 1, files: { '../outside': 'YQ==' } },
+      manifest: previous,
+      artifactsDir: path.join(dir, 'escaped'),
+    }),
+    /Invalid predecessor chart path/,
+  );
+  await assert.rejects(
+    restoreHaBaselineChart({
+      packet: { formatVersion: 1, files: { 'oversized.yaml': Buffer.alloc(512 * 1024 + 1).toString('base64') } },
+      manifest: previous,
+      artifactsDir: path.join(dir, 'oversized'),
+    }),
+    /exceeds transfer bounds/,
   );
   await assert.rejects(
     materializeHaBaselineChart({

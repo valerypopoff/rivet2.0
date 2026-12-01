@@ -1,5 +1,15 @@
 # Automated release qualification
 
+Fresh provider staging installs the predecessor with the chart from that exact
+release, verified against its promoted manifest. The hosted coordinator packages
+at most 512 KiB of regular chart files for the offline actor; no Git credentials
+or production settings enter that packet. The actor verifies the complete chart
+digest before rendering or installing it. An altered or unsafe packet
+fails preparation; direct local drivers materialize the same verified chart from
+their Git checkout. The actual upgrade still uses the candidate chart, including
+its process supervision. Reusing a retained predecessor does not reinstall it;
+sizing continues to install its selected candidate directly.
+
 ## Implementation versus activation
 
 The hosted production command now establishes real recording-storage coordination

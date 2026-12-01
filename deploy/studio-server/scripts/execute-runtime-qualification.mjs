@@ -40,6 +40,7 @@ import { runRecordingTransitionCommand } from './lib/recording-transition-comman
 import { privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
 import { coordinatorKubernetes, prepareStagingActor } from './lib/reusable-staging-coordinator.mjs';
 import { sizingInput } from './lib/resource-sizing.mjs';
+import { packageHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const packet = path.resolve(
@@ -458,6 +459,15 @@ async function main(mode) {
           digest: bundleDigest,
           privateDirectory,
           persist,
+          ...(!operation.sizingRequests
+            ? {
+                predecessorChart: await packageHaBaselineChart({
+                  rootDir: root,
+                  artifactsDir: privateDirectory,
+                  manifest: operation.previous,
+                }),
+              }
+            : {}),
         });
       }
       const result = await executeRuntimeQualification(

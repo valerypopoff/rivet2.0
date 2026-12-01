@@ -36,6 +36,7 @@ import { qualificationExecutionBaseline } from '../lib/ha-release-evidence.mjs';
 import { applyExecutionProfile, assertExecutionProfile } from '../lib/execution-profile.mjs';
 import { transitionRetainedExecutionProfile } from '../lib/retained-execution-profile.mjs';
 import { autoscalerPolicyFromConfig } from '../lib/execution-autoscaler.mjs';
+import { materializeHaBaselineChart, restoreHaBaselineChart } from '../lib/ha-baseline-chart.mjs';
 
 export const root =
   process.env.RIVET_QUALIFICATION_SOURCE_ROOT ?? fileURLToPath(new URL('../../../../', import.meta.url));
@@ -58,6 +59,19 @@ export async function until(label, check, timeoutMs = 1200000) {
 const imageDigest = (manifest) =>
   getStudioServerReleaseManifestDigest(manifest, { requirePromoted: manifest.state === 'promoted' });
 export class ReusableProviderGate extends RuntimeControlLocalGate {
+  async predecessorChart(manifest) {
+    let packet;
+    try {
+      packet = JSON.parse(
+        await fs.readFile(path.join(path.dirname(this.config.artifactsDir), 'predecessor-chart.json'), 'utf8'),
+      );
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return materializeHaBaselineChart({ rootDir: root, artifactsDir: this.config.artifactsDir, manifest });
+    }
+    return restoreHaBaselineChart({ packet, manifest, artifactsDir: this.config.artifactsDir });
+  }
+
   constructor(
     operation,
     settings,

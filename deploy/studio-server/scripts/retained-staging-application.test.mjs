@@ -415,6 +415,11 @@ for (const [bootstrap, profiled] of [
     const gate = {
       config: {},
       values: () => ({}),
+      predecessorChart: async (manifest) => {
+        assert.equal(manifest, gate.currentManifest);
+        calls.push('predecessorChart');
+        return '/fixture/predecessor-chart';
+      },
       prepareRetainedFixture: async () => {
         throw reached;
       },
@@ -446,6 +451,7 @@ for (const [bootstrap, profiled] of [
       (error) => error === reached,
     );
     assert.equal(calls.includes('installDependencies'), bootstrap);
+    assert.equal(calls.includes('predecessorChart'), bootstrap);
     assert.equal(calls.includes('verifyRetainedInstallation'), !bootstrap);
     assert.equal(calls.includes('prepareRetainedExecutionProfile'), !bootstrap && profiled);
     assert.equal((await state.read()).record.workers[0].progress.step, 'owned-fixture-folder');

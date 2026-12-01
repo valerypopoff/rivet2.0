@@ -321,13 +321,21 @@ async function fixture(t, operationOverride = operation) {
 }
 
 test('hosted coordinator crosses real HTTP/WebSocket stdin/EOF boundaries, journals before admission and closes once after cleanup', async (t) => {
-  const f = await fixture(t),
-    actor = await f.prepare();
+  const f = await fixture(t);
+  const predecessorChart = {
+    formatVersion: 1,
+    files: { 'Chart.yaml': Buffer.from('apiVersion: v2\n').toString('base64') },
+  };
+  f.options.predecessorChart = predecessorChart;
+  const actor = await f.prepare();
   assert.equal(f.state.commands[0].payload.kubernetesVersion, 'v1.36.4');
   const installed = f.state.commands.find((c) => c.phase === 'install').payload.files;
   const config = JSON.parse(Buffer.from(installed['kubeconfig.json'].bytes, 'base64'));
   assert.equal(config.users[0].user.tokenFile, '/var/run/secrets/kubernetes.io/serviceaccount/token');
   assert.ok(!JSON.stringify(installed).includes('coordinator-credential'));
+  const chartBytes = Buffer.from(installed['predecessor-chart.json'].bytes, 'base64');
+  assert.deepEqual(JSON.parse(chartBytes), predecessorChart);
+  assert.equal(installed['predecessor-chart.json'].hash, sha(chartBytes));
   assert.deepEqual(await actor.driver.prepare(), { phase: 'prepare' });
   await assert.rejects(actor.driver.prepare(), /Never replay/);
   await actor.close({ cleanupVerified: false });
