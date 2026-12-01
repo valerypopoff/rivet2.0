@@ -169,6 +169,9 @@ The local focused tests passed (117 passed, one existing skip), as did the nativ
 CI-toolchain suite (207 passed, one existing optional skip). The actual installed
 November 27 chart also round-tripped as a 53-file, 299,802-byte packet with the
 original commands preserved. Hosted replacement qualification remains required.
+The first replacement source gate caught two retained-bootstrap test doubles
+that lacked the new chart-selection method. Both bootstrap/profile variants now
+exercise that boundary; reused installations assert it is not called.
 
 The final main recheck `46344724001` exposed a second predecessor-fixture
 assumption after the latest image became the predecessor: its schema Job wrote
