@@ -22,6 +22,7 @@ import { retainedApplicationSettings } from './retained-staging-application.mjs'
 import { executionProfile } from './execution-profile.mjs';
 import { compileExecutionPoolEvidence } from './execution-pool-evidence.mjs';
 import { assertOnlineAdoptionObservations } from './online-editor-adoption-receipt.mjs';
+import { assertStagingTarget } from './staging-target-identity.mjs';
 
 // The hosted workflow reserves another hour for cleanup and 30 minutes for setup.
 export const ACTIONS_QUALIFICATION_MAX_SECONDS = 4 * 60 * 60;
@@ -80,12 +81,24 @@ export function qualificationOperation({
   assert.match(operationId, /^rivet-q-[1-9][0-9]*-[1-9][0-9]*$/);
   assert.equal(approval.enabled, true, 'Automated provider qualification is not enabled');
   assert.match(approval.projectId, /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
-  assert.notEqual(approval.projectId, 'wartime-storyteller', 'Production cannot be a qualification project');
   assert.match(approval.projectNumber, /^[1-9][0-9]{5,20}$/);
   assert.ok(Number.isFinite(approval.maxUsd) && approval.maxUsd > 0);
   assert.ok(Number.isSafeInteger(approval.maxSeconds) && approval.maxSeconds > 0 && approval.maxSeconds <= 86400);
   assert.match(approval.driverBundleSha256, /^[a-f0-9]{64}$/);
   const staging = approval.staging;
+  assertStagingTarget({ ...staging, projectId: approval.projectId, retainedApplication: approval.retainedApplication });
+  if (staging.productionExclusion) {
+    assert.equal(
+      staging.productionExclusion.clusterUid,
+      installed.clusterUid,
+      'Production cluster changed after preparation',
+    );
+    assert.equal(
+      staging.productionExclusion.namespaceUid,
+      installed.namespaceUid,
+      'Production namespace changed after preparation',
+    );
+  }
   assert.equal(staging.mode, 'reusable-cluster');
   nonempty(staging.clusterUid);
   nonempty(staging.gatewayUid);

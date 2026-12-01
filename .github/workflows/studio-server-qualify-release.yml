@@ -15,6 +15,10 @@ on:
         description: Deploy after qualification and publication using the protected production environment.
         type: boolean
         default: true
+      qualification_only:
+        description: 'Run normal staging qualification and cleanup without publishing or deploying. Requires deploy_production=false.'
+        type: boolean
+        default: false
       sizing_requests:
         description: 'Optional sizing-only web/proxy CPU and memory request JSON. Requires deploy_production=false; no qualification publication. Values must be compatible with GKE placement.'
         type: string
@@ -41,6 +45,14 @@ permissions:
   contents: read
   packages: write
 
+env:
+  RIVET_QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+  RIVET_QUALIFICATION_DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+  QUALIFIED_PUBLICATION_RUN_ID: ${{ inputs.qualified_publication_run_id }}
+  QUALIFIED_PREFLIGHT_ONLY: ${{ inputs.production_preflight_only }}
+  RECOVERED_OPERATION_URI: ${{ inputs.recovered_operation_uri }}
+  RECOVERED_OPERATION_SHA256: ${{ inputs.recovered_operation_sha256 }}
+
 # One approved provider operation at a time; never cancel its cleanup for a push.
 concurrency:
   group: rivet-release-${{ github.repository }}
@@ -49,7 +61,7 @@ concurrency:
 jobs:
   built:
     name: Built — validate immutable inputs
-    if: ${{ inputs.qualified_publication_run_id == '' }}
+    if: ${{ inputs.qualified_publication_run_id == '' || inputs.qualification_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -84,6 +96,8 @@ jobs:
           node-version: 24
       - name: Install pinned workspace dependencies
         run: corepack yarn install --immutable
+      - name: Validate qualification-only mode before cloud access
+        run: corepack yarn node deploy/studio-server/scripts/execute-runtime-qualification.mjs validate-mode
       - name: Refuse disabled automation or invalid run identifiers
         run: corepack yarn node deploy/studio-server/scripts/execute-runtime-qualification.mjs validate-run-id
       - name: Verify exact successful main image build
@@ -222,7 +236,7 @@ jobs:
 
   publish:
     name: Publish qualified exact release
-    if: ${{ inputs.qualified_publication_run_id == '' && inputs.sizing_requests == '' }}
+    if: ${{ !inputs.qualification_only && inputs.qualified_publication_run_id == '' && inputs.sizing_requests == '' }}
     needs: qualified
     uses: ./.github/workflows/studio-server-runtime-qualification.yml
     with:
@@ -232,7 +246,7 @@ jobs:
 
   deploy:
     name: Deploy — live checks, rolling update and acceptance
-    if: ${{ !cancelled() && ((inputs.qualified_publication_run_id != '' && needs.qualified.result == 'skipped' && needs.publish.result == 'skipped') || (inputs.qualified_publication_run_id == '' && inputs.deploy_production && inputs.sizing_requests == '' && needs.qualified.result == 'success' && needs.publish.result == 'success')) }}
+    if: ${{ !cancelled() && !inputs.qualification_only && ((inputs.qualified_publication_run_id != '' && needs.qualified.result == 'skipped' && needs.publish.result == 'skipped') || (inputs.qualified_publication_run_id == '' && inputs.deploy_production && inputs.sizing_requests == '' && needs.qualified.result == 'success' && needs.publish.result == 'success')) }}
     needs: [qualified, publish]
     runs-on: ubuntu-latest
     environment: rivet-production
