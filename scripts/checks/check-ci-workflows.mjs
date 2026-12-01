@@ -1127,6 +1127,19 @@ for (const service of ['api', 'executor', 'web', 'proxy', 'janitor', 'qualificat
 }
 const apiDependencies = createRequire(path.join(rootDir, 'packages/studio-server-api/package.json'));
 const expectedJanitorWs = apiDependencies('ws/package.json').version;
+const expectedPnpmSpawn = '7.1.2';
+assert.ok(
+  read('deploy/studio-server/images/api/Dockerfile').includes(
+    `--save-exact undici@6.29.1 cross-spawn@${expectedPnpmSpawn}`,
+  ),
+  'Global pnpm must receive the audited cross-spawn version',
+);
+assert.ok(
+  read('deploy/studio-server/images/api/Dockerfile').includes(
+    'mv /tmp/rivet-npm-security/node_modules/cross-spawn /usr/local/lib/node_modules/pnpm/dist/node_modules/cross-spawn',
+  ),
+  'The separate pnpm dependency copy must be updated',
+);
 assert.ok(
   read('deploy/studio-server/images/janitor/Dockerfile').includes(`--save-exact ws@${expectedJanitorWs}`),
   'Janitor inline ws installation must match the audited workspace resolution',

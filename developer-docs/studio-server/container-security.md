@@ -20,6 +20,12 @@ checks that match and the runtime OpenSSL floors, so a clean Yarn audit cannot
 hide either separate dependency boundary. No scan exemption or deployment
 safeguard was changed.
 
+The same image run found `cross-spawn 7.0.6` inside pnpm's separate global
+installation (CVE-2026-137199). The API image checks that expected original copy
+before replacing it with `7.1.2`; it does not change pnpm or its existing
+source-integrity guards. Final-image verification checks the installed version,
+a real spawned process and the existing offline package-install journey.
+
 ## JavaScript dependency refresh: December 2, 2026
 
 The fresh audit on main blocked staging-migration delivery. The scoped refresh
