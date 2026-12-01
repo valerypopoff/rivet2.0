@@ -1,8 +1,15 @@
 # Workflow events: final run result and run time
 
-Status: **implemented; completion-write cancellation/deadline gap fixed; performance gate open**, 2 December 2026.
-Source baseline: `e27de8993`, including the existing uncommitted Workflow events
-UI changes. This revision supersedes the original proposal in this file.
+Status: **implemented; qualification closed with user-accepted latency deviation**, 2 December 2026.
+Implementation baseline: `e27de8993`. The final runtime was qualified at
+`7b77c26aa`; the scope and recorded deviations below supersede the original proposal.
+
+The user explicitly accepted the larger comparison's observed added latency:
+1.50 ms median, 1.65 ms p95 and 21.82 ms p99. This closes this feature's
+qualification gate for candidate `7b77c26aa`. The strict automated 1/3/3-ms
+result remains failed; raw measurements and general harness limits are unchanged.
+See the final acceptance record below. Earlier open-gate statements are the
+historical assessments before this acceptance.
 
 ## Scope and decisions
 
@@ -451,15 +458,15 @@ or performance run is authorized by writing this plan.
 - [x] Characterized graph classification, exact timing and abort-to-settlement.
 - [x] One canonical snapshot reaches Run Activity and every Server adapter.
 - [x] Existing append SQL/receipts/metadata remain unchanged.
-- [x] Bounded completion work cannot delay worker release or break the workflow (unit and PostgreSQL adapter checks; loaded Linux shutdown remains part of release qualification).
+- [x] Bounded completion work cannot delay worker release or break the workflow (unit and PostgreSQL adapter checks; loaded Linux blocked-completion and shutdown checks passed on 2 December).
 - [x] All typed query/column/saved-query/CSV paths handle known and unknown values.
 - [x] Outcome values remain coherent during pagination/export.
 - [x] Migration, mixed peers, safe cleanup and supervised restore verified.
-- [ ] No-event and shared-database performance gates passed with recorded evidence.
+- [x] Performance qualification closed: no-event, one-event, query-pressure and outage checks passed; the user accepted the measured ten-event latency deviation on 2 December.
 - [x] Developer/user docs explain root scope, milliseconds, event counts, fresh
       queries, historical limits and operationally unresolved metadata.
 
-Implementation is complete. The original working-tree UI work is preserved.
+Implementation is complete. The previously completed Workflow events UI is preserved.
 Fresh verification passed all 12 browser cases with the real PostgreSQL fixture,
 including migration rollback/retry, concurrent startup, immutable events, active
 transaction outcome views, logical-restore identity, retention, saved queries and
@@ -735,3 +742,184 @@ passing correctness, package-build and headless browser receipts above are
 retained for their unchanged inputs; no application behavior changed during
 commit preparation. The performance and loaded Linux failure/shutdown gates
 remain open. No benchmark, runner provisioning, push or deployment was run.
+
+### Controlled GCP qualification - 2 December 2026
+
+The user authorized one temporary GCP qualification within USD 5 and three
+hours. The candidate is commit `7b77c26aa77c3a7e39a11e33a997c55a727446e9`, image
+`sha256:ee6854a4e35ae6120f9ed1f7501196ec3c6634c8368ee7080b65858de9ee0638`;
+the baseline remains `e27de8993` and its recorded immutable image above.
+
+The isolated `n2-standard-8` host in `us-central1-a` had no service account or
+swap. Application containers retained 2 CPU / 4 GiB, PostgreSQL 2 CPU / 1 GiB and
+the load client 1 CPU / 1 GiB. It used synthetic data and had a provider-side
+automatic deletion deadline before the authorized three-hour limit. This is a
+comparison of the packaged supervisor/session/store through the harness HTTP
+endpoint, not a GKE ingress or complete production-route acceptance test.
+
+The initial host Node 18 setup exited before measurements. It was preserved and
+cleaned up; subsequent work uses checksum-verified Node 24.22.1, matching the
+application image. No application timeout or safety window was changed.
+
+The initial three-round control completed all 18,000 measured requests without
+errors. Zero/one-event timing was stable, but one ten-event p99 difference was
+-18.804 ms. A control must reject large differences in either direction: the
+old one-sided comparison could incorrectly accept a large apparent improvement.
+The harness now checks absolute differences for same-target controls while
+retaining the one-sided incremental budget for baseline/candidate comparisons.
+Its `--self-test` covers both directions, the exact threshold, bounded sample
+sizes and rejection of invalid outage modes before Docker fixture creation.
+
+A bounded `--count` option (1,000–4,000; default unchanged) supports a focused
+larger control for ten-event runs. The rate, resource limits, request deadlines
+and observation windows remain unchanged. Evidence is retained under
+`artifacts/workflow-event-run-outcomes/gcp-20261202/`.
+
+The first 5,000-request follow-up exceeded the harness's existing 240-second
+Docker-command deadline before completing a pair. Its evidence is retained;
+that deadline was not enlarged. The count/rate validation now reserves 35
+seconds of setup headroom within that bound and rejects oversized combinations
+before creating fixtures. The corrected follow-up used 4,000 requests at 20/s.
+
+That same-code follow-up still differed at p99 by **+8.739 ms** (28.223 versus
+36.962 ms), with zero request failures. Further ten-event repetitions were
+stopped after the completed pair; the subsequent in-progress synthetic load
+was stopped and its fixture cleaned up. This does not establish a regression
+in the new feature, but it cannot establish the 3-ms incremental limit either.
+The original control's raw `passed: true` predates the symmetric-control fix;
+the retained analysis correctly marks its timing stability as failed.
+
+The candidate comparison for the stable families completed three pairs each,
+1,000 measured requests per member at 50 requests/second, with the offered rate
+sustained and all 1/3/3-ms incremental budgets met:
+
+| Workload | Largest observed added p99 |
+| --- | --- |
+| No events | +0.061 ms |
+| One event per run | +0.362 ms |
+| No-event runs during outcome-query pressure | +0.255 ms |
+
+These are observed differences, not statistical upper confidence bounds.
+All 18,000 measured requests in those comparisons succeeded. All 6,568 expected
+candidate events and 3,400 eligible root completions were present. A separate
+shutdown acknowledgement was also verified after shutdown. Completion visibility
+lag was about 32/52/100 ms at p50/p95/p99; endpoint delivery does not await it.
+
+Loaded reliability checks also passed: a 32-request, 100-events-per-run burst
+had no failures; the admission-ceiling test returned only expected HTTP 429s;
+blocked completion SQL did not retain foreground work; and shutdown during a
+blocked write exited successfully in 4.244 seconds without OOM. The small
+100-event burst's median increased by 16.683 ms in this observation. It is a
+capacity/reliability check, not a statistically qualified latency comparison.
+Complete PostgreSQL outage was not exercised by this GCP harness.
+
+Both pools returned to one ready worker after the unchanged 35-second
+observation. Sampled candidate cgroup memory peaked at about 1.38 GiB and settled
+at 311 MiB, within the unchanged 4-GiB bound; these are sampled values, not a
+kernel high-water measurement. No application implementation, timeout,
+concurrency setting, Kubernetes resource request or scaling policy changed.
+
+**The full performance gate remains open.** The stable subset and exercised
+failure/shutdown checks passed; the actual ten-event baseline/candidate
+comparison and complete database-outage coverage remain outstanding. Normal
+exact-image staging and production preflight also remain separate release gates.
+
+On 2 December the user explicitly accepted the **8.74-ms p99 variation between
+identical baseline code**. Further investigation or repetition solely to reduce
+that control variation is not required. Record this as an accepted measurement
+limitation, preserving the original raw results. The acceptance applies to the
+observed baseline variation; it does not supply the missing ten-event candidate
+measurement, change the configured runtime safeguards, or close the untested
+database-outage check. The general harness defaults remain unchanged.
+
+The VM and its auto-delete boot disk were removed and independently verified
+absent at 01:11:52 Tbilisi on 2 December. The VM existed for about 52 minutes;
+the provisional cloud-cost estimate is approximately USD 0.40, below the USD 5
+limit, not a finalized billing statement. Temporary local SSH keys and bulky
+source/image transfer files were deleted. Reports, resource observations,
+checksums and cleanup receipts remain in the ignored evidence directory. No
+production resources, data or credentials were used, and no deployment ran.
+
+### Targeted ten-event and outage follow-up - 2 December 2026
+
+The user authorized the two remaining checks within the original USD 5 / three-hour
+budget. A second temporary VM reuses the same immutable baseline/candidate images,
+resource limits, worker policy and timeouts. The earlier accepted same-code noise
+is not being re-investigated.
+
+The complete-database-outage check passed. PostgreSQL is stopped after the first
+event in a recorded Subgraph run is acknowledged. Its later event returns a
+visible logging failure while the graph remains successful. New recorded and
+no-event runs also succeed while the test database is down. After the unchanged
+35-second observation, there is one ready worker, no retained execution/service
+operations, and no active, queued or byte-accounted event writes. Restoring the
+same database resumes event/completion persistence; failed events are not replayed.
+A second outage during shutdown exits cleanly in 0.588 seconds, and all previously
+acknowledged events remain stored. These are preloaded synthetic workflows; this
+does not claim that operations requiring unavailable project/database data can run.
+
+The harness's administrative PostgreSQL pool observes expected idle-disconnect
+errors during this fault injection, as the application pool already does. This
+keeps a fixture-only EventEmitter error from killing the test process. Application
+code is unchanged. The outage case is opt-in through `--outage=1 --bursts=0` in
+the existing qualification script.
+
+The first three ten-event pairs, 1,000 measured requests per member at 20/s, had
+no request failures and retained all 33,000 candidate events and 3,300 completions.
+They did not meet the timing gate:
+
+| Pair | Added p50 | Added p95 | Added p99 |
+| --- | --- | --- | --- |
+| 1 | +1.058 ms | +1.366 ms | +0.674 ms |
+| 2 | -0.942 ms | +4.843 ms | +28.990 ms |
+| 3 | +0.991 ms | +3.484 ms | +9.490 ms |
+
+No OOM or PostgreSQL CPU throttling was observed; both API containers had some
+CPU throttling. Those observations do not establish the cause of the tail spikes.
+One bounded larger confirmation used 4,000 requests per member, the same three
+pairs and offered rate, and no repeated outage or previously passed workload
+families. All 24,000 measured requests succeeded; all 123,000 candidate events
+and 12,300 completions were present. Both pools returned to one ready worker.
+The unchanged 1/3/3-ms incremental limits were still not met:
+
+| Pair | Added p50 | Added p95 | Added p99 |
+| --- | --- | --- | --- |
+| 1 | +0.212 ms | -0.595 ms | -2.051 ms |
+| 2 | +0.332 ms | +1.363 ms | +21.825 ms |
+| 3 | +1.504 ms | +1.649 ms | +6.429 ms |
+
+A separate, explicitly diagnostic-only pair enabled the runtime's existing
+phase timings. It did not reproduce the large difference: added p99 was
+1.569 ms. Its slow runs spent much of their time in event-append round trips
+on both versions. This does not isolate database I/O, IPC scheduling or another
+cause, and the instrumented result is not substituted for failed qualification.
+No safe application fix was established; production code remains unchanged.
+
+At the end of the follow-up, measured ten-event latency remained the blocker;
+complete outage, recovery and shutdown checks had passed. The subsequent user
+acceptance below closes that blocker. Further event-append investigation is
+optional improvement work, not required to finish this qualification. Raw reports,
+exact harnesses and resource observations are under
+`artifacts/workflow-event-run-outcomes/gcp-20261202-followup/`. The initial failed
+comparisons remain part of that evidence; no latency ceiling was relaxed.
+
+The follow-up VM and boot disk were independently verified absent at 02:02:55
+Tbilisi on 2 December. Both cloud runs together are estimated at USD 0.71, not a
+final billing statement. Temporary SSH keys and large local transfer files were
+removed. Completion of cloud cleanup was within the original three-hour limit.
+
+### Final user acceptance - 2 December 2026
+
+After reviewing the larger comparison, the user explicitly accepted the observed
+worst added latency of **1.50 ms median, 1.65 ms p95 and 21.82 ms p99**. The
+performance gate is therefore **closed by acceptance of this measured deviation**,
+not by claiming compliance with the original 1/3/3-ms limits.
+
+This acceptance applies to candidate commit
+`7b77c26aa77c3a7e39a11e33a997c55a727446e9`, image
+`sha256:ee6854a4e35ae6120f9ed1f7501196ec3c6634c8368ee7080b65858de9ee0638`,
+against baseline `e27de8993`. It does not set a new general latency budget.
+Raw failed timing reports, passing correctness/outage evidence and cleanup
+receipts remain unchanged. No more performance work is required for this feature
+qualification. Normal release, migration and deployment preflight gates remain
+separate; this acceptance did not deploy anything.

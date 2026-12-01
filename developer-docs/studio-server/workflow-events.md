@@ -415,8 +415,28 @@ completion as an observational event, not another resource-settlement command.
 
 The run-result/time implementation has passed its focused correctness checks,
 including the full 12-case browser suite with PostgreSQL and the non-superuser
-schema-25 release gate. Production latency qualification remains explicitly open
-by request. The local same-image control exceeded the 3-ms tail budget without a
-code change, so those timings are not evidence of either performance acceptance
-or a confirmed regression. See the [run-result plan](./workflow-event-run-outcomes-plan.md)
-for the retained receipts and the clean-Linux validation still required.
+schema-25 release gate. The 2 December GCP study passed the three-pair no-event,
+one-event and outcome-query-pressure comparisons within the 1/3/3-ms incremental
+budgets. Acknowledged event/completion counts, blocked-completion release and
+shutdown checks also passed within the unchanged resource and timeout limits.
+
+The user accepted the observed 8.74-ms same-code p99 variation on 2 December;
+further control-noise investigation is not required. The follow-up completed
+the actual ten-event comparison and complete database-outage checks. Outage,
+recovery, recording capture, acknowledged-event preservation and shutdown passed.
+The larger ten-event comparison retained all expected data but exceeded the
+unchanged limits: one pair added 1.504 ms at the median and two added 21.825 ms
+and 6.429 ms at p99. The user subsequently accepted the larger comparison's
+worst observed added latency: **1.50 ms median, 1.65 ms p95 and 21.82 ms p99**.
+The feature qualification gate is **closed with that accepted deviation** for
+candidate `7b77c26aa`. The strict timing reports remain failed, and the general
+1/3/3-ms harness limits are unchanged.
+
+A short instrumented diagnostic did not reproduce the large difference and
+did not establish a safe application fix. It is not a passing qualification
+receipt. The small 100-event burst also remains a reliability observation, not
+a statistically qualified latency claim. Both temporary VMs and their disks
+were deleted. See the [run-result plan](./workflow-event-run-outcomes-plan.md)
+for exact scope, retained receipts and acceptance details. Further timing
+investigation is optional and is not a blocker for this qualification. Normal
+release and deployment checks remain separate.

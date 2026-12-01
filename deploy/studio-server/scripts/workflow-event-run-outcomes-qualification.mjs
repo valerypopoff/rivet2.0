@@ -13,6 +13,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const argument = (name, fallback) =>
   process.argv.find((value) => value.startsWith(`${name}=`))?.slice(name.length + 1) ?? fallback;
+const withinLatencyBudget = (baseline, candidate, budget, control) =>
+  (control ? Math.abs(candidate - baseline) : candidate - baseline) <= budget;
+const dockerCommandTimeoutMs = 240000;
+const validMeasurement = (count, rates) =>
+  Number.isInteger(count) &&
+  count >= 1000 &&
+  count <= 4000 &&
+  rates.every(
+    (rate) => Number.isFinite(rate) && rate > 0 && ((count + 100) / rate) * 1000 + 35000 <= dockerCommandTimeoutMs,
+  );
 const runtime = '/app/packages/studio-server-api/dist/studio-server-api/src';
 const loadModule = (name) => import(pathToFileURL(`${runtime}/${name}.js`).href);
 const percentiles = (samples) => {
@@ -40,6 +50,10 @@ async function serve() {
     statement_timeout: 5000,
     query_timeout: 6000,
   });
+  let fixtureIdleDisconnects = 0;
+  // The fixture's administrative pool is not the application's managed pool.
+  // Keep its expected idle disconnects from terminating the outage exercise.
+  pool.on('error', () => fixtureIdleDisconnects++);
   if (name === 'candidate') {
     await (await loadModule('routes/workflows/managed/schema-migrations')).migrateManagedWorkflowSchema(pool);
     for (let first = 1; first <= 100000; first += 10000) {
@@ -75,6 +89,22 @@ async function serve() {
   const store = events.getWorkflowEventStore();
   const supervisor = new HostedExecutionSupervisor({ size: 16 });
   const projects = new Map([0, 1, 10, 100].map((n) => [n, graph(n, n > 0)]));
+  const outageProject = graph(2, true);
+  const outageGraph = outageProject.graphs.main;
+  const outageEvents = outageGraph.nodes.filter((node) => node.type === 'recordWorkflowEvent');
+  const outageEdge = outageGraph.connections.find((edge) => edge.inputNodeId === outageEvents[1].id);
+  const outagePause = sdk.DelayNodeImpl.create();
+  outagePause.data.delay = 5000;
+  outageGraph.nodes.push(outagePause);
+  outageGraph.connections = outageGraph.connections.flatMap((edge) =>
+    edge === outageEdge
+      ? [
+          { ...edge, inputNodeId: outagePause.id, inputId: 'input1' },
+          { ...edge, outputNodeId: outagePause.id, outputId: 'output1' },
+        ]
+      : [edge],
+  );
+  projects.set(2, outageProject);
   const warmProject = graph(0, false);
   const warmGraph = warmProject.graphs[warmProject.metadata.mainGraphId];
   const original = warmGraph.connections[0];
@@ -87,6 +117,7 @@ async function serve() {
   ];
   projects.set(-1, warmProject);
   const active = new Set();
+  const outageRuns = [];
   let sequence = 0,
     errors = 0,
     expectedEvents = 0,
@@ -124,6 +155,15 @@ async function serve() {
     if (url.pathname === '/ready') return send({ ready: true, role: name });
     if (url.pathname === '/runtime')
       return send({ active: active.size, pool: supervisor.stats, completions: store.completions?.active ?? 0 });
+    if (url.pathname === '/outage-state')
+      return send({
+        runs: outageRuns,
+        active: active.size,
+        pool: supervisor.stats,
+        writes: { active: store.writes.active, waiting: store.writes.waiting.length, bytes: store.writes.bytes },
+        completions: store.completions?.active ?? 0,
+        fixtureIdleDisconnects,
+      });
     if (url.pathname === '/hold-completions')
       return void (async () => {
         assert.equal(name, 'candidate');
@@ -232,6 +272,11 @@ async function serve() {
       res.statusCode = 400;
       return res.end();
     }
+    const observation = url.searchParams.get('outage') === '1' ? { acknowledgements: [], settled: false } : undefined;
+    if (observation) {
+      assert.ok(outageRuns.length < 8);
+      outageRuns.push(observation);
+    }
     const service = events.createServerWorkflowEventService(`qualification-${name}`, {}, true);
     let reservation;
     try {
@@ -268,12 +313,15 @@ async function serve() {
           appendWorkflowEvent: async (...args) => {
             const start = performance.now();
             try {
-              return await service.append(...args);
+              const result = await service.append(...args);
+              observation?.acknowledgements.push({ recorded: result.error === null, error: result.error?.code });
+              return result;
             } finally {
               appendTimes.push(performance.now() - start);
             }
           },
           onRootRunCompleted: (completion) => {
+            if (observation) observation.completion = completion;
             if (n > 0) completions.set(completion.execution.rootRunId, Date.now());
             service.complete?.(completion);
           },
@@ -286,6 +334,7 @@ async function serve() {
           res.end(message.json ?? '{}');
         },
       });
+      if (observation) observation.recordingCaptured = Boolean(outcome.encodedRecording?.serialized);
       if (outcome.encodedRecording) recordingMemory.discard(outcome.encodedRecording);
       if (outcome.failure) throw outcome.failure.error;
       if (!res.writableEnded) res.end('{}');
@@ -301,6 +350,7 @@ async function serve() {
         reservation.dispose();
         if (foregroundAt !== undefined) releaseTimes.push(performance.now() - foregroundAt);
         active.delete(work);
+        if (observation) observation.settled = true;
       });
     active.add(work);
   });
@@ -402,12 +452,22 @@ async function run() {
   const heavyRate = Number(argument('--heavy-rate', '20'));
   const cases = argument('--cases', '0,1,10').split(',').map(Number);
   const pairCount = Number(argument('--pairs', '3'));
+  const measurementCount = Number(argument('--count', '1000'));
   const pressurePairs = Number(argument('--pressure', '3'));
   const includeBursts = argument('--bursts', '1') !== '0';
+  const includeOutage = argument('--outage', '0') === '1';
   const sameTargetControl = argument('--same-target-control', '0') === '1';
   assert.ok(cases.length && cases.every((n) => [0, 1, 10].includes(n)));
   assert.ok(Number.isInteger(pairCount) && pairCount >= 1 && pairCount <= 3);
+  assert.ok(
+    validMeasurement(measurementCount, [normalRate, heavyRate]),
+    'Measurement does not fit the existing Docker-command deadline.',
+  );
   assert.ok(Number.isInteger(pressurePairs) && pressurePairs >= 0 && pressurePairs <= 3);
+  assert.ok(
+    !includeOutage || (!includeBursts && !sameTargetControl),
+    'Outage requires --bursts=0 and a candidate comparison.',
+  );
   const reportPath = argument(
     '--report',
     path.join(root, 'artifacts/workflow-event-run-outcomes/linux-qualification.json'),
@@ -422,7 +482,7 @@ async function run() {
   const docker = (...args) =>
     execFileSync('docker', [...(process.platform === 'win32' ? ['--context', 'desktop-linux'] : []), ...args], {
       encoding: 'utf8',
-      timeout: 240000,
+      timeout: dockerCommandTimeoutMs,
       maxBuffer: 32 * 1024 * 1024,
     }).trim();
   const containerLogs = (name) => {
@@ -450,8 +510,10 @@ async function run() {
     heavyRate,
     cases,
     pairCount,
+    measurementCount,
     pressurePairs,
     includeBursts,
+    includeOutage,
     sameTargetControl,
     images: {},
     envelope:
@@ -539,7 +601,13 @@ async function run() {
       }
       servers[role] = { name, host };
     }
-    const request = (role, events, count = 1000, parallel = 4, rate = events >= 10 ? heavyRate : normalRate) =>
+    const request = (
+      role,
+      events,
+      count = measurementCount,
+      parallel = 4,
+      rate = events >= 10 ? heavyRate : normalRate,
+    ) =>
       JSON.parse(
         docker(
           'run',
@@ -644,6 +712,125 @@ async function run() {
       );
       assert.equal(recorded, report.stats.candidate.events + 1, 'Shutdown must preserve the acknowledged event');
     }
+    if (includeOutage) {
+      const host = servers.candidate.host;
+      const state = async () => (await get(`${host}/outage-state`)).json();
+      const waitFor = async (predicate, message, timeout = 10000) => {
+        const deadline = Date.now() + timeout;
+        for (;;) {
+          const current = await state();
+          if (predicate(current)) return current;
+          assert.ok(Date.now() < deadline, message);
+          await delay(50);
+        }
+      };
+      const invoke = (events) =>
+        get(`${host}/run?events=${events}&outage=1`).then(async (response) => ({
+          status: response.status,
+          body: await response.text(),
+        }));
+      const begin = () => {
+        const pending = invoke(2);
+        // The handler is attached immediately even while Docker blocks this driver.
+        pending.catch(() => {});
+        return pending;
+      };
+      const restartDatabase = async () => {
+        docker('start', db);
+        const deadline = Date.now() + 30000;
+        for (;;) {
+          try {
+            docker('exec', db, 'pg_isready', '-U', 'postgres');
+            return;
+          } catch {
+            assert.ok(Date.now() < deadline, 'Test database did not recover.');
+            await delay(100);
+          }
+        }
+      };
+      const assertRun = (run, recorded) => {
+        assert.equal(run.settled, true);
+        assert.equal(run.completion.status, 'succeeded');
+        assert.deepEqual(
+          run.acknowledgements.map((ack) => ack.recorded),
+          recorded,
+        );
+        if (recorded.length) assert.equal(run.recordingCaptured, true);
+      };
+      const outage = (report.outage = { before: report.stats.candidate });
+      write();
+      const interrupted = begin();
+      await waitFor((s) => s.runs[0]?.acknowledgements[0]?.recorded, 'First outage event was not acknowledged.');
+      docker('stop', '--time', '5', db);
+      assert.equal(JSON.parse(docker('inspect', '--format', '{{json .State}}', db)).Running, false);
+      outage.interrupted = await interrupted;
+      assert.equal(outage.interrupted.status, 200);
+      await waitFor((s) => s.runs[0]?.settled, 'Interrupted workflow did not release.');
+      outage.whileUnavailable = await invoke(1);
+      outage.withoutEvents = await invoke(0);
+      assert.equal(outage.whileUnavailable.status, 200);
+      assert.equal(outage.withoutEvents.status, 200);
+      // Keep the real completion retry lifetime and surplus-worker grace unchanged.
+      await delay(35000);
+      outage.unavailableState = await state();
+      assertRun(outage.unavailableState.runs[0], [true, false]);
+      assertRun(outage.unavailableState.runs[1], [false]);
+      assertRun(outage.unavailableState.runs[2], []);
+      assert.equal(outage.unavailableState.active, 0);
+      assert.equal(outage.unavailableState.pool.leased, 0);
+      assert.equal(outage.unavailableState.pool.acceptedOperations, 0);
+      assert.equal(outage.unavailableState.pool.workers, 1);
+      assert.equal(outage.unavailableState.writes.active, 0);
+      assert.equal(outage.unavailableState.writes.waiting, 0);
+      assert.equal(outage.unavailableState.writes.bytes, 0);
+      assert.equal(outage.unavailableState.completions, 0);
+      write();
+      await restartDatabase();
+      outage.recovered = await invoke(1);
+      assert.equal(outage.recovered.status, 200);
+      await waitFor((s) => s.runs[3]?.settled, 'Recovery workflow did not settle.');
+      const recoveredDeadline = Date.now() + 30000;
+      for (;;) {
+        outage.recoveredStats = await (await get(`${host}/stats`)).json();
+        if (outage.recoveredStats.roots === outage.before.roots + 1) break;
+        assert.ok(Date.now() < recoveredDeadline, 'Recovery completion was not persisted.');
+        await delay(100);
+      }
+      assert.equal(outage.recoveredStats.events, outage.before.events + 2, 'Failed event writes were replayed.');
+      assertRun((await state()).runs[3], [true]);
+      const atShutdown = begin();
+      await waitFor((s) => s.runs[4]?.acknowledgements[0]?.recorded, 'Shutdown event was not acknowledged.');
+      docker('stop', '--time', '5', db);
+      assert.equal((await atShutdown).status, 200);
+      outage.beforeShutdown = await waitFor((s) => s.runs[4]?.settled, 'Shutdown workflow did not settle.');
+      assertRun(outage.beforeShutdown.runs[4], [true, false]);
+      const shutdownStarted = performance.now();
+      docker('stop', '--time', '30', servers.candidate.name);
+      outage.shutdown = {
+        elapsedMs: performance.now() - shutdownStarted,
+        state: JSON.parse(docker('inspect', '--format', '{{json .State}}', servers.candidate.name)),
+      };
+      assert.equal(outage.shutdown.state.ExitCode, 0);
+      assert.equal(outage.shutdown.state.OOMKilled, false);
+      assert.ok(outage.shutdown.elapsedMs < 30000);
+      await restartDatabase();
+      outage.finalEvents = Number(
+        docker(
+          'exec',
+          db,
+          'psql',
+          '-U',
+          'postgres',
+          '-d',
+          'outcomes',
+          '-Atc',
+          "SELECT count(*) FROM workflow_events WHERE source='qualification-candidate'",
+        ),
+      );
+      assert.equal(outage.finalEvents, outage.before.events + 3, 'Acknowledged outage events were not retained.');
+      outage.passed = true;
+      write();
+    }
     report.finishedAt = new Date().toISOString();
     report.latencyBreaches = [];
     for (const [kind, rows] of [
@@ -657,7 +844,7 @@ async function run() {
           ['p99', 3],
         ]) {
           const delta = row.candidate[metric] - row.baseline[metric];
-          if (delta > budget)
+          if (!withinLatencyBudget(row.baseline[metric], row.candidate[metric], budget, sameTargetControl))
             report.latencyBreaches.push({ kind, pair: row.pair, events: row.events ?? 0, metric, delta, budget });
         }
     report.offeredRateSustained = [...report.pairs, ...report.pressure].every((row) =>
@@ -665,14 +852,10 @@ async function run() {
     );
     report.passed =
       report.offeredRateSustained &&
-      report.pairs.every(
-        ({ baseline: b, candidate: c }) =>
-          !b.failures && !c.failures && c.p50 - b.p50 <= 1 && c.p95 - b.p95 <= 3 && c.p99 - b.p99 <= 3,
-      ) &&
-      report.pressure.every(
-        ({ baseline: b, candidate: c }) =>
-          !c.failures && c.p50 - b.p50 <= 1 && c.p95 - b.p95 <= 3 && c.p99 - b.p99 <= 3,
-      ) &&
+      !report.latencyBreaches.length &&
+      report.pairs.every(({ baseline: b, candidate: c }) => !b.failures && !c.failures) &&
+      report.pressure.every(({ baseline: b, candidate: c }) => !b.failures && !c.failures) &&
+      (!includeOutage || report.outage?.passed === true) &&
       Object.values(report.stats).every((s) => !s.errors && !s.queryErrors && s.events === s.expectedEvents) &&
       report.bursts.every((s) => !s.hundredEvents.failures && s.ceiling.failures === s.ceiling.overloaded) &&
       report.stats.candidate.roots === report.stats.candidate.expectedRoots;
@@ -702,6 +885,27 @@ async function run() {
   }
 }
 
-if (process.argv[2] === 'serve') await serve();
+if (process.argv.includes('--self-test')) {
+  assert.equal(validMeasurement(4000, [50, 20]), true);
+  assert.equal(validMeasurement(5000, [50, 20]), false);
+  assert.equal(validMeasurement(4000, [50, 10]), false);
+  assert.equal(withinLatencyBudget(10, 13, 3, false), true);
+  assert.equal(withinLatencyBudget(10, 13.001, 3, false), false);
+  assert.equal(withinLatencyBudget(10, 6, 3, false), true);
+  assert.equal(withinLatencyBudget(10, 6, 3, true), false);
+  assert.equal(withinLatencyBudget(10, 14, 3, true), false);
+  assert.equal(withinLatencyBudget(10, 7, 3, true), true);
+  for (const args of [[], ['--bursts=0', '--same-target-control=1']]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--outage=1', ...args], {
+      encoding: 'utf8',
+      timeout: 10000,
+      windowsHide: true,
+    });
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Outage requires --bursts=0 and a candidate comparison/);
+  }
+  console.log('Qualification latency-budget and preflight checks passed.');
+} else if (process.argv[2] === 'serve') await serve();
 else if (process.argv[2] === 'load') await load();
 else await run();
