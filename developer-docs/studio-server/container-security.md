@@ -5,6 +5,37 @@ those audits does not certify NGINX, Alpine libraries or binaries copied into a
 container. Build Images now requires `scan-images` before promotion, alongside
 the existing functional, migration and HA gates. Scanning does not deploy anything.
 
+## JavaScript dependency refresh: December 2, 2026
+
+The fresh audit on main blocked staging-migration delivery. The scoped refresh
+uses `cross-spawn 7.1.2`, `http-proxy-middleware 2.0.12`, `websocket-driver 0.8.2`,
+`websocket-extensions 0.3.0`, `ws 8.23.1` and `tar 8.0.4`. No audit exception was
+added. The newer quarantined websocket-driver release was not admitted.
+
+The tar major version requires two compatibility changes:
+
+- The legacy restore inspector now pulls parser events inside a Node pipeline.
+  Entry/path/link/count/expanded-byte checks still precede extraction; pipeline
+  errors destroy the input/decompressor and reject restoration.
+- The pinned node-gyp patch supplies its checksum stream as tar's `input` rather
+  than treating extraction as a writable stream. The pinned tar patch uses
+  descriptor-based `fs.futimes` because Yarn's current `FileHandle.utimes` throws
+  `Method not implemented`. It preserves timestamps without reopening paths or
+  weakening extraction checks. ESM and CommonJS use the patched readable entry
+  points. Remove these compatibility patches only after their upstream support
+  is verified with the existing restore and native-header-install checks.
+
+Fresh Yarn audit and focused restore, runtime-library and WebSocket regressions
+passed locally. A real node-gyp header download, checksum check and extraction
+also passed. Final image scans, normal hosted tests and qualification remain
+required before publication. The user approved this security publication as a
+prerequisite to staging migration, but **did not authorize a production rollout**.
+
+The relevant advisories are [tar](https://github.com/advisories/GHSA-25mm-r35j-6hgm),
+[ws](https://github.com/advisories/GHSA-37g9-w4hg-h9qr),
+[cross-spawn](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) and
+[websocket-driver](https://github.com/advisories/GHSA-v674-7268-hvqh).
+
 ## Alpine XML update (November 30, 2026)
 
 Main Build Images `46333075874` rejected the qualification actor because its

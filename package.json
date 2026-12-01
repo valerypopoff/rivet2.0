@@ -209,8 +209,8 @@
     "ip-address@npm:^10.2.0": "10.4.0",
     "minimatch@npm:^9.0.4": "9.0.9",
     "nanoid@npm:^3.3.16": "3.3.18",
-    "node-gyp@npm:latest": "12.4.0",
-    "tar@npm:^7.5.4": "7.5.22",
+    "node-gyp@npm:latest": "patch:node-gyp@npm%3A12.4.0#~/.yarn/patches/node-gyp-npm-12.4.0-f7babd45bd.patch",
+    "tar@npm:^7.5.4": "patch:tar@npm%3A8.0.4#~/.yarn/patches/tar-npm-8.0.4-34d983c411.patch",
     "path-to-regexp@npm:^8.0.0": "^8.4.2",
     "picomatch@npm:^2.0.0": "^2.3.2",
     "postcss@npm:^8.4.21": "8.5.22",
@@ -227,12 +227,13 @@
     "undici@npm:^6.28.1": "6.29.1",
     "undici@npm:^7.19.0": "7.30.1",
     "underscore": "^1.13.8",
-    "ws": "^8.21.0",
+    "ws": "^8.23.1",
     "image-size@npm:^2.0.2": "patch:image-size@npm%3A2.0.4#~/.yarn/patches/image-size-npm-2.0.4-e452fa6421.patch",
     "braces@npm:~3.0.2": "patch:braces@npm%3A3.0.3#~/.yarn/patches/braces-npm-3.0.3-582c14023c.patch",
     "braces@npm:^3.0.3": "patch:braces@npm%3A3.0.3#~/.yarn/patches/braces-npm-3.0.3-582c14023c.patch",
     "http-cache-semantics@npm:^4.1.1": "patch:http-cache-semantics@npm%3A4.3.0#~/.yarn/patches/http-cache-semantics-npm-4.3.0-security.patch",
-    "webpack-dev-middleware": "7.4.6"
+    "webpack-dev-middleware": "7.4.6",
+    "websocket-driver@npm:^0.7.4": "0.8.2"
   },
   "volta": {
     "node": "22.21.1",
