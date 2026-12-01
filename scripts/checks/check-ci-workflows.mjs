@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { parseDocument } from 'yaml';
 import { imagePlatforms, nginxImage, runtimeNodeImage, esbuildCompilerImage } from '../ci/scan-container-images.mjs';
 import { browserCiEndpoint } from '../ci/verify-browser-environment.mjs';
@@ -1111,6 +1112,26 @@ for (const file of [
   assert.ok(refs.length && refs.every((reference) => reference === nginxImage), `${file}: NGINX reference drift`);
 }
 assert.match(read('deploy/studio-server/images/proxy/Dockerfile'), /brotli-libs>=1\.2\.1-r0/);
+for (const service of ['api', 'executor', 'web', 'proxy', 'janitor', 'qualification']) {
+  const dockerfile = read(`deploy/studio-server/images/${service}/Dockerfile`);
+  const runtime =
+    service === 'qualification'
+      ? dockerfile.slice(dockerfile.indexOf('AS qualification-toolchain'))
+      : dockerfile.slice(dockerfile.lastIndexOf('\nFROM '));
+  for (const dependency of ['libcrypto3', 'libssl3']) {
+    assert.ok(
+      runtime.includes(`'${dependency}>=3.5.9-r2'`),
+      `${service}: patched OpenSSL must be installed in the runtime stage`,
+    );
+  }
+}
+const apiDependencies = createRequire(path.join(rootDir, 'packages/studio-server-api/package.json'));
+const expectedJanitorWs = apiDependencies('ws/package.json').version;
+assert.ok(
+  read('deploy/studio-server/images/janitor/Dockerfile').includes(`--save-exact ws@${expectedJanitorWs}`),
+  'Janitor inline ws installation must match the audited workspace resolution',
+);
+
 for (const service of ['proxy', 'api']) {
   const dockerfile = read(`deploy/studio-server/images/${service}/Dockerfile`);
   const runtime = service === 'api' ? dockerfile.slice(dockerfile.lastIndexOf('\nFROM ')) : dockerfile;
@@ -1210,7 +1231,7 @@ const janitorDockerfile = read('deploy/studio-server/images/janitor/Dockerfile')
 const janitorBases = [...janitorDockerfile.matchAll(/^FROM (node:[^\s]+)/gm)];
 assert.ok(janitorBases.length && janitorBases.every((match) => match[1] === runtimeNodeImage));
 assert.match(janitorDockerfile, /USER 10001:10001/);
-assert.match(janitorDockerfile, /ws@8\.21\.0/);
+
 const actorDockerfile = read('deploy/studio-server/images/qualification/Dockerfile');
 const actorGlobPruning = actorDockerfile.indexOf('node /tmp/remove-runtime-build-globs.mjs /app/node_modules');
 assert.ok(
