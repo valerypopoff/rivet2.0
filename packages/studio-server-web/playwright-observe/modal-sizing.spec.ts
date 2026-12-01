@@ -107,7 +107,7 @@ test('dashboard dialogs share responsive dimensions, including nested schedule e
   }
 });
 
-test('project settings uses vertical sections on wide and narrow viewports', async ({ page }, testInfo) => {
+test('project settings keeps its header and sections fixed while long content scrolls', async ({ page }, testInfo) => {
   const project = {
     id: 'vertical-sections',
     projectMetadataId: 'vertical-sections',
@@ -125,6 +125,12 @@ test('project settings uses vertical sections on wide and narrow viewports', asy
       publishedWebApps: [],
     },
   };
+  const incoming = Array.from({ length: 40 }, (_, index) => ({
+    projectId: `caller-${index}`,
+    name: `Referencing project ${index + 1}`,
+    relativePath: `Long folder/Referencing project ${index + 1}.rivet-project`,
+    sources: [{ kind: 'saved-latest', targetVersions: ['latest'] }],
+  }));
   await page.route(
     (url) => url.pathname.startsWith('/api/'),
     (route) => {
@@ -141,6 +147,18 @@ test('project settings uses vertical sections on wide and narrow viewports', asy
             hasMainGraph: true,
             savedLatestSubgraphProjectIds: [],
             webApps: [],
+          },
+        });
+      if (path === '/api/workflows/projects/references')
+        return route.fulfill({
+          json: {
+            projectId: project.projectMetadataId,
+            references: incoming,
+            checkedProjects: incoming.length,
+            totalProjects: incoming.length,
+            complete: true,
+            changedDuringScan: false,
+            unreadableProjects: [],
           },
         });
       return route.fulfill({ status: 503, json: { error: 'Isolated sizing fixture' } });
@@ -182,9 +200,34 @@ test('project settings uses vertical sections on wide and narrow viewports', asy
     await page.setViewportSize(viewport);
     await expect(tabs).toHaveAttribute('aria-orientation', 'vertical');
     await modal.getByRole('tab', { name: 'Danger zone', exact: true }).click();
+    await expect(modal.getByText('Referencing project 40', { exact: true })).toHaveCount(1);
+    const content = modal.locator('.project-settings-section-content');
+    await content.evaluate((element) => (element.scrollTop = 0));
+    const fixedPositions = () =>
+      modal.evaluate((element) => {
+        const header = element.querySelector('.project-settings-modal-header-row')!.getBoundingClientRect();
+        const sidebar = element.querySelector('.project-settings-sections-layout > aside')!.getBoundingClientRect();
+        return {
+          headerTop: header.top,
+          headerBottom: header.bottom,
+          sidebarTop: sidebar.top,
+          sidebarBottom: sidebar.bottom,
+        };
+      });
+    const before = await fixedPositions();
+    await content.evaluate((element) => (element.scrollTop = element.scrollHeight));
     const deleteProject = modal.getByRole('button', { name: 'Delete project', exact: true });
-    await deleteProject.scrollIntoViewIfNeeded();
-    await expect(deleteProject).toBeInViewport();
+    await expect(deleteProject).toBeInViewport({ ratio: 1 });
+    const after = await fixedPositions();
+    for (const key of ['headerTop', 'headerBottom', 'sidebarTop', 'sidebarBottom'] as const)
+      expect(after[key]).toBeCloseTo(before[key], 0);
+    await expect(modal.locator('.project-settings-modal-header-row')).toBeInViewport({ ratio: 1 });
+    expect(
+      await modal.evaluate((element) => ({
+        modalScroll: element.scrollTop,
+        bodyScroll: element.querySelector('[data-testid="workflow-project-settings-modal--body"]')!.scrollTop,
+      })),
+    ).toEqual({ modalScroll: 0, bodyScroll: 0 });
     await modal.getByRole('tab', { name: 'Endpoint', exact: true }).click();
     const endpoint = modal.getByRole('textbox', { name: 'Workflow endpoint path' });
     await endpoint.scrollIntoViewIfNeeded();

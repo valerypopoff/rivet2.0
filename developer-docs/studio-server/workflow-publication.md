@@ -1085,6 +1085,12 @@ The **Contributes to N** view lists published projects that depend on it, direct
 referenced projects. Each project appears once, even when both its
 endpoint and several web apps use the dependency. The list uses current project
 names and paths without the project-file extension, and offers **Open project**.
+Both relationship views show each available project's current colored status
+below its name, using the same publication/contribution projection and badge
+colors as the project tree and settings. This includes published web apps,
+changed referenced projects and combined publication/contribution labels.
+Plain unpublished projects and unavailable projects have no status badge.
+Long labels wrap within the card; status display makes no additional requests.
 
 This reverse lookup comes from the same accepted publication overview as the
 contribution indicators. It includes published web apps independently of the

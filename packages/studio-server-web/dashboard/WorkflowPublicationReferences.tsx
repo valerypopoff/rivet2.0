@@ -14,6 +14,7 @@ import { WorkflowReferenceDiagnostics } from './WorkflowReferenceDiagnostics';
 import { overlayRecoveredReferences, type ReferenceRecoveryCache } from './workflowReferenceRecovery';
 import {
   buildWorkflowPublicationReferences,
+  getWorkflowProjectSummaryStatus,
   getWorkflowReferenceProjectId,
   hasSavedWorkflowDependencyChanges,
   type WorkflowProjectSummaryStatus,
@@ -265,10 +266,21 @@ export function WorkflowReferenceDetailsModal({
   const renderProjectHeading = (item: ReferenceTarget) => {
     const live = item.relativePath ? byId.get(item.projectId) : undefined;
     const relativePath = live?.relativePath ?? item.relativePath;
+    const status = relationshipId && live ? getWorkflowProjectSummaryStatus(live, context) : null;
+    const statusClass = status?.contributionOnly
+      ? `contribution ${status.tone === 'published' ? 'published' : 'changed'}`
+      : status?.tone;
     return (
       <div key={item.projectId} className="workflow-reference-project-heading">
         <div>
           <h4>{live?.name ?? item.name}</h4>
+          {status && status.tone !== 'unpublished' && (
+            <span className={`project-status-badge ${statusClass}`}>
+              {status.text}
+              {status.referenceText ? ` in ${status.referenceText}` : null}
+              {status.secondaryContribution ? ` and ${status.secondaryContribution.label.toLowerCase()}` : null}
+            </span>
+          )}
           <p className="project-settings-help">{relativePath ? projectPath(relativePath) : 'Project unavailable'}</p>
         </div>
         {live && (

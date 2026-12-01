@@ -133,6 +133,14 @@
   min-width: 0;
 }
 
+.workflow-reference-project-heading .project-status-badge {
+  max-width: 100%;
+  margin: 6px 0 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .workflow-reference-use {
   padding-inline-start: 12px;
   border-inline-start: 1px solid rgba(255, 255, 255, 0.16);

@@ -22,6 +22,14 @@ The shared modal-sizing owner lets Project connections grow beyond the ordinary
 960px width to fit its diagram. It retains 16px viewport gutters and caps both
 the dialog and its Atlaskit positioner to the screen. A wider-than-screen diagram
 scrolls inside the modal; no resize listener or second graph layout is needed.
+Left-button mouse drags on empty map space pan that same scroll container in
+both directions. Project cards retain their click and keyboard actions; touch
+scrolling and scrollbars keep their native behavior. Pointer capture keeps the
+drag attached to the map until release, cancellation or lost capture, without
+moving individual cards or rerunning layout. A changed layout also clears the
+gesture: recovery or a metadata refresh may replace the captured element before
+React receives its lost-capture event. The recovery browser case holds a drag
+across this replacement and checks that the new map is no longer dragging.
 
 The graph builder reads reference records only while visiting reachable catalog
 projects. Excluded consumers cannot supply name/path hints for unavailable targets.
@@ -167,6 +175,13 @@ modal-sizing journeys also passed. The wide-map case verifies expansion on a
 after resizing. Documentation-link and test-style checks also passed. The
 isolated preview exited normally after
 the browser checks.
+
+The subsequent 1 December UI review verified empty-space dragging in both axes,
+release outside the map, project opening after dragging and recovery replacing
+the map mid-drag. All three connection-map journeys passed, together with both
+modal-sizing journeys and both relationship/status journeys (seven headless
+checks). The 33 focused connection/publication tests and publication TypeScript
+check also passed. These are local UI checks, not hosted CI or rollout evidence.
 
 ## Primary references
 

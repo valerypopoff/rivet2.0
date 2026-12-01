@@ -1438,6 +1438,114 @@ test.describe('Workflow library layout', () => {
     expect(Math.abs(statusDotBox!.y + statusDotBox!.height / 2 - (sidebarBox!.y + 18.5))).toBeLessThan(2);
   });
 
+  test('relationship cards show only colored project statuses in both views', async ({ page }, testInfo) => {
+    const cases = [
+      { key: 'app', own: 'unpublished', label: 'Published', tone: 'published' },
+      { key: 'changed', own: 'unpublished_changes', label: 'Unpublished changes', tone: 'unpublished_changes' },
+      { key: 'green', own: 'unpublished', label: 'Contributes to published', tone: 'published', contribution: true },
+      {
+        key: 'yellow',
+        own: 'unpublished',
+        label: 'Contributes to unpublished changes',
+        tone: 'unpublished_changes',
+        contribution: true,
+      },
+      {
+        key: 'dual',
+        own: 'published',
+        label: 'Published and contributes to unpublished changes',
+        tone: 'published',
+      },
+      { key: 'plain', own: 'unpublished', label: null, tone: 'unpublished' },
+    ] as const;
+    const makeProject = (key: string, status: WorkflowProjectStatus) => ({
+      ...createStatusProject(status),
+      id: key,
+      projectMetadataId: key,
+      name: key,
+      fileName: `${key}.rivet-project`,
+      relativePath: `${key}.rivet-project`,
+      absolutePath: `/managed/workflows/${key}.rivet-project`,
+      revisionId: 'revision-1',
+    });
+    const source = makeProject('source', 'unpublished');
+    const consumer = makeProject('consumer', 'published');
+    const app = makeProject('app', 'unpublished');
+    app.settings.publishedWebApps = [
+      { uiGraphId: 'app', uiGraphName: 'App', slug: 'app', publishedAt: '2026-05-15T09:00:00.000Z', allowedEmails: [] },
+    ];
+    const projects = [source, consumer, app, ...cases.slice(1).map((item) => makeProject(item.key, item.own))];
+    await installProjectSettingsRoutes(page, projects, createProjectSettingsRouteTrackers());
+    await page.route('**/api/workflows/projects/reference-overview', (route) =>
+      route.fulfill({
+        json: {
+          complete: true,
+          publicationsComplete: true,
+          bundles: [],
+          savedProjects: [
+            {
+              projectId: source.id,
+              revisionId: source.revisionId,
+              complete: true,
+              projects: [...cases.map((item) => item.key), 'unavailable'].map((id) => ({
+                projectId: id,
+                name: id,
+                relativePath: `${id}.rivet-project`,
+              })),
+            },
+          ],
+          endpoints: projects
+            .filter((project) => project.settings.status !== 'unpublished')
+            .map((project) => ({
+              projectId: project.id,
+              coverage: 'complete',
+              dependencies:
+                project === consumer
+                  ? ['source', 'green', 'yellow', 'dual'].map((id) => ({
+                      projectId: id,
+                      name: id,
+                      relativePath: `${id}.rivet-project`,
+                      changed: id === 'yellow' || id === 'dual',
+                      unavailable: false,
+                    }))
+                  : [],
+            })),
+          webApps: [{ projectId: app.id, uiGraphId: 'app', coverage: 'complete', dependencies: [] }],
+        },
+      }),
+    );
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await authenticateIfNeeded(page);
+    await waitForDashboardReady(page);
+    await openProjectContextMenu(page, source.name);
+    await page.getByRole('button', { name: 'References 7 projects', exact: true }).click();
+    const modal = page.getByTestId('workflow-reference-details-modal');
+    const card = (name: string) =>
+      modal.locator('.workflow-project-bundle-card', { has: page.getByRole('heading', { name, exact: true }) });
+    for (const item of cases) {
+      const badge = card(item.key).locator('.project-status-badge');
+      if (item.label === null) {
+        await expect(badge).toHaveCount(0);
+        continue;
+      }
+      await expect(badge).toHaveText(item.label);
+      const color = STATUS_DOT_BACKGROUND[item.tone];
+      await expect(badge).toHaveCSS('background-color', 'contribution' in item ? 'rgba(0, 0, 0, 0)' : color);
+      if ('contribution' in item) await expect(badge).toHaveCSS('color', color);
+    }
+    await expect(card('unavailable').locator('.project-status-badge')).toHaveCount(0);
+    await expect(card('unavailable').getByRole('button', { name: 'Open project', exact: true })).toHaveCount(0);
+    await page.setViewportSize({ width: 620, height: 700 });
+    const combinedBadge = card('dual').locator('.project-status-badge');
+    expect(await combinedBadge.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await modal.screenshot({ path: testInfo.outputPath('relationship-statuses.png') });
+    await modal.getByRole('button', { name: 'Contributes to 1', exact: true }).click();
+    await expect(card(consumer.name).locator('.project-status-badge')).toHaveText(
+      'Unpublished changes in 2 referenced projects',
+    );
+    await expect(card(consumer.name).getByRole('button', { name: 'Open project', exact: true })).toBeEnabled();
+  });
+
   test('renders publication states with separate Settings and reference-details actions', async ({
     page,
   }, testInfo) => {

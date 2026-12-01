@@ -940,6 +940,15 @@ screens, including the editor iframe's narrower viewport. Popovers, menus and
 non-modal input-path suggestions are not affected. Height and content scrolling
 remain each dialog's responsibility. Do not add separate dashboard width props
 or page-specific width overrides; change the shared variables instead.
+Project Settings bounds its shell to the viewport and keeps the title and
+section navigation outside the content scroller. Its grid row can shrink, while
+individual panels retain their natural height, so long incoming-reference lists
+cannot clip the final actions. On narrow screens, navigation stays above the
+content in its own height-capped region; short viewports can scroll that region
+independently without moving the title or the active section.
+The Project Settings case in `modal-sizing.spec.ts` uses 40 incoming references
+and verifies fixed header/navigation geometry and fully visible final actions
+on wide, narrow and short viewports, scrolling only the active content panel.
 Project connections has an explicit content-sizing exception in this same owner:
 it keeps the ordinary width as a minimum, grows to fit the diagram when space is
 available, and stays within the same viewport gutters. Both its dialog and its

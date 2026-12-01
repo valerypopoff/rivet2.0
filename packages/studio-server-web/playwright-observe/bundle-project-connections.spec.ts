@@ -271,6 +271,22 @@ test('bundle project connections shows only dependencies and opens a selected pr
   expect(reads).toBe(initialReads, 'Opening the map reuses the accepted overview.');
   const scroll = modal.locator('.connections-scroll');
   expect(await scroll.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  const verticalPan = await scroll.evaluate((element) => {
+    element.scrollTop = 0;
+    const bounds = element.getBoundingClientRect();
+    const point = { x: bounds.left + 20, y: bounds.top + 90 };
+    const target = document.elementFromPoint(point.x, point.y);
+    if (!target || !element.contains(target) || target.closest('button')) throw new Error('Expected empty map space');
+    return point;
+  });
+  await page.mouse.move(verticalPan.x, verticalPan.y);
+  await page.mouse.down();
+  await expect(scroll).toHaveClass(/is-panning/);
+  await page.mouse.move(verticalPan.x, verticalPan.y - 60, { steps: 5 });
+  await page.mouse.up();
+  await expect(scroll).not.toHaveClass(/is-panning/);
+  await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeCloseTo(60, 0);
+  await expect(modal).toBeVisible();
   const openLlm = external.getByRole('button', {
     name: `Open project ${llm.name}`,
     exact: true,
@@ -363,6 +379,26 @@ test('wide connection maps grow the modal within the viewport and retain scrolli
     expect(measured.overflow).toBeGreaterThan(0);
     await expect(modal.getByRole('button', { name: 'Close project connections', exact: true })).toBeInViewport();
   }
+  const horizontalPan = await map.evaluate((element) => {
+    element.scrollLeft = 0;
+    const bounds = element.getBoundingClientRect();
+    const point = { x: bounds.left + 150, y: bounds.top + 20 };
+    const target = document.elementFromPoint(point.x, point.y);
+    if (!target || !element.contains(target) || target.closest('button')) throw new Error('Expected empty map space');
+    return point;
+  });
+  await page.mouse.move(horizontalPan.x, horizontalPan.y);
+  await page.mouse.down();
+  await page.mouse.move(horizontalPan.x - 100, horizontalPan.y, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => map.evaluate((element) => element.scrollLeft)).toBeCloseTo(100, 0);
+  await expect(map).not.toHaveClass(/is-panning/);
+  await page.mouse.move(horizontalPan.x, horizontalPan.y);
+  await page.mouse.down();
+  await page.mouse.move(5, 5, { steps: 5 });
+  await page.mouse.up();
+  await expect(modal).toBeVisible();
+  await expect(map).not.toHaveClass(/is-panning/);
   await page.setViewportSize({ width: 1920, height: 1000 });
   await expect.poll(async () => (await geometry()).overflow).toBeLessThanOrEqual(1);
   await page.keyboard.press('Escape');
@@ -497,9 +533,18 @@ test('automatic reference recovery keeps the map, caches direct facts and cancel
     await expect(missing).toBeDisabled();
     const readsBefore = overviewReads;
     failOverview = true;
+    const map = modal.locator('.connections-scroll');
+    const bounds = await map.boundingBox();
+    expect(bounds).not.toBeNull();
+    await page.mouse.move(bounds!.x + 20, bounds!.y + 20);
+    await page.mouse.down();
+    await expect(map).toHaveClass(/is-panning/);
     gates[0]!();
     await expect.poll(() => overviewReads).toBeGreaterThan(readsBefore);
     await expect(modal.locator('[data-project-node]')).toHaveCount(4);
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
+    await expect(map).not.toHaveClass(/is-panning/);
+    await page.mouse.up();
     await expect(
       modal.getByText(
         'References in 2 connected external projects could not be fully checked. Connections may be missing.',
