@@ -316,101 +316,76 @@ try {
     ),
     /disposed/,
   );
+  await pool.resize(2);
+  assert.equal(pool.stats.workers, 1, 'Increasing admission must not prewarm unused capacity.');
   const addedWorkers = new Set<ExecutionWorker>();
   const prepare = ExecutionWorker.prototype.prepare;
   ExecutionWorker.prototype.prepare = function (this: ExecutionWorker) {
     addedWorkers.add(this);
     return prepare.call(this);
   };
-  try {
-    await pool.resize(2);
-    assert.equal(addedWorkers.size, 1);
-    const [removedWorker] = addedWorkers;
-    assert.ok(removedWorker);
-    await removedWorker.retire(new Error('Fixture failure before capacity reduction.'));
-    await pool.resize(1);
-    // Observe beyond the first 250-ms replacement backoff. An already scheduled
-    // replacement must not recreate capacity removed by the newer policy.
-    await delay(350);
-    assert.equal(pool.stats.workers, 1, 'A removed slot must not respawn its failed worker.');
-    await pool.resize(2);
-
-    const [retiringWorker] = [...addedWorkers].filter((worker) => worker.alive);
-    assert.ok(retiringWorker);
-    const retire = retiringWorker.retire;
-    let retirementEntered = false;
-    let releaseRetirement!: () => void;
-    const retirementGate = new Promise<void>((resolve) => {
-      releaseRetirement = resolve;
-    });
-    retiringWorker.retire = async function (this: ExecutionWorker, reason) {
-      if (reason?.message === 'Execution capacity was reduced.') {
-        retirementEntered = true;
-        await retirementGate;
-      }
-      return retire.call(this, reason);
-    };
-    try {
-      const shrinking = pool.resize(1);
-      void shrinking.catch(() => {});
-      const retirementDeadline = performance.now() + 10000;
-      while (!retirementEntered) {
-        assert.ok(performance.now() < retirementDeadline, 'Resize did not reach retirement.');
-        await delay(5);
-      }
-      const growing = pool.resize(2);
-      releaseRetirement();
-      await Promise.all([shrinking, growing]);
-      await delay(350);
-      assert.equal(
-        [...addedWorkers].filter((worker) => worker.alive).length,
-        1,
-        'Overlapping resizes must not orphan a live replacement outside its slot.',
-      );
-    } finally {
-      releaseRetirement();
-      retiringWorker.retire = retire;
-    }
-  } finally {
-    ExecutionWorker.prototype.prepare = prepare;
-  }
   const first = pool.reserveLease(),
     second = pool.reserveLease();
-  await pool.resize(1);
-  const retainedWorker = [...addedWorkers].find((worker) => worker.alive);
-  assert.ok(retainedWorker);
-  await retainedWorker.retire(new Error('Fixture failure in an accepted reduced slot.'));
-  const marker = path.join(suite.tempRoot, 'resize-entered'),
-    release = path.join(suite.tempRoot, 'resize-release');
+  const release = path.join(suite.tempRoot, 'resize-release');
+  const markers = [0, 1].map((index) => path.join(suite.tempRoot, `resize-entered-${index}`));
   const project =
     isolationFixture(`const fs = require('node:fs'); fs.writeFileSync(inputs.input.value.marker, 'entered');
-    while (!fs.existsSync(inputs.input.value.release)) await new Promise(resolve => setTimeout(resolve, 10)); return { result: { type: 'number', value: 1 } };`);
-  const work = second.run(
-    { key: 'resize', project, projectPath: '/owned/resize' },
-    {
-      ...promptRequest,
-      inputs: { input: { type: 'any', value: { marker, release } } },
-    },
-    provider,
-  );
-  void work.catch(() => {});
-  const deadline = performance.now() + 10000;
-  while (
-    !(await fs.stat(marker).then(
-      () => true,
-      () => false,
-    ))
-  ) {
-    assert.ok(performance.now() < deadline);
-    await delay(5);
+    while (!fs.existsSync(inputs.input.value.release)) await new Promise(resolve => setTimeout(resolve, 10));
+    return { result: { type: 'number', value: 1 } };`);
+  try {
+    await pool.resize(1);
+    assert.throws(() => pool.reserve(), HostedExecutionCapacityError);
+    const work = [first, second].map((lease, index) =>
+      lease.run(
+        { key: 'resize', project, projectPath: '/owned/resize' },
+        { ...promptRequest, inputs: { input: { type: 'any', value: { marker: markers[index], release } } } },
+        provider,
+      ),
+    );
+    void Promise.all(work).catch(() => {});
+    const deadline = performance.now() + 10000;
+    while (
+      !(
+        await Promise.all(
+          markers.map((marker) =>
+            fs.stat(marker).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        )
+      ).every(Boolean)
+    ) {
+      assert.ok(performance.now() < deadline, 'Accepted work did not grow after the limit changed.');
+      await delay(5);
+    }
+    assert.equal(pool.stats.running, 2);
+    await fs.writeFile(release, 'release');
+    for (const result of await Promise.all(work)) assert.equal(result.status, 'succeeded');
+    // Both roots were confirmed before the reduced limit. Their leases remain
+    // protected between roots, including replacement after a worker failure.
+    const [newWorker] = [...addedWorkers].slice(-1);
+    assert.ok(newWorker);
+    await newWorker.retire(new Error('Fixture failure in an accepted reduced slot.'));
+    assert.equal(
+      (
+        await second.run(
+          { key: 'resize', project, projectPath: '/owned/resize' },
+          { ...promptRequest, inputs: { input: { type: 'any', value: { marker: markers[1], release } } } },
+          provider,
+        )
+      ).status,
+      'succeeded',
+    );
+  } finally {
+    ExecutionWorker.prototype.prepare = prepare;
+    await fs.writeFile(release, 'release');
+    first.dispose();
+    second.dispose();
   }
-  second.dispose();
-  assert.throws(() => pool.reserve(), HostedExecutionCapacityError);
-  await fs.writeFile(release, 'release');
-  assert.equal((await work).status, 'succeeded');
-  first.dispose();
+  const retirementDeadline = performance.now() + 10000;
   while (pool.stats.workers !== 1) {
-    assert.ok(performance.now() < deadline);
+    assert.ok(performance.now() < retirementDeadline);
     await delay(5);
   }
   const accepted = pool.reserveLease();

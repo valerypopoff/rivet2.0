@@ -4,6 +4,7 @@ import type { ApiRuntimeProfile } from '../runtime-profile.js';
 import { createIsolatedEndpointSession } from './endpoint-session.js';
 import type { WorkflowEndpointSessionFactory } from '../routes/workflows/execution.js';
 import type { MetricsExecutionPool } from '../metrics.js';
+import { ExecutionStartupBudget } from './startup-budget.js';
 
 export type HostedExecutionScope = 'published' | 'control';
 
@@ -31,12 +32,14 @@ export class HostedExecutionRuntime {
   }
   async #prepare(): Promise<void> {
     try {
+      const startups = new ExecutionStartupBudget();
       const workers = typeof this.publishedWorkers === 'function' ? this.publishedWorkers() : this.publishedWorkers;
       if (this.profile !== 'execution')
         this.#pools.set(
           'control',
           new HostedExecutionSupervisor({
             size: 4,
+            startups,
             semiSpaceSizeMb: 8,
             metricPool: this.profile === 'combined' && workers === null ? 'shared' : 'control',
           }),
@@ -49,11 +52,12 @@ export class HostedExecutionRuntime {
         } else
           this.#pools.set(
             'published',
-            new HostedExecutionSupervisor({ size: workers, semiSpaceSizeMb: 8, metricPool: 'published' }),
+            new HostedExecutionSupervisor({ size: workers, semiSpaceSizeMb: 8, metricPool: 'published', startups }),
           );
       }
       for (const [scope, pool] of this.#pools) this.#sessions.set(scope, createIsolatedEndpointSession(pool));
-      // A combined local server still starts at most one four-worker batch.
+      // One initial worker per pool. Later growth shares the process-wide
+      // startup budget, independently of either scope's admission limit.
       for (const pool of new Set(this.#pools.values())) await pool.prepare();
       if (typeof this.publishedWorkers === 'function') {
         const published = this.#pools.get('published');
@@ -115,7 +119,8 @@ export class HostedExecutionRuntime {
     for (const pool of this.#pools.values()) pool.beginDrain();
   }
   async close(): Promise<void> {
-    this.beginDrain();
+    this.#closing = true;
+    this.#ready = false;
     const results = await Promise.allSettled([...new Set(this.#pools.values())].map((pool) => pool.close()));
     const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason as unknown] : []));
     if (failures.length) throw new AggregateError(failures, 'Hosted execution shutdown is incomplete.');

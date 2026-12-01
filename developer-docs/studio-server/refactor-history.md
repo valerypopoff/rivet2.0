@@ -4,6 +4,25 @@ This document records intentional architecture and cleanup changes that future m
 
 It is not a changelog. Keep entries focused on why a refactor happened, which ownership boundary changed, and which verification paths should be kept alive.
 
+## 2026-12-01 - Adaptive isolated execution workers
+
+The execution supervisor now separates logical admission reservations from
+physical worker ownership. Empty scheduler/Evaluation claims reserve capacity
+without starting a process. Confirmed work grows the existing pool; one worker
+stays warm and surplus idle workers retire after 30 seconds. A shared startup
+budget limits process creation independently of each pool's concurrency ceiling.
+
+Keep process-tree exit, accepted services and recording handoff authoritative
+for retirement. Pre-dispatch cancellation has its own retirement cause so it
+cannot exhaust or reset the genuine-crash replacement budget. Graceful drain
+retains accepted cold work; final close stops remaining waits and growth.
+
+The [policy and qualification record](./adaptive-execution-pools.md) owns the
+deterministic lifecycle tests, Linux memory and cold-burst measurements, and
+remaining release gates. Idle memory improved substantially; cold bursts wait
+for startup and peak-load memory is not materially reduced. Kubernetes resource
+requests, pod scaling and configured execution limits are unchanged.
+
 ## 2026-12-01 - Explicit Node Library operations and recoverable history
 
 `nodeLibraryOperations.ts` owns source creation, editing, canvas changes,

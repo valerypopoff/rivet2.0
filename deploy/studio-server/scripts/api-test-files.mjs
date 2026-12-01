@@ -46,6 +46,7 @@ export const defaultApiTestFiles = [
   'src/tests/hosted-evaluation-coordinator.test.ts',
   'src/tests/hosted-evaluation-execution.test.ts',
   'src/tests/hosted-evaluations-config.test.ts',
+  'src/tests/hosted-execution-pool.test.ts',
   'src/tests/hosted-execution-services.test.ts',
   'src/tests/hosted-execution-worker.test.ts',
   'src/tests/hosted-isolation.test.ts',

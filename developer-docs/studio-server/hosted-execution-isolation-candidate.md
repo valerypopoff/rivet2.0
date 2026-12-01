@@ -1,6 +1,10 @@
 # Hosted execution process candidate
 
-Status: **normal serving composition implemented; local qualification complete with accepted p99 exception; release qualification pending**,
+The current worker-lifecycle follow-up and its separate qualification are in
+[adaptive execution pools](./adaptive-execution-pools.md). The status and latency
+campaign below are the 28 November historical snapshot.
+
+Status at that snapshot: **normal serving composition implemented; local qualification complete with accepted p99 exception; release qualification pending**,
 2026-11-28. `server.ts` now selects the shared process runtime for API-owned
 endpoints, web-app actions, schedules and hosted Evaluations. Direct adapters
 remain available for isolated tests and explicit library callers; there is no
@@ -61,6 +65,17 @@ Startup and definition preparation have bounded waits; there is no newly added
 maximum graph runtime. The endpoint cancellation escalation uses the existing
 five-second recording-settlement bound. A failed physical termination leaves
 the worker unavailable rather than claiming a usable slot.
+
+A prepared definition must not survive an abandoned start outside the bounded
+cache. Cancellation after preparation and definition/start transport or observer
+setup failures retire the child through that same guarded settlement path before
+releasing its slot. The [adaptive-pool review](./adaptive-execution-pools.md#adjacent-prepared-memory-review)
+records the regression cases and real Linux before/after proof for an oversized
+uncached definition.
+Deliberate cancellation before dispatch also has a distinct retirement cause:
+it replenishes the worker without consuming or resetting the crash-replacement
+budget. A prior failure keeps its original cause, and guardian/termination
+failures remain fenced. See the [repeated-cancellation review](./adaptive-execution-pools.md#repeated-cancellation-review).
 
 The guardian runs independently of authored JavaScript. Windows uses kernel
 Job Objects, opened process handles and creation timestamps. Linux workers start
@@ -380,11 +395,17 @@ worker (including the source compiler in development). Linux builds compile
 the small native owner with `cc`; packaged images supply their own compiled
 owner. The CI artifact restore explicitly restores its executable mode.
 
-The control pool contains four workers. A combined development server with
-published admission disabled shares those four slots across its URLs. With
-published admission enabled, published roots have their own pool at its limit.
-Live limit changes prewarm added workers in batches and retire removed workers
-after their accepted lease ends. Readiness reflects incomplete capacity.
+The control pool admits four runs, but starts only one worker. A combined
+development server with published admission disabled shares those four slots
+across its URLs. With published admission enabled, published roots have their
+own pool at the configured limit. Confirmed work grows each pool toward demand
+plus one spare, with two concurrent startups shared across the API process.
+Unused admission reservations (including empty durable-job polls) do not start
+workers. Surplus available workers retire after a 30-second idle grace; active
+or retained durable leases cannot be reaped. Capacity changes do not prewarm
+unused slots or interrupt accepted leases. Readiness requires usable capacity
+and a healthy owner, not a resident process for every admitted slot. See the
+[adaptive-pool policy and measurements](adaptive-execution-pools.md).
 Server shutdown closes the execution pool before disposing its callers' stores.
 
 An execution-only profile also uses an explicitly declared capacity when HTTP
@@ -396,8 +417,11 @@ execution-only profile. The managed cross-process endpoint fixture now covers
 this role and configuration as part of its existing recording/recovery journey.
 
 The existing protected `/metrics` endpoint exposes finite `control`, `published`
-or `shared` pool labels: configured capacity, reserved slots, usable/warming/
-retiring/fenced workers, accepted parent operations and pending outbound bytes.
+or `shared` pool labels: configured capacity, logical reserved slots, running
+work, waiting work, leased workers, usable/warming/retiring/fenced workers,
+accepted parent operations and pending outbound bytes. Startup and worker-wait
+histograms complement lifecycle counts. The legacy `active` snapshot field
+still means logical reservations; `running` measures assigned executions.
 Lifecycle counters distinguish startup/replacement failures, guardian loss and
 capacity rejection. Scraping these values adds no worker polling timer and no
 project, request, prompt or credential labels. Recording custody continues to

@@ -1,5 +1,11 @@
 # Hosted execution isolation: production completion plan
 
+The 1 December adaptive worker-lifecycle follow-up is tracked in
+[adaptive execution pools](./adaptive-execution-pools.md). It separates resident
+workers from admission capacity and records its own memory, cold-burst and
+cleanup checks. The November qualification and accepted latency bounds below
+describe the preceding fully warm composition.
+
 Status: normal server composition and API-owned consumer adapters implemented;
 local qualification complete with the user's measured p99 acceptance on
 2026-11-28. Release qualification and deployment remain gated below.

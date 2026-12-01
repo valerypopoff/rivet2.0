@@ -13,23 +13,56 @@ import {
 void test('execution metrics retain finite pool labels and current ownership counts', () => {
   const metrics = new StudioMetrics({ enabled: true, profile: 'control' });
   const state = {
-    target: 4,
-    workers: 4,
-    active: 1,
-    ready: 3,
-    warming: 0,
-    retiring: 0,
-    fenced: 0,
-    acceptedOperations: 2,
+    target: 16,
+    workers: 10,
+    active: 6,
+    running: 1,
+    waiting: 2,
+    leased: 3,
+    ready: 1,
+    warming: 2,
+    retiring: 4,
+    fenced: 3,
+    acceptedOperations: 5,
   };
   metrics.setHostedExecutionPool('control', state);
   metrics.setHostedExecutionTransport(256);
   metrics.recordHostedExecutionEvent('control', 'capacity_rejected');
-  assert.match(metrics.render(), /rivet_hosted_execution_reserved_slots\{pool="control",profile="control"\} 1/);
-  assert.match(metrics.render(), /rivet_hosted_execution_accepted_operations\{pool="control",profile="control"\} 2/);
-  metrics.setHostedExecutionPool('control', { ...state, active: 0, ready: 4, acceptedOperations: 0 });
+  const busy = new Set(metrics.render().split('\n'));
+  for (const expected of [
+    'rivet_hosted_execution_capacity{pool="control",profile="control"} 16',
+    'rivet_hosted_execution_reserved_slots{pool="control",profile="control"} 6',
+    'rivet_hosted_execution_running{pool="control",profile="control"} 1',
+    'rivet_hosted_execution_waiting{pool="control",profile="control"} 2',
+    'rivet_hosted_execution_leased_workers{pool="control",profile="control"} 3',
+    'rivet_hosted_execution_accepted_operations{pool="control",profile="control"} 5',
+    'rivet_hosted_execution_workers{pool="control",profile="control",state="workers"} 10',
+    'rivet_hosted_execution_workers{pool="control",profile="control",state="ready"} 1',
+    'rivet_hosted_execution_workers{pool="control",profile="control",state="warming"} 2',
+    'rivet_hosted_execution_workers{pool="control",profile="control",state="retiring"} 4',
+    'rivet_hosted_execution_workers{pool="control",profile="control",state="fenced"} 3',
+  ])
+    assert.ok(busy.has(expected), expected);
+  metrics.setHostedExecutionPool('control', {
+    ...state,
+    workers: 1,
+    active: 0,
+    running: 0,
+    waiting: 0,
+    leased: 0,
+    ready: 1,
+    warming: 0,
+    retiring: 0,
+    fenced: 0,
+    acceptedOperations: 0,
+  });
   metrics.setHostedExecutionTransport(0);
   const text = metrics.render();
+  assert.match(text, /rivet_hosted_execution_workers\{pool="control",profile="control",state="workers"\} 1/);
+  for (const retiredState of ['warming', 'retiring', 'fenced'])
+    assert.ok(
+      text.includes(`rivet_hosted_execution_workers{pool="control",profile="control",state="${retiredState}"} 0\n`),
+    );
   assert.match(text, /rivet_hosted_execution_accepted_operations\{pool="control",profile="control"\} 0/);
   assert.match(text, /rivet_hosted_execution_outbound_bytes\{profile="control"\} 0/);
   assert.match(
