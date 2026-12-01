@@ -50,7 +50,13 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
     if (new Set(columns).size !== columns.length) throw new Error('Duplicate saved columns.');
     validateWorkflowEventString(item.definition.source);
     validateWorkflowEventString(item.definition.projectId);
-    if (query.cursor !== undefined || query.limit !== undefined) throw new Error('Save a query without pagination.');
+    if (
+      query.cursor !== undefined ||
+      query.limit !== undefined ||
+      query.outcomeView !== undefined ||
+      query.includeRunMetadata !== undefined
+    )
+      throw new Error('Save a query without pagination or transient outcome views.');
     const controls: WorkflowEventFilter[] = [];
     for (const name of ['source', 'projectId'] as const)
       if (item.definition[name])
@@ -73,7 +79,7 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
       : query;
     if (Buffer.byteLength(JSON.stringify(executable)) > 64 * 1024)
       throw new Error('Saved query exceeds the query request limit.');
-    compileEventQuery(parseEventQueryDefinition(executable)); // No SQL is executed while saving.
+    compileEventQuery(parseEventQueryDefinition(executable), { snapshot: '0:0:', epoch: '1970-01-01T00:00:00Z' }); // Validate only; never execute this placeholder view.
     const fields = new Map<string, string>();
     for (const entry of item.definition.fieldTypes) {
       const key = JSON.stringify(entry.field);

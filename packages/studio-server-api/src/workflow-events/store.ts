@@ -17,6 +17,8 @@ import {
 import { z } from 'zod';
 import { compileEventQuery, eventTimeSql, EventQueryError, parseEventQuery } from './query.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
+import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
+import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView, needsOutcomeView } from './outcome-view.js';
 
 const metadataSchema = z.strictObject({
   rootRunId: z.string().min(1).max(128),
@@ -104,6 +106,7 @@ class Admission {
 }
 
 export class WorkflowEventStore {
+  readonly completions = new Admission(1, 32, 1024 * 1024);
   readonly writes = new Admission(WORKFLOW_EVENT_WRITER_LIMIT, 64, 8 * 1024 * 1024);
   readonly reads = new Admission(WORKFLOW_EVENT_READER_LIMIT, 0, 64 * 1024);
   #closed = false;
@@ -120,6 +123,92 @@ export class WorkflowEventStore {
   }
   #available() {
     if (this.#closed) throw new EventBusyError('Workflow events are draining.');
+  }
+  async completeRun(input: unknown, source: string, signal?: AbortSignal): Promise<void> {
+    return this.completeRuns([{ completion: input, source }], signal);
+  }
+  /** One bounded INSERT amortizes completion I/O without changing event admission or writes. */
+  async completeRuns(inputs: readonly { completion: unknown; source: string }[], signal?: AbortSignal): Promise<void> {
+    this.#available();
+    if (!inputs.length || inputs.length > 16) throw new WorkflowEventCompletionError('Invalid completion batch.', 400);
+    const entries = inputs.map(({ completion, source }) => ({
+      value: parseWorkflowEventRunCompletion(completion),
+      source,
+    }));
+    const bytes = Buffer.byteLength(JSON.stringify(entries));
+    const deadline = Date.now() + 3000;
+    return this.completions.run(bytes, deadline, signal, () =>
+      this.writes.run(bytes, deadline, signal, async () => {
+        const client = await this.writePool.connect();
+        let discard = false;
+        try {
+          this.#available();
+          const boundStatement = async () => {
+            signal?.throwIfAborted();
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) throw new EventBusyError('Workflow event completion timed out.');
+            await client.query("SELECT set_config('statement_timeout',$1,false)", [String(Math.min(2000, remaining))]);
+            signal?.throwIfAborted();
+            if (Date.now() >= deadline) throw new EventBusyError('Workflow event completion timed out.');
+          };
+          const parameters: unknown[] = [];
+          const tuples = entries.map(({ value, source }) => {
+            const offset = parameters.length;
+            parameters.push(
+              source,
+              value.rootProjectId,
+              value.rootRunId,
+              value.result,
+              value.durationMs,
+              value.lastRecordedAt,
+              JSON.stringify(value.unresolvedOperations),
+              value.unresolvedOverflow,
+            );
+            return `(${Array.from({ length: 8 }, (_, i) => '$' + (offset + i + 1) + (i === 6 ? '::jsonb' : '')).join(',')})`;
+          });
+          // Do not race dispatched SQL against cancellation: keep its admission
+          // until it settles, then check again before starting any follow-up.
+          await boundStatement();
+          const inserted = await client.query(
+            `INSERT INTO public.workflow_event_run_results(source,root_project_id,root_run_id,result,duration_ms,last_recorded_at,unresolved_operations,unresolved_overflow)
+             VALUES ${tuples.join(',')} ON CONFLICT(source,root_project_id,root_run_id) DO NOTHING RETURNING root_run_id`,
+            parameters,
+          );
+          if (inserted.rowCount !== entries.length) {
+            await boundStatement();
+            const existing = await client.query<{
+              source: string;
+              root_project_id: string;
+              root_run_id: string;
+              result: string;
+              duration_ms: number | null;
+            }>(
+              `SELECT source,root_project_id,root_run_id,result,duration_ms FROM public.workflow_event_run_results
+               WHERE (source,root_project_id,root_run_id) IN (
+                 SELECT source,project,run FROM jsonb_to_recordset($1::jsonb) AS ids(source text,project text,run text))`,
+              [
+                JSON.stringify(
+                  entries.map(({ source, value }) => ({ source, project: value.rootProjectId, run: value.rootRunId })),
+                ),
+              ],
+            );
+            const byKey = new Map(
+              existing.rows.map((row) => [JSON.stringify([row.source, row.root_project_id, row.root_run_id]), row]),
+            );
+            for (const { source, value } of entries) {
+              const row = byKey.get(JSON.stringify([source, value.rootProjectId, value.rootRunId]));
+              if (!row || row.result !== value.result || row.duration_ms !== value.durationMs)
+                throw new WorkflowEventCompletionError('Conflicting workflow event run completion.', 409);
+            }
+          }
+        } catch (error) {
+          discard = true;
+          throw error;
+        } finally {
+          client.release(discard);
+        }
+      }),
+    );
   }
   async append(
     input: unknown,
@@ -241,51 +330,91 @@ export class WorkflowEventStore {
   }
   async query(input: unknown, signal?: AbortSignal): Promise<WorkflowEventQueryResult> {
     const q = parseEventQuery(input, this.retentionDays);
-    const compiled = compileEventQuery(q);
     return this.#read(signal, async (client) => {
-      const data = await client.query(compiled.text, compiled.values);
-      if (q.mode === 'summary') {
-        const totals = q.groupBy?.length ? data.rows.find((row) => row.total) : data.rows[0];
-        const candidates = data.rows.filter((row) => !row.total);
-        const groups: WorkflowEventQueryResult['groups'] = [];
-        let bytes = 0;
-        for (const row of candidates) {
-          const group = { keys: (q.groupBy ?? []).map((_, i) => row[`g${i}`]), count: row.count };
-          const size = Buffer.byteLength(JSON.stringify(group));
-          if (groups.length >= 500 || bytes + size > 4 * 1024 * 1024) break;
-          bytes += size;
-          groups.push(group);
+      let transaction = false;
+      let outcomeView: string | undefined;
+      let snapshot: { snapshot: string; epoch: string } | undefined;
+      try {
+        if (needsOutcomeView(q)) {
+          try {
+            outcomeView = cursorOutcomeView(q);
+            if (q.cursor && !outcomeView) throw new Error('Missing outcome view.');
+            if (outcomeView) {
+              snapshot = decodeOutcomeView(outcomeView, q);
+              const epoch = (await client.query<{ epoch: string }>('SELECT pg_postmaster_start_time()::text AS epoch'))
+                .rows[0]!.epoch;
+              if (snapshot.epoch !== epoch) throw new Error('Database restarted; start a fresh outcome view.');
+            } else {
+              await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+              transaction = true;
+              snapshot = (
+                await client.query<{ snapshot: string; epoch: string }>(
+                  'SELECT pg_current_snapshot()::text AS snapshot, pg_postmaster_start_time()::text AS epoch',
+                )
+              ).rows[0]!;
+              outcomeView = encodeOutcomeView(q, snapshot);
+            }
+          } catch {
+            throw new EventQueryError('Invalid or expired run-result view. Run the query again.');
+          }
         }
-        return {
-          queriedAt: new Date().toISOString(),
-          rows: [],
-          groups,
-          excludedCount: totals?.excluded ?? '0',
-          nextCursor: null,
-          truncated: candidates.length > groups.length,
-        };
-      }
-      const rows: WorkflowEventRow[] = [];
-      let bytes = 0;
-      for (const row of data.rows) {
-        const size = Buffer.byteLength(JSON.stringify(row));
-        if (rows.length >= (q.limit ?? 50) || bytes + size > 4 * 1024 * 1024) break;
-        bytes += size;
-        rows.push(row as WorkflowEventRow);
-      }
-      const last = rows.at(-1);
-      return {
-        queriedAt: new Date().toISOString(),
-        rows,
-        groups: [],
-        truncated: false,
-        nextCursor:
+        const compiled = compileEventQuery(q, snapshot);
+        const data = await client.query(compiled.text, compiled.values);
+        if (q.mode === 'summary') {
+          const totals = q.groupBy?.length ? data.rows.find((row) => row.total) : data.rows[0];
+          const candidates = data.rows.filter((row) => !row.total);
+          const groups: WorkflowEventQueryResult['groups'] = [];
+          let bytes = 0;
+          for (const row of candidates) {
+            const group = { keys: (q.groupBy ?? []).map((_, i) => row[`g${i}`]), count: row.count };
+            const size = Buffer.byteLength(JSON.stringify(group));
+            if (groups.length >= 500 || bytes + size > 4 * 1024 * 1024) break;
+            bytes += size;
+            groups.push(group);
+          }
+          return {
+            ...(outcomeView ? { outcomeView } : {}),
+            queriedAt: new Date().toISOString(),
+            rows: [],
+            groups,
+            excludedCount: totals?.excluded ?? '0',
+            nextCursor: null,
+            truncated: candidates.length > groups.length,
+          };
+        }
+        const rows: WorkflowEventRow[] = [];
+        let bytes = 0;
+        for (const row of data.rows) {
+          const size = Buffer.byteLength(JSON.stringify(row));
+          if (rows.length >= (q.limit ?? 50) || bytes + size > 4 * 1024 * 1024) break;
+          bytes += size;
+          rows.push(row as WorkflowEventRow);
+        }
+        const last = rows.at(-1);
+        const nextCursor =
           data.rows.length > rows.length && last
             ? Buffer.from(
-                JSON.stringify({ hash: compiled.fingerprint, time: last.recordedAt, id: last.eventId }),
+                JSON.stringify({
+                  hash: compiled.fingerprint,
+                  time: last.recordedAt,
+                  id: last.eventId,
+                  ...(outcomeView ? { outcomeView } : {}),
+                }),
               ).toString('base64url')
-            : null,
-      };
+            : null;
+        if (nextCursor && nextCursor.length > 4096)
+          throw new EventQueryError('The database is too busy to retain this outcome view. Run the query again.');
+        return {
+          ...(outcomeView ? { outcomeView } : {}),
+          queriedAt: new Date().toISOString(),
+          rows,
+          groups: [],
+          truncated: false,
+          nextCursor,
+        };
+      } finally {
+        if (transaction) await client.query('ROLLBACK');
+      }
     });
   }
   async fields(input: unknown, signal?: AbortSignal): Promise<WorkflowEventFields> {

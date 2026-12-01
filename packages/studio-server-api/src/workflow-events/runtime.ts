@@ -9,11 +9,26 @@ import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './conf
 import { recordStudioMetrics } from '../metrics.js';
 import { createHttpError } from '../utils/httpError.js';
 import { isWorkflowEventRecordingEnabled, readLiveWorkflowEventSettings } from './settings.js';
+import {
+  createWorkflowEventRunTracker,
+  WorkflowEventCompletionQueue,
+  type WorkflowEventRunCompletion,
+} from '../../../studio-server-shared/workflow-event-completion.js';
 
 let store: WorkflowEventStore | undefined;
 let leases: ManagedPostgresPoolLease[] = [];
 let draining = false;
 let disposing: Promise<void> | undefined;
+let completionQueue:
+  | WorkflowEventCompletionQueue<{ source: string; completion: WorkflowEventRunCompletion }>
+  | undefined;
+const reportedCompletions = new Set<string>();
+function reportCompletion(reason: 'full' | 'failed' | 'aborted' | 'owner-changed') {
+  recordStudioMetrics((metrics) => metrics.recordWorkflowEventCompletion(reason));
+  if (reportedCompletions.has(reason)) return;
+  reportedCompletions.add(reason);
+  console.warn(`[workflow-events] Run completion ${reason}; some event outcomes may be unavailable.`);
+}
 
 export function getWorkflowEventStore() {
   if (draining || isLegacyRestorePaused() || isReleaseMaintenanceActive())
@@ -53,7 +68,41 @@ export function getWorkflowEventStore() {
 }
 
 /** Binding is pure: unused workflows do not acquire pools or query storage. */
-export function createServerWorkflowEventService(source: string, extra: Record<string, string> = {}) {
+export function createServerWorkflowEventService(
+  source: string,
+  extra: Record<string, string> = {},
+  trackCompletion = false,
+) {
+  let owner: WorkflowEventStore | undefined;
+  const tracker = trackCompletion
+    ? createWorkflowEventRunTracker((completion) => {
+        if (!owner || owner !== store) {
+          reportCompletion('owner-changed');
+          return;
+        }
+        if (!completionQueue) {
+          const target = owner;
+          const send = async (
+            values: readonly { source: string; completion: WorkflowEventRunCompletion }[],
+            signal: AbortSignal,
+          ) => {
+            if (target !== store || isLegacyRestorePaused() || isReleaseMaintenanceActive()) {
+              throw Object.assign(new Error('Workflow event completion is unavailable during maintenance.'), {
+                retryable: false,
+              });
+            }
+            await target.completeRuns(values, signal);
+            for (let i = 0; i < values.length; i++)
+              recordStudioMetrics((metrics) => metrics.recordWorkflowEventCompletion('recorded'));
+          };
+          completionQueue = new WorkflowEventCompletionQueue(send, reportCompletion, { maximum: 16, delayMs: 50 });
+        }
+        const value = { source, completion };
+        if (completion.unresolvedOperations.length || completion.unresolvedOverflow)
+          recordStudioMetrics((metrics) => metrics.recordWorkflowEventCompletion('unconfirmed-receipts'));
+        completionQueue.enqueue(value, Buffer.byteLength(JSON.stringify(value)));
+      })
+    : undefined;
   const append: WorkflowEventSender = async (event, remainingMs, signal) => {
     let result;
     let writeStarted = false;
@@ -72,6 +121,7 @@ export function createServerWorkflowEventService(source: string, extra: Record<s
         );
       } else {
         const target = getWorkflowEventStore();
+        owner = target;
         writeStarted = true;
         result = await target.append(event, source, extra, remainingMs, signal);
       }
@@ -86,17 +136,27 @@ export function createServerWorkflowEventService(source: string, extra: Record<s
     recordStudioMetrics((metrics) => metrics.recordWorkflowEvent(result.error?.outcome ?? 'recorded'));
     return result;
   };
-  return { append, sink: createWorkflowEventSink(append) };
+  const tracked = tracker ? tracker.wrap(append) : append;
+  return { append: tracked, sink: createWorkflowEventSink(tracked), complete: tracker?.complete };
 }
 
 export function drainWorkflowEvents() {
   draining = true;
-  store?.closeAdmission();
 }
 export function disposeWorkflowEvents() {
   drainWorkflowEvents();
-  return (disposing ??= Promise.all(leases.map((lease) => lease.release())).then(() => {
+  return (disposing ??= (async () => {
+    if (completionQueue) {
+      const timer = setTimeout(() => completionQueue?.abort(), 2500);
+      try {
+        await completionQueue.close();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    store?.closeAdmission();
+    await Promise.all(leases.map((lease) => lease.release()));
     store = undefined;
     leases = [];
-  }));
+  })());
 }

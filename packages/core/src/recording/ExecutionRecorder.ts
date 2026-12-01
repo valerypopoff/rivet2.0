@@ -40,8 +40,9 @@ function withDuration<T extends object>(
   } as T & { durationMs?: number; splitRunDurationMs?: Record<number, number> };
 }
 
+type RecordableProcessEvent = Exclude<keyof ProcessEvents, 'rootRunCompleted'>;
 const toRecordedEventMap: {
-  [P in keyof ProcessEvents]: (data: ProcessEvents[P]) => RecordedEvent<P>['data'];
+  [P in RecordableProcessEvent]: (data: ProcessEvents[P]) => RecordedEvent<P>['data'];
 } = {
   graphStart: ({ graph, inputs, execution, subgraphTargets }) => {
     const snapshots = readSubgraphTargetDisplaySnapshots(subgraphTargets);
@@ -225,7 +226,7 @@ const toRecordedEventMap: {
 
 const isPrefix = <const T extends string>(s: string, prefix: T): s is `${T}${string}` => s.startsWith(prefix);
 
-function toRecordedEvent<T extends keyof ProcessEvents>(event: T, data: ProcessEvents[T]): RecordedEvents {
+function toRecordedEvent<T extends RecordableProcessEvent>(event: T, data: ProcessEvents[T]): RecordedEvents {
   if (isPrefix(event, 'globalSet:')) {
     return {
       type: event,
@@ -303,7 +304,7 @@ export type SocketRecordingChannel = Pick<EventTarget, 'addEventListener' | 'rem
   readonly readyState: number;
 };
 
-function isRecordableProcessEvent(message: string): message is keyof ProcessEvents {
+function isRecordableProcessEvent(message: string): message is RecordableProcessEvent {
   return (
     Object.hasOwn(toRecordedEventMap, message) || isPrefix(message, 'globalSet:') || isPrefix(message, 'userEvent:')
   );
@@ -574,7 +575,7 @@ export class ExecutionRecorder {
       this.recordingId = nanoid() as RecordingId;
       const recordingProjectScope = processor.recordingProjectScope;
       unsubscribeAny = processor.onAny((event: keyof ProcessEvents, data: ProcessEvents[keyof ProcessEvents]) => {
-        if (settled || event === 'finish') {
+        if (settled || event === 'finish' || event === 'rootRunCompleted') {
           return;
         }
         if (this.#includePartialOutputs === false && event === 'partialOutput') {

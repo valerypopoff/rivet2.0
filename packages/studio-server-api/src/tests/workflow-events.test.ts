@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compileEventQuery, parseEventQuery } from '../workflow-events/query.js';
+import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from '../workflow-events/outcome-view.js';
 import { legacyWorkflowEventRetentionDays } from '../workflow-events/config.js';
 import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 import type { Pool } from 'pg';
@@ -86,6 +87,70 @@ test('event values and paths remain SQL parameters; literal text wildcard escapi
     compiled.values.includes(path) || compiled.values.some((item) => JSON.stringify(item) === JSON.stringify(path)),
   );
   assert.equal(compiled.values.at(-2), `%${value.replace(/[\\%_]/g, '\\$&')}%`);
+});
+
+test('run-result conditions enforce their enum and numeric types before reaching SQL', () => {
+  for (const [name, invalid] of [
+    ['runResult', 'succeeded'],
+    ['runResult', 1],
+    ['runDurationMs', '100'],
+    ['runDurationMs', Infinity],
+  ] as const) {
+    assert.throws(() =>
+      parseEventQuery(
+        {
+          ...base,
+          filter: { field: { kind: 'metadata', name }, operator: 'eq', value: invalid },
+        },
+        30,
+        now,
+      ),
+    );
+  }
+  for (const [name, value] of [
+    ['runResult', 'successful'],
+    ['runDurationMs', 0],
+  ] as const) {
+    assert.doesNotThrow(() =>
+      parseEventQuery(
+        {
+          ...base,
+          filter: { field: { kind: 'metadata', name }, operator: 'eq', value },
+        },
+        30,
+        now,
+      ),
+    );
+  }
+});
+
+test('outcome views preserve pagination identity and reject expired, mismatched or unsafe snapshots', (t) => {
+  let clock = now;
+  t.mock.method(Date, 'now', () => clock);
+  const query = { ...base, includeRunMetadata: true };
+  const snapshot = { snapshot: '5:10:6,8', epoch: '2026-12-01T00:00:00Z' };
+  const token = encodeOutcomeView(query, snapshot);
+  assert.deepEqual(decodeOutcomeView(token, { ...query, limit: 1, cursor: 'next' }), snapshot);
+  assert.throws(() => decodeOutcomeView(token, { ...query, eventName: 'different' }), /mismatched/);
+  assert.throws(() => decodeOutcomeView(Buffer.from('{}').toString('base64url'), query));
+  assert.throws(() => decodeOutcomeView('x'.repeat(3073), query), /Invalid outcome view/);
+  for (const unsafe of ['9:5:', '5:10:6,6', '5:10:8,6', '5:10:11', '0:18446744073709551616:'])
+    assert.throws(() => encodeOutcomeView(query, { ...snapshot, snapshot: unsafe }), unsafe);
+  assert.equal(
+    cursorOutcomeView({ ...query, cursor: Buffer.from(JSON.stringify({ outcomeView: token })).toString('base64url') }),
+    token,
+  );
+  assert.throws(
+    () =>
+      cursorOutcomeView({
+        ...query,
+        outcomeView: token,
+        cursor: Buffer.from(JSON.stringify({ outcomeView: 'different' })).toString('base64url'),
+      }),
+    /Mismatched/,
+  );
+  clock += 300001;
+  assert.throws(() => decodeOutcomeView(token, query), /Expired/);
 });
 test('legacy retention bootstrap retains the finite policy and rejects misspellings', () => {
   assert.equal(legacyWorkflowEventRetentionDays({}), 30);

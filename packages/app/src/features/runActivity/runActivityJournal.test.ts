@@ -60,6 +60,55 @@ const project: Project = {
   graphs: { [graphId]: graph },
 };
 
+test('settled root timing updates an aborted run without reopening it or affecting another root', () => {
+  const rootExecution = { ...execution, projectId: project.metadata.id };
+  let journal = apply(
+    createRunActivityJournal(),
+    'start',
+    { project, startGraph: graph, inputs: {}, contextValues: {}, execution: rootExecution },
+    10,
+  );
+  const active = journal;
+  journal = apply(journal, 'rootRunCompleted', { execution: rootExecution, status: 'succeeded', durationMs: 1 }, 15);
+  assert.deepEqual(journal, active, 'Timing cannot finalize an active display');
+  journal = apply(journal, 'graphAbort', { graph, successful: false, execution: rootExecution }, 20);
+  journal = apply(journal, 'rootRunCompleted', { execution: rootExecution, status: 'failed', durationMs: 125 }, 50);
+  assert.equal(journal.rootsById[rootRunId]!.status, 'aborted');
+  assert.deepEqual(journal.activeRootRunIds, []);
+  assert.equal(getRunActivityRootDurationMs(journal.rootsById[rootRunId]!, 999), 125);
+  const unchanged = journal;
+  journal = apply(
+    journal,
+    'rootRunCompleted',
+    { execution: { ...rootExecution, rootRunId: 'other' as RootRunId }, status: 'succeeded', durationMs: 1 },
+    60,
+  );
+  assert.deepEqual(journal, unchanged);
+  for (const invalid of [
+    { execution: { ...rootExecution, projectId: 'other' as ProjectId }, durationMs: 1 },
+    { execution: { ...rootExecution, graphId: 'other' as GraphId }, durationMs: 1 },
+    { execution: { ...rootExecution, parentGraphRunId: graphRunId }, durationMs: 1 },
+    { execution: rootExecution, durationMs: Number.NaN },
+    { execution: rootExecution, durationMs: -1 },
+    { execution: rootExecution, durationMs: null },
+  ]) {
+    journal = apply(journal, 'rootRunCompleted', { ...invalid, status: 'succeeded' }, 61);
+    assert.deepEqual(journal, unchanged);
+  }
+  journal = {
+    ...journal,
+    rootsById: {
+      ...journal.rootsById,
+      [rootRunId]: {
+        ...journal.rootsById[rootRunId]!,
+        recordedTiming: { startedAt: 10, latestAt: 30, finishedAt: 30 },
+      },
+    },
+  };
+  journal = apply(journal, 'rootRunCompleted', { execution: rootExecution, status: 'succeeded', durationMs: 999 }, 62);
+  assert.equal(getRunActivityRootDurationMs(journal.rootsById[rootRunId]!, 999), 20);
+});
+
 test('fresh but unchanged executor metadata preserves graph ancestry references across node events', () => {
   const child: GraphExecutionMetadata = {
     ...execution,

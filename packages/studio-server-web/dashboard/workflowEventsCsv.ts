@@ -2,6 +2,7 @@ import { stringify } from 'csv-stringify/browser/esm/sync';
 import type { WorkflowEventColumn, WorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { workflowEventColumnLabel, workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
+import { isWorkflowEventRunField } from '../../studio-server-shared/workflow-events-types';
 
 const MAX_CSV_BYTES = 32 * 1024 * 1024;
 const EXPORT_TIMEOUT_MS = 120_000;
@@ -13,6 +14,13 @@ export async function prepareWorkflowEventsCsv(
   signal: AbortSignal,
 ): Promise<Blob> {
   if (query.mode === 'events' && !columns.length) throw new Error('Choose at least one column to export.');
+  query = {
+    ...query,
+    ...(query.mode === 'events' &&
+    columns.some((column) => typeof column !== 'string' && isWorkflowEventRunField(column))
+      ? { includeRunMetadata: true }
+      : {}),
+  };
   const deadline = AbortSignal.timeout(EXPORT_TIMEOUT_MS);
   const active = AbortSignal.any([signal, deadline]);
   const chunks: BlobPart[] = ['\uFEFF'];
@@ -38,13 +46,23 @@ export async function prepareWorkflowEventsCsv(
       : value === null || typeof value === 'boolean' || typeof value === 'object'
         ? JSON.stringify(value)
         : value;
-  append([query.mode === 'events' ? columns.map(workflowEventColumnLabel) : ['Group', 'Count']]);
+  append([
+    query.mode === 'events'
+      ? columns.map((column) =>
+          typeof column !== 'string' && column.kind === 'metadata' && column.name === 'runDurationMs'
+            ? 'Run time (ms)'
+            : workflowEventColumnLabel(column),
+        )
+      : ['Group', 'Count'],
+  ]);
   let cursor: string | undefined;
+  let outcomeView: string | undefined;
   const cursors = new Set<string>();
   try {
     do {
       active.throwIfAborted();
-      const page = await workflowEventsRequest('query', { ...query, cursor, limit: 100 }, active);
+      const page = await workflowEventsRequest('query', { ...query, cursor, outcomeView, limit: 100 }, active);
+      outcomeView = page.outcomeView;
       active.throwIfAborted();
       if (page.truncated) throw new Error('The query has more summary groups than can be exported. Narrow the query.');
       if (query.mode === 'summary') {

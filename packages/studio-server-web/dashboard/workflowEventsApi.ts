@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createResponseError, parseJsonResponse } from './apiRequest';
 import {
   WORKFLOW_EVENT_METADATA_FIELDS,
+  WORKFLOW_EVENT_RUN_RESULT_LABELS,
   type WorkflowEventCapabilities,
   type WorkflowEventFields,
   type WorkflowEventQueryResult,
@@ -14,6 +15,7 @@ const fields = z.union([
 ]);
 const schemas = {
   query: z.object({
+    outcomeView: z.string().max(3072).optional(),
     queriedAt: z.string().datetime({ offset: true }),
     rows: z
       .array(
@@ -87,6 +89,31 @@ export async function workflowEventsRequest<K extends keyof Responses>(
   const data = await parseJsonResponse<unknown>(response);
   if (!schemas[path].safeParse(data).success)
     throw createResponseError(response.status, 'API returned an invalid workflow events response.');
+  if (path === 'query') {
+    const value = data as WorkflowEventQueryResult;
+    for (const row of value.rows) {
+      if (
+        Object.hasOwn(row.metadata, 'runResult') &&
+        row.metadata.runResult !== null &&
+        (typeof row.metadata.runResult !== 'string' ||
+          !Object.hasOwn(WORKFLOW_EVENT_RUN_RESULT_LABELS, row.metadata.runResult))
+      )
+        throw createResponseError(response.status, 'API returned an invalid run result.');
+      if (
+        Object.hasOwn(row.metadata, 'runDurationMs') &&
+        row.metadata.runDurationMs !== null &&
+        (typeof row.metadata.runDurationMs !== 'number' ||
+          !Number.isFinite(row.metadata.runDurationMs) ||
+          row.metadata.runDurationMs < 0)
+      )
+        throw createResponseError(response.status, 'API returned an invalid run time.');
+      if (
+        (body as { includeRunMetadata?: boolean })?.includeRunMetadata &&
+        (!Object.hasOwn(row.metadata, 'runResult') || !Object.hasOwn(row.metadata, 'runDurationMs'))
+      )
+        throw createResponseError(response.status, 'Update the server to load workflow run results.');
+    }
+  }
   // Validate without replacing arbitrary JSON property names or values.
   return data as Responses[K];
 }

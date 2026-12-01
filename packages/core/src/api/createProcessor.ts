@@ -128,6 +128,9 @@ export function coreCreateProcessor(
   if (options.onStart) {
     processor.on('start', options.onStart);
   }
+  if (options.onRootRunCompleted) {
+    processor.on('rootRunCompleted', options.onRootRunCompleted);
+  }
 
   if (options.onNodeStart) {
     processor.on('nodeStart', options.onNodeStart);

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKFLOW_EVENT_METADATA_FIELDS,
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  WORKFLOW_EVENT_RUN_FIELD_LABELS,
+  WORKFLOW_EVENT_RUN_RESULT_LABELS,
   type WorkflowEventField,
   type WorkflowEventFields,
   type WorkflowEventQuery,
@@ -19,6 +21,7 @@ import {
   decodeEventColumn,
   encodeEventField,
   initialWorkflowEventRange,
+  removeWorkflowEventField,
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
 } from './workflowEventsQuery';
@@ -55,13 +58,30 @@ export function useWorkflowEventsController(open: boolean) {
     const map = new Map(
       WORKFLOW_EVENT_METADATA_FIELDS.map((name) => [
         encodeEventField({ kind: 'metadata', name }),
-        { field: { kind: 'metadata', name } as WorkflowEventField, types: ['string'] },
+        {
+          field: { kind: 'metadata', name } as WorkflowEventField,
+          types: [name === 'runDurationMs' ? 'number' : 'string'],
+        },
       ]),
     );
-    for (const item of [...(discovered?.fields ?? []), ...manualFields]) map.set(encodeEventField(item.field), item);
+    for (const item of [...(discovered?.fields ?? []), ...manualFields]) {
+      if (item.field.kind === 'data') map.set(encodeEventField(item.field), item);
+    }
     return [...map].map(([name, item]) => ({
       name,
-      label: item.field.kind === 'data' ? `Data: ${item.field.path.join(' › ')}` : item.field.name,
+      label:
+        item.field.kind === 'data'
+          ? `Data: ${item.field.path.join(' › ')}`
+          : item.field.name === 'runDurationMs'
+            ? WORKFLOW_EVENT_RUN_FIELD_LABELS.runDurationMs
+            : item.field.name === 'runResult'
+              ? WORKFLOW_EVENT_RUN_FIELD_LABELS.runResult
+              : item.field.name,
+      ...(item.field.kind === 'metadata' && item.field.name === 'runResult'
+        ? {
+            values: Object.entries(WORKFLOW_EVENT_RUN_RESULT_LABELS).map(([name, label]) => ({ name, label })),
+          }
+        : {}),
       type: item.types.length === 1 && ['number', 'boolean'].includes(item.types[0]!) ? item.types[0]! : 'string',
     }));
   }, [discovered, manualFields]);
@@ -93,7 +113,7 @@ export function useWorkflowEventsController(open: boolean) {
       const next = await workflowEventsRequest('query', query, owner.signal);
       if (current !== sequence.current || owner.signal.aborted) return;
       setResult(next);
-      setApplied(query);
+      setApplied({ ...query, ...(next.outcomeView ? { outcomeView: next.outcomeView } : {}) });
       setPages(previous);
       if (discover) {
         try {
@@ -118,7 +138,12 @@ export function useWorkflowEventsController(open: boolean) {
   useEffect(() => {
     if (!open) return;
     const query = applied ?? desired.query;
-    if (query) void run(query, pages, !applied);
+    if (query)
+      void run(
+        query.outcomeView ? { ...query, cursor: undefined, outcomeView: undefined } : query,
+        query.outcomeView ? [] : pages,
+        !applied,
+      );
     else setError(desired.error);
     return () => {
       request.current?.abort();
@@ -177,7 +202,29 @@ export function useWorkflowEventsController(open: boolean) {
   return {
     draft,
     setDraft,
+    setColumns: (columns: string[]) => {
+      const nextDraft = { ...draft, columns };
+      setDraft(nextDraft);
+      try {
+        const query = buildWorkflowEventQuery(nextDraft, types);
+        if (
+          open &&
+          applied &&
+          query.includeRunMetadata &&
+          !applied.includeRunMetadata &&
+          workflowEventQueryIdentity(query) === workflowEventQueryIdentity(applied)
+        )
+          void run(query, []);
+      } catch {
+        /* Column selection does not submit incomplete edited conditions. */
+      }
+    },
     fields,
+    customFields: manualFields.flatMap(({ field, types }) =>
+      field.kind === 'data'
+        ? [{ name: encodeEventField(field), label: field.path.join(' › '), type: types[0] ?? 'string' }]
+        : [],
+    ),
     discovered,
     result,
     applied,
@@ -189,6 +236,10 @@ export function useWorkflowEventsController(open: boolean) {
     error,
     submit,
     addField,
+    removeField: (name: string) => {
+      setManualFields((previous) => previous.filter((item) => encodeEventField(item.field) !== name));
+      setDraft((previous) => removeWorkflowEventField(previous, name));
+    },
     captureQuery: () => captureWorkflowEventQuery(draft, types),
     restoreQuery: (definition: SavedWorkflowEventQuery['definition']) => {
       const restored = restoreWorkflowEventQuery(definition);

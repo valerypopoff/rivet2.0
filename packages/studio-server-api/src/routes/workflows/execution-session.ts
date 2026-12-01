@@ -1,5 +1,11 @@
 import { performance } from 'node:perf_hooks';
-import { ExecutionRecorder, type NodeCreatedProcessor, type DataValue } from '@valerypopoff/rivet2-node';
+import {
+  ExecutionRecorder,
+  getGraphOutputStatus,
+  type NodeCreatedProcessor,
+  type DataValue,
+  type RootRunCompletion,
+} from '@valerypopoff/rivet2-node';
 import type {
   RunEvidenceHandle,
   RunEvidenceInput,
@@ -16,6 +22,7 @@ type ExecutionRunCost = ReturnType<NodeCreatedProcessor['processor']['getRunCost
 export type ExecutionSessionProcessor = Pick<NodeCreatedProcessor, 'processor' | 'run' | 'dispose'>;
 
 export type ExecutionSessionResult = {
+  rootRunCompletion?: RootRunCompletion;
   invoked: boolean;
   evidenceHandle?: RunEvidenceHandle;
   evidenceCompletion?: Promise<void>;
@@ -79,11 +86,7 @@ export function finalizeExecutionRecordingAfterSettlement(
 export function getExecutionErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
-export function getExecutionOutputStatus(
-  outputs: Record<string, { type?: string; value?: unknown }>,
-): 'succeeded' | 'suspicious' {
-  return outputs.output?.type === 'control-flow-excluded' ? 'suspicious' : 'succeeded';
-}
+export const getExecutionOutputStatus = getGraphOutputStatus;
 function disposeProcessor(processor: ExecutionSessionProcessor): void {
   try {
     processor.dispose();
@@ -158,6 +161,7 @@ export class ExecutionSession {
       result.failure = { error };
     } finally {
       result.durationMs = performance.now() - startedAt;
+      result.rootRunCompletion = this.processor.processor.getRootRunCompletion?.();
       if (this.recorder) {
         result.cost = getExecutionRunCostSnapshot(this.processor.processor);
       }

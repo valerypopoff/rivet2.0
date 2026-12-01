@@ -79,6 +79,10 @@ The existing bounded deadline reports outcome-unknown; the command is not resent
 
 Replay delivery is fenced by a projection revision: reset or nested selection
 retires the previous replay turn before its remaining frames can update a view.
+The same fence covers the two-part settled/timing handoff: if a lifecycle
+subscriber resets the session or selects another run, the old timing update
+cannot follow it into the replacement view. `rootRunCompleted` is observational
+in the editor lifecycle map; it does not independently release execution resources.
 Pending command timers are registered before the transport effect, so an immediate
 acknowledgement or disposal cannot leave an orphaned timeout. Failed sends dispose
 their timer without retrying. Unsupported events from an already admitted, exact

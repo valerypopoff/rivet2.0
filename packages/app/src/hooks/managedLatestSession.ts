@@ -47,8 +47,23 @@ export class ManagedLatestSession {
     },
   ) {}
   dispatch(frame: LatestDebuggerExecutionMessage, selected: boolean, reset = false, replay = false) {
-    if (!this.runs) return;
-    this.options.deliver(frame, selected, reset, replay, [...this.runs.runs.keys()]);
+    const runs = this.runs;
+    if (!runs) return;
+    const revision = this.projectionRevision;
+    const retained = [...runs.runs.keys()];
+    this.options.deliver(frame, selected, reset, replay, retained);
+    // A lifecycle subscriber may reset the session or select another run.
+    // Its timing must stay in the same projection as the settled notification.
+    if (this.runs !== runs || this.projectionRevision !== revision) return;
+    if (frame.message === 'latest-settled' && frame.data.rootRunCompletion) {
+      this.options.deliver(
+        { ...frame, message: 'rootRunCompleted', data: frame.data.rootRunCompletion },
+        selected,
+        false,
+        replay,
+        retained,
+      );
+    }
   }
   receive(
     message: string,
@@ -107,6 +122,7 @@ export class ManagedLatestSession {
         'abort',
         'graphStart',
         'graphOutputsReady',
+        'rootRunCompleted',
         'latest-settled',
       ].includes(message)
     )

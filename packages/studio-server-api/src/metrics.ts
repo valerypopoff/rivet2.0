@@ -186,6 +186,12 @@ export class StudioMetrics {
     this.incrementCounter('rivet_workflow_event_queries_total', { outcome });
   }
 
+  recordWorkflowEventCompletion(
+    outcome: 'recorded' | 'unconfirmed-receipts' | 'full' | 'failed' | 'aborted' | 'owner-changed',
+  ): void {
+    this.incrementCounter('rivet_workflow_event_completions_total', { outcome });
+  }
+
   recordWorkflowEventRetention(deleted: number, lagSeconds: number): void {
     this.incrementCounter('rivet_workflow_event_retention_deleted_total', {}, deleted);
     this.setMetricValue(this.#gauges, 'rivet_workflow_event_retention_lag_seconds', {}, () => lagSeconds);

@@ -10013,6 +10013,7 @@ __metadata:
   dependencies:
     "@valerypopoff/rivet2-evaluations": "workspace:^"
     "@valerypopoff/rivet2-node": "workspace:^"
+    pretty-ms: "npm:^8.0.0"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft

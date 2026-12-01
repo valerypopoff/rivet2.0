@@ -23,7 +23,7 @@ import type { WorkflowEventStore } from '../../workflow-events/store.js';
 import { listenTestServer } from './http-server-harness.js';
 import { recordingMemory } from '../../routes/workflows/recording-memory.js';
 
-function graph(events: number, nested: boolean): Project {
+export function graph(events: number, nested: boolean): Project {
   const input = GraphInputNodeImpl.create();
   input.data.id = 'data';
   input.data.dataType = 'object';

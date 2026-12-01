@@ -10,6 +10,7 @@ import type {
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   WORKFLOW_EVENT_METADATA_FIELDS,
+  isWorkflowEventRunField,
 } from '../../studio-server-shared/workflow-events-types';
 
 export const encodeEventField = (field: WorkflowEventField) => JSON.stringify(field);
@@ -133,9 +134,25 @@ export type WorkflowEventQueryDraft = {
   filters: RuleGroupType;
 };
 
+export function removeWorkflowEventField(draft: WorkflowEventQueryDraft & { columns: string[] }, field: string) {
+  const clearConditions = (group: RuleGroupType): RuleGroupType => ({
+    ...group,
+    rules: group.rules.map((rule) =>
+      'rules' in rule ? clearConditions(rule as RuleGroupType) : rule.field === field ? { ...rule, field: '~' } : rule,
+    ),
+  });
+  return {
+    ...draft,
+    filters: clearConditions(draft.filters),
+    distinct: draft.distinct === field ? '' : draft.distinct,
+    groups: draft.groups.map((value) => (value === field ? '' : value)) as [string, string],
+    columns: draft.columns.filter((value) => value !== field),
+  };
+}
+
 /** The same projection drives submission and stale-result detection. */
 export function buildWorkflowEventQuery(
-  draft: WorkflowEventQueryDraft,
+  draft: WorkflowEventQueryDraft & { columns?: string[] },
   types: ReadonlyMap<string, string>,
 ): WorkflowEventQuery {
   const start = Date.parse(draft.from),
@@ -158,6 +175,13 @@ export function buildWorkflowEventQuery(
         ],
       };
   return {
+    ...(draft.mode === 'events' &&
+    draft.columns?.some((column) => {
+      const field = decodeEventColumn(column);
+      return typeof field !== 'string' && isWorkflowEventRunField(field);
+    })
+      ? { includeRunMetadata: true }
+      : {}),
     from: new Date(start).toISOString(),
     to: new Date(end).toISOString(),
     mode: draft.mode,
@@ -174,14 +198,24 @@ export function buildWorkflowEventQuery(
 }
 
 export function workflowEventQueryIdentity(query: WorkflowEventQuery): string {
-  return JSON.stringify({ ...query, cursor: undefined, limit: undefined });
+  return JSON.stringify({
+    ...query,
+    cursor: undefined,
+    limit: undefined,
+    outcomeView: undefined,
+    includeRunMetadata: undefined,
+  });
 }
 
 export function captureWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns: string[] },
   types: ReadonlyMap<string, string>,
 ): SavedWorkflowEventQuery['definition'] {
-  const query = buildWorkflowEventQuery({ ...draft, source: '', projectId: '' }, types);
+  const {
+    includeRunMetadata: _projection,
+    outcomeView: _view,
+    ...query
+  } = buildWorkflowEventQuery({ ...draft, source: '', projectId: '' }, types);
   const columns = draft.columns.map(decodeEventColumn);
   const used = new Map<string, WorkflowEventField>();
   const remember = (field: WorkflowEventField) => used.set(encodeEventField(field), field);

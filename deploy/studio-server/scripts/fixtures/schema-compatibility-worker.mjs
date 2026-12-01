@@ -12,7 +12,7 @@ const [migrations, factory, recordings, db, mappers] = await Promise.all(
   ['schema-migrations', 'revision-factory', 'recordings', 'db', 'mappers'].map(load),
 );
 const events =
-  Number(process.env.RIVET_SCHEMA_PROBE_TARGET) === 24 && process.env.RIVET_SCHEMA_PROBE_ROLE === 'candidate'
+  Number(process.env.RIVET_SCHEMA_PROBE_TARGET) >= 24 && process.env.RIVET_SCHEMA_PROBE_ROLE === 'candidate'
     ? await import(pathToFileURL(`${root}/dist/studio-server-api/src/workflow-events/store.js`))
     : undefined;
 const version = migrations.CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION;

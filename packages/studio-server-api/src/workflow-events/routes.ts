@@ -48,6 +48,20 @@ export function createInternalWorkflowEventsRouter(append = createServerWorkflow
     }
     next();
   });
+  router.post('/complete', json({ limit: '16kb', strict: true }), (req, res, next) => {
+    const owner = new AbortController();
+    const closed = () => {
+      if (!res.writableEnded) owner.abort();
+    };
+    res.once('close', closed);
+    void Promise.resolve()
+      .then(() => getWorkflowEventStore().completeRun(req.body, 'editor-server', owner.signal))
+      .then(() => {
+        if (!owner.signal.aborted) res.set('Cache-Control', 'no-store').status(204).end();
+      })
+      .catch(next)
+      .finally(() => res.removeListener('close', closed));
+  });
   router.post('/', json({ limit: '256kb', strict: true }), (req, res, next) => {
     if (req.aborted) return;
     const owner = new AbortController();

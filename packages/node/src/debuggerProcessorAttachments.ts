@@ -220,6 +220,7 @@ export function createDebuggerProcessorAttachments(options: {
           options.broadcast(processor, 'graphOutputsReady', data);
         }),
       );
+      cleanups.push(processor.on('rootRunCompleted', (data) => options.broadcast(processor, 'rootRunCompleted', data)));
       cleanups.push(
         processor.on('pause', () => {
           options.broadcast(processor, 'pause', rootExecution ? identity() : null);

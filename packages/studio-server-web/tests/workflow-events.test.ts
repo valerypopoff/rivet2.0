@@ -9,6 +9,7 @@ import {
   decodeEventField,
   encodeEventField,
   initialWorkflowEventRange,
+  removeWorkflowEventField,
   toEventFilter,
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
@@ -26,12 +27,55 @@ const csvRow = {
   metadata: { projectName: 'Project' },
   data: { text: 'Comma, "quote"\nline', number: -42, boolean: false, nothing: null, nested: { value: 'λ' } },
 };
-const csvPage = (rows = [csvRow], nextCursor: string | null = null) => ({
+const csvPage = (
+  rows: Array<Omit<typeof csvRow, 'metadata'> & { metadata: Record<string, unknown> }> = [csvRow],
+  nextCursor: string | null = null,
+) => ({
   queriedAt: '2026-12-01T10:00:01Z',
   rows,
   nextCursor,
   groups: [],
   truncated: false,
+});
+
+test('CSV carries one outcome view across pages and exports numeric run time with enum results', async (t) => {
+  const requests: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    const request = JSON.parse(String(init?.body));
+    requests.push(request);
+    return Response.json({
+      ...csvPage(
+        [
+          {
+            ...csvRow,
+            eventId: request.cursor ? 'event-2' : csvRow.eventId,
+            metadata: {
+              ...csvRow.metadata,
+              runResult: request.cursor ? 'failed' : 'successful',
+              runDurationMs: request.cursor ? 0 : 1250,
+            },
+          },
+        ],
+        request.cursor ? null : 'next',
+      ),
+      outcomeView: 'same-view',
+    });
+  });
+  const blob = await prepareWorkflowEventsCsv(
+    csvQuery,
+    [
+      { kind: 'metadata', name: 'runResult' },
+      { kind: 'metadata', name: 'runDurationMs' },
+    ],
+    new AbortController().signal,
+  );
+  assert.deepEqual(parseCsv(await blob.text(), { bom: true }), [
+    ['Run result', 'Run time (ms)'],
+    ['successful', '1250'],
+    ['failed', '0'],
+  ]);
+  assert.equal(requests[0]!.includeRunMetadata, true);
+  assert.equal(requests[1]!.outcomeView, 'same-view');
 });
 
 test('CSV exports every page with selected columns, literal text, JSON and exact timestamps', async (t) => {
@@ -249,6 +293,45 @@ test('submitted query identity includes active types and excludes inactive contr
       buildWorkflowEventQuery({ ...draft, metric: 'count', distinct: field, groups: [field, ''] }, numbers),
     ),
   );
+});
+
+test('removing a custom field preserves other controls and cannot silently broaden a condition', () => {
+  const field = encodeEventField({ kind: 'data', path: ['count'] });
+  const other = encodeEventField({ kind: 'data', path: ['category'] });
+  const draft: WorkflowEventQueryDraft & { columns: string[] } = {
+    from: '2026-12-01T00:00',
+    to: '2026-12-01T01:00',
+    eventName: 'event',
+    source: 'editor-server',
+    projectId: 'p',
+    mode: 'summary',
+    metric: 'distinct',
+    distinct: field,
+    groups: [field, other],
+    columns: ['event', field, other],
+    filters: {
+      combinator: 'and',
+      rules: [
+        { field: other, operator: '=', value: 'normal' },
+        { combinator: 'or', rules: [{ field, operator: '>', value: '5' }] },
+      ],
+    },
+  };
+  const original = structuredClone(draft);
+  const next = removeWorkflowEventField(draft, field);
+  assert.deepEqual(draft, original);
+  assert.deepEqual(next, {
+    ...original,
+    distinct: '',
+    groups: ['', other],
+    columns: ['event', other],
+    filters: {
+      combinator: 'and',
+      rules: [original.filters.rules[0], { combinator: 'or', rules: [{ field: '~', operator: '>', value: '5' }] }],
+    },
+  });
+  assert.throws(() => buildWorkflowEventQuery(next, new Map()), /unfinished filter/);
+  assert.deepEqual(removeWorkflowEventField(draft, 'absent'), draft);
 });
 
 test('successful event validation preserves arbitrary JSON keys without projecting data', async (t) => {

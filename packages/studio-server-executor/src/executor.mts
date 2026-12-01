@@ -4,7 +4,7 @@ import {
   WORKFLOW_RECORDING_CREATED_AT_HEADER,
 } from '../../studio-server-shared/workflow-recording-time.js';
 import { type SubgraphProjectRun } from '@valerypopoff/rivet2-node';
-import { createEditorWorkflowEventSink } from './workflowEvents.mjs';
+import { createEditorWorkflowEventClient } from './workflowEvents.mjs';
 
 import { startAppExecutor } from '../../app-executor/bin/executorHost.mjs';
 import { HostedExecutorRecordingEvidence } from './recordingEvidence.mjs';
@@ -57,6 +57,10 @@ const recordingEvidence = new HostedExecutorRecordingEvidence(
   executionEnvironmentServiceUrl,
   createProxyAuthenticationHeaders,
 );
+const workflowEvents = createEditorWorkflowEventClient(
+  executionEnvironmentServiceUrl,
+  () => createProxyAuthenticationHeaders() as Record<string, string>,
+);
 
 async function persistSubgraphRun(run: SubgraphProjectRun): Promise<void> {
   try {
@@ -96,6 +100,7 @@ async function persistSubgraphRun(run: SubgraphProjectRun): Promise<void> {
 }
 
 void startAppExecutor({
+  onShutdown: () => workflowEvents.close(),
   authorizeClient: createHostedClientAuthorizer({
     url: new URL('/ui-auth/check', executionEnvironmentServiceUrl),
     getProxyToken: () => (createProxyAuthenticationHeaders() as Record<string, string>)['x-rivet-proxy-auth'] ?? '',
@@ -104,11 +109,10 @@ void startAppExecutor({
   createProcessorOptions: async (context) => {
     await recordingEvidence.prepare(context);
     const { llmProfileHealthExecutionCorrelationId, recordSubgraphProjectRuns } = context;
+    const events = workflowEvents.createRunService();
     return {
-      workflowEventSink: createEditorWorkflowEventSink(
-        executionEnvironmentServiceUrl,
-        () => createProxyAuthenticationHeaders() as Record<string, string>,
-      ),
+      workflowEventSink: events.sink,
+      onRootRunCompleted: events.complete,
       executionEnvironment: await readExecutionEnvironment(),
       llmProfileHealthStore: healthStore,
       subgraphProjectLoader,

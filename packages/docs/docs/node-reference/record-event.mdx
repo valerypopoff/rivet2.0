@@ -81,3 +81,10 @@ previously stored events remain available until their retention period expires.
 
 Use **Save query** to return to a filter later, **Columns** to choose table fields,
 and **Download CSV** to export the complete matching result within the export limits.
+
+**Run result** and **Run time** are automatic fields. After the root run finishes,
+its events (including Subgraph events) can show Successful, Failed or No final
+result, together with the same elapsed time shown in Run Activity. Until confirmed,
+they show Not available yet. Refresh with **Run query** to see late results.
+Duration conditions and CSV use milliseconds. Saving an event does not wait for
+these fields, and a failure to store them does not fail the workflow.

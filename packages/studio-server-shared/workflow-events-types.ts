@@ -14,7 +14,19 @@ export const WORKFLOW_EVENT_METADATA_FIELDS = [
   'correlationId',
   'rootProjectPath',
   'rootDefinitionKey',
+  'runResult',
+  'runDurationMs',
 ] as const;
+export const WORKFLOW_EVENT_RUN_FIELD_TYPES = { runResult: 'string', runDurationMs: 'number' } as const;
+export const WORKFLOW_EVENT_RUN_FIELD_LABELS = { runResult: 'Run result', runDurationMs: 'Run time (ms)' } as const;
+export const WORKFLOW_EVENT_RUN_RESULT_LABELS = {
+  successful: 'Successful',
+  failed: 'Failed',
+  'no-final-result': 'No final result',
+} as const;
+export function isWorkflowEventRunField(field: WorkflowEventField): boolean {
+  return field.kind === 'metadata' && Object.hasOwn(WORKFLOW_EVENT_RUN_FIELD_TYPES, field.name);
+}
 export type WorkflowEventField =
   | { kind: 'data'; path: string[] }
   | { kind: 'metadata'; name: (typeof WORKFLOW_EVENT_METADATA_FIELDS)[number] };
@@ -40,6 +52,8 @@ export type WorkflowEventRule = {
 };
 export type WorkflowEventFilter = WorkflowEventRule | { combinator: 'and' | 'or'; rules: WorkflowEventFilter[] };
 export type WorkflowEventQuery = {
+  includeRunMetadata?: boolean;
+  outcomeView?: string;
   from: string;
   to: string;
   eventName?: string;
@@ -62,6 +76,7 @@ export type WorkflowEventRow = {
   data: Record<string, unknown>;
 };
 export type WorkflowEventQueryResult = {
+  outcomeView?: string;
   queriedAt: string;
   rows: WorkflowEventRow[];
   groups: Array<{ keys: Array<{ type: string; value: unknown }>; count: string }>;
@@ -85,7 +100,7 @@ export type SavedWorkflowEventQuery = {
   id: string;
   name: string;
   definition: {
-    query: Omit<WorkflowEventQuery, 'cursor' | 'limit'>;
+    query: Omit<WorkflowEventQuery, 'cursor' | 'limit' | 'outcomeView' | 'includeRunMetadata'>;
     source: string;
     projectId: string;
     columns: WorkflowEventColumn[];

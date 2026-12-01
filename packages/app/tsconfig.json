@@ -24,7 +24,8 @@
     "scripts",
     "sidecars",
     "../../scripts/ci-timing.mjs",
-    "../studio-server-shared/workflow-reference-diagnostics.ts"
+    "../studio-server-shared/workflow-reference-diagnostics.ts",
+    "../studio-server-shared/run-duration.ts"
   ],
   "exclude": ["**/dist", "**/node_modules"],
   "ts-node": {

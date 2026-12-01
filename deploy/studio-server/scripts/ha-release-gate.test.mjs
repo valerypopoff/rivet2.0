@@ -33,7 +33,9 @@ test('reviewed schema expands include workflow events without approving future m
   assert.doesNotThrow(() => assertProbedSchemaTransition(21, 22));
   assert.doesNotThrow(() => assertProbedSchemaTransition(23, 24));
   assert.throws(() => assertProbedSchemaTransition(22, 23), /no reviewed mixed-writer probe/);
-  assert.throws(() => assertProbedSchemaTransition(23, 25), /no reviewed mixed-writer probe/);
+  assert.doesNotThrow(() => assertProbedSchemaTransition(23, 25));
+  assert.doesNotThrow(() => assertProbedSchemaTransition(24, 25));
+  assert.throws(() => assertProbedSchemaTransition(25, 26), /no reviewed mixed-writer probe/);
   assert.throws(() => assertProbedSchemaTransition(17, 21), /no reviewed mixed-writer probe/);
 });
 import { ProviderHaReleaseGate, withProviderReadRetry } from './kubernetes-ha-provider-gate.mjs';

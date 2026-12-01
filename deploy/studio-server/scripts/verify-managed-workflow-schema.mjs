@@ -181,7 +181,12 @@ try {
       null,
     );
     const forward = await migrateManagedWorkflowSchema(rollingPool, { migrationPolicy: 'maintenance' });
-    assert.deepEqual(forward.appliedVersions, [23, 24]);
+    assert.deepEqual(
+      forward.appliedVersions,
+      MANAGED_WORKFLOW_SCHEMA_MIGRATIONS.filter((migration) => migration.version > 22).map(
+        (migration) => migration.version,
+      ),
+    );
     await verifyManagedWorkflowSchema(rollingPool);
     assert.deepEqual(
       (
@@ -317,8 +322,8 @@ try {
       }),
     );
     await verifySchemaImagePair(docker, containerId, process.env, {
-      from: 23,
-      to: 24,
+      from: 24,
+      to: CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION,
       database: 'rivet_event_upgrade_check',
       user: 'rivet_event_schema_owner',
     });

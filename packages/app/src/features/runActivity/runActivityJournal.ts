@@ -109,6 +109,7 @@ export type RunActivityGraphRun = {
 };
 
 export type RunActivityRoot = {
+  settledDurationMs?: number;
   sequence: number;
   rootRunId: RootRunId;
   rootGraphId?: GraphId;
@@ -173,6 +174,7 @@ type WithOptionalExecution<T> = T extends { execution: infer TExecution }
   : T;
 
 type ProcessEventName =
+  | 'rootRunCompleted'
   | 'start'
   | 'graphStart'
   | 'graphOutputsReady'
@@ -269,6 +271,7 @@ export function getRunActivityRootDurationMs(root: RunActivityRoot, now: number)
     const end = recordedTiming.finishedAt ?? recordedTiming.latestAt;
     return end >= recordedTiming.startedAt ? end - recordedTiming.startedAt : undefined;
   }
+  if (root.settledDurationMs !== undefined) return root.settledDurationMs;
   return root.startedAt == null ? undefined : Math.max(0, (root.finishedAt ?? now) - root.startedAt);
 }
 
@@ -295,6 +298,29 @@ export function createRunActivityNodeKey(identity: {
 
 function applyEvent(journal: RunActivityJournal, event: RunActivityEvent, occurredAt: number): void {
   switch (event.type) {
+    case 'rootRunCompleted': {
+      const data = event.data;
+      const execution = data.execution;
+      if (
+        !execution ||
+        execution.parentGraphRunId != null ||
+        data.durationMs == null ||
+        !Number.isFinite(data.durationMs) ||
+        data.durationMs < 0
+      )
+        break;
+      const root = journal.rootsById[execution.rootRunId];
+      if (
+        !root ||
+        root.recordedTiming ||
+        !isTerminalRootStatus(root.status) ||
+        (root.projectId && root.projectId !== execution.projectId) ||
+        (root.rootGraphId && root.rootGraphId !== execution.graphId)
+      )
+        break;
+      root.settledDurationMs = data.durationMs;
+      break;
+    }
     case 'start':
       applyStart(journal, event.data, occurredAt);
       break;

@@ -11,6 +11,7 @@ export function bindExecutionTerminal<T extends object>(data: T, execution: Grap
 
 // Exhaustive on purpose: a new wire event needs an explicit lifecycle review.
 const lifecycleByMessage = {
+  rootRunCompleted: 'event',
   codeConsole: 'event',
   nodeStart: 'event',
   nodeFinish: 'event',

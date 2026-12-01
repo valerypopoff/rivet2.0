@@ -6,10 +6,12 @@ import {
   type LatestDebuggerScope,
   type LatestDebuggerControlResult,
   type LatestDebuggerLifecycleMessage,
+  type RootRunCompletion,
 } from '@valerypopoff/rivet2-core';
 import type { RivetDebuggerServer, DebuggerProcessor } from '@valerypopoff/rivet2-node';
 
 type Binding = {
+  rootRunCompletion?: RootRunCompletion;
   channel: LatestDebuggerChannel;
   scope?: LatestDebuggerScope;
   processor: DebuggerProcessor;
@@ -76,7 +78,12 @@ export class LatestDebuggerPolicy {
             off();
           };
           const off = processor.on('finish', () => {
-            if (binding.scope) this.publish(binding, 'latest-settled', {});
+            if (binding.scope)
+              this.publish(
+                binding,
+                'latest-settled',
+                binding.rootRunCompletion ? { rootRunCompletion: binding.rootRunCompletion } : {},
+              );
             binding.cleanup?.();
           });
         }
@@ -125,6 +132,17 @@ export class LatestDebuggerPolicy {
       (data?.execution?.rootRunId && data.execution.rootRunId !== binding.scope.rootRunId)
     )
       return this.rejectEvent(message, 'missing-or-contradictory-root');
+    if (message === 'rootRunCompleted') {
+      const completion = raw as RootRunCompletion;
+      if (
+        completion.execution?.projectId === binding.scope.projectId &&
+        completion.execution?.parentGraphRunId == null &&
+        ['succeeded', 'failed', 'suspicious'].includes(completion.status) &&
+        (completion.durationMs === null || (Number.isFinite(completion.durationMs) && completion.durationMs >= 0))
+      )
+        binding.rootRunCompletion = completion;
+      return '';
+    }
     if (message === 'pause') binding.paused = true;
     if (message === 'resume') binding.paused = false;
     if (message === 'abort') binding.abortRequested = true;

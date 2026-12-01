@@ -10,6 +10,7 @@ import { getEventOccurredAt } from '../../utils/recordedNodeTiming.js';
 export type RunActivityProcessEventName = RunActivityEvent['type'];
 
 const RUN_ACTIVITY_PROCESS_EVENT_NAMES = new Set<keyof ProcessEventMessageMap>([
+  'rootRunCompleted',
   'start',
   'graphStart',
   'graphOutputsReady',

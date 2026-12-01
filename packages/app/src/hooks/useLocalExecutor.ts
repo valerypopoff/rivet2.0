@@ -346,6 +346,9 @@ export function useLocalExecutor() {
     processor.on('graphOutputsReady', (data) => {
       routeLocalEvent(runProjectId, 'graphOutputsReady', data, () => eventDispatcher.graphOutputsReady(data));
     });
+    processor.on('rootRunCompleted', (data) => {
+      routeLocalEvent(runProjectId, 'rootRunCompleted', data, () => eventDispatcher.rootRunCompleted(data));
+    });
     processor.on('nodeOutputsCleared', (data) => {
       routeLocalEvent(runProjectId, 'nodeOutputsCleared', data, () => eventDispatcher.nodeOutputsCleared(data));
     });
@@ -403,6 +406,7 @@ export function useLocalExecutor() {
     processor.on('graphError', (data) => activity.event('graphError', data));
     processor.on('graphAbort', (data) => activity.event('graphAbort', data));
     processor.on('graphOutputsReady', (data) => activity.event('graphOutputsReady', data));
+    processor.on('rootRunCompleted', (data) => activity.event('rootRunCompleted', data));
     processor.on('nodeStart', (data) => activity.event('nodeStart', data));
     processor.on('nodeFinish', (data) => activity.event('nodeFinish', data));
     processor.on('nodeError', (data) => activity.event('nodeError', data));

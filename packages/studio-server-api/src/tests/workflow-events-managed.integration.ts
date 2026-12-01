@@ -24,7 +24,10 @@ import {
 } from '@valerypopoff/rivet2-node';
 import { WorkflowEventStore } from '../workflow-events/store.js';
 import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from '../workflow-events/routes.js';
-import { createEditorWorkflowEventSink } from '../../../studio-server-executor/src/workflowEvents.mjs';
+import {
+  createEditorWorkflowEventSink,
+  createEditorWorkflowEventClient,
+} from '../../../studio-server-executor/src/workflowEvents.mjs';
 import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
 import {
   migrateManagedWorkflowSchema,
@@ -39,6 +42,7 @@ import { HostedExecutionSupervisor } from '../hosted-execution/supervisor.js';
 import { runIsolatedSession } from '../hosted-execution/session.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { qualifyWorkflowEvents } from './helpers/workflow-event-qualification.js';
+import { verifyWorkflowEventRunOutcomes, verifyRunOutcomeMigration } from './helpers/workflow-event-run-outcomes.js';
 import { initializeMemoryAppSettings } from './helpers/memory-app-settings.js';
 import {
   configureAppSettingsBackendForTests,
@@ -156,8 +160,10 @@ try {
   }
   await migrateManagedWorkflowSchema(admin);
   await verifyManagedWorkflowSchema(admin);
+  await verifyRunOutcomeMigration(admin);
   assert.deepEqual((await migrateManagedWorkflowSchema(admin)).appliedVersions, []);
   const store = new WorkflowEventStore(writer, reader, () => readLiveWorkflowEventSettings().retentionDays);
+  await verifyWorkflowEventRunOutcomes(admin, store);
   const receipts = await Promise.all(
     Array.from({ length: 20 }, () => store.append(event('duplicate', { n: 1 }), 'test')),
   );
@@ -328,6 +334,29 @@ try {
   assert.equal(editorEvents.rows.length, 1);
   assert.equal(editorEvents.rows[0]!.metadata.projectPath, context.projectPath);
   assert.equal(editorEvents.rows[0]!.metadata.correlationId, context.llmProfileHealthExecutionCorrelationId);
+  const editorClient = createEditorWorkflowEventClient(new URL(http.baseUrl), headers);
+  const editorRun = editorClient.createRunService();
+  const editorProject = structuredClone(project);
+  (
+    editorProject.graphs[id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!.data as { eventName: string }
+  ).eventName = 'editor-completion-fixture';
+  const editorProcessor = new GraphProcessor(editorProject, id, createBuiltInRegistry());
+  editorProcessor.on('rootRunCompleted', editorRun.complete);
+  await editorProcessor.processGraph(
+    { ...context, workflowEventSink: editorRun.sink },
+    { data: { type: 'object', value: {} } },
+  );
+  const completionDeadline = Date.now() + 5000;
+  for (;;) {
+    const page = await store.query({ ...range(), eventName: 'editor-completion-fixture', includeRunMetadata: true });
+    if (page.rows[0]?.metadata.runResult === 'successful') {
+      assert.equal(page.rows[0].metadata.runDurationMs, editorProcessor.getRootRunCompletion()!.durationMs);
+      break;
+    }
+    assert.ok(Date.now() < completionDeadline, 'Editor completion did not reach PostgreSQL');
+    await delay(20);
+  }
+  await editorClient.close();
   const beforeDisable = (await store.query({ ...range(), eventName: 'workflow_event' })).rows.length;
   await writeWorkflowEventSettings(
     { enabled: false, retentionDays: 7 },
@@ -371,6 +400,7 @@ try {
   try {
     await supervisor.prepare();
     const observed: unknown[] = [];
+    const isolatedEvents = createServerWorkflowEventService('isolated-completion', {}, true);
     const isolated = await runIsolatedSession({
       reservation: supervisor.reserve(),
       definition: { key: 'workflow-events-fixture', project, projectPath: '/fixture.rivet-project' },
@@ -385,8 +415,9 @@ try {
       },
       runtime: {
         datasetProvider: new InMemoryDatasetProvider([]),
+        onRootRunCompleted: isolatedEvents.complete,
         appendWorkflowEvent: async (e, ms) => {
-          const result = await store.append(e, 'published-endpoint', {}, ms);
+          const result = await isolatedEvents.append(e, ms);
           observed.push(result);
           return result;
         },
@@ -396,6 +427,25 @@ try {
     });
     assert.equal(isolated.failure, undefined);
     assert.equal(isolated.status, 'succeeded');
+    assert.ok(isolated.rootRunCompletion?.durationMs != null);
+    const isolatedDeadline = Date.now() + 5000;
+    for (;;) {
+      const page = await store.query({
+        ...range(),
+        includeRunMetadata: true,
+        filter: {
+          field: { kind: 'metadata', name: 'source' },
+          operator: 'eq',
+          value: 'isolated-completion',
+        },
+      });
+      if (page.rows[0]?.metadata.runResult === 'successful') {
+        assert.equal(page.rows[0].metadata.runDurationMs, isolated.rootRunCompletion!.durationMs);
+        break;
+      }
+      assert.ok(Date.now() < isolatedDeadline, 'Isolated completion did not reach PostgreSQL');
+      await delay(20);
+    }
     assert.equal(observed.length, 1, 'The isolated worker must invoke its event capability.');
     assert.deepEqual(
       observed.map((result) => (result as { error: unknown }).error),
@@ -592,6 +642,41 @@ try {
     { enabled: true, retentionDays: 30 },
     workflowEventSettingsRepository.readSync().revision,
   );
+  // An unresolvable prefix must not starve receipts which become visible later.
+  await admin.query(`INSERT INTO workflow_event_run_results(source,root_project_id,root_run_id,result,finalized_at,unresolved_operations)
+    SELECT 'rotation-fixture','rotation-fixture','r'||lpad(n::text,2,'0'),'successful','2000-01-01',jsonb_build_array('pending-'||n)
+    FROM generate_series(0,16) n`);
+  await admin.query(`INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+    VALUES(gen_random_uuid(),'rotation-fixture','pending-16','rotation-fixture','rotation-fixture','rotation-fixture','{"rootRunId":"r16"}','{}')`);
+  // Completion cleanup must keep pace with the same event-deletion row budget.
+  await admin.query(`INSERT INTO workflow_event_run_results(source,root_project_id,root_run_id,result,last_recorded_at)
+    SELECT 'cleanup-budget','cleanup-budget',n::text,'successful',now()-interval '100 days' FROM generate_series(1,1001) n`);
+  const rotating = createWorkflowEventRetention(admin);
+  await rotating(lease);
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM workflow_event_run_results WHERE source='cleanup-budget'"))
+      .rows[0].n,
+    0,
+  );
+  await rotating(lease);
+  assert.deepEqual(
+    (
+      await admin.query(
+        "SELECT unresolved_operations FROM workflow_event_run_results WHERE source='rotation-fixture' AND root_run_id='r16'",
+      )
+    ).rows[0].unresolved_operations,
+    [],
+  );
+  assert.equal(
+    (
+      await admin.query(
+        "SELECT count(*)::int AS n FROM workflow_event_run_results WHERE source='rotation-fixture' AND jsonb_array_length(unresolved_operations)>0",
+      )
+    ).rows[0].n,
+    16,
+  );
+  await admin.query("DELETE FROM workflow_events WHERE source='rotation-fixture'");
+  await admin.query("DELETE FROM workflow_event_run_results WHERE source='rotation-fixture'");
   const backup = docker(
     'exec',
     name,
@@ -603,9 +688,11 @@ try {
     '--data-only',
     '--inserts',
     '--table=workflow_events',
+    '--table=workflow_event_run_results',
   );
   const before = (await admin.query('SELECT count(*)::int AS n FROM workflow_events')).rows[0].n;
-  await admin.query('TRUNCATE workflow_events');
+  const outcomesBefore = (await admin.query('SELECT count(*)::int AS n FROM workflow_event_run_results')).rows[0].n;
+  await admin.query('TRUNCATE workflow_events,workflow_event_run_results');
   await admin.query(
     backup
       .split('\n')
@@ -614,6 +701,10 @@ try {
   );
   await admin.query('SET search_path=public');
   assert.equal((await admin.query('SELECT count(*)::int AS n FROM workflow_events')).rows[0].n, before);
+  assert.equal(
+    (await admin.query('SELECT count(*)::int AS n FROM workflow_event_run_results')).rows[0].n,
+    outcomesBefore,
+  );
   if (process.argv.some((arg) => ['--measure', '--query-study', '--recorded-study'].includes(arg)))
     await qualifyWorkflowEvents(
       admin,

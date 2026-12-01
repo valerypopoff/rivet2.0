@@ -16914,6 +16914,7 @@ const RAW_RUNTIME_STATE =
           ["@valerypopoff/rivet-studio-server-shared", "workspace:packages/studio-server-shared"],\
           ["@valerypopoff/rivet2-evaluations", "workspace:packages/evaluations"],\
           ["@valerypopoff/rivet2-node", "workspace:packages/node"],\
+          ["pretty-ms", "npm:8.0.0"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
         ],\
         "linkType": "SOFT"\

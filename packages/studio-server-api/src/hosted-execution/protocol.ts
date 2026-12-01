@@ -66,6 +66,7 @@ export type ExecutionProfile = {
   calls: Record<string, { count: number; durationMs: number }>;
 };
 export type ExecutionResult = {
+  rootRunCompletion?: ExecutionSessionResult['rootRunCompletion'];
   evaluation?: EvaluationGraphExecution;
   interactiveInput?: boolean;
   responseTrace?: AgentResponseTrace;
@@ -279,6 +280,14 @@ function validateMessage(message: { type?: unknown }): void {
       const result = value.result;
       require(
         object(result) &&
+          (result.rootRunCompletion === undefined ||
+            (object(result.rootRunCompletion) &&
+              object(result.rootRunCompletion.execution) &&
+              text(result.rootRunCompletion.execution.rootRunId) &&
+              text(result.rootRunCompletion.execution.projectId) &&
+              result.rootRunCompletion.execution.parentGraphRunId == null &&
+              ['succeeded', 'failed', 'suspicious'].includes(result.rootRunCompletion.status as string) &&
+              (result.rootRunCompletion.durationMs === null || duration(result.rootRunCompletion.durationMs)))) &&
           (result.interactiveInput === undefined || typeof result.interactiveInput === 'boolean') &&
           (result.evaluation === undefined ||
             (object(result.evaluation) && object(result.evaluation.outputs) && object(result.evaluation.metrics))) &&

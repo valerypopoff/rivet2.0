@@ -642,8 +642,11 @@ describe('startDebuggerServer heartbeat', () => {
     let onWritten: (() => void) | undefined;
     const debuggerServer = startDebuggerServer({
       server: server as unknown as WebSocketServer,
-      heartbeatIntervalMs: 100, heartbeatTimeoutMs: 30,
-      sendBroadcast: (_client, _payload, completed) => { onWritten = completed; },
+      heartbeatIntervalMs: 100,
+      heartbeatTimeoutMs: 30,
+      sendBroadcast: (_client, _payload, completed) => {
+        onWritten = completed;
+      },
     });
     try {
       server.connect(socket);
@@ -660,7 +663,9 @@ describe('startDebuggerServer heartbeat', () => {
       debuggerServer.broadcast(fakeProcessor(), 'trace', 'blocked write');
       t.mock.timers.tick(31);
       assert.equal(socket.terminated, true);
-    } finally { socket.close(); }
+    } finally {
+      socket.close();
+    }
   });
   it('exports centralized heartbeat defaults', () => {
     assert.equal(DEBUGGER_HEARTBEAT_INTERVAL_MS, 30_000);
@@ -790,6 +795,28 @@ describe('startDebuggerServer heartbeat', () => {
 });
 
 describe('startDebuggerServer broadcast', () => {
+  it('sends canonical completion only to clients that opted in', () => {
+    const server = new FakeWebSocketServer();
+    const legacy = new FakeWebSocket();
+    const current = new FakeWebSocket();
+    const debuggerServer = startDebuggerServer({
+      server: server as unknown as WebSocketServer,
+      heartbeatIntervalMs: 0,
+    });
+    server.connect(legacy);
+    server.clients.add(current as unknown as WebSocket);
+    server.emit('connection', current, { url: '/?rootRunCompletion=1', headers: {} });
+    debuggerServer.broadcast(fakeProcessor(), 'rootRunCompleted', {
+      execution: { rootRunId: 'r', projectId: 'p', graphRunId: 'g', graphId: 'g' },
+      status: 'succeeded',
+      durationMs: 123,
+    });
+    assert.equal(legacy.sentMessages.length, 0);
+    assert.equal(JSON.parse(current.sentMessages[0]!).message, 'rootRunCompleted');
+    legacy.terminate();
+    current.terminate();
+  });
+
   it('keeps connection-time debugger messages best-effort when the websocket send throws', async () => {
     const server = new FakeWebSocketServer();
     const socket = new FakeWebSocket();

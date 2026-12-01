@@ -11,6 +11,13 @@ target. It collapses the actions again; open modals and their retained state are
 Pointer clicks do not move focus to the replacement toggle. Keyboard activation
 retains that focus transfer so Enter/Space navigation remains usable.
 
+The [final run result and run time implementation](workflow-event-run-outcomes-plan.md)
+adds one completion record per root, reusing the identity in existing events
+without changing their INSERT. It covers typed filtering, stable outcome values
+during pagination/CSV and matching Run Activity duration while preserving event
+retention semantics. Correctness checks have passed; production performance
+qualification remains open by request.
+
 ## Ownership
 
 - Core `model/WorkflowEvents.ts` owns portable validation, producer admission,
@@ -47,6 +54,23 @@ retains that focus transfer so Enter/Space navigation remains usable.
   and query-builder selectors. Saved queries, source, field types, filter fields,
   operators, combinators, summary fields and Columns use the same dark controls.
   Their portaled menus share Escape handling without dismissing the explorer.
+  Filters, Custom fields and Conditions use separate labeled panels. The date
+  range stays in one row, with Source before Event name and Project ID. Form
+  controls share a 42px height with vertically centered button labels; long column
+  selections scroll inside the control. Query-builder actions use the same
+  Atlaskit button adapter, including removal and disabled actions. Saved queries
+  have no trailing divider. Custom fields appear beside their add controls with
+  a type and an individual Remove action. Their chips share the control height
+  and reset list-item margins to keep each row aligned. The custom path input
+  is 340px wide and can shrink within a narrow viewport. Results follow
+  the action row without an extra divider, and row details use the shared button
+  component with chevron icons. Removing a custom field clears
+  its column/group/distinct selections and leaves affected conditions incomplete,
+  preserving their operators and values. The existing validator then requires
+  choosing another field or removing the condition before running or saving;
+  deleting a field must not silently broaden a query or change its value type.
+  Discovery suggestions remain separate and deleting a custom definition never
+  deletes stored events. Restored query field definitions appear in the same list.
 
 ## Data and failure contract
 
@@ -277,6 +301,16 @@ Retention checks cover legacy settings upgrade, invalid/stale saves, live reader
 updates, bounded cleanup while recording is disabled, and Settings persistence
 after a browser reload.
 
+Run-result test ownership stays split by boundary. Core uses a controlled clock
+for exact elapsed time, zero and processor reuse, and extends existing async
+branch cases for final root outcomes. Completion queue tests assert diagnostics
+after settlement, outside callbacks that intentionally contain exceptions.
+Input types and outcome-token bounds/expiry belong to fast unit tests; PostgreSQL
+tests capture a view while the completion transaction is active, then prove that
+its later commit cannot change the same paginated view. Browser fixtures use
+separate runs for different terminal outcomes rather than rewriting a completed
+run. These are correctness checks, not latency qualification.
+
 Run the optional bounded local workload study with:
 
 ```powershell
@@ -300,3 +334,89 @@ runs. It verifies root/child replay data and reconciles every acknowledged event
 then writes `artifacts/workflow-events/recorded-study.json`. It does not reseed or
 repeat the 100k/million-row query study. Keep these workload families separate
 when only one needs requalification.
+
+## Root run results and run time
+
+New Server executions can enrich their events after the root graph settles.
+**Run result** is Successful, Failed or No final result; **Run time** uses the
+same canonical elapsed time as Run Activity. Subgraph events inherit the root
+attempt result and time. A successful run with no `output` property is still
+successful; No final result preserves the existing control-flow-excluded rule.
+Not available yet is neutral: an unfinished run, a missing terminal receipt or
+an older event is not labelled as failed. Recording replay does not write events.
+
+Both fields are available without field discovery in Columns, Conditions,
+summaries, distinct counts and saved queries. Conditions use numeric milliseconds;
+CSV exports use `Run time (ms)` and the stable result values `successful`,
+`failed`, `no-final-result`. A fresh Run query sees newly completed runs.
+Pagination and one CSV export retain their initial outcome view; saving a query
+stores its definition, never that transient view.
+
+The completion tracker, event field definitions and duration formatter stay in
+`studio-server-shared`. API builds compile shared TypeScript beside the API,
+and the editor bundles the shared formatter; this package has no standalone
+JavaScript runtime build. The four new cross-workspace source imports are
+explicitly reviewed in `scripts/checks/import-boundary-debt.json`, following
+that existing packaging convention without duplicating the contracts.
+
+Schema 25 adds `workflow_event_run_results`, keyed by source and the existing
+root project/run identity. Event INSERTs, payloads and receipts are unchanged.
+The Core root lifecycle owns classification and monotonic timing, after async
+tails and cancellation cleanup. Initializing a new root identity clears the
+previous invocation's completion and start time, for both live execution and
+replay. A startup failure before the start boundary has null duration; it cannot
+inherit timing from a previous invocation. A detached bounded dispatcher persists one
+summary for a root with recorded or unconfirmed events. It never holds an endpoint
+response or worker reservation while waiting for completion SQL or a retry.
+There is no completion SQL for runs without eligible events. Queue limits are
+256 summaries, 1 MiB total, one active write and three attempts within 30 seconds
+of enqueueing, including time waiting behind earlier work. Expired summaries are
+dropped without discarding newer entries in the same batch. Already dispatched
+work retains its slot until physical settlement, including during cancellation.
+The completion store checks the original cancellation signal and remaining
+three-second deadline before each SQL operation and again after awaited
+statement-timeout setup. A duplicate acknowledgement lookup uses the remaining
+original budget, with the existing two-second statement cap. SQL already sent to
+PostgreSQL is still awaited before releasing its connection and admission; an
+abandoned acknowledgement does not prove that its write failed.
+The API collects up to 16 summaries over at most 50 ms and writes them in one
+INSERT, reducing database round trips and commit contention. The editor HTTP
+transport uses the same bounded queue with individual messages.
+Closing that transport rejects new appends and prevents late accepted receipts
+from recreating its completion queue. Accepted appends still settle normally.
+Receipt timestamps are compared at a common six-digit fractional precision,
+preserving microseconds and leaving the original receipt unchanged.
+Failures leave enrichment unknown and cannot change the workflow result.
+
+Outcome views use PostgreSQL snapshots and the database-start identity. The
+identity distinguishes transaction IDs copied from another database during a
+logical restore; those restored facts are already committed. A database restart
+invalidates an outstanding view and requires a fresh query. No connection or
+transaction stays open across pages.
+
+Cleanup remains in the existing leased event-retention task. It removes only
+results whose confirmed events have physically expired, using the same 10,000-row
+per-pass budget as event deletion. Unconfirmed receipt
+probes use indexed batches of 16 and rotate past permanently unresolved roots;
+unknown or overflowed receipts are retained conservatively. Result facts stay
+immutable; cleanup bookkeeping can change. The event domain's supervised reset
+and backup now include the result table.
+
+For existing debugger clients, the managed transport includes timing in the
+known `latest-settled` envelope. Ordinary debugger clients explicitly opt into
+the new completion event. Recording formats and older timing fallbacks remain
+unchanged. Managed settled/timing delivery retains one projection revision:
+resetting the session or selecting a different run during the settled callback
+discards that old delivery's remaining timing update. The editor classifies this
+completion as an observational event, not another resource-settlement command.
+
+
+### Run-result release qualification
+
+The run-result/time implementation has passed its focused correctness checks,
+including the full 12-case browser suite with PostgreSQL and the non-superuser
+schema-25 release gate. Production latency qualification remains explicitly open
+by request. The local same-image control exceeded the 3-ms tail budget without a
+code change, so those timings are not evidence of either performance acceptance
+or a confirmed regression. See the [run-result plan](./workflow-event-run-outcomes-plan.md)
+for the retained receipts and the clean-Linux validation still required.

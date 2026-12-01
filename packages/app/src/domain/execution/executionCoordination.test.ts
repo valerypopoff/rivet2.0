@@ -109,8 +109,12 @@ test('every adapter distinguishes outputs/abort/display terminal from actual set
       ['error', 'display-terminal'],
       ['graphFinish', 'display-terminal'],
       ['nodeFinish', 'event'],
+      ['rootRunCompleted', 'event'],
     ] as const) {
-      const data = { execution: { projectId: 'a', rootRunId: 'r', graphRunId: 'g' }, outputs: {} } as never;
+      const execution = { projectId: 'a', rootRunId: 'r', graphRunId: 'g' };
+      const data = (
+        message === 'rootRunCompleted' ? { execution, status: 'succeeded', durationMs: 25 } : { execution, outputs: {} }
+      ) as never;
       const envelope = normalizeExecutionEvent({ source: {}, kind, sourceProjectId: 'a', message, data });
       assert.equal(envelope.lifecycle, lifecycle);
       assert.equal(envelope.settlement, 'unknown');

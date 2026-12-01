@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
@@ -7,6 +6,7 @@ import {
   type WorkflowEventQuery,
   type WorkflowEventFilter,
 } from '../../../studio-server-shared/workflow-events-types.js';
+import { eventQueryFingerprint, outcomeFilter, needsOutcomeView } from './outcome-view.js';
 
 const portableString = (value: string) => {
   try {
@@ -56,6 +56,8 @@ const filter: z.ZodType<WorkflowEventFilter> = z.lazy(() =>
   z.union([rule, z.strictObject({ combinator: z.enum(['and', 'or']), rules: z.array(filter).min(1).max(32) })]),
 );
 const schema = z.strictObject({
+  includeRunMetadata: z.boolean().optional(),
+  outcomeView: z.string().max(3072).optional(),
   from: z.string().datetime({ offset: true }),
   to: z.string().datetime({ offset: true }),
   eventName: z.string().min(1).max(128).refine(portableString).optional(),
@@ -94,6 +96,28 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
   const parsed = schema.safeParse(input);
   if (!parsed.success) throw new EventQueryError('Invalid event query. Check its fields, operators and values.');
   const q = parsed.data;
+  const checkRunFields = (item: WorkflowEventFilter): void => {
+    if ('rules' in item) {
+      item.rules.forEach(checkRunFields);
+      return;
+    }
+    if (
+      item.field.kind !== 'metadata' ||
+      !['runResult', 'runDurationMs'].includes(item.field.name) ||
+      item.value === undefined
+    )
+      return;
+    const values = Array.isArray(item.value) ? item.value : [item.value];
+    if (item.field.name === 'runDurationMs' && values.some((value) => typeof value !== 'number'))
+      throw new EventQueryError('Run time conditions use numeric milliseconds.');
+    if (
+      item.field.name === 'runResult' &&
+      (!['eq', 'neq', 'in', 'notIn'].includes(item.operator) ||
+        values.some((value) => !['successful', 'failed', 'no-final-result'].includes(String(value))))
+    )
+      throw new EventQueryError('Select a valid run result.');
+  };
+  if (q.filter) checkRunFields(q.filter);
   const start = Date.parse(q.from),
     end = Date.parse(q.to);
   if (start >= end) throw new EventQueryError('Choose a valid date range.');
@@ -110,7 +134,7 @@ export function parseEventQuery(input: unknown, retentionDays: number, now = Dat
   return q;
 }
 
-export function compileEventQuery(q: WorkflowEventQuery) {
+export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { snapshot: string; epoch: string }) {
   const values: unknown[] = [];
   const param = (v: unknown) => {
     values.push(v);
@@ -119,9 +143,13 @@ export function compileEventQuery(q: WorkflowEventQuery) {
   const field = (f: WorkflowEventField): string =>
     f.kind === 'data'
       ? `(payload #> ${param(f.path)}::text[])`
-      : columns[f.name]
-        ? `to_jsonb(${columns[f.name]})`
-        : `(metadata -> ${param(f.name)})`;
+      : f.name === 'runResult'
+        ? `COALESCE(to_jsonb(__run_result),'null'::jsonb)`
+        : f.name === 'runDurationMs'
+          ? `COALESCE(to_jsonb(__run_duration),'null'::jsonb)`
+          : columns[f.name]
+            ? `to_jsonb(${columns[f.name]})`
+            : `(metadata -> ${param(f.name)})`;
   const condition = (f: WorkflowEventFilter): string => {
     if ('rules' in f) return `(${f.rules.map(condition).join(f.combinator === 'and' ? ' AND ' : ' OR ')})`;
     const x = field(f.field),
@@ -159,12 +187,21 @@ export function compileEventQuery(q: WorkflowEventQuery) {
   const filters = [`recorded_at >= ${param(q.from)}::timestamptz`, `recorded_at < ${param(q.to)}::timestamptz`];
   if (q.eventName) filters.push(`event_name = ${param(q.eventName)}`);
   if (q.filter) filters.push(condition(q.filter));
-  const fingerprint = createHash('sha256')
-    .update(JSON.stringify({ ...q, cursor: undefined, limit: undefined }))
-    .digest('hex');
+  const fingerprint = eventQueryFingerprint(q);
+  const outcomeJoin = (source: string) => {
+    if (!outcomeSnapshot) throw new EventQueryError('Missing outcome view. Run the query again.');
+    return `(SELECT events.*, outcome.result AS __run_result, outcome.duration_ms AS __run_duration
+      FROM ${source} events LEFT JOIN public.workflow_event_run_results outcome
+      ON outcome.source=events.source AND outcome.root_project_id=events.root_project_id
+      AND outcome.root_run_id=events.metadata->>'rootRunId'
+      AND (outcome.transaction_epoch <> ${param(outcomeSnapshot.epoch)}::timestamptz
+        OR pg_visible_in_snapshot(outcome.created_xid,${param(outcomeSnapshot.snapshot)}::pg_snapshot))) event_rows`;
+  };
+  const withOutcomes = needsOutcomeView(q);
   if (q.mode === 'events') {
     if (q.cursor) {
       const cursorSchema = z.strictObject({
+        outcomeView: z.string().max(3072).optional(),
         hash: z.literal(fingerprint),
         time: z
           .string()
@@ -180,10 +217,25 @@ export function compileEventQuery(q: WorkflowEventQuery) {
       }
       filters.push(`(recorded_at,event_id) < (${param(cursor.time)}::timestamptz,${param(cursor.id)}::uuid)`);
     }
+    const limit = param((q.limit ?? 50) + 1);
+    const selected = `SELECT * FROM public.workflow_events WHERE ${filters.join(' AND ')} ORDER BY recorded_at DESC,event_id DESC LIMIT ${limit}`;
+    const metadata = withOutcomes
+      ? `metadata || jsonb_build_object('runResult',__run_result,'runDurationMs',__run_duration)`
+      : 'metadata';
+    const projection = `event_id AS "eventId", ${eventTimeSql} AS "recordedAt", event_name AS "eventName", source, project_id AS "projectId", operation_id AS "operationId", ${metadata} AS metadata, payload AS data`;
+    if (withOutcomes && !outcomeFilter(q.filter)) {
+      const source = outcomeJoin('selected');
+      return {
+        values,
+        fingerprint,
+        text: `WITH selected AS MATERIALIZED (${selected}) SELECT ${projection} FROM ${source} ORDER BY recorded_at DESC,event_id DESC`,
+      };
+    }
+    const source = withOutcomes ? outcomeJoin('public.workflow_events') : 'public.workflow_events';
     return {
       values,
       fingerprint,
-      text: `SELECT event_id AS "eventId", ${eventTimeSql} AS "recordedAt", event_name AS "eventName", source, project_id AS "projectId", operation_id AS "operationId", metadata, payload AS data FROM public.workflow_events WHERE ${filters.join(' AND ')} ORDER BY recorded_at DESC,event_id DESC LIMIT ${param((q.limit ?? 50) + 1)}`,
+      text: `SELECT ${projection} FROM ${source} WHERE ${filters.join(' AND ')} ORDER BY recorded_at DESC,event_id DESC LIMIT ${limit}`,
     };
   }
   const groupFields = (q.groupBy ?? []).map(field);
@@ -201,7 +253,8 @@ export function compileEventQuery(q: WorkflowEventQuery) {
   const d = distinct
     ? `CASE WHEN jsonb_typeof(${distinct}) IN ('string','number','boolean') THEN ${distinct} ELSE NULL END`
     : 'NULL::jsonb';
-  const base = `SELECT ${groups.length ? `${groups.join(',')},` : ''}(${invalidGroup}) AS invalid_group,${d} AS d FROM public.workflow_events WHERE ${filters.join(' AND ')}`;
+  const source = withOutcomes ? outcomeJoin('public.workflow_events') : 'public.workflow_events';
+  const base = `SELECT ${groups.length ? `${groups.join(',')},` : ''}(${invalidGroup}) AS invalid_group,${d} AS d FROM ${source} WHERE ${filters.join(' AND ')}`;
   // Hashable scalar populations avoid sorting every source row for COUNT(DISTINCT).
   // Multiplicity preserves exact excluded-row counts after deduplication.
   const population = distinct

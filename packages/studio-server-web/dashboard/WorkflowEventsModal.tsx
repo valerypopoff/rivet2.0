@@ -2,9 +2,13 @@ import { useState } from 'react';
 import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
 import Button, { LoadingButton } from '@atlaskit/button';
 import Select, { components } from '@atlaskit/select';
+import ChevronDownIcon from 'majesticons/line/chevron-down-line.svg?react';
+import ChevronRightIcon from 'majesticons/line/chevron-right-line.svg?react';
 import { QueryBuilder } from 'react-querybuilder';
 import 'react-querybuilder/dist/query-builder.css';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
+import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
 import { decodeEventColumn } from './workflowEventsQuery';
 import {
   basicWorkflowEventColumns,
@@ -15,7 +19,12 @@ import {
 import { useWorkflowEventsController } from './useWorkflowEventsController';
 import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
-import { WorkflowEventSelect, WorkflowEventQuerySelector, WorkflowEventSelectMenuContext } from './WorkflowEventSelect';
+import {
+  WorkflowEventSelect,
+  WorkflowEventQuerySelector,
+  WorkflowEventQueryAction,
+  WorkflowEventSelectMenuContext,
+} from './WorkflowEventSelect';
 import './WorkflowEventsModal.css';
 
 const operators = [
@@ -43,6 +52,14 @@ function eventCell(row: WorkflowEventRow, column: string) {
   const value = workflowEventColumnValue(row, field);
   if (field === 'time') return <time>{String(value)}</time>;
   if (typeof field === 'string') return String(value);
+  if (field.kind === 'metadata' && (field.name === 'runResult' || field.name === 'runDurationMs')) {
+    if (value === undefined) return 'Run query to load';
+    if (value === null) return 'Not available yet';
+    if (field.name === 'runDurationMs')
+      return typeof value === 'number' ? formatRunActivityDuration(value) : 'Not available yet';
+    const result = value as keyof typeof WORKFLOW_EVENT_RUN_RESULT_LABELS;
+    return <span className={`workflow-event-run-result ${result}`}>{WORKFLOW_EVENT_RUN_RESULT_LABELS[result]}</span>;
+  }
   return value === undefined ? 'Missing' : JSON.stringify(value);
 }
 
@@ -52,14 +69,15 @@ function EventRow({ row, columns }: { row: WorkflowEventRow; columns: ColumnOpti
     <>
       <tr>
         <td className="workflow-events-details-cell">
-          <button
-            type="button"
+          <Button
+            className="workflow-events-expand"
+            spacing="none"
             onClick={() => setExpanded(!expanded)}
             aria-expanded={expanded}
             aria-label={`Event details ${row.eventId}`}
           >
-            {expanded ? '▾' : '▸'}
-          </button>
+            {expanded ? <ChevronDownIcon aria-hidden="true" /> : <ChevronRightIcon aria-hidden="true" />}
+          </Button>
         </td>
         {columns.map((column) => (
           <td key={column.value}>{eventCell(row, column.value)}</td>
@@ -82,7 +100,7 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
   const { draft, setDraft, fields, result, applied } = c;
   const columnOptions: ColumnOption[] = [
     ...basicWorkflowEventColumns,
-    ...fields.map((field) => ({ value: field.name, label: field.label })),
+    ...fields.map((field) => ({ value: field.name, label: workflowEventColumnLabel(decodeEventColumn(field.name)) })),
   ];
   const columns = draft.columns.map((value) => {
     const existing = columnOptions.find((option) => option.value === value);
@@ -172,92 +190,132 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                 {saved.error && <p role="alert">{saved.error}</p>}
                 {saved.saved && <p role="status">Saved queries updated.</p>}
               </div>
-              <div className="workflow-events-controls">
-                <label>
-                  Event name
+              <section className="workflow-events-panel" aria-label="Filters">
+                <h3>Filters</h3>
+                <div className="workflow-events-controls workflow-events-filters">
+                  <label>
+                    Source
+                    <WorkflowEventSelect
+                      label="Source"
+                      value={draft.source}
+                      onChange={(value) => change('source', value)}
+                      options={[
+                        { value: '', label: 'All sources' },
+                        ...['published-endpoint', 'editor-server', 'web-app-action', 'scheduled', 'evaluation'].map(
+                          (source) => ({ value: source, label: source }),
+                        ),
+                      ]}
+                    />
+                  </label>
+                  <label>
+                    Event name
+                    <input
+                      list="workflow-event-names"
+                      value={draft.eventName}
+                      onChange={(e) => change('eventName', e.target.value)}
+                      placeholder="All events"
+                    />
+                  </label>
+                  <datalist id="workflow-event-names">
+                    {c.discovered?.eventNames.map((name) => <option key={name} value={name} />)}
+                  </datalist>
+                  <label>
+                    Project ID
+                    <input
+                      value={draft.projectId}
+                      onChange={(e) => change('projectId', e.target.value)}
+                      placeholder="All projects"
+                    />
+                  </label>
+                </div>
+                <div className="workflow-events-controls workflow-events-date-range">
+                  <label>
+                    From (local time)
+                    <input type="datetime-local" value={draft.from} onChange={(e) => change('from', e.target.value)} />
+                  </label>
+                  <label>
+                    To (exclusive, local time)
+                    <input type="datetime-local" value={draft.to} onChange={(e) => change('to', e.target.value)} />
+                  </label>
+                </div>
+              </section>
+              <section className="workflow-events-panel" aria-label="Custom fields">
+                <h3>Custom fields</h3>
+                <div className="workflow-events-controls">
                   <input
-                    list="workflow-event-names"
-                    value={draft.eventName}
-                    onChange={(e) => change('eventName', e.target.value)}
-                    placeholder="All events"
+                    className="workflow-events-custom-path"
+                    aria-label="Data field path"
+                    value={manualPath}
+                    onChange={(e) => setManualPath(e.target.value)}
+                    placeholder={'Data path, e.g. user_id or ["a.b"]'}
                   />
-                </label>
-                <datalist id="workflow-event-names">
-                  {c.discovered?.eventNames.map((name) => <option key={name} value={name} />)}
-                </datalist>
-                <label>
-                  Project ID
-                  <input
-                    value={draft.projectId}
-                    onChange={(e) => change('projectId', e.target.value)}
-                    placeholder="All projects"
-                  />
-                </label>
-                <label>
-                  Source
                   <WorkflowEventSelect
-                    label="Source"
-                    value={draft.source}
-                    onChange={(value) => change('source', value)}
-                    options={[
-                      { value: '', label: 'All sources' },
-                      ...['published-endpoint', 'editor-server', 'web-app-action', 'scheduled', 'evaluation'].map(
-                        (source) => ({ value: source, label: source }),
-                      ),
-                    ]}
+                    label="Field type"
+                    value={manualType}
+                    onChange={setManualType}
+                    options={['string', 'number', 'boolean'].map((value) => ({ value, label: value }))}
                   />
-                </label>
-                <label>
-                  From (local time)
-                  <input type="datetime-local" value={draft.from} onChange={(e) => change('from', e.target.value)} />
-                </label>
-                <label>
-                  To (exclusive, local time)
-                  <input type="datetime-local" value={draft.to} onChange={(e) => change('to', e.target.value)} />
-                </label>
-              </div>
-              <p className="workflow-events-hint">
-                Field suggestions sample recent events. Add a field and its comparison type below when needed. Negative
-                comparisons exclude missing/null values. Text matching is case-sensitive.
-              </p>
-              <div className="workflow-events-controls">
-                <input
-                  aria-label="Data field path"
-                  value={manualPath}
-                  onChange={(e) => setManualPath(e.target.value)}
-                  placeholder={'Data path, e.g. user_id or ["a.b"]'}
-                />
-                <WorkflowEventSelect
-                  label="Field type"
-                  value={manualType}
-                  onChange={setManualType}
-                  options={['string', 'number', 'boolean'].map((value) => ({ value, label: value }))}
-                />
-                <Button
-                  onClick={() => {
-                    if (c.addField(manualPath, manualType)) setManualPath('');
+                  <Button
+                    onClick={() => {
+                      if (c.addField(manualPath, manualType)) setManualPath('');
+                    }}
+                  >
+                    Add field
+                  </Button>
+                </div>
+                {c.customFields.length > 0 && (
+                  <ul className="workflow-events-custom-fields">
+                    {c.customFields.map((field) => (
+                      <li key={field.name}>
+                        <code>{field.label}</code>
+                        <span>{field.type}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove custom field ${field.label}`}
+                          onClick={() => c.removeField(field.name)}
+                        >
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section className="workflow-events-panel workflow-events-conditions" aria-label="Conditions">
+                <h3>Conditions</h3>
+                <QueryBuilder
+                  fields={fields}
+                  operators={operators}
+                  query={draft.filters}
+                  onQueryChange={(value) => change('filters', value)}
+                  showNotToggle={false}
+                  showCloneButtons={false}
+                  controlElements={{
+                    actionElement: WorkflowEventQueryAction,
+                    combinatorSelector: WorkflowEventQuerySelector,
+                    fieldSelector: WorkflowEventQuerySelector,
+                    operatorSelector: WorkflowEventQuerySelector,
+                    valueSelector: WorkflowEventQuerySelector,
+                    valueSourceSelector: WorkflowEventQuerySelector,
                   }}
-                >
-                  Add field
-                </Button>
-              </div>
-              <QueryBuilder
-                fields={fields}
-                operators={operators}
-                query={draft.filters}
-                onQueryChange={(value) => change('filters', value)}
-                showNotToggle={false}
-                showCloneButtons={false}
-                controlElements={{
-                  combinatorSelector: WorkflowEventQuerySelector,
-                  fieldSelector: WorkflowEventQuerySelector,
-                  operatorSelector: WorkflowEventQuerySelector,
-                  valueSourceSelector: WorkflowEventQuerySelector,
-                }}
-                getValueEditorType={(_field, operator) =>
-                  ['missing', 'exists', 'null', 'notNull'].includes(operator) ? null : 'text'
-                }
-              />
+                  getOperators={(field) =>
+                    field === '{"kind":"metadata","name":"runResult"}'
+                      ? operators.filter(({ name }) =>
+                          ['=', '!=', 'in', 'notIn', 'null', 'notNull', 'exists', 'missing'].includes(name),
+                        )
+                      : operators
+                  }
+                  getValueEditorType={(field, operator) =>
+                    ['missing', 'exists', 'null', 'notNull'].includes(operator)
+                      ? null
+                      : field === '{"kind":"metadata","name":"runResult"}'
+                        ? ['in', 'notIn'].includes(operator)
+                          ? 'multiselect'
+                          : 'select'
+                        : 'text'
+                  }
+                />
+              </section>
               <div className="workflow-events-controls">
                 <SegmentedControl label="Event result view">
                   {(['events', 'summary'] as const).map((value) => (
@@ -334,12 +392,7 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                       onMenuClose={() => setSelectMenuOpen(false)}
                       options={columnOptions}
                       value={columns}
-                      onChange={(selected) =>
-                        change(
-                          'columns',
-                          selected.map((option) => option.value),
-                        )
-                      }
+                      onChange={(selected) => c.setColumns(selected.map((option) => option.value))}
                       placeholder="Choose columns…"
                     />
                   </div>

@@ -13,6 +13,8 @@ export type AppExecutorProcessorOptionsContext = Readonly<{
 }>;
 
 export type AppExecutorHostOptions = Readonly<{
+  /** Settles optional host work within the enclosing process retirement budget. */
+  onShutdown?: () => Promise<void> | void;
   /** Observes physical settlement; never owns transport terminal delivery or graph retry. */
   onRunSettled?: (input: {
     requestId: RemoteRunRequestId;

@@ -1,5 +1,6 @@
 export * from './utils/index.js';
 export * from './model/GraphProcessor.js';
+export * from './model/GraphRunOutcome.js';
 export { canConsumeControlFlowExcludedInput } from './model/NodeExclusionPolicy.js';
 export * from './model/DataValue.js';
 export * from './model/NodeBase.js';

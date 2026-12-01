@@ -4691,12 +4691,14 @@ void describe('GraphProcessor scheduler boundaries', () => {
     assert.deepEqual(processor.getRunCostSnapshot(), { status: 'partial', knownCostUsd: 0.2 });
     assert.deepEqual(outputs.costBreakdown?.value, { llm: 0, classifier: 0, other: 2 });
     assert.equal(processor.isRunning, true);
+    assert.equal(processor.getRootRunCompletion(), undefined, 'Foreground output is not a completed root');
     assert.deepEqual(lifecycleEvents, ['outputs-ready']);
 
     releaseBranch.resolve();
     await withTimeout(processor.waitForRunCompletion(), 'managed async branch completion');
 
     assert.equal(processor.isRunning, false);
+    assert.equal(processor.getRootRunCompletion()!.status, 'succeeded');
     assert.equal(outputs.cost?.value, 2);
     assert.equal(completedOutputs?.cost?.value, 5);
     assert.deepEqual(processor.getRunCostSnapshot(), { status: 'complete', knownCostUsd: 0.5 });
@@ -5131,9 +5133,11 @@ void describe('GraphProcessor scheduler boundaries', () => {
     await branchStarted.promise;
     const outputs = await outputsPromise;
     assert.equal(outputs.result?.value, 'ready');
+    assert.equal(processor.getRootRunCompletion(), undefined);
 
     releaseBranch.resolve();
     await assert.rejects(processor.waitForRunCompletion(), /async-late-error.*async-leaf/s);
+    assert.equal(processor.getRootRunCompletion()!.status, 'failed', 'Late async failure belongs to the root outcome');
     assert.deepEqual(lifecycleEvents, ['graph-error', 'error']);
   });
 

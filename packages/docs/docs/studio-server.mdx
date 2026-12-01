@@ -113,6 +113,14 @@ Use **Columns** to choose multiple data or metadata fields for the events table.
 You can also hide Time, Event or Project. Event details remain available with
 any column selection, and saved queries remember your selected columns.
 
+**Run result** and **Run time** describe the completed root workflow that emitted
+each event, including events from its Subgraphs. They become available after the
+run settles. Results are Successful, Failed or No final result; Not available yet
+means there is no confirmed result, not a failure. Run time matches Run Activity.
+You can filter and group by these fields; duration filters and CSV use milliseconds.
+Select **Run query** again to see newly completed runs. Existing pages and one CSV
+export keep a consistent view of these results. Older events may remain unknown.
+
 Select **Download CSV** to export all events matching the current query with
 your selected columns, or the Group and Count table in Summary mode. The button
 shows a loading indicator and downloads the file automatically when ready.

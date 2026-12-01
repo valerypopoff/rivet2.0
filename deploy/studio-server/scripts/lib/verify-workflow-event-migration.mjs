@@ -5,6 +5,7 @@ import { probeSchemaRepositories } from './schema-compatibility-probe.mjs';
 
 /** The caller owns this empty, non-superuser PostgreSQL database. */
 export async function verifyWorkflowEventMigration(pool, { migrations, migrate, verify, modules }) {
+  const targetVersion = migrations.at(-1).version;
   assert.equal((await pool.query('SELECT rolsuper FROM pg_roles WHERE rolname=current_user')).rows[0].rolsuper, false);
   await pool.query(`CREATE TABLE managed_workflow_schema_migrations (
     version INTEGER PRIMARY KEY CHECK(version>0), name TEXT NOT NULL,
@@ -73,7 +74,7 @@ export async function verifyWorkflowEventMigration(pool, { migrations, migrate, 
     ]);
     assert.deepEqual(
       upgraded.flatMap((result) => result.appliedVersions),
-      [24],
+      migrations.filter((entry) => entry.version > 23).map((entry) => entry.version),
     );
     await verify(pool);
     assert.deepEqual((await migrate(pool, { migrationPolicy: 'rolling' })).appliedVersions, []);
@@ -87,20 +88,20 @@ export async function verifyWorkflowEventMigration(pool, { migrations, migrate, 
           modules,
           role,
           runId,
-          version: role === 'previous' ? 23 : 24,
-          targetVersion: 24,
+          version: role === 'previous' ? 23 : targetVersion,
+          targetVersion,
         }),
       ),
     );
     const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
-    if (errors.length) throw new AggregateError(errors, 'Schema 23/24 repository probe failed');
+    if (errors.length) throw new AggregateError(errors, `Schema 23/${targetVersion} repository probe failed`);
     for (const result of results) {
       assert.equal(result.value.rounds, 2);
       assert.equal(result.value.peerRowsRead, 2);
     }
     assert.deepEqual(await snapshot(), before);
     console.log(
-      'Schema 23 -> 24: non-superuser rolling upgrade, rollback/retry, preserved data/settings, mixed recordings/events and bounded DDL passed.',
+      `Schema 23 -> ${targetVersion}: non-superuser rolling upgrade, rollback/retry, preserved data/settings, mixed recordings/events and bounded DDL passed.`,
     );
   } finally {
     await settings.dispose();

@@ -47,12 +47,17 @@ export async function createHostedRuntimeOptions(
   signal?.throwIfAborted();
   const llmProfileHealthStore = await dependencies.getProfileHealth();
   signal?.throwIfAborted();
-  const events = createServerWorkflowEventService(input.workflowEventSource ?? 'server', {
-    rootProjectPath: input.projectPath,
-    ...(input.correlationId ? { correlationId: input.correlationId } : {}),
-    ...(input.definitionKey ? { rootDefinitionKey: input.definitionKey } : {}),
-  });
+  const events = createServerWorkflowEventService(
+    input.workflowEventSource ?? 'server',
+    {
+      rootProjectPath: input.projectPath,
+      ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+      ...(input.definitionKey ? { rootDefinitionKey: input.definitionKey } : {}),
+    },
+    true,
+  );
   return {
+    onRootRunCompleted: events.complete,
     workflowEventSink: events.sink,
     appendWorkflowEvent: events.append,
     abortSignal: signal,

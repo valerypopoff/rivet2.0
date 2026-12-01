@@ -525,6 +525,8 @@ export function createProcessEventDispatcher(currentExecution: {
       ),
     graphOutputsReady: (data: unknown) =>
       dispatchRunActivityEvent('graphOutputsReady', data as ProcessEvents['graphOutputsReady']),
+    rootRunCompleted: (data: unknown) =>
+      dispatchRunActivityEvent('rootRunCompleted', data as ProcessEvents['rootRunCompleted']),
     graphAbort: (data: unknown) =>
       dispatchWithRunActivity('graphAbort', data as ProcessEvents['graphAbort'], () =>
         currentExecution.onGraphAbort(data as ProcessEvents['graphAbort']),
