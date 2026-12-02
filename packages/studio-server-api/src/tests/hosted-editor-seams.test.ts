@@ -24,7 +24,10 @@ test('hosted editor shell mounts RivetAppHost with wrapper providers, executor U
     /executor=\{\{\s*internalExecutorUrl:\s*RIVET_EXECUTOR_WS_URL,\s*resolveInternalHostedExecutorUrl\s*\}\}/,
   );
   assert.match(hostedEditorApp, /providers=\{hostedRivetProviders\}/);
-  assert.match(hostedEditorApp, /ui=\{HOSTED_RIVET_UI\}/);
+  assert.match(
+    hostedEditorApp,
+    /ui=\{\{\s*\.\.\.HOSTED_RIVET_UI,\s*workflowEvents:\s*RIVET_WORKFLOW_EVENTS_AVAILABLE\s*\}\}/,
+  );
   assert.match(hostedEditorApp, /onWorkspaceHostReady=\{handleWorkspaceHostReady\}/);
   assert.match(hostedEditorApp, /onWorkspaceHostDisposed=\{handleWorkspaceHostDisposed\}/);
   assert.match(hostedEditorApp, /onProjectSaved=\{handleProjectSaved\}/);

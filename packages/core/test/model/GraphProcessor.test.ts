@@ -798,8 +798,7 @@ void describe('GraphProcessor', () => {
       }
     }
 
-    assert.equal(eventNames[eventNames.length - 2], 'done');
-    assert.equal(eventNames[eventNames.length - 1], 'finish');
+    assert.deepEqual(eventNames.slice(-3), ['done', 'rootRunCompleted', 'finish']);
   });
 
   void it('captures node run duration only when requested', async () => {

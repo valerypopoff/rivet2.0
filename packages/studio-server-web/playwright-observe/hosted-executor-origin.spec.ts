@@ -304,7 +304,8 @@ for (const preference of ['missing', 'custom', 'invalid'] as const) {
     );
     await mockHostedEditorBootstrap(page);
     const unexpectedConnections: string[] = [];
-    await page.routeWebSocket('**/not-saved', (socket) => unexpectedConnections.push(socket.url()));
+    const draftConnectionUrl = 'ws://draft.example/not-saved?rootRunCompletion=1';
+    await page.routeWebSocket(draftConnectionUrl, (socket) => unexpectedConnections.push(socket.url()));
     await page.route('**/api/config', (route) =>
       route.fulfill({
         json: {
@@ -356,7 +357,7 @@ for (const preference of ['missing', 'custom', 'invalid'] as const) {
     await urlInput.fill('ws://draft.example/not-saved');
     await urlInput.press('Enter');
     await expect(urlInput).toHaveCount(0);
-    await expect.poll(() => unexpectedConnections).toEqual(['ws://draft.example/not-saved']);
+    await expect.poll(() => unexpectedConnections).toEqual([draftConnectionUrl]);
     await expect
       .poll(() =>
         page.evaluate(
@@ -696,6 +697,8 @@ for (const scenario of cases) {
   test(`hosted Node executor origin: ${scenario.name}`, async ({ page, baseURL }) => {
     const { browserOrigin } = scenario;
     const sockets: string[] = [];
+    const expectedConnectionUrl = new URL(scenario.expectedUrl);
+    expectedConnectionUrl.searchParams.set('rootRunCompletion', '1');
     let selectedExecutorUrl = scenario.executorWsUrl;
     let originalOwner: { send(payload: string): void } | undefined;
     let runCommands = 0;
@@ -754,7 +757,7 @@ for (const scenario of cases) {
       await page.goto(`${browserOrigin}/?editor`, { waitUntil: 'domcontentloaded' });
       await expect(page.locator('.node-canvas').first()).toBeVisible();
       await expect.poll(() => sockets.length).toBeGreaterThan(0);
-      expect([...new Set(sockets)]).toEqual([scenario.expectedUrl]);
+      expect([...new Set(sockets)]).toEqual([expectedConnectionUrl.href]);
       if (originalOwner) {
         selectedExecutorUrl = scenario.executorWsUrl.replace('/rivet-backend-1/', '/rivet-backend-2/');
         originalOwner.send(
@@ -762,7 +765,10 @@ for (const scenario of cases) {
         );
         await expect
           .poll(() => [...new Set(sockets)])
-          .toEqual([scenario.expectedUrl, scenario.expectedUrl.replace('/rivet-backend-1/', '/rivet-backend-2/')]);
+          .toEqual([
+            expectedConnectionUrl.href,
+            expectedConnectionUrl.href.replace('/rivet-backend-1/', '/rivet-backend-2/'),
+          ]);
         expect(runCommands).toBe(0);
       }
     } finally {

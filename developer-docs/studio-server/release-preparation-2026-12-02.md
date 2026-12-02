@@ -63,3 +63,27 @@ existing product-version guard.
 With the regression checking rendered output, its complete native suite passed
 70 tests with one optional skip. The full root style gate and both Server
 repository/test-style checks passed before the corrective push.
+
+The complete CI suites exposed older event-stream, reconnect and hosted-shell
+assertions that predated the run-result feature. Their expectations now include
+the root-completion event before `finish`, the socket's `rootRunCompletion=1`
+opt-in without changing selected target identity, and the hosted workflow-events
+UI option. The constructor-failure fixture uses a valid URL so it still reaches
+the injected WebSocket failure. Reconnect, no-replay and cleanup assertions are
+retained. The Subgraph browser observer uses the exact negotiated socket URL too;
+otherwise it misses successful runs because it subscribes to the old URL.
+Production behavior is unchanged by these test corrections.
+
+Two older async-HTTP cases still assumed every admitted slot was already warm.
+A serialized local probe reproduced their five-second client timeout: the warm
+request responded in 52 ms and the cold second worker responded in 9.9 seconds
+when allowed the runtime's existing 30-second preparation budget. Those two
+tests now use `EXECUTION_WORKER_WAIT_MS` for their HTTP clients. Production
+timeouts, the overall case deadlines, overload checks and five-second
+recording/settlement assertions are unchanged. This observation diagnoses the
+fixture assumption; it is not a new production latency measurement.
+
+Final focused verification passed all 49 GraphProcessor, 64 executor-session,
+three hosted-shell and nine real-process HTTP lifecycle cases. Headless browser
+verification passed all four hosted Subgraph/structural-authoring cases and all
+21 executor-origin cases, retaining the original browser and cleanup deadlines.
