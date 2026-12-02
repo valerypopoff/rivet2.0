@@ -18,6 +18,19 @@ export async function launchHaBrowser(chromium, env = process.env) {
   return chromium.launch({ headless: true, executablePath: env.PLAYWRIGHT_EXECUTABLE_PATH || undefined });
 }
 
+/** Older dashboards show all actions; fresh dashboards start compact. Use the
+ * actual expansion control without changing storage or reloading a retained tab. */
+export async function ensureHaBrowserActionsVisible(page) {
+  const deadline = Date.now() + 90_000;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  await page.getByRole('button', { name: 'Run recordings', exact: true }).waitFor({ timeout: remaining() });
+  const statistics = page.getByRole('button', { name: 'Run statistics', exact: true });
+  if (!(await statistics.isVisible())) {
+    await page.getByRole('button', { name: 'Show all actions', exact: true }).click({ timeout: remaining() });
+  }
+  await statistics.waitFor({ timeout: remaining() });
+}
+
 /** The global first page is continuously displaced by the traffic proof. Use
  * the real workflow selector, including in a retained predecessor/oldest UI. */
 export async function selectHaBrowserRecordingWorkflow(page, workflowName, expect) {
@@ -326,7 +339,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       waitUntil: 'domcontentloaded',
       timeout: 90_000,
     });
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).waitFor({ timeout: 90_000 });
+    await ensureHaBrowserActionsVisible(page);
     const originalBuild = await page.locator('meta[name="rivet-web-build"]').getAttribute('content');
     assert.match(originalBuild ?? '', /^[a-f0-9]{64}$/);
     if (build) assert.equal(originalBuild, build, 'the oldest UI must not silently resolve to the current build');
@@ -496,6 +509,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         await expect(iframe.getByTestId('fullscreen-output-modal')).toContainText(edited);
         await iframe.locator('body').press('Escape');
         assert.equal(recordings.length, 2, 'observational playback must not submit a third live run');
+        await ensureHaBrowserActionsVisible(page);
         await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
         await page.getByRole('dialog', { name: 'Run statistics', exact: true }).waitFor({ timeout: 90_000 });
         assert.equal(await page.evaluate(() => window.__haBrowserContinuity), token);
@@ -507,7 +521,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         // A fresh load obtains the current build independently of the old tab.
         const fresh = await context.newPage();
         await fresh.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-        await fresh.getByRole('button', { name: 'Run statistics', exact: true }).waitFor({ timeout: 90_000 });
+        await ensureHaBrowserActionsVisible(fresh);
         const candidateBuild = await fresh.locator('meta[name="rivet-web-build"]').getAttribute('content');
         assert.match(candidateBuild ?? '', /^[a-f0-9]{64}$/);
         const pods = JSON.parse(

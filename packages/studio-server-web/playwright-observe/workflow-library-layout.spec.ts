@@ -2237,7 +2237,7 @@ test.describe('Workflow library layout', () => {
       const initialHeight = (await summary.boundingBox())!.height;
       releaseApps.resolve();
       await expect(summary.getByRole('link')).toHaveCount(2);
-      expect((await summary.boundingBox())!.height).toBeGreaterThan(initialHeight);
+      await expect.poll(async () => (await summary.boundingBox())!.height).toBeGreaterThan(initialHeight);
       await expectAnchor();
       await page.setViewportSize({ width: 390, height: 420 });
       await expect

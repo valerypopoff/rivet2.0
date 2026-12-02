@@ -42,6 +42,20 @@ an empty filtered list and newer wrong-commit, wrong-branch, PR and fork runs;
 only the exact owned Build can supply the frontend. The 20-minute overall bound
 and 60-second artifact-download bound are unchanged.
 
+The project-summary resize browser check also waits for measured geometry, not
+only the new links' presence in the DOM. Main's December 2 run saw the old height
+immediately after the links appeared; the failure screenshot already showed the
+correct larger summary and anchor. The existing 20-second assertion budget now
+polls the height change before checking the anchor and small-viewport bounds.
+No delay, timeout increase, product-layout change or assertion removal is needed.
+
+The HA upgrade browser probe also handles the compact Server actions menu. It
+waits for the always-visible Run recordings action and expands Show all actions
+only when Run statistics is hidden. The retained predecessor and fresh candidate
+pages use the same helper without changing browser storage or reloading a tab.
+The existing sidebar browser case exercises both compact and already-expanded
+states through this helper; the 90-second readiness and continuity checks remain.
+
 ## Cost-statistics route cleanup: December 2, 2026
 
 Main image build `46772328809` completed every cost-statistics assertion, then

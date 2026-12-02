@@ -22,10 +22,11 @@ separate certificate-controller release. Its source profile and operating
 instructions accompany this commit; it does not require an application feature
 version of its own.
 
-The next delivery step is **develop CI only**. A develop push is not approval to
-merge main, publish packages or deploy production. Wait for the exact pushed
-commit's Build and Studio Server verification workflows. Keep the existing
-image, schema, recording, staging and production gates for the later release.
+The initial version-preparation approval covered **develop CI only**. The later
+December 2 release approval includes merging main and staging then production
+rollout after successful checks. Wait for the exact pushed commit's required
+workflows; retain the image, schema, recording, staging and production gates.
+Apple Silicon desktop failures are explicitly non-blocking for this Server release.
 
 The runtime and schema owners remain authoritative: see
 [workflow events](workflow-events.md),
@@ -199,3 +200,21 @@ exclusive directory creation, preserving parallel tests and all bundle guards.
 Application behavior is unchanged; native CI validation remains required.
 The complete native bundle group passed locally with eight test threads and
 50 repeated executions after the fix. No test is serialized or skipped.
+
+The fresh main image attempt exposed one browser-test race: project-summary
+links were present before their final layout was measured. The subsequent
+screenshot showed the expected growth and correct cursor anchoring. The existing
+height assertion now polls for that growth within its unchanged assertion
+deadline, then retains the anchor and viewport checks. Product code is unchanged.
+The production web build and eight focused headless browser repetitions passed
+locally with the existing 20-second assertion budget; hosted CI remains required.
+
+The same main attempt completed its upgrade, recording and playback checks, then
+timed out looking for Run statistics on a fresh candidate page. That page now
+starts with compact Server actions. The HA browser probe explicitly opens Show
+all actions when needed, while continuing to support the already-expanded older
+dashboard. Existing browser coverage exercises the shared probe helper in both
+states. No product behavior, timeout or continuity assertion changes.
+Local verification passed the real compact/expanded sidebar browser case and
+all 60 HA gate regression tests. The helper shares the original 90-second
+readiness deadline across discovery, expansion and visibility checks.

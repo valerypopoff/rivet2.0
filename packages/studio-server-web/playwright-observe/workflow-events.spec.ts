@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { installProjectSettingsRoutes, createProjectSettingsRouteTrackers } from './helpers/projectSettingsObserve';
+import { ensureHaBrowserActionsVisible } from '../../../deploy/studio-server/scripts/lib/ha-browser-probe.mjs';
 
 const row = {
   eventId: '12345678-1234-1234-1234-123456789abc',
@@ -199,6 +200,10 @@ test('sidebar actions start compact and expand or collapse without losing modal 
   await expect(collapse).toBeFocused();
   await collapse.press('Space');
   await expect(more).toBeFocused();
+  await ensureHaBrowserActionsVisible(page);
+  await expect(actions.getByRole('button', { name: 'Run statistics', exact: true })).toBeVisible();
+  await ensureHaBrowserActionsVisible(page);
+  await expect(collapse).toBeVisible();
 });
 
 test('event columns extend outside the modal and its shared header stays fixed while scrolling', async ({ page }) => {
