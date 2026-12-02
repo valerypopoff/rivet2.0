@@ -152,6 +152,34 @@ denied Service listing, API-Service mutation, Secret reads and Pod creation in
 skip. No test workload or namespace was created by the failed attempt; it
 does not count as the interruption/cleanup proof.
 
+[PR #312](https://github.com/valerypopoff/rivet2.0/pull/312) delivered that exact
+API-Service grant. Its main Build `46832332238` and tooling-only publication
+`46832398586` passed. The existing source validator confirmed that the new
+tooling uses unchanged application inputs from successful Build Images
+`46795339716`; no additional application rebuild or production rollout was
+needed. Independent-cleanup drill `46830163379` has one acknowledged stopped
+prepare worker and retains its original `2026-12-02T09:11:19.117Z` expiry.
+Further admissions are closed while this deliberate interruption is unsettled.
+It remains an incomplete recovery test, not a successful qualification.
+
+At that unchanged expiry the independent janitor stopped the original actor,
+then a second missing read permission blocked namespace verification: its
+namespace-bound role could not read the two recorded access bindings. Packaging
+now grants only named `get` access for those bindings, with positive and negative
+canary checks. This is an authorization repair, not permission to bypass
+namespace identity, accepted-work settlement or provider cleanup evidence.
+After those reads were repaired, the same exercise exposed a dropped return
+value in the janitor's wait helper: it observed the inventory but returned
+`undefined` to settlement. The correction preserves the original polling,
+shutdown and deadline behavior and adds an expired-namespace regression through
+the actual helper. The operation remains failed and locked until its cleanup
+has been independently verified.
+
+Both old application archives now have a second, checksum-verified private
+cloud copy in the original evidence bucket. No expiry policy was added. Keep
+that bucket, shared federation and coordinator identity when retiring the old
+cluster and its exclusive network resources.
+
 Move the existing reusable GKE staging environment from `unstructured-448515`
 into `wartime-storyteller`, keeping **a dedicated staging cluster and VPC**.
 Production stays in `rivet-cluster`. This is a replacement of the staging
@@ -621,8 +649,17 @@ Owner: release operator. This is a reversible candidate cutover until it passes.
 7. Before resuming normal dispatches, prove the retained application is reusable
    against the **then-current production predecessor**. A qualification-only
    rehearsal may leave a newer candidate, and a cancelled run may quarantine it.
-   Use the existing explicit recovery/reseed path and fresh ownership checks as
-   required; do not mark it idle or relabel its manifest by hand. Prefer a
+   Use explicit recovery/reseed and fresh ownership checks as required; do not
+   mark it idle or relabel its manifest by hand. For this migration, a completed
+   rehearsal can leave a candidate newer than deliberately unchanged production.
+   If its owned fixtures are removed and the entire staging application is
+   verified empty, an operator may retire that exact application namespace and
+   ownership record under the shared staging lock. Verify normal namespace,
+   CSI and NEG deletion before releasing the lock. Preserve the original
+   completed operation receipts. The next attempt then uses the existing fresh
+   bootstrap path; this is explicit decommissioning, not adoption of a different
+   predecessor. A nonempty application needs preservation/recovery instead.
+   Prefer a
    compatible rehearsal build with current production application bits if the
    normal tooling/application proof permits it, but never bypass that proof.
 8. Mark the new staging environment active only after qualification, cleanup and
@@ -631,8 +668,9 @@ Owner: release operator. This is a reversible candidate cutover until it passes.
    transition guard; this migration is not a production rollout authorization.
 
 Gate: a real hosted staging-only run passes, its cleanup is verified, isolation
-checks pass, the retained installation is usable and the production baseline,
-is unchanged. Any publication-pointer change must belong to the separately
+checks pass, and the next operation can use a verified matching retained
+installation or a verified empty fresh-bootstrap target. The production
+baseline is unchanged. Any publication-pointer change must belong to the separately
 approved, successfully qualified security release; migration-only rehearsals
 must leave that pointer untouched. A local pass or green image
 build is insufficient.

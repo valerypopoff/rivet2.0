@@ -21,7 +21,7 @@ import {
 import { stagingCloudReader, PendingGatewayBackendError } from './lib/reusable-staging-cloud.mjs';
 import { proxyFixtureProcessCommand } from './lib/staging-proxy-fixture-process.mjs';
 import { inspectStagingPrerequisites } from './lib/reusable-staging-prerequisites.mjs';
-import { stagingJanitorPass } from './reusable-staging-janitor.mjs';
+import { stagingJanitorPass, waitForStagingCleanup } from './reusable-staging-janitor.mjs';
 import { qualificationSizing } from './lib/runtime-qualification-installation.mjs';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { verifyQualificationDriver } from './lib/runtime-qualification-driver.mjs';
@@ -1512,6 +1512,44 @@ test('independent janitor stays quiet before expiry; after expiry stops exact ru
   assert.equal(f.requests.filter((r) => r.method === 'DELETE').length, 1);
   assert.equal(f.requests.find((r) => r.method === 'DELETE').input.preconditions.uid, actor.uid);
 });
+test('real janitor wait preserves the inventory needed to clean an expired namespace', async (t) => {
+  const expiresAt = Date.now() + 60000;
+  const f = await fixture(t, operation(expiresAt));
+  await f.state.arm(actor);
+  const namespace = await f.state.namespace({ create: true });
+  t.mock.timers.enable({ apis: ['Date'], now: expiresAt + 1 });
+  const outcomes = await stagingJanitorPass({
+    api: f.api,
+    cloud,
+    settings: { ...settings(), approvedDriverDigest: digest },
+    owner,
+    wait: waitForStagingCleanup,
+  });
+  assert.deepEqual(outcomes, [{ operationId: f.state.operation.operationId, status: 'cleaned' }]);
+  const deletion = f.requests.find((r) => r.method === 'DELETE' && r.pathname.endsWith('/' + namespace.metadata.name));
+  assert.equal(deletion.input.preconditions.uid, namespace.metadata.uid);
+  assert.equal((await f.state.read()).record.cleanupVerified, true);
+});
+
+test('janitor wait preserves shutdown and the three-minute deadline', async (t) => {
+  await assert.rejects(
+    waitForStagingCleanup(
+      'shutdown',
+      async () => null,
+      () => true,
+    ),
+    /Janitor blocked: shutdown/,
+  );
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  await assert.rejects(
+    waitForStagingCleanup('deadline', async () => {
+      t.mock.timers.tick(180000);
+      return null;
+    }),
+    /Janitor blocked: deadline/,
+  );
+});
+
 test('new janitors ignore verified completed history but retain driver fences for unresolved or inconsistent records', async (t) => {
   for (const mode of ['completed', 'unresolved', 'inconsistent', 'malformed-flag', 'tampered-input'])
     await t.test(mode, async (t) => {

@@ -3,8 +3,9 @@
 The [staging project migration](staging-project-migration-plan.md) moves
 the reusable foundation into `wartime-storyteller` while keeping a dedicated
 cluster. It identifies the current same-project guard, workload-identity risks,
-shared release authentication, data preservation and cutover gates. It has not
-been activated. Local implementation requires a live, hash-bound production
+shared release authentication, data preservation and cutover gates. Its new
+target is selected, but hosted migration qualification and retirement remain
+pending. Shared-project operation requires a live, hash-bound production
 exclusion and enforcing native admission/RBAC controls for shared-project
 staging; the destructive temporary-environment project ban remains in force.
 `qualification_only=true` together with `deploy_production=false` runs normal
@@ -19,6 +20,13 @@ are journaled so a lost response can be inspected without replay. The generated
 native policies are checked against their live specs before work begins. This
 code remains subject to the migration plan's hosted activation gates.
 
+The selected staging foundation is `wartime-storyteller/europe-central2`, cluster
+`rivet-staging`, on the dedicated `rivet-staging-vpc`. Its Gateway hostname is
+`rivet-staging.34.158.230.75.sslip.io`. The coordinator still uses its existing
+`unstructured-448515` identity and shared federation; that identity's home project
+does not identify the workload target. Keep the production observation section
+unchanged when updating the protected staging configuration.
+
 The actor and janitor also need `get` on the single `default/kubernetes`
 Service to verify its UID and in-cluster address. Shared-project packaging
 provides a namespaced `Role` and `RoleBinding` for that exact object; it does
@@ -27,6 +35,19 @@ The isolation canary exercises this read as both service accounts and verifies
 that listing Services, modifying the API Service and reading Secrets remain
 denied. This prevents an apparently healthy bootstrap from failing at the
 first real operation's identity check.
+
+The janitor's namespace-bound role also allows `get` on the two named
+`rivet-qualification-actor` and `rivet-qualification-janitor-namespaced` role
+bindings. Cleanup verifies their recorded namespace/identity before using its
+namespace access. This does not grant role-binding listing, creation or mutation,
+and it does not bind those reads cluster-wide. The isolation canary checks both
+required reads and the corresponding denials.
+
+The janitor's wait helper returns the successful observation, including the
+complete inventory required by settlement. It retains the one-second polling
+cadence, three-minute per-wait deadline and shutdown check. The expired-namespace
+regression uses this actual helper rather than a test-only wait that could hide
+a dropped return value.
 
 Fresh provider staging installs the predecessor with the chart from that exact
 release, verified against its promoted manifest. The hosted coordinator packages

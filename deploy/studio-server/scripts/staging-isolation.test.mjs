@@ -34,6 +34,20 @@ test('shared staging grants Secrets and exec only through namespace bindings; po
     { kind: 'ServiceAccount', name: 'rivet-qualification-actor', namespace: settings.runnerNamespace },
     { kind: 'ServiceAccount', name: 'rivet-qualification-janitor', namespace: settings.controlNamespace },
   ]);
+  const janitorRole = objects.find(
+    (o) => o.kind === 'ClusterRole' && o.metadata.name === 'rivet-qualification-janitor-namespaced',
+  );
+  assert.deepEqual(
+    janitorRole.rules.filter((rule) => rule.resources.includes('rolebindings')),
+    [
+      {
+        apiGroups: ['rbac.authorization.k8s.io'],
+        resources: ['rolebindings'],
+        resourceNames: ['rivet-qualification-actor', 'rivet-qualification-janitor-namespaced'],
+        verbs: ['get'],
+      },
+    ],
+  );
   const policies = stagingIsolationObjects(settings);
   const read = async (path) => {
     const policy = structuredClone(
