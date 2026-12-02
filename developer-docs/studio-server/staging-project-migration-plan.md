@@ -32,6 +32,14 @@ adopting a named NEG remains denied. Certificate-manager leader election must us
 its own namespace, and a new Gateway starts with its ACME HTTP listener until the
 first certificate is issued, then adds HTTPS before qualification.
 
+The new staging identity must have both Compute read access and a working
+Cloud Resource Manager `projects.get` call. `roles/compute.viewer` includes the
+required project-read permission, but the API itself was disabled in the target
+project. A real janitor startup exposed the resulting `SERVICE_DISABLED` 403;
+enabling `cloudresourcemanager.googleapis.com` fixed it without broader IAM.
+Verify this through the actual staging service account, not only the local
+administrator's credentials, before accepting the initial janitor heartbeat.
+
 The inventory found both retained staging applications idle and historical
 operations closed. Both applications remain preserved pending data disposition.
 
