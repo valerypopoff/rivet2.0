@@ -227,3 +227,11 @@ settlement deadline remain; deployment runtime behavior is unchanged.
 The complete transition-command file passed in a network-isolated Linux
 container (seven cases, one Windows-only skip), followed by ten repetitions of
 both real cancellation cases (20 passes). No command was retried in production.
+
+The next main browser run exposed another cross-layout measurement: the
+reference-check placeholder disappeared between reading the Delete button and
+its hint. The failure screenshot showed correct spacing. The test now reads
+both positions in one browser operation, retaining visibility and non-overlap
+checks without changing the UI or deadlines.
+The complete web-app publishing/unpublishing browser journey passed eight
+headless repetitions after this correction.

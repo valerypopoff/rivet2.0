@@ -1207,11 +1207,15 @@ test.describe('Project settings modal', () => {
       exact: true,
     });
     await expect(deleteHint).toBeVisible();
-    const deleteBounds = await deleteButton.boundingBox();
-    const hintBounds = await deleteHint.boundingBox();
-    expect(deleteBounds).not.toBeNull();
-    expect(hintBounds).not.toBeNull();
-    expect(hintBounds!.y).toBeGreaterThanOrEqual(deleteBounds!.y + deleteBounds!.height);
+    await expect(deleteButton).toBeVisible();
+    // The reference check can disappear between protocol calls. Compare both
+    // positions in one browser operation so they belong to the same layout.
+    const deletionLayout = await deleteHint.evaluate((hint) => {
+      const button = hint.parentElement?.querySelector('.project-settings-delete-button');
+      if (!button) throw new Error('Expected the project deletion button beside its hint.');
+      return { buttonBottom: button.getBoundingClientRect().bottom, hintTop: hint.getBoundingClientRect().top };
+    });
+    expect(deletionLayout.hintTop).toBeGreaterThanOrEqual(deletionLayout.buttonBottom);
     await modal.getByRole('tab', { name: 'Web apps' }).click();
 
     const webAppSection = modal.locator('.project-settings-web-app-section');
