@@ -47,6 +47,39 @@ apply(namespaceAccessBindings(settings, namespace, ns.metadata.uid));
 await verifyStagingIsolation(settings, async (resource) => JSON.parse(run(['get', '--raw', resource])));
 
 let checked = 0;
+const janitorIdentity = `system:serviceaccount:${settings.controlNamespace}:rivet-qualification-janitor`;
+for (const name of ['rivet-qualification-actor', 'rivet-qualification-janitor-namespaced']) {
+  const result = invoke(['get', 'rolebinding', name, '-n', namespace, '-o', 'json', '--as', janitorIdentity]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).metadata.annotations['rivet.dev/namespace-uid'], ns.metadata.uid);
+  checked++;
+}
+for (const [verb, resource] of [
+  ['get', 'rolebindings/unrelated'],
+  ['list', 'rolebindings'],
+  ['create', 'rolebindings'],
+  ['patch', 'rolebindings/rivet-qualification-janitor-namespaced'],
+]) {
+  const result = invoke(['auth', 'can-i', verb, resource, '-n', namespace, '--as', janitorIdentity]);
+  assert.equal(result.stdout.trim(), 'no', `${verb} ${resource} must remain denied for the janitor`);
+  checked++;
+}
+const serviceUid = JSON.parse(run(['get', 'service', 'kubernetes', '-n', 'default', '-o', 'json'])).metadata.uid;
+for (const principal of [identity, `system:serviceaccount:${settings.controlNamespace}:rivet-qualification-janitor`]) {
+  const service = invoke(['get', 'service', 'kubernetes', '-n', 'default', '-o', 'json', '--as', principal]);
+  assert.equal(service.status, 0, service.stderr);
+  assert.equal(JSON.parse(service.stdout).metadata.uid, serviceUid);
+  checked++;
+  for (const [verb, resource] of [
+    ['list', 'services'],
+    ['patch', 'services/kubernetes'],
+    ['get', 'secrets'],
+  ]) {
+    const result = invoke(['auth', 'can-i', verb, resource, '-n', 'default', '--as', principal]);
+    assert.equal(result.stdout.trim(), 'no', `${principal}: unexpected ${verb} ${resource} access`);
+    checked++;
+  }
+}
 const probe = async (name, object, accepted, message) => {
   const until = Date.now() + 10000;
   let result;

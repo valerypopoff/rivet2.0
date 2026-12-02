@@ -17,11 +17,12 @@ import {
   cleanupStaging,
   verifyStagingCleanup,
   observeStagingInventory,
+  stopExpiredStagingWriter,
 } from './lib/reusable-staging-cleanup.mjs';
 import { stagingCloudReader, PendingGatewayBackendError } from './lib/reusable-staging-cloud.mjs';
 import { proxyFixtureProcessCommand } from './lib/staging-proxy-fixture-process.mjs';
 import { inspectStagingPrerequisites } from './lib/reusable-staging-prerequisites.mjs';
-import { stagingJanitorPass } from './reusable-staging-janitor.mjs';
+import { stagingJanitorPass, waitForStagingCleanup } from './reusable-staging-janitor.mjs';
 import { qualificationSizing } from './lib/runtime-qualification-installation.mjs';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { verifyQualificationDriver } from './lib/runtime-qualification-driver.mjs';
@@ -1512,6 +1513,71 @@ test('independent janitor stays quiet before expiry; after expiry stops exact ru
   assert.equal(f.requests.filter((r) => r.method === 'DELETE').length, 1);
   assert.equal(f.requests.find((r) => r.method === 'DELETE').input.preconditions.uid, actor.uid);
 });
+test('real janitor wait preserves the inventory needed to clean an expired namespace', async (t) => {
+  const expiresAt = Date.now() + 60000;
+  const f = await fixture(t, operation(expiresAt));
+  await f.state.arm(actor);
+  const namespace = await f.state.namespace({ create: true });
+  t.mock.timers.enable({ apis: ['Date'], now: expiresAt + 1 });
+  const outcomes = await stagingJanitorPass({
+    api: f.api,
+    cloud,
+    settings: { ...settings(), approvedDriverDigest: digest },
+    owner,
+    wait: waitForStagingCleanup,
+  });
+  assert.deepEqual(outcomes, [{ operationId: f.state.operation.operationId, status: 'cleaned' }]);
+  const deletion = f.requests.find((r) => r.method === 'DELETE' && r.pathname.endsWith('/' + namespace.metadata.name));
+  assert.equal(deletion.input.preconditions.uid, namespace.metadata.uid);
+  assert.equal((await f.state.read()).record.cleanupVerified, true);
+});
+
+test('verified writer exit survives node retirement but never permits a live or changed writer', async (t) => {
+  const f = await fixture(t, operation(Date.now() - 1000));
+  await f.state.arm(actor);
+  const actorPath = `/api/v1/namespaces/${actor.namespace}/pods/${actor.name}`;
+  const originalActor = structuredClone(f.objects.get(actorPath));
+  const nodePath = '/api/v1/nodes/staging-node';
+  const node = f.objects.get(nodePath);
+  node.status.conditions[0].status = 'Unknown';
+  await assert.rejects(stopExpiredStagingWriter(f.state, wait), /Unknown runner node state/);
+  assert.equal(f.requests.filter((r) => r.method === 'DELETE').length, 0);
+  node.status.conditions[0].status = 'True';
+  await stopExpiredStagingWriter(f.state, wait);
+  const proof = (await f.state.read()).record.writerStopped;
+  assert.deepEqual(proof.actor, actor);
+  assert.equal(proof.node.uid, node.metadata.uid);
+  f.objects.delete(nodePath);
+  await stopExpiredStagingWriter(f.state, wait);
+  f.objects.set(actorPath, originalActor);
+  await assert.rejects(stopExpiredStagingWriter(f.state, wait), /Previously stopped writer/);
+  f.objects.delete(actorPath);
+  await f.state.change((record) => {
+    record.writerStopped.node.uid = 'replaced-node';
+  });
+  await assert.rejects(stopExpiredStagingWriter(f.state, wait), /Verified writer node changed/);
+  assert.equal(f.requests.filter((r) => r.method === 'DELETE').length, 1);
+});
+
+test('janitor wait preserves shutdown and the three-minute deadline', async (t) => {
+  await assert.rejects(
+    waitForStagingCleanup(
+      'shutdown',
+      async () => null,
+      () => true,
+    ),
+    /Janitor blocked: shutdown/,
+  );
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  await assert.rejects(
+    waitForStagingCleanup('deadline', async () => {
+      t.mock.timers.tick(180000);
+      return null;
+    }),
+    /Janitor blocked: deadline/,
+  );
+});
+
 test('new janitors ignore verified completed history but retain driver fences for unresolved or inconsistent records', async (t) => {
   for (const mode of ['completed', 'unresolved', 'inconsistent', 'malformed-flag', 'tampered-input'])
     await t.test(mode, async (t) => {

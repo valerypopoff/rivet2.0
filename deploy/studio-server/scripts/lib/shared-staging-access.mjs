@@ -36,6 +36,30 @@ export function stagingBootstrapRole() {
   };
 }
 
+// Both workers verify the in-cluster API Service UID before using the cluster.
+// This grants no list access, other Service reads, Secrets, or mutations.
+export function stagingApiIdentityObjects(settings) {
+  const name = 'rivet-staging-api-identity';
+  return [
+    {
+      apiVersion: 'rbac.authorization.k8s.io/v1',
+      kind: 'Role',
+      metadata: { name, namespace: 'default' },
+      rules: [{ apiGroups: [''], resources: ['services'], resourceNames: ['kubernetes'], verbs: ['get'] }],
+    },
+    {
+      apiVersion: 'rbac.authorization.k8s.io/v1',
+      kind: 'RoleBinding',
+      metadata: { name, namespace: 'default' },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name },
+      subjects: [
+        { kind: 'ServiceAccount', name: actorRole, namespace: settings.runnerNamespace },
+        { kind: 'ServiceAccount', name: 'rivet-qualification-janitor', namespace: settings.controlNamespace },
+      ],
+    },
+  ];
+}
+
 export function namespaceAccessBindings(settings, namespace, namespaceUid) {
   assert.match(namespace, /^rivet-staging-[a-z0-9-]+$/);
   return [
