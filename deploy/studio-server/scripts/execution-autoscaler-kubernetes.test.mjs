@@ -5,6 +5,7 @@ import { exerciseOnlineEditorKubernetes } from './test-fixtures/online-editor-cl
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { parseAllDocuments } from 'yaml';
@@ -90,6 +91,12 @@ const protectedValues = [
   'lifecycle.proxy.preStopDelaySeconds=420',
   'lifecycle.proxy.terminationGracePeriodSeconds=600',
 ];
+
+test('default chart schema window matches the source-owned migration contract', () => {
+  const values = parseAllDocuments(readFileSync(new URL('../helm/values.yaml', import.meta.url), 'utf8'))[0].toJSON();
+  const { version } = readManagedWorkflowSchemaReleaseContract(root);
+  assert.deepEqual(values.workflowSchema.compatibility, { minimumVersion: version, maximumVersion: version });
+});
 
 test('paired editor overlap preserves the published layout within the installed database allowance', async () => {
   const { name, version, contentDigest } = readHelmChartIdentity(root);

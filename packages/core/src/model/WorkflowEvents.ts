@@ -214,7 +214,6 @@ export function createWorkflowEventSink(send: WorkflowEventSender): WorkflowEven
       if (active >= 2) {
         if (waiting.size >= 8) return workflowEventFailure(operationId, 'busy', 'Too many simultaneous event writes.');
         const admitted = await new Promise<boolean>((resolve, reject) => {
-          let timer: ReturnType<typeof setTimeout>;
           const finish = (accepted: boolean) => {
             clearTimeout(timer);
             waiting.delete(wake);
@@ -232,7 +231,7 @@ export function createWorkflowEventSink(send: WorkflowEventSender): WorkflowEven
             waiting.delete(wake);
             reject(signal.reason);
           };
-          timer = setTimeout(() => finish(false), WORKFLOW_EVENT_DEADLINE_MS);
+          const timer = setTimeout(() => finish(false), WORKFLOW_EVENT_DEADLINE_MS);
           waiting.add(wake);
           signal.addEventListener('abort', aborted, { once: true });
         });

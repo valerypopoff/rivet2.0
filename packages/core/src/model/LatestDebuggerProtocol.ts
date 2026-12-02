@@ -1,4 +1,5 @@
 import type { ProcessEventMessageMap } from './ExecutorProtocol.js';
+import type { RootRunCompletion } from './GraphRunOutcome.js';
 
 /** Managed latest-debugger routing labels are not credentials. */
 export type LatestDebuggerChannel = string | null;
@@ -53,7 +54,7 @@ export type LatestDebuggerControlResultMessage = {
 export type LatestDebuggerSettledMessage = {
   message: 'latest-settled';
   rivetScope: LatestDebuggerScope;
-  data: { rootRunCompletion?: import('./GraphRunOutcome.js').RootRunCompletion };
+  data: { rootRunCompletion?: RootRunCompletion };
 };
 export type LatestDebuggerLifecycleMessage = LatestDebuggerPromptClosedMessage | LatestDebuggerSettledMessage;
 export type LatestDebuggerProcessMessage = {

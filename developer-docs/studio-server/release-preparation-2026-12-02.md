@@ -33,3 +33,23 @@ The runtime and schema owners remain authoritative: see
 [adaptive worker pools](adaptive-execution-pools.md), and
 [deployment operations](deployment-operations.md). The version bump does not
 change their behavior, accepted performance evidence or rollout safeguards.
+
+## CI corrections
+
+The first develop run exposed a chart default left at schema 24 after the
+run-result migration raised the source contract to 25. The native Helm guard
+correctly rejected that mismatch. The default exact compatibility window now
+matches 25; migration SQL, the declared rollback floor and the mismatch guard
+are unchanged. A regression compares the default window with the source-owned
+schema contract so the next migration cannot silently leave it stale.
+
+Two Core lint corrections move a type-only reference into an explicit import
+and make the event-admission timer binding constant. They do not change event
+admission, cancellation or execution behavior.
+
+The new schema-window regression failed at 24 versus 25 before the correction.
+The complete native contract group then passed 210 tests with two platform/
+optional skips using the CI-pinned Node 24.22.1, kubectl 1.36.6 and Helm 3.22.1.
+All 13 event-node tests and the complete runtime-package lint group also passed.
+The desktop workflow's initial artifact failure was downstream of the rejected
+Build, not a separate desktop compilation failure.
