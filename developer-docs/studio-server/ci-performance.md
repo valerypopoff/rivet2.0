@@ -63,6 +63,12 @@ reported this race after the command had settled; the runtime identity reader
 already covers it. Permission and other read failures still fail the test, and
 the existing five-second settlement deadline and live-process checks remain.
 
+Project Settings' deletion-hint layout check reads both elements in one browser
+operation. Its temporary reference-check section can disappear when the empty
+result arrives, moving the button and hint together. Comparing positions from
+different layouts produced a false overlap even though the failure screenshot
+showed the correct order. Visibility and non-overlap assertions remain intact.
+
 ## Cost-statistics route cleanup: December 2, 2026
 
 Main image build `46772328809` completed every cost-statistics assertion, then
