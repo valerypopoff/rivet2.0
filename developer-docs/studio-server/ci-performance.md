@@ -17,6 +17,25 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Cost-statistics route cleanup: December 2, 2026
+
+Main image build `46772328809` completed every cost-statistics assertion, then
+hit the existing 180-second test deadline during browser-route cleanup. The
+trace showed a late `route.fulfill` rejection after navigating away. Catching
+that rejection inside the callback left Playwright's separate handled-result
+promise unresolved; `unrouteAll({ behavior: 'wait' })` had already begun waiting
+for it. Merely navigating to `about:blank` did not close this race.
+
+The fixture now stops interception with Playwright's teardown error mode,
+closes its page, and independently waits for every accepted proxy request
+before stopping either API. Only canceled-route errors during retirement are
+ignored; other proxy failures remain test failures. The new controlled browser
+case holds a real HTTP response until the page closes and checks that cleanup
+settles without replay. The complete cost/recording/debugger journey and its
+180-second deadline remain intact. The complete journey passed locally and the
+controlled cleanup case passed three consecutive headless runs. Hosted replacement
+validation remains required. This change affects test ownership only.
+
 ## Windows shallow-checkout fixture: November 30, 2026
 
 The local root style gate reproduced a Windows-only lazy-fetch failure in the
