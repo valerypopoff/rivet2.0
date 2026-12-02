@@ -59,6 +59,7 @@ test('application reuse rejects runtime/container/chart/dependency changes inclu
   for (const file of [
     'deploy/studio-server/scripts/lib/ha-background-probe.mjs',
     'deploy/studio-server/scripts/qualification/provider-entry.mjs',
+    'deploy/studio-server/images/janitor/Dockerfile',
     'scripts/ci/verify-rollout-source.mjs',
     'scripts/checks/check-rollout-entrypoints.mjs',
     'security/rust-audit-exceptions.json',
@@ -79,6 +80,9 @@ test('real committed-tree comparison permits tooling-only changes and rejects re
     }).trim();
   git('init');
   await fs.writeFile(path.join(dir, 'package.json'), '{}');
+  const janitorDirectory = path.join(dir, 'deploy/studio-server/images/janitor');
+  await fs.mkdir(janitorDirectory, { recursive: true });
+  await fs.writeFile(path.join(janitorDirectory, 'Dockerfile'), 'FROM cleanup-base:old');
   git('add', '.');
   git('commit', '-m', 'app');
   const app = git('rev-parse', 'HEAD');
@@ -88,6 +92,7 @@ test('real committed-tree comparison permits tooling-only changes and rejects re
   await fs.writeFile(path.join(dir, 'scripts/checks/check-rollout-entrypoints.mjs'), 'export const validate=1');
   await fs.mkdir(path.join(dir, 'security'));
   await fs.writeFile(path.join(dir, 'security/rust-audit-exceptions.json'), '{"version":1,"exceptions":[]}');
+  await fs.writeFile(path.join(janitorDirectory, 'Dockerfile'), 'FROM cleanup-base:patched');
   git('add', '.');
   git('commit', '-m', 'tooling');
   const tools = git('rev-parse', 'HEAD');
