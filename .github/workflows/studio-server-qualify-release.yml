@@ -61,6 +61,8 @@ concurrency:
 jobs:
   built:
     name: Built — validate immutable inputs
+    # Use the protected staging enable flag; keep the repository fallback disabled.
+    environment: rivet-managed-staging
     if: ${{ inputs.qualified_publication_run_id == '' || inputs.qualification_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
