@@ -49,6 +49,12 @@ cadence, three-minute per-wait deadline and shutdown check. The expired-namespac
 regression uses this actual helper rather than a test-only wait that could hide
 a dropped return value.
 
+Expiry takeover records the original actor and node identities only after
+observing actor absence with the original node still Ready. Later cleanup passes
+recheck that the original actor remains absent and that those identities match;
+they do not require GKE to keep the now-empty node running. Missing proof,
+changed identities or a present original actor still stop takeover.
+
 Fresh provider staging installs the predecessor with the chart from that exact
 release, verified against its promoted manifest. The hosted coordinator packages
 at most 512 KiB of regular chart files for the offline actor; no Git credentials

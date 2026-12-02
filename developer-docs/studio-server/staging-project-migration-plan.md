@@ -174,6 +174,12 @@ value in the janitor's wait helper: it observed the inventory but returned
 shutdown and deadline behavior and adds an expired-namespace regression through
 the actual helper. The operation remains failed and locked until its cleanup
 has been independently verified.
+When GKE retired the already-drained actor node during provider garbage
+collection, repeated takeover checks also lost the earlier process-exit proof.
+That proof is now recorded only after the existing before/after Ready-node
+checks and exact actor absence. Subsequent passes validate the recorded actor
+and node identities and recheck actor absence, without requiring an empty node
+to remain allocated. An unverified or changed writer still blocks cleanup.
 
 Both old application archives now have a second, checksum-verified private
 cloud copy in the original evidence bucket. No expiry policy was added. Keep

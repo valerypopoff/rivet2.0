@@ -17,6 +17,7 @@ import {
   cleanupStaging,
   verifyStagingCleanup,
   observeStagingInventory,
+  stopExpiredStagingWriter,
 } from './lib/reusable-staging-cleanup.mjs';
 import { stagingCloudReader, PendingGatewayBackendError } from './lib/reusable-staging-cloud.mjs';
 import { proxyFixtureProcessCommand } from './lib/staging-proxy-fixture-process.mjs';
@@ -1529,6 +1530,33 @@ test('real janitor wait preserves the inventory needed to clean an expired names
   const deletion = f.requests.find((r) => r.method === 'DELETE' && r.pathname.endsWith('/' + namespace.metadata.name));
   assert.equal(deletion.input.preconditions.uid, namespace.metadata.uid);
   assert.equal((await f.state.read()).record.cleanupVerified, true);
+});
+
+test('verified writer exit survives node retirement but never permits a live or changed writer', async (t) => {
+  const f = await fixture(t, operation(Date.now() - 1000));
+  await f.state.arm(actor);
+  const actorPath = `/api/v1/namespaces/${actor.namespace}/pods/${actor.name}`;
+  const originalActor = structuredClone(f.objects.get(actorPath));
+  const nodePath = '/api/v1/nodes/staging-node';
+  const node = f.objects.get(nodePath);
+  node.status.conditions[0].status = 'Unknown';
+  await assert.rejects(stopExpiredStagingWriter(f.state, wait), /Unknown runner node state/);
+  assert.equal(f.requests.filter((r) => r.method === 'DELETE').length, 0);
+  node.status.conditions[0].status = 'True';
+  await stopExpiredStagingWriter(f.state, wait);
+  const proof = (await f.state.read()).record.writerStopped;
+  assert.deepEqual(proof.actor, actor);
+  assert.equal(proof.node.uid, node.metadata.uid);
+  f.objects.delete(nodePath);
+  await stopExpiredStagingWriter(f.state, wait);
+  f.objects.set(actorPath, originalActor);
+  await assert.rejects(stopExpiredStagingWriter(f.state, wait), /Previously stopped writer/);
+  f.objects.delete(actorPath);
+  await f.state.change((record) => {
+    record.writerStopped.node.uid = 'replaced-node';
+  });
+  await assert.rejects(stopExpiredStagingWriter(f.state, wait), /Verified writer node changed/);
+  assert.equal(f.requests.filter((r) => r.method === 'DELETE').length, 1);
 });
 
 test('janitor wait preserves shutdown and the three-minute deadline', async (t) => {

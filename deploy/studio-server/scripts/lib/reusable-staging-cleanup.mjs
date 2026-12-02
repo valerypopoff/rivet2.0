@@ -224,6 +224,19 @@ export async function stopExpiredStagingWriter(state, wait) {
   const { record } = await state.read();
   assert.ok(Date.now() >= Date.parse(state.operation.expiresAt));
   const actor = record.actor;
+  assert.equal(actor.namespace, state.settings.runnerNamespace);
+  const apiPath = `${nsPath(actor.namespace)}/pods/${actor.name}`;
+  if (record.writerStopped) {
+    assert.equal(record.closed, true);
+    assert.deepEqual(record.writerStopped.actor, actor, 'Verified writer identity changed');
+    assert.deepEqual(record.writerStopped.node, record.actorNode, 'Verified writer node changed');
+    assert.notEqual(
+      (await state.api.json('GET', apiPath))?.metadata.uid,
+      actor.uid,
+      'Previously stopped writer is present again',
+    );
+    return;
+  }
   const confirmNode = async () => {
     const node = await state.api.json('GET', `/api/v1/nodes/${record.actorNode.name}`);
     assert.equal(node?.metadata.uid, record.actorNode.uid, 'Original runner node is not confirmed');
@@ -233,8 +246,6 @@ export async function stopExpiredStagingWriter(state, wait) {
     );
   };
   await confirmNode();
-  assert.equal(actor.namespace, state.settings.runnerNamespace);
-  const apiPath = `${nsPath(actor.namespace)}/pods/${actor.name}`;
   const pod = await state.api.json('GET', apiPath);
   if (pod?.metadata.uid === actor.uid) {
     assert.equal(pod.metadata.labels?.['rivet.dev/qualification-runner'], 'true');
@@ -251,6 +262,12 @@ export async function stopExpiredStagingWriter(state, wait) {
     async () => (await state.api.json('GET', apiPath))?.metadata.uid !== actor.uid,
   );
   await confirmNode(); // API disappearance during an unreachable-node event is not process-exit evidence.
+  await state.change((r) => {
+    assert.deepEqual(r.actor, actor);
+    assert.deepEqual(r.actorNode, record.actorNode);
+    r.closed = true;
+    r.writerStopped = { actor, node: record.actorNode };
+  });
 }
 
 export async function settleStagingProcesses(state, wait) {
