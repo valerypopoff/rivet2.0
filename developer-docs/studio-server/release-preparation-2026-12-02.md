@@ -218,3 +218,12 @@ states. No product behavior, timeout or continuity assertion changes.
 Local verification passed the real compact/expanded sidebar browser case and
 all 60 HA gate regression tests. The helper shares the original 90-second
 readiness deadline across discovery, expansion and visibility checks.
+
+A subsequent main source-contract run exposed a Linux process-exit race in the
+transition-command test helper: `/proc/<pid>/stat` can return `ESRCH` after the
+file is opened, not just `ENOENT` before opening. Both now mean the observed
+descendant is gone. Unexpected errors, live-process rejection and the original
+settlement deadline remain; deployment runtime behavior is unchanged.
+The complete transition-command file passed in a network-isolated Linux
+container (seven cases, one Windows-only skip), followed by ten repetitions of
+both real cancellation cases (20 passes). No command was retried in production.
