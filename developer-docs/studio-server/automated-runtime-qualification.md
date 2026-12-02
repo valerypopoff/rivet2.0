@@ -1,11 +1,13 @@
 # Automated release qualification
 
-The [staging project migration](staging-project-migration-plan.md) moves
+The [staging project migration](staging-project-migration-plan.md) moved
 the reusable foundation into `wartime-storyteller` while keeping a dedicated
 cluster. It identifies the current same-project guard, workload-identity risks,
-shared release authentication, data preservation and cutover gates. Its new
-target is selected, but hosted migration qualification and retirement remain
-pending. Shared-project operation requires a live, hash-bound production
+shared release authentication, data preservation and cutover gates. Independent
+cleanup was verified after intentional-failure drill `46864847880`, and subsequent
+ordinary hosted qualification `46886868734` passed on December 2, 2026.
+The old foundation is retired; production remained unchanged.
+Shared-project operation requires a live, hash-bound production
 exclusion and enforcing native admission/RBAC controls for shared-project
 staging; the destructive temporary-environment project ban remains in force.
 `qualification_only=true` together with `deploy_production=false` runs normal
@@ -17,8 +19,8 @@ Shared-project preparation verifies production and staging identities before
 any evidence lock or janitor mutation. Its generated namespace-scoped roles
 retain secret/exec access only in staging, and namespace-access CREATE intents
 are journaled so a lost response can be inspected without replay. The generated
-native policies are checked against their live specs before work begins. This
-code remains subject to the migration plan's hosted activation gates.
+native policies are checked against their live specs before work begins. The
+migration plan records the live activation evidence and the earlier failed attempts.
 
 The selected staging foundation is `wartime-storyteller/europe-central2`, cluster
 `rivet-staging`, on the dedicated `rivet-staging-vpc`. Its Gateway hostname is
@@ -26,6 +28,14 @@ The selected staging foundation is `wartime-storyteller/europe-central2`, cluste
 `unstructured-448515` identity and shared federation; that identity's home project
 does not identify the workload target. Keep the production observation section
 unchanged when updating the protected staging configuration.
+
+The migration's newer retained candidate was archived and explicitly retired
+after qualification, preserving the deliberately unchanged production predecessor.
+The next approved run uses normal fresh bootstrap. Both staging operation locks
+are released, all new operation records are closed, and the normal disabled
+unattended-admission flag and cost/time limits are restored. The old project,
+evidence buckets and shared release identity remain; its former cluster and
+dedicated network do not.
 
 The actor and janitor also need `get` on the single `default/kubernetes`
 Service to verify its UID and in-cluster address. Shared-project packaging
