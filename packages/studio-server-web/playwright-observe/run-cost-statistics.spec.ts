@@ -1,5 +1,6 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import type * as WebSocketModule from 'ws';
 import { startAsyncWorkflowProcess } from '../../studio-server-api/src/tests/helpers/workflow-async-process';
@@ -22,6 +23,85 @@ const { createCostProviderServer } = createRequire(import.meta.url)(
 const { WebSocket: DebuggerSocket } = createRequire(
   new URL('../../studio-server-api/src/ha-latest-relay.ts', import.meta.url),
 )('ws') as typeof WebSocketModule;
+
+// Keep accepted HTTP reads alive until they settle, while letting Playwright
+// discard canceled browser routes instead of waiting for an unreported result.
+async function installCostApiProxy(page: Page, baseUrl: string, proxyToken?: string) {
+  const pending = new Set<Promise<void>>();
+  const failures: unknown[] = [];
+  let retiring = false;
+  await page.route('**/api/**', (route) => {
+    const work = (async () => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith('/api/')) return route.fallback();
+      const options = {
+        url: `${baseUrl}${url.pathname}${url.search}`,
+        headers: { ...request.headers(), ...(proxyToken ? { 'x-rivet-proxy-auth': proxyToken } : {}) },
+      };
+      if (request.headers().accept === 'text/event-stream') return route.continue(options);
+      await route.fulfill({ response: await route.fetch(options) });
+    })();
+    const settled = work
+      .catch((error) => {
+        if (retiring && /Route is already handled|Target page, context or browser has been closed/.test(String(error)))
+          return;
+        failures.push(error);
+      })
+      .finally(() => pending.delete(settled));
+    pending.add(settled);
+    // Propagate into Playwright so its internal handler can settle on error.
+    // Returning successfully after a failed fulfill leaves that handler waiting.
+    return work;
+  });
+  return async () => {
+    retiring = true;
+    try {
+      if (!page.isClosed()) await page.unrouteAll({ behavior: 'ignoreErrors' });
+    } finally {
+      if (!page.isClosed()) await page.close();
+      while (pending.size) await Promise.all(pending);
+    }
+    if (failures.length) throw new AggregateError(failures, 'Cost fixture API proxy failed');
+  };
+}
+
+test('cost API proxy settles an in-flight read after closing the browser page', async ({ page }) => {
+  let release!: () => void;
+  let received!: () => void;
+  let requests = 0;
+  const responseReady = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const requestReceived = new Promise<void>((resolve) => {
+    received = resolve;
+  });
+  const server = await listenTestServer(
+    createServer(async (_request, response) => {
+      requests++;
+      received();
+      await responseReady;
+      response.setHeader('content-type', 'application/json');
+      response.end('{}');
+    }),
+  );
+  const retire = await installCostApiProxy(page, server.baseUrl);
+  try {
+    await page.evaluate(() => {
+      void fetch('http://127.0.0.1:18080/api/cost-fixture').catch(() => {});
+    });
+    await requestReceived;
+    const closed = page.waitForEvent('close');
+    const retirement = retire();
+    await closed;
+    release();
+    await retirement;
+    expect(requests).toBe(1);
+  } finally {
+    release();
+    await server.close();
+  }
+});
 
 test('real bundle costs survive recording, failed background work and a statistics UI reload', async ({ page }) => {
   test.setTimeout(180_000);
@@ -51,7 +131,7 @@ test('real bundle costs survive recording, failed background work and a statisti
     throw error;
   });
   let executionApi: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
-  let retiringRoutes = false;
+  let retireProxy: (() => Promise<void>) | undefined;
   try {
     // Match production ownership and prepare each pool independently on the
     // shared test runner. Statistics/latest use control; published work uses
@@ -66,28 +146,7 @@ test('real bundle costs survive recording, failed background work and a statisti
     });
     const fixture = await api.command<{ workflowId: string; endpointName: string }>('seed-cost');
     const proxyToken = createHash('sha256').update('async-fixture-key:proxy-auth').digest('hex');
-    await page.route('**/api/**', async (route) => {
-      const request = route.request();
-      const url = new URL(request.url());
-      if (!url.pathname.startsWith('/api/')) return route.fallback();
-      const options = {
-        url: `${api.baseUrl}${url.pathname}${url.search}`,
-        headers: { ...request.headers(), 'x-rivet-proxy-auth': proxyToken },
-      };
-      if (request.headers().accept === 'text/event-stream') return route.continue(options);
-      try {
-        return await route.fulfill({ response: await route.fetch(options) });
-      } catch (error) {
-        // Playwright can retire an already accepted route during unrouteAll/page close.
-        // Only contain that explicit teardown race; live proxy failures must still fail.
-        if (
-          retiringRoutes &&
-          /Route is already handled|Target page, context or browser has been closed/.test(String(error))
-        )
-          return;
-        throw error;
-      }
-    });
+    retireProxy = await installCostApiProxy(page, api.baseUrl, proxyToken);
     const query = {
       target: { surface: 'endpoint', workflowId: fixture.workflowId },
       period: { from: new Date(Date.now() - 60_000).toISOString(), to: new Date(Date.now() + 60_000).toISOString() },
@@ -321,13 +380,9 @@ test('real bundle costs survive recording, failed background work and a statisti
       await test.info().attach('owned-execution-api-log', { body: executionApi.logs, contentType: 'text/plain' });
     throw error;
   } finally {
-    retiringRoutes = true;
-    // Stop the document's pollers and streams before waiting for their route
-    // handlers; waiting while the dashboard is live can deadlock teardown.
     try {
-      if (!page.isClosed()) await page.goto('about:blank');
-      await page.unrouteAll({ behavior: 'wait' });
-      await page.close();
+      if (retireProxy) await retireProxy();
+      else if (!page.isClosed()) await page.close();
     } finally {
       try {
         try {
