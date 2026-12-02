@@ -56,6 +56,13 @@ pages use the same helper without changing browser storage or reloading a tab.
 The existing sidebar browser case exercises both compact and already-expanded
 states through this helper; the 90-second readiness and continuity checks remain.
 
+The native transition-command test's descendant check treats both `ENOENT` and
+`ESRCH` from a Linux `/proc/<pid>/stat` read as process disappearance. The process
+can exit between the signal-zero check, opening the file and reading it. Main
+reported this race after the command had settled; the runtime identity reader
+already covers it. Permission and other read failures still fail the test, and
+the existing five-second settlement deadline and live-process checks remain.
+
 ## Cost-statistics route cleanup: December 2, 2026
 
 Main image build `46772328809` completed every cost-statistics assertion, then

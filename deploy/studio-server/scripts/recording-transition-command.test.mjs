@@ -58,7 +58,7 @@ async function assertStopped(pid) {
     }
     if (alive && process.platform === 'linux') {
       const state = await fs.readFile(`/proc/${pid}/stat`, 'utf8').catch((error) => {
-        if (error.code === 'ENOENT') return '';
+        if (error.code === 'ENOENT' || error.code === 'ESRCH') return '';
         throw error;
       });
       alive = state !== '' && !/\) [ZX] /.test(state);
