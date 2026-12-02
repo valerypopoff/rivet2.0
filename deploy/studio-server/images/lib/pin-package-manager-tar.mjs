@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { preparePackageManagerTarConsumers } from './package-manager-tar-consumers.mjs';
 
-// Package managers still require tar's v7 stream API. 7.5.22 introduced the sync-stream
-// completion regression; retain the unaffected v7 patch until their consumers support v8.
+// Keep the reviewed package-manager versions, with their tar callers adapted to
+// the patched tar 8 API. This affects only the Linux image copies.
 const policies = {
   npm: { version: '11.21.1', modules: 'node_modules' },
   pnpm: { version: '10.34.8', modules: 'dist/node_modules' },
@@ -32,13 +33,13 @@ export async function pinPackageManagerTar(managerDirectory, replacementDirector
   assert.equal(old.name, 'tar');
   assert.equal(old.version, '7.5.22', 'Review changed bundled tar');
   assert.equal(replacement.name, 'tar');
-  assert.equal(replacement.version, '7.5.21', 'Use the reviewed unaffected tar version');
-  assert.deepEqual(replacement.dependencies, old.dependencies, 'Review changed tar dependency resolution');
+  assert.equal(replacement.version, '8.0.4', 'Use the reviewed patched tar version');
+  assert.deepEqual(replacement.dependencies ?? {}, {}, 'Review changed tar dependency resolution');
   // All checks precede either mutation. A failed image layer is never shipped.
   await fs.rm(target, { recursive: true });
   await fs.cp(replacementDirectory, target, { recursive: true, force: false, errorOnExist: true });
   if (manager === 'npm') {
-    installed.dependencies.tar = '7.5.21';
+    installed.dependencies.tar = '8.0.4';
     await fs.writeFile(path.join(root, 'package.json'), JSON.stringify(installed, null, 2) + '\n');
   }
 }
@@ -47,10 +48,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   assert.equal(process.platform, 'linux', 'This packaging pin is for Linux images only');
   const managers = process.argv.slice(2);
   assert.ok(managers.length && managers.every((manager) => Object.hasOwn(policies, manager)));
-  for (const manager of managers)
+  assert.equal(new Set(managers).size, managers.length, 'Do not patch a manager twice');
+  // Verify every exact upstream caller before changing any of them. A new
+  // package-manager release requires review instead of silently skipping code.
+  const adaptations = await Promise.all(
+    managers.map((manager) => preparePackageManagerTarConsumers(`/usr/local/lib/node_modules/${manager}`, manager)),
+  );
+  for (const [index, manager] of managers.entries()) {
     await pinPackageManagerTar(
       `/usr/local/lib/node_modules/${manager}`,
       '/tmp/rivet-npm-security/node_modules/tar',
       manager,
     );
+    await adaptations[index]();
+  }
 }

@@ -362,6 +362,11 @@ assertIncludesAll(
   'Build jobs',
 );
 assert.equal(build.workflow.concurrency['cancel-in-progress'], true, 'Build must cancel superseded refs.');
+assert.equal(
+  build.workflow.concurrency.group,
+  'build-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}',
+  'Delayed pull-request events must not cancel main or develop pushes.',
+);
 assert.equal(buildJobs['package-tests'].strategy['fail-fast'], false);
 assert.equal(buildJobs['package-lint'].strategy['fail-fast'], false);
 assert.equal(buildJobs['package-lint'].needs, undefined, 'Source-only lint must not wait for compiled artifacts.');
@@ -582,6 +587,11 @@ const studioTimingCheckout = findActionStep(
 assert.equal(studioTimingCheckout.with?.['sparse-checkout'], 'scripts/ci/job-timing.mjs');
 assert.equal(studioTimingCheckout.with?.['sparse-checkout-cone-mode'], false);
 assert.ok(studio.workflow.on.workflow_call, 'Studio Server verification must remain reusable by the image pipeline.');
+assert.equal(
+  studio.workflow.concurrency.group,
+  'verify-studio-server-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}',
+  'Studio pull-request, branch and manual verification must retain separate cancellation ownership.',
+);
 assert.equal(
   studio.workflow.permissions.actions,
   'read',
@@ -1146,7 +1156,7 @@ const expectedJanitorWs = apiDependencies('ws/package.json').version;
 const expectedPnpmSpawn = '7.1.2';
 assert.ok(
   read('deploy/studio-server/images/api/Dockerfile').includes(
-    `--save-exact tar@7.5.21 undici@6.29.1 cross-spawn@${expectedPnpmSpawn}`,
+    `--save-exact tar@8.0.4 undici@6.29.1 cross-spawn@${expectedPnpmSpawn}`,
   ),
   'Global pnpm must receive the audited cross-spawn version',
 );
@@ -1229,7 +1239,7 @@ for (const service of ['api', 'executor', 'web']) {
     assert.match(dockerfile, /COPY --from=esbuild-security \/out \/opt\/rivet-esbuild\//);
     assert.match(dockerfile, /cp \/opt\/rivet-esbuild\/esbuild \/app\/node_modules\/esbuild\/bin\/esbuild/);
     assert.match(dockerfile, /npm install -g npm@11\.21\.1/);
-    assert.match(dockerfile, /--save-exact tar@7\.5\.21 undici@6\.29\.1/);
+    assert.match(dockerfile, /--save-exact tar@8\.0\.4 undici@6\.29\.1/);
     assert.match(dockerfile, /node \/opt\/rivet\/pin-package-manager-tar\.mjs/);
     assert.match(dockerfile, /--prefix \/tmp\/rivet-npm-security[^\n]+undici@6\.29\.1/);
     assert.match(dockerfile, /node \/opt\/rivet\/harden-package-manager-caches\.mjs npm/);
@@ -1300,7 +1310,7 @@ assert.match(
   /COPY --from=esbuild-security --chown=10001:10001 \/out\/esbuild \/app\/node_modules\/esbuild\/bin\/esbuild/,
 );
 assert.match(actorDockerfile, /npm install -g npm@11\.21\.1/);
-assert.match(actorDockerfile, /--save-exact tar@7\.5\.21 undici@6\.29\.1/);
+assert.match(actorDockerfile, /--save-exact tar@8\.0\.4 undici@6\.29\.1/);
 assert.match(actorDockerfile, /node \/opt\/rivet\/pin-package-manager-tar\.mjs/);
 assert.match(actorDockerfile, /--prefix \/tmp\/rivet-npm-security[^\n]+undici@6\.29\.1/);
 assert.match(actorDockerfile, /node \/opt\/rivet\/harden-package-manager-caches\.mjs npm/);
@@ -1313,9 +1323,17 @@ for (const [label, dockerfile, managers] of [
     dockerfile.includes(`node /opt/rivet/remove-package-manager-windows-globs.mjs ${managers}`),
     `${label}: omit the reviewed Windows-only native-build glob packages from Linux image copies.`,
   );
+  assert.match(
+    dockerfile,
+    /COPY [^\n]+package-manager-tar-consumers\.mjs \/opt\/rivet\/package-manager-tar-consumers\.mjs/,
+  );
   assert.ok(
     dockerfile.includes(`node /opt/rivet/pin-package-manager-tar.mjs ${managers}`),
     `${label}: pin every retained package-manager tar copy.`,
+  );
+  assert.ok(
+    dockerfile.includes('verify-package-manager-tar.mjs,target=/tmp/verify-package-manager-tar.mjs,readonly'),
+    `${label}: retain the final-image archive, integrity and native-header checks.`,
   );
 }
 assert.match(actorDockerfile, /node \/tmp\/verify-runtime-dependencies\.mjs npm/);

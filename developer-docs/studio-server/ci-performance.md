@@ -17,6 +17,21 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Pull-request and branch cancellation: December 2, 2026
+
+Main Build `46929858646` had its running test and frontend jobs canceled when
+the delayed validation for already merged PR #317 entered the same
+`build-refs/heads/main` concurrency group. GitHub's check annotations identify
+the higher-priority waiting request; no test assertion caused that cancellation.
+
+Build and Studio Server verification now key cancellation by event plus pull
+request number or branch ref. A merged pull request retains its own group even
+when GitHub reports the base ref. Successive pushes still cancel older builds
+of that branch, and successive PR updates still cancel that PR's old run.
+Studio's existing manual/tagged cancellation policy is preserved. Repository
+contracts enforce both group expressions; release-operation concurrency and
+all test deadlines remain unchanged.
+
 ## Cost-statistics route cleanup: December 2, 2026
 
 Main image build `46772328809` completed every cost-statistics assertion, then

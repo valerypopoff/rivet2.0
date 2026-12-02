@@ -93,6 +93,7 @@ FROM node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d
 COPY deploy/studio-server/images/lib/harden-package-manager-caches.mjs /opt/rivet/harden-package-manager-caches.mjs
 COPY deploy/studio-server/images/lib/remove-package-manager-windows-globs.mjs /opt/rivet/remove-package-manager-windows-globs.mjs
 COPY deploy/studio-server/images/lib/pin-package-manager-tar.mjs /opt/rivet/pin-package-manager-tar.mjs
+COPY deploy/studio-server/images/lib/package-manager-tar-consumers.mjs /opt/rivet/package-manager-tar-consumers.mjs
 
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
@@ -114,7 +115,7 @@ ENV no_proxy=$no_proxy
 
 RUN apk add --no-cache 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' && \
     npm install -g npm@11.21.1 && \
-    npm install --prefix /tmp/rivet-npm-security --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact tar@7.5.21 undici@6.29.1 && \
+    npm install --prefix /tmp/rivet-npm-security --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact tar@8.0.4 undici@6.29.1 && \
     node /opt/rivet/pin-package-manager-tar.mjs npm && \
     rm -rf /usr/local/lib/node_modules/npm/node_modules/undici && \
     mv /tmp/rivet-npm-security/node_modules/undici /usr/local/lib/node_modules/npm/node_modules/undici && \
@@ -147,6 +148,7 @@ ENV RIVET_RUNTIME_CONFIG_PROTOCOL=1
 EXPOSE 21889
 USER 10001:10001
 RUN --mount=type=bind,source=deploy/studio-server/images/lib/verify-runtime-dependencies.mjs,target=/tmp/verify-runtime-dependencies.mjs,readonly \
+    --mount=type=bind,source=deploy/studio-server/images/lib/verify-package-manager-tar.mjs,target=/tmp/verify-package-manager-tar.mjs,readonly \
     node /tmp/verify-runtime-dependencies.mjs npm --native-only
 
 ENTRYPOINT ["/opt/rivet/executor-entrypoint.sh"]

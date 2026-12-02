@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import os from 'node:os';
-import path from 'node:path';
+import { verifyPackageManagerTar } from './verify-package-manager-tar.mjs';
 
 // Run inside the final API/executor image, non-root, with only temporary scratch.
 const require = createRequire('/app/package.json');
@@ -54,55 +53,5 @@ const { z } = converter('zod/v3');
 const schema = autoevals('zod-to-json-schema').zodToJsonSchema(z.object({ value: z.string() }));
 assert.equal(schema.properties.value.type, 'string');
 
-const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-package-manager-smoke-'));
-try {
-  const fixture = path.join(directory, 'fixture');
-  await fs.mkdir(fixture);
-  await fs.writeFile(
-    path.join(fixture, 'package.json'),
-    JSON.stringify({ name: 'rivet-security-fixture', version: '1.0.0', main: 'index.cjs' }),
-  );
-  await fs.writeFile(path.join(fixture, 'index.cjs'), 'module.exports = 42;');
-  // Exercise npm's pack and pacote extraction paths, not just local symlinks.
-  execFileSync('npm', ['pack', fixture, '--pack-destination', directory, '--offline', '--ignore-scripts'], {
-    cwd: directory,
-    timeout: 30_000,
-    stdio: 'pipe',
-    env: { ...process.env, HOME: directory },
-  });
-  const archive = path.join(directory, 'rivet-security-fixture-1.0.0.tgz');
-  const managers = arguments_.filter((argument) => argument !== '--native-only');
-  assert.ok(managers.length);
-  for (const manager of managers) {
-    assert.ok(['npm', 'pnpm'].includes(manager));
-    const modules = `/usr/local/lib/node_modules/${manager}/${manager === 'pnpm' ? 'dist/' : ''}node_modules`;
-    const gyp = createRequire(path.join(modules, 'node-gyp/package.json'));
-    assert.equal(typeof gyp('./lib/build.js'), 'function', 'Linux native builds must load without Windows globs');
-    if (manager === 'pnpm') {
-      assert.equal(gyp('cross-spawn/package.json').version, '7.1.2');
-      const spawned = gyp('cross-spawn').sync(process.execPath, ['-p', '42'], { encoding: 'utf8' });
-      assert.equal(spawned.status, 0, spawned.stderr);
-      assert.equal(spawned.stdout.trim(), '42');
-    }
-    for (const name of ['tinyglobby', 'picomatch'])
-      assert.throws(() => gyp.resolve(name), { code: 'MODULE_NOT_FOUND' }, 'Omit the entire unused Windows parser');
-    assert.equal(gyp('tar/package.json').version, '7.5.21');
-    const project = path.join(directory, manager);
-    await fs.mkdir(project);
-    await fs.writeFile(path.join(project, 'package.json'), '{"private":true}');
-    const args =
-      manager === 'npm'
-        ? ['install', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', '--package-lock=false', archive]
-        : ['add', '--offline', '--ignore-scripts', '--store-dir', path.join(directory, 'store'), archive];
-    execFileSync(manager, args, {
-      cwd: project,
-      env: { ...process.env, HOME: directory },
-      timeout: 30_000,
-      stdio: 'pipe',
-    });
-    assert.equal(createRequire(path.join(project, 'package.json'))('rivet-security-fixture'), 42);
-  }
-} finally {
-  await fs.rm(directory, { recursive: true, force: true });
-}
-console.log('Final-image esbuild transform/plugin bundle, Zod converter and offline package installation passed.');
+await verifyPackageManagerTar(arguments_.filter((argument) => argument !== '--native-only'));
+console.log('Final-image esbuild, Zod, package archives, integrity and native-header checks passed.');
