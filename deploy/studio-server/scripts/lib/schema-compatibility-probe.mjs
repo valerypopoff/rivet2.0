@@ -2,11 +2,32 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const SCHEMA_PROBE_TIMING = Object.freeze({
-  startupMs: 60_000,
+  settlementMs: 20_000,
   roundMs: 20_000,
   // Covers image startup, two rounds, final peer acknowledgement and SQL reads.
   jobSeconds: 180,
 });
+
+export function schemaJobDeadline() {
+  return Date.now() + SCHEMA_PROBE_TIMING.jobSeconds * 1000;
+}
+
+export function schemaJoinDeadline(jobDeadline) {
+  // Preserve both repository rounds, the final acknowledgement and SQL settlement.
+  return jobDeadline - 3 * SCHEMA_PROBE_TIMING.roundMs - SCHEMA_PROBE_TIMING.settlementMs;
+}
+
+export async function waitForSchemaPeer(check, deadline, step) {
+  const assertTime = () =>
+    assert.ok(Date.now() < deadline, `Mixed-schema peer did not complete its bounded ${step} barrier`);
+  for (;;) {
+    assertTime();
+    const ready = await check();
+    assertTime(); // A dispatched SQL read settles even if its response arrives late.
+    if (ready) return;
+    await delay(Math.min(25, Math.max(0, deadline - Date.now())));
+  }
+}
 
 /** Only explicitly reviewed expands have behavioral probes.
  * A future schema change must extend this matrix, not inherit a generic green flag. */
@@ -265,21 +286,19 @@ export async function probeSchemaRepositories({
   version,
   targetVersion = 18,
   timeoutMs = SCHEMA_PROBE_TIMING.roundMs,
-  startupTimeoutMs = SCHEMA_PROBE_TIMING.startupMs,
+  jobDeadline,
+  joinDeadline = schemaJoinDeadline(jobDeadline),
 }) {
   assert.ok(['previous', 'candidate'].includes(role));
   assert.match(runId, /^[a-f0-9]{32}$/);
-  for (const budget of [timeoutMs, startupTimeoutMs]) assert.ok(Number.isFinite(budget) && budget > 0);
+  assert.ok(Number.isSafeInteger(jobDeadline) && Number.isSafeInteger(joinDeadline) && joinDeadline <= jobDeadline);
+  assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0);
+  assert.ok(Date.now() < joinDeadline, 'Mixed-schema peer did not complete its bounded startup barrier');
   const schema = `rivet_schema_probe_${runId}`,
     workflowId = `schema-probe-${runId}`;
   const peer = role === 'previous' ? 'candidate' : 'previous';
-  const startupDeadline = Date.now() + startupTimeoutMs;
-  const wait = async (check, { deadline = Date.now() + timeoutMs, step = 'round' } = {}) => {
-    while (!(await check())) {
-      assert.ok(Date.now() < deadline, `Mixed-schema peer did not complete its bounded ${step} barrier`);
-      await delay(25);
-    }
-  };
+  const wait = (check, step = 'round') =>
+    waitForSchemaPeer(check, step === 'startup' ? joinDeadline : Math.min(jobDeadline, Date.now() + timeoutMs), step);
   let lockContention = false;
   if (role === 'candidate') {
     await pool.query(`CREATE SCHEMA ${schema}`); // No IF NOT EXISTS: never adopt another attempt.
@@ -299,7 +318,7 @@ export async function probeSchemaRepositories({
   } else
     await wait(
       async () => (await pool.query('SELECT to_regclass($1) AS name', [`${schema}.participants`])).rows[0].name,
-      { deadline: startupDeadline, step: 'startup' },
+      'startup',
     );
   const factory = modules.factory.createManagedWorkflowRevisionFactory({
     blobStore: {},
@@ -325,14 +344,37 @@ export async function probeSchemaRepositories({
   if (targetVersion === 19)
     await wait(
       async () => (await pool.query('SELECT 1 FROM workflows WHERE workflow_id=$1', [workflowId])).rowCount === 1,
+      'startup',
     );
   // Image pulling/scheduling can stagger workers. Start the short round budget
   // only after both processes have joined; this does not retry a graph or write.
   await pool.query(`INSERT INTO ${schema}.participants VALUES($1,0)`, [role]);
   await wait(
     async () => (await pool.query(`SELECT 1 FROM ${schema}.participants WHERE role=$1`, [peer])).rowCount === 1,
-    { deadline: startupDeadline, step: 'startup' },
+    'startup',
   );
+  const receipts = [];
+  const verifyEvents = async () => {
+    const times = receipts.map((receipt) => Date.parse(receipt.recordedAt));
+    const result = await events.query({
+      from: new Date(Math.min(...times)).toISOString(),
+      to: new Date(Math.max(...times) + 1).toISOString(),
+      mode: 'events',
+      eventName: 'schema-compatibility',
+      ...(targetVersion >= 25 ? { includeRunMetadata: true } : {}),
+      filter: { field: { kind: 'metadata', name: 'rootProjectId' }, operator: 'eq', value: workflowId },
+    });
+    assert.deepEqual(
+      result.rows.map((row) => row.eventId).sort(),
+      receipts.map((row) => row.eventId).sort(),
+      'Candidate must read every event returned by the fixture writes',
+    );
+    if (targetVersion >= 25)
+      for (const row of result.rows) {
+        assert.equal(row.metadata.runResult, 'successful');
+        assert.equal(row.metadata.runDurationMs, 12.5);
+      }
+  };
   for (let round = 1; round <= 2; round++) {
     if (targetVersion === 19) {
       const revisionId = `${workflowId}-${role}-${round}`;
@@ -407,6 +449,7 @@ export async function probeSchemaRepositories({
       const first = await events.append(event, 'schema-probe');
       assert.equal(first.error, null, 'Candidate event write must succeed during mixed-version operation');
       assert.deepEqual(await events.append(event, 'schema-probe'), first, 'Event receipt retry must remain idempotent');
+      receipts.push(first);
       if (targetVersion >= 25) {
         const completion = {
           rootRunId: metadata.rootRunId,
@@ -419,16 +462,7 @@ export async function probeSchemaRepositories({
         };
         await events.completeRun(completion, 'schema-probe');
         await events.completeRun(completion, 'schema-probe');
-        const rows = await events.query({
-          from: new Date(Date.now() - 3600000).toISOString(),
-          to: new Date(Date.now() + 1000).toISOString(),
-          mode: 'events',
-          includeRunMetadata: true,
-          filter: { field: { kind: 'metadata', name: 'rootProjectId' }, operator: 'eq', value: workflowId },
-        });
-        assert.ok(
-          rows.rows.every((row) => row.metadata.runResult === 'successful' && row.metadata.runDurationMs === 12.5),
-        );
+        await verifyEvents();
       }
     }
     await pool.query(
@@ -480,14 +514,7 @@ export async function probeSchemaRepositories({
       await pool.query('DELETE FROM workflows WHERE workflow_id=$1', [workflowId]);
     }
     if (events) {
-      const rows = await events.query({
-        from: new Date(Date.now() - 60000).toISOString(),
-        to: new Date(Date.now() + 1000).toISOString(),
-        mode: 'events',
-        eventName: 'schema-compatibility',
-        filter: { field: { kind: 'metadata', name: 'rootProjectId' }, operator: 'eq', value: workflowId },
-      });
-      assert.equal(rows.rows.length, 2, 'Candidate must read its events after both legacy recording rounds');
+      await verifyEvents();
       await pool.query('DELETE FROM workflow_events WHERE root_project_id=$1 AND operation_id=ANY($2::text[])', [
         workflowId,
         [1, 2].map((round) =>
@@ -506,5 +533,6 @@ export async function probeSchemaRepositories({
     ]);
     await pool.query(`DROP SCHEMA ${schema} CASCADE`);
   }
+  assert.ok(Date.now() < jobDeadline, 'Schema worker exceeded its execution deadline');
   return { role, version, runId, rounds: 2, peerRowsRead: 2, ...(role === 'candidate' ? { lockContention } : {}) };
 }

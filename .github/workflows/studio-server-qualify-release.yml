@@ -39,6 +39,10 @@ on:
         description: 'Check an existing qualified publication with the production CI identity, without backup or rollout. Requires qualified_publication_run_id and deploy_production=true.'
         type: boolean
         default: false
+      staging_quota_only:
+        description: Read regional quotas with the hosted staging identity. Requires deploy_production=false and no release selectors.
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -59,11 +63,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  staging-quota:
+    if: ${{ inputs.staging_quota_only }}
+    name: Check staging quota access
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: rivet-managed-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Require a standalone read-only request on main
+        env:
+          VALID: ${{ github.ref == 'refs/heads/main' && !inputs.deploy_production && !inputs.qualification_only && !inputs.production_preflight_only && inputs.build_run_id == '' && inputs.tooling_run_id == '' && inputs.qualified_publication_run_id == '' && inputs.sizing_requests == '' && inputs.recovered_operation_uri == '' && inputs.recovered_operation_sha256 == '' }}
+        run: test "$VALID" = true
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.RIVET_GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.RIVET_GOOGLE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+      - name: Read shared regional CPU and disk counters
+        run: |
+          set -euo pipefail
+          gcloud compute regions describe europe-central2 --project=wartime-storyteller --format=json |
+            jq -e '[.quotas[] | select(.metric == "CPUS" or .metric == "SSD_TOTAL_GB") | {metric,usage,limit}] | select(length == 2)'
+
   built:
     name: Built — validate immutable inputs
     # Use the protected staging enable flag; keep the repository fallback disabled.
     environment: rivet-managed-staging
-    if: ${{ inputs.qualified_publication_run_id == '' || inputs.qualification_only }}
+    if: ${{ !inputs.staging_quota_only && (inputs.qualified_publication_run_id == '' || inputs.qualification_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -215,6 +247,8 @@ jobs:
       - name: Prepare private cloud job configuration
         id: prepare
         env:
+          RIVET_QUALIFICATION_REGION_REVIEW: ${{ vars.RIVET_QUALIFICATION_REGION_REVIEW }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
           RIVET_DEPLOYMENT_CONFIGURATION: ${{ secrets.RIVET_DEPLOYMENT_CONFIGURATION }}
         run: corepack yarn node deploy/studio-server/scripts/prepare-hosted-release.mjs staging
       - name: Observe installed predecessor with read-only credentials
@@ -248,7 +282,7 @@ jobs:
 
   deploy:
     name: Deploy — live checks, rolling update and acceptance
-    if: ${{ !cancelled() && !inputs.qualification_only && ((inputs.qualified_publication_run_id != '' && needs.qualified.result == 'skipped' && needs.publish.result == 'skipped') || (inputs.qualified_publication_run_id == '' && inputs.deploy_production && inputs.sizing_requests == '' && needs.qualified.result == 'success' && needs.publish.result == 'success')) }}
+    if: ${{ !cancelled() && !inputs.staging_quota_only && !inputs.qualification_only && ((inputs.qualified_publication_run_id != '' && needs.qualified.result == 'skipped' && needs.publish.result == 'skipped') || (inputs.qualified_publication_run_id == '' && inputs.deploy_production && inputs.sizing_requests == '' && needs.qualified.result == 'success' && needs.publish.result == 'success')) }}
     needs: [qualified, publish]
     runs-on: ubuntu-latest
     environment: rivet-production

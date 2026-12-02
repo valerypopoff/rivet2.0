@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { PostgresAppSettingsBackend } from '../../../../packages/studio-server-api/dist/studio-server-api/src/app-settings/managed-settings-store.js';
-import { probeSchemaRepositories } from './schema-compatibility-probe.mjs';
+import { probeSchemaLockContention, probeSchemaRepositories, schemaJobDeadline } from './schema-compatibility-probe.mjs';
 
 /** The caller owns this empty, non-superuser PostgreSQL database. */
 export async function verifyWorkflowEventMigration(pool, { migrations, migrate, verify, modules }) {
@@ -80,7 +80,17 @@ export async function verifyWorkflowEventMigration(pool, { migrations, migrate, 
     assert.deepEqual((await migrate(pool, { migrationPolicy: 'rolling' })).appliedVersions, []);
     assert.deepEqual(await snapshot(), before);
     assert.deepEqual(await settings.read('schema-upgrade-fixture'), setting);
+    if (targetVersion === 25) {
+      const schema = `rivet_schema_probe_${randomUUID().replaceAll('-', '')}`;
+      await pool.query(`CREATE SCHEMA ${schema}`);
+      try {
+        await probeSchemaLockContention(pool, schema, migrations.find((entry) => entry.version === 24));
+      } finally {
+        await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+      }
+    }
     const runId = randomUUID().replaceAll('-', '');
+    const jobDeadline = schemaJobDeadline();
     const results = await Promise.allSettled(
       ['previous', 'candidate'].map((role) =>
         probeSchemaRepositories({
@@ -88,6 +98,7 @@ export async function verifyWorkflowEventMigration(pool, { migrations, migrate, 
           modules,
           role,
           runId,
+          jobDeadline,
           version: role === 'previous' ? 23 : targetVersion,
           targetVersion,
         }),

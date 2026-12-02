@@ -23,6 +23,7 @@ import {
   assertProbedSchemaTransition,
   assertSchemaCompatibilityEvidence,
   readSchemaRepositoryReceipt,
+  schemaJobDeadline,
   SCHEMA_PROBE_TIMING,
 } from './lib/schema-compatibility-probe.mjs';
 import { kubernetesReadRetryReason } from './lib/kubernetes-read-errors.mjs';
@@ -957,6 +958,7 @@ export class ManagedReleaseGate {
         data,
       },
     ];
+    const jobDeadline = schemaJobDeadline();
     const jobs = ['previous', 'candidate'].map((role) => {
       const image = role === 'previous' ? previousApiImage : candidateApi;
       return {
@@ -988,6 +990,7 @@ export class ManagedReleaseGate {
                   env: [
                     { name: 'RIVET_SCHEMA_COMPATIBILITY_FIXTURE', value: 'isolated' },
                     { name: 'RIVET_SCHEMA_PROBE_ID', value: runId },
+                    { name: 'RIVET_SCHEMA_JOB_DEADLINE', value: String(jobDeadline) },
                     { name: 'RIVET_SCHEMA_PROBE_ROLE', value: role },
                     { name: 'RIVET_SCHEMA_PROBE_VERSION', value: String(role === 'previous' ? from : to) },
                     { name: 'RIVET_SCHEMA_PROBE_TARGET', value: String(to) },
@@ -1010,7 +1013,7 @@ export class ManagedReleaseGate {
     await this.kubectl(['create', '-f', '-'], {
       input: JSON.stringify({ apiVersion: 'v1', kind: 'List', items: [...objects, ...jobs] }),
     });
-    const deadline = Date.now() + (SCHEMA_PROBE_TIMING.jobSeconds + 10) * 1000;
+    const deadline = jobDeadline + 10_000;
     const read = async (kind, name) => {
       for (let attempt = 0; ; attempt++) {
         assert.ok(Date.now() < deadline, 'Schema observation exceeded its Job deadline');

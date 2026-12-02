@@ -6,6 +6,27 @@ const workflow = 'studio-server-qualify-release.yml';
 const workflowPath = 'actions/workflows/' + workflow;
 const transient = new Set([429, 500, 502, 503, 504]);
 
+// The workflow is dispatched from the tooling commit. Qualified manifests and
+// production receipts identify the application binary. Bind both to the
+// approved attempts when running a tooling-only correction.
+export function assertOperatorReleaseSources(scope, { application, tooling, dispatchSha }) {
+  assert.equal(dispatchSha, scope.sourceSha, 'The release workflow source differs from the approval');
+  assert.equal(application.sourceSha, scope.applicationSourceSha, 'Application source differs from the approval');
+  assert.equal(String(application.runId), String(scope.applicationBuildRunId));
+  assert.equal(application.runAttempt, scope.applicationBuildRunAttempt);
+  if (scope.applicationBuildRunId !== scope.toolingRunId || tooling) {
+    assert.ok(tooling, 'Separately published tooling requires its own identity');
+    assert.equal(tooling.sourceSha, scope.sourceSha);
+    assert.equal(String(tooling.runId), String(scope.toolingRunId));
+    assert.equal(tooling.runAttempt, scope.toolingRunAttempt);
+    assert.match(scope.applicationInputsDigest, /^sha256:[a-f0-9]{64}$/);
+    assert.equal(tooling.applicationInputsDigest, scope.applicationInputsDigest);
+  } else {
+    assert.equal(application.sourceSha, dispatchSha);
+    assert.equal(scope.applicationBuildRunAttempt, scope.toolingRunAttempt);
+  }
+}
+
 // Only reads are repeated. This also covers truncated error responses and
 // AbortSignal.timeout failures from the existing GitHub transport.
 export const createOperatorApi = (api, sleep) => async (method, resource, body) => {
@@ -147,6 +168,7 @@ export async function runOperator({
     assert.equal(report.activationReady, true, 'Consolidated preflight is not ready');
     for (const key of ['sourceSha', 'applicationBuildRunId', 'toolingRunId'])
       assert.equal(report[key], scope[key], 'Preflight binding differs from approval: ' + key);
+    if (scope.applicationSourceSha) assertOperatorReleaseSources(scope, report.releaseSources);
     const flags = await inspectAdmission(request, limits);
     assert.ok(
       flags.every((flag) => flag.value === 'false'),

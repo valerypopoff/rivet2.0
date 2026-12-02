@@ -41,6 +41,7 @@ try {
     role: process.env.RIVET_SCHEMA_PROBE_ROLE,
     runId: process.env.RIVET_SCHEMA_PROBE_ID,
     version,
+    jobDeadline: Number(process.env.RIVET_SCHEMA_JOB_DEADLINE),
     targetVersion: Number(process.env.RIVET_SCHEMA_PROBE_TARGET),
   });
   console.log(`RIVET_SCHEMA_PROBE_RESULT ${JSON.stringify(result)}`);

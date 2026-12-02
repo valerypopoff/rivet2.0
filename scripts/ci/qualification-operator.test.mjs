@@ -1,9 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runOperator } from './qualification-operator.mjs';
+import { assertOperatorReleaseSources, runOperator } from './qualification-operator.mjs';
 
 const sha = 'e'.repeat(40),
   stepName = 'Run approved provider operation and compile evidence after cleanup';
+test('tooling-only approval binds the application receipt and dispatch to their separate commits and attempts', () => {
+  const scope = {
+    sourceSha: sha,
+    applicationSourceSha: 'a'.repeat(40),
+    applicationBuildRunId: 10,
+    applicationBuildRunAttempt: 1,
+    toolingRunId: 11,
+    toolingRunAttempt: 2,
+    applicationInputsDigest: 'sha256:' + 'c'.repeat(64),
+  };
+  const application = { sourceSha: scope.applicationSourceSha, runId: '10', runAttempt: 1 };
+  const tooling = {
+    sourceSha: sha,
+    runId: '11',
+    runAttempt: 2,
+    applicationInputsDigest: scope.applicationInputsDigest,
+  };
+  const evidence = { application, tooling, dispatchSha: sha };
+  assert.doesNotThrow(() => assertOperatorReleaseSources(scope, evidence));
+  for (const wrong of [
+    { ...evidence, dispatchSha: application.sourceSha },
+    { ...evidence, application: { ...application, sourceSha: sha } },
+    { ...evidence, tooling: undefined },
+    { ...evidence, tooling: { ...tooling, runAttempt: 1 } },
+    { ...evidence, application: { ...application, runId: '11' } },
+    { ...evidence, tooling: { ...tooling, applicationInputsDigest: 'sha256:' + 'd'.repeat(64) } },
+  ]) {
+    assert.throws(() => assertOperatorReleaseSources(scope, wrong));
+  }
+});
+
 function fixture(options = {}) {
   let time = Date.parse('2026-11-07T00:00:00Z'),
     dispatched = false,
