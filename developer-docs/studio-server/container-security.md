@@ -26,20 +26,31 @@ before replacing it with `7.1.2`; it does not change pnpm or its existing
 source-integrity guards. Final-image verification checks the installed version,
 a real spawned process and the existing offline package-install journey.
 
-## Qualification actor build-only npm: December 2, 2026
+## Package-manager tar boundary: December 2, 2026
 
 Tooling publication `46789193556` failed against the refreshed vulnerability
-DB because the separately installed npm bundled `tar 7.5.22`
-(CVE-2026-140252). The workspace tar update does not replace global npm's copy.
-The actor's runtime commands use the prepared Yarn workspace and probes, not npm.
-Its final image now removes npm and npx after compilation and the existing
-package-manager verification. A final non-root check proves npm is absent and
-Yarn remains available. The source contract enforces this ordering.
+DB because separately installed npm bundled `tar 7.5.22` (CVE-2026-140252).
+The workspace tar update does not replace global npm's copy. The API/executor
+also use that npm version, so their retained runtime package managers need the
+same fix; removing npm there would break runtime library installation.
 
-This change is limited to the qualification actor. API/executor images still
-need their runtime package managers; this does not claim to update those copies
-or weaken any image scan. Exact-source tooling publication and the normal actor
-preflight remain required before staging work.
+The image-only pin uses `tar 7.5.21`, the preceding unaffected v7 patch. The
+registry advisory check on December 2 reported zero advisories for that version;
+7.5.22 introduced the reported synchronous-stream completion regression.
+This preserves the stream API expected by npm, pacote and node-gyp, while the
+workspace continues using tar 8.0.4. `pin-npm-tar.mjs` requires exact npm/old/new
+versions and matching tar dependency declarations before replacing anything,
+then records the pin in npm's package metadata. Changed identities or redirected
+package paths fail the build. Container-security tests cover these refusals.
+Final-image verification now packs and installs a real local tarball offline.
+It checks the pinned runtime version as well as both package-manager clients.
+
+The qualification actor only needs npm during compilation and build validation.
+Afterward it omits npm and npx entirely; a non-root final check proves the pinned
+Yarn still works. The API/executor retain their corrected package managers.
+Fresh image scans and ordinary functional gates remain mandatory; no exception
+or scanner suppression is added. This repair requires new application images,
+but does not authorize deploying them to production.
 
 ## JavaScript dependency refresh: December 2, 2026
 

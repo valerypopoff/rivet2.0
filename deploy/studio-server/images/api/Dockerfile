@@ -106,6 +106,7 @@ RUN node deploy/studio-server/images/lib/prepare-autoscaler-runtime.mjs /runtime
 FROM node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53
 COPY deploy/studio-server/images/lib/harden-package-manager-caches.mjs /opt/rivet/harden-package-manager-caches.mjs
 COPY deploy/studio-server/images/lib/remove-package-manager-windows-globs.mjs /opt/rivet/remove-package-manager-windows-globs.mjs
+COPY deploy/studio-server/images/lib/pin-npm-tar.mjs /opt/rivet/pin-npm-tar.mjs
 
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
@@ -127,7 +128,8 @@ ENV no_proxy=$no_proxy
 
 RUN apk add --no-cache 'git>=2.54.1-r0' 'git-init-template>=2.54.1-r0' 'libexpat>=2.10.0-r0' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' tini && \
     npm install -g npm@11.21.1 pnpm@10.34.8 && \
-    npm install --prefix /tmp/rivet-npm-security --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact undici@6.29.1 cross-spawn@7.1.2 && \
+    npm install --prefix /tmp/rivet-npm-security --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact tar@7.5.21 undici@6.29.1 cross-spawn@7.1.2 && \
+    node /opt/rivet/pin-npm-tar.mjs && \
     rm -rf /usr/local/lib/node_modules/npm/node_modules/undici && \
     mv /tmp/rivet-npm-security/node_modules/undici /usr/local/lib/node_modules/npm/node_modules/undici && \
     node -e "require('node:assert/strict').equal(require('/usr/local/lib/node_modules/pnpm/dist/node_modules/cross-spawn/package.json').version, '7.0.6')" && \
