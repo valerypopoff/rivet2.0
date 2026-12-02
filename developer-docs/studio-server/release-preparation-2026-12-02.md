@@ -127,3 +127,17 @@ One local Windows style run failed while Git fetched its test-owned temporary
 repository. The unchanged focused case and complete style rerun passed. That
 first failure remains unexplained; no fetch retry, timeout increase or transport
 fence relaxation was added.
+
+The complete editor shard also found a genuine missing integration: Record
+event had a reference page and sidebar entry but no editor documentation URL or
+entry in the all-nodes index. Both are now connected. The URL map is exhaustive
+for public built-in node types, its existing all-node/page/index checks run in
+root `test:style` after Core is built, and the Debug-node browser scenario checks
+the actual Record event link. This catches the omission before the later editor
+shards instead of relying only on a feature's focused tests.
+
+The final local sweep passed all 3,031 editor cases across 385 files, the expanded
+root style gate, immutable dependency installation, the focused documentation
+map type/lint checks, and the real Debug-node documentation-link browser case.
+Shared event, registry and host-policy changes require complete consumer-suite
+coverage; testing only the directly edited owner misses these integrations.

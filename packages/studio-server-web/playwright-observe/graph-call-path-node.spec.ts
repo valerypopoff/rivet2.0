@@ -151,4 +151,9 @@ test('Debug context nodes appear with their outputs and documentation in the edi
   });
   await expect(eventNode).toHaveCount(1);
   await expect(eventNode.locator('.debug-node-title-icon path').first()).toHaveAttribute('d', titleIconPath!);
+  await eventNode.locator('.node-title').click();
+  await expect(editor.locator('.node-doc-link')).toHaveAttribute(
+    'href',
+    'https://valerypopoff.github.io/rivet2.0/node-reference/record-event',
+  );
 });
