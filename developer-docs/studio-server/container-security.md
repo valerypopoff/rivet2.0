@@ -74,18 +74,28 @@ The workspace tar update does not replace global package-manager copies. The API
 also use that npm version, so their retained runtime package managers need the
 same fix; removing npm there would break runtime library installation.
 
-The API's pnpm also carries tar 7.5.22 in its separate dist tree. Both copies are pinned; npm's root metadata is updated, while pnpm's bundled dependency keeps its existing root metadata.
+The first correction pinned both global package managers to tar 7.5.21.
+The later main image run `46929858681` exposed new advisories affecting that
+version as well. The API contained two copies (npm and pnpm); the executor
+contained npm's copy. The final pin is **tar 8.0.4**, with no scan exception.
 
-The image-only pin uses `tar 7.5.21`, the preceding unaffected v7 patch. The
-registry advisory check on December 2 reported zero advisories for that version;
-7.5.22 introduced the reported synchronous-stream completion regression.
-This preserves the stream API expected by npm, pacote and node-gyp, while the
-workspace continues using tar 8.0.4. `pin-package-manager-tar.mjs` requires exact npm/old/new
-versions and matching tar dependency declarations before replacing anything,
-then records the pin in npm's package metadata. Changed identities or redirected
-package paths fail the build. Container-security tests cover these refusals.
-Final-image verification now packs and installs a real local tarball offline.
-It checks the pinned runtime version as well as both package-manager clients.
+The pinned npm 11.21.1 and pnpm 10.34.8 versions still use tar 7's stream API.
+`package-manager-tar-consumers.mjs` adapts the eight known callers to tar 8's
+public web-stream/async API before shipping the Linux image. It verifies exact
+original and resulting source hashes; unexpected callers, package identities
+or redirected files stop the image build. Archive options, pacote integrity,
+path containment, link rejection and native-header checksum/rollback owners
+remain intact. The root and child package metadata record the actual tar version.
+No replacement parser, manager major upgrade or application execution path is
+introduced.
+
+`verify-package-manager-tar.mjs` runs under the final image's non-root user.
+It checks real offline npm/pnpm package installation, npm archive metadata and
+filtered diffs, executable modes, ignore-file handling, link/path containment
+and rejected integrity. A generated loopback Node-header server exercises both
+managers' native-header download/checksum/extraction paths, rollback after bad
+checksums or truncated archives, and local archive installation. It uses no
+registry or live infrastructure. The same probe runs during every image build.
 
 The qualification actor only needs npm during compilation and build validation.
 Afterward it omits npm and npx entirely; a non-root final check proves the pinned

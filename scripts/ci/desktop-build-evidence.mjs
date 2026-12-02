@@ -82,9 +82,10 @@ export async function desktopBuildEvidence({
       if (!pinned) {
         if (runId) pinned = { id: Number(runId), attempt: Number(runAttempt) };
         else {
-          const list = await get(
-            `actions/workflows/build.yml/runs?event=push&branch=${encodeURIComponent(branch)}&head_sha=${sha}&per_page=100`,
-          );
+          // The filtered Actions listing can omit a fresh run that is already
+          // visible by ID and in the unfiltered workflow listing. Read one
+          // bounded page, then enforce every identity locally with ownsRun.
+          const list = await get('actions/workflows/build.yml/runs?per_page=100');
           assert.ok(Array.isArray(list.workflow_runs), 'Malformed Build run listing.');
           const run = list.workflow_runs.filter(ownsRun).sort((a, b) => b.id - a.id)[0];
           if (run) pinned = { id: Number(run.id), attempt: Number(run.run_attempt) };

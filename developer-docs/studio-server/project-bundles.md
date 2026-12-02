@@ -2346,3 +2346,10 @@ RSS increased from 347,684,864 to 443,109,376 bytes, comparable to the old write
 101,527,552-byte RSS increase. Export scratch after disposal was zero. These are fixture/host
 measurements, not universal memory or latency guarantees; the loader intentionally
 materializes project/dataset snapshots when executing them.
+
+Native desktop bundle tests create each temporary fixture directory exclusively,
+using a process-local atomic sequence. Wall-clock nanoseconds do not guarantee
+distinct names: the December 2 Intel macOS run exposed parallel tests sharing
+and removing one another's fixtures. Keep their existing parallel execution,
+bundle-validation assertions and cleanup checks; do not mask the race by
+serializing tests or changing application bundle loading.

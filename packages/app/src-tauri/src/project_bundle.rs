@@ -169,20 +169,27 @@ pub fn read_bundle_with_manifest(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "rivet-native-bundle-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(root.join("projects")).unwrap();
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            // Clock resolution is not a uniqueness guarantee. Parallel tests
+            // must never reuse or remove each other's fixture directories.
+            let root = loop {
+                let root = std::env::temp_dir().join(format!(
+                    "rivet-native-bundle-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&root) {
+                    Ok(()) => break root,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("Could not create bundle test fixture: {error}"),
+                }
+            };
+            fs::create_dir(root.join("projects")).unwrap();
             fs::write(root.join("projects/root.rivet-project"), "editable root").unwrap();
             let fixture = Self(root);
             fixture.manifest("projects/root.rivet-project");
@@ -253,15 +260,19 @@ mod tests {
             bundle.files[0].source_project_path
         );
         fs::write(f.0.join("unlisted.rivet-project"), "unlisted").unwrap();
-        assert!(read_bundle_with_manifest(&f.0.join("unlisted.rivet-project"), Some(&manifest))
-            .err()
-            .unwrap()
-            .contains("not listed"));
+        assert!(
+            read_bundle_with_manifest(&f.0.join("unlisted.rivet-project"), Some(&manifest))
+                .err()
+                .unwrap()
+                .contains("not listed")
+        );
         let other = Fixture::new();
-        assert!(read_bundle_with_manifest(&member, Some(&other.0.join("rivet-bundle.json")))
-            .err()
-            .unwrap()
-            .contains("outside"));
+        assert!(
+            read_bundle_with_manifest(&member, Some(&other.0.join("rivet-bundle.json")))
+                .err()
+                .unwrap()
+                .contains("outside")
+        );
         fs::remove_file(&manifest).unwrap();
         assert!(read_bundle_with_manifest(&member, Some(&manifest)).is_err());
     }

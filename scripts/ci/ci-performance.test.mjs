@@ -407,7 +407,8 @@ test('desktop Build evidence uses exact owned runs, bounded GETs and fail-closed
     requests.every((request) => request.startsWith('GET ')),
     'Release evidence never dispatches/retries writes.',
   );
-  assert.ok(requests.some((request) => request.includes('head_sha=' + options.sha)));
+  const discovery = requests.filter((request) => request.includes('/workflows/build.yml/runs?'));
+  assert.ok(discovery.length > 0 && discovery.every((request) => request.endsWith('?per_page=100')));
   assert.ok(requests.some((request) => request.includes('/actions/runs/101/artifacts?per_page=100')));
 });
 

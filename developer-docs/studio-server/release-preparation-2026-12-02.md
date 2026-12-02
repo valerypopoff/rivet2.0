@@ -157,4 +157,45 @@ The earlier tooling fix had omitted application runtime stages. The
 [application image correction](container-security.md#application-busybox-floor-december-2-2026)
 now covers API, executor, web and proxy with the same fixed package floor as
 qualification and janitor. This does not waive scans or other release gates.
-The corrected build and staging-to-production qualification remain pending.
+The corrected develop Build `46926722265` and Studio Server verification
+`46926722170` passed. PR #317 merged as `58f354811`, with the installed-predecessor
+pin set before the new image run. Proxy and web scans then passed on both
+architectures. Staging-to-production qualification remains pending.
+
+That main run found two further independent blockers:
+
+- A delayed Build for the merged PR canceled main's Build through its shared
+  concurrency group. Build and Studio Server verification now distinguish
+  branch pushes from PR validation while retaining cancellation within each.
+- Newly reported tar advisories affected both retained package-manager copies
+  in API and the npm copy in executor. All use tar 8.0.4 with checked adapters
+  for the pinned npm/pnpm callers. The final-image probe covers real offline
+  installs, archive metadata/diffs, integrity rejection, modes, path/link
+  protection and native-header checksum/rollback.
+
+The actor scan also encountered a registry transport EOF before its scanner
+container started. This is recorded separately from vulnerability findings;
+it does not justify a passing scan or a scanner-policy exception. A fresh
+successful exact-image scan is still required.
+
+Local follow-up validation passed the complete root style gate and fresh Yarn
+and Rust audit policies (zero temporary Rust ignores). The exact pinned Linux
+Node image passed the package-manager probe as its non-root user, including
+npm staged downloads and installed-package diffs. These checks do not replace
+the pending final-image scans, staging certificate or production preflight.
+
+The earlier stable-desktop frontend step also timed out on an empty filtered
+Actions listing. A live comparison reproduced the missing filtered result for
+the newly pushed Build while its unfiltered workflow listing contained it.
+Desktop evidence discovery now uses the bounded unfiltered listing and retains
+all exact producer/artifact checks. This failure is separate from the accepted
+Apple Silicon limitation; a fresh stable release must use a successful Build.
+
+Develop's full Build and all 22 Studio Server gates passed after these fixes.
+Its desktop run then exposed an Intel-only test failure: parallel native bundle
+fixtures used clock-derived directory names, allowing one test to alter or
+remove another's files. Fixture allocation now uses an atomic sequence and
+exclusive directory creation, preserving parallel tests and all bundle guards.
+Application behavior is unchanged; native CI validation remains required.
+The complete native bundle group passed locally with eight test threads and
+50 repeated executions after the fix. No test is serialized or skipped.
