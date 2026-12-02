@@ -19,6 +19,15 @@ are journaled so a lost response can be inspected without replay. The generated
 native policies are checked against their live specs before work begins. This
 code remains subject to the migration plan's hosted activation gates.
 
+The actor and janitor also need `get` on the single `default/kubernetes`
+Service to verify its UID and in-cluster address. Shared-project packaging
+provides a namespaced `Role` and `RoleBinding` for that exact object; it does
+not grant Service listing, other object reads or any writes in `default`.
+The isolation canary exercises this read as both service accounts and verifies
+that listing Services, modifying the API Service and reading Secrets remain
+denied. This prevents an apparently healthy bootstrap from failing at the
+first real operation's identity check.
+
 Fresh provider staging installs the predecessor with the chart from that exact
 release, verified against its promoted manifest. The hosted coordinator packages
 at most 512 KiB of regular chart files for the offline actor; no Git credentials
