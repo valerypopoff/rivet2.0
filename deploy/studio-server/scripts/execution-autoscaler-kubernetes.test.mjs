@@ -5,7 +5,6 @@ import { exerciseOnlineEditorKubernetes } from './test-fixtures/online-editor-cl
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { parseAllDocuments } from 'yaml';
@@ -92,10 +91,21 @@ const protectedValues = [
   'lifecycle.proxy.terminationGracePeriodSeconds=600',
 ];
 
-test('default chart schema window matches the source-owned migration contract', () => {
-  const values = parseAllDocuments(readFileSync(new URL('../helm/values.yaml', import.meta.url), 'utf8'))[0].toJSON();
+test('default rendered schema window matches the source-owned migration contract', () => {
+  const resources = render();
   const { version } = readManagedWorkflowSchemaReleaseContract(root);
-  assert.deepEqual(values.workflowSchema.compatibility, { minimumVersion: version, maximumVersion: version });
+  const servingContainers = resources
+    .filter((resource) => ['Deployment', 'StatefulSet'].includes(resource.kind))
+    .flatMap((resource) => resource.spec.template.spec.containers)
+    .filter((container) =>
+      container.env?.some((entry) => entry.name === 'RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION'),
+    );
+  assert.ok(servingContainers.length > 0);
+  for (const container of servingContainers) {
+    const env = new Map(container.env.map((entry) => [entry.name, entry.value]));
+    assert.equal(env.get('RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION'), String(version));
+    assert.equal(env.get('RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION'), String(version));
+  }
 });
 
 test('paired editor overlap preserves the published layout within the installed database allowance', async () => {
