@@ -1305,6 +1305,13 @@ for (const [label, dockerfile, managers] of [
   );
 }
 assert.match(actorDockerfile, /node \/tmp\/verify-runtime-dependencies\.mjs npm/);
+assert.ok(
+  actorDockerfile.indexOf('rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx') >
+    actorDockerfile.indexOf('node /tmp/verify-runtime-dependencies.mjs npm'),
+  'Qualification must retain npm through build verification, then omit its unused runtime dependency tree.',
+);
+assert.match(actorDockerfile, /USER 10001:10001\s+RUN test ! -e \/usr\/local\/lib\/node_modules\/npm/);
+assert.match(actorDockerfile, /test "\$\(yarn --version\)" = 4\.17\.1/);
 assert.ok(actorDockerfile.includes(`FROM --platform=$BUILDPLATFORM ${esbuildCompilerImage} AS helm-security`));
 assert.match(actorDockerfile, /sh \/rebuild-helm\.sh "\$TARGETARCH"/);
 assert.match(actorDockerfile, /COPY --from=helm-security \/out\/helm \/usr\/local\/bin\/helm/);

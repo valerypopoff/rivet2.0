@@ -26,6 +26,21 @@ before replacing it with `7.1.2`; it does not change pnpm or its existing
 source-integrity guards. Final-image verification checks the installed version,
 a real spawned process and the existing offline package-install journey.
 
+## Qualification actor build-only npm: December 2, 2026
+
+Tooling publication `46789193556` failed against the refreshed vulnerability
+DB because the separately installed npm bundled `tar 7.5.22`
+(CVE-2026-140252). The workspace tar update does not replace global npm's copy.
+The actor's runtime commands use the prepared Yarn workspace and probes, not npm.
+Its final image now removes npm and npx after compilation and the existing
+package-manager verification. A final non-root check proves npm is absent and
+Yarn remains available. The source contract enforces this ordering.
+
+This change is limited to the qualification actor. API/executor images still
+need their runtime package managers; this does not claim to update those copies
+or weaken any image scan. Exact-source tooling publication and the normal actor
+preflight remain required before staging work.
+
 ## JavaScript dependency refresh: December 2, 2026
 
 The fresh audit on main blocked staging-migration delivery. The scoped refresh

@@ -62,5 +62,12 @@ COPY --from=esbuild-security --chown=10001:10001 /out/@esbuild /app/node_modules
 COPY --from=esbuild-security --chown=10001:10001 /out/esbuild /app/node_modules/esbuild/bin/esbuild
 RUN --mount=type=bind,source=source/deploy/studio-server/images/lib/verify-runtime-dependencies.mjs,target=/tmp/verify-runtime-dependencies.mjs,readonly \
     node /tmp/verify-runtime-dependencies.mjs npm
+# npm is a build dependency only. Runtime qualification uses the prepared Yarn
+# workspace and probes; do not ship npm's independent archive dependency tree.
+USER root
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+USER 10001:10001
+RUN test ! -e /usr/local/lib/node_modules/npm && \
+    test "$(yarn --version)" = 4.17.1
 ENV YARN_NODE_LINKER=node-modules PLAYWRIGHT_EXECUTABLE_PATH=/usr/bin/chromium PLAYWRIGHT_HEADLESS=1 PLAYWRIGHT_SLOW_MO=0
 CMD ["node", "-e", "setInterval(()=>{},1000)"]
