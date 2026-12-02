@@ -1980,24 +1980,19 @@ committing or pushing the source never applies that recovery to a live cluster.
 ## Versioning
 
 The five private `@valerypopoff/rivet-studio-server-*` workspaces form one
-Studio Server product and use one lockstep package version. Their current
-version is `1.46.0`. `yarn studio-server:verify:repo-structure` rejects version
-drift between the API, web, executor, shared, and bootstrap manifests.
-This minor release adds supervised hosted-execution isolation, recorded Subgraph
-names, recording diagnostics/sorting, richer publication/reference navigation
-and simpler fresh bundle downloads. It includes resource-history, playback,
-publication-validation and managed-only storage cleanup. All five workspaces
-contain package-local changes and keep the product version.
+Studio Server product and use one lockstep package version. Their manifests
+are authoritative. `yarn studio-server:verify:repo-structure` rejects version
+drift between the API, web, executor, shared, and bootstrap manifests; root
+`yarn test:style` also executes that same owner.
 The [recording latency assessment](recording-latency-repair-plan.md) retains the
 recorded performance evidence; a version bump is not qualification evidence.
-Backend overlap was covered by `1.31.0`; compact HA/autoscaling by `1.30.0`.
-This version update does not enable optional rollout features or establish new
+Version updates do not enable optional rollout features or establish new
 GKE qualification; see the [performance implementation status](rolling-update-performance-plan.md).
 Bump all five manifests together even when only one workspace has runtime
-changes; run the repository-structure check before
-building a release candidate. See the prepared release matrix in
-[Build and CI](../BUILD-AND-CI.md#prepared-release-versions-2026-11-29) for the
-separate desktop, sidecar, documentation and public runtime version decisions.
+changes; run the repository-structure check before building a release candidate.
+See the [December 2 release preparation](release-preparation-2026-12-02.md) and
+the earlier [November 29 release matrix](../BUILD-AND-CI.md#prepared-release-versions-2026-11-29)
+for the separate desktop, sidecar, documentation and public runtime version decisions.
 
 These private package versions are release metadata, not npm publication or
 container selectors. Studio Server images are built together from one Git
@@ -2005,9 +2000,11 @@ commit and promoted by immutable OCI digest. The Helm chart's `version` and
 `appVersion` are separate chart metadata and must not be changed merely to
 bump the private workspace manifests.
 
-The current managed runtime uses schema 23 for shared recording snapshots.
-Keep the chart's ordinary `workflowSchema.compatibility` defaults at 23/23,
-independently of package versioning. The promoted release launcher
+The managed runtime schema version is owned by
+[`schema-migrations.ts`](../../packages/studio-server-api/src/routes/workflows/managed/schema-migrations.ts).
+Keep both ordinary `workflowSchema.compatibility` bounds equal to that version,
+independently of package versioning. The native Helm regression checks the
+rendered serving settings against the migration owner. The promoted release launcher
 still derives exact migration and allowed reader windows from the immutable
 manifest; predecessor compatibility remains a separate contract, not permission
 to leave new-build chart defaults on an older schema. The Kubernetes contract

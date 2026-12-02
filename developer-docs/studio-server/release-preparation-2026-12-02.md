@@ -87,3 +87,43 @@ Final focused verification passed all 49 GraphProcessor, 64 executor-session,
 three hosted-shell and nine real-process HTTP lifecycle cases. Headless browser
 verification passed all four hosted Subgraph/structural-authoring cases and all
 21 executor-origin cases, retaining the original browser and cleanup deadlines.
+
+## Follow-up CI sweep
+
+The repeated failures were contract drift across the release batch, not a single
+flaky runner. They fell into three groups: package/schema metadata, consumers and
+tests of the new completion protocol, and old fully-warm assumptions in HTTP
+fixtures. Desktop artifact failures were downstream consequences of a rejected
+Build; they did not establish a desktop compiler failure.
+
+The sweep follows each group across its owners rather than searching only the
+failed test. Root `test:style` now invokes the existing Server repository checker
+as well as its test-policy checker, so the common pre-push command also catches
+five-package version drift. The development guide points to the package and
+migration owners instead of repeating stale current version numbers.
+The rendered-schema regression selects both serving roles independently of the
+schema fields it checks, so accidentally omitting those fields cannot hide a
+container from the assertion.
+
+The recording-durability fixture had the same cold-start assumption in its
+unmeasured initial burst and recompression input generation. Those calls now
+allow the existing worker preparation budget. Measured request calls retain
+their five-second bound, and the test keeps its concurrency, recording, lock,
+cleanup and recovery assertions. No expensive performance comparison is
+restarted as part of this correction.
+
+Other short deadlines were reviewed by what they exercise: admission/authentication
+rejections, sequential use of a ready worker, and measured hot requests retain
+their existing bounds. Workflow-events browser cases remain enrolled in the
+standard editor matrix; the two real-database cases are additionally owned by
+the managed integration runner that supplies `WORKFLOW_EVENTS_TEST_API`.
+
+Sweep validation passed the expanded root style gate, API build, rendered-schema
+check and complete managed recording-durability integration, including the real
+transition, recompression, rollback/recovery and restored-playback safeguards.
+The optional performance measurements were not run.
+
+One local Windows style run failed while Git fetched its test-owned temporary
+repository. The unchanged focused case and complete style rerun passed. That
+first failure remains unexplained; no fetch retry, timeout increase or transport
+fence relaxation was added.
