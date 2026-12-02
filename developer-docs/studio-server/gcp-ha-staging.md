@@ -7,12 +7,15 @@ synthetic data and resources. Full versus focused qualification is selected by
 the existing source/configuration rules. GitHub-hosted coordination needs no
 permanent runner VM.
 
-The [December 2 migration](staging-project-migration-plan.md) has selected the
+The [December 2 migration](staging-project-migration-plan.md) completed the move to the
 replacement `rivet-staging` cluster in `wartime-storyteller/europe-central2`, with
 its own VPC, Gateway, storage and workload identities. Production remains in the
-separate `rivet-cluster`. Hosted qualification and old-foundation retirement are
-still pending; selecting the new target does not establish either gate. The old
-staging data has verified local and private cloud archives. Current evidence is
+separate `rivet-cluster`. Independent cleanup was verified after intentional-failure
+drill `46864847880`; subsequent ordinary hosted qualification `46886868734` passed.
+The old staging cluster and its dedicated network, addresses and disks are retired.
+The old project, shared release identity and evidence buckets remain. Staging data
+has verified local and private cloud archives. The next approved qualification
+uses the existing fresh-bootstrap path. Current evidence is
 in ignored `artifacts/staging-migration-20261202/private/`.
 
 The October foundation and temporary campaigns below are historical receipts,
