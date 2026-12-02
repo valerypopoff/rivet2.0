@@ -1224,7 +1224,7 @@ for (const service of ['api', 'executor', 'web']) {
     assert.match(dockerfile, /cp \/opt\/rivet-esbuild\/esbuild \/app\/node_modules\/esbuild\/bin\/esbuild/);
     assert.match(dockerfile, /npm install -g npm@11\.21\.1/);
     assert.match(dockerfile, /--save-exact tar@7\.5\.21 undici@6\.29\.1/);
-    assert.match(dockerfile, /node \/opt\/rivet\/pin-npm-tar\.mjs/);
+    assert.match(dockerfile, /node \/opt\/rivet\/pin-package-manager-tar\.mjs/);
     assert.match(dockerfile, /--prefix \/tmp\/rivet-npm-security[^\n]+undici@6\.29\.1/);
     assert.match(dockerfile, /node \/opt\/rivet\/harden-package-manager-caches\.mjs npm/);
     assert.match(dockerfile, /node \/tmp\/verify-runtime-dependencies\.mjs npm/);
@@ -1295,7 +1295,7 @@ assert.match(
 );
 assert.match(actorDockerfile, /npm install -g npm@11\.21\.1/);
 assert.match(actorDockerfile, /--save-exact tar@7\.5\.21 undici@6\.29\.1/);
-assert.match(actorDockerfile, /node \/opt\/rivet\/pin-npm-tar\.mjs/);
+assert.match(actorDockerfile, /node \/opt\/rivet\/pin-package-manager-tar\.mjs/);
 assert.match(actorDockerfile, /--prefix \/tmp\/rivet-npm-security[^\n]+undici@6\.29\.1/);
 assert.match(actorDockerfile, /node \/opt\/rivet\/harden-package-manager-caches\.mjs npm/);
 for (const [label, dockerfile, managers] of [
@@ -1306,6 +1306,10 @@ for (const [label, dockerfile, managers] of [
   assert.ok(
     dockerfile.includes(`node /opt/rivet/remove-package-manager-windows-globs.mjs ${managers}`),
     `${label}: omit the reviewed Windows-only native-build glob packages from Linux image copies.`,
+  );
+  assert.ok(
+    dockerfile.includes(`node /opt/rivet/pin-package-manager-tar.mjs ${managers}`),
+    `${label}: pin every retained package-manager tar copy.`,
   );
 }
 assert.match(actorDockerfile, /node \/tmp\/verify-runtime-dependencies\.mjs npm/);

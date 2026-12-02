@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pinNpmTar } from './pin-npm-tar.mjs';
+import { pinPackageManagerTar } from './pin-package-manager-tar.mjs';
 
 // test-style: fixture-read: verifies only generated package-manager fixtures.
 async function fixture(t) {
@@ -27,13 +27,13 @@ async function fixture(t) {
 
 test('npm uses the reviewed compatible tar without losing its other dependencies', async (t) => {
   const f = await fixture(t);
-  await pinNpmTar(f.npm, f.replacement);
+  await pinPackageManagerTar(f.npm, f.replacement, 'npm');
   assert.equal(await fs.readFile(path.join(f.old, 'marker'), 'utf8'), 'fixed');
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.npm, 'package.json'), 'utf8')), {
     ...f.npmManifest,
     dependencies: { ...f.npmManifest.dependencies, tar: '7.5.21' },
   });
-  await assert.rejects(fs.stat(f.replacement), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(f.replacement, 'marker'), 'utf8'), 'fixed');
 });
 
 test('changed npm or tar identity and dependency resolution reject before replacing anything', async (t) => {
@@ -47,7 +47,7 @@ test('changed npm or tar identity and dependency resolution reject before replac
       if (mode === 'dependencies')
         await f.write(f.replacement, { name: 'tar', version: '7.5.21', dependencies: { minipass: '^8.0.0' } });
       const before = await fs.readFile(path.join(f.npm, 'package.json'), 'utf8');
-      await assert.rejects(pinNpmTar(f.npm, f.replacement));
+      await assert.rejects(pinPackageManagerTar(f.npm, f.replacement, 'npm'));
       assert.equal(await fs.readFile(path.join(f.old, 'marker'), 'utf8'), 'old');
       assert.equal(await fs.readFile(path.join(f.replacement, 'marker'), 'utf8'), 'fixed');
       assert.equal(await fs.readFile(path.join(f.npm, 'package.json'), 'utf8'), before);
@@ -55,12 +55,24 @@ test('changed npm or tar identity and dependency resolution reject before replac
   }
 });
 
-test('a redirected installed package cannot replace files outside npm', async (t) => {
+test('a redirected installed package cannot replace files outside the package manager', async (t) => {
   const f = await fixture(t);
   const outside = path.join(f.root, 'outside');
   await fs.rename(f.old, outside);
   await fs.symlink(outside, f.old, process.platform === 'win32' ? 'junction' : 'dir');
-  await assert.rejects(pinNpmTar(f.npm, f.replacement), /real directory|escaped npm/);
+  await assert.rejects(pinPackageManagerTar(f.npm, f.replacement, 'npm'), /real directory|escaped its package manager/);
   assert.equal(await fs.readFile(path.join(outside, 'marker'), 'utf8'), 'old');
+  assert.equal(await fs.readFile(path.join(f.replacement, 'marker'), 'utf8'), 'fixed');
+});
+
+test('pnpm uses the same verified pin in its dist tree without inventing root dependencies', async (t) => {
+  const f = await fixture(t);
+  await fs.mkdir(path.join(f.npm, 'dist'));
+  await fs.rename(path.join(f.npm, 'node_modules'), path.join(f.npm, 'dist/node_modules'));
+  const manifest = { name: 'pnpm', version: '10.34.8' };
+  await f.write(f.npm, manifest);
+  await pinPackageManagerTar(f.npm, f.replacement, 'pnpm');
+  assert.equal(await fs.readFile(path.join(f.npm, 'dist/node_modules/tar/marker'), 'utf8'), 'fixed');
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.npm, 'package.json'), 'utf8')), manifest);
   assert.equal(await fs.readFile(path.join(f.replacement, 'marker'), 'utf8'), 'fixed');
 });

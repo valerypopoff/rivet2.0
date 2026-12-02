@@ -30,15 +30,17 @@ a real spawned process and the existing offline package-install journey.
 
 Tooling publication `46789193556` failed against the refreshed vulnerability
 DB because separately installed npm bundled `tar 7.5.22` (CVE-2026-140252).
-The workspace tar update does not replace global npm's copy. The API/executor
+The workspace tar update does not replace global package-manager copies. The API/executor
 also use that npm version, so their retained runtime package managers need the
 same fix; removing npm there would break runtime library installation.
+
+The API's pnpm also carries tar 7.5.22 in its separate dist tree. Both copies are pinned; npm's root metadata is updated, while pnpm's bundled dependency keeps its existing root metadata.
 
 The image-only pin uses `tar 7.5.21`, the preceding unaffected v7 patch. The
 registry advisory check on December 2 reported zero advisories for that version;
 7.5.22 introduced the reported synchronous-stream completion regression.
 This preserves the stream API expected by npm, pacote and node-gyp, while the
-workspace continues using tar 8.0.4. `pin-npm-tar.mjs` requires exact npm/old/new
+workspace continues using tar 8.0.4. `pin-package-manager-tar.mjs` requires exact npm/old/new
 versions and matching tar dependency declarations before replacing anything,
 then records the pin in npm's package metadata. Changed identities or redirected
 package paths fail the build. Container-security tests cover these refusals.

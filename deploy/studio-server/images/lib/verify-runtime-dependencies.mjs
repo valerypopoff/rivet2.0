@@ -86,7 +86,7 @@ try {
     }
     for (const name of ['tinyglobby', 'picomatch'])
       assert.throws(() => gyp.resolve(name), { code: 'MODULE_NOT_FOUND' }, 'Omit the entire unused Windows parser');
-    if (manager === 'npm') assert.equal(gyp('tar/package.json').version, '7.5.21');
+    assert.equal(gyp('tar/package.json').version, '7.5.21');
     const project = path.join(directory, manager);
     await fs.mkdir(project);
     await fs.writeFile(path.join(project, 'package.json'), '{"private":true}');
