@@ -112,7 +112,7 @@ ENV https_proxy=$https_proxy
 ENV all_proxy=$all_proxy
 ENV no_proxy=$no_proxy
 
-RUN apk add --no-cache 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' && \
+RUN apk add --no-cache 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' && \
     npm install -g npm@11.21.1 && \
     npm install --prefix /tmp/rivet-npm-security --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact tar@7.5.21 undici@6.29.1 && \
     node /opt/rivet/pin-package-manager-tar.mjs npm && \

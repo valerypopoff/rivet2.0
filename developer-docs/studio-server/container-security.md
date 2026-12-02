@@ -22,6 +22,29 @@ Dockerfile as tooling, like the qualification actor. Both still need their own
 fresh scans and exact-source publication. Application Dockerfiles, shared
 runtime dependencies and the embedded autoscaler remain rebuild-required inputs.
 
+## Application BusyBox floor: December 2, 2026
+
+Main image build `46925286260` exposed the same CVE-2026-140044 in the
+application proxy: both amd64 and arm64 scans found `busybox`, `busybox-binsh`
+and `ssl_client` at `1.37.0-r31`. The earlier qualification-only correction
+did not update the four application runtime stages. Their pinned Alpine bases
+retain those packages unless the install command explicitly upgrades them.
+
+API, executor, web and proxy now require the same `>=1.37.0-r32` floor as the
+actor and janitor. This also invalidates each affected runtime APK layer. The
+existing repository guard covers all six runtime stages, so an omitted image
+is rejected before building. Pinned base images, non-root users, package-manager
+handling, routing, process supervision and the mandatory architecture-specific
+final-image scans remain unchanged. This is an application-image correction;
+qualification-only tooling publication cannot repair it.
+
+The expanded guard rejected the unpatched API runtime before the Dockerfile
+changes. Afterward the guard and all 31 container-security tests passed. The
+exact Node base upgraded all three packages from `r31` to `r32` and still ran
+Node 24.22.1. A rebuilt amd64 proxy also contains `r32`, retains UID/GID 10001,
+starts NGINX 1.30.7 and generates its forwarding include successfully. Fresh
+hosted scans of every final image and published architecture are still required.
+
 ## OpenSSL image floors and janitor WebSocket pin: December 2, 2026
 
 The first migration build's fresh proxy scan found CVE-2026-124709 in
