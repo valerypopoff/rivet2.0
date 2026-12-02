@@ -19,6 +19,16 @@ import {
   verifyRetainedStagingCleanup,
 } from './lib/retained-staging-cleanup.mjs';
 
+export async function waitForStagingCleanup(label, check, isStopping = () => false) {
+  const until = Date.now() + 180000;
+  let result;
+  while (!(result = await check())) {
+    assert.ok(!isStopping() && Date.now() < until, `Janitor blocked: ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return result;
+}
+
 export async function stagingJanitorPass({ api, cloud, settings, owner, wait, now = Date.now }) {
   await cloud.project();
   const cluster = await api.json('GET', '/api/v1/namespaces/kube-system');
@@ -120,13 +130,7 @@ async function main() {
     process.once(signal, () => {
       stopping = true;
     });
-  const wait = async (label, check) => {
-    const until = Date.now() + 180000;
-    while (!(await check())) {
-      assert.ok(!stopping && Date.now() < until, `Janitor blocked: ${label}`);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-  };
+  const wait = (label, check) => waitForStagingCleanup(label, check, () => stopping);
   let previous = '';
   while (!stopping) {
     const results = await stagingJanitorPass({ api, cloud, settings, owner, wait });

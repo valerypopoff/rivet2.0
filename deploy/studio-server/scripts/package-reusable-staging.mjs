@@ -161,7 +161,15 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
     objects.push({
       ...structuredClone(janitor),
       metadata: { name: janitorRole },
-      rules: namespacedRules(janitor.rules),
+      rules: [
+        ...namespacedRules(janitor.rules),
+        {
+          apiGroups: ['rbac.authorization.k8s.io'],
+          resources: ['rolebindings'],
+          resourceNames: [actorRole, janitorRole],
+          verbs: ['get'],
+        },
+      ],
     });
     janitor.rules = janitor.rules
       .map((rule) => ({

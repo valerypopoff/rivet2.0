@@ -5,6 +5,7 @@ import { stagingIsolationObjects, verifyStagingIsolation } from './lib/staging-i
 import { stagingJanitorObjects } from './package-reusable-staging.mjs';
 import { ReusableStagingState } from './lib/reusable-staging-state.mjs';
 import { stagingActorRole } from './lib/reusable-staging-coordinator.mjs';
+import { verifyStagingCleanup } from './lib/reusable-staging-cleanup.mjs';
 
 test('shared staging grants Secrets and exec only through namespace bindings; policy drift stops admission', async () => {
   const settings = sharedStagingSettings();
@@ -34,6 +35,20 @@ test('shared staging grants Secrets and exec only through namespace bindings; po
     { kind: 'ServiceAccount', name: 'rivet-qualification-actor', namespace: settings.runnerNamespace },
     { kind: 'ServiceAccount', name: 'rivet-qualification-janitor', namespace: settings.controlNamespace },
   ]);
+  const janitorRole = objects.find(
+    (o) => o.kind === 'ClusterRole' && o.metadata.name === 'rivet-qualification-janitor-namespaced',
+  );
+  assert.deepEqual(
+    janitorRole.rules.filter((rule) => rule.resources.includes('rolebindings')),
+    [
+      {
+        apiGroups: ['rbac.authorization.k8s.io'],
+        resources: ['rolebindings'],
+        resourceNames: ['rivet-qualification-actor', 'rivet-qualification-janitor-namespaced'],
+        verbs: ['get'],
+      },
+    ],
+  );
   const policies = stagingIsolationObjects(settings);
   const read = async (path) => {
     const policy = structuredClone(
@@ -126,4 +141,96 @@ test('namespace access reconciles a lost acknowledgement and never repeats an un
   bindings.clear();
   await assert.rejects(state.ensureNamespaceAccess(namespace), /uncertain/);
   assert.equal(writes, 2);
+});
+
+test('owned namespace deletion never recreates access bindings', async () => {
+  const settings = sharedStagingSettings();
+  const state = new ReusableStagingState({}, settings, { operationId: 'rivet-q-123-1' });
+  const record = {
+    namespace: 'rivet-staging-test',
+    namespaceUid: 'namespace-uid',
+    creationNonce: 'nonce',
+    closed: true,
+    namespaceDeleteIssued: true,
+  };
+  const namespace = {
+    metadata: {
+      name: record.namespace,
+      uid: record.namespaceUid,
+      deletionTimestamp: '2026-12-02T00:00:00Z',
+      labels: { 'rivet.dev/qualification-operation': 'rivet-q-123-1' },
+      annotations: {
+        'rivet.dev/qualification-registry': 'registry-uid',
+        'rivet.dev/qualification-input': 'input-hash',
+        'rivet.dev/qualification-nonce': 'nonce',
+      },
+    },
+  };
+  state.operation.inputHash = 'input-hash';
+  state.read = async () => ({ object: { metadata: { uid: 'registry-uid' } }, record });
+  state.api.json = async (method) => {
+    assert.equal(method, 'GET');
+    return namespace;
+  };
+  state.ensureNamespaceAccess = async () => {
+    throw Error('Access must not be recreated during deletion');
+  };
+  assert.equal(await state.namespace(), namespace);
+  await assert.rejects(state.namespace({ create: true }), /not owned cleanup/);
+  record.namespaceDeleteIssued = false;
+  await assert.rejects(state.namespace(), /not owned cleanup/);
+});
+
+test('final namespace absence proves only its scoped inventory; provider and cluster resources remain independently checked', async () => {
+  const namespace = 'rivet-staging-test';
+  const record = {
+    namespace,
+    namespaceUid: 'namespace-uid',
+    closed: true,
+    phase: 'deleting',
+    namespaceDeleteIssued: true,
+    inventory: [
+      { id: 'namespace', kind: 'namespace', uid: 'namespace-uid', apiPath: `/api/v1/namespaces/${namespace}` },
+      {
+        id: 'secret',
+        uid: 'secret-uid',
+        namespaceUid: 'namespace-uid',
+        apiPath: `/api/v1/namespaces/${namespace}/secrets/private`,
+      },
+      { id: 'pv', uid: 'pv-uid', apiPath: '/api/v1/persistentvolumes/volume' },
+      { id: 'disk', cloudId: 'disk-id', resource: 'projects/project/zones/zone/disks/disk' },
+    ],
+  };
+  const reads = [];
+  const state = {
+    read: async () => ({ record }),
+    namespace: async () => null,
+    api: {
+      json: async (_method, path) => {
+        assert.ok(!path.includes('/secrets/'), 'Deleted namespace permissions no longer exist');
+        reads.push(path);
+        return null;
+      },
+    },
+    change: async (change) => change(record),
+  };
+  const cloud = {
+    get: async (resource) => {
+      reads.push(resource);
+      return null;
+    },
+  };
+  const result = await verifyStagingCleanup(state, cloud);
+  assert.equal(result.resources.length, 4);
+  assert.deepEqual(reads, [
+    `/api/v1/namespaces/${namespace}`,
+    '/api/v1/persistentvolumes/volume',
+    'projects/project/zones/zone/disks/disk',
+  ]);
+  assert.equal(record.cleanupVerified, true);
+  record.inventory[1].apiPath = '/api/v1/namespaces/foreign/secrets/private';
+  await assert.rejects(verifyStagingCleanup(state, cloud), /foreign namespace/);
+  record.inventory[1].apiPath = `/api/v1/namespaces/${namespace}/secrets/private`;
+  record.inventory[1].namespaceUid = 'different-namespace';
+  await assert.rejects(verifyStagingCleanup(state, cloud), /namespace identity changed/);
 });
