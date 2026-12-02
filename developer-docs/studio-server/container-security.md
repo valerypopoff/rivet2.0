@@ -26,6 +26,34 @@ before replacing it with `7.1.2`; it does not change pnpm or its existing
 source-integrity guards. Final-image verification checks the installed version,
 a real spawned process and the existing offline package-install journey.
 
+## Package-manager tar boundary: December 2, 2026
+
+Tooling publication `46789193556` failed against the refreshed vulnerability
+DB because separately installed npm bundled `tar 7.5.22` (CVE-2026-140252).
+The workspace tar update does not replace global package-manager copies. The API/executor
+also use that npm version, so their retained runtime package managers need the
+same fix; removing npm there would break runtime library installation.
+
+The API's pnpm also carries tar 7.5.22 in its separate dist tree. Both copies are pinned; npm's root metadata is updated, while pnpm's bundled dependency keeps its existing root metadata.
+
+The image-only pin uses `tar 7.5.21`, the preceding unaffected v7 patch. The
+registry advisory check on December 2 reported zero advisories for that version;
+7.5.22 introduced the reported synchronous-stream completion regression.
+This preserves the stream API expected by npm, pacote and node-gyp, while the
+workspace continues using tar 8.0.4. `pin-package-manager-tar.mjs` requires exact npm/old/new
+versions and matching tar dependency declarations before replacing anything,
+then records the pin in npm's package metadata. Changed identities or redirected
+package paths fail the build. Container-security tests cover these refusals.
+Final-image verification now packs and installs a real local tarball offline.
+It checks the pinned runtime version as well as both package-manager clients.
+
+The qualification actor only needs npm during compilation and build validation.
+Afterward it omits npm and npx entirely; a non-root final check proves the pinned
+Yarn still works. The API/executor retain their corrected package managers.
+Fresh image scans and ordinary functional gates remain mandatory; no exception
+or scanner suppression is added. This repair requires new application images,
+but does not authorize deploying them to production.
+
 ## JavaScript dependency refresh: December 2, 2026
 
 The fresh audit on main blocked staging-migration delivery. The scoped refresh
