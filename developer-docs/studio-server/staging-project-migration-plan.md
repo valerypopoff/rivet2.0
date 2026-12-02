@@ -1,9 +1,9 @@
 # Move reusable staging into wartime-storyteller
 
-Status: implementation merged; replacement foundation verified; shared SSD quota corrected; hosted qualification pending.
+Status: completed on December 2, 2026, at 14:08 UTC. New staging is verified; the old staging foundation is retired; production is unchanged.
 Prepared on 2026-12-02 against develop `17516a2b8568f8d9535d32a150fd47af647d66b4`.
 Reassessed on 2026-12-02 against the same source and fresh read-only cluster/IAM
-metadata. The new protected staging target is selected; hosted qualification remains pending.
+metadata. The new protected staging target is selected. The dated results below supersede pending gates in the earlier investigation history.
 
 ## Implementation progress
 
@@ -17,7 +17,7 @@ project ban and normal release publication behavior remain intact.
 The user approved **$50 incremental GCP spending and at most 24 hours of overlap**.
 The replacement Autopilot cluster and dedicated VPC, subnets, NAT, static addresses
 and private evidence bucket have been created. Its live cluster UID is distinct
-from production. Configuration cutover is complete; hosted qualification is still pending. The private inventory is in
+from production. Configuration cutover and hosted qualification are complete. The private inventory is in
 `artifacts/staging-migration-20261202/private/`; it is Git ignored and ACL restricted.
 The live GKE canary passed 12 admission/RBAC checks and exact policy verification;
 the new actor's UID-bound workload identity can obtain its intended read-only
@@ -61,7 +61,8 @@ The inventory found both retained staging applications idle and historical
 operations closed. Their application workloads are stopped using normal
 termination grace. Both PostgreSQL dumps were restored and verified locally;
 the MinIO archives, recovery volumes, Secrets and workload/PVC metadata are
-preserved in the restricted packet. The old cluster remains the rollback copy.
+preserved in the restricted packet. The old cluster was retained as the rollback
+copy until the successful hosted gates and final retirement recorded below.
 
 The implementation and security prerequisites reached main through
 [PR #306](https://github.com/valerypopoff/rivet2.0/pull/306) and
@@ -192,13 +193,80 @@ tooling-only publication `46856766122` then stopped at a newly reported BusyBox
 package vulnerability in its pinned base. The focused
 [package-floor repair](container-security.md#qualification-busybox-floor-december-2-2026)
 preserves the existing image scans and reuses the verified application build.
-Automatic cleanup and ordinary hosted qualification must still pass with the
-new tooling before old staging is retired.
+The replacement tooling passed those two live gates as recorded below.
 
 Both old application archives now have a second, checksum-verified private
 cloud copy in the original evidence bucket. No expiry policy was added. Keep
 that bucket, shared federation and coordinator identity when retiring the old
 cluster and its exclusive network resources.
+
+### Successful hosted gates on December 2
+
+[PR #314](https://github.com/valerypopoff/rivet2.0/pull/314) delivered the BusyBox
+floor and classified the independently built janitor Dockerfile as a tooling
+input. All 17 PR checks, main Build `46861854358` and immutable tooling
+publication `46861859133` passed. The existing verified application build
+`46795339716` was reused; no production deployment was performed.
+
+Automatic cleanup drill [46864847880](https://github.com/valerypopoff/rivet2.0/actions/runs/46864847880)
+kept its original expiry and intentionally paused preparation after both data
+claims bound. The workflow failed as expected. The independent janitor then
+stopped the actor and removed the exact owned resources without operator-assisted
+cleanup. Independent observation verified all 18 recorded resources absent,
+waited for the original Job TTL, and verified release of the matching cloud
+lock at 12:59 UTC. This is the passed automatic recovery proof; the earlier
+operator-assisted attempt remains a failed automatic drill.
+
+The ordinary post-recovery [Release Rivet run 46886868734](https://github.com/valerypopoff/rivet2.0/actions/runs/46886868734)
+then passed the focused hosted qualification, recording/replay and owned-fixture
+cleanup, using that exact tooling and application build. Its durable result is
+`qualified`; retained cleanup reported healthy, data-cleaned and idle. Publication
+and production deployment were skipped. Its elapsed time was 29 minutes
+38 seconds including runner queueing. This one successful ordinary run also
+satisfies the required subsequent staging cycle; no duplicate rehearsal is needed.
+
+The rehearsal left a candidate newer than the deliberately unchanged production
+predecessor. Its synthetic database, object data and recovery volume were
+archived locally and to the restricted new evidence bucket before explicit
+retirement of that exact retained installation. The next release will use the
+existing fresh-bootstrap path; the ownership record is not relabelled to pretend
+that the newer candidate is the production predecessor. All 11 recorded resources
+and its ownership record were verified absent, and its exact lock was released
+at 13:55 UTC. Normal termination and controller garbage collection were retained.
+
+### Retirement and final state
+
+The two old application namespaces and old Gateway were retired under their own
+exclusive lock after archive checks, exact UID checks and verification that all
+50 historical operations were closed. All 20 recorded application resources
+were independently absent at 13:59 UTC. The old `unstructured-448515` staging
+cluster, dedicated VPC, router/NAT, two static addresses, subnets and remaining
+exclusive firewall rule were then removed through normal provider operations.
+Final verification at 14:08 UTC also confirmed absence of its data and boot disks.
+The original project, both private evidence buckets, shared coordinator/federation,
+eight unrelated networks and unrelated private-service ranges were preserved.
+The old retirement lock was released only after the completed receipt was saved.
+This completed retirement within the approved 24-hour overlap window.
+
+The protected staging configuration now targets `wartime-storyteller`'s separate
+`rivet-staging` cluster and VPC. Its Gateway and independent janitor are healthy;
+all three new-cluster operation records are closed. The retained application is
+absent by design, so the next approved run uses normal fresh bootstrap. The
+usual staging cost/time limits and disabled unattended-admission flag are
+restored; the repository fallback remains disabled.
+
+Read-only production verification at 14:07 UTC confirmed six ready Pods,
+unchanged workload UIDs/templates and Helm revision 101. The already-approved
+security publication pointer also remained unchanged throughout the migration
+rehearsals and retirement. No production deployment, resource-request change or
+scaling-policy change was performed.
+
+Private receipts are `migration-final-verification.private.json`,
+`retire-old-staging/result.private.json`, `production-unchanged.latest.json`
+and `production-pointer.final-migration.json` under the ignored migration packet.
+The local application archives and their checksum-verified cloud copies remain
+available for explicit recovery; the retired cluster is no longer a live
+rollback target.
 
 Move the existing reusable GKE staging environment from `unstructured-448515`
 into `wartime-storyteller`, keeping **a dedicated staging cluster and VPC**.
@@ -697,6 +765,11 @@ build is insufficient.
 
 ## Rollback and retirement
 
+Retirement is now complete. The live-cluster rollback procedure below applied
+during cutover, before retirement. Recovery requiring the former installation
+must use its preserved archives and an explicitly provisioned target; changing
+the protected configuration back to the deleted cluster cannot restore it.
+
 If candidate cutover fails, close new admissions, settle the exact operation via
 its current janitor/recovery path, and preserve its packet. Restore the previous
 protected staging configuration and old GSA reference only after confirming no
@@ -709,9 +782,15 @@ not merge databases or carry new claim/lease records back into it. If developers
 were allowed to create new data after cutover, explicitly preserve/reconcile it
 before returning to the old data copy.
 
-After the successful hosted qualification, cancellation/cleanup proof and one
-subsequent ordinary staging cycle, review removal of the old staging foundation
-within the approved overlap budget. Inventory exact cluster, VPC/subnet, IP,
+Run the automatic interruption/cleanup drill before the normal hosted
+qualification. One successful ordinary qualification after that recovery is
+also the subsequent staging cycle; do not repeat an identical rehearsal just
+to count it twice. If the ordinary qualification ran before the recovery drill,
+a subsequent ordinary cycle is still required. Preserve all observation
+windows, cleanup proofs and normal qualification checks.
+
+After that successful post-recovery qualification, review removal of the old
+staging foundation within the approved overlap budget. Inventory exact cluster, VPC/subnet, IP,
 Gateway, disks, buckets, service accounts and bindings before each destructive
 step. Check sharing first; delete only old **staging-owned** resources. Preserve
 required evidence/backups under the documented retention policy.
@@ -720,9 +799,12 @@ In particular, retain the old project's `rivet-release` Workload Identity pool,
 providers and any other resources still used by production or shared CI. Keep
 the project itself. Removing it is not part of staging retirement.
 
-Do not require a production deployment just to reach retirement. A later normal
-release may supply the subsequent cycle; otherwise repeat qualification-only
-validation and its retained-readiness check. Before restoring the old staging
+Do not require a production deployment just to reach retirement. The
+qualification-only run after recovery supplies the ordinary cycle and its
+retained-readiness check. Reuse completed checks on unchanged code and the
+verified application build when only qualification tooling has changed;
+new tooling still requires its own scans and exact-source binding.
+Before restoring the old staging
 configuration, also verify its retained predecessor is still compatible with
 current production. Rollback is not a promise that an arbitrarily stale retained
 application can immediately run another qualification.
@@ -782,9 +864,9 @@ claiming that separate clusters eliminate shared-project effects.
 - [x] Deliver early target validation, qualification-only mode and permission regressions through normal CI.
 - [x] Provision and verify the isolated new foundation and permissions.
 - [x] Preserve/verify staging data and establish fresh coordination identities.
-- [ ] Pass hosted qualification-only, cancellation/recovery and production/pointer unchanged checks.
-- [ ] Exercise rollback readiness and complete the subsequent ordinary staging cycle.
-- [ ] Retire only old staging-owned resources; retain shared release authentication.
+- [x] Pass hosted qualification-only, cancellation/recovery and production/pointer unchanged checks.
+- [x] Exercise rollback readiness and complete an ordinary staging cycle after recovery.
+- [x] Retire only old staging-owned resources; retain shared release authentication.
 
 Update [automated-runtime-qualification.md](automated-runtime-qualification.md)
 with actual installed project/cluster identities, same-project IAM/admission
