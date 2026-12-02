@@ -63,6 +63,14 @@ try {
     JSON.stringify({ name: 'rivet-security-fixture', version: '1.0.0', main: 'index.cjs' }),
   );
   await fs.writeFile(path.join(fixture, 'index.cjs'), 'module.exports = 42;');
+  // Exercise npm's pack and pacote extraction paths, not just local symlinks.
+  execFileSync('npm', ['pack', fixture, '--pack-destination', directory, '--offline', '--ignore-scripts'], {
+    cwd: directory,
+    timeout: 30_000,
+    stdio: 'pipe',
+    env: { ...process.env, HOME: directory },
+  });
+  const archive = path.join(directory, 'rivet-security-fixture-1.0.0.tgz');
   const managers = arguments_.filter((argument) => argument !== '--native-only');
   assert.ok(managers.length);
   for (const manager of managers) {
@@ -78,13 +86,14 @@ try {
     }
     for (const name of ['tinyglobby', 'picomatch'])
       assert.throws(() => gyp.resolve(name), { code: 'MODULE_NOT_FOUND' }, 'Omit the entire unused Windows parser');
+    assert.equal(gyp('tar/package.json').version, '7.5.21');
     const project = path.join(directory, manager);
     await fs.mkdir(project);
     await fs.writeFile(path.join(project, 'package.json'), '{"private":true}');
     const args =
       manager === 'npm'
-        ? ['install', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', '--package-lock=false', fixture]
-        : ['add', '--offline', '--ignore-scripts', '--store-dir', path.join(directory, 'store'), fixture];
+        ? ['install', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', '--package-lock=false', archive]
+        : ['add', '--offline', '--ignore-scripts', '--store-dir', path.join(directory, 'store'), archive];
     execFileSync(manager, args, {
       cwd: project,
       env: { ...process.env, HOME: directory },
