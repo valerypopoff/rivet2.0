@@ -10,8 +10,26 @@ import { waitForStagingJanitor, observeStagingJanitor } from './lib/staging-jani
 import { stagingCoordinatorControlRole, stagingCoordinatorRunnerRole } from './lib/staging-coordinator-access.mjs';
 import { spawnSync } from 'node:child_process';
 import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
+import { setupKubernetes, assertClosedSetupInventory } from './lib/hosted-staging-setup.mjs';
 
 const setupCause = (error) => (error.cause instanceof AggregateError ? error.cause.errors[0] : error.cause ?? error);
+
+test('empty collection reads remain explicit while missing named objects stay nullable', () => {
+  const empty = { items: [], metadata: { resourceVersion: '' } };
+  const read = setupKubernetes({ context: 'staging', controlNamespace: 'control' }, '/kubeconfig', (_program, args) =>
+    // Actual kubectl behavior: --ignore-not-found suppresses an empty list.
+    args.includes('--ignore-not-found') ? '' : JSON.stringify(empty),
+  );
+  const inventory = read('configmaps', undefined, 'control', 'rivet.dev/qualification-operation');
+  assert.deepEqual(inventory, empty);
+  assert.doesNotThrow(() => assertClosedSetupInventory(inventory));
+  assert.equal(read('configmaps', 'not-created'), null);
+  const denied = setupKubernetes({ context: 'staging' }, '/kubeconfig', () => {
+    throw Error('forbidden');
+  });
+  assert.throws(() => denied('configmaps'), /forbidden/);
+  assert.throws(() => assertClosedSetupInventory(null), /incomplete/);
+});
 
 test('hosted sizing binds the explicit requests to the existing driver and cannot prepare production', async (t) => {
   const f = await fixture(t);
@@ -227,7 +245,9 @@ async function fixture(t, failedStep) {
                     : 'rollout';
           action(step);
           if (step === 'registries')
-            return JSON.stringify({ items: this.registries, metadata: { continue: this.registryContinuation } });
+            return args.includes('--ignore-not-found') && !this.registries.length
+              ? ''
+              : JSON.stringify({ items: this.registries, metadata: { continue: this.registryContinuation } });
           if (step === 'actor-pods') return JSON.stringify({ items: this.actorPods });
           if (step === 'actor-job') return this.actorJob ? JSON.stringify(this.actorJob) : '';
           if (step === 'operation-registry') return this.admittedRegistry ? JSON.stringify(this.admittedRegistry) : '';
