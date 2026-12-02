@@ -55,6 +55,13 @@ recheck that the original actor remains absent and that those identities match;
 they do not require GKE to keep the now-empty node running. Missing proof,
 changed identities or a present original actor still stop takeover.
 
+During acknowledged namespace deletion, access bindings are never recreated.
+Final absence of the exact namespace also proves absence of its recorded
+namespaced objects; their deleted RoleBindings cannot authorize further child
+reads. Verification still separately reads cluster-scoped volumes and provider
+disks/NEGs/backends. Foreign namespace inventory or a changed namespace UID
+fails verification rather than granting broader access.
+
 Fresh provider staging installs the predecessor with the chart from that exact
 release, verified against its promoted manifest. The hosted coordinator packages
 at most 512 KiB of regular chart files for the offline actor; no Git credentials

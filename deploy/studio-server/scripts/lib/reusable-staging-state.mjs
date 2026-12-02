@@ -331,6 +331,10 @@ export class ReusableStagingState {
       });
       if (this.application) await this.application.namespaceCreated(current.metadata.uid);
     }
+    if (current.metadata.deletionTimestamp) {
+      assert.ok(record.closed && record.namespaceDeleteIssued && !create, 'Namespace deletion is not owned cleanup');
+      return current;
+    }
     if (sharedStaging(this.settings)) await this.ensureNamespaceAccess(current);
     return current;
   }

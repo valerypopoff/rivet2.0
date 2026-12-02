@@ -180,6 +180,11 @@ That proof is now recorded only after the existing before/after Ready-node
 checks and exact actor absence. Subsequent passes validate the recorded actor
 and node identities and recheck actor absence, without requiring an empty node
 to remain allocated. An unverified or changed writer still blocks cleanup.
+Verification also respects the lifetime of namespace-scoped access: it never
+recreates bindings in an acknowledged deleting namespace. Once the exact
+namespace is absent, its recorded namespaced objects are necessarily absent;
+cluster volumes and cloud resources still require separate absence checks.
+This avoids depending on permissions which namespace deletion itself removes.
 
 Both old application archives now have a second, checksum-verified private
 cloud copy in the original evidence bucket. No expiry policy was added. Keep

@@ -485,7 +485,20 @@ export async function verifyStagingCleanup(state, cloud) {
   }
   const resources = [];
   for (const item of record.inventory) {
-    const current = item.resource ? await cloud.get(item.resource) : await state.api.json('GET', item.apiPath);
+    const scoped = /^\/(?:api\/[^/]+|apis\/[^/]+\/[^/]+)\/namespaces\/([^/]+)\/[^/]+\/[^/]+$/.exec(item.apiPath ?? '');
+    if (scoped) {
+      assert.ok(record.namespaceUid, 'Namespaced cleanup requires the original namespace identity');
+      assert.equal(scoped[1], record.namespace, 'Cleanup inventory contains a foreign namespace');
+      assert.equal(item.namespaceUid, record.namespaceUid, 'Cleanup inventory namespace identity changed');
+    }
+    // Finalized namespace absence proves its namespaced objects are gone. Its
+    // RoleBindings are gone too, so another child GET would require global
+    // permissions. Cluster resources and provider children still need reads.
+    const current = scoped
+      ? null
+      : item.resource
+        ? await cloud.get(item.resource)
+        : await state.api.json('GET', item.apiPath);
     if (current) {
       if (item.uid) assert.equal(current.metadata.uid, item.uid, 'Cleanup target identity changed');
       else assert.equal(String(current.id), item.cloudId, 'Provider target identity changed');
