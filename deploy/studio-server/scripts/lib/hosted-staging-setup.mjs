@@ -16,7 +16,9 @@ export function setupKubernetes(settings, kubeconfig, run) {
       resource,
       ...(name ? [name] : []),
       ...(selector ? ['-l', selector] : []),
-      '--ignore-not-found',
+      // kubectl suppresses the whole empty collection with this flag. Keep
+      // missing named objects nullable, but require a real List for inventory.
+      ...(name ? ['--ignore-not-found'] : []),
       '-o',
       'json',
       '--request-timeout=15s',
