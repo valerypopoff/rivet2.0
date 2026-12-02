@@ -110,7 +110,10 @@ assert.equal(quotaProbe.if, '${{ inputs.staging_quota_only }}');
 assert.equal(quotaProbe.environment, 'rivet-managed-staging');
 assert.deepEqual(quotaProbe.permissions, { contents: 'read', 'id-token': 'write' });
 assert.match(quotaProbe.steps[0].env.VALID, /!inputs\.deploy_production/);
-assert.match(quotaProbe.steps.at(-1).run, /gcloud compute regions describe europe-central2 --project=wartime-storyteller/);
+assert.match(
+  quotaProbe.steps.at(-1).run,
+  /gcloud compute regions describe europe-central2 --project=wartime-storyteller/,
+);
 assert.match(automaticQualification.jobs.deploy.if, /!inputs\.staging_quota_only/);
 assert.equal(automaticQualification.concurrency['cancel-in-progress'], false);
 assert.equal(
