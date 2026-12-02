@@ -1,9 +1,9 @@
 # Move reusable staging into wartime-storyteller
 
-Status: implementation in progress; no cloud staging cutover has occurred.
+Status: implementation merged; replacement foundation verified; shared SSD quota corrected; hosted qualification pending.
 Prepared on 2026-12-02 against develop `17516a2b8568f8d9535d32a150fd47af647d66b4`.
 Reassessed on 2026-12-02 against the same source and fresh read-only cluster/IAM
-metadata. Cloud migration and hosted qualification remain pending.
+metadata. The new protected staging target is selected; hosted qualification remains pending.
 
 ## Implementation progress
 
@@ -17,7 +17,7 @@ project ban and normal release publication behavior remain intact.
 The user approved **$50 incremental GCP spending and at most 24 hours of overlap**.
 The replacement Autopilot cluster and dedicated VPC, subnets, NAT, static addresses
 and private evidence bucket have been created. Its live cluster UID is distinct
-from production. Configuration cutover and hosted qualification are still pending. The private inventory is in
+from production. Configuration cutover is complete; hosted qualification is still pending. The private inventory is in
 `artifacts/staging-migration-20261202/private/`; it is Git ignored and ACL restricted.
 The live GKE canary passed 12 admission/RBAC checks and exact policy verification;
 the new actor's UID-bound workload identity can obtain its intended read-only
@@ -58,7 +58,38 @@ write grant. Enable the staging environment for the approved operation and keep
 the repository fallback disabled; restore the environment flag afterward.
 
 The inventory found both retained staging applications idle and historical
-operations closed. Both applications remain preserved pending data disposition.
+operations closed. Their application workloads are stopped using normal
+termination grace. Both PostgreSQL dumps were restored and verified locally;
+the MinIO archives, recovery volumes, Secrets and workload/PVC metadata are
+preserved in the restricted packet. The old cluster remains the rollback copy.
+
+The implementation and security prerequisites reached main through
+[PR #306](https://github.com/valerypopoff/rivet2.0/pull/306) and
+[PR #307](https://github.com/valerypopoff/rivet2.0/pull/307).
+[PR #308](https://github.com/valerypopoff/rivet2.0/pull/308) fixes the confirmed
+cost-statistics browser teardown deadlock; the replacement main image run
+`46777556365` passed. [PR #309](https://github.com/valerypopoff/rivet2.0/pull/309)
+fixes the fresh-registry preparation failure. [PR #310](https://github.com/valerypopoff/rivet2.0/pull/310)
+keeps qualification admission scoped to the protected staging environment.
+All listed PR checks passed. Exact-source tooling publication `46789193556`
+stopped at a newly refreshed scan of npm's separately bundled tar. No operation
+was admitted. [PR #311](https://github.com/valerypopoff/rivet2.0/pull/311) removes
+that build-only package manager from the final actor and pins the compatible,
+unaffected tar version in the API/executor's retained npm/pnpm copies. Real
+archive-install and native-header checks and PR CI passed. The repair is merged;
+fresh main image run `46795339716` passed application, tooling, security, storage,
+browser and HA verification against the verified installed predecessor. The earlier push-triggered
+run `46794320173` was cancelled before promotion because its default publication
+head was ahead of running production. No production workload or publication
+pointer changed during that cancellation. The successful replacement published
+the validated security images; it did not deploy production.
+Local develop preserves its six unpublished feature commits, which are excluded
+from this security release.
+
+The successful main image build also advanced the shared production manifest
+reference as part of the separately approved security publication. It did not
+deploy production. Staging-only rehearsals must preserve that new reference;
+the original pre-security reference is not their expected baseline.
 
 One implementation simplification preserves production access unchanged:
 reuse `rivet-staging-coordinator@unstructured-448515.iam.gserviceaccount.com`.
@@ -68,7 +99,58 @@ bindings merely to move the CI identity's home project. New node and workload
 accounts still belong to `wartime-storyteller`. Shared release authentication
 already requires retaining the source project.
 
+### Hosted quota finding
+
+Run `46800031154` passed immutable-input admission and cloud preparation, then
+the actor could not be scheduled. GCP audit records identify the shared
+`SSD_TOTAL_GB` quota in `europe-central2`: 912 GB used against a 1,000 GB limit.
+The protected, long-lived actor needs a separate Autopilot node and another
+100 GB boot disk. Its eviction protection must not be removed to fit existing
+nodes. No operation registry or test namespace had been created at this point.
+
+The same audit also contains rejected production node scale-up attempts. Six
+production Pods remain ready and their templates are unchanged, but blocked
+scaling headroom is a production concern; this is not a completed isolation
+gate. New staging admissions were closed. The user subsequently authorized
+calculating and requesting a justified increase. The [quota calculation](staging-quota-sizing.md)
+found a 3,180 GB planning envelope, including the existing production scaling
+ceiling, permitted staging handoff and a stated replacement allowance. A
+3,200 GB request was accepted for review at 06:45 UTC on December 2 and its
+approval was independently verified through Compute Engine at 06:47 UTC.
+Allocated SSD capacity was then 912 GB, with all six production Pods ready and
+zero restarts. Resource requests, scaling limits and the $50 migration cap are
+unchanged. This removes the SSD blocker; it does not complete qualification or
+prove every other resource constraint. Staging admission remains disabled.
+Preserve the old staging rollback copy.
+
+The attempt failed at the existing ten-minute actor-readiness deadline. Its
+only Pod remained unscheduled, with no container startup, operation registry
+or test namespace. After verifying the completed GitHub run and its durable
+setup/actor identities, the operator deleted that exact Job with the existing
+UID/resource-version-checked cleanup helper. Job and Pod absence were verified.
+The source-owned setup closure then checked the unchanged healthy janitor,
+saved the closure evidence and released only the matching cloud-lock generation.
+The staging environment enable flag is false and its usual cost limit is
+restored. This is cleanup of an unarmed startup failure, **not** a passed hosted
+qualification or an independent interruption/recovery proof. Both remain open.
+
+Future quota checks must include Autopilot boot disks, the actor's distinct
+extended-duration node pool, node replacement overlap and production growth,
+as well as application PVCs. A successful CPU-capacity check or enough space
+for the first two staging nodes does not establish that combined headroom.
+
 ## Outcome and scope
+
+The next hosted attempt, `46827826080`, started its actor successfully after
+the quota repair, but failed before operation admission: the restricted actor
+could not read `default/kubernetes` for its existing API-Service identity
+check. The same missing grant would affect the janitor during cleanup. The
+shared bootstrap now generates a read-only Role for only that named Service,
+bound to both staging workers. Ten live GKE allow/deny checks passed, including
+denied Service listing, API-Service mutation, Secret reads and Pod creation in
+`default`. The focused package/isolation suite passed 77 tests with one expected
+skip. No test workload or namespace was created by the failed attempt; it
+does not count as the interruption/cleanup proof.
 
 Move the existing reusable GKE staging environment from `unstructured-448515`
 into `wartime-storyteller`, keeping **a dedicated staging cluster and VPC**.
@@ -91,6 +173,14 @@ still use `qualification_only=true` and cannot publish or deploy. See
 [the dependency compatibility notes](container-security.md#javascript-dependency-refresh-december-2-2026). Any IAM change affecting a production identity needs its own
 reviewed diff and verification before application. A successful staging run is
 not permission to change any of these resources.
+
+When security publication advances ahead of the intentionally unchanged running
+production release, subsequent image builds must use the existing
+`installed_predecessor_digest` input. Obtain that digest from the live Helm
+installation and compare its images with the immutable predecessor manifest.
+Keep publication freshness bound separately to the current registry head. Do
+not deploy production, alter lineage checks or treat the publication pointer
+as proof of what is installed just to make staging admission pass.
 
 ## Corrections from the first plan
 
@@ -630,10 +720,10 @@ claiming that separate clusters eliminate shared-project effects.
 - [x] Inspect current repository owners and live project/cluster/IAM metadata.
 - [x] Record the plan and distinguish configured state from unverified live state.
 - [x] Reassess preparation order, manifest publication, controller permissions and retained recovery assumptions.
-- [ ] Complete private resource/data/identity inventory and approve the migration budget.
-- [ ] Deliver early target validation, qualification-only mode and permission regressions through normal CI.
-- [ ] Provision and verify the isolated new foundation and permissions.
-- [ ] Preserve/verify staging data and establish fresh coordination identities.
+- [x] Complete private resource/data/identity inventory and approve the migration budget.
+- [x] Deliver early target validation, qualification-only mode and permission regressions through normal CI.
+- [x] Provision and verify the isolated new foundation and permissions.
+- [x] Preserve/verify staging data and establish fresh coordination identities.
 - [ ] Pass hosted qualification-only, cancellation/recovery and production/pointer unchanged checks.
 - [ ] Exercise rollback readiness and complete the subsequent ordinary staging cycle.
 - [ ] Retire only old staging-owned resources; retain shared release authentication.

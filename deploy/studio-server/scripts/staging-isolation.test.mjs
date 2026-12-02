@@ -20,6 +20,20 @@ test('shared staging grants Secrets and exec only through namespace bindings; po
     assert.ok(!role.rules.some((r) => r.resources.includes('secrets') || r.resources.includes('pods/exec')));
     assert.ok(!role.rules.some((r) => r.resources.includes('persistentvolumes') && r.verbs.includes('create')));
   }
+  const identityRole = objects.find((o) => o.kind === 'Role' && o.metadata.namespace === 'default');
+  assert.deepEqual(identityRole.rules, [
+    { apiGroups: [''], resources: ['services'], resourceNames: ['kubernetes'], verbs: ['get'] },
+  ]);
+  const identityBinding = objects.find((o) => o.kind === 'RoleBinding' && o.metadata.namespace === 'default');
+  assert.deepEqual(identityBinding.roleRef, {
+    apiGroup: 'rbac.authorization.k8s.io',
+    kind: 'Role',
+    name: identityRole.metadata.name,
+  });
+  assert.deepEqual(identityBinding.subjects, [
+    { kind: 'ServiceAccount', name: 'rivet-qualification-actor', namespace: settings.runnerNamespace },
+    { kind: 'ServiceAccount', name: 'rivet-qualification-janitor', namespace: settings.controlNamespace },
+  ]);
   const policies = stagingIsolationObjects(settings);
   const read = async (path) => {
     const policy = structuredClone(

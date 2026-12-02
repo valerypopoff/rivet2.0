@@ -12,6 +12,7 @@ import {
   sharedStaging,
   namespacedRules,
   stagingBootstrapRole,
+  stagingApiIdentityObjects,
   namespaceAccessBindings,
   actorRole,
   janitorRole,
@@ -186,8 +187,15 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
     objects.push(
       actor,
       bootstrap,
-      { apiVersion: 'v1', kind: 'ServiceAccount', metadata: { name: actorRole, namespace: settings.runnerNamespace,
-        annotations: { 'iam.gke.io/gcp-service-account': settings.sharedProjectAccess.actorServiceAccount } } },
+      {
+        apiVersion: 'v1',
+        kind: 'ServiceAccount',
+        metadata: {
+          name: actorRole,
+          namespace: settings.runnerNamespace,
+          annotations: { 'iam.gke.io/gcp-service-account': settings.sharedProjectAccess.actorServiceAccount },
+        },
+      },
       {
         apiVersion: 'rbac.authorization.k8s.io/v1',
         kind: 'ClusterRoleBinding',
@@ -196,6 +204,7 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
         subjects: [{ kind: 'ServiceAccount', name: actorRole, namespace: settings.runnerNamespace }],
       },
       ...stagingIsolationObjects(settings),
+      ...stagingApiIdentityObjects(settings),
       ...[settings.controlNamespace, settings.runnerNamespace, settings.gatewayNamespace].flatMap((target) =>
         namespaceAccessBindings(settings, target),
       ),

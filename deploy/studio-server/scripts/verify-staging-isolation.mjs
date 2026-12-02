@@ -47,6 +47,22 @@ apply(namespaceAccessBindings(settings, namespace, ns.metadata.uid));
 await verifyStagingIsolation(settings, async (resource) => JSON.parse(run(['get', '--raw', resource])));
 
 let checked = 0;
+const serviceUid = JSON.parse(run(['get', 'service', 'kubernetes', '-n', 'default', '-o', 'json'])).metadata.uid;
+for (const principal of [identity, `system:serviceaccount:${settings.controlNamespace}:rivet-qualification-janitor`]) {
+  const service = invoke(['get', 'service', 'kubernetes', '-n', 'default', '-o', 'json', '--as', principal]);
+  assert.equal(service.status, 0, service.stderr);
+  assert.equal(JSON.parse(service.stdout).metadata.uid, serviceUid);
+  checked++;
+  for (const [verb, resource] of [
+    ['list', 'services'],
+    ['patch', 'services/kubernetes'],
+    ['get', 'secrets'],
+  ]) {
+    const result = invoke(['auth', 'can-i', verb, resource, '-n', 'default', '--as', principal]);
+    assert.equal(result.stdout.trim(), 'no', `${principal}: unexpected ${verb} ${resource} access`);
+    checked++;
+  }
+}
 const probe = async (name, object, accepted, message) => {
   const until = Date.now() + 10000;
   let result;
