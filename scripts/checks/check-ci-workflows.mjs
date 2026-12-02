@@ -111,6 +111,16 @@ assert.equal(
 );
 assert.equal(automaticQualification.jobs.qualified.if, "${{ inputs.qualified_publication_run_id == '' }}");
 assert.equal(automaticQualification.jobs.built.steps[0].run, 'test "$GITHUB_REF" = refs/heads/main');
+assert.equal(automaticQualification.jobs.built.environment, 'rivet-managed-staging');
+assert.deepEqual(automaticQualification.jobs.built.permissions, {
+  actions: 'read',
+  contents: 'read',
+  packages: 'read',
+});
+assert.equal(
+  automaticQualification.jobs.built.env.RIVET_AUTOMATED_QUALIFICATION_ENABLED,
+  '${{ vars.RIVET_AUTOMATED_QUALIFICATION_ENABLED }}',
+);
 assert.equal(automaticQualification.jobs.qualified.environment, 'rivet-managed-staging');
 assert.equal(automaticQualification.jobs.qualified['runs-on'], 'ubuntu-latest');
 assert.equal(automaticQualification.jobs.qualified.permissions['id-token'], 'write');

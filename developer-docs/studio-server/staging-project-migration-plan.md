@@ -50,6 +50,13 @@ lock and created no actor or qualification namespace. All 90 hosted-preparation
 tests passed, and the corrected reader passed a read-only check against the
 actual empty GKE registry and a missing named ConfigMap.
 
+Both the immutable-input job and the actual staging job must use the protected
+`rivet-managed-staging` environment. Otherwise the first job resolves only the
+repository enable flag, forcing a repository-wide enablement even when staging
+is explicitly approved. The input job retains only read permissions and no OIDC
+write grant. Enable the staging environment for the approved operation and keep
+the repository fallback disabled; restore the environment flag afterward.
+
 The inventory found both retained staging applications idle and historical
 operations closed. Both applications remain preserved pending data disposition.
 
