@@ -48,13 +48,19 @@ function createGitHubActionsHandler({ requests = [] } = {}) {
     };
     let body;
     if (endpoint === '/repos/fixture/repo/actions/workflows/build.yml/runs') {
-      if (
-        url.searchParams.get('event') !== 'push' ||
-        url.searchParams.get('branch') !== 'develop' ||
-        url.searchParams.get('head_sha') !== sha
-      )
-        return res.writeHead(501).end('Unexpected workflow identity query.');
-      body = { workflow_runs: mode === 'empty' ? [] : [run] };
+      const filtered = ['event', 'branch', 'head_sha'].some((key) => url.searchParams.has(key));
+      body = {
+        workflow_runs:
+          filtered || mode === 'empty'
+            ? []
+            : [
+                { ...run, id: 999, event: 'pull_request' },
+                { ...run, id: 998, head_branch: 'main' },
+                { ...run, id: 997, head_sha: 'b'.repeat(40) },
+                { ...run, id: 996, head_repository: { id: 20, full_name: 'foreign/repo' } },
+                run,
+              ],
+      };
     } else if (endpoint === '/repos/fixture/repo/actions/runs/101') body = run;
     else if (endpoint === '/repos/fixture/repo/actions/runs/101/artifacts') {
       const artifact = {

@@ -32,6 +32,16 @@ Studio's existing manual/tagged cancellation policy is preserved. Repository
 contracts enforce both group expressions; release-operation concurrency and
 all test deadlines remain unchanged.
 
+The same investigation found a separate Actions indexing discrepancy: the
+filtered Build listing returned no result for a commit whose exact run was
+already present in the unfiltered workflow listing. The desktop evidence bridge
+now reads one bounded page without server-side filters and applies all existing
+commit, branch, push-event, repository and attempt checks locally. It still
+rejects changed producers and foreign artifacts. Its regression fixture returns
+an empty filtered list and newer wrong-commit, wrong-branch, PR and fork runs;
+only the exact owned Build can supply the frontend. The 20-minute overall bound
+and 60-second artifact-download bound are unchanged.
+
 ## Cost-statistics route cleanup: December 2, 2026
 
 Main image build `46772328809` completed every cost-statistics assertion, then

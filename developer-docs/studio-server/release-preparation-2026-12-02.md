@@ -183,3 +183,10 @@ and Rust audit policies (zero temporary Rust ignores). The exact pinned Linux
 Node image passed the package-manager probe as its non-root user, including
 npm staged downloads and installed-package diffs. These checks do not replace
 the pending final-image scans, staging certificate or production preflight.
+
+The earlier stable-desktop frontend step also timed out on an empty filtered
+Actions listing. A live comparison reproduced the missing filtered result for
+the newly pushed Build while its unfiltered workflow listing contained it.
+Desktop evidence discovery now uses the bounded unfiltered listing and retains
+all exact producer/artifact checks. This failure is separate from the accepted
+Apple Silicon limitation; a fresh stable release must use a successful Build.
