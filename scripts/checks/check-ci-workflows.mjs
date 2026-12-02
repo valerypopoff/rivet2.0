@@ -1134,13 +1134,11 @@ for (const service of ['api', 'executor', 'web', 'proxy', 'janitor', 'qualificat
       `${service}: patched OpenSSL must be installed in the runtime stage`,
     );
   }
-  if (service === 'janitor' || service === 'qualification') {
-    for (const dependency of ['busybox', 'busybox-binsh', 'ssl_client']) {
-      assert.ok(
-        runtime.includes(`'${dependency}>=1.37.0-r32'`),
-        `${service}: patched BusyBox packages must replace the pinned base versions`,
-      );
-    }
+  for (const dependency of ['busybox', 'busybox-binsh', 'ssl_client']) {
+    assert.ok(
+      runtime.includes(`'${dependency}>=1.37.0-r32'`),
+      `${service}: patched BusyBox packages must replace the pinned base versions`,
+    );
   }
 }
 const apiDependencies = createRequire(path.join(rootDir, 'packages/studio-server-api/package.json'));

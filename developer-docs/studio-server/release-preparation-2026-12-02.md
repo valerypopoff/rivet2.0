@@ -141,3 +141,20 @@ root style gate, immutable dependency installation, the focused documentation
 map type/lint checks, and the real Debug-node documentation-link browser case.
 Shared event, registry and host-policy changes require complete consumer-suite
 coverage; testing only the directly edited owner misses these integrations.
+
+## Main rollout follow-up
+
+PR #316 merged the prepared batch into main as `baf6183ef`. Production remained
+on the older installed manifest while the registry publication pointer had
+advanced during the staging migration. The automatic image run was superseded
+by `46925286260`, explicitly selecting the freshly observed installed manifest
+as predecessor while retaining the separate publication-head freshness check.
+Future operators should make that observation and set the documented temporary
+predecessor pin before merging when publication is ahead of deployment.
+
+That run's proxy scan found CVE-2026-140044 in BusyBox `r31` on both architectures.
+The earlier tooling fix had omitted application runtime stages. The
+[application image correction](container-security.md#application-busybox-floor-december-2-2026)
+now covers API, executor, web and proxy with the same fixed package floor as
+qualification and janitor. This does not waive scans or other release gates.
+The corrected build and staging-to-production qualification remain pending.
