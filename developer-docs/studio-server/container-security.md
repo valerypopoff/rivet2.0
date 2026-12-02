@@ -5,6 +5,23 @@ those audits does not certify NGINX, Alpine libraries or binaries copied into a
 container. Build Images now requires `scan-images` before promotion, alongside
 the existing functional, migration and HA gates. Scanning does not deploy anything.
 
+## Qualification BusyBox floor: December 2, 2026
+
+Tooling publication `46856766122` failed its fresh scan on CVE-2026-140044:
+the pinned Node/Alpine base contains `busybox`, `busybox-binsh` and `ssl_client`
+at `1.37.0-r31`. Installing unrelated APK packages does not upgrade these
+already installed copies. Both qualification runtime stages now explicitly
+require `>=1.37.0-r32`, also invalidating their cached APK layers. A disposable
+container using the exact pinned base upgraded all three packages to `r32` and
+retained working shell and Node startup. The complete janitor image also passed
+the real bundled idle-pass probe as its non-root runtime user. Repository policy checks retain these
+floors; final actor and janitor scans remain required. This tooling-only repair
+does not change application images or authorize a production deployment.
+The application-reuse classifier explicitly treats this independent janitor
+Dockerfile as tooling, like the qualification actor. Both still need their own
+fresh scans and exact-source publication. Application Dockerfiles, shared
+runtime dependencies and the embedded autoscaler remain rebuild-required inputs.
+
 ## OpenSSL image floors and janitor WebSocket pin: December 2, 2026
 
 The first migration build's fresh proxy scan found CVE-2026-124709 in

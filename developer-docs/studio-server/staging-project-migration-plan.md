@@ -157,10 +157,11 @@ API-Service grant. Its main Build `46832332238` and tooling-only publication
 `46832398586` passed. The existing source validator confirmed that the new
 tooling uses unchanged application inputs from successful Build Images
 `46795339716`; no additional application rebuild or production rollout was
-needed. Independent-cleanup drill `46830163379` has one acknowledged stopped
-prepare worker and retains its original `2026-12-02T09:11:19.117Z` expiry.
-Further admissions are closed while this deliberate interruption is unsettled.
-It remains an incomplete recovery test, not a successful qualification.
+needed. Independent-cleanup drill `46830163379` had one acknowledged stopped
+prepare worker and kept its original `2026-12-02T09:11:19.117Z` expiry.
+The failed run is now closed with operator-assisted cleanup: all 52 recorded
+resources are independently absent and its exact cloud lock was released.
+Further admissions remain closed. This is not a passed automatic recovery test.
 
 At that unchanged expiry the independent janitor stopped the original actor,
 then a second missing read permission blocked namespace verification: its
@@ -172,8 +173,7 @@ After those reads were repaired, the same exercise exposed a dropped return
 value in the janitor's wait helper: it observed the inventory but returned
 `undefined` to settlement. The correction preserves the original polling,
 shutdown and deadline behavior and adds an expired-namespace regression through
-the actual helper. The operation remains failed and locked until its cleanup
-has been independently verified.
+the actual helper. The original operation remains recorded as failed.
 When GKE retired the already-drained actor node during provider garbage
 collection, repeated takeover checks also lost the earlier process-exit proof.
 That proof is now recorded only after the existing before/after Ready-node
@@ -185,6 +185,15 @@ recreates bindings in an acknowledged deleting namespace. Once the exact
 namespace is absent, its recorded namespaced objects are necessarily absent;
 cluster volumes and cloud resources still require separate absence checks.
 This avoids depending on permissions which namespace deletion itself removes.
+
+[PR #313](https://github.com/valerypopoff/rivet2.0/pull/313) delivered these
+cleanup repairs; all 17 PR checks and main Build `46856738992` passed. The
+tooling-only publication `46856766122` then stopped at a newly reported BusyBox
+package vulnerability in its pinned base. The focused
+[package-floor repair](container-security.md#qualification-busybox-floor-december-2-2026)
+preserves the existing image scans and reuses the verified application build.
+Automatic cleanup and ordinary hosted qualification must still pass with the
+new tooling before old staging is retired.
 
 Both old application archives now have a second, checksum-verified private
 cloud copy in the original evidence bucket. No expiry policy was added. Keep

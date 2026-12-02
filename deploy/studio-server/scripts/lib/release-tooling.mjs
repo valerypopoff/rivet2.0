@@ -31,6 +31,8 @@ export function isToolingOnlyPath(file) {
       'security/rust-audit-exceptions.json',
       'scripts/build-and-publish-qualification-images.mjs',
       'scripts/qualification-image-publication.mjs',
+      // A separately built/scanned cleanup image, never an application input.
+      'deploy/studio-server/images/janitor/Dockerfile',
     ].includes(file)
   );
 }
