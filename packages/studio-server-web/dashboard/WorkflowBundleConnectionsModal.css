@@ -11,6 +11,12 @@
   overflow: auto;
   min-height: 0;
   padding: 12px;
+  cursor: grab;
+}
+.connections-scroll.is-panning,
+.connections-scroll.is-panning * {
+  cursor: grabbing;
+  user-select: none;
 }
 .connections-surface {
   position: relative;

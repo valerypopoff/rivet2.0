@@ -9,15 +9,29 @@
   --studio-modal-description-line-height: 1.5;
 }
 
-/* Popovers, responsive drawers and edge-resizable output are not fixed-width modals.
+/* Popovers, responsive drawers, connection maps and edge-resizable output are not fixed-width modals.
    Only Atlaskit's marked positioner shares the dialog dimensions: a custom
    dialog's parent may instead be its full-viewport backdrop. */
-[role='dialog'][aria-modal='true']:not(.run-activity-drawer):not(:has(.fullscreen-modal-resize-handle)),
-div:has(> [role='dialog'][aria-modal='true'][data-modal-stack]):not(:has(.fullscreen-modal-resize-handle)) {
+[role='dialog'][aria-modal='true']:not(.run-activity-drawer):not(
+    :has(.fullscreen-modal-resize-handle, .bundle-connections)
+  ),
+div:has(> [role='dialog'][aria-modal='true'][data-modal-stack]):not(
+    :has(.fullscreen-modal-resize-handle, .bundle-connections)
+  ) {
   box-sizing: border-box;
   width: min(var(--studio-modal-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
   min-width: min(var(--studio-modal-min-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
   max-width: min(var(--studio-modal-max-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
+}
+
+/* Connection maps may grow beyond the ordinary width, but keep the same screen
+   gutters. Oversized diagrams scroll inside the capped dialog. */
+[data-testid='bundle-project-connections-modal'],
+div:has(> [data-testid='bundle-project-connections-modal'][data-modal-stack]) {
+  box-sizing: border-box;
+  width: fit-content !important;
+  min-width: min(var(--studio-modal-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
+  max-width: calc(100vw - 2 * var(--studio-modal-gutter)) !important;
 }
 
 /* Atlaskit's immediate positioner otherwise keeps its own desktop max-width

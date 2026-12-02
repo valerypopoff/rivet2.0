@@ -1,0 +1,22 @@
+# For the cert-manager chart, not the Rivet application chart.
+# Explicit requests avoid Autopilot's 500m CPU / 2Gi RAM defaults per Pod.
+# Leave CPU/RAM limits unset so certificate issuance can use available capacity.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+    ephemeral-storage: 1Gi
+
+cainjector:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+      ephemeral-storage: 1Gi
+
+webhook:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+      ephemeral-storage: 1Gi

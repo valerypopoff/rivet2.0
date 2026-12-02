@@ -446,8 +446,10 @@ export function createExecutorSessionRuntime(options: {
     let socket: WebSocket;
     const resumableTarget = isResumableTarget(nextTarget);
     try {
+      const connectionUrl = new URL(nextTarget.url);
+      connectionUrl.searchParams.set('rootRunCompletion', '1');
       socket = new WebSocket(
-        nextTarget.url,
+        connectionUrl.toString(),
         resumableTarget
           ? [
               ...(resumeProtocol ? [`rivet-session-v${resumeProtocol}`] : ['rivet-session-v2', 'rivet-session-v1']),

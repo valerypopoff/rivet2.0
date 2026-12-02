@@ -429,6 +429,64 @@ test('nested selection replaces the replay turn instead of interleaving two view
   assert.equal(adapter.runs.selected, replacement);
 });
 
+for (const transition of ['reset', 'select', 'unchanged'] as const) {
+  test(`settled timing delivery respects a synchronous ${transition} during lifecycle delivery`, () => {
+    const delivered: string[] = [];
+    let replacement = '';
+    let transitioned = false;
+    const adapter = new ManagedLatestSession({
+      eligible: () => true,
+      notify() {},
+      warn() {},
+      canSend: () => true,
+      send: () => true,
+      deliver(event) {
+        delivered.push(`${event.rivetScope.rootRunId}:${event.message}`);
+        if (event.message !== 'latest-settled' || transitioned) return;
+        transitioned = true;
+        if (transition === 'reset') adapter.reset();
+        if (transition === 'select') adapter.select(replacement);
+      },
+    });
+    adapter.ready = true;
+    adapter.channel = '00123';
+    adapter.runs = new LatestDebuggerRuns(() => true);
+    const start = frame('a');
+    const first = adapter.runs.receive(start, JSON.stringify(start))!;
+    const done = frame('a', 'done');
+    adapter.runs.receive(done, JSON.stringify(done));
+    const second = frame('b');
+    replacement = adapter.runs.receive(second, JSON.stringify(second))!.key;
+    adapter.runs.select(first.key);
+    const settled = {
+      ...frame('a', 'latest-settled'),
+      data: {
+        rootRunCompletion: {
+          execution: { rootRunId: 'a', projectId: 'project', graphRunId: 'a', graphId: 'graph' },
+          status: 'succeeded',
+          durationMs: 25,
+        },
+      },
+    };
+    assert.doesNotThrow(() =>
+      adapter.receive(settled.message, settled.data, settled.rivetScope, JSON.stringify(settled)),
+    );
+    assert.deepEqual(
+      delivered,
+      transition === 'reset'
+        ? ['a:latest-settled']
+        : transition === 'select'
+          ? ['a:latest-settled', 'b:start']
+          : ['a:latest-settled', 'a:rootRunCompleted'],
+    );
+    if (transition === 'select') {
+      delivered.length = 0;
+      adapter.select(first.key);
+      assert.deepEqual(delivered, ['a:start', 'a:done', 'a:latest-settled', 'a:rootRunCompleted']);
+    }
+  });
+}
+
 test('unsupported events in another retained root do not invalidate the selected prompt', () => {
   const adapter = new ManagedLatestSession({
     eligible: () => true,

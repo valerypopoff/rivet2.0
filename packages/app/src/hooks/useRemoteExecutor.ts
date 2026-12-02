@@ -485,6 +485,9 @@ export function useRemoteExecutor() {
           eventDispatcher.done(data);
         }
         break;
+      case 'rootRunCompleted':
+        if (sourceDisplayAllowed) eventDispatcher.rootRunCompleted(data);
+        break;
       case 'graphOutputsReady':
         emitRemoteResponseTrace(responseTraceByRequestIdRef.current, requestId, data, true);
         if (shouldDispatchExecutionEvent) {

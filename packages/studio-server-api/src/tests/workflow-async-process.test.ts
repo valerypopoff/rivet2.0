@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { startAsyncWorkflowProcess, withAsyncDeadline } from './helpers/workflow-async-process.js';
 import { listenTestServer } from './helpers/http-server-harness.js';
+import { EXECUTION_WORKER_WAIT_MS } from '../hosted-execution/supervisor.js';
 
 test('workflow fixture exits when its owner disconnects before readiness', { timeout: 60_000 }, async () => {
   const temporaryDirectory = await fs.realpath(os.tmpdir());
@@ -101,7 +102,8 @@ test(
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(tail.baseUrl),
-          signal: AbortSignal.timeout(5000),
+          // A resized pool may prepare a cold worker within the existing runtime budget.
+          signal: AbortSignal.timeout(EXECUTION_WORKER_WAIT_MS),
         });
       assert.equal((await run()).status, 200);
       await withAsyncDeadline(entered, 'accepted tail');
@@ -288,7 +290,7 @@ test(
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify(value),
-              signal: AbortSignal.timeout(5_000),
+              signal: AbortSignal.timeout(EXECUTION_WORKER_WAIT_MS),
             });
             assert.equal(res.status, 200);
             return await res.json();

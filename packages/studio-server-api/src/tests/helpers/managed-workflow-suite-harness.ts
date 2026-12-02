@@ -8,7 +8,6 @@ import {
 } from '../../app-settings/settings-repository.js';
 import type { DeploymentStorageRuntimeSettings } from '../../deployment-storage-settings.js';
 import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
-import { startManagedHistoryStorage } from './managed-history-storage.js';
 import { createReviewedBackendPublicationFixtures } from './reviewed-publication.js';
 import { seedDeploymentStorageSettings } from './seed-deployment-storage.js';
 import { createWorkflowTestRoots } from './workflow-fixtures.js';
@@ -33,7 +32,9 @@ export async function createManagedWorkflowSuiteHarness(external?: DeploymentSto
   };
   const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
-  let owned: Awaited<ReturnType<typeof startManagedHistoryStorage>> | undefined;
+  let owned:
+    | Awaited<ReturnType<(typeof import('./managed-history-storage.js'))['startManagedHistoryStorage']>>
+    | undefined;
   const workflowStorageBackend = createReviewedBackendPublicationFixtures(
     await import('../../routes/workflows/storage-backend.js'),
   );
@@ -46,7 +47,7 @@ export async function createManagedWorkflowSuiteHarness(external?: DeploymentSto
   let initialization: Promise<void> | undefined;
   async function initialize() {
     return (initialization ??= (async () => {
-      if (!external) owned = await startManagedHistoryStorage();
+      if (!external) owned = await (await import('./managed-history-storage.js')).startManagedHistoryStorage();
       const settings =
         external ??
         ({

@@ -1,4 +1,5 @@
 import { GraphInvocationState, GraphSharedExecutionState } from './GraphExecutionState.js';
+import { getGraphOutputStatus, type GraphRunStatus, type RootRunCompletion } from './GraphRunOutcome.js';
 import type { RunCostLedger, RunCostSnapshot } from './RunCostLedger.js';
 import { resolveChildInvocationOwnership } from './ChildInvocationOwnership.js';
 import {
@@ -216,6 +217,8 @@ function createGraphOutputsOverlay(parent: GraphOutputs): { view: GraphOutputs; 
 export type NodeResultOrigin = 'executed' | 'preloaded' | 'frozen' | 'editor-cache' | 'unknown';
 
 export type ProcessEvents = {
+  /** Root execution and cleanup settled. Observer failures cannot change its result. */
+  rootRunCompleted: RootRunCompletion;
   /** Called when processing has started. */
   start: WithExecution<{
     project: Project;
@@ -743,6 +746,8 @@ export class GraphProcessor {
   #managedAsyncBranches: ManagedAsyncBranches | undefined;
   #managedAsyncBranchFailures: SchedulerBoundaryFailure[] = [];
   #runCompletionPromise: Promise<GraphOutputs> | undefined;
+  #rootRunStartedAt: number | undefined;
+  #rootRunCompletion: RootRunCompletion | undefined;
 
   #nodesNotInCycle: ChartNode[] = undefined!;
   #executionGraphNodes: ChartNode[] = undefined!;
@@ -751,6 +756,10 @@ export class GraphProcessor {
 
   get isRunning() {
     return this.#lifecycle.isRunning;
+  }
+
+  getRootRunCompletion(): RootRunCompletion | undefined {
+    return this.#rootRunCompletion;
   }
 
   /** Waits for the current run's full lifecycle, including managed async branches. */
@@ -1400,6 +1409,7 @@ export class GraphProcessor {
     let outputsWerePublishedEarly = false;
 
     const completionPromise = (async () => {
+      let rootStatus: GraphRunStatus = 'failed';
       try {
         try {
           this.#profileRuntimeSync('initializeGraphRun', () =>
@@ -1482,6 +1492,8 @@ export class GraphProcessor {
         await this.#drainSchedulerBoundaries();
 
         await this.#profileRuntimeAsync('throwIfGraphErrored', () => this.#throwIfGraphErrored());
+        // Graph outputs are authoritative before lifecycle/reporting listeners run.
+        rootStatus = getGraphOutputStatus(this.#run.graphOutputs);
         return await this.#profileRuntimeAsync('finalizeGraphRun', () => this.#finalizeGraphRun());
       } finally {
         try {
@@ -1490,10 +1502,22 @@ export class GraphProcessor {
           } finally {
             await this.#drainSchedulerBoundaries();
           }
+        } catch (error) {
+          rootStatus = 'failed';
+          throw error;
         } finally {
           this.#graphOutputPartialListener = undefined;
           this.#lifecycle.complete();
           this.#cleanupTokenizerErrorListener();
+          if (!this.#isSubProcessor) {
+            this.#rootRunCompletion = Object.freeze({
+              execution: Object.freeze(this.#buildExecutionMetadata()),
+              status: rootStatus,
+              durationMs:
+                this.#rootRunStartedAt === undefined ? null : Math.max(0, performance.now() - this.#rootRunStartedAt),
+            });
+            emitDetached(this.#emitter, 'rootRunCompleted', this.#rootRunCompletion);
+          }
           await this.#profileRuntimeAsync('emitFinish', () => this.#emitFinishIfNeeded());
         }
       }
@@ -1571,6 +1595,11 @@ export class GraphProcessor {
   }
 
   #initializeExecutionIdentity(): void {
+    if (!this.#isSubProcessor) {
+      // Both execution and replay replace the previous invocation's evidence.
+      this.#rootRunStartedAt = undefined;
+      this.#rootRunCompletion = undefined;
+    }
     if (this.#executionIdentityOverride) {
       this.#run.rootRunId = this.#executionIdentityOverride.rootRunId;
       this.#run.graphRunId = this.#executionIdentityOverride.graphRunId;
@@ -1609,6 +1638,9 @@ export class GraphProcessor {
     const isCurrentInvocation = () => this.#run.rootRunId === rootRunId && this.#run.graphRunId === graphRunId;
     this.#run.nodeProcessContextBase = {
       ...this.#run.context,
+      ...(this.#run.context.workflowEventSink
+        ? { workflowEventRootProjectId: this.getRootProcessor().#project.metadata.id }
+        : {}),
       getRunCostBreakdown: () => costLedger.breakdown(),
       abortGraph: (error) => {
         void (this.#abortOwnerOverride ?? this).abort(error === undefined, error);
@@ -1736,6 +1768,7 @@ export class GraphProcessor {
     }
 
     if (!this.#isSubProcessor) {
+      this.#rootRunStartedAt = performance.now();
       await this.#emitter.emit(
         'start',
         this.#withExecution({

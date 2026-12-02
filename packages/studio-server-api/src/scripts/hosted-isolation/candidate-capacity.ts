@@ -134,6 +134,7 @@ try {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: 'Bearer owned-capacity-screen',
           ...(scope === 'control' ? { 'x-rivet-proxy-auth': getExpectedProxyAuthToken() } : {}),
         },
         body: JSON.stringify({ marker, release }),

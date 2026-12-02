@@ -97,18 +97,24 @@ Keep Project connections limited to the map, scoped warnings and inspection
 status. It does not show **Reference details** or **Check again**. Detailed
 project/graph/node diagnostics and explicit rechecking remain in Project relationships.
 
-Project connections warnings count unverified sources separately within the
-bundle, among its connected external projects (including unavailable targets),
-and elsewhere in the library. The last group warns about potentially unknown
-incoming connections without labeling the selected bundle's references broken.
-Classification uses the current displayed connections after recovery overlays;
-it does not change recovery scope, coverage requirements or the diagnostic data.
-The warning refinement passed all 12 connection-map unit tests, the publication
-TypeScript check and both headless Project connections journeys on 30 November
-2026. The recovery journey checks warning reclassification after a discovered
-incoming connection, bundle-local failure, cached facts, automatic inspection and
-cancellation. It also verifies that the removed controls stay absent. The shared
-diagnostics component retains both controls by default for Project relationships.
+Project connections follows outgoing Saved latest references from every bundle
+member, including recursive dependencies, and excludes incoming-only consumers.
+Warnings count unverified members and reachable external dependencies (including
+unavailable targets). Classification uses the displayed graph after recovery
+overlays. The automatic request is needed only when those dependencies have
+missing or incomplete metadata; an unrelated incomplete consumer does not trigger
+it. Returned incoming-only facts cannot expand the map. The existing bounded
+server inspection scope, strict coverage rules and diagnostic data are unchanged.
+ID-only recovery results preserve known name/path hints for missing targets while
+preferring current catalog metadata for existing projects. Preserved hints never
+make an unavailable project openable or promote reference coverage.
+
+The 1 December 2026 dependency-scope correction replaces the earlier full-neighborhood
+selection and incoming-source warning. Its browser regression covers unrelated
+incomplete consumers, recovered direct facts, metadata refresh failure, cached
+facts, automatic inspection and cancellation. It also verifies that the removed
+controls stay absent. The shared diagnostics component retains both controls by
+default for Project relationships.
 
 Apply the same lifetime rules to the **Project relationships** modal. Its
 **References** view concerns the selected project's Saved latest revision. Its

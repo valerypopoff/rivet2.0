@@ -1,5 +1,5 @@
 import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
 import ELK, { type ELK as LayoutEngine } from 'elkjs/lib/elk-api';
 import layoutWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import type {
@@ -45,11 +45,16 @@ export function WorkflowBundleConnectionsModal({
 }) {
   const references = useWorkflowPublicationReferences();
   const saved = references?.savedReferencesByProject ?? EMPTY_REFERENCES;
+  // Recovery eligibility uses canonical dependencies; recovered facts stay advisory.
+  const savedGraph = useMemo(
+    () => buildBundleProjectConnections(bundleId, bundle ? projects : [], saved),
+    [bundleId, bundle, projects, saved],
+  );
   const recovery = useWorkflowReferenceRecovery({
     scope: bundle ? { kind: 'bundle', bundleId } : undefined,
     overview: references?.overview,
     checking: references?.checking ?? true,
-    needed: projects.some((project) => !saved.get(project.projectMetadataId ?? project.id)?.complete),
+    needed: savedGraph.unverifiedProjects.bundle > 0 || savedGraph.unverifiedProjects.connected > 0,
     projects,
     cache: references?.recoveryCache ?? EMPTY_RECOVERY_CACHE,
     refresh: references?.refresh ?? NO_REFRESH,
@@ -59,12 +64,13 @@ export function WorkflowBundleConnectionsModal({
     finishClose();
   };
   const recovered = useMemo(
-    () => overlayRecoveredReferences(saved, recovery.sources, projects),
+    () => (recovery.sources.length ? overlayRecoveredReferences(saved, recovery.sources, projects) : saved),
     [saved, recovery.sources, projects],
   );
   const graph = useMemo(
-    () => buildBundleProjectConnections(bundleId, bundle ? projects : [], recovered),
-    [bundleId, bundle, projects, recovered],
+    () =>
+      recovered === saved ? savedGraph : buildBundleProjectConnections(bundleId, bundle ? projects : [], recovered),
+    [bundleId, bundle, projects, recovered, saved, savedGraph],
   );
   const unverified = graph.unverifiedProjects;
   const [arrangement, setArrangement] = useState<{
@@ -75,9 +81,18 @@ export function WorkflowBundleConnectionsModal({
   const [retry, setRetry] = useState(0);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [panning, setPanning] = useState(false);
+  const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const openingProject = useRef(false);
   const shell = useRef<HTMLDivElement>(null);
   const arrowId = useId().replace(/:/g, '');
+  const stopPanning = (event: PointerEvent<HTMLDivElement>) => {
+    if (pan.current?.pointerId !== event.pointerId) return;
+    pan.current = null;
+    setPanning(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
+  };
   useEffect(() => {
     if (!graph.nodes.length) return;
     let current = true;
@@ -127,6 +142,11 @@ export function WorkflowBundleConnectionsModal({
     };
   }, [graph, retry]);
   const layout = arrangement?.graph === graph ? arrangement.layout : undefined;
+  useEffect(() => {
+    // A redraw removes the captured element before React can receive lostpointercapture.
+    pan.current = null;
+    setPanning(false);
+  }, [layout]);
   const failed = arrangement?.graph === graph && arrangement.error;
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   const activeId = byId.has(focusedId ?? '') ? focusedId : byId.has(hoveredId ?? '') ? hoveredId : null;
@@ -187,7 +207,43 @@ export function WorkflowBundleConnectionsModal({
               Arranging project connections…
             </p>
           ) : (
-            <div className="connections-scroll" aria-label="Project connections map" role="group">
+            <div
+              className={`connections-scroll${panning ? ' is-panning' : ''}`}
+              aria-label="Project connections map"
+              role="group"
+              onPointerDown={(event) => {
+                if (
+                  event.pointerType !== 'mouse' ||
+                  event.button !== 0 ||
+                  (event.target instanceof Element && event.target.closest('button'))
+                )
+                  return;
+                const scroll = event.currentTarget;
+                pan.current = {
+                  pointerId: event.pointerId,
+                  x: event.clientX,
+                  y: event.clientY,
+                  left: scroll.scrollLeft,
+                  top: scroll.scrollTop,
+                };
+                scroll.setPointerCapture(event.pointerId);
+                setPanning(true);
+                event.preventDefault();
+              }}
+              onPointerMove={(event) => {
+                const start = pan.current;
+                if (!start || start.pointerId !== event.pointerId) return;
+                if (!(event.buttons & 1)) {
+                  stopPanning(event);
+                  return;
+                }
+                event.currentTarget.scrollLeft = start.left + start.x - event.clientX;
+                event.currentTarget.scrollTop = start.top + start.y - event.clientY;
+              }}
+              onPointerUp={stopPanning}
+              onPointerCancel={stopPanning}
+              onLostPointerCapture={stopPanning}
+            >
               <div className="connections-surface" style={{ width: layout.width, height: layout.height }}>
                 <svg width={layout.width} height={layout.height} aria-hidden="true" className="connections-lines">
                   <defs>
@@ -291,7 +347,7 @@ export function WorkflowBundleConnectionsModal({
               </div>
             </div>
           )}
-          {bundle && (unverified.bundle > 0 || unverified.connected > 0 || unverified.elsewhere > 0) && (
+          {bundle && (unverified.bundle > 0 || unverified.connected > 0) && (
             <>
               {unverified.bundle > 0 && (
                 <p role="status" className="connections-notice">
@@ -304,12 +360,6 @@ export function WorkflowBundleConnectionsModal({
                   References in {unverified.connected} connected external{' '}
                   {unverified.connected === 1 ? 'project' : 'projects'} could not be fully checked. Connections may be
                   missing.
-                </p>
-              )}
-              {unverified.elsewhere > 0 && (
-                <p role="status" className="connections-notice">
-                  {unverified.elsewhere} other {unverified.elsewhere === 1 ? 'project' : 'projects'} could not be fully
-                  checked for incoming connections to this bundle.
                 </p>
               )}
               <WorkflowReferenceDiagnostics

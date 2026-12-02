@@ -436,9 +436,11 @@ export async function createWebAppProcessorOptions(
   },
 ): Promise<RivetWebAppProcessorOptions> {
   const runtime = await createServingRuntimeOptions({
+    workflowEventSource: 'web-app-action',
     abortSignal: options?.abortSignal,
     datasetProvider: executionProject.datasetProvider,
     projectPath: executionProject.projectVirtualPath,
+    definitionKey: executionProject.revisionKey,
     telemetry: codeRunnerTelemetry,
     correlationId: options?.llmProfileHealthExecutionCorrelationId,
     remoteDebugger: getLatestRemoteDebuggerForExecution(options),

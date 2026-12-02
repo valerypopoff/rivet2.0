@@ -66,9 +66,7 @@ async function installConnectionTree(page: Page, projects: WorkflowProjectItem[]
   );
 }
 
-test('bundle project connections shows the full neighborhood and opens a selected project', async ({
-  page,
-}, testInfo) => {
+test('bundle project connections shows only dependencies and opens a selected project', async ({ page }, testInfo) => {
   const projects = [
     project('root', '01 Orchestrator', 'published', true),
     project('story', '02 Story Beat Generation', 'unpublished', true),
@@ -79,6 +77,9 @@ test('bundle project connections shows the full neighborhood and opens a selecte
     project('integrations', '07 Integrations and Pregeneration', 'unpublished', true),
     project('ai', '_DecisionAiProfilesChain', 'unpublished_changes'),
     project('llm', '_LLMProfilesChain with a long project name', 'unpublished'),
+    project('consumer', 'Unrelated consumer', 'unpublished'),
+    project('consumer-dependency', 'Consumers own dependency', 'unpublished'),
+    project('incoming', 'Incoming bundle consumer', 'unpublished'),
     project('unrelated', 'Unrelated project', 'unpublished'),
   ];
   const llm = projects.find((item) => item.id === 'llm')!;
@@ -91,16 +92,26 @@ test('bundle project connections shows the full neighborhood and opens a selecte
     config: ['integrations'],
     integrations: ['config'],
   };
+  const unrelatedTargets: Record<string, string[]> = {
+    consumer: ['llm', 'consumer-dependency'],
+    incoming: ['root'],
+  };
   const trackers = createProjectSettingsRouteTrackers();
   await installProjectSettingsRoutes(page, projects, trackers);
   await installConnectionTree(page, projects);
   let reads = 0;
+  let recoveryReads = 0;
+  await page.route('**/api/workflows/projects/reference-recovery', (route) => {
+    recoveryReads++;
+    return route.fulfill({ status: 503, json: { error: 'Unexpected inspection of unrelated projects' } });
+  });
   await page.route('**/api/workflows/projects/reference-overview', (route) => {
     reads++;
     return route.fulfill({
       json: {
         complete: true,
         publicationsComplete: true,
+        referenceRecovery: { protocol: 1, available: true },
         bundles: [{ bundleId: 'pipeline', count: 2, complete: true }],
         endpoints: projects
           .filter((item) => item.settings.status !== 'unpublished')
@@ -108,8 +119,8 @@ test('bundle project connections shows the full neighborhood and opens a selecte
         savedProjects: projects.map((item) => ({
           projectId: item.id,
           revisionId: item.revisionId,
-          complete: true,
-          projects: (targets[item.id] ?? []).map((id) => ({
+          complete: item.id !== 'consumer',
+          projects: (targets[item.id] ?? unrelatedTargets[item.id] ?? []).map((id) => ({
             projectId: id,
             name: projects.find((candidate) => candidate.id === id)?.name ?? 'Missing dependency',
             relativePath: projects.find((candidate) => candidate.id === id)?.relativePath ?? null,
@@ -164,6 +175,7 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   const external = map.getByRole('region', { name: 'External projects', exact: true });
   await expect(members.getByRole('button')).toHaveCount(7);
   await expect(external.getByRole('button')).toHaveCount(2);
+  await expect(modal).toHaveCSS('width', '960px');
   const cardWidths = await map
     .locator('.connection-card')
     .evaluateAll((cards) =>
@@ -193,6 +205,10 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   await expect.poll(() => page.workers().filter((worker) => worker.url().includes('elk-worker')).length).toBe(1);
   const initialReads = reads;
   await expect(map.getByRole('button', { name: 'Open project Unrelated project', exact: true })).toHaveCount(0);
+  for (const id of ['consumer', 'consumer-dependency', 'incoming'])
+    await expect(map.locator(`[data-project-node="${id}"]`)).toHaveCount(0);
+  await expect(modal.locator('.connections-notice')).toHaveCount(0);
+  expect(recoveryReads).toBe(0, 'Incomplete incoming consumers do not trigger dependency inspection.');
   await expect(members.locator('[data-project-node="root"]')).toContainText('Published');
   await expect(members.locator('[data-project-node="story"]')).toContainText('Unpublished');
   await expect(external.locator('[data-project-node="ai"]')).toContainText('Unpublished changes');
@@ -255,6 +271,22 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   expect(reads).toBe(initialReads, 'Opening the map reuses the accepted overview.');
   const scroll = modal.locator('.connections-scroll');
   expect(await scroll.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  const verticalPan = await scroll.evaluate((element) => {
+    element.scrollTop = 0;
+    const bounds = element.getBoundingClientRect();
+    const point = { x: bounds.left + 20, y: bounds.top + 90 };
+    const target = document.elementFromPoint(point.x, point.y);
+    if (!target || !element.contains(target) || target.closest('button')) throw new Error('Expected empty map space');
+    return point;
+  });
+  await page.mouse.move(verticalPan.x, verticalPan.y);
+  await page.mouse.down();
+  await expect(scroll).toHaveClass(/is-panning/);
+  await page.mouse.move(verticalPan.x, verticalPan.y - 60, { steps: 5 });
+  await page.mouse.up();
+  await expect(scroll).not.toHaveClass(/is-panning/);
+  await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeCloseTo(60, 0);
+  await expect(modal).toBeVisible();
   const openLlm = external.getByRole('button', {
     name: `Open project ${llm.name}`,
     exact: true,
@@ -280,6 +312,99 @@ test('bundle project connections shows the full neighborhood and opens a selecte
   );
 });
 
+test('wide connection maps grow the modal within the viewport and retain scrolling when capped', async ({
+  page,
+}, testInfo) => {
+  const projects = [
+    project('root', 'Root', 'unpublished', true),
+    ...Array.from({ length: 8 }, (_, i) => project(`worker-${i}`, `Worker ${i + 1}`, 'unpublished', true)),
+  ];
+  await installProjectSettingsRoutes(page, projects, createProjectSettingsRouteTrackers());
+  await installConnectionTree(page, projects);
+  await page.route('**/api/workflows/projects/reference-overview', (route) =>
+    route.fulfill({
+      json: {
+        complete: true,
+        publicationsComplete: true,
+        endpoints: [],
+        bundles: [],
+        savedProjects: projects.map((p) => ({
+          projectId: p.id,
+          revisionId: p.revisionId,
+          complete: true,
+          projects:
+            p.id === 'root'
+              ? projects.slice(1).map((target) => ({
+                  projectId: target.id,
+                  name: target.name,
+                  relativePath: target.relativePath,
+                }))
+              : [],
+        })),
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await authenticateIfNeeded(page);
+  await waitForDashboardReady(page);
+  await page.getByRole('button', { name: 'Expand Pipeline bundle', exact: true }).click({ button: 'right' });
+  await openBundleActions(page);
+  await page.getByRole('menuitem', { name: 'Project connections', exact: true }).click();
+  const modal = page.getByTestId('bundle-project-connections-modal');
+  const map = modal.getByRole('group', { name: 'Project connections map', exact: true });
+  await expect(map.locator('[data-project-node]')).toHaveCount(9);
+  const geometry = () =>
+    modal.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const scroll = element.querySelector('.connections-scroll')!;
+      return {
+        width: bounds.width,
+        left: bounds.left,
+        right: bounds.right,
+        viewport: window.innerWidth,
+        overflow: scroll.scrollWidth - scroll.clientWidth,
+        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+  await expect.poll(async () => (await geometry()).width).toBeGreaterThan(960);
+  await expect.poll(async () => (await geometry()).overflow).toBeLessThanOrEqual(1);
+  await modal.screenshot({ path: testInfo.outputPath('wide-connections.png') });
+  for (const width of [1280, 620]) {
+    await page.setViewportSize({ width, height: 900 });
+    const measured = await geometry();
+    expect(measured.left).toBeGreaterThanOrEqual(15);
+    expect(measured.right).toBeLessThanOrEqual(measured.viewport - 15);
+    expect(measured.pageOverflow).toBeLessThanOrEqual(1);
+    expect(measured.overflow).toBeGreaterThan(0);
+    await expect(modal.getByRole('button', { name: 'Close project connections', exact: true })).toBeInViewport();
+  }
+  const horizontalPan = await map.evaluate((element) => {
+    element.scrollLeft = 0;
+    const bounds = element.getBoundingClientRect();
+    const point = { x: bounds.left + 150, y: bounds.top + 20 };
+    const target = document.elementFromPoint(point.x, point.y);
+    if (!target || !element.contains(target) || target.closest('button')) throw new Error('Expected empty map space');
+    return point;
+  });
+  await page.mouse.move(horizontalPan.x, horizontalPan.y);
+  await page.mouse.down();
+  await page.mouse.move(horizontalPan.x - 100, horizontalPan.y, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => map.evaluate((element) => element.scrollLeft)).toBeCloseTo(100, 0);
+  await expect(map).not.toHaveClass(/is-panning/);
+  await page.mouse.move(horizontalPan.x, horizontalPan.y);
+  await page.mouse.down();
+  await page.mouse.move(5, 5, { steps: 5 });
+  await page.mouse.up();
+  await expect(modal).toBeVisible();
+  await expect(map).not.toHaveClass(/is-panning/);
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  await expect.poll(async () => (await geometry()).overflow).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+});
+
 test('automatic reference recovery keeps the map, caches direct facts and cancels without diagnostic controls', async ({
   page,
 }) => {
@@ -287,6 +412,7 @@ test('automatic reference recovery keeps the map, caches direct facts and cancel
     project('root', 'Root', 'published', true),
     project('target', 'Target', 'unpublished', true),
     project('broken', 'Broken library', 'unpublished'),
+    project('consumer', 'Unrelated consumer', 'unpublished'),
   ];
   await installProjectSettingsRoutes(page, projects, createProjectSettingsRouteTrackers());
   await installConnectionTree(page, projects);
@@ -307,9 +433,23 @@ test('automatic reference recovery keeps the map, caches direct facts and cancel
         savedProjects: projects.map((p) => ({
           projectId: p.id,
           revisionId: p.revisionId,
-          complete: p.id !== 'broken' && !(bundleIncomplete && p.id === 'root'),
+          complete: !['broken', 'consumer'].includes(p.id) && !(bundleIncomplete && p.id === 'root'),
           projects:
-            p.id === 'root' ? [{ projectId: 'target', name: 'Target', relativePath: projects[1]!.relativePath }] : [],
+            p.id === 'root'
+              ? [projects[1]!, projects[2]!].map((target) => ({
+                  projectId: target.id,
+                  name: target.name,
+                  relativePath: target.relativePath,
+                }))
+              : p.id === 'broken'
+                ? [
+                    {
+                      projectId: 'missing',
+                      name: 'Known missing library',
+                      relativePath: 'libraries/Known missing library.rivet-project',
+                    },
+                  ]
+                : [],
         })),
       },
     });
@@ -335,7 +475,7 @@ test('automatic reference recovery keeps the map, caches direct facts and cancel
               revisionId: 'revision-1',
               role: 'saved',
               analysisVersion: 1,
-              targets: attempt === 1 ? ['root'] : ['target'],
+              targets: attempt === 1 ? ['root', 'missing'] : ['target', 'missing'],
               complete: false,
               truncated: false,
               issues: [
@@ -348,6 +488,16 @@ test('automatic reference recovery keeps the map, caches direct facts and cancel
                   nodeTitle: 'Code - extract',
                 },
               ],
+            },
+            {
+              projectId: 'consumer',
+              revisionId: 'revision-1',
+              role: 'saved',
+              analysisVersion: 1,
+              targets: ['root'],
+              complete: false,
+              truncated: false,
+              issues: [],
             },
           ],
         },
@@ -369,26 +519,43 @@ test('automatic reference recovery keeps the map, caches direct facts and cancel
     await expect.poll(() => attempts).toBe(1);
     await expect(modal.getByText('Checking missing references…', { exact: true })).toBeVisible();
     await expect(
-      modal.getByText('1 other project could not be fully checked for incoming connections to this bundle.', {
-        exact: true,
-      }),
+      modal.getByText(
+        'References in 2 connected external projects could not be fully checked. Connections may be missing.',
+        { exact: true },
+      ),
     ).toBeVisible();
-    await expect(modal.getByText(/Connections may be missing/)).toHaveCount(0);
+    await expect(modal.getByText(/incoming connections to this bundle/)).toHaveCount(0);
     await expect(modal.getByText('Reference details', { exact: true })).toHaveCount(0);
     await expect(modal.getByRole('button', { name: 'Check again', exact: true })).toHaveCount(0);
-    await expect(modal.locator('[data-project-node]')).toHaveCount(2);
+    await expect(modal.locator('[data-project-node]')).toHaveCount(4);
+    const missing = modal.locator('[data-project-node="missing"]');
+    await expect(missing).toContainText('Known missing library');
+    await expect(missing).toBeDisabled();
     const readsBefore = overviewReads;
     failOverview = true;
+    const map = modal.locator('.connections-scroll');
+    const bounds = await map.boundingBox();
+    expect(bounds).not.toBeNull();
+    await page.mouse.move(bounds!.x + 20, bounds!.y + 20);
+    await page.mouse.down();
+    await expect(map).toHaveClass(/is-panning/);
     gates[0]!();
     await expect.poll(() => overviewReads).toBeGreaterThan(readsBefore);
-    await expect(modal.locator('[data-project-node]')).toHaveCount(3);
+    await expect(modal.locator('[data-project-node]')).toHaveCount(4);
+    await expect(modal.locator('[data-connection-from="broken"][data-connection-to="root"]')).toHaveCount(1);
+    await expect(map).not.toHaveClass(/is-panning/);
+    await page.mouse.up();
     await expect(
       modal.getByText(
-        'References in 1 connected external project could not be fully checked. Connections may be missing.',
+        'References in 2 connected external projects could not be fully checked. Connections may be missing.',
         { exact: true },
       ),
     ).toBeVisible();
     await expect(modal.getByText(/other project could not be fully checked/)).toHaveCount(0);
+    await expect(modal.locator('[data-project-node="consumer"]')).toHaveCount(0);
+    await expect(missing).toContainText('Known missing library');
+    await expect(missing.locator('.connection-card-path')).toHaveText('libraries/Known missing library');
+    await expect(missing).toBeDisabled();
     await expect(modal.locator('[data-connection-from="root"][data-connection-to="target"]')).toHaveCount(1);
     failOverview = false;
     await modal.getByRole('button', { name: 'Refresh reference metadata', exact: true }).click();
@@ -400,7 +567,7 @@ test('automatic reference recovery keeps the map, caches direct facts and cancel
     await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
     await expect(modal).toBeHidden();
     await open();
-    await expect(modal.locator('[data-project-node]')).toHaveCount(3);
+    await expect(modal.locator('[data-project-node]')).toHaveCount(4);
     expect(attempts).toBe(1, 'Reopening reuses revision-bound facts without an automatic retry');
     await modal.getByRole('button', { name: 'Close project connections', exact: true }).click();
     // A fresh page has no cached pass, so its automatic request can be held at close.

@@ -144,6 +144,8 @@ import { getGlobalNode } from './nodes/GetGlobalNode.js';
 export * from './nodes/GetGlobalNode.js';
 
 import { setStoredValueNode } from './nodes/SetStoredValueNode.js';
+import { recordWorkflowEventNode } from './nodes/RecordWorkflowEventNode.js';
+export * from './nodes/RecordWorkflowEventNode.js';
 export * from './nodes/SetStoredValueNode.js';
 
 import { getStoredValueNode } from './nodes/GetStoredValueNode.js';
@@ -399,6 +401,7 @@ export const registerBuiltInNodes = (registry: NodeRegistration) => {
     .register(setGlobalNode)
     .register(getGlobalNode)
     .register(setStoredValueNode)
+    .register(recordWorkflowEventNode)
     .register(getStoredValueNode)
     .register(waitForEventNode)
     .register(gptFunctionNode)

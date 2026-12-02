@@ -307,11 +307,12 @@ test('scheduled UI uses authenticated real API, survives lost acknowledgements a
     await page.goto('/');
     await authenticateIfNeeded(page);
     await waitForDashboardReady(page);
-    const sidebarLinks = page.locator('.panel-bottom-actions > button, .panel-bottom-actions > div > button');
+    const sidebarLinks = page.locator('.panel-bottom-actions .panel-bottom-button-label');
     await expect(sidebarLinks).toHaveText([
       'Run recordings',
       'Run statistics',
       'Published',
+      'Workflow events',
       'Scheduled runs',
       'Settings',
     ]);

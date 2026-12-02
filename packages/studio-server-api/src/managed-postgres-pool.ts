@@ -103,8 +103,12 @@ export class ManagedPostgresPoolRegistry {
     this.#env = env;
   }
 
-  acquire(config: PoolConfig): ManagedPostgresPoolLease {
+  acquire(config: PoolConfig, maximum?: number): ManagedPostgresPoolLease {
     const poolConfig = withManagedPostgresPoolMax(config, this.#env);
+    if (maximum !== undefined) {
+      if (!Number.isSafeInteger(maximum) || maximum < 1) throw new Error('Invalid PostgreSQL pool maximum.');
+      poolConfig.max = Math.min(poolConfig.max!, maximum);
+    }
     const key = getPoolKey(poolConfig, poolConfig.max!);
     let entry = this.#entries.get(key);
     if (entry?.endPromise) {
@@ -172,8 +176,8 @@ function toNonNegativeCount(value: unknown): number {
 
 const managedPostgresPoolRegistry = new ManagedPostgresPoolRegistry();
 
-export function acquireManagedPostgresPool(config: PoolConfig): ManagedPostgresPoolLease {
-  return managedPostgresPoolRegistry.acquire(config);
+export function acquireManagedPostgresPool(config: PoolConfig, maximum?: number): ManagedPostgresPoolLease {
+  return managedPostgresPoolRegistry.acquire(config, maximum);
 }
 
 /**

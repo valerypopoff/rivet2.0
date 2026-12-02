@@ -97,6 +97,50 @@ Open the tabs before starting the run. Reopening a tab, rebinding its file or
 moving it between bundles during execution makes it wait for the next run; old
 results are not attached to its new tab binding.
 
+## Record structured workflow events
+
+Enable **Event recording** in **Settings → Workflow events** and select **Save**.
+Set **Days retained** in the same tab to choose how long events remain available
+(1–3650 days, default 30). Save applies both settings without restarting. Reducing
+retention allows older events to be deleted by background cleanup.
+Then use the [Record Event node](./node-reference/record-event.mdx)
+to save a named JSON object from a Server-executed workflow. Expand **…** below
+the project tree and open **Workflow events** to filter stored observations, browse their data, count
+events or count distinct values such as user IDs. Summary results can be grouped
+by up to two fields. No database schema setup is needed for your event fields.
+
+Use **Columns** to choose multiple data or metadata fields for the events table.
+You can also hide Time, Event or Project. Event details remain available with
+any column selection, and saved queries remember your selected columns.
+
+**Run result** and **Run time** describe the completed root workflow that emitted
+each event, including events from its Subgraphs. They become available after the
+run settles. Results are Successful, Failed or No final result; Not available yet
+means there is no confirmed result, not a failure. Run time matches Run Activity.
+You can filter and group by these fields; duration filters and CSV use milliseconds.
+Select **Run query** again to see newly completed runs. Existing pages and one CSV
+export keep a consistent view of these results. Older events may remain unknown.
+
+Select **Download CSV** to export all events matching the current query with
+your selected columns, or the Group and Count table in Summary mode. The button
+shows a loading indicator and downloads the file automatically when ready.
+Closing the explorer cancels the export. Large exports are limited to 32 MiB
+and two minutes; incomplete exports produce an error instead of a partial file.
+Narrow the query if an export exceeds those limits or the summary group limit.
+
+To reuse a query, enter a **Query name** and select **Save query**. It is saved
+on this Rivet Server and remains available after refreshing or returning from
+another browser. Select it under **Saved queries**, then select **Run query**
+to fetch results. You can update or delete a saved query; deleting it does not
+delete events. The saved date range stays fixed, so adjust it when you want a
+new period. Select **Unsaved query** to save the current form as another query.
+
+Logging failures show a node warning and `recorded: false`; they do not stop the
+workflow. Counts describe events successfully stored, so they are not a complete
+delivery audit. The switch is saved for the server and applies without a restart.
+Disabling it stops new events and preserves existing history. The node requires
+Server Node execution; Browser execution does not save events.
+
 ## Installation options
 
 Rivet Server uses PostgreSQL and S3-compatible object storage. Docker Compose or

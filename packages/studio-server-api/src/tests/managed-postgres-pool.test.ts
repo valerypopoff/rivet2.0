@@ -200,6 +200,18 @@ test('managed PostgreSQL pools stay isolated across database identities', async 
   );
 });
 
+test('feature pools can lower but cannot raise the deployment connection ceiling', async () => {
+  const { registry, createdConfigs } = createPoolHarness({ RIVET_DEPLOYMENT_DATABASE_POOL_MAX: '6' });
+  const small = registry.acquire({ application_name: 'events' }, 2);
+  const large = registry.acquire({ application_name: 'events' }, 20);
+  assert.deepEqual(
+    createdConfigs.map((config) => config.max),
+    [2, 6],
+  );
+  assert.throws(() => registry.acquire({}, 0));
+  await Promise.all([small.release(), large.release()]);
+});
+
 test('repeated lease releases wait for the same confirmed pool close', async () => {
   let finish!: () => void;
   let closes = 0;

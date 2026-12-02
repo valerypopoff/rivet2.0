@@ -466,8 +466,10 @@ and per-scenario artifact names moved into the reusable workflow. Both now check
 the call and their original guarantees in the owning workflow, including the
 `inputs.scenario`/run/attempt artifact binding. Their source restrictions cover
 caller and callee. Run Build's separate `proxy-image-contract.test.ts` command and
-`yarn studio-server:verify:repo-structure` alongside root style/source checks when
-extracting workflow steps; those checks do not select these independent guards.
+`yarn studio-server:verify:repo-structure` when extracting workflow steps.
+Since December 2, root `yarn test:style` also executes the same repository
+contract owner, including the five-package product-version guard. Build's
+image/launcher check remains a separate command.
 
 ## Local pre-push recurrence checklist
 

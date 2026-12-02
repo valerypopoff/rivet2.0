@@ -7,7 +7,7 @@ import { InMemoryAppSettingsBackend } from './memory-settings-backend.js';
 
 /** Unit fixtures use the PostgreSQL settings contract, with no persistent files or network. */
 export async function initializeMemoryAppSettings(
-  storage?: DeploymentStorageRuntimeSettings,
+  storage?: Partial<DeploymentStorageRuntimeSettings>,
 ): Promise<InMemoryAppSettingsBackend> {
   // Register the required deployment domain before initializing all imported settings.
   await import('../../deployment-storage-settings.js');
@@ -45,7 +45,7 @@ export async function initializeMemoryAppSettings(
 
 export async function withMemoryAppSettings<T>(
   run: (backend: InMemoryAppSettingsBackend) => Promise<T>,
-  storage?: DeploymentStorageRuntimeSettings,
+  storage?: Partial<DeploymentStorageRuntimeSettings>,
 ): Promise<T> {
   const backend = await initializeMemoryAppSettings(storage);
   try {

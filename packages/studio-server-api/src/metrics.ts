@@ -122,6 +122,9 @@ export class StudioMetrics {
       target: number;
       workers: number;
       active: number;
+      running: number;
+      waiting: number;
+      leased: number;
       ready: number;
       warming: number;
       retiring: number;
@@ -131,6 +134,9 @@ export class StudioMetrics {
   ): void {
     this.setGauge('rivet_hosted_execution_capacity', { pool }, input.target);
     this.setGauge('rivet_hosted_execution_reserved_slots', { pool }, input.active);
+    this.setGauge('rivet_hosted_execution_running', { pool }, input.running);
+    this.setGauge('rivet_hosted_execution_waiting', { pool }, input.waiting);
+    this.setGauge('rivet_hosted_execution_leased_workers', { pool }, input.leased);
     this.setGauge('rivet_hosted_execution_accepted_operations', { pool }, input.acceptedOperations);
     for (const state of ['workers', 'ready', 'warming', 'retiring', 'fenced'] as const)
       this.setGauge('rivet_hosted_execution_workers', { pool, state }, input[state]);
@@ -149,9 +155,14 @@ export class StudioMetrics {
       | 'startup_failed'
       | 'replacement_failed'
       | 'capacity_rejected'
+      | 'wait_expired'
       | 'guardian_lost',
   ): void {
     this.incrementCounter('rivet_hosted_execution_events_total', { pool, event });
+  }
+
+  observeHostedExecutionDuration(pool: MetricsExecutionPool, kind: 'startup' | 'wait', durationMs: number): void {
+    this.observeHistogram('rivet_hosted_execution_duration_seconds', { pool, kind }, durationMs / 1000);
   }
 
   recordCatalogEvent(
@@ -165,6 +176,25 @@ export class StudioMetrics {
       | 'operation_failed',
   ): void {
     this.incrementCounter('rivet_catalog_worker_events_total', { event });
+  }
+
+  recordWorkflowEvent(outcome: 'recorded' | 'rejected' | 'unknown'): void {
+    this.incrementCounter('rivet_workflow_event_writes_total', { outcome });
+  }
+
+  recordWorkflowEventQuery(outcome: 'completed' | 'failed' | 'cancelled'): void {
+    this.incrementCounter('rivet_workflow_event_queries_total', { outcome });
+  }
+
+  recordWorkflowEventCompletion(
+    outcome: 'recorded' | 'unconfirmed-receipts' | 'full' | 'failed' | 'aborted' | 'owner-changed',
+  ): void {
+    this.incrementCounter('rivet_workflow_event_completions_total', { outcome });
+  }
+
+  recordWorkflowEventRetention(deleted: number, lagSeconds: number): void {
+    this.incrementCounter('rivet_workflow_event_retention_deleted_total', {}, deleted);
+    this.setMetricValue(this.#gauges, 'rivet_workflow_event_retention_lag_seconds', {}, () => lagSeconds);
   }
 
   adjustCatalogState(delta: { pending: number; active: number; reservedBytes: number; workers: number }): void {

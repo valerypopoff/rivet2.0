@@ -10,6 +10,7 @@ import { GeneralSettingsTab } from './app-settings/tabs/GeneralSettingsTab';
 import { NodeExecutorSettingsTab } from './app-settings/tabs/NodeExecutorSettingsTab';
 import { OAuthSettingsTab } from './app-settings/tabs/OAuthSettingsTab';
 import { RunRecordingsSettingsTab } from './app-settings/tabs/RunRecordingsSettingsTab';
+import { WorkflowEventsSettingsTab } from './app-settings/tabs/WorkflowEventsSettingsTab';
 import { RuntimeLibrariesSettingsTab } from './app-settings/tabs/RuntimeLibrariesSettingsTab';
 import { ServerUiAccessSettingsTab } from './app-settings/tabs/ServerUiAccessSettingsTab';
 import { ShellExecutionSettingsTab } from './app-settings/tabs/ShellExecutionSettingsTab';
@@ -24,6 +25,7 @@ import { useEnvironmentVariablesForm } from './app-settings/useEnvironmentVariab
 import { useNodeExecutorForms } from './app-settings/useNodeExecutorForms';
 import { usePublicRoutesForm } from './app-settings/usePublicRoutesForm';
 import { useRunRecordingsForm } from './app-settings/useRunRecordingsForm';
+import { useWorkflowEventSettingsForm } from './app-settings/useWorkflowEventSettingsForm';
 import { useRuntimeLimitsForm } from './app-settings/useRuntimeLimitsForm';
 import { useTrustedClientsForm } from './app-settings/useTrustedClientsForm';
 import { useWebAppAuthForm } from './app-settings/useWebAppAuthForm';
@@ -44,6 +46,7 @@ const tabs: ReadonlyArray<{ id: AppSettingsTab; label: string }> = [
   { id: 'web-apps', label: 'Web apps' },
   { id: 'environment-variables', label: 'Environment variables' },
   { id: 'run-recordings', label: 'Run recordings' },
+  { id: 'workflow-events', label: 'Workflow events' },
   { id: 'shell-execution', label: 'Shell execution' },
   { id: 'node-executor-proxy', label: 'Node executor proxy' },
   { id: 'runtime-libraries', label: 'Runtime libraries' },
@@ -97,6 +100,7 @@ function OpenAppSettingsModal({
   const routes = usePublicRoutesForm(usesPublicRoutes, routeConfig, onRouteConfigChange);
   const workflowAuth = useWorkflowEndpointAuthForm(activeTab === 'workflow-endpoints');
   const recordings = useRunRecordingsForm(activeTab === 'run-recordings');
+  const events = useWorkflowEventSettingsForm(activeTab === 'workflow-events');
   const nodeExecutor = useNodeExecutorForms(activeTab === 'node-executor-proxy', onRouteConfigChange);
   const environmentVariables = useEnvironmentVariablesForm(activeTab === 'environment-variables');
   const webAppAuth = useWebAppAuthForm(isWebAppAuthSettingsTab(activeTab), onRouteConfigChange);
@@ -120,6 +124,8 @@ function OpenAppSettingsModal({
       <WorkflowEndpointsSettingsTab auth={workflowAuth} limits={limits} routes={routes} />
     ) : activeTab === 'run-recordings' ? (
       <RunRecordingsSettingsTab recordings={recordings} />
+    ) : activeTab === 'workflow-events' ? (
+      <WorkflowEventsSettingsTab events={events} />
     ) : activeTab === 'runtime-libraries' ? (
       <RuntimeLibrariesSettingsTab />
     ) : activeTab === 'node-executor-proxy' ? (
@@ -211,89 +217,101 @@ function OpenAppSettingsModal({
                       save: recordings.save,
                     },
                   ]
-                : activeTab === 'node-executor-proxy'
+                : activeTab === 'workflow-events'
                   ? [
                       {
-                        changed: nodeExecutor.proxy.changed,
-                        disabled: !nodeExecutor.proxy.loaded || nodeExecutor.proxy.loading || nodeExecutor.proxy.saving,
-                        error: nodeExecutor.proxy.error,
-                        name: 'Node executor proxy',
-                        revert: nodeExecutor.proxy.revert,
-                        save: nodeExecutor.proxy.save,
-                      },
-                      {
-                        changed: nodeExecutor.urls.changed,
-                        disabled: !nodeExecutor.urls.loaded || nodeExecutor.urls.loading || nodeExecutor.urls.saving,
-                        error: nodeExecutor.urls.error,
-                        name: 'websocket URL overrides',
-                        revert: nodeExecutor.urls.revert,
-                        save: nodeExecutor.urls.save,
-                        savedMessage: 'Saved. Reload the editor to apply websocket URL overrides to active sessions.',
+                        changed: events.changed,
+                        disabled: events.controlsDisabled,
+                        error: events.error,
+                        name: 'workflow events',
+                        revert: events.revert,
+                        save: events.save,
                       },
                     ]
-                  : activeTab === 'web-apps'
+                  : activeTab === 'node-executor-proxy'
                     ? [
                         {
-                          changed: routes.changed.webApps,
-                          disabled: routes.controlsDisabled,
-                          error: routes.status === 'web-apps' ? routes.error : null,
-                          name: 'web app routes',
-                          revert: () => routes.revert('web-apps'),
-                          save: () => routes.save('web-apps'),
+                          changed: nodeExecutor.proxy.changed,
+                          disabled:
+                            !nodeExecutor.proxy.loaded || nodeExecutor.proxy.loading || nodeExecutor.proxy.saving,
+                          error: nodeExecutor.proxy.error,
+                          name: 'Node executor proxy',
+                          revert: nodeExecutor.proxy.revert,
+                          save: nodeExecutor.proxy.save,
                         },
                         {
-                          changed: webAppAuth.changed.mode,
-                          disabled: webAppAuth.controlsDisabled,
-                          error: webAppAuth.status === 'web-apps' ? webAppAuth.error : null,
-                          name: 'web app authentication',
-                          revert: () => webAppAuth.revert('web-apps'),
-                          save: () => webAppAuth.save('web-apps'),
-                        },
-                        {
-                          changed: limits.changed.webAppRequestSize,
-                          disabled: limits.controlsDisabled,
-                          error:
-                            limits.status === 'web-app-request-size' || limits.status === null ? limits.error : null,
-                          name: 'web app button data limit',
-                          revert: () => limits.revert('web-app-request-size'),
-                          save: () => limits.save('web-app-request-size'),
-                          savedMessage:
-                            'Saved. Nginx reloads shortly; restart the API to apply the new WebSocket message limit.',
+                          changed: nodeExecutor.urls.changed,
+                          disabled: !nodeExecutor.urls.loaded || nodeExecutor.urls.loading || nodeExecutor.urls.saving,
+                          error: nodeExecutor.urls.error,
+                          name: 'websocket URL overrides',
+                          revert: nodeExecutor.urls.revert,
+                          save: nodeExecutor.urls.save,
+                          savedMessage: 'Saved. Reload the editor to apply websocket URL overrides to active sessions.',
                         },
                       ]
-                    : activeTab === 'environment-variables'
+                    : activeTab === 'web-apps'
                       ? [
                           {
-                            changed: environmentVariables.changed,
-                            disabled: environmentVariables.controlsDisabled,
-                            error: environmentVariables.error,
-                            name: 'environment variables',
-                            revert: environmentVariables.revert,
-                            save: environmentVariables.save,
-                            savedMessage: 'Saved. New runs now use these values.',
+                            changed: routes.changed.webApps,
+                            disabled: routes.controlsDisabled,
+                            error: routes.status === 'web-apps' ? routes.error : null,
+                            name: 'web app routes',
+                            revert: () => routes.revert('web-apps'),
+                            save: () => routes.save('web-apps'),
+                          },
+                          {
+                            changed: webAppAuth.changed.mode,
+                            disabled: webAppAuth.controlsDisabled,
+                            error: webAppAuth.status === 'web-apps' ? webAppAuth.error : null,
+                            name: 'web app authentication',
+                            revert: () => webAppAuth.revert('web-apps'),
+                            save: () => webAppAuth.save('web-apps'),
+                          },
+                          {
+                            changed: limits.changed.webAppRequestSize,
+                            disabled: limits.controlsDisabled,
+                            error:
+                              limits.status === 'web-app-request-size' || limits.status === null ? limits.error : null,
+                            name: 'web app button data limit',
+                            revert: () => limits.revert('web-app-request-size'),
+                            save: () => limits.save('web-app-request-size'),
+                            savedMessage:
+                              'Saved. Nginx reloads shortly; restart the API to apply the new WebSocket message limit.',
                           },
                         ]
-                      : activeTab === 'oauth'
+                      : activeTab === 'environment-variables'
                         ? [
                             {
-                              changed: webAppAuth.changed.oauth,
-                              disabled: webAppAuth.controlsDisabled,
-                              error: webAppAuth.status === 'oauth' ? webAppAuth.error : null,
-                              name: 'OAuth settings',
-                              revert: () => webAppAuth.revert('oauth'),
-                              save: () => webAppAuth.save('oauth'),
+                              changed: environmentVariables.changed,
+                              disabled: environmentVariables.controlsDisabled,
+                              error: environmentVariables.error,
+                              name: 'environment variables',
+                              revert: environmentVariables.revert,
+                              save: environmentVariables.save,
+                              savedMessage: 'Saved. New runs now use these values.',
                             },
                           ]
-                        : [
-                            {
-                              changed: limits.changed.docker,
-                              disabled: limits.controlsDisabled,
-                              error: limits.status === 'docker' || limits.status === null ? limits.error : null,
-                              name: 'Docker launcher',
-                              revert: () => limits.revert('docker'),
-                              save: () => limits.save('docker'),
-                            },
-                          ];
+                        : activeTab === 'oauth'
+                          ? [
+                              {
+                                changed: webAppAuth.changed.oauth,
+                                disabled: webAppAuth.controlsDisabled,
+                                error: webAppAuth.status === 'oauth' ? webAppAuth.error : null,
+                                name: 'OAuth settings',
+                                revert: () => webAppAuth.revert('oauth'),
+                                save: () => webAppAuth.save('oauth'),
+                              },
+                            ]
+                          : [
+                              {
+                                changed: limits.changed.docker,
+                                disabled: limits.controlsDisabled,
+                                error: limits.status === 'docker' || limits.status === null ? limits.error : null,
+                                name: 'Docker launcher',
+                                revert: () => limits.revert('docker'),
+                                save: () => limits.save('docker'),
+                              },
+                            ];
   const tabError = tabActions.find((action) => action.error)?.error ?? actionFeedback?.error ?? null;
 
   useEffect(() => {

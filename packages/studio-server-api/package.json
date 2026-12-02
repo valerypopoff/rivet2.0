@@ -1,6 +1,6 @@
 {
   "name": "@valerypopoff/rivet-studio-server-api",
-  "version": "1.46.0",
+  "version": "1.47.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,7 +15,7 @@
     "recording-input:benchmark:managed": "node dist/studio-server-api/src/scripts/benchmark-recording-search-managed.js",
     "workflow-execution:measure": "tsx src/scripts/measure-workflow-execution.ts",
     "hosted-isolation:verify": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/verify.js",
-    "hosted-isolation:test": "yarn test:files src/tests/hosted-execution-services.test.ts src/tests/hosted-execution-worker.test.ts src/tests/hosted-isolation.test.ts src/tests/latest-debugger-hardening.test.ts src/tests/recording-memory.test.ts src/tests/workflow-response.test.ts",
+    "hosted-isolation:test": "yarn test:files src/tests/hosted-execution-pool.test.ts src/tests/hosted-execution-services.test.ts src/tests/hosted-execution-worker.test.ts src/tests/hosted-isolation.test.ts src/tests/latest-debugger-hardening.test.ts src/tests/recording-memory.test.ts src/tests/workflow-response.test.ts",
     "hosted-isolation:benchmark": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/benchmark.js",
     "hosted-isolation:process:verify": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/process-verify.js",
     "hosted-isolation:process:compatibility": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/compatibility.js --runtime=process",
@@ -52,7 +52,8 @@
     "test:recording-durability-managed": "tsx src/tests/recording-durability-managed.integration.ts",
     "recording-durability:measure": "tsx src/tests/recording-durability-managed.integration.ts --measure",
     "test:migration-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts",
-    "test:legacy-restore-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts --supervised-restore-only"
+    "test:legacy-restore-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts --supervised-restore-only",
+    "test:workflow-events-managed": "tsx src/tests/workflow-events-managed.integration.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.901.0",

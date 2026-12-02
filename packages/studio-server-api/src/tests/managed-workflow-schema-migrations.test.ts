@@ -524,10 +524,10 @@ test('migration rejects non-current windows before database access and retries s
 });
 
 test('managed schema migration definitions and compatibility probes remain coherent', () => {
-  assert.equal(CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION, 23);
+  assert.equal(CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION, 25);
   assert.deepEqual(
     MANAGED_WORKFLOW_SCHEMA_MIGRATIONS.map(({ version }) => version),
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
   );
   assert.equal(
     MANAGED_WORKFLOW_SCHEMA_MIGRATIONS[0]?.checksum,
@@ -586,7 +586,7 @@ test('managed schema migration definitions and compatibility probes remain coher
     ([tableName, columnName]) => `${tableName}.${columnName}`,
   );
   assert.equal(new Set(requiredColumnKeys).size, requiredColumnKeys.length);
-  assert.equal(MANAGED_WORKFLOW_SCHEMA_REQUIRED_COLUMN_DEFAULTS.length, 61);
+  assert.equal(MANAGED_WORKFLOW_SCHEMA_REQUIRED_COLUMN_DEFAULTS.length, 67);
   const requiredDefaultKeys = MANAGED_WORKFLOW_SCHEMA_REQUIRED_COLUMN_DEFAULTS.map(
     ([tableName, columnName]) => `${tableName}.${columnName}`,
   );

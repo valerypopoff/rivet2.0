@@ -175,8 +175,10 @@ for (const topology of ['single-host', 'replicated'] as const) {
         message: string;
         data?: { node?: { id: string }; execution?: { projectId?: string; graphId?: string } };
       }> = [];
+      const observedExecutorUrl = new URL(runtime.executorWsUrl);
+      observedExecutorUrl.searchParams.set('rootRunCompletion', '1');
       page.on('websocket', (socket) => {
-        if (socket.url() !== runtime.executorWsUrl) return;
+        if (socket.url() !== observedExecutorUrl.toString()) return;
         // Observe the same logical messages in legacy and chunked transports.
         // Only the real editor sends receipts; this observer never changes delivery.
         const inbox = new ExecutorReliableInbox();
@@ -597,7 +599,8 @@ test('moving a bundle reparents the persisted PostgreSQL tree and survives a das
     await ensureFolderExpanded(page, 'Trash');
     await ensureFolderExpanded(page, 'Test');
     const destination = page.locator('.folder').filter({
-      has: page.locator(':scope > .folder-row-with-references')
+      has: page
+        .locator(':scope > .folder-row-with-references')
         .getByRole('button', { name: 'Collapse Test', exact: true }),
     });
     await expect(destination.getByRole('button', { name: /Hosted Subgraph fixture bundle$/ })).toBeVisible();

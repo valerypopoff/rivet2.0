@@ -91,6 +91,27 @@ const protectedValues = [
   'lifecycle.proxy.terminationGracePeriodSeconds=600',
 ];
 
+test('default rendered schema window matches the source-owned migration contract', () => {
+  const resources = render();
+  const { version } = readManagedWorkflowSchemaReleaseContract(root);
+  const servingContainers = resources
+    .filter((resource) => ['Deployment', 'StatefulSet'].includes(resource.kind))
+    .flatMap((resource) => resource.spec.template.spec.containers)
+    .filter((container) =>
+      container.env?.some(
+        (entry) => entry.name === 'RIVET_API_PROFILE' && ['control', 'execution'].includes(entry.value),
+      ),
+    );
+  const profiles = new Set();
+  for (const container of servingContainers) {
+    const env = new Map(container.env.map((entry) => [entry.name, entry.value]));
+    profiles.add(env.get('RIVET_API_PROFILE'));
+    assert.equal(env.get('RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION'), String(version));
+    assert.equal(env.get('RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION'), String(version));
+  }
+  assert.deepEqual([...profiles].sort(), ['control', 'execution']);
+});
+
 test('paired editor overlap preserves the published layout within the installed database allowance', async () => {
   const { name, version, contentDigest } = readHelmChartIdentity(root);
   const schema = readManagedWorkflowSchemaReleaseContract(root);

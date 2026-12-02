@@ -161,6 +161,7 @@ export function startDebuggerServer(
   const emitter = new Emittery<DebuggerEvents>();
 
   const socketHeartbeats = new WeakMap<WebSocket, DebuggerSocketHeartbeat>();
+  const rootCompletionClients = new WeakSet<WebSocket>();
   const processorAttachments = createDebuggerProcessorAttachments({
     broadcast: broadcastDebuggerMessage,
     emitError: (err) => emitDebuggerError(emitter, err),
@@ -173,7 +174,11 @@ export function startDebuggerServer(
     data: unknown,
     requestId?: RemoteRunRequestId,
   ) {
-    const clients = options.getClientsForProcessor?.(processor, [...server.clients]) ?? [...server.clients];
+    const candidates = options.getClientsForProcessor?.(processor, [...server.clients]) ?? [...server.clients];
+    const clients =
+      message === 'rootRunCompleted' && !options.transformBroadcast
+        ? candidates.filter((client) => rootCompletionClients.has(client))
+        : candidates;
     const resolvedRequestId = requestId ?? processorAttachments.getRequestId(processor);
     if (options.sessions && !options.transformBroadcast) {
       const legacy = clients.filter((client) => options.sessions!.protocol(client) === 1);
@@ -211,6 +216,10 @@ export function startDebuggerServer(
     } catch {
       socket.close(4409, 'Debugger session unavailable');
       return;
+    }
+    if (new URLSearchParams((request?.url ?? '').split('?')[1] ?? '').get('rootRunCompletion') === '1') {
+      rootCompletionClients.add(socket);
+      rootCompletionClients.add(logicalClient);
     }
     const heartbeat = startDebuggerSocketHeartbeat(socket, {
       intervalMs: heartbeatIntervalMs,

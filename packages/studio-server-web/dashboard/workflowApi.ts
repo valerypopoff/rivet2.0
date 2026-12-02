@@ -229,7 +229,7 @@ function getContentDispositionFileName(contentDisposition: string | null): strin
   return null;
 }
 
-function triggerBrowserDownload(blob: Blob, fileName: string): void {
+export function triggerBrowserDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

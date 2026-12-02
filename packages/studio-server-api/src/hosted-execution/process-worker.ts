@@ -330,6 +330,7 @@ async function run(
   const captureBegan = profile ? performance.now() : 0;
   if (profile) profile.executionMs = captureBegan - executionBegan;
   const result: ExecutionResult = {
+    ...(snapshot.rootRunCompletion ? { rootRunCompletion: snapshot.rootRunCompletion } : {}),
     invoked: snapshot.invoked,
     createdAt: snapshot.createdAt,
     durationMs: snapshot.durationMs,

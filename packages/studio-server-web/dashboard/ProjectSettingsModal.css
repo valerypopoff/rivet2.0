@@ -21,6 +21,28 @@
   gap: 14px;
 }
 
+[data-testid='workflow-project-settings-modal'] {
+  max-height: calc(100vh - 2 * var(--studio-modal-gutter));
+}
+
+[data-testid='workflow-project-settings-modal--body'] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden !important;
+}
+
+[data-testid='workflow-project-settings-modal--body'] > .project-settings-modal-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 100%;
+}
+
+[data-testid='workflow-project-settings-modal'] .project-settings-modal-header-row {
+  flex-shrink: 0;
+}
+
 .project-settings-modal-header-row {
   display: flex;
   align-items: flex-start;
@@ -137,7 +159,9 @@
 
 .project-settings-sections-layout {
   display: grid;
+  flex: 1 1 auto;
   grid-template-columns: 188px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 18px;
   min-height: min(360px, calc(100vh - 164px));
   max-height: calc(100vh - 164px);
@@ -180,19 +204,20 @@
   gap: 18px;
 }
 
+.project-settings-section-content > * {
+  flex-shrink: 0;
+}
+
 @media (max-width: 760px) {
   .project-settings-sections-layout {
     grid-template-columns: 1fr;
-    overflow-y: auto;
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .project-settings-vertical-tabs {
     max-width: 260px;
   }
   .project-settings-sections-layout > aside {
-    overflow: visible;
-  }
-  .project-settings-section-content {
-    overflow: visible;
+    max-height: min(260px, 30vh);
   }
 }
 

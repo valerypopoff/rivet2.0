@@ -151,7 +151,7 @@ test('manual reconnect during an internal executor disconnect callback cancels t
   const sessionState = runtime.buildSessionState();
 
   assert.equal(FakeWebSocket.instances.length, 2);
-  assert.equal(secondSocket.url, 'ws://executor.example/manual-internal');
+  assert.equal(secondSocket.url, 'ws://executor.example/manual-internal?rootRunCompletion=1');
   assert.equal(sessionState.status, 'ready');
   assert.equal(sessionState.isInternalExecutor, true);
 });
@@ -207,8 +207,8 @@ test('external debugger drop can hand back to the internal executor without reco
   const sessionState = runtime.buildSessionState();
 
   assert.equal(FakeWebSocket.instances.length, 2);
-  assert.equal(externalSocket.url, 'ws://debugger.example/latest');
-  assert.equal(internalSocket.url, 'ws://executor.example/internal');
+  assert.equal(externalSocket.url, 'ws://debugger.example/latest?rootRunCompletion=1');
+  assert.equal(internalSocket.url, 'ws://executor.example/internal?rootRunCompletion=1');
   assert.equal(sessionState.status, 'ready');
   assert.equal(sessionState.isInternalExecutor, true);
 });
@@ -255,7 +255,10 @@ test('clears target state when websocket construction fails', async () => {
     }
   } as unknown as typeof WebSocket;
 
-  await assert.rejects(runtime.connectExternalDebugger('not-a-websocket-url'), /websocket constructor failed/);
+  await assert.rejects(
+    runtime.connectExternalDebugger('ws://debugger.example/fails'),
+    /websocket constructor failed/,
+  );
 
   const sessionState = runtime.buildSessionState();
 
@@ -297,7 +300,7 @@ test('reconnect preserves internal classification for custom hosted executor URL
 
   const sessionState = runtime.buildSessionState();
 
-  assert.equal(secondSocket.url, 'ws://executor.example/internal');
+  assert.equal(secondSocket.url, 'ws://executor.example/internal?rootRunCompletion=1');
   assert.equal(sessionState.status, 'ready');
   assert.equal(sessionState.url, 'ws://executor.example/internal');
   assert.equal(sessionState.isInternalExecutor, true);

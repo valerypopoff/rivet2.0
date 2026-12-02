@@ -53,6 +53,7 @@ import {
   RIVET_CORRELATION_HEADER,
 } from './request-correlation.js';
 import { createResourceHistoryRouter, createResourceReportRouter } from './resource-monitoring/routes.js';
+import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from './workflow-events/routes.js';
 import { appSettingsRouter } from './routes/app-settings.js';
 import { configRouter } from './routes/config.js';
 import { createDeploymentStatusRouter } from './routes/deployment-status.js';
@@ -345,6 +346,7 @@ function mountControlPlaneRoutes(
   webAppRouters?: ReturnType<typeof createWebAppRouters>,
 ): void {
   app.use('/internal/resource-monitoring', createResourceReportRouter());
+  app.use('/internal/workflow-events', createInternalWorkflowEventsRouter());
   app.get('/internal/executor-runtime-config', (req, res) => {
     const address = req.socket.remoteAddress;
     if (
@@ -396,6 +398,7 @@ function mountControlPlaneRoutes(
   // their own request bodies. Unknown routes and unsupported methods never
   // enter a body parser.
   app.use('/api', requireOperatorAuth);
+  app.use('/api/workflow-events', createWorkflowEventsRouter());
   app.use('/api/native', nativeRouter);
   app.use('/api/shell', shellRouter);
   app.use('/api/plugins', pluginsRouter);

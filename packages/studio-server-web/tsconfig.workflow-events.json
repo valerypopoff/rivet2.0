@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.scheduled-runs.json",
+  "files": [
+    "svgr.d.ts",
+    "dashboard/WorkflowEventsModal.tsx",
+    "dashboard/AppSettingsModal.tsx",
+    "dashboard/useWorkflowEventsController.ts",
+    "dashboard/workflowEventsApi.ts",
+    "dashboard/workflowEventsQuery.ts",
+    "dashboard/app-settings/useWorkflowEventSettingsForm.ts",
+    "dashboard/app-settings/tabs/WorkflowEventsSettingsTab.tsx",
+    "tests/workflow-events.test.ts"
+  ]
+}

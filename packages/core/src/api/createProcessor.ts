@@ -37,6 +37,7 @@ import type { RivetKnowledgeStoreRegistry } from '../integrations/KnowledgeStore
 import type { RivetLLMProfileHealthStore } from '../model/chat-v2/llmProfileHealthStore.js';
 
 export type RunGraphOptions = {
+  workflowEventSink?: ProcessContext['workflowEventSink'];
   graph?: string;
   inputs?: Record<string, LooseDataValue>;
   context?: Record<string, LooseDataValue>;
@@ -126,6 +127,9 @@ export function coreCreateProcessor(
 
   if (options.onStart) {
     processor.on('start', options.onStart);
+  }
+  if (options.onRootRunCompleted) {
+    processor.on('rootRunCompleted', options.onRootRunCompleted);
   }
 
   if (options.onNodeStart) {
@@ -261,6 +265,7 @@ export function coreCreateProcessor(
           projectReferenceLoader: options.projectReferenceLoader,
           subgraphProjectLoader: options.subgraphProjectLoader,
           onSubgraphProjectRun: options.onSubgraphProjectRun,
+          workflowEventSink: options.workflowEventSink,
           subgraphRecordingOptions: options.subgraphRecordingOptions,
           editorExecutionCache: options.editorExecutionCache,
           settings: resolveProcessSettings(options),

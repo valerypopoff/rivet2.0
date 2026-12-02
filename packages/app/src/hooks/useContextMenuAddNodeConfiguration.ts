@@ -19,6 +19,7 @@ import { projectState, referencedProjectsState } from '../state/savedGraphs';
 import { handleError } from '../utils/errorHandling.js';
 import { canUseNodeAsPrefabSource } from '../domain/nodeLibrary/nodePrefabs.js';
 import { useProjectWorkspaceTarget } from './useProjectWorkspaceTarget.js';
+import { useRivetAppHostUiConfig } from '../providers/HostUiConfigContext.js';
 
 export const addContextMenuGroups = [
   {
@@ -104,7 +105,7 @@ const streamingNodeOrder = new Map(
 
 export function orderAddNodeMenuItems(groupLabel: string, items: ContextMenuItem[]): ContextMenuItem[] {
   return orderBy(items, [
-    (item) => groupLabel === 'Streaming' ? (streamingNodeOrder.get(item.id) ?? Number.MAX_SAFE_INTEGER) : 0,
+    (item) => (groupLabel === 'Streaming' ? streamingNodeOrder.get(item.id) ?? Number.MAX_SAFE_INTEGER : 0),
     (item) => item.label,
   ]);
 }
@@ -115,10 +116,11 @@ export function isAddNodeMenuTypeVisible(type: string): boolean {
 }
 
 /** Node Library may create only independently usable node sources. */
-export function isAddNodeMenuTypeAllowed(type: string, nodeLibraryOpen: boolean): boolean {
+export function isAddNodeMenuTypeAllowed(type: string, nodeLibraryOpen: boolean, workflowEvents = false): boolean {
   if (type === 'referencedGraphAlias' || type === NODE_PREFAB_INSTANCE_TYPE || !isAddNodeMenuTypeVisible(type)) {
     return false;
   }
+  if (type === 'recordWorkflowEvent' && !workflowEvents) return false;
 
   return !nodeLibraryOpen || canUseNodeAsPrefabSource({ type } as ChartNode);
 }
@@ -140,6 +142,7 @@ export function useContextMenuAddNodeConfiguration() {
   const referencedProjects = useAtomValue(referencedProjectsState);
   const project = useAtomValue(projectState);
   const nodeLibraryOpen = useProjectWorkspaceTarget()?.type === 'nodeLibrary';
+  const workflowEvents = useRivetAppHostUiConfig().workflowEvents === true;
   const constructors = useAtomValue(nodeConstructorsState);
   const getUIContext = useGetRivetUIContext();
 
@@ -176,7 +179,9 @@ export function useContextMenuAddNodeConfiguration() {
       )
     ).filter(isNotNull);
 
-    nodeTypesWithUiData = nodeTypesWithUiData.filter((x) => isAddNodeMenuTypeAllowed(x.type, nodeLibraryOpen));
+    nodeTypesWithUiData = nodeTypesWithUiData.filter((x) =>
+      isAddNodeMenuTypeAllowed(x.type, nodeLibraryOpen, workflowEvents),
+    );
 
     if (!nodeLibraryOpen) {
       for (const project of Object.values(referencedProjects)) {
@@ -199,7 +204,7 @@ export function useContextMenuAddNodeConfiguration() {
     }
 
     setNodeTypesWithUiData(nodeTypesWithUiData);
-  }, [constructors, referencedProjects, getUIContext, nodeLibraryOpen]);
+  }, [constructors, referencedProjects, getUIContext, nodeLibraryOpen, workflowEvents]);
 
   const plugins = useDependsOnPlugins();
   const groupsWithItems = useMemo(() => {

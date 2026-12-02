@@ -1,9 +1,11 @@
 import type { BuiltInNodeType } from '@valerypopoff/rivet2-core';
 
 export const NODE_REFERENCE_BASE_URL = 'https://valerypopoff.github.io/rivet2.0/node-reference';
-export const INTERNAL_BUILT_IN_NODE_TYPES_WITHOUT_NODE_REFERENCE = new Set<BuiltInNodeType>(['nodePrefabInstance']);
+const internalNodeTypes = ['nodePrefabInstance'] as const satisfies readonly BuiltInNodeType[];
+export const INTERNAL_BUILT_IN_NODE_TYPES_WITHOUT_NODE_REFERENCE = new Set<BuiltInNodeType>(internalNodeTypes);
+type DocumentedBuiltInNodeType = Exclude<BuiltInNodeType, (typeof internalNodeTypes)[number]>;
 
-export const BUILT_IN_NODE_DOCUMENTATION_SLUGS: Partial<Record<BuiltInNodeType, string>> = {
+export const BUILT_IN_NODE_DOCUMENTATION_SLUGS: Record<DocumentedBuiltInNodeType, string> = {
   abortGraph: 'abort-graph',
   aiCost: 'ai-cost',
   appendToDataset: 'append-to-dataset',
@@ -92,6 +94,7 @@ export const BUILT_IN_NODE_DOCUMENTATION_SLUGS: Partial<Record<BuiltInNodeType, 
   readAllFiles: 'read-all-files',
   readDirectory: 'read-directory',
   readFile: 'read-file',
+  recordWorkflowEvent: 'record-event',
   referencedGraphAlias: 'referenced-graph-alias',
   replaceDataset: 'replace-dataset',
   reportProgress: 'report-progress',

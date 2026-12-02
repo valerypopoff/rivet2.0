@@ -51,6 +51,8 @@ configRouter.get('/config', (req, res) => {
       ? { legacyRestoreEpoch: getLegacyRestoreWorkspaceEpoch(), legacyRestoreMaintenance: isLegacyRestorePaused() }
       : {}),
     hostedMode: true,
+    // Node availability is separate from the live Settings policy for accepting writes.
+    workflowEvents: true,
     executorWsUrl:
       executorUrlOverrides.executorWsUrl ||
       `${publicWsOrigin}${ownerRouting ? executorOwnerPath(ownerRouting) : '/ws/executor/internal'}`,

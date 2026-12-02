@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { ExecutionStartupBudget } from './startup-budget.js';
 import { executionNodeArguments, executionOwnerPath } from './launch.js';
 import type { Duplex } from 'node:stream';
 import { HostedExecutionCapacityError } from './capacity-error.js';
@@ -32,6 +33,7 @@ import {
 } from './protocol.js';
 
 export type SettledExecution = ExecutionResult & { recordingCapture?: EncodedRecordingCapture };
+export type ExecutionWorkerRetirement = 'failed' | 'cancelled-before-dispatch';
 export type ExecutionObserver = {
   debugger?: boolean;
   progress?: boolean;
@@ -85,6 +87,7 @@ export class ExecutionWorker {
   #alive = true;
   #failure?: Error;
   #retirement?: Promise<void>;
+  #retirementReason: ExecutionWorkerRetirement = 'failed';
   #registered = false;
   #registration?: Promise<void>;
   #prepared = false;
@@ -95,7 +98,7 @@ export class ExecutionWorker {
     child: ChildProcess,
     beforeStart: bigint,
     messagePort: Duplex,
-    private readonly onRetired?: (worker: ExecutionWorker) => void,
+    private readonly onRetired?: (worker: ExecutionWorker, reason: ExecutionWorkerRetirement) => void,
     creditPort?: Duplex,
   ) {
     this.child = child;
@@ -369,10 +372,7 @@ export class ExecutionWorker {
           void this.retire(new Error('Execution definition preparation did not complete.')).catch(() => undefined);
         }, 30_000);
         const abort = () => {
-          const reason = signal?.reason;
-          void this.retire(reason instanceof Error ? reason : new Error('Execution cancelled before dispatch.')).catch(
-            () => undefined,
-          );
+          void this.#cancelBeforeDispatch(signal).catch(() => undefined);
         };
         const cleanup = () => {
           clearTimeout(timer);
@@ -398,12 +398,17 @@ export class ExecutionWorker {
         try {
           this.send({ type: 'define', id: this.#definition.id, definition });
         } catch (error) {
-          cleanup();
-          this.#definition = undefined;
-          reject(error);
+          // A failed send may have left a partial frame or an uncached
+          // definition in the child. Retirement owns cleanup and rejection.
+          void this.retire(error instanceof Error ? error : new Error(String(error))).catch(() => undefined);
         }
       });
-    signal?.throwIfAborted();
+    if (signal?.aborted) {
+      // In particular, a definition above the child's cache limit stays
+      // resident until start. Do not leave that preparation in the warm worker.
+      await this.#cancelBeforeDispatch(signal);
+      signal.throwIfAborted();
+    }
     return new Promise((resolve, reject) => {
       const services = new RunServices(runtime);
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -440,11 +445,7 @@ export class ExecutionWorker {
       };
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) {
-        this.#active.cleanup();
-        this.#active.credits.release();
-        services.close();
-        this.#active = undefined;
-        reject(signal.reason);
+        void this.#cancelBeforeDispatch(signal).catch(() => undefined);
         return;
       }
       try {
@@ -464,13 +465,16 @@ export class ExecutionWorker {
           },
         });
       } catch (error) {
-        this.#active.cleanup();
-        this.#active.credits.release();
-        this.#active = undefined;
-        services.close();
-        reject(error);
+        void this.retire(error instanceof Error ? error : new Error(String(error))).catch(() => undefined);
       }
     });
+  }
+  #cancelBeforeDispatch(signal?: AbortSignal): Promise<void> {
+    // A client cancellation is not a crash. It cannot relabel a failure that
+    // already began retirement or change the proof required to release capacity.
+    if (!this.#failure) this.#retirementReason = 'cancelled-before-dispatch';
+    const reason = signal?.reason;
+    return this.retire(reason instanceof Error ? reason : new Error('Execution cancelled before dispatch.'));
   }
   retire(error = new Error('Execution worker is closing.')): Promise<void> {
     if (this.#retirement) return this.#retirement;
@@ -497,7 +501,7 @@ export class ExecutionWorker {
       active?.reject(this.#failure!);
       if (!this.#retirementNotified) {
         this.#retirementNotified = true;
-        this.onRetired?.(this);
+        this.onRetired?.(this, this.#retirementReason);
       }
     })();
     this.#retirement = attempt;
@@ -511,7 +515,7 @@ export class ExecutionWorker {
 function launchWorker(
   guard: ExecutionProcessGuard,
   semiSpaceSizeMb: number | undefined,
-  onRetired: (worker: ExecutionWorker) => void,
+  onRetired: (worker: ExecutionWorker, reason: ExecutionWorkerRetirement) => void,
 ): ExecutionWorker {
   const beforeStart = process.hrtime.bigint();
   const args = [
@@ -543,150 +547,391 @@ function launchWorker(
   );
 }
 
+type PoolWorker = Pick<
+  ExecutionWorker,
+  | 'available'
+  | 'reserved'
+  | 'acceptedOperations'
+  | 'state'
+  | 'prepare'
+  | 'reserve'
+  | 'release'
+  | 'run'
+  | 'retire'
+  | 'guardLost'
+>;
 type WorkerSlot = {
-  index: number;
-  reduced?: boolean;
-  worker?: ExecutionWorker;
+  worker?: PoolWorker;
+  /** A confirmed lease keeps this slot across sequential roots and recovery. */
+  reserved: boolean;
+  idleSince?: number;
+  retirement?: 'idle' | 'capacity';
   replacements: number;
   fenced: boolean;
-  exhausted?: boolean;
-  reserved: boolean;
-  waiting: Set<{ resolve(worker: ExecutionWorker): void; reject(error: Error): void }>;
-  timer?: ReturnType<typeof setTimeout>;
+  exhausted: boolean;
+  retryAt?: number;
 };
+type WorkerWaiter = {
+  slot?: WorkerSlot;
+  resolve(slot: WorkerSlot, worker: PoolWorker): void;
+  reject(error: Error): void;
+};
+type SupervisorDependencies = {
+  now?: () => number;
+  launchWorker?: (
+    guard: ExecutionProcessGuard,
+    semiSpaceSizeMb: number | undefined,
+    retired: (worker: PoolWorker, reason: ExecutionWorkerRetirement) => void,
+  ) => PoolWorker;
+  launchGuard?: typeof launchExecutionGuard;
+};
+export const EXECUTION_IDLE_GRACE_MS = 30_000;
+export const EXECUTION_WORKER_WAIT_MS = 30_000;
 
-/** One bounded process pool. Callers keep their existing admission/lease policy;
- * this has no waiting queue and never replays or falls back after a failure. */
+/** Admission is logical until run() confirms work. Each confirmed lease owns
+ * one process; only admitted work may wait, and it is never replayed. */
 export class HostedExecutionSupervisor {
   readonly #guard: ExecutionProcessGuard;
-  readonly #slots: WorkerSlot[];
+  readonly #slots: WorkerSlot[] = [];
+  readonly #waiting = new Set<WorkerWaiter>();
+  readonly #startups: ExecutionStartupBudget;
+  readonly #unsubscribe: () => void;
+  readonly #launchWorker: NonNullable<SupervisorDependencies['launchWorker']>;
   readonly #semiSpaceSizeMb?: number;
+  readonly #metricPool?: MetricsExecutionPool;
+  readonly #now: () => number;
   #prepared = false;
   #preparing?: Promise<void>;
+  #initial?: { resolve(): void; reject(error: Error): void };
+  #draining = false;
   #closing = false;
   #failure?: Error;
   #close?: Promise<void>;
   #limit: number;
-  #resizing: Promise<void> = Promise.resolve();
-  readonly #metricPool?: MetricsExecutionPool;
-  #event(event: Parameters<StudioMetrics['recordHostedExecutionEvent']>[1]) {
-    if (this.#metricPool)
-      recordStudioMetrics((metrics) => metrics.recordHostedExecutionEvent(this.#metricPool!, event));
-  }
-  constructor(options: { size: number; semiSpaceSizeMb?: number; metricPool?: MetricsExecutionPool }) {
-    if (!Number.isSafeInteger(options.size) || options.size < 1 || options.size > 10_000)
-      throw new Error('Invalid execution pool capacity.');
+  // Admission grants include empty polls and never size the physical pool.
+  #admissions = 0;
+  #timer?: ReturnType<typeof setTimeout>;
+  #reconciling = false;
+
+  constructor(
+    options: {
+      size: number;
+      semiSpaceSizeMb?: number;
+      metricPool?: MetricsExecutionPool;
+      startups?: ExecutionStartupBudget;
+    },
+    dependencies: SupervisorDependencies = {},
+  ) {
+    this.#validateSize(options.size);
     if (
       options.semiSpaceSizeMb !== undefined &&
       (!Number.isSafeInteger(options.semiSpaceSizeMb) || options.semiSpaceSizeMb < 1 || options.semiSpaceSizeMb > 64)
     )
       throw new Error('Invalid execution heap configuration.');
     this.#limit = options.size;
+    this.#now = dependencies.now ?? (() => performance.now());
     this.#metricPool = options.metricPool;
-    this.#slots = Array.from({ length: options.size }, (_, index) => ({
-      index,
-      replacements: 0,
-      fenced: false,
-      reserved: false,
-      waiting: new Set(),
-    }));
     this.#semiSpaceSizeMb = options.semiSpaceSizeMb;
-    this.#guard = launchExecutionGuard((error) => {
+    this.#startups = options.startups ?? new ExecutionStartupBudget();
+    this.#launchWorker = dependencies.launchWorker ?? launchWorker;
+    this.#guard = (dependencies.launchGuard ?? launchExecutionGuard)((error) => {
       this.#event('guardian_lost');
       this.#failure = error;
       this.beginDrain();
       for (const slot of this.#slots) slot.worker?.guardLost(error);
     });
+    this.#unsubscribe = this.#startups.subscribe(() => this.#reconcile());
   }
-  #launch(slot: WorkerSlot): void {
-    clearTimeout(slot.timer);
-    slot.timer = undefined;
-    slot.exhausted = false;
-    this.#event('started');
-    slot.worker = launchWorker(this.#guard, this.#semiSpaceSizeMb, (worker) => {
-      if (slot.worker !== worker) return;
-      this.#event('retired');
-      slot.fenced = true;
-      // Initial startup remains atomic. Runtime replacements never overlap an
-      // unconfirmed old process tree or accepted parent operation.
-      if (
-        !this.#prepared ||
-        this.#closing ||
-        this.#failure ||
-        slot.replacements >= 3 ||
-        (slot.index >= this.#limit && !slot.reserved)
-      ) {
-        this.#notifySlot(slot);
-        return;
-      }
-      const waitMs = 250 * 2 ** slot.replacements++;
-      slot.timer = setTimeout(() => {
-        slot.timer = undefined;
-        if (this.#closing || this.#failure || (slot.index >= this.#limit && !slot.reserved)) return;
-        try {
-          this.#launch(slot);
-        } catch {
-          this.#event('replacement_failed');
-          slot.fenced = true;
-          slot.exhausted = true;
-          this.#notifySlot(slot);
-        }
-      }, waitMs);
-      slot.timer.unref?.();
-    });
-    void slot.worker.prepare().then(
-      () => {
-        this.#event('ready');
-        if (slot.worker?.state === 'ready') slot.fenced = false;
-        this.#notifySlot(slot);
-      },
-      () => this.#event(this.#prepared ? 'replacement_failed' : 'startup_failed'),
-    );
+  #validateSize(size: number): void {
+    if (!Number.isSafeInteger(size) || size < 1 || size > 10_000) throw new Error('Invalid execution pool capacity.');
   }
-  async prepare(): Promise<void> {
-    this.#assertAccepting();
-    if (this.#preparing) return this.#preparing;
-    this.#preparing = (async () => {
-      // Import/compile spikes are bounded independently of steady capacity.
-      for (let offset = 0; offset < this.#slots.length; offset += 4) {
-        this.#assertAccepting();
-        const batch = this.#slots.slice(offset, offset + 4);
-        for (const slot of batch) this.#launch(slot);
-        await Promise.all(batch.map((slot) => slot.worker!.prepare()));
-      }
-      this.#assertAccepting();
-      this.checkHealth();
-      this.#prepared = true;
-    })().catch(async (error) => {
-      await this.close();
-      throw error;
-    });
-    return this.#preparing;
+  #event(event: Parameters<StudioMetrics['recordHostedExecutionEvent']>[1]): void {
+    if (this.#metricPool)
+      recordStudioMetrics((metrics) => metrics.recordHostedExecutionEvent(this.#metricPool!, event));
   }
-  checkHealth(): void {
-    this.#assertAccepting();
-    if (
-      this.#slots.slice(0, this.#limit).some((slot) => !slot.worker || !['ready', 'busy'].includes(slot.worker.state))
-    )
-      throw new Error('Execution capacity is not fully ready.');
+  #duration(kind: 'startup' | 'wait', began: number): void {
+    if (this.#metricPool)
+      recordStudioMetrics((metrics) =>
+        metrics.observeHostedExecutionDuration(this.#metricPool!, kind, performance.now() - began),
+      );
   }
-  #assertAccepting(): void {
+  #assertOpen(): void {
     if (this.#failure)
       throw new Error('Execution guardian is unavailable; runtime is fenced.', { cause: this.#failure });
     if (this.#closing) throw new Error('Execution runtime is draining.');
   }
+  #assertAccepting(): void {
+    this.#assertOpen();
+    if (this.#draining) throw new Error('Execution runtime is draining.');
+  }
+  #newSlot(): WorkerSlot {
+    const slot: WorkerSlot = { reserved: false, replacements: 0, fenced: false, exhausted: false };
+    this.#slots.push(slot);
+    return slot;
+  }
+  #queueReplacement(slot: WorkerSlot, reason: ExecutionWorkerRetirement = 'failed'): void {
+    slot.fenced = true;
+    if (!this.#prepared || this.#closing || this.#failure) return;
+    if (reason === 'cancelled-before-dispatch') slot.retryAt = this.#now();
+    else if (slot.replacements >= 3) slot.exhausted = true;
+    else slot.retryAt = this.#now() + 250 * 2 ** slot.replacements++;
+  }
+  #launch(slot: WorkerSlot, releaseStartup: () => void): void {
+    slot.retryAt = undefined;
+    slot.idleSince = undefined;
+    slot.retirement = undefined;
+    const began = performance.now();
+    this.#event('started');
+    try {
+      const worker = this.#launchWorker(this.#guard, this.#semiSpaceSizeMb, (retired, reason) => {
+        if (slot.worker !== retired) return;
+        this.#event('retired');
+        // This callback follows process-tree exit, accepted operations and
+        // recording settlement. An exited root alone does not free capacity.
+        slot.worker = undefined;
+        if (slot.retirement) {
+          slot.retirement = undefined;
+          slot.fenced = false;
+          slot.exhausted = false;
+          slot.replacements = 0;
+        } else this.#queueReplacement(slot, reason);
+        this.#reconcile();
+      });
+      slot.worker = worker;
+      void worker
+        .prepare()
+        .then(
+          () => {
+            this.#event('ready');
+            this.#duration('startup', began);
+            if (slot.worker === worker && worker.available && !slot.retirement) {
+              slot.fenced = false;
+              slot.idleSince = this.#now();
+              this.#initial?.resolve();
+            }
+          },
+          (error: unknown) => {
+            this.#event(this.#prepared ? 'replacement_failed' : 'startup_failed');
+            this.#initial?.reject(error instanceof Error ? error : new Error(String(error)));
+          },
+        )
+        .finally(() => {
+          releaseStartup();
+          this.#reconcile();
+        });
+    } catch (error) {
+      this.#event(this.#prepared ? 'replacement_failed' : 'startup_failed');
+      this.#queueReplacement(slot);
+      this.#initial?.reject(error instanceof Error ? error : new Error(String(error)));
+      releaseStartup();
+      this.#schedule();
+    }
+  }
+  prepare(): Promise<void> {
+    this.#assertAccepting();
+    return (this.#preparing ??= (async () => {
+      await new Promise<void>((resolve, reject) => {
+        this.#initial = { resolve, reject };
+        this.#reconcile();
+      });
+      this.#assertAccepting();
+      this.#prepared = true;
+      this.#initial = undefined;
+      this.checkHealth();
+    })().catch(async (error: unknown) => {
+      await this.close();
+      throw error;
+    }));
+  }
+  checkHealth(): void {
+    this.#assertAccepting();
+    if (
+      !this.#prepared ||
+      this.#slots.some((slot) => slot.exhausted) ||
+      !this.#slots.some((slot) => !slot.retirement && slot.worker && ['ready', 'busy'].includes(slot.worker.state))
+    )
+      throw new Error('Execution worker capacity is unavailable.');
+  }
   get stats() {
     return {
       target: this.#limit,
-      workers: this.#slots.filter((slot) => slot.worker?.alive).length,
-      active: this.#slots.filter((slot) => slot.reserved).length,
-      ready: this.#slots.filter((slot) => slot.index < this.#limit && !slot.reserved && slot.worker?.state === 'ready')
-        .length,
-      warming: this.#slots.filter((slot) => slot.worker?.state === 'warming').length,
-      retiring: this.#slots.filter((slot) => slot.worker?.state === 'retiring').length,
+      // Retiring owners count until their complete settlement callback, even
+      // when the root process has already exited.
+      workers: this.#slots.filter((slot) => slot.worker).length,
+      active: this.#admissions,
+      running: this.#slots.filter((slot) => slot.worker?.reserved).length,
+      waiting: this.#waiting.size,
+      leased: this.#slots.filter((slot) => slot.reserved).length,
+      ready: this.#slots.filter((slot) => !slot.reserved && !slot.retirement && slot.worker?.available).length,
+      warming: this.#slots.filter((slot) => !slot.retirement && slot.worker?.state === 'warming').length,
+      retiring: this.#slots.filter(
+        (slot) => slot.worker && (slot.retirement || ['retiring', 'stopped'].includes(slot.worker.state)),
+      ).length,
       fenced: this.#slots.filter((slot) => slot.fenced).length,
       acceptedOperations: this.#slots.reduce((count, slot) => count + (slot.worker?.acceptedOperations ?? 0), 0),
     };
+  }
+  #retire(slot: WorkerSlot, reason: 'idle' | 'capacity'): void {
+    if (!slot.worker || slot.reserved || slot.retirement || !slot.worker.available) return;
+    slot.retirement = reason;
+    slot.idleSince = undefined;
+    void slot.worker
+      .retire(new Error(reason === 'idle' ? 'Execution worker idle grace expired.' : 'Execution capacity was reduced.'))
+      .catch(() => {
+        // Retain ownership and fail readiness. close() may retry the same proof;
+        // never replace a process whose retirement was not confirmed.
+        slot.fenced = true;
+        slot.exhausted = true;
+      });
+  }
+  #schedule(): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    if (this.#closing || this.#failure) return;
+    const idle = this.#slots.filter((slot) => !slot.reserved && !slot.retirement && slot.worker?.available);
+    // An overdue retry blocked by startup/physical capacity is awakened by the
+    // owning release callback; a zero-delay timer would busy-loop until then.
+    const deadlines = this.#slots.flatMap((slot) =>
+      slot.retryAt === undefined || slot.retryAt <= this.#now() ? [] : [slot.retryAt],
+    );
+    if (idle.length > 1 && this.#waiting.size === 0)
+      deadlines.push(...idle.map((slot) => (slot.idleSince ?? this.#now()) + EXECUTION_IDLE_GRACE_MS));
+    if (!deadlines.length) return;
+    this.#timer = setTimeout(() => this.#reconcile(), Math.max(0, Math.min(...deadlines) - this.#now()));
+    this.#timer.unref?.();
+  }
+  #reconcile(): void {
+    if (
+      this.#reconciling ||
+      this.#closing ||
+      this.#failure ||
+      (!this.#initial && !this.#prepared) ||
+      (this.#draining && !this.#prepared)
+    )
+      return;
+    this.#reconciling = true;
+    try {
+      const now = this.#now();
+      for (const waiter of this.#waiting) {
+        if (waiter.slot?.exhausted) {
+          waiter.reject(new Error('Execution slot is unavailable.'));
+          continue;
+        }
+        const slot =
+          waiter.slot ??
+          this.#slots.find((candidate) => !candidate.reserved && !candidate.retirement && candidate.worker?.available);
+        if (!slot?.worker?.available || slot.retirement) continue;
+        slot.reserved = true;
+        slot.idleSince = undefined;
+        waiter.resolve(slot, slot.worker);
+      }
+      const bound = this.#slots.filter((slot) => slot.reserved).length;
+      const unboundWaiting = [...this.#waiting].filter((waiter) => !waiter.slot).length;
+      const confirmed = bound + unboundWaiting;
+      // Older grants may confirm work after a reduction. Protect that work,
+      // but empty grants must not retain processes or permit extra spares.
+      const physicalLimit = Math.max(this.#limit, confirmed);
+      // Make room for a retained slot's replacement, even when an unleased
+      // ready worker currently occupies the entire reduced process limit.
+      const missingRetained = this.#slots.filter((slot) => slot.reserved && !slot.worker && !slot.exhausted).length;
+      let owned = this.#slots.filter((slot) => slot.worker).length;
+      const available = this.#slots
+        .filter((slot) => !slot.reserved && !slot.retirement && slot.worker?.available)
+        .sort((a, b) => (a.idleSince ?? now) - (b.idleSince ?? now));
+      let availableCount = available.length;
+      let excess = Math.max(
+        0,
+        owned + missingRetained - physicalLimit - this.#slots.filter((slot) => slot.worker && slot.retirement).length,
+      );
+      for (const slot of available) {
+        if (
+          excess > 0 ||
+          (availableCount > 1 && this.#waiting.size === 0 && now - (slot.idleSince ?? now) >= EXECUTION_IDLE_GRACE_MS)
+        ) {
+          this.#retire(slot, excess > 0 ? 'capacity' : 'idle');
+          if (excess > 0) excess--;
+          // Still physically owned, but no longer an available spare.
+          availableCount--;
+        }
+      }
+      const spare = !this.#draining && confirmed < this.#limit ? 1 : 0;
+      const target = this.#prepared ? confirmed + spare : 1;
+      // A fenced owner/replacement consumes a target position. Do not evade
+      // finite replacement retries by allocating a different slot endlessly.
+      const occupied = () => this.#slots.filter((slot) => slot.worker || slot.reserved || slot.fenced).length;
+      for (const slot of this.#slots) {
+        if (slot.worker || !slot.fenced || slot.exhausted || slot.retryAt === undefined || slot.retryAt > now) continue;
+        if (!slot.reserved && occupied() > target) {
+          slot.fenced = false;
+          slot.retryAt = undefined;
+          slot.replacements = 0;
+          continue;
+        }
+        if (owned >= physicalLimit) break;
+        const permit = this.#startups.tryAcquire();
+        if (!permit) break;
+        this.#launch(slot, permit);
+        owned = this.#slots.filter((candidate) => candidate.worker).length;
+      }
+      while (owned < physicalLimit && occupied() < target) {
+        const permit = this.#startups.tryAcquire();
+        if (!permit) break;
+        const slot =
+          this.#slots.find((candidate) => !candidate.worker && !candidate.reserved && !candidate.fenced) ??
+          this.#newSlot();
+        this.#launch(slot, permit);
+        owned = this.#slots.filter((candidate) => candidate.worker).length;
+        if (slot.fenced) break;
+      }
+      this.#schedule();
+    } finally {
+      this.#reconciling = false;
+    }
+  }
+  #acquire(slot: WorkerSlot | undefined, signal?: AbortSignal): Promise<{ slot: WorkerSlot; worker: PoolWorker }> {
+    signal?.throwIfAborted();
+    this.#assertOpen();
+    const available =
+      slot ??
+      this.#slots.find((candidate) => !candidate.reserved && !candidate.retirement && candidate.worker?.available);
+    if (available?.worker?.available && !available.retirement) {
+      available.reserved = true;
+      available.idleSince = undefined;
+      this.#reconcile();
+      return Promise.resolve({ slot: available, worker: available.worker });
+    }
+    const began = performance.now();
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.#waiting.delete(waiter);
+        signal?.removeEventListener('abort', aborted);
+        this.#duration('wait', began);
+      };
+      const waiter: WorkerWaiter = {
+        slot,
+        resolve: (readySlot, worker) => {
+          cleanup();
+          resolve({ slot: readySlot, worker });
+        },
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+      };
+      const aborted = () => {
+        waiter.reject(signal?.reason instanceof Error ? signal.reason : new Error('Execution preparation cancelled.'));
+        this.#reconcile();
+      };
+      const timer = setTimeout(() => {
+        this.#event('wait_expired');
+        waiter.reject(new Error('Execution worker wait deadline exceeded.'));
+        this.#reconcile();
+      }, EXECUTION_WORKER_WAIT_MS);
+      this.#waiting.add(waiter);
+      signal?.addEventListener('abort', aborted, { once: true });
+      this.#reconcile();
+    });
   }
   reserve(): ExecutionReservation {
     const lease = this.reserveLease();
@@ -704,70 +949,50 @@ export class HostedExecutionSupervisor {
       dispose: () => lease.dispose(),
     };
   }
-  #notifySlot(slot: WorkerSlot): void {
-    const worker = slot.worker;
-    const unavailable =
-      this.#closing ||
-      this.#failure ||
-      slot.exhausted ||
-      (slot.replacements >= 3 && slot.fenced && !slot.timer && (!worker?.alive || worker.state === 'stopped'));
-    if (!unavailable && !worker?.available) return;
-    for (const waiter of slot.waiting) {
-      if (unavailable) waiter.reject(this.#failure ?? new Error('Execution slot is unavailable.'));
-      else waiter.resolve(worker!);
-    }
-    slot.waiting.clear();
-  }
-  #waitForSlot(slot: WorkerSlot, signal?: AbortSignal): Promise<ExecutionWorker> {
-    signal?.throwIfAborted();
-    if (slot.worker?.available) return Promise.resolve(slot.worker);
-    this.#assertAccepting();
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        slot.waiting.delete(waiter);
-        signal?.removeEventListener('abort', aborted);
-      };
-      const waiter = {
-        resolve(worker: ExecutionWorker) {
-          cleanup();
-          resolve(worker);
-        },
-        reject(error: Error) {
-          cleanup();
-          reject(error);
-        },
-      };
-      const aborted = () =>
-        waiter.reject(signal?.reason instanceof Error ? signal.reason : new Error('Execution preparation cancelled.'));
-      slot.waiting.add(waiter);
-      signal?.addEventListener('abort', aborted, { once: true });
-      this.#notifySlot(slot);
-    });
-  }
   reserveLease(): ExecutionLease {
     this.#assertAccepting();
     if (!this.#prepared) throw new Error('Execution runtime is not ready.');
-    const slot = this.#slots.find((value) => value.index < this.#limit && !value.reserved && value.worker?.available);
-    if (!slot) {
+    if (this.#admissions >= this.#limit) {
       this.#event('capacity_rejected');
       throw new HostedExecutionCapacityError();
     }
-    slot.reserved = true;
+    this.#admissions++;
+    let slot: WorkerSlot | undefined;
     let running = false;
     let disposed = false;
-    const ready = (signal?: AbortSignal) => this.#waitForSlot(slot, signal);
     const released = () => {
-      slot.reserved = false;
-      if (slot.index >= this.#limit && !this.#closing) void this.resize(this.#limit).catch(() => {});
+      this.#admissions--;
+      if (slot) {
+        slot.reserved = false;
+        if (slot.worker?.available) slot.idleSince = this.#now();
+        this.#reconcile();
+      }
+      // An empty polling reservation has no physical lifecycle to reconcile.
     };
+    const pool = this;
     return {
       async run(definition, request, runtime, foreground = () => {}, signal, observer) {
         if (running || disposed) throw new Error('An execution lease must run sequentially until disposed.');
         running = true;
-        let worker: ExecutionWorker | undefined;
+        let worker: PoolWorker | undefined;
         try {
-          worker = await ready(signal);
-          worker.reserve();
+          try {
+            const acquired = await pool.#acquire(slot, signal);
+            slot = acquired.slot;
+            worker = acquired.worker;
+            pool.#assertOpen();
+            signal?.throwIfAborted();
+            worker.reserve();
+          } catch (error) {
+            // Known pre-dispatch failure, not an uncertain execution to replay.
+            return {
+              invoked: false,
+              createdAt: new Date().toISOString(),
+              durationMs: 0,
+              status: 'failed',
+              failure: executionFailure(error),
+            };
+          }
           const result = await worker.run(definition, request, runtime, foreground, signal, observer);
           slot.replacements = 0;
           return result;
@@ -792,62 +1017,32 @@ export class HostedExecutionSupervisor {
     signal?: AbortSignal,
     observer?: ExecutionObserver,
   ): Promise<SettledExecution> {
-    return await this.reserve().run(definition, request, runtime, foreground, signal, observer);
+    return this.reserve().run(definition, request, runtime, foreground, signal, observer);
   }
-  /** Policy changes never interrupt an accepted lease. New capacity prewarms
-   * in bounded batches; removed idle processes are physically retired. */
-  resize(size: number): Promise<void> {
+  /** Change admission only. Accepted leases survive reductions; actual demand
+   * grows processes, and available excess drains through guarded retirement. */
+  async resize(size: number): Promise<void> {
     this.#assertAccepting();
     if (!this.#prepared) throw new Error('Execution runtime is not ready.');
-    if (!Number.isSafeInteger(size) || size < 1 || size > 10_000) throw new Error('Invalid execution pool capacity.');
+    this.#validateSize(size);
     this.#limit = size;
-    while (this.#slots.length < size)
-      this.#slots.push({
-        index: this.#slots.length,
-        replacements: 0,
-        fenced: false,
-        reserved: false,
-        waiting: new Set(),
-      });
-    const operation = this.#resizing
-      .catch(() => {})
-      .then(async () => {
-        this.#assertAccepting();
-        const pending: WorkerSlot[] = [];
-        for (const slot of this.#slots) {
-          if (slot.index >= this.#limit) {
-            if (!slot.reserved) {
-              clearTimeout(slot.timer);
-              slot.timer = undefined;
-              if (slot.worker) {
-                slot.reduced = true;
-                await slot.worker.retire(new Error('Execution capacity was reduced.'));
-              }
-            }
-          } else if (!slot.worker || slot.reduced) pending.push(slot);
-        }
-        for (let offset = 0; offset < pending.length; offset += 4) {
-          this.#assertAccepting();
-          const batch = pending.slice(offset, offset + 4).filter((slot) => slot.index < this.#limit);
-          for (const slot of batch) {
-            await slot.worker?.retire();
-            this.#assertAccepting();
-            if (slot.index >= this.#limit) continue;
-            slot.reduced = false;
-            slot.replacements = 0;
-            this.#launch(slot);
-          }
-          await Promise.all(
-            batch.filter((slot) => slot.index < this.#limit && slot.worker).map((slot) => slot.worker!.prepare()),
-          );
-        }
-      });
-    this.#resizing = operation;
-    return operation;
+    this.#reconcile();
+    await Promise.all(
+      this.#slots.flatMap((slot) =>
+        slot.retirement === 'capacity' && slot.worker
+          ? [slot.worker.retire(new Error('Execution capacity was reduced.'))]
+          : [],
+      ),
+    );
   }
   close(): Promise<void> {
     if (this.#close) return this.#close;
+    this.#closing = true;
     this.beginDrain();
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#unsubscribe();
+    this.#stopWaiting(this.#failure ?? new Error('Execution runtime is draining.'));
     const attempt = (async () => {
       await Promise.all(this.#slots.map((slot) => slot.worker?.retire()));
       await this.#guard.close();
@@ -859,11 +1054,15 @@ export class HostedExecutionSupervisor {
     return attempt;
   }
   beginDrain(): void {
-    this.#closing = true;
-    for (const slot of this.#slots) {
-      clearTimeout(slot.timer);
-      slot.timer = undefined;
-      this.#notifySlot(slot);
-    }
+    this.#draining = true;
+    if (this.#failure || !this.#prepared)
+      this.#stopWaiting(this.#failure ?? new Error('Execution runtime is draining.'));
+    // Stop admission and speculative spares, but let already admitted work
+    // finish cold growth during the caller's existing graceful drain window.
+    this.#reconcile();
+  }
+  #stopWaiting(error: Error): void {
+    this.#initial?.reject(error);
+    for (const waiter of this.#waiting) waiter.reject(error);
   }
 }

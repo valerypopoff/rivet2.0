@@ -175,7 +175,7 @@ async function renderLocalKubernetesChart(): Promise<string> {
   return renderLocalKubernetesChartWithOverrides([]);
 }
 
-async function renderLocalKubernetesChartWithOverrides(overrides: string[]): Promise<string> {
+async function renderLocalKubernetesChartWithOverrides(overrides: string[], upgrade = false): Promise<string> {
   return execFileSync(
     await resolveHelmBin(),
     [
@@ -186,6 +186,7 @@ async function renderLocalKubernetesChartWithOverrides(overrides: string[]): Pro
       'deploy/studio-server/helm/overlays/local-kubernetes.yaml',
       '--set',
       'objectStorage.bucket=test-bucket',
+      ...(upgrade ? ['--is-upgrade'] : []),
       ...overrides.flatMap((override) => ['--set', override]),
     ],
     {
@@ -1079,6 +1080,18 @@ test('chart rejects fractional native values for integral runtime and Kubernetes
 
 test('chart serializes managed workflow migrations before verify-only API workloads start', async () => {
   const renderedChart = await renderLocalKubernetesChart();
+  const upgradeJob = (await renderLocalKubernetesChartWithOverrides([], true))
+    .split('# Source: rivet/templates/workflow-schema-migration-job.yaml')[1]
+    ?.split('\n---\n')[0];
+  assert.ok(upgradeJob);
+  assert.match(upgradeJob, /RIVET_MANAGED_SCHEMA_MIGRATION_POLICY="rolling"/);
+  assert.match(upgradeJob, /backoffLimit: 0/);
+  assert.match(
+    upgradeJob,
+    new RegExp(
+      `RIVET_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION="${CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION}" RIVET_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION="${CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION}"`,
+    ),
+  );
   const renderedChartWithRollbackWindow = await renderLocalKubernetesChartWithOverrides([
     'workflowSchema.compatibility.minimumVersion=1',
   ]);
@@ -1211,6 +1224,14 @@ test('chart can delegate migration execution but never lets API replicas become 
     ['env.RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MODE=migrate'],
     /internal chart-owned startup policy/,
   );
+  for (const name of [
+    'RIVET_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION',
+    'RIVET_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION',
+    'RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION',
+    'RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION',
+  ]) {
+    await assertHelmTemplateFails([`env.${name}=23`], /chart-owned/);
+  }
 });
 
 test('chart validation keeps the default singleton and explicitly guarded HA boundaries', async () => {

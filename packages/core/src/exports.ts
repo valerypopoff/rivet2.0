@@ -1,5 +1,6 @@
 export * from './utils/index.js';
 export * from './model/GraphProcessor.js';
+export * from './model/GraphRunOutcome.js';
 export { canConsumeControlFlowExcludedInput } from './model/NodeExclusionPolicy.js';
 export * from './model/DataValue.js';
 export * from './model/NodeBase.js';
@@ -32,6 +33,7 @@ export * from './native/BaseDir.js';
 export * from './native/NativeApi.js';
 export * from './native/BrowserNativeApi.js';
 export * from './model/ProcessContext.js';
+export * from './model/WorkflowEvents.js';
 export * from './model/AgentResponseTrace.js';
 export * from './model/AgentResponseTracePresentation.js';
 export * from './model/DebuggerTransportSentinel.js';

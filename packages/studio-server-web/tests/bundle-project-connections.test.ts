@@ -102,6 +102,53 @@ void test('recovery overlays only matching Saved latest facts and never promotes
   );
 });
 
+void test('recovery preserves missing-target hints while current catalog metadata wins', () => {
+  const projects = [
+    project('A', true),
+    { ...project('B'), name: 'Renamed B', relativePath: 'current/B.rivet-project' },
+  ];
+  const saved = references(projects, { A: ['B', 'missing'] });
+  saved.get('A')!.complete = false;
+  saved.get('A')!.projects[1] = {
+    projectId: 'missing',
+    name: 'Known missing library',
+    relativePath: 'libraries/Known missing library.rivet-project',
+  };
+  const original = structuredClone(saved.get('A'));
+  const overlay = overlayRecoveredReferences(
+    saved,
+    [
+      {
+        projectId: 'A',
+        revisionId: 'r-A',
+        role: 'saved',
+        analysisVersion: 1,
+        targets: ['B', 'missing', 'unknown'],
+        complete: false,
+        issues: [],
+        truncated: false,
+      },
+    ],
+    projects,
+  );
+  assert.deepEqual(overlay.get('A')!.projects, [
+    { projectId: 'B', name: 'Renamed B', relativePath: 'current/B.rivet-project' },
+    {
+      projectId: 'missing',
+      name: 'Known missing library',
+      relativePath: 'libraries/Known missing library.rivet-project',
+    },
+    { projectId: 'unknown', name: 'unknown', relativePath: null },
+  ]);
+  assert.equal(overlay.get('A')!.complete, false);
+  assert.deepEqual(saved.get('A'), original);
+  const graph = buildBundleProjectConnections('bundle', projects, overlay);
+  const missing = graph.nodes.find((node) => node.id === 'missing')!;
+  assert.equal(missing.project, undefined);
+  assert.equal(getConnectionProjectPath(missing), 'libraries/Known missing library');
+  assert.deepEqual(graph.unverifiedProjects, { bundle: 1, connected: 2 });
+});
+
 void test('partial rechecks retain current direct facts, refresh diagnostics and never renew retained observations', () => {
   const projects = [project('A', true), project('B'), project('C')];
   const binding = referenceRecoveryBinding({ endpoints: [], bundles: [], complete: false }, projects);
@@ -166,7 +213,7 @@ void test('partial rechecks retain current direct facts, refresh diagnostics and
   );
 });
 
-void test('map includes connected projects but only declared direct arrows, deduplicated without transitive reduction', () => {
+void test('map follows outgoing dependencies, excluding their consumers and retaining direct edges and cycles', () => {
   const projects = [
     project('A', true),
     project('B', true),
@@ -174,21 +221,31 @@ void test('map includes connected projects but only declared direct arrows, dedu
     project('C'),
     project('D'),
     project('Consumer'),
+    project('ConsumerDependency'),
+    project('SharedConsumer'),
+    project('UpstreamConsumer'),
     project('Unrelated'),
   ];
-  const saved = references(projects, { A: ['B', 'C', 'C', 'A'], C: ['D'], Consumer: ['A'] });
+  const saved = references(projects, {
+    A: ['B', 'C', 'C', 'A'],
+    C: ['D'],
+    D: ['C'],
+    Consumer: ['A'],
+    SharedConsumer: ['C', 'ConsumerDependency'],
+    UpstreamConsumer: ['SharedConsumer'],
+  });
   const graph = buildBundleProjectConnections('bundle', projects, saved);
   assert.deepEqual(
     graph.nodes.map((node) => node.id),
-    ['A', 'B', 'Isolated', 'C', 'Consumer', 'D'],
+    ['A', 'B', 'Isolated', 'C', 'D'],
   );
   assert.deepEqual(graph.edges, [
     { from: 'A', to: 'B' },
     { from: 'A', to: 'C' },
     { from: 'C', to: 'D' },
-    { from: 'Consumer', to: 'A' },
+    { from: 'D', to: 'C' },
   ]);
-  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 0, elsewhere: 0 });
+  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 0 });
   // A reaches D through C, but gets its own arrow only when A declares D directly.
   saved.get('A')!.projects.push({ projectId: 'D', name: 'D', relativePath: 'D.rivet-project' });
   assert.deepEqual(buildBundleProjectConnections('bundle', projects, saved).edges, [
@@ -196,17 +253,34 @@ void test('map includes connected projects but only declared direct arrows, dedu
     { from: 'A', to: 'C' },
     { from: 'A', to: 'D' },
     { from: 'C', to: 'D' },
-    { from: 'Consumer', to: 'A' },
+    { from: 'D', to: 'C' },
+  ]);
+  // A former consumer belongs only when a bundle project actually depends on it.
+  saved.get('B')!.projects.push({ projectId: 'SharedConsumer', name: 'SharedConsumer', relativePath: null });
+  const expanded = buildBundleProjectConnections('bundle', projects, saved);
+  assert.deepEqual(
+    expanded.nodes.map((node) => node.id),
+    ['A', 'B', 'Isolated', 'C', 'ConsumerDependency', 'D', 'SharedConsumer'],
+  );
+  assert.deepEqual(expanded.edges, [
+    { from: 'A', to: 'B' },
+    { from: 'A', to: 'C' },
+    { from: 'A', to: 'D' },
+    { from: 'B', to: 'SharedConsumer' },
+    { from: 'C', to: 'D' },
+    { from: 'D', to: 'C' },
+    { from: 'SharedConsumer', to: 'C' },
+    { from: 'SharedConsumer', to: 'ConsumerDependency' },
   ]);
   assert.equal(buildBundleProjectConnections('missing', projects, references(projects, {})).nodes.length, 0);
 });
 
-void test('missing targets remain visible and are distinguished from unknown incoming sources', () => {
+void test('missing targets remain visible without warnings about unrelated unknown sources', () => {
   const projects = [project('A', true), project('Unknown source')];
   const saved = references(projects, { A: ['missing'] });
   saved.delete('Unknown source');
   const graph = buildBundleProjectConnections('bundle', projects, saved);
-  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 1, elsewhere: 1 });
+  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 1 });
   const missing = graph.nodes.find((node) => node.id === 'missing')!;
   assert.equal(missing.project, undefined);
   assert.equal(missing.name, 'Unavailable project');
@@ -214,21 +288,20 @@ void test('missing targets remain visible and are distinguished from unknown inc
   assert.deepEqual(graph.edges, [{ from: 'A', to: 'missing' }]);
 });
 
-void test('unverified references are scoped to bundle members, connected projects and other incoming sources', () => {
+void test('unverified references are scoped to bundle members and their outgoing dependencies', () => {
   const projects = [project('A', true), project('External'), project('Elsewhere')];
-  const saved = references(projects, { A: ['External'] });
+  const saved = references(projects, { A: ['External'], Elsewhere: ['External'] });
   saved.get('A')!.complete = false;
   saved.get('External')!.complete = false;
-  saved.delete('Elsewhere');
+  saved.get('Elsewhere')!.complete = false;
   assert.deepEqual(buildBundleProjectConnections('bundle', projects, saved).unverifiedProjects, {
     bundle: 1,
     connected: 1,
-    elsewhere: 1,
   });
   saved.get('A')!.complete = true;
   saved.get('External')!.complete = true;
   const graph = buildBundleProjectConnections('bundle', projects, saved);
-  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 0, elsewhere: 1 });
+  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 0 });
   assert.deepEqual(
     graph.nodes.map((node) => node.id),
     ['A', 'External'],
@@ -236,8 +309,41 @@ void test('unverified references are scoped to bundle members, connected project
   assert.deepEqual(buildBundleProjectConnections('missing', projects, saved).unverifiedProjects, {
     bundle: 0,
     connected: 0,
-    elsewhere: 0,
   });
+});
+
+void test('only reachable projects supply missing-target hints and unavailable targets cannot own references', () => {
+  const projects = [project('Excluded'), project('A', true)];
+  const saved = references(projects, { Excluded: ['missing'], A: ['missing'] });
+  saved.get('Excluded')!.projects[0] = {
+    projectId: 'missing',
+    name: 'Excluded old hint',
+    relativePath: 'old/path.rivet-project',
+  };
+  saved.get('A')!.projects[0] = {
+    projectId: 'missing',
+    name: 'Bundle dependency hint',
+    relativePath: 'bundle/path.rivet-project',
+  };
+  saved.set('missing', {
+    projectId: 'missing',
+    revisionId: 'obsolete',
+    complete: true,
+    projects: [{ projectId: 'phantom', name: 'Phantom', relativePath: null }],
+  });
+  for (const catalog of [projects, [...projects].reverse()]) {
+    const graph = buildBundleProjectConnections('bundle', catalog, saved);
+    assert.deepEqual(
+      graph.nodes.map((node) => node.id),
+      ['A', 'missing'],
+    );
+    const missing = graph.nodes[1]!;
+    assert.equal(missing.name, 'Bundle dependency hint');
+    assert.equal(missing.project, undefined);
+    assert.equal(getConnectionProjectPath(missing), 'bundle/path');
+    assert.deepEqual(graph.edges, [{ from: 'A', to: 'missing' }]);
+    assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 1 });
+  }
 });
 
 void test('layered layout preserves clusters, cycles and isolated members with clear routes', async () => {
@@ -256,7 +362,7 @@ void test('layered layout preserves clusters, cycles and isolated members with c
     layout.groups.map((group) => [group.id, group.nodes.map((node) => node.id).sort()]),
     [
       ['bundle', ['A', 'B', 'Isolated']],
-      ['external', ['C', 'Consumer']],
+      ['external', ['C']],
     ],
   );
   const boxes = layout.groups.flatMap((group) =>
@@ -320,7 +426,7 @@ void test('layout input retains all known projects and uses metadata identity ra
   assert.equal(input.children![1]!.children!.length, 240);
   assert.equal(input.children![1]!.children!.at(-1)!.id, 'project:P239');
   assert.equal(graph.edges.length, 240);
-  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 0, elsewhere: 0 });
+  assert.deepEqual(graph.unverifiedProjects, { bundle: 0, connected: 0 });
 });
 
 void test('short names use narrower cards while long titles and external paths retain enough height', () => {
@@ -331,7 +437,7 @@ void test('short names use narrower cards while long titles and external paths r
       { id: 'external', name: 'A', member: false, relativePath: `${'Shared library/'.repeat(12)}A.rivet-project` },
     ],
     edges: [],
-    unverifiedProjects: { bundle: 0, connected: 0, elsewhere: 0 },
+    unverifiedProjects: { bundle: 0, connected: 0 },
   });
   const [short, long] = input.children![0]!.children!;
   const external = input.children![1]!.children![0]!;
@@ -539,7 +645,7 @@ void test('layout refinement shortens dense routes without adding crossings or l
   const graph: BundleProjectConnections = {
     nodes: Array.from({ length: 9 }, (_, i) => ({ id: `p${i}`, name: `Project ${i}`, member: i < 7 })),
     edges: pairs.map(([from, to]) => ({ from: `p${from}`, to: `p${to}` })),
-    unverifiedProjects: { bundle: 0, connected: 0, elsewhere: 0 },
+    unverifiedProjects: { bundle: 0, connected: 0 },
   };
   const baseline = createProjectConnectionsLayoutInput(graph);
   for (const node of [baseline, ...baseline.children!]) {

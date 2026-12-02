@@ -1,0 +1,737 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
+import express, { type ErrorRequestHandler } from 'express';
+import { Pool } from 'pg';
+import {
+  GraphInputNodeImpl,
+  GraphOutputNodeImpl,
+  RecordWorkflowEventNodeImpl,
+  GraphProcessor,
+  createBuiltInRegistry,
+  InMemoryDatasetProvider,
+  ExecutionRecorder,
+  WarningsPort,
+  type Project,
+  type GraphId,
+  type ProjectId,
+  type PortId,
+  type WorkflowEventMetadata,
+  type WorkflowEventSender,
+} from '@valerypopoff/rivet2-node';
+import { WorkflowEventStore } from '../workflow-events/store.js';
+import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from '../workflow-events/routes.js';
+import {
+  createEditorWorkflowEventSink,
+  createEditorWorkflowEventClient,
+} from '../../../studio-server-executor/src/workflowEvents.mjs';
+import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
+import {
+  migrateManagedWorkflowSchema,
+  verifyManagedWorkflowSchema,
+} from '../routes/workflows/managed/schema-migrations.js';
+import { createWorkflowEventRetention } from '../workflow-events/retention.js';
+import { allocateDistinctTestPorts, listenTestServer } from './helpers/http-server-harness.js';
+import { RunServices } from '../hosted-execution/run-services.js';
+import { childRuntimeServices } from '../hosted-execution/child-services.js';
+import { GptTokenizerTokenizer, resolveProcessSettings } from '@valerypopoff/rivet2-node';
+import { HostedExecutionSupervisor } from '../hosted-execution/supervisor.js';
+import { runIsolatedSession } from '../hosted-execution/session.js';
+import { recordingMemory } from '../routes/workflows/recording-memory.js';
+import { qualifyWorkflowEvents } from './helpers/workflow-event-qualification.js';
+import { verifyWorkflowEventRunOutcomes, verifyRunOutcomeMigration } from './helpers/workflow-event-run-outcomes.js';
+import { initializeMemoryAppSettings } from './helpers/memory-app-settings.js';
+import {
+  configureAppSettingsBackendForTests,
+  initializeAppSettingsRepositories,
+} from '../app-settings/settings-repository.js';
+import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
+import {
+  workflowEventSettingsRepository,
+  writeWorkflowEventSettings,
+  readLiveWorkflowEventSettings,
+} from '../workflow-events/settings.js';
+import { createServerWorkflowEventService, disposeWorkflowEvents } from '../workflow-events/runtime.js';
+import { appSettingsRouter } from '../routes/app-settings.js';
+
+const docker = (...args: string[]) =>
+  execFileSync('docker', [...(process.platform === 'win32' ? ['--context', 'desktop-linux'] : []), ...args], {
+    encoding: 'utf8',
+    timeout: 120000,
+    maxBuffer: 20 * 1024 * 1024,
+  }).trim();
+const name = `rivet-events-${randomUUID()}`;
+const [port] = await allocateDistinctTestPorts(1);
+const previousKey = process.env.RIVET_KEY;
+const previousRetention = process.env.RIVET_WORKFLOW_EVENTS_RETENTION_DAYS;
+let admin: Pool | undefined, writer: Pool | undefined, reader: Pool | undefined;
+let http: Awaited<ReturnType<typeof listenTestServer>> | undefined;
+const meta: WorkflowEventMetadata = {
+  rootRunId: 'root',
+  graphRunId: 'graph-run',
+  processId: 'process',
+  splitIndex: 0,
+  projectId: 'deleted-project',
+  rootProjectId: 'root-project',
+  graphId: 'graph',
+  nodeId: 'node',
+  projectName: 'Original name',
+  graphName: 'Main',
+  nodeName: 'Record event',
+};
+const event = (id: string, data: Record<string, unknown> = {}) => ({
+  operationId: JSON.stringify(['root', 'graph-run', id, 0]),
+  eventName: 'test',
+  payload: JSON.stringify(data),
+  metadata: { ...meta, processId: id },
+});
+const range = () => ({
+  from: new Date(Date.now() - 86400000).toISOString(),
+  to: new Date(Date.now() + 1000).toISOString(),
+  mode: 'events' as const,
+});
+function fixture() {
+  const input = GraphInputNodeImpl.create();
+  input.data.id = 'data';
+  input.data.dataType = 'object';
+  const node = RecordWorkflowEventNodeImpl.create();
+  const output = GraphOutputNodeImpl.create();
+  output.data.id = 'recorded';
+  output.data.dataType = 'boolean';
+  const id = 'graph' as GraphId;
+  const project: Project = {
+    metadata: { id: 'unsaved' as ProjectId, title: 'Unsaved', description: '', mainGraphId: id },
+    graphs: {
+      [id]: {
+        metadata: { id, name: 'Main' },
+        nodes: [input, node, output],
+        connections: [
+          { outputNodeId: input.id, outputId: 'data' as PortId, inputNodeId: node.id, inputId: 'data' as PortId },
+          { outputNodeId: node.id, outputId: 'recorded' as PortId, inputNodeId: output.id, inputId: 'value' as PortId },
+        ],
+      },
+    },
+  };
+  return { project, id };
+}
+try {
+  process.env.RIVET_WORKFLOW_EVENTS_RETENTION_DAYS = '30';
+  docker(
+    'run',
+    '-d',
+    '--rm',
+    '--name',
+    name,
+    '--label',
+    'rivet.dev/test=workflow-events',
+    '--cpus=2',
+    '--memory=1g',
+    '-p',
+    `127.0.0.1:${port}:5432`,
+    '-e',
+    'POSTGRES_HOST_AUTH_METHOD=trust',
+    '-e',
+    'POSTGRES_DB=events',
+    'postgres:16-alpine',
+  );
+  const config = { connectionString: `postgresql://postgres@127.0.0.1:${port}/events`, connectionTimeoutMillis: 1000 };
+  admin = new Pool({ ...config, max: 2 });
+  writer = new Pool({ ...config, max: 4, statement_timeout: 2000, query_timeout: 2500 });
+  reader = new Pool({
+    ...config,
+    max: 1,
+    statement_timeout: 5000,
+    query_timeout: 6000,
+    options: '-c default_transaction_read_only=on -c work_mem=4096',
+  });
+  for (const pool of [admin, writer, reader]) pool.on('error', () => {});
+  const readyBy = Date.now() + 45000;
+  for (;;) {
+    try {
+      await admin.query('SELECT 1');
+      break;
+    } catch (e) {
+      if (Date.now() > readyBy) throw e;
+      await delay(100);
+    }
+  }
+  await migrateManagedWorkflowSchema(admin);
+  await verifyManagedWorkflowSchema(admin);
+  await verifyRunOutcomeMigration(admin);
+  assert.deepEqual((await migrateManagedWorkflowSchema(admin)).appliedVersions, []);
+  const store = new WorkflowEventStore(writer, reader, () => readLiveWorkflowEventSettings().retentionDays);
+  await verifyWorkflowEventRunOutcomes(admin, store);
+  const receipts = await Promise.all(
+    Array.from({ length: 20 }, () => store.append(event('duplicate', { n: 1 }), 'test')),
+  );
+  assert.ok(receipts.every((r) => !r.error));
+  assert.equal(new Set(receipts.map((r) => r.eventId)).size, 1);
+  assert.equal((await store.append(event('duplicate', { n: 2 }), 'test')).error?.code, 'conflict');
+  assert.equal((await admin.query('SELECT count(*)::int AS n FROM workflow_events')).rows[0].n, 1);
+
+  // A committed INSERT followed by a lost acknowledgement must remain unknown.
+  const lostWriter = {
+    connect: async () => {
+      const client = await writer!.connect();
+      return {
+        query: async (text: string, values: unknown[]) => {
+          const result = await client.query(text, values);
+          if (text.startsWith('INSERT')) throw new Error('Simulated lost acknowledgement');
+          return result;
+        },
+        release: (discard: boolean) => client.release(discard),
+      };
+    },
+  } as unknown as Pool;
+  const lost = await new WorkflowEventStore(lostWriter, reader, 30).append(event('lost'), 'test');
+  assert.equal(lost.error?.outcome, 'unknown');
+  assert.equal((await store.append(event('lost'), 'test')).error, null);
+
+  const payloads = [
+    { x: 1 },
+    { x: '1' },
+    { x: false },
+    { x: null },
+    {},
+    { x: [1] },
+    { x: { nested: 1 } },
+    { 'a.b': 'literal%_\\' },
+  ];
+  for (const [i, payload] of payloads.entries())
+    assert.equal((await store.append(event(`typed-${i}`, payload), 'test')).error, null);
+  const q = {
+    ...range(),
+    mode: 'summary' as const,
+    metric: 'distinct' as const,
+    distinctField: { kind: 'data' as const, path: ['x'] },
+  };
+  const summary = await store.query(q);
+  assert.equal(summary.groups[0]!.count, '3');
+  assert.equal(summary.excludedCount, '7');
+  const grouped = await store.query({ ...q, groupBy: [{ kind: 'data', path: ['x'] }] });
+  assert.equal(grouped.groups.length, 5);
+  assert.equal(grouped.excludedCount, '7');
+  const literal = await store.query({
+    ...range(),
+    filter: { field: { kind: 'data', path: ['a.b'] }, operator: 'contains', value: '%_\\' },
+  });
+  assert.equal(literal.rows.length, 1);
+  assert.equal(
+    (await store.query({ ...range(), filter: { field: { kind: 'data', path: ['x'] }, operator: 'neq', value: 0 } }))
+      .rows.length,
+    1,
+  );
+
+  // Stable pages retain PostgreSQL microseconds, including byte-limited pages.
+  await admin.query(
+    "UPDATE workflow_events SET recorded_at=date_trunc('second',now()) + (row_number * interval '1 microsecond') FROM (SELECT event_id,row_number() OVER(ORDER BY event_id) AS row_number FROM workflow_events) numbered WHERE workflow_events.event_id=numbered.event_id",
+  );
+  const paging = { ...range(), limit: 2 };
+  const ids = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await store.query({ ...paging, cursor });
+    for (const row of page.rows) {
+      assert.ok(!ids.has(row.eventId));
+      ids.add(row.eventId);
+    }
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  assert.equal(ids.size, 10);
+  await admin.query(
+    `INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload) SELECT gen_random_uuid(),'large','large-'||n,'test','p','p','{}',jsonb_build_object('v',repeat('x',65000)) FROM generate_series(1,80) n`,
+  );
+  const largeQuery = { ...range(), eventName: 'large', limit: 100 };
+  const large = await store.query(largeQuery);
+  assert.ok(large.nextCursor);
+  assert.ok(large.rows.length < 80);
+  const rest = await store.query({ ...largeQuery, cursor: large.nextCursor! });
+  assert.equal(large.rows.length + rest.rows.length, 80);
+
+  // Real read locks establish that aborting a client does not prematurely free capacity.
+  const lock = await admin.connect();
+  await lock.query('BEGIN');
+  await lock.query('LOCK workflow_events IN ACCESS EXCLUSIVE MODE');
+  const abort = new AbortController();
+  const reading = store.query(range(), abort.signal);
+  const readingFailure = assert.rejects(reading, { name: 'AbortError' });
+  while (store.reads.active !== 1) await delay(5);
+  abort.abort();
+  assert.equal(store.reads.active, 1);
+  await assert.rejects(store.query(range()), /busy/);
+  await lock.query('ROLLBACK');
+  lock.release();
+  await readingFailure;
+  assert.equal(store.reads.active, 0);
+
+  process.env.RIVET_KEY = 'workflow-events-integration-only';
+  const bootstrap = await initializeMemoryAppSettings({ databaseConnectionString: config.connectionString });
+  const settingsBackend = new PostgresAppSettingsBackend({
+    poolConfig: config,
+    encryptionSecret: 'event-settings-fixture',
+  });
+  await configureAppSettingsBackendForTests(settingsBackend);
+  for (const record of bootstrap.records.values()) {
+    await settingsBackend.write({
+      key: record.key,
+      schemaVersion: record.schemaVersion,
+      expectedRevision: null,
+      value: record.value,
+    });
+  }
+  await initializeAppSettingsRepositories();
+  const headers = () => ({
+    'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
+    'x-rivet-executor-auth': getExpectedExecutorAuthToken(),
+  });
+  const app = express();
+  app.use('/internal/workflow-events', createInternalWorkflowEventsRouter());
+  app.use(
+    '/api/workflow-events',
+    createWorkflowEventsRouter(() => store),
+  );
+  app.use('/api/app-settings', appSettingsRouter);
+  // Match the API's JSON error transport instead of Express's default HTML page.
+  const jsonErrors: ErrorRequestHandler = (error, _req, res, _next) => {
+    res.status(error.status ?? 500).json({ error: error.message });
+  };
+  app.use(jsonErrors);
+  http = await listenTestServer(createServer(app));
+  const { project, id } = fixture();
+  const processor = new GraphProcessor(project, id, createBuiltInRegistry());
+  const sink = createEditorWorkflowEventSink(new URL(http.baseUrl), headers);
+  const context = {
+    projectPath: '/projects/Editor.rivet-project',
+    llmProfileHealthExecutionCorrelationId: 'editor-event-correlation',
+    tokenizer: new GptTokenizerTokenizer(),
+    settings: resolveProcessSettings(),
+    datasetProvider: new InMemoryDatasetProvider([]),
+  };
+  const disabled = await processor.processGraph(
+    { ...context, workflowEventSink: sink },
+    { data: { type: 'object', value: { user_id: 123 } } },
+  );
+  assert.equal(disabled.recorded!.value, false);
+  assert.equal((await store.query({ ...range(), eventName: 'workflow_event' })).rows.length, 0);
+  await writeWorkflowEventSettings({ enabled: true }, workflowEventSettingsRepository.readSync().revision);
+  const run = await processor.processGraph(
+    { ...context, workflowEventSink: sink },
+    { data: { type: 'object', value: { user_id: 123 } } },
+  );
+  assert.equal(run.recorded!.value, true);
+  const editorEvents = await store.query({
+    ...range(),
+    eventName: 'workflow_event',
+    filter: {
+      field: { kind: 'metadata', name: 'correlationId' },
+      operator: 'eq',
+      value: context.llmProfileHealthExecutionCorrelationId,
+    },
+  });
+  assert.equal(editorEvents.rows.length, 1);
+  assert.equal(editorEvents.rows[0]!.metadata.projectPath, context.projectPath);
+  assert.equal(editorEvents.rows[0]!.metadata.correlationId, context.llmProfileHealthExecutionCorrelationId);
+  const editorClient = createEditorWorkflowEventClient(new URL(http.baseUrl), headers);
+  const editorRun = editorClient.createRunService();
+  const editorProject = structuredClone(project);
+  (
+    editorProject.graphs[id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!.data as { eventName: string }
+  ).eventName = 'editor-completion-fixture';
+  const editorProcessor = new GraphProcessor(editorProject, id, createBuiltInRegistry());
+  editorProcessor.on('rootRunCompleted', editorRun.complete);
+  await editorProcessor.processGraph(
+    { ...context, workflowEventSink: editorRun.sink },
+    { data: { type: 'object', value: {} } },
+  );
+  const completionDeadline = Date.now() + 5000;
+  for (;;) {
+    const page = await store.query({ ...range(), eventName: 'editor-completion-fixture', includeRunMetadata: true });
+    if (page.rows[0]?.metadata.runResult === 'successful') {
+      assert.equal(page.rows[0].metadata.runDurationMs, editorProcessor.getRootRunCompletion()!.durationMs);
+      break;
+    }
+    assert.ok(Date.now() < completionDeadline, 'Editor completion did not reach PostgreSQL');
+    await delay(20);
+  }
+  await editorClient.close();
+  const beforeDisable = (await store.query({ ...range(), eventName: 'workflow_event' })).rows.length;
+  await writeWorkflowEventSettings(
+    { enabled: false, retentionDays: 7 },
+    workflowEventSettingsRepository.readSync().revision,
+  );
+  assert.equal(
+    ((await (await fetch(`${http.baseUrl}/api/workflow-events/capabilities`)).json()) as { retentionDays: number })
+      .retentionDays,
+    7,
+  );
+  await assert.rejects(
+    store.query({ ...range(), from: new Date(Date.now() - 8 * 86400000).toISOString() }),
+    /retention/,
+  );
+  const blocked = await createServerWorkflowEventService('test').sink.append(
+    'workflow_event',
+    {},
+    meta,
+    new AbortController().signal,
+  );
+  assert.equal(blocked.error?.code, 'unavailable');
+  assert.equal((await store.query({ ...range(), eventName: 'workflow_event' })).rows.length, beforeDisable);
+  await writeWorkflowEventSettings(
+    { enabled: true, retentionDays: 30 },
+    workflowEventSettingsRepository.readSync().revision,
+  );
+  const services = new RunServices({
+    datasetProvider: new InMemoryDatasetProvider([]),
+    appendWorkflowEvent: (e, ms) => store.append(e, 'published-endpoint', {}, ms),
+  });
+  const child = childRuntimeServices((method, args) => services.invoke(method, args) as never, services.capabilities);
+  assert.equal(
+    (await processor.processGraph({ ...context, ...child }, { data: { type: 'object', value: { user_id: 456 } } }))
+      .recorded!.value,
+    true,
+  );
+  services.close();
+  await assert.rejects(services.invoke('events.append', [event('late'), 3000]), /closed/);
+  await services.settle();
+  const supervisor = new HostedExecutionSupervisor({ size: 1 });
+  try {
+    await supervisor.prepare();
+    const observed: unknown[] = [];
+    const isolatedEvents = createServerWorkflowEventService('isolated-completion', {}, true);
+    const isolated = await runIsolatedSession({
+      reservation: supervisor.reserve(),
+      definition: { key: 'workflow-events-fixture', project, projectPath: '/fixture.rivet-project' },
+      request: {
+        inputs: { data: { type: 'object', value: { user_id: 789 } } },
+        context: {},
+        environment: {},
+        recording: true,
+        recordingOptions: {},
+        correlationId: 'workflow-events-fixture',
+        requestStartedNs: process.hrtime.bigint(),
+      },
+      runtime: {
+        datasetProvider: new InMemoryDatasetProvider([]),
+        onRootRunCompleted: isolatedEvents.complete,
+        appendWorkflowEvent: async (e, ms) => {
+          const result = await isolatedEvents.append(e, ms);
+          observed.push(result);
+          return result;
+        },
+      },
+      options: { recording: true },
+      signal: AbortSignal.timeout(20000),
+    });
+    assert.equal(isolated.failure, undefined);
+    assert.equal(isolated.status, 'succeeded');
+    assert.ok(isolated.rootRunCompletion?.durationMs != null);
+    const isolatedDeadline = Date.now() + 5000;
+    for (;;) {
+      const page = await store.query({
+        ...range(),
+        includeRunMetadata: true,
+        filter: {
+          field: { kind: 'metadata', name: 'source' },
+          operator: 'eq',
+          value: 'isolated-completion',
+        },
+      });
+      if (page.rows[0]?.metadata.runResult === 'successful') {
+        assert.equal(page.rows[0].metadata.runDurationMs, isolated.rootRunCompletion!.durationMs);
+        break;
+      }
+      assert.ok(Date.now() < isolatedDeadline, 'Isolated completion did not reach PostgreSQL');
+      await delay(20);
+    }
+    assert.equal(observed.length, 1, 'The isolated worker must invoke its event capability.');
+    assert.deepEqual(
+      observed.map((result) => (result as { error: unknown }).error),
+      [null],
+    );
+    if (isolated.encodedRecording) recordingMemory.discard(isolated.encodedRecording);
+
+    // Logging failures must preserve downstream completion, replay and worker reuse.
+    const failingProject = structuredClone(project);
+    const eventNode = failingProject.graphs[id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!;
+    (eventNode.data as { eventName: string }).eventName = 'workflow_event_failure';
+    const checkNonfatalWrite = async (label: string, append: WorkflowEventSender, expectedOutcome: string) => {
+      const outcome = await runIsolatedSession({
+        reservation: supervisor.reserve(),
+        definition: {
+          key: 'workflow-events-failure-fixture',
+          project: failingProject,
+          projectPath: '/fixture.rivet-project',
+        },
+        request: {
+          inputs: { data: { type: 'object', value: { failure: label } } },
+          context: {},
+          environment: {},
+          recording: true,
+          recordingOptions: {},
+          correlationId: `event-failure-${label}`,
+          requestStartedNs: process.hrtime.bigint(),
+        },
+        runtime: { datasetProvider: new InMemoryDatasetProvider([]), appendWorkflowEvent: append },
+        options: { recording: true },
+        signal: AbortSignal.timeout(20000),
+      });
+      const capture = outcome.encodedRecording;
+      try {
+        assert.equal(outcome.status, 'succeeded', label);
+        assert.equal(outcome.failure, undefined, label);
+        assert.ok(capture?.serialized, `${label}: the workflow recording must survive.`);
+        const replay = ExecutionRecorder.deserializeFromString(capture.serialized);
+        const outputs = replay.events.filter((e) => e.type === 'nodeFinish').map((e) => e.data.outputs);
+        const eventOutputs = outputs.find((o) => o['recorded' as PortId]);
+        assert.equal(eventOutputs?.['recorded' as PortId]?.value, false, label);
+        assert.equal(
+          (eventOutputs?.['result' as PortId]?.value as { error: { outcome: string } }).error.outcome,
+          expectedOutcome,
+          label,
+        );
+        assert.ok(
+          (eventOutputs?.[WarningsPort]?.value as string[]).some((warning) =>
+            warning.startsWith('Event not confirmed:'),
+          ),
+        );
+        assert.ok(
+          outputs.some((o) => o['valueOutput' as PortId]?.value === false),
+          `${label}: downstream output must complete.`,
+        );
+      } finally {
+        if (capture) recordingMemory.discard(capture);
+      }
+    };
+    const lock = await admin.connect();
+    try {
+      await lock.query('BEGIN');
+      await lock.query('LOCK workflow_events IN ACCESS EXCLUSIVE MODE');
+      await checkNonfatalWrite('database-timeout', (e, ms) => store.append(e, 'failure-test', {}, ms), 'unknown');
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+    }
+    const lostStore = new WorkflowEventStore(lostWriter, reader, 30);
+    await checkNonfatalWrite('lost-acknowledgement', (e, ms) => lostStore.append(e, 'failure-test', {}, ms), 'unknown');
+    await checkNonfatalWrite(
+      'unexpected-transport-failure',
+      async () => {
+        throw new Error('Private service details');
+      },
+      'unknown',
+    );
+    // A real statement rejection is distinct from an unconfirmed write.
+    await admin.query(`CREATE FUNCTION reject_test_event() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Test event rejected' USING ERRCODE='23514'; END $$`);
+    await admin.query(
+      'CREATE TRIGGER reject_test_event BEFORE INSERT ON workflow_events FOR EACH ROW EXECUTE FUNCTION reject_test_event()',
+    );
+    try {
+      await checkNonfatalWrite('database-rejection', (e, ms) => store.append(e, 'failure-test', {}, ms), 'rejected');
+    } finally {
+      await admin.query('DROP TRIGGER reject_test_event ON workflow_events');
+      await admin.query('DROP FUNCTION reject_test_event()');
+    }
+    assert.equal(store.writes.active, 0);
+    assert.equal(store.writes.bytes, 0);
+  } finally {
+    await supervisor.close();
+  }
+  const response = await fetch(`${http.baseUrl}/api/workflow-events/query`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...range(), eventName: 'workflow_event' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(((await response.json()) as { rows: unknown[] }).rows.length, 3);
+  const storedRows = (await store.query({ ...range(), eventName: 'workflow_event_failure' })).rows;
+  assert.equal(storedRows.filter((row) => row.data.failure === 'lost-acknowledgement').length, 1);
+  // A timeout can commit before disconnect is observed. Its unknown outcome
+  // must not imply absence, trigger a retry, or prevent downstream completion.
+  assert.ok(storedRows.filter((row) => row.data.failure === 'database-timeout').length <= 1);
+  assert.ok(
+    storedRows.every((row) => row.data.failure === 'lost-acknowledgement' || row.data.failure === 'database-timeout'),
+  );
+  if (process.argv.includes('--browser'))
+    await new Promise<void>((resolve, reject) => {
+      const root = path.resolve('../..');
+      const child = spawn(
+        process.execPath,
+        [path.join(root, '.yarn/releases/yarn-4.17.1.cjs'), 'studio-server:ui:observe', 'workflow-events.spec.ts'],
+        {
+          cwd: root,
+          stdio: 'inherit',
+          windowsHide: true,
+          env: {
+            ...process.env,
+            WORKFLOW_EVENTS_TEST_API: http!.baseUrl,
+            PLAYWRIGHT_HEADLESS: '1',
+            PLAYWRIGHT_SLOW_MO: '0',
+          },
+        },
+      );
+      child.once('error', reject);
+      child.once('exit', (code) =>
+        code === 0 ? resolve() : reject(new Error(`Workflow events browser exit ${code}`)),
+      );
+    });
+  assert.equal((await settingsBackend.read('workflow events'))?.value.enabled, true);
+
+  // Existing maintenance lease fences each retention transaction, even with writes disabled.
+  await admin.query("DELETE FROM workflow_events WHERE event_name='large'");
+  await admin.query(
+    `INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload,recorded_at) SELECT gen_random_uuid(),'old','old-'||n,'test','p','p','{}','{}',now()-interval '31 days' FROM generate_series(1,10001) n`,
+  );
+  const retention = createWorkflowEventRetention(admin);
+  const lease = {
+    assertCurrent: async (client: Pool) => {
+      await client.query('SELECT 1');
+    },
+  } as never;
+  await writeWorkflowEventSettings(
+    { enabled: false, retentionDays: 60 },
+    workflowEventSettingsRepository.readSync().revision,
+  );
+  await retention(lease);
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
+    10001,
+  );
+  await admin.query(
+    `INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload,recorded_at) VALUES (gen_random_uuid(),'retention-20d','retention-20d','test','p','p','{}','{}',now()-interval '20 days'),(gen_random_uuid(),'retention-2d','retention-2d','test','p','p','{}','{}',now()-interval '2 days')`,
+  );
+  await writeWorkflowEventSettings(
+    { enabled: false, retentionDays: 7 },
+    workflowEventSettingsRepository.readSync().revision,
+  );
+  await assert.rejects(
+    retention({
+      assertCurrent: async () => {
+        throw new Error('lease expired');
+      },
+    } as never),
+    /lease expired/,
+  );
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
+    10001,
+  );
+  await retention({
+    assertCurrent: async (client: Pool) => {
+      await client.query('SELECT 1');
+    },
+  } as never);
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
+    1,
+  );
+  await retention(lease);
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name IN ('old','retention-20d')"))
+      .rows[0].n,
+    0,
+  );
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='retention-2d'")).rows[0].n,
+    1,
+  );
+  await writeWorkflowEventSettings(
+    { enabled: true, retentionDays: 30 },
+    workflowEventSettingsRepository.readSync().revision,
+  );
+  // An unresolvable prefix must not starve receipts which become visible later.
+  await admin.query(`INSERT INTO workflow_event_run_results(source,root_project_id,root_run_id,result,finalized_at,unresolved_operations)
+    SELECT 'rotation-fixture','rotation-fixture','r'||lpad(n::text,2,'0'),'successful','2000-01-01',jsonb_build_array('pending-'||n)
+    FROM generate_series(0,16) n`);
+  await admin.query(`INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+    VALUES(gen_random_uuid(),'rotation-fixture','pending-16','rotation-fixture','rotation-fixture','rotation-fixture','{"rootRunId":"r16"}','{}')`);
+  // Completion cleanup must keep pace with the same event-deletion row budget.
+  await admin.query(`INSERT INTO workflow_event_run_results(source,root_project_id,root_run_id,result,last_recorded_at)
+    SELECT 'cleanup-budget','cleanup-budget',n::text,'successful',now()-interval '100 days' FROM generate_series(1,1001) n`);
+  const rotating = createWorkflowEventRetention(admin);
+  await rotating(lease);
+  assert.equal(
+    (await admin.query("SELECT count(*)::int AS n FROM workflow_event_run_results WHERE source='cleanup-budget'"))
+      .rows[0].n,
+    0,
+  );
+  await rotating(lease);
+  assert.deepEqual(
+    (
+      await admin.query(
+        "SELECT unresolved_operations FROM workflow_event_run_results WHERE source='rotation-fixture' AND root_run_id='r16'",
+      )
+    ).rows[0].unresolved_operations,
+    [],
+  );
+  assert.equal(
+    (
+      await admin.query(
+        "SELECT count(*)::int AS n FROM workflow_event_run_results WHERE source='rotation-fixture' AND jsonb_array_length(unresolved_operations)>0",
+      )
+    ).rows[0].n,
+    16,
+  );
+  await admin.query("DELETE FROM workflow_events WHERE source='rotation-fixture'");
+  await admin.query("DELETE FROM workflow_event_run_results WHERE source='rotation-fixture'");
+  const backup = docker(
+    'exec',
+    name,
+    'pg_dump',
+    '-U',
+    'postgres',
+    '-d',
+    'events',
+    '--data-only',
+    '--inserts',
+    '--table=workflow_events',
+    '--table=workflow_event_run_results',
+  );
+  const before = (await admin.query('SELECT count(*)::int AS n FROM workflow_events')).rows[0].n;
+  const outcomesBefore = (await admin.query('SELECT count(*)::int AS n FROM workflow_event_run_results')).rows[0].n;
+  await admin.query('TRUNCATE workflow_events,workflow_event_run_results');
+  await admin.query(
+    backup
+      .split('\n')
+      .filter((line) => !line.startsWith('\\'))
+      .join('\n'),
+  );
+  await admin.query('SET search_path=public');
+  assert.equal((await admin.query('SELECT count(*)::int AS n FROM workflow_events')).rows[0].n, before);
+  assert.equal(
+    (await admin.query('SELECT count(*)::int AS n FROM workflow_event_run_results')).rows[0].n,
+    outcomesBefore,
+  );
+  if (process.argv.some((arg) => ['--measure', '--query-study', '--recorded-study'].includes(arg)))
+    await qualifyWorkflowEvents(
+      admin,
+      store,
+      process.argv.includes('--recorded-study')
+        ? 'recorded'
+        : process.argv.includes('--query-study')
+          ? 'queries'
+          : 'full',
+    );
+  store.closeAdmission();
+  assert.equal((await store.append(event('after-drain'), 'test')).error?.outcome, 'rejected');
+  console.log(
+    'Workflow events PostgreSQL, HTTP, editor adapter, run capability, pagination, cancellation, retention and backup checks passed.',
+  );
+} finally {
+  await http?.close();
+  await disposeWorkflowEvents();
+  await configureAppSettingsBackendForTests(null);
+  await Promise.all([admin?.end(), writer?.end(), reader?.end()]);
+  try {
+    docker('rm', '-f', '-v', name);
+  } catch {
+    /* An unsuccessful start may not create a container. */
+  }
+  if (previousKey === undefined) delete process.env.RIVET_KEY;
+  else process.env.RIVET_KEY = previousKey;
+  if (previousRetention === undefined) delete process.env.RIVET_WORKFLOW_EVENTS_RETENTION_DAYS;
+  else process.env.RIVET_WORKFLOW_EVENTS_RETENTION_DAYS = previousRetention;
+}

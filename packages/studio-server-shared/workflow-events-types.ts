@@ -1,0 +1,110 @@
+export const WORKFLOW_EVENT_METADATA_FIELDS = [
+  'eventName',
+  'source',
+  'projectId',
+  'rootProjectId',
+  'operationId',
+  'graphId',
+  'nodeId',
+  'projectName',
+  'graphName',
+  'nodeName',
+  'projectPath',
+  'projectRevision',
+  'correlationId',
+  'rootProjectPath',
+  'rootDefinitionKey',
+  'runResult',
+  'runDurationMs',
+] as const;
+export const WORKFLOW_EVENT_RUN_FIELD_TYPES = { runResult: 'string', runDurationMs: 'number' } as const;
+export const WORKFLOW_EVENT_RUN_FIELD_LABELS = { runResult: 'Run result', runDurationMs: 'Run time (ms)' } as const;
+export const WORKFLOW_EVENT_RUN_RESULT_LABELS = {
+  successful: 'Successful',
+  failed: 'Failed',
+  'no-final-result': 'No final result',
+} as const;
+export function isWorkflowEventRunField(field: WorkflowEventField): boolean {
+  return field.kind === 'metadata' && Object.hasOwn(WORKFLOW_EVENT_RUN_FIELD_TYPES, field.name);
+}
+export type WorkflowEventField =
+  | { kind: 'data'; path: string[] }
+  | { kind: 'metadata'; name: (typeof WORKFLOW_EVENT_METADATA_FIELDS)[number] };
+export type WorkflowEventRule = {
+  field: WorkflowEventField;
+  operator:
+    | 'eq'
+    | 'neq'
+    | 'in'
+    | 'notIn'
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'lte'
+    | 'contains'
+    | 'startsWith'
+    | 'endsWith'
+    | 'missing'
+    | 'exists'
+    | 'isNull'
+    | 'notNull';
+  value?: string | number | boolean | Array<string | number | boolean>;
+};
+export type WorkflowEventFilter = WorkflowEventRule | { combinator: 'and' | 'or'; rules: WorkflowEventFilter[] };
+export type WorkflowEventQuery = {
+  includeRunMetadata?: boolean;
+  outcomeView?: string;
+  from: string;
+  to: string;
+  eventName?: string;
+  filter?: WorkflowEventFilter;
+  mode: 'events' | 'summary';
+  metric?: 'count' | 'distinct';
+  distinctField?: WorkflowEventField;
+  groupBy?: WorkflowEventField[];
+  limit?: number;
+  cursor?: string;
+};
+export type WorkflowEventRow = {
+  eventId: string;
+  recordedAt: string;
+  eventName: string;
+  source: string;
+  projectId: string;
+  operationId: string;
+  metadata: Record<string, unknown>;
+  data: Record<string, unknown>;
+};
+export type WorkflowEventQueryResult = {
+  outcomeView?: string;
+  queriedAt: string;
+  rows: WorkflowEventRow[];
+  groups: Array<{ keys: Array<{ type: string; value: unknown }>; count: string }>;
+  nextCursor: string | null;
+  truncated: boolean;
+  excludedCount?: string;
+};
+export type WorkflowEventCapabilities = { protocol: 1; canRecord: boolean; canBrowse: boolean; retentionDays: number };
+export type WorkflowEventFields = {
+  sampled: true;
+  fields: Array<{ field: WorkflowEventField; types: string[] }>;
+  eventNames: string[];
+  truncated: boolean;
+};
+
+/** Portable query definition; no result rows, page cursors or browser state. */
+export type WorkflowEventColumn = 'time' | 'event' | 'project' | WorkflowEventField;
+export const WORKFLOW_EVENT_DEFAULT_COLUMNS = ['time', 'event', 'project'] as const;
+
+export type SavedWorkflowEventQuery = {
+  id: string;
+  name: string;
+  definition: {
+    query: Omit<WorkflowEventQuery, 'cursor' | 'limit' | 'outcomeView' | 'includeRunMetadata'>;
+    source: string;
+    projectId: string;
+    columns: WorkflowEventColumn[];
+    fieldTypes: Array<{ field: WorkflowEventField; type: 'string' | 'number' | 'boolean' }>;
+  };
+};
+export type SavedWorkflowEventQueries = { queries: SavedWorkflowEventQuery[] };

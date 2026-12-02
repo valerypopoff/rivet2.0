@@ -24,8 +24,11 @@ import type {
   WebAppAuthSettingsDraft,
   WorkflowEndpointAuthSettings,
   WorkflowEndpointAuthSettingsDraft,
+  WorkflowEventSettings,
+  WorkflowEventSettingsDraft,
 } from '../../studio-server-shared/app-settings-types';
 import { parseJsonResponse } from './apiRequest';
+import type { SavedWorkflowEventQueries } from '../../studio-server-shared/workflow-events-types';
 
 export type { PublishedExecutionSettings };
 
@@ -105,6 +108,14 @@ export const runRecordingsSettingsResource = createAppSettingsResource<
   RunRecordingsSettings,
   RunRecordingsSettingsDraft
 >('run-recordings');
+export const workflowEventSettingsResource = createAppSettingsResource<
+  WorkflowEventSettings,
+  WorkflowEventSettingsDraft
+>('workflow-events');
+export const savedWorkflowEventQueriesResource = createAppSettingsResource<
+  SavedWorkflowEventQueries,
+  SavedWorkflowEventQueries
+>('workflow-event-queries');
 export const runtimeLimitSettingsResource = createAppSettingsResource<RuntimeLimitSettings, RuntimeLimitSettingsDraft>(
   'runtime-limits',
 );

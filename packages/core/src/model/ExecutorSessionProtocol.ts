@@ -12,6 +12,7 @@ export const EXECUTOR_TRANSFER_TIMEOUT_MS = 60_000;
 
 // Exhaustive for current process events: additions must choose a delivery policy.
 const deliveryPolicy: Record<keyof ProcessEventMessageMap, 'reliable' | 'diagnostic'> = {
+  rootRunCompleted: 'reliable',
   start: 'reliable',
   done: 'reliable',
   error: 'reliable',

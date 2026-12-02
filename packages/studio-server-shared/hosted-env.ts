@@ -5,6 +5,7 @@ const wsBase = typeof window !== 'undefined' ? `${wsProtocol}//${window.location
 const viteEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
 
 export const RIVET_HOSTED_MODE = true;
+export let RIVET_WORKFLOW_EVENTS_AVAILABLE = false;
 export const RIVET_API_BASE_URL = '/api';
 export let RIVET_EXECUTOR_WS_URL = `${wsBase}/ws/executor/internal`;
 export let RIVET_REMOTE_DEBUGGER_DEFAULT_WS = `${wsBase}/ws/latest-debugger`;
@@ -27,6 +28,7 @@ export let RIVET_LATEST_WEB_APPS_BASE_PATH = normalizeBasePathFromAliases(
 );
 
 type HostedRuntimeConfig = {
+  workflowEvents?: unknown;
   legacyRestoreEpoch?: unknown;
   legacyRestoreMaintenance?: unknown;
   executorWsUrl?: unknown;
@@ -98,6 +100,7 @@ export function normalizeHostedRuntimeConfig(config: HostedRuntimeConfig): Hoste
 }
 
 export function applyHostedRuntimeConfig(config: HostedRuntimeConfig): void {
+  RIVET_WORKFLOW_EVENTS_AVAILABLE = config.workflowEvents === true;
   const normalizedConfig = normalizeHostedRuntimeConfig(config);
 
   RIVET_EXECUTOR_WS_URL = applyString(normalizedConfig.executorWsUrl, RIVET_EXECUTOR_WS_URL);

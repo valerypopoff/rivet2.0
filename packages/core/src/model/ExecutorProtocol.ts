@@ -24,6 +24,7 @@ import type { StreamingOutputWatchHistorySummary } from './StreamingOutputWatchH
 import type { RivetWebAppStorage } from './UiGraphWebAppStorage.js';
 import type { SubgraphTargetDisplaySnapshot } from './SubgraphProjectTarget.js';
 import type { CombinedDataset } from '../utils/index.js';
+import type { RootRunCompletion } from './GraphRunOutcome.js';
 
 export type GraphInputs = Record<string, DataValue>;
 export type GraphOutputs = Record<string, DataValue>;
@@ -141,6 +142,7 @@ export type ProcessEventMessage = {
 }[keyof ProcessEventMessageMap];
 
 export type ProcessEventMessageMap = {
+  rootRunCompleted: RootRunCompletion;
   codeConsole: CodeConsoleMessage;
   nodeStart: SerializedProcessEventMap['nodeStart'];
   nodeFinish: SerializedProcessEventMap['nodeFinish'];

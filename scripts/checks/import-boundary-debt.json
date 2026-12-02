@@ -410,6 +410,14 @@
     "packages/studio-server-web/overrides/utils/tauri.ts\t../../../app/src/utils/resolveEnvironmentSettings",
     "packages/studio-server-web/overrides/utils/tauri.ts\t../../../studio-server-shared/environment-variable-events",
     "packages/studio-server-web/overrides/utils/tauri.ts\t../../../studio-server-shared/hosted-env",
-    "packages/studio-server-web/playwright-observe/helpers/workflowLibraryObserve.ts\t../../../studio-server-shared/workflow-types"
+    "packages/studio-server-web/playwright-observe/helpers/workflowLibraryObserve.ts\t../../../studio-server-shared/workflow-types",
+    "packages/studio-server-api/src/tests/workflow-events-managed.integration.ts\t../../../studio-server-executor/src/workflowEvents.mjs",
+    "packages/studio-server-api/src/workflow-events/query.ts\t../../../studio-server-shared/workflow-events-types.js",
+    "packages/studio-server-api/src/workflow-events/saved-queries.ts\t../../../studio-server-shared/workflow-events-types.js",
+    "packages/studio-server-api/src/routes/workflows/managed/context.ts\t../../../workflow-events/retention.js",
+    "packages/studio-server-api/src/workflow-events/completion.ts\t../../../studio-server-shared/workflow-event-completion.js",
+    "packages/studio-server-api/src/workflow-events/outcome-view.ts\t../../../studio-server-shared/workflow-events-types.js",
+    "packages/studio-server-api/src/workflow-events/runtime.ts\t../../../studio-server-shared/workflow-event-completion.js",
+    "packages/app/src/utils/runActivityDuration.ts\t../../../studio-server-shared/run-duration.js"
   ]
 }

@@ -16,7 +16,9 @@ export function assertProbedSchemaTransition(from, to) {
       (from === 18 && to === 19) ||
       (from === 19 && to === 20) ||
       (from === 20 && to === 21) ||
-      (from === 21 && to === 22),
+      (from === 21 && to === 22) ||
+      (from === 23 && to === 24) ||
+      ((from === 23 || from === 24) && to === 25),
     'Schema transition has no reviewed mixed-writer probe',
   );
 }
@@ -61,12 +63,23 @@ export function readSchemaRepositoryReceipt(output, { role, version, runId }) {
 export async function probeSchemaLockContention(pool, schema, migration) {
   assert.match(schema, /^rivet_schema_probe_[a-f0-9]{32}$/);
   if (migration.version === 21) return probeResourceSchemaLockContention(pool, schema, migration);
+  if (migration.version === 24 || migration.version === 25)
+    return probeEventSchemaLockContention(pool, schema, migration);
   assert.ok([18, 19, 20, 22].includes(migration.version));
   const endpointRelease = migration.version === 22;
-  const table = endpointRelease ? 'workflow_published_versions' : migration.version === 19 ? 'workflow_revisions' : 'workflow_recordings';
+  const table = endpointRelease
+    ? 'workflow_published_versions'
+    : migration.version === 19
+      ? 'workflow_revisions'
+      : 'workflow_recordings';
   const id = endpointRelease ? 'version_id' : migration.version === 19 ? 'revision_id' : 'recording_id';
-  const columns = endpointRelease ? ['release_id', 'restored_from'] :
-    migration.version === 18 ? ['cost_json'] : migration.version === 19 ? ['reference_summary'] : [];
+  const columns = endpointRelease
+    ? ['release_id', 'restored_from']
+    : migration.version === 18
+      ? ['cost_json']
+      : migration.version === 19
+        ? ['reference_summary']
+        : [];
   const clients = [];
   try {
     for (let i = 0; i < 3; i++) clients.push(await pool.connect());
@@ -134,6 +147,60 @@ export async function probeSchemaLockContention(pool, schema, migration) {
       (await reader.query('SELECT pg_relation_filenode($1::regclass) AS id', [`${schema}.${table}`])).rows[0].id,
       fileNode,
       'Reviewed expand must not rewrite retained rows',
+    );
+  } finally {
+    const outcomes = await Promise.allSettled(clients.map((client) => client.query('ROLLBACK')));
+    clients.forEach((client, index) =>
+      client.release(outcomes[index].status === 'rejected' ? outcomes[index].reason : undefined),
+    );
+  }
+}
+
+async function probeEventSchemaLockContention(pool, schema, migration) {
+  const table = migration.version === 25 ? 'workflow_event_run_results' : 'workflow_events';
+  assert.ok(migration.sql.includes(`CREATE TABLE ${table}`));
+  const clients = [];
+  try {
+    for (let i = 0; i < 3; i++) clients.push(await pool.connect());
+    const [blocker, ddl, reader] = clients;
+    await reader.query(`CREATE TABLE ${schema}.legacy_execution_probe(id TEXT PRIMARY KEY)`);
+    await reader.query(`INSERT INTO ${schema}.legacy_execution_probe VALUES ('preserved')`);
+    const before = (
+      await reader.query('SELECT pg_relation_filenode($1::regclass) AS id', [`${schema}.legacy_execution_probe`])
+    ).rows[0].id;
+    // An uncommitted name collision can block even a new-table migration.
+    // It must time out without obstructing existing workflow tables.
+    await blocker.query(`BEGIN; CREATE TABLE ${schema}.${table}(blocker INTEGER)`);
+    await ddl.query(
+      `BEGIN; SET LOCAL search_path TO ${schema}; SET LOCAL lock_timeout='1000ms'; SET LOCAL statement_timeout='5000ms'`,
+    );
+    const attempted = ddl.query(migration.sql).then(
+      () => null,
+      (error) => error,
+    );
+    const deadline = Date.now() + 3000;
+    while (!(await reader.query('SELECT 1 FROM pg_locks WHERE pid=$1 AND NOT granted', [ddl.processID])).rowCount) {
+      assert.ok(Date.now() < deadline, 'Event DDL did not enter the expected lock queue');
+      await delay(10);
+    }
+    await reader.query("BEGIN; SET LOCAL statement_timeout='1500ms'");
+    await reader.query(`INSERT INTO ${schema}.legacy_execution_probe VALUES ('ordinary-work')`);
+    assert.equal((await reader.query(`SELECT count(*)::int AS n FROM ${schema}.legacy_execution_probe`)).rows[0].n, 2);
+    await reader.query('COMMIT');
+    assert.equal((await attempted)?.code, '55P03', 'Contended event DDL must fail within the rolling lock budget');
+    await ddl.query('ROLLBACK');
+    await blocker.query('ROLLBACK');
+    assert.equal((await reader.query('SELECT to_regclass($1) AS name', [`${schema}.${table}`])).rows[0].name, null);
+    await ddl.query(
+      `BEGIN; SET LOCAL search_path TO ${schema}; SET LOCAL lock_timeout='1000ms'; SET LOCAL statement_timeout='5000ms'`,
+    );
+    await ddl.query(migration.sql);
+    await ddl.query('COMMIT');
+    assert.equal((await reader.query(`SELECT count(*)::int AS n FROM ${schema}.${table}`)).rows[0].n, 0);
+    assert.equal(
+      (await reader.query('SELECT pg_relation_filenode($1::regclass) AS id', [`${schema}.legacy_execution_probe`]))
+        .rows[0].id,
+      before,
     );
   } finally {
     const outcomes = await Promise.allSettled(clients.map((client) => client.query('ROLLBACK')));
@@ -253,6 +320,8 @@ export async function probeSchemaRepositories({
   });
   const cost = { status: 'complete', knownCostUsd: 0.125 };
   const queries = modules.db.createManagedWorkflowQueries(pool);
+  const events =
+    role === 'candidate' && targetVersion >= 24 ? new modules.events.WorkflowEventStore(pool, pool, 30) : null;
   if (targetVersion === 19)
     await wait(
       async () => (await pool.query('SELECT 1 FROM workflows WHERE workflow_id=$1', [workflowId])).rowCount === 1,
@@ -315,6 +384,53 @@ export async function probeSchemaRepositories({
       },
       { timestampMode: 'now', onConflict: 'fail', cleanupContext: 'schema compatibility' },
     );
+    if (events) {
+      const metadata = {
+        rootRunId: `${workflowId}-${round}`,
+        graphRunId: `${workflowId}-${round}`,
+        processId: `event-${round}`,
+        splitIndex: 0,
+        projectId: workflowId,
+        rootProjectId: workflowId,
+        graphId: 'main',
+        nodeId: 'event',
+        projectName: 'Schema fixture',
+        graphName: 'Main',
+        nodeName: 'Event',
+      };
+      const event = {
+        operationId: JSON.stringify([metadata.rootRunId, metadata.graphRunId, metadata.processId, 0]),
+        eventName: 'schema-compatibility',
+        metadata,
+        payload: JSON.stringify({ round }),
+      };
+      const first = await events.append(event, 'schema-probe');
+      assert.equal(first.error, null, 'Candidate event write must succeed during mixed-version operation');
+      assert.deepEqual(await events.append(event, 'schema-probe'), first, 'Event receipt retry must remain idempotent');
+      if (targetVersion >= 25) {
+        const completion = {
+          rootRunId: metadata.rootRunId,
+          rootProjectId: workflowId,
+          result: 'successful',
+          durationMs: 12.5,
+          lastRecordedAt: first.recordedAt,
+          unresolvedOperations: [],
+          unresolvedOverflow: false,
+        };
+        await events.completeRun(completion, 'schema-probe');
+        await events.completeRun(completion, 'schema-probe');
+        const rows = await events.query({
+          from: new Date(Date.now() - 3600000).toISOString(),
+          to: new Date(Date.now() + 1000).toISOString(),
+          mode: 'events',
+          includeRunMetadata: true,
+          filter: { field: { kind: 'metadata', name: 'rootProjectId' }, operator: 'eq', value: workflowId },
+        });
+        assert.ok(
+          rows.rows.every((row) => row.metadata.runResult === 'successful' && row.metadata.runDurationMs === 12.5),
+        );
+      }
+    }
     await pool.query(
       `INSERT INTO ${schema}.participants VALUES($1,$2) ON CONFLICT(role) DO UPDATE SET round=excluded.round`,
       [role, round],
@@ -362,6 +478,27 @@ export async function probeSchemaRepositories({
       for (const row of revisions)
         assert.equal(row.reference_summary?.state ?? null, row.revision_id.includes('-candidate-') ? 'complete' : null);
       await pool.query('DELETE FROM workflows WHERE workflow_id=$1', [workflowId]);
+    }
+    if (events) {
+      const rows = await events.query({
+        from: new Date(Date.now() - 60000).toISOString(),
+        to: new Date(Date.now() + 1000).toISOString(),
+        mode: 'events',
+        eventName: 'schema-compatibility',
+        filter: { field: { kind: 'metadata', name: 'rootProjectId' }, operator: 'eq', value: workflowId },
+      });
+      assert.equal(rows.rows.length, 2, 'Candidate must read its events after both legacy recording rounds');
+      await pool.query('DELETE FROM workflow_events WHERE root_project_id=$1 AND operation_id=ANY($2::text[])', [
+        workflowId,
+        [1, 2].map((round) =>
+          JSON.stringify([`${workflowId}-${round}`, `${workflowId}-${round}`, `event-${round}`, 0]),
+        ),
+      ]);
+      if (targetVersion >= 25)
+        await pool.query("DELETE FROM workflow_event_run_results WHERE source='schema-probe' AND root_project_id=$1", [
+          workflowId,
+        ]);
+      events.closeAdmission();
     }
     await pool.query('DELETE FROM workflow_recordings WHERE workflow_id=$1 AND recording_id=ANY($2::text[])', [
       workflowId,

@@ -11,9 +11,11 @@ import { RECORDING_EVIDENCE_SCHEMA_SQL } from './recording-evidence-schema.js';
 import { SCHEDULE_SCHEMA_SQL } from '../../../scheduled-runs/schema.js';
 import { RESOURCE_MONITORING_SCHEMA_SQL } from './resource-monitoring-schema.js';
 import { ENDPOINT_RELEASE_SCHEMA_SQL } from './endpoint-release-schema.js';
+import { WORKFLOW_EVENTS_SCHEMA_SQL } from './workflow-events-schema.js';
+import { WORKFLOW_EVENT_RUN_RESULTS_SCHEMA_SQL } from './workflow-event-run-results-schema.js';
 
 export const MANAGED_WORKFLOW_SCHEMA_MIGRATIONS_TABLE = 'managed_workflow_schema_migrations';
-export const CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION = 23;
+export const CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION = 25;
 // Minimum predecessor schema whose reader can safely serve data produced by
 // this release. Deployment consumes this explicit rollback floor; additive DDL
 // alone does not establish compatibility when stored representations change.
@@ -505,6 +507,20 @@ export const MANAGED_WORKFLOW_SCHEMA_MIGRATIONS: readonly ManagedWorkflowSchemaM
     sql: RECORDING_PROJECT_SNAPSHOT_SCHEMA_SQL,
     checksum: '27dd234b445481060f7376ccb54c7c2fbfc939bdcc4e3639970f491be82297bb',
   },
+  {
+    version: 24,
+    name: 'structured-workflow-events',
+    rollingSafe: true,
+    sql: WORKFLOW_EVENTS_SCHEMA_SQL,
+    checksum: '632da7d679507598d0be64fe7037652d892f5a4cef2997286e02740c9fd05ded',
+  },
+  {
+    version: 25,
+    name: 'workflow-event-run-results',
+    rollingSafe: true,
+    sql: WORKFLOW_EVENT_RUN_RESULTS_SCHEMA_SQL,
+    checksum: '45c892692c6b6e68c10f30220a16c173cc3edcc330b066ef2a0dc50d34a799e9',
+  },
 ];
 
 function assertMigrationDefinitions(): void {
@@ -534,6 +550,8 @@ function assertMigrationDefinitions(): void {
 assertMigrationDefinitions();
 
 export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_TABLES = [
+  'workflow_events',
+  'workflow_event_run_results',
   'resource_monitoring_instances',
   'resource_monitoring_minutes',
   'rivet_schedules',
@@ -573,6 +591,26 @@ export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_TABLES = [
 ] as const;
 
 export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_COLUMNS = [
+  ['workflow_event_run_results', 'source', 'text', 'NO'],
+  ['workflow_event_run_results', 'root_project_id', 'text', 'NO'],
+  ['workflow_event_run_results', 'root_run_id', 'text', 'NO'],
+  ['workflow_event_run_results', 'result', 'text', 'NO'],
+  ['workflow_event_run_results', 'duration_ms', 'float8', 'YES'],
+  ['workflow_event_run_results', 'finalized_at', 'timestamptz', 'NO'],
+  ['workflow_event_run_results', 'created_xid', 'xid8', 'NO'],
+  ['workflow_event_run_results', 'transaction_epoch', 'timestamptz', 'NO'],
+  ['workflow_event_run_results', 'last_recorded_at', 'timestamptz', 'YES'],
+  ['workflow_event_run_results', 'unresolved_operations', 'jsonb', 'NO'],
+  ['workflow_event_run_results', 'unresolved_overflow', 'bool', 'NO'],
+  ['workflow_events', 'event_id', 'uuid', 'NO'],
+  ['workflow_events', 'recorded_at', 'timestamptz', 'NO'],
+  ['workflow_events', 'event_name', 'text', 'NO'],
+  ['workflow_events', 'operation_id', 'text', 'NO'],
+  ['workflow_events', 'source', 'text', 'NO'],
+  ['workflow_events', 'project_id', 'text', 'NO'],
+  ['workflow_events', 'root_project_id', 'text', 'NO'],
+  ['workflow_events', 'metadata', 'jsonb', 'NO'],
+  ['workflow_events', 'payload', 'jsonb', 'NO'],
   ['workflow_recording_project_compaction', 'singleton', 'bool', 'NO'],
   ['workflow_recording_project_compaction', 'next_after', 'text', 'YES'],
   ['workflow_recording_project_compaction', 'resume_at', 'timestamptz', 'NO'],
@@ -866,6 +904,12 @@ export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_COLUMNS = [
 ] as const;
 
 export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_COLUMN_DEFAULTS = [
+  ['workflow_event_run_results', 'finalized_at', 'clock_timestamp()'],
+  ['workflow_event_run_results', 'created_xid', 'pg_current_xact_id()'],
+  ['workflow_event_run_results', 'transaction_epoch', 'pg_postmaster_start_time()'],
+  ['workflow_event_run_results', 'unresolved_operations', "'[]'::jsonb"],
+  ['workflow_event_run_results', 'unresolved_overflow', 'false'],
+  ['workflow_events', 'recorded_at', 'clock_timestamp()'],
   ['workflow_folders', 'namespace_id', 'gen_random_uuid()'],
   ['workflow_namespace_receipts', 'created_at', 'now()'],
   ['managed_maintenance_leases', 'updated_at', 'now()'],
@@ -930,6 +974,17 @@ export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_COLUMN_DEFAULTS = [
 ] as const;
 
 export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_INDEXES = [
+  ['workflow_events', 'workflow_events_time_idx', ['recorded_at', 'event_id'], null, [3, 3]],
+  ['workflow_event_run_results', 'workflow_event_run_results_retention_idx', ['last_recorded_at'], null, [0]],
+  [
+    'workflow_event_run_results',
+    'workflow_event_run_results_unresolved_idx',
+    ['finalized_at', 'source', 'root_project_id', 'root_run_id'],
+    '(jsonb_array_length(unresolved_operations) > 0)',
+    [0, 0, 0, 0],
+  ],
+  ['workflow_events', 'workflow_events_name_time_idx', ['event_name', 'recorded_at', 'event_id'], null, [0, 3, 3]],
+  ['workflow_events', 'workflow_events_project_time_idx', ['project_id', 'recorded_at', 'event_id'], null, [0, 3, 3]],
   ['workflow_endpoint_releases', 'workflow_endpoint_releases_owner_idx', ['workflow_id'], null, [0]],
   ['workflow_published_versions', 'workflow_published_versions_release_idx', ['release_id'], null, [0]],
   [
@@ -1104,6 +1159,27 @@ export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_INDEXES = [
 ] as const;
 
 export const MANAGED_WORKFLOW_SCHEMA_REQUIRED_CONSTRAINTS = [
+  ['workflow_events', 'p', 'PRIMARY KEY (event_id)'],
+  ['workflow_event_run_results', 'p', 'PRIMARY KEY (source, root_project_id, root_run_id)'],
+  [
+    'workflow_event_run_results',
+    'c',
+    "CHECK ((result = ANY (ARRAY['successful'::text, 'failed'::text, 'no-final-result'::text])))",
+  ],
+  [
+    'workflow_event_run_results',
+    'c',
+    "CHECK (((duration_ms >= (0)::double precision) AND (duration_ms < 'Infinity'::double precision)))",
+  ],
+  [
+    'workflow_event_run_results',
+    'c',
+    "CHECK (((jsonb_typeof(unresolved_operations) = 'array'::text) AND (jsonb_array_length(unresolved_operations) <= 32)))",
+  ],
+  ['workflow_events', 'u', 'UNIQUE (operation_id)'],
+  ['workflow_events', 'c', 'CHECK (((length(event_name) >= 1) AND (length(event_name) <= 128)))'],
+  ['workflow_events', 'c', "CHECK ((jsonb_typeof(metadata) = 'object'::text))"],
+  ['workflow_events', 'c', "CHECK ((jsonb_typeof(payload) = 'object'::text))"],
   ['workflow_recording_project_compaction', 'p', 'PRIMARY KEY (singleton)'],
   ['workflow_recording_project_compaction', 'c', 'CHECK (singleton)'],
   ['workflow_recording_project_snapshots', 'p', 'PRIMARY KEY (workflow_id, digest)'],

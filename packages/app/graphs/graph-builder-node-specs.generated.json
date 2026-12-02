@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "catalogFingerprint": "fnv1a64:2e826de29f69e08b",
+  "catalogFingerprint": "fnv1a64:a997e6a4c38293c3",
   "entries": [
     {
       "authoringChoiceId": "registered:abortGraph",
@@ -1858,6 +1858,21 @@
       "nodeType": "readFile",
       "displayName": "Read File",
       "description": "The Read File Node is used to read the contents of a specified file from the file system and output it as a string. If you are using the Rivet SDK, this node requires a native API to be available in the context when the graph is being run. The native API is responsible for providing the functionality to read the contents of a directory.",
+      "aliases": [],
+      "capabilities": {
+        "createWithDefaults": true,
+        "inspectSafeProjection": false,
+        "resolvePorts": true,
+        "configureSettings": false,
+        "editLinkedPrefabInstance": false
+      },
+      "settings": []
+    },
+    {
+      "authoringChoiceId": "registered:recordWorkflowEvent",
+      "nodeType": "recordWorkflowEvent",
+      "displayName": "Record event",
+      "description": "Record event stores a named JSON object in Rivet Server's workflow event history. Use it for lightweight business statistics, such as counting distinct users by workflow type over a date range. You do not need to create tables or primary keys. The node requires Rivet Server with Event recording enabled in Settings → Workflow events (select Save ) and Node execution. It works in server endpoints, web app actions, schedules, evaluations and Server editor runs. Browser and standalone execution return an unsupported environment warning without saving anything.",
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,

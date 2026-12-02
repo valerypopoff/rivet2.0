@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { drainWorkflowEvents, disposeWorkflowEvents } from './workflow-events/runtime.js';
 import { createServer } from 'node:http';
 import { Pool } from 'pg';
 import { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
@@ -255,6 +256,7 @@ async function waitForActiveHttpExecutions(deadline: number): Promise<boolean> {
 }
 
 const resources = new ServerResourceLifecycle([
+  { name: 'workflow-events', beginDrain: drainWorkflowEvents, dispose: disposeWorkflowEvents },
   { name: 'resource-monitoring', beginDrain: stopResourceMonitoring, dispose: stopResourceMonitoring },
   {
     name: 'hosted-execution',

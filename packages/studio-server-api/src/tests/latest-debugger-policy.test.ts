@@ -116,7 +116,14 @@ void test('controls require channel, root and incarnation; exact prompt callback
   assert.equal(policy.control({ target: failing.scope, action: 'pause' }, 'failing-observer').status, 'rejected');
   assert.ok(policy.getDiagnostics().some((entry) => entry.reason === 'broadcast-failed'));
   failBroadcast = false;
+  const completion = { execution: a.execution, status: 'succeeded', durationMs: 123 };
+  assert.equal(
+    policy.decorate('{}', a.processor, 'rootRunCompleted', completion),
+    '',
+    'Completion rides the known settled envelope for older observers',
+  );
   a.events.emit('finish');
+  assert.deepEqual(closures.at(-1), { message: 'latest-settled', data: { rootRunCompletion: completion } });
   assert.equal(policy.control({ target: a.scope, action: 'pause' }, 'A').status, 'rejected');
   assert.equal(policy.control({ target: b.scope, action: 'resume' }, 'B').status, 'rejected');
   assert.equal(policy.control({ target: b.scope, action: 'pause' }, 'B').status, 'accepted');

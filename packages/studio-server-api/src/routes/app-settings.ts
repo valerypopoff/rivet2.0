@@ -17,7 +17,7 @@ import {
   readExecutorUrlOverrideSettings,
   writeExecutorUrlOverrideSettings,
 } from '../executor-url-override-settings.js';
-import { createControlPlaneJsonBodyParser } from '../middleware/body-parsers.js';
+import { createControlPlaneJsonBodyParser, createJsonBodyParser } from '../middleware/body-parsers.js';
 import {
   nodeExecutorProxySettingsRepository,
   readNodeExecutorProxySettings,
@@ -48,6 +48,16 @@ import {
 } from '../trusted-client-settings.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { createHttpError } from '../utils/httpError.js';
+import {
+  readWorkflowEventSettings,
+  writeWorkflowEventSettings,
+  workflowEventSettingsRepository,
+} from '../workflow-events/settings.js';
+import {
+  readSavedWorkflowEventQueries,
+  writeSavedWorkflowEventQueries,
+  savedWorkflowEventQueriesRepository,
+} from '../workflow-events/saved-queries.js';
 import {
   readWebAppAuthSettings,
   webAppAuthSettingsRepository,
@@ -117,6 +127,7 @@ function registerSettingsResource(options: {
   write: SettingsWriter;
   normalizeDraft?: (draft: unknown) => unknown;
   afterWrite?: () => Promise<void>;
+  maxBytes?: number;
 }): void {
   appSettingsRouter.get(options.path, async (_req, res, next) => {
     try {
@@ -133,9 +144,25 @@ function registerSettingsResource(options: {
     sendSettingsResponse(res, options.repository, settings);
   });
 
-  appSettingsRouter.put(options.path, jsonBody, writeHandler);
-  appSettingsRouter.patch(options.path, jsonBody, writeHandler);
+  const body = options.maxBytes ? createJsonBodyParser(() => options.maxBytes!) : jsonBody;
+  appSettingsRouter.put(options.path, body, writeHandler);
+  appSettingsRouter.patch(options.path, body, writeHandler);
 }
+
+registerSettingsResource({
+  path: '/workflow-events',
+  repository: workflowEventSettingsRepository,
+  read: readWorkflowEventSettings,
+  write: writeWorkflowEventSettings,
+});
+
+registerSettingsResource({
+  path: '/workflow-event-queries',
+  repository: savedWorkflowEventQueriesRepository,
+  read: readSavedWorkflowEventQueries,
+  write: writeSavedWorkflowEventQueries,
+  maxBytes: 256 * 1024,
+});
 
 registerSettingsResource({
   path: '/published-execution',

@@ -235,8 +235,8 @@ workflowSchema:
   # schema. The managed release command widens maximumVersion only for a
   # documented expand-only rollback; the migration Job always stays exact.
   compatibility:
-    minimumVersion: 23
-    maximumVersion: 23
+    minimumVersion: 25
+    maximumVersion: 25
   # Internal staged validation gate, owned by the release helper.
   maintenanceValidation: false
   migrationJob:

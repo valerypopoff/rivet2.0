@@ -5,7 +5,11 @@ import { Duplex, PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import { InMemoryDatasetProvider, type Project } from '@valerypopoff/rivet2-node';
 import type { HostedRunServices } from '../hosted-execution/run-services.js';
-import { ExecutionWorker, type SettledExecution } from '../hosted-execution/supervisor.js';
+import {
+  ExecutionWorker,
+  type ExecutionWorkerRetirement,
+  type SettledExecution,
+} from '../hosted-execution/supervisor.js';
 import { ExecutionProcessGuard } from '../hosted-execution/process-guard.js';
 import { readLinuxProcessIdentity } from '../hosted-execution/linux-process.js';
 import {
@@ -460,68 +464,122 @@ void test('a successful completion without a foreground result cannot leave HTTP
   }
 });
 
-void test('cancelling definition preparation starts retirement and retains the pending run until confirmed exit', async () => {
-  const child = new OwnedChild();
-  const termination = deferred();
-  let retiring = false;
-  const worker = new ExecutionWorker(
-    {
-      register: async () => {},
-      terminate: () => {
-        retiring = true;
-        return termination.promise;
+for (const failure of [
+  'cancel-before-defined',
+  'cancel-after-defined',
+  'definition-serialization',
+  'start-serialization',
+  'observer-setup',
+  'failure-before-cancel',
+] as const) {
+  void test(`undispatched preparation ${failure} retires only after confirmed exit`, async (t) => {
+    const child = new OwnedChild();
+    const termination = deferred();
+    let retiring = false;
+    const retirements: ExecutionWorkerRetirement[] = [];
+    const worker = new ExecutionWorker(
+      {
+        register: async () => {},
+        terminate: () => {
+          retiring = true;
+          return termination.promise;
+        },
       },
-    },
-    child as unknown as ChildProcess,
-    process.hrtime.bigint(),
-    child.port,
-  );
-  child.receive({ type: 'bootstrap', nowNs: process.hrtime.bigint() });
-  await worker.prepare();
-  worker.reserve();
-  const controller = new AbortController();
-  const outcome = worker.run(
-    { key: 'pending', project: { metadata: {}, graphs: {} } as Project, projectPath: '/owned/pending' },
-    {
-      inputs: {},
-      context: {},
-      environment: {},
-      recording: false,
-      recordingOptions: {},
-      correlationId: 'owned-pending',
-      requestStartedNs: process.hrtime.bigint(),
-    },
-    { datasetProvider: new InMemoryDatasetProvider([]) },
-    () => {},
-    controller.signal,
-  );
-  let settled = false;
-  void outcome.then(
-    () => {
-      settled = true;
-    },
-    () => {
-      settled = true;
-    },
-  );
-  try {
-    await flush();
-    assert.ok(child.sent.some((message) => message.type === 'define'));
-    controller.abort(new Error('Cancelled before dispatch'));
-    await flush();
-    assert.equal(retiring, true);
-    assert.equal(settled, false);
-    assert.equal(
-      child.sent.some((message) => message.type === 'start'),
-      false,
+      child as unknown as ChildProcess,
+      process.hrtime.bigint(),
+      child.port,
+      (_worker, reason) => retirements.push(reason),
     );
-  } finally {
-    termination.resolve();
-    child.emit('close', 0, null);
-    await worker.retire();
-  }
-  await assert.rejects(outcome, /Cancelled before dispatch/);
-});
+    child.receive({ type: 'bootstrap', nowNs: process.hrtime.bigint() });
+    await worker.prepare();
+    worker.reserve();
+    const controller = new AbortController();
+    if (failure === 'cancel-after-defined') {
+      const remove = controller.signal.removeEventListener.bind(controller.signal);
+      t.mock.method(controller.signal, 'removeEventListener', (...args: Parameters<typeof remove>) => {
+        remove(...args);
+        if (args[0] === 'abort' && !controller.signal.aborted) controller.abort(new Error('Cancelled before dispatch'));
+      });
+    }
+    const outcome = worker.run(
+      {
+        key: 'pending',
+        project: {
+          metadata: {},
+          graphs: {},
+          ...(failure === 'definition-serialization' ? { uncloneable: () => 42 } : {}),
+        } as Project,
+        projectPath: '/owned/pending',
+      },
+      {
+        inputs: failure === 'start-serialization' ? { uncloneable: { type: 'any' as const, value: () => 42 } } : {},
+        context: {},
+        environment: {},
+        recording: false,
+        recordingOptions: {},
+        correlationId: 'owned-pending',
+        requestStartedNs: process.hrtime.bigint(),
+      },
+      { datasetProvider: new InMemoryDatasetProvider([]) },
+      () => {},
+      controller.signal,
+      failure === 'observer-setup'
+        ? {
+            ready() {
+              throw new Error('Observer refused setup');
+            },
+            event() {},
+            settled() {},
+          }
+        : undefined,
+    );
+    let settled = false;
+    void outcome.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    try {
+      await flush();
+      const definition = child.sent.find((message) => message.type === 'define');
+      if (failure === 'definition-serialization') assert.equal(definition, undefined);
+      else assert.ok(definition?.type === 'define');
+      if (definition?.type === 'define' && failure !== 'cancel-before-defined' && failure !== 'failure-before-cancel')
+        child.receive({ type: 'defined', id: definition.id, key: 'pending', cached: false, evicted: [] });
+      if (failure === 'cancel-before-defined') controller.abort(new Error('Cancelled before dispatch'));
+      if (failure === 'failure-before-cancel') {
+        void worker.retire(new Error('Original worker failure'));
+        controller.abort(new Error('Cancelled after failure'));
+      }
+      await flush();
+      assert.equal(retiring, true);
+      assert.equal(settled, false);
+      assert.deepEqual(retirements, [], 'Retirement is not reported before confirmed exit.');
+      assert.equal(
+        child.sent.some((message) => message.type === 'start'),
+        false,
+      );
+    } finally {
+      termination.resolve();
+      child.emit('close', 0, null);
+      await worker.retire();
+    }
+    assert.deepEqual(retirements, [failure.startsWith('cancel') ? 'cancelled-before-dispatch' : 'failed']);
+    await assert.rejects(
+      outcome,
+      failure.startsWith('cancel')
+        ? /Cancelled before dispatch/
+        : failure === 'observer-setup'
+          ? /Observer refused setup/
+          : failure === 'failure-before-cancel'
+            ? /Original worker failure/
+            : /clone/,
+    );
+  });
+}
 
 void test('guardian loss stops the known worker and retains ownership until tree settlement can be confirmed', async () => {
   const released = deferred();

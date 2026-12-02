@@ -277,17 +277,21 @@ The map groups **Bundle projects** separately from **External projects** and sho
 publication status on each project. Arrows point from a project to the project it
 directly references in **Saved latest**. Following several arrows reveals an
 indirect dependency; Rivet does not add an extra arrow just because that indirect
-path exists. External projects can include dependencies or callers connected to
-the bundle. Unconnected members remain visible too.
+path exists. External projects are the bundle's dependencies, including projects
+used by those dependencies. Other projects that merely use the same shared
+library stay outside the map. Unconnected bundle members remain visible too.
 
 Hover or focus a project to highlight its immediate connections. External cards
 include their paths. Select a project card to open it in the editor. This is a map
 of saved project relationships, not a replay of one published release.
+The modal grows to fit wide diagrams when screen space is available. It stays
+within the screen; larger diagrams scroll inside it.
 
-If a relationship view warns that it may be incomplete, expand **Reference
-details**. When automatic inspection is enabled on the server, opening the view
-can check missing metadata from saved project revisions. **Check again** retries
-the inspection; **Open project** lets you investigate a reported project or node.
+When automatic inspection is enabled on the server, opening an incomplete map can
+check missing metadata from saved project revisions. Map warnings concern the
+bundle and its dependencies. For detailed project/node diagnostics and an explicit
+**Check again** action, use the **Project relationships** modal's **Reference
+details**. **Open project** lets you investigate a reported project or node.
 Missing project content or a lost library definition cannot be invented, so a
 remaining warning should be investigated rather than treated as zero references.
 

@@ -64,6 +64,7 @@ test('NodeTitleLabel gives Debug nodes a bug icon before the title', () => {
     ['graphCallPath', 'Graph Call Path'],
     ['projectName', 'Project Name'],
     ['aiCost', 'AI Cost'],
+    ['recordWorkflowEvent', 'Record event'],
   ] as const) {
     const html = renderNodeTitle(type, title);
     assert.match(html, /^<span class="title-text-label"><svg[^>]*class="debug-node-title-icon"/);

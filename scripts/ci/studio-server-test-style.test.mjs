@@ -35,14 +35,19 @@ test('wrapper source policy rejects private App references while keeping the app
   }
 });
 
-test('root style verification also executes the actual Studio Server test policy CLI', () => {
-  const rootDir = fileURLToPath(new URL('../../', import.meta.url));
-  const result = spawnSync(
-    process.execPath,
-    [path.join(rootDir, 'deploy/studio-server/scripts/verify-test-style.mjs')],
-    { cwd: rootDir, encoding: 'utf8', timeout: 30_000 },
-  );
-  assert.equal(result.error, undefined);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /Test style guardrails passed/);
-});
+for (const [name, script, success] of [
+  ['test policy', 'verify-test-style.mjs', /Test style guardrails passed/],
+  ['repository contract', 'verify-repo-structure.mjs', /Studio Server monorepo structure verification passed/],
+]) {
+  test(`root style verification also executes the actual Studio Server ${name} CLI`, () => {
+    const rootDir = fileURLToPath(new URL('../../', import.meta.url));
+    const result = spawnSync(process.execPath, [path.join(rootDir, 'deploy/studio-server/scripts', script)], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, success);
+  });
+}

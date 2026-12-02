@@ -54,6 +54,17 @@ export async function runIsolatedSession(input: {
     settled = true;
     result.invoked = outcome.invoked;
     result.status = outcome.status;
+    result.rootRunCompletion = outcome.rootRunCompletion;
+    if (
+      outcome.rootRunCompletion &&
+      outcome.rootRunCompletion.execution.projectId === input.definition.project.metadata.id
+    ) {
+      try {
+        input.runtime.onRootRunCompleted?.(outcome.rootRunCompletion);
+      } catch {
+        /* Analytics never changes execution. */
+      }
+    }
     result.cost = outcome.cost;
     result.evaluation = outcome.evaluation;
     result.interactiveInput = outcome.interactiveInput;

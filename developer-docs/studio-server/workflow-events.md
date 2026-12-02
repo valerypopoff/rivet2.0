@@ -1,0 +1,442 @@
+# Workflow events
+
+Workflow events provide append-only structured observations and bounded operator
+analytics in the existing managed PostgreSQL database. They are deliberately
+independent of recording retention and current project rows. Deleting or renaming
+a project does not delete events or rewrite their historical name snapshots.
+The sidebar actions start compact with Run recordings and an ellipsis icon. Expand
+the ellipsis to reach Workflow events, immediately after Published. The top-right
+cross shares the first action's row, without adding height or covering its click
+target. It collapses the actions again; open modals and their retained state are unchanged.
+Pointer clicks do not move focus to the replacement toggle. Keyboard activation
+retains that focus transfer so Enter/Space navigation remains usable.
+
+The [final run result and run time implementation](workflow-event-run-outcomes-plan.md)
+adds one completion record per root, reusing the identity in existing events
+without changing their INSERT. It covers typed filtering, stable outcome values
+during pagination/CSV and matching Run Activity duration while preserving event
+retention semantics. Correctness checks have passed; production performance
+qualification remains open by request.
+
+## Ownership
+
+- Core `model/WorkflowEvents.ts` owns portable validation, producer admission,
+  operation identity and acknowledgement validation. `RecordWorkflowEventNode`
+  owns the node's ordinary outputs and nonfatal warning. The node belongs to
+  the Debug picker section and uses the shared debug bug icon on its title.
+- Both Core `api/createProcessor.ts` and Node `createNodeProcessContext` forward
+  the optional sink. Node's `run()` constructs its own context; forwarding only
+  through Core is insufficient.
+- API `workflow-events/` owns configuration, admission, PostgreSQL writes,
+  parameterized queries, HTTP routes and bounded retention.
+- `workflow-events/settings.ts` owns the persisted recording switch and retention
+  through the managed settings repository. It is excluded from eager per-request
+  snapshots; appends read the synchronized cache outside any opening request's snapshot.
+  Changing the switch does not add a database query to each event or workflow.
+- `hosted-runtime-policy` binds host provenance. `RunServices` carries the
+  optional capability into isolated workers and retains accepted work through
+  settlement. The existing protocol number is unchanged: old capability objects
+  simply omit the optional `workflowEvents` field.
+- `studio-server-executor/src/workflowEvents.mts` is the ordinary Server editor
+  Node HTTP adapter. It shares the Core producer contract and uses the existing
+  trusted proxy/executor headers. It is not a browser append API.
+- The web controller owns read lifetimes, retained drafts and pagination.
+  `workflowEventsQuery.ts` projects the draft to one typed query for submission
+  and stale-result detection; there is no second draft-signature state. The
+  modal renders results; React Query Builder edits filters but never supplies SQL.
+  `workflowEventsApi.ts` validates response shapes before replacing visible
+  results and preserves the original JSON property names and values.
+  The modal reuses the shared project-settings header/title/close styles, with
+  its content scrolling below the header. The Columns menu is rendered in a
+  fixed-position body portal above dialogs; its scoped portal styles retain
+  the dark theme and its existing Escape handling closes the menu first.
+  `WorkflowEventSelect.tsx` adapts the shared Atlaskit dropdown to the explorer
+  and query-builder selectors. Saved queries, source, field types, filter fields,
+  operators, combinators, summary fields and Columns use the same dark controls.
+  Their portaled menus share Escape handling without dismissing the explorer.
+  Filters, Custom fields and Conditions use separate labeled panels. The date
+  range stays in one row, with Source before Event name and Project ID. Form
+  controls share a 42px height with vertically centered button labels; long column
+  selections scroll inside the control. Query-builder actions use the same
+  Atlaskit button adapter, including removal and disabled actions. Saved queries
+  have no trailing divider. Custom fields appear beside their add controls with
+  a type and an individual Remove action. Their chips share the control height
+  and reset list-item margins to keep each row aligned. The custom path input
+  is 340px wide and can shrink within a narrow viewport. Results follow
+  the action row without an extra divider, and row details use the shared button
+  component with chevron icons. Removing a custom field clears
+  its column/group/distinct selections and leaves affected conditions incomplete,
+  preserving their operators and values. The existing validator then requires
+  choosing another field or removing the condition before running or saving;
+  deleting a field must not silently broaden a query or change its value type.
+  Discovery suggestions remain separate and deleting a custom definition never
+  deletes stored events. Restored query field definitions appear in the same list.
+
+## Data and failure contract
+
+One invocation appends one named JSON object. Data properties, including `id`,
+are never table keys. The operation key is an unambiguous encoding of root run,
+graph run, node process and split identities. The server returns a UUID receipt
+and a microsecond UTC ingestion timestamp only after the INSERT commits.
+Concurrent identical deliveries return that original receipt; changed reuse is
+rejected without altering history. Deduplication lasts only while the row is retained.
+
+The node always has ordinary `recorded` and `result` outputs. Validation,
+admission and storage failures are nonfatal and use the existing warning output;
+cancellation still stops execution. A missing or invalid acknowledgement is
+unknown, not proof that the write failed. There is no automatic write retry,
+in-memory fallback or per-event toast. Frozen/preloaded results and passive
+recording replay perform no writes.
+
+The node contains thrown or malformed custom sink responses within this same
+nonfatal boundary; it does not swallow actual workflow cancellation. PostgreSQL
+`40003` (completion unknown), an unsuccessful duplicate-receipt lookup, or an
+original receipt removed concurrently by retention remain **unknown**. A
+different payload is a conflict only when the original row can be inspected.
+
+Cancellation is checked again after PostgreSQL session setup, before dispatching
+the INSERT. A cancelled caller must not start a new write at that boundary.
+After dispatch, a timeout or lost connection can still leave a committed row;
+unexpected storage failures therefore report an unknown outcome. They do not
+trigger an automatic retry. The worker retains ownership of accepted service
+work until it settles, including work whose node-level deadline has expired.
+
+This is best-effort logging, not a business transaction prerequisite. Supported
+runtime adapters contain validation, settings, admission, database and transport
+failures as warning outputs. Real workflow cancellation is preserved. Waiting
+for acknowledgement has a bounded per-event cost; several sequential events
+can add those costs. These protections do not isolate workflows from a failure
+of their shared database, host, or storage capacity. Monitor retention backlog
+and database headroom before increasing event volume.
+
+Data is a plain JSON object, at most 64 KiB UTF-8, depth eight, 256 object
+properties and 4,096 values. Reject unsafe integer numbers, invalid Unicode,
+NUL, accessors, unsupported objects and cycles. Use strings for large IDs.
+The producer encodes after admission; the server validates the bounded parsed
+shape without re-encoding the payload. Metadata and payload remain separate.
+
+New events also retain the executing project's path, its resolved Subgraph
+revision when known, and the host's execution correlation ID. Unknown values
+are null; old events may omit them. An unresolved child path never borrows the
+root project's path. `rootProjectPath` and `rootDefinitionKey` describe the
+host's root snapshot separately. These fields are available in the explorer's
+metadata filters. They are display/query evidence, never access authority.
+
+## Capacity, queries and maintenance
+
+- Per root: two active appends, eight waiting invocation references, three seconds
+  including queue time. A timed-out transport retains its permit until settlement.
+- Per API process: four active writes, 64 waiting, 8 MiB admitted bytes; one read,
+  no read queue. Dedicated feature pool limits can lower the deployment pool
+  ceiling, never raise it. Pools open lazily on first use.
+- Reads: five-second SQL timeout, read-only sessions and bounded work memory.
+  Disconnecting a client does not release capacity while its SQL still runs.
+- Query input: 64 KiB, 32 predicates, four group nesting levels, two grouping fields,
+  100 membership values. SQL identifiers/operators are fixed; values and path
+  segments are parameters.
+  Invalid Unicode and NUL are rejected before PostgreSQL. Unfinished visual
+  rules, including membership lists without a value, cannot turn into a different
+  query through string coercion.
+- Raw pages: 50 default, 100 maximum; 4 MiB response budget. Resume after the last
+  returned row using its exact timestamp and UUID. No offset or count query per page.
+- Summaries: exact event/distinct-scalar counts, at most 500 displayed groups.
+  Grouping and exclusion totals use one statement/snapshot. Missing, null and
+  scalar types stay distinct. Unsupported grouping values and missing/null/
+  nonscalar distinct values are excluded and counted explicitly.
+- Discovery samples 32 recent rows and 256 scalar paths. It is advisory; users
+  can enter paths manually. No full-history schema scan runs on append or catalog
+  refresh. The explorer executes on open or explicit Run query, not keystrokes.
+  Failed/malformed responses retain earlier results with an error. If the first
+  load failed, reopening applies the complete current draft, including filters.
+  Run query is disabled through the owned query and field-suggestion read, so a
+  second click cannot compete with its own read for the single analytics slot.
+  Draft editing and dismissal remain available; another client may still cause
+  an explicit busy response.
+  The initial range is approximately 24 hours, with a one-minute minimum margin
+  inside the shortest supported retention period. Minute rounding cannot make
+  that first request older than the one-day retention cutoff.
+- Retention captures the saved day count once per pass, uses the existing
+  maintenance lease and deletes at most 10,000 oldest expired rows per pass.
+  It continues when new writes are disabled. Bursts beyond that cleanup rate
+  require observing backlog before raising event volume.
+
+Counters use the existing metrics owner: `rivet_workflow_event_writes_total`,
+`rivet_workflow_event_queries_total` and
+`rivet_workflow_event_retention_deleted_total` and
+`rivet_workflow_event_retention_lag_seconds`. They are process-local and must
+not be presented as a complete delivery audit. No payloads or user IDs are labels.
+Ordinary pool metrics include the lazy event pools. Stored-event counts do not
+establish that every attempted business observation was recorded.
+
+## CSV export
+
+**Download CSV** executes the current query and downloads all matching event
+pages using the columns selected at click time. Summary exports contain the
+same Group and Count values as the table. The existing CSV library handles
+quoting; UTF-8 with a BOM and CRLF supports spreadsheet import. Untrusted text
+that could be interpreted as a formula is escaped as a literal; negative numeric
+values remain numbers. Nested values remain JSON, with explicit `null` and
+`Missing` representations.
+
+`workflowEventsCsv.ts` owns sequential export reads and CSV assembly;
+`workflowEventColumns.ts` owns the shared display/export projection. No new
+database route, pool, schema, background worker or endpoint-execution work is
+added. Every page retains the query API's authentication, read admission,
+timeout, row limit and response limit. Export never changes the visible page
+or saved query. Edits after clicking do not alter the captured export query.
+
+The button uses the standard loading indicator. A replacement query, selecting
+a saved query, or closing the explorer cancels the export; a late completion
+cannot trigger a download. An error, repeated cursor, truncated summary,
+32 MiB CSV limit or two-minute export deadline produces an inline error and
+no partial file. Narrow the query when a limit is reached. Summary exports
+retain the existing 500-group query limit. Event pages do not share one database
+snapshot; concurrent retention can remove rows while an export is in progress.
+
+## Deployment and compatibility
+
+### Saved queries
+
+The explorer's **Saved queries** control saves named query definitions in
+PostgreSQL through the existing versioned settings backend. They are shared by
+operators of this Rivet Server and survive browser/server restarts. Save query
+creates a definition; selecting it offers Update query and Delete saved query.
+Choose Unsaved query to save the current form under a different name.
+
+Definitions retain absolute dates, filters, comparison types, result mode,
+grouping and the selected display columns. Selecting a definition restores the form and
+cancels obsolete reads; it does not execute a query. Existing results stay
+labelled until Run query replaces them. Reusing an old date range still applies
+the normal retention checks; users can edit its dates. No result data or page
+cursor is stored.
+
+`workflow-events/saved-queries.ts` owns validation and the optional, control-only
+`workflow event queries` settings domain. `/api/app-settings/workflow-event-queries`
+uses operator authentication, a 256 KiB request/collection limit, at most 50
+unique named definitions and the existing ETag/If-Match conflict protection.
+Conflicts refresh the collection baseline while retaining the edited form.
+This adds no queries, settings snapshots or dependencies to event registration
+or workflow execution. Backups include definitions via managed settings; older
+restore snapshots without the domain start with an empty collection.
+
+The event table's searchable **Columns** multiselect can show any combination
+of Time (UTC), Event, Project, metadata and data fields. Display changes do not
+run another database query. The details button remains in its own narrow column
+even if every data column is hidden. Saved-query settings version 2 stores the
+column list; version-1 definitions migrate to the original three basic columns
+plus their optional extra field. This changes settings serialization only, not
+the workflow-event table or database schema version.
+
+Migration 24 adds `workflow_events`, its constraints and three indexes. The
+rollback schema floor remains 23. Existing migration checksums are unchanged.
+Schema verification checks the new table, columns, defaults, keys and checks.
+Full PostgreSQL backups include events; legacy restore clears this managed
+domain under the same drain/restart protections as other domains.
+
+The release path explicitly qualifies the **23 → 24** rolling transition.
+Its mixed-image probe keeps ordinary recording reads/writes working alongside
+candidate event writes, receipt deduplication and queries. The actual migration
+is transactional and uses the existing one-second lock/five-second statement
+budgets. A failed pre-upgrade hook does not authorize replacing serving pods or
+replaying an uncertain deployment. Existing migration ledger entries and the
+first 23 migration checksums are unchanged.
+
+The compiled CI schema gate covers fresh installation and a populated schema-23
+upgrade under a non-superuser database owner, including injected failure,
+rollback, concurrent startup, idempotent retry and retained settings/data.
+The normal release workflow still requires exact-image staging evidence and
+production preflight; local checks alone are not production certification.
+
+**Settings → Workflow events** contains **Event recording** and **Days retained**.
+Choose Enabled or Disabled, enter 1–3650 whole days, and Save. The defaults are
+disabled and 30 days. These versioned PostgreSQL settings survive restart and
+synchronize across API roles through the existing settings backend. No environment
+variable enables or overrides recording, and no server restart is required. Already accepted
+writes may settle after disabling; retained events remain readable.
+
+`/api/app-settings/workflow-events` uses the existing operator authentication,
+ETag/If-Match conflict protection and settings Save/Revert UI. Old restore
+snapshots without this optional domain default to disabled. The Server palette
+advertises node availability independently of this switch so nodes can still be
+edited while recording is disabled; actual appends enforce the live setting.
+
+Settings format version 2 adds retention. Older enabled-only saves preserve the
+current retention; stale or invalid writes cannot alter it. Version-1 settings
+use the former `RIVET_WORKFLOW_EVENTS_RETENTION_DAYS` value (or 30) to initialize
+the missing day count. New settings also honor that legacy value at bootstrap;
+once retention is saved, the environment no longer overrides it. No database
+schema migration is needed. Queries read the live cached policy, including for
+already-created pools, and each cleanup pass uses one consistent saved value
+for deletion and lag reporting. No database read is added to event registration.
+
+Reducing retention permits older events to be removed by the next cleanup passes,
+including while recording is disabled. Increasing it cannot restore deleted events.
+The explorer no longer displays the introductory retention/status paragraph or
+issues a capabilities request just to construct that text.
+
+The frontend requires `retentionDays` from the API; it does not guess a value
+when talking to an older server. In Docker development only frontend source is
+watched. After API changes, rerun `yarn studio-server:dev:local-storage` to build
+and activate the current API through the guarded launcher. Restarting an old
+container keeps its old image and cannot add the new settings contract. A
+missing field now reports that the API needs updating rather than incorrectly
+calling the stored retention invalid.
+
+Do not enable recording during a mixed fleet
+until every executing role understands it. Old binaries cannot execute the new
+node even if their database reader accepts the additive schema.
+
+No production activation is part of this implementation. Use the normal guarded
+release workflow and review qualification evidence before enabling writes.
+
+## Verification
+
+The maintained gates are Core node tests, API `workflow-events*.test.ts`,
+`test:workflow-events-managed`, web `check:workflow-events` and the
+`workflow-events.spec.ts` editor CI selection. The managed suite owns a disposable
+PostgreSQL container and tests real commits, duplicate/changed reuse, lost
+acknowledgements, typed queries, byte/microsecond pagination, read cancellation,
+the editor adapter, an actual isolated worker, retention fencing and backup data.
+Retention checks cover legacy settings upgrade, invalid/stale saves, live reader
+updates, bounded cleanup while recording is disabled, and Settings persistence
+after a browser reload.
+
+Run-result test ownership stays split by boundary. Core uses a controlled clock
+for exact elapsed time, zero and processor reuse, and extends existing async
+branch cases for final root outcomes. Completion queue tests assert diagnostics
+after settlement, outside callbacks that intentionally contain exceptions.
+Input types and outcome-token bounds/expiry belong to fast unit tests; PostgreSQL
+tests capture a view while the completion transaction is active, then prove that
+its later commit cannot change the same paginated view. Browser fixtures use
+separate runs for different terminal outcomes rather than rewriting a completed
+run. These are correctness checks, not latency qualification.
+
+Run the optional bounded local workload study with:
+
+```powershell
+yarn workspace @valerypopoff/rivet-studio-server-api exec tsx src/tests/workflow-events-managed.integration.ts --measure
+```
+
+It uses four isolated workers, one disposable PostgreSQL instance, a 100k-row
+fixture and a separate million-row probe. It writes the results to the ignored
+`artifacts/workflow-events/qualification.json`. Local results do not establish
+hosted queueing, production database headroom or the capacity of an arbitrary
+30-day event population. The implementation plan records final gate results.
+
+For a focused query requalification, use `--query-study`. For a live browser
+check against the test database, start the production web preview, set
+`PLAYWRIGHT_BASE_URL` and add `--browser`. Test containers and their anonymous
+data volumes are removed on exit.
+
+`--recorded-study` runs only the recorded-Subgraph performance case: three
+interleaved 1,000-request comparisons, four isolated workers, and 1/10/100-event
+runs. It verifies root/child replay data and reconciles every acknowledged event,
+then writes `artifacts/workflow-events/recorded-study.json`. It does not reseed or
+repeat the 100k/million-row query study. Keep these workload families separate
+when only one needs requalification.
+
+## Root run results and run time
+
+New Server executions can enrich their events after the root graph settles.
+**Run result** is Successful, Failed or No final result; **Run time** uses the
+same canonical elapsed time as Run Activity. Subgraph events inherit the root
+attempt result and time. A successful run with no `output` property is still
+successful; No final result preserves the existing control-flow-excluded rule.
+Not available yet is neutral: an unfinished run, a missing terminal receipt or
+an older event is not labelled as failed. Recording replay does not write events.
+
+Both fields are available without field discovery in Columns, Conditions,
+summaries, distinct counts and saved queries. Conditions use numeric milliseconds;
+CSV exports use `Run time (ms)` and the stable result values `successful`,
+`failed`, `no-final-result`. A fresh Run query sees newly completed runs.
+Pagination and one CSV export retain their initial outcome view; saving a query
+stores its definition, never that transient view.
+
+The completion tracker, event field definitions and duration formatter stay in
+`studio-server-shared`. API builds compile shared TypeScript beside the API,
+and the editor bundles the shared formatter; this package has no standalone
+JavaScript runtime build. The four new cross-workspace source imports are
+explicitly reviewed in `scripts/checks/import-boundary-debt.json`, following
+that existing packaging convention without duplicating the contracts.
+
+Schema 25 adds `workflow_event_run_results`, keyed by source and the existing
+root project/run identity. Event INSERTs, payloads and receipts are unchanged.
+The Core root lifecycle owns classification and monotonic timing, after async
+tails and cancellation cleanup. Initializing a new root identity clears the
+previous invocation's completion and start time, for both live execution and
+replay. A startup failure before the start boundary has null duration; it cannot
+inherit timing from a previous invocation. A detached bounded dispatcher persists one
+summary for a root with recorded or unconfirmed events. It never holds an endpoint
+response or worker reservation while waiting for completion SQL or a retry.
+There is no completion SQL for runs without eligible events. Queue limits are
+256 summaries, 1 MiB total, one active write and three attempts within 30 seconds
+of enqueueing, including time waiting behind earlier work. Expired summaries are
+dropped without discarding newer entries in the same batch. Already dispatched
+work retains its slot until physical settlement, including during cancellation.
+The completion store checks the original cancellation signal and remaining
+three-second deadline before each SQL operation and again after awaited
+statement-timeout setup. A duplicate acknowledgement lookup uses the remaining
+original budget, with the existing two-second statement cap. SQL already sent to
+PostgreSQL is still awaited before releasing its connection and admission; an
+abandoned acknowledgement does not prove that its write failed.
+The API collects up to 16 summaries over at most 50 ms and writes them in one
+INSERT, reducing database round trips and commit contention. The editor HTTP
+transport uses the same bounded queue with individual messages.
+Closing that transport rejects new appends and prevents late accepted receipts
+from recreating its completion queue. Accepted appends still settle normally.
+Receipt timestamps are compared at a common six-digit fractional precision,
+preserving microseconds and leaving the original receipt unchanged.
+Failures leave enrichment unknown and cannot change the workflow result.
+
+Outcome views use PostgreSQL snapshots and the database-start identity. The
+identity distinguishes transaction IDs copied from another database during a
+logical restore; those restored facts are already committed. A database restart
+invalidates an outstanding view and requires a fresh query. No connection or
+transaction stays open across pages.
+
+Cleanup remains in the existing leased event-retention task. It removes only
+results whose confirmed events have physically expired, using the same 10,000-row
+per-pass budget as event deletion. Unconfirmed receipt
+probes use indexed batches of 16 and rotate past permanently unresolved roots;
+unknown or overflowed receipts are retained conservatively. Result facts stay
+immutable; cleanup bookkeeping can change. The event domain's supervised reset
+and backup now include the result table.
+
+For existing debugger clients, the managed transport includes timing in the
+known `latest-settled` envelope. Ordinary debugger clients explicitly opt into
+the new completion event. Recording formats and older timing fallbacks remain
+unchanged. Managed settled/timing delivery retains one projection revision:
+resetting the session or selecting a different run during the settled callback
+discards that old delivery's remaining timing update. The editor classifies this
+completion as an observational event, not another resource-settlement command.
+
+
+### Run-result release qualification
+
+The run-result/time implementation has passed its focused correctness checks,
+including the full 12-case browser suite with PostgreSQL and the non-superuser
+schema-25 release gate. The 2 December GCP study passed the three-pair no-event,
+one-event and outcome-query-pressure comparisons within the 1/3/3-ms incremental
+budgets. Acknowledged event/completion counts, blocked-completion release and
+shutdown checks also passed within the unchanged resource and timeout limits.
+
+The user accepted the observed 8.74-ms same-code p99 variation on 2 December;
+further control-noise investigation is not required. The follow-up completed
+the actual ten-event comparison and complete database-outage checks. Outage,
+recovery, recording capture, acknowledged-event preservation and shutdown passed.
+The larger ten-event comparison retained all expected data but exceeded the
+unchanged limits: one pair added 1.504 ms at the median and two added 21.825 ms
+and 6.429 ms at p99. The user subsequently accepted the larger comparison's
+worst observed added latency: **1.50 ms median, 1.65 ms p95 and 21.82 ms p99**.
+The feature qualification gate is **closed with that accepted deviation** for
+candidate `7b77c26aa`. The strict timing reports remain failed, and the general
+1/3/3-ms harness limits are unchanged.
+
+A short instrumented diagnostic did not reproduce the large difference and
+did not establish a safe application fix. It is not a passing qualification
+receipt. The small 100-event burst also remains a reliability observation, not
+a statistically qualified latency claim. Both temporary VMs and their disks
+were deleted. See the [run-result plan](./workflow-event-run-outcomes-plan.md)
+for exact scope, retained receipts and acceptance details. Further timing
+investigation is optional and is not a blocker for this qualification. Normal
+release and deployment checks remain separate.

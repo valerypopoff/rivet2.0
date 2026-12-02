@@ -6,6 +6,10 @@ the same **Project connections** diagram as the bundle menu, with bundle members
 and external projects grouped separately. The former external-reference list
 dialog has been removed. Closing the diagram returns focus to the opening link
 or menu target without expanding or collapsing the bundle.
+The diagram includes all members and their Saved latest dependencies recursively.
+It follows references only toward the referenced project; unrelated consumers of
+a shared library, including those consumers' own dependencies, remain outside
+the map. Each arrow still represents one declared direct reference.
 **Open project** uses the normal editable editor tab.
 `bundle-project-connections.spec.ts` verifies both diagram entry points and focus
 restoration. Keep the ordered Bundle actions assertions in `bundle-merge.spec.ts`

@@ -33,6 +33,7 @@ import { captureRestoreObjects, type RestoreObject } from '../legacy-restore/sco
 import { isRecordingProjectSnapshotKey } from '../routes/workflows/managed/blob-store.js';
 import { createRecordingProjectSnapshotRetentionTask } from '../routes/workflows/managed/recording-project-snapshots.js';
 import { startAsyncWorkflowProcess, withAsyncDeadline } from './helpers/workflow-async-process.js';
+import { EXECUTION_WORKER_WAIT_MS } from '../hosted-execution/supervisor.js';
 import { listenTestServer } from './helpers/http-server-harness.js';
 import { verifyHistoricalRecordingCompaction } from '../../maintenance/tests/recording-project-compaction.js';
 import { verifyRecordingRecompression } from '../../maintenance/tests/recording-recompression.js';
@@ -1272,18 +1273,19 @@ async function main() {
       endpointName: 'latency-fixture',
       holdRecordingWork: true,
     });
-    const timedRequest = async () => {
+    const request = async (timeoutMs: number) => {
       const start = performance.now();
       const result = await fetch(api!.baseUrl + '/workflows/latency-fixture', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(tail!.baseUrl),
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       assert.equal(result.status, 200, await result.clone().text());
       await result.json();
       return performance.now() - start;
     };
+    const timedRequest = () => request(5_000);
     const waitIdle = async () => {
       const deadline = Date.now() + 5_000;
       while ((await api!.command<{ active: number }>('snapshot')).active !== 0) {
@@ -1292,7 +1294,8 @@ async function main() {
       }
     };
     await api.command('durability-off');
-    await Promise.all(Array.from({ length: 4 }, timedRequest));
+    // Unmeasured setup may grow cold workers; measured hot requests keep their five-second bound.
+    await Promise.all(Array.from({ length: 4 }, () => request(EXECUTION_WORKER_WAIT_MS)));
     await waitIdle();
     await api.command('scheduled-recordings');
     await api.command('durability-on');
@@ -1474,7 +1477,7 @@ async function main() {
       copyBackup,
       apiOptions.appSettingsEncryptionKey,
       async () => {
-        await Promise.all(Array.from({ length: 4 }, timedRequest));
+        await Promise.all(Array.from({ length: 4 }, () => request(EXECUTION_WORKER_WAIT_MS)));
         await waitIdle();
       },
       readTraceFromApi,

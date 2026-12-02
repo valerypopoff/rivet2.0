@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { createWorkflowEventRetention } from '../../../workflow-events/retention.js';
 import { isLegacyRestorePaused } from '../../../legacy-restore/service.js';
 
 import { checkPostgresPoolHealth } from '../../../managed-health.js';
@@ -141,6 +142,7 @@ export function createManagedWorkflowContext(
     staleUploadDeletionEnabled: staleUploadRetentionConfig.mode === 'enforce',
   });
   if (runBackgroundTasks && maintenance.config.enabled) {
+    maintenance.registerTask('workflow-event-retention', createWorkflowEventRetention(pool));
     maintenance.registerTask(
       'managed-evaluation-retention',
       createManagedEvaluationRetentionTask({

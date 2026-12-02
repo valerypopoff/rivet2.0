@@ -1,6 +1,7 @@
 import { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
 import {
   startDebuggerServer,
+  getGraphOutputStatus,
   createProcessor,
   assembleRegistry,
   resolveBuiltInPlugin,
@@ -124,7 +125,10 @@ const retirement =
           resumableSessions?.beginRetirement();
           executorWebSocketReady = false;
         },
-        () => editorAcceptedWork.drain(),
+        async () => {
+          await editorAcceptedWork.drain();
+          await getAppExecutorHostOptions().onShutdown?.();
+        },
       )
     : undefined;
 const port = parseExecutorPortFromArgs(executorArgs);
@@ -606,9 +610,7 @@ const rivetDebugger = startDebuggerServer({
             ? 'unknown'
             : observedRunFailure
               ? 'failed'
-              : observedRunOutputs?.output?.type === 'control-flow-excluded'
-                ? 'suspicious'
-                : 'succeeded',
+              : getGraphOutputStatus(observedRunOutputs ?? {}),
           durationMs: performance.now() - observedRunStartedAt,
           cost: processorForConsole?.getRunCostSnapshot(),
         });
@@ -638,6 +640,13 @@ const rivetDebugger = startDebuggerServer({
 process.on('SIGTERM', () => {
   rivetDebugger.webSocketServer.close();
   void shutdownSharedAppExecutorCodeWorkerPool();
+  editorAcceptedWork.beginDrain();
+  void editorAcceptedWork
+    .drain()
+    .then(() => getAppExecutorHostOptions().onShutdown?.())
+    .catch(() => {
+      logRuntimeWarn('Optional host shutdown work did not settle.');
+    });
 });
 
 async function announceExecutorReady() {

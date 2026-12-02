@@ -15,7 +15,7 @@ import {
 } from '@valerypopoff/rivet2-core';
 import { createProcessor } from '../../node/src/api.js';
 import { createLatestDebuggerFixture } from './latestDebuggerFixture';
-import { mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 
 function projects(bundle: boolean) {
   const registry = createBuiltInRegistry(),
@@ -134,6 +134,7 @@ async function openDebugger(
     route.fulfill({ json: { project: items.get(new URL(route.request().url()).pathname.split('/').at(-2)!) } }),
   );
   await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await authenticateIfNeeded(page);
   await waitForDashboardReady(page);
   const editor = page.frameLocator('iframe.dashboard-editor-frame');
   for (const project of [...items.values()].reverse()) {

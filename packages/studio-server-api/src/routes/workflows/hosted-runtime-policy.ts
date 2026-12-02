@@ -9,6 +9,8 @@ import { readExecutionEnvironmentVariables } from '../../environment-variable-se
 import type { RivetStudioLLMProfileHealthStore } from '../../llm-profile-health/store.js';
 import { ManagedCodeRunner, type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
 import { getRootPath } from '../../runtime-libraries/manifest.js';
+import { createServerWorkflowEventService } from '../../workflow-events/runtime.js';
+import type { HostedRunServices } from '../../hosted-execution/run-services.js';
 
 export type HostedRuntimeDependencies = {
   createProjectReferenceLoader(projectPath: string): Promise<ProjectReferenceLoader>;
@@ -17,6 +19,8 @@ export type HostedRuntimeDependencies = {
   readEnvironment?: typeof readExecutionEnvironmentVariables;
 };
 export type HostedRuntimeInput = {
+  workflowEventSource?: string;
+  definitionKey?: string;
   projectPath: string;
   datasetProvider: DatasetProvider;
   frozenReferences?: { projectReferenceLoader: ProjectReferenceLoader; subgraphProjectLoader: SubgraphProjectLoader };
@@ -32,7 +36,7 @@ export type HostedRuntimeInput = {
 export async function createHostedRuntimeOptions(
   input: HostedRuntimeInput,
   dependencies: HostedRuntimeDependencies,
-): Promise<NodeCreateProcessorOptions> {
+): Promise<HostedRunServices> {
   const signal = input.abortSignal;
   signal?.throwIfAborted();
   const executionEnvironment = { ...(await (dependencies.readEnvironment ?? readExecutionEnvironmentVariables)()) };
@@ -43,7 +47,19 @@ export async function createHostedRuntimeOptions(
   signal?.throwIfAborted();
   const llmProfileHealthStore = await dependencies.getProfileHealth();
   signal?.throwIfAborted();
+  const events = createServerWorkflowEventService(
+    input.workflowEventSource ?? 'server',
+    {
+      rootProjectPath: input.projectPath,
+      ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+      ...(input.definitionKey ? { rootDefinitionKey: input.definitionKey } : {}),
+    },
+    true,
+  );
   return {
+    onRootRunCompleted: events.complete,
+    workflowEventSink: events.sink,
+    appendWorkflowEvent: events.append,
     abortSignal: signal,
     codeRunner: new ManagedCodeRunner(getRootPath(), {
       executionEnvironment,

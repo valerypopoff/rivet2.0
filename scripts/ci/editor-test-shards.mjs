@@ -9,6 +9,8 @@ const weightedSpecs = [
   ['bundle-comparison.spec.ts', 295],
   // Provisional allocation for the project map; calibrate with hosted evidence.
   ['bundle-project-connections.spec.ts', 15],
+  // Initial local production-build observation: 13s; revise with hosted timings.
+  ['workflow-events.spec.ts', 20],
   ['modal-sizing.spec.ts', 25],
   ['deployment-status.spec.ts', 35],
   // Initial local observe run: 12.6s. Refresh the allocation with hosted evidence.

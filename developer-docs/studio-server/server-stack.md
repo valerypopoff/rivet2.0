@@ -11,6 +11,16 @@ container's cgroups, uses the existing internal authentication and PostgreSQL
 pool, and needs no extra service, Docker socket or MinIO configuration. Its
 additive tables are created by the ordinary migration job.
 
+[Workflow events](workflow-events.md) add optional structured observations to
+the same PostgreSQL database (migration 24), with dedicated bounded write/read
+pools and no extra service. New writes default to disabled; enable them in
+Settings → Workflow events → Event recording after the release is qualified.
+The saved switch and Days retained setting synchronize across API roles without
+a restart. Retention defaults to 30 days and accepts 1–3650 whole days. The former
+retention environment value is used only to initialize missing legacy settings;
+it cannot override a saved value.
+Disabling writes preserves browsing and leased cleanup of retained events.
+
 ## Six single-machine commands
 
 ```bash
