@@ -7,6 +7,10 @@ synthetic data and resources. Full versus focused qualification is selected by
 the existing source/configuration rules. GitHub-hosted coordination needs no
 permanent runner VM.
 
+Use the [idle-footprint profile](staging-costs.md) for the always-available staging
+foundation. It keeps TLS and cleanup ready without accepting oversized default
+certificate-controller reservations.
+
 The [December 2 migration](staging-project-migration-plan.md) completed the move to the
 replacement `rivet-staging` cluster in `wartime-storyteller/europe-central2`, with
 its own VPC, Gateway, storage and workload identities. Production remains in the

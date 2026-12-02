@@ -11,6 +11,9 @@ existing Build Images run and successful reusable-staging qualification. Its
 protected production action runs this command once; `deploy_production=false`
 stops at publication. See [automated qualification](automated-runtime-qualification.md).
 
+The [December 2 release preparation](release-preparation-2026-12-02.md) records
+the package-version changes and the current develop-only delivery boundary.
+
 ## Hosted recording-storage coordination
 
 The qualified-release library invokes `recording-transition-command.mjs`, which
