@@ -40,6 +40,16 @@ enabling `cloudresourcemanager.googleapis.com` fixed it without broader IAM.
 Verify this through the actual staging service account, not only the local
 administrator's credentials, before accepting the initial janitor heartbeat.
 
+The first hosted preparation on the empty cluster exposed a separate bootstrap
+edge case: `kubectl get` with `--ignore-not-found` suppresses an empty collection
+instead of emitting its JSON List. Inventory reads now omit that flag; only
+named-object lookups use it. Missing named objects still return null, and denied,
+malformed or paginated inventory remains a failure. The preparer regression
+simulates the observed CLI behavior. The stopped attempt acquired no operation
+lock and created no actor or qualification namespace. All 90 hosted-preparation
+tests passed, and the corrected reader passed a read-only check against the
+actual empty GKE registry and a missing named ConfigMap.
+
 The inventory found both retained staging applications idle and historical
 operations closed. Both applications remain preserved pending data disposition.
 
