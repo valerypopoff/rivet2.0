@@ -190,3 +190,12 @@ the newly pushed Build while its unfiltered workflow listing contained it.
 Desktop evidence discovery now uses the bounded unfiltered listing and retains
 all exact producer/artifact checks. This failure is separate from the accepted
 Apple Silicon limitation; a fresh stable release must use a successful Build.
+
+Develop's full Build and all 22 Studio Server gates passed after these fixes.
+Its desktop run then exposed an Intel-only test failure: parallel native bundle
+fixtures used clock-derived directory names, allowing one test to alter or
+remove another's files. Fixture allocation now uses an atomic sequence and
+exclusive directory creation, preserving parallel tests and all bundle guards.
+Application behavior is unchanged; native CI validation remains required.
+The complete native bundle group passed locally with eight test threads and
+50 repeated executions after the fix. No test is serialized or skipped.
