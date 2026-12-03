@@ -2198,6 +2198,28 @@ version. It checks npm before publishing each package and skips package versions
 that are already present in the registry, so re-running the same main-branch
 workflow does not turn an already-published package into a hard failure.
 
+### Prepared release versions (2026-12-04)
+
+The [package review](PACKAGES.md#version-update-2026-12-04--combine-events-and-debugger-fixes)
+covers changes through `ff02261c1`, using each track's actual previous version
+bump. Studio Server advances to `1.48.0` for Combine events. Desktop `2.41.1`
+and public Core/Node/CLI/Evaluations `2.36.1` carry compatible debugger fixes.
+App Executor `2.25.1` rebuilds its bundled runtime. Docs `2.34.0` covers the
+added event/query features and expanded user guidance.
+
+Synchronize Desktop with `yarn sync:desktop-version`, keep the CLI Docker
+fallback at `2.36.1`, and retain all five Server packages at `1.48.0`.
+Validate Desktop/public/Server version guards, an immutable Yarn install,
+PnP freshness and local documentation links. Workspace dependency ranges,
+managed schema 25 and Helm metadata stay unchanged. This preparation does
+not publish packages or deploy an installation.
+
+Local validation passed the three version guards, immutable Yarn installation,
+PnP freshness, manifest formatting and documentation links. The dependency
+lockfile and tracked PnP loaders are unchanged. The focused Settings/sidebar
+Playwright case passed headlessly against the candidate source server, whose
+General Settings component receives version `1.48.0`.
+
 ### Prepared release versions (2026-11-29)
 
 The [package review](PACKAGES.md#version-update-2026-11-29--execution-isolation-and-publication-reliability)
