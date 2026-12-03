@@ -402,8 +402,9 @@ function withCapacity(f, readings, { floor = 8, topology = 'shared-region' } = {
       stages.push('targets');
       return topology;
     },
-    readCapacity(ctx) {
+    readCapacity(ctx, { final = false } = {}) {
       ctx.check();
+      assert.equal(final, stages.includes('preflight'), 'Only the final read must refresh disks after preflight');
       assert.ok(readings.length, 'Unexpected quota read');
       const free = readings.shift();
       stages.push('free=' + free);
@@ -480,8 +481,8 @@ test('only a quota read completed before the 90-second preflight reserve can aut
     f.scope.latestTestStart = new Date(f.now() + 95_000).toISOString();
     const stages = withCapacity(f, [8, 8]);
     const read = f.capacity.readCapacity;
-    f.capacity.readCapacity = (ctx) => {
-      const result = read(ctx);
+    f.capacity.readCapacity = (...args) => {
+      const result = read(...args);
       f.advance(readMs);
       return result;
     };
@@ -504,9 +505,9 @@ test('a provider read error before or after preflight stops admission and preser
     const read = f.capacity.readCapacity;
     const denied = new Error('Quota access denied');
     let reads = 0;
-    f.capacity.readCapacity = (ctx) => {
+    f.capacity.readCapacity = (...args) => {
       if (++reads === failOnRead) throw denied;
-      return read(ctx);
+      return read(...args);
     };
     await assert.rejects(runOperator(f), (error) => error === denied);
     assert.equal(reads, failOnRead);
@@ -649,9 +650,9 @@ test('a conflicting activation journal cannot be reported as a harmless capacity
   const f = fixture();
   withCapacity(f, [8], { floor: 101 });
   const inspect = f.capacity.readCapacity;
-  f.capacity.readCapacity = async (ctx) => {
+  f.capacity.readCapacity = async (...args) => {
     await f.store.create('DISPATCH-COMMAND-INTENT.private.json', { at: new Date(f.now()).toISOString() });
-    return inspect(ctx);
+    return inspect(...args);
   };
   await assert.rejects(runOperator(f), /Possible activation; reconcile/);
   assert.equal(f.writes.length, 0);

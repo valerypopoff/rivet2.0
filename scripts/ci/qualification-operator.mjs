@@ -322,7 +322,11 @@ async function operate({
       before = await listRuns();
       assertNoOtherRun(await activeReleaseRuns(get));
       if (shared) {
-        const final = await readCapacity({ policy, deadline, read: capacity.readCapacity });
+        const final = await readCapacity({
+          policy,
+          deadline,
+          read: (ctx) => capacity.readCapacity(ctx, { final: true }),
+        });
         quotas = final.quotas;
         samples++;
         if (final.status !== 'ready') return notStarted('final-' + final.status);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { diskFixture } from '../../deploy/studio-server/scripts/test-fixtures/staging-disks.mjs';
 import {
   assertQualifiedCapacityInstallation,
   createInstalledCapacityAdapter,
@@ -23,7 +24,9 @@ function inventory() {
     nodePools: [{ config: { machineType: shape, diskType: 'pd-balanced', diskSizeGb: 100 } }],
   });
   return {
+    diskInputs: diskFixture('96Gi'),
     settings: {
+      storageClassName: 'standard-rwo',
       projectId,
       region,
       clusterUid: 'stage',
@@ -68,7 +71,11 @@ test('installed adapter reads fresh inputs and binds the hosted review to the to
     read: async (action, ctx) => {
       assert.equal(ctx, context);
       actions.push(action);
-      return action === 'targets' ? 'shared-region' : inputs;
+      if (action === 'targets') return 'shared-region';
+      if (action === 'regional-disk-inputs') return inputs;
+      assert.equal(action, 'regional-inputs');
+      const { diskInputs, ...quotaOnly } = inputs;
+      return quotaOnly;
     },
   });
   // The caller's copy can change while reading the provider; the approved
@@ -81,15 +88,28 @@ test('installed adapter reads fresh inputs and binds the hosted review to the to
   assert.equal((await cpu()).shortfall, 4);
   inputs.region.quotas[0].usage = 92;
   assert.equal((await cpu()).shortfall, 0);
-  assert.deepEqual(actions, ['targets', 'regional-inputs', 'regional-inputs']);
+  assert.equal(
+    (await adapter.readCapacity(context, { final: true })).initialProvisioning.quotas.find(
+      (q) => q.metric === 'SSD_TOTAL_GB',
+    ).additional,
+    200,
+  );
+  assert.deepEqual(actions, ['targets', 'regional-disk-inputs', 'regional-inputs', 'regional-disk-inputs']);
+  inputs.diskInputs.legacyRestore.size = '98303Mi'; // Same rounded GiB, different request.
+  assert.equal((await cpu()).shortfall, 0);
+  await assert.rejects(adapter.readCapacity(context, { final: true }), /disks changed/);
   inputs.review.target.sourceSha = scope.applicationSourceSha;
   await assert.rejects(cpu(), /different release or target/);
   inputs.review.target.sourceSha = scope.sourceSha;
   inputs.review.target.buildRunId = String(scope.toolingRunId);
   await assert.rejects(cpu(), /different release or target/);
+  inputs.review.target.buildRunId = String(scope.applicationBuildRunId);
+  await adapter.inspectTargets(context);
+  const next = await adapter.readCapacity(context);
+  assert.equal(next.dataDisks.recoveryBytes, String(98303 * 1024 ** 2), 'A new attempt takes its own disk observation');
 });
 
-test('unverified topology, cross-project data and incomplete regional inventories cannot admit a release', async () => {
+test('unverified targets, cross-project data and missing first disk evidence cannot admit a release', async () => {
   const inputs = inventory();
   let target = 'separate-region';
   const adapter = createInstalledCapacityAdapter({
@@ -102,8 +122,8 @@ test('unverified topology, cross-project data and incomplete regional inventorie
   inputs.production.projectId = 'different';
   await assert.rejects(adapter.readCapacity(context), /Regional projects differ/);
   inputs.production.projectId = inputs.settings.projectId;
-  inputs.region.quotas.shift();
-  await assert.rejects(adapter.readCapacity(context), /Missing or duplicate regional quota counter: CPUS/);
+  delete inputs.diskInputs;
+  await assert.rejects(adapter.readCapacity(context), /Missing installed staging disk inputs/);
 });
 
 test('installation qualification can be reused only for an unchanged installation and grants no operation approval', () => {

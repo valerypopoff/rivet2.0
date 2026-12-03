@@ -1,0 +1,46 @@
+--- a/capacity-read.mjs
++++ b/capacity-read.mjs
+@@ -3,2 +3,3 @@
+ import assert from 'node:assert/strict';
++import { installedRegionalDiskInputs } from '../../scripts/ci/qualification-capacity-disk-reader.mjs';
+ import {createHash} from 'node:crypto';
+@@ -62,2 +63,2 @@
+-async function regionalInputs(){
++async function regionalInputs(withDisks = false){
+   const {s,p}=await installation();
+@@ -71,2 +72,8 @@
+   const cluster=t=>readGoogle('https://container.googleapis.com/v1/projects/'+encodeURIComponent(t.projectId)+'/locations/'+encodeURIComponent(t.region)+'/clusters/'+encodeURIComponent(t.clusterName)+'?fields=name,location,nodePools(config(machineType,diskSizeGb,diskType))');
++  if(withDisks)phase='staging disk evidence unavailable or changed';
++  const review=process.env.RIVET_QUALIFICATION_REGION_REVIEW ? JSON.parse(process.env.RIVET_QUALIFICATION_REGION_REVIEW) : undefined;
++  const diskInputs=withDisks ? await installedRegionalDiskInputs({
++    settings:s, production:p, review, kube, readHelm:args=>runRead(helm,args).stdout, readGoogle,
++  }) : undefined;
++  phase='regional quota or cluster read permission unavailable';
+   const [staging,production,region]=await Promise.all([cluster(s),cluster(p),readGoogle('https://compute.googleapis.com/compute/v1/projects/'+encodeURIComponent(s.projectId)+'/regions/'+encodeURIComponent(s.region))]);
+@@ -74,5 +81,5 @@
+   // installation config, credentials, arbitrary environment, or API errors.
+-  return {settings:{projectId:s.projectId,region:s.region,clusterName:s.clusterName,clusterUid:s.clusterUid,productionExclusion:{clusterUid:s.productionExclusion?.clusterUid??productionClusterUid},policy:s.policy},
++  return {settings:{projectId:s.projectId,region:s.region,clusterName:s.clusterName,clusterUid:s.clusterUid,storageClassName:s.storageClassName,retainedApplication:s.retainedApplication ? {namespace:s.retainedApplication.namespace} : undefined,productionExclusion:{clusterUid:s.productionExclusion?.clusterUid??productionClusterUid},policy:s.policy},
+     production:{projectId:p.projectId,region:p.region,clusterName:p.clusterName,namespaceUid:p.namespaceUid,proxyMinimum:p.proxyMinimum},clusters:{staging,production},region:{name:region.name,selfLink:region.selfLink,quotas:region.quotas},
+-    ...(process.env.RIVET_QUALIFICATION_REGION_REVIEW?{review:JSON.parse(process.env.RIVET_QUALIFICATION_REGION_REVIEW)}:{})};
++    ...(review?{review}:{}), ...(withDisks?{diskInputs}:{})};
+ }
+@@ -114,2 +121,3 @@
+   case 'regional-inputs':return regionalInputs();
++  case 'regional-disk-inputs':return regionalInputs(true);
+   case 'full-preflight':
+--- a/capacity-mode.mjs
++++ b/capacity-mode.mjs
+@@ -21,2 +21,3 @@
++    reasons.push('staging disk evidence unavailable or changed');
+     if(result.ok!==true)throw new Error(reasons.includes(result.reason)?result.reason:'Unverified operator read');
+     return result.value;
+@@ -26,3 +27,3 @@
+   async function parity(context){
+-    const inputs=await read('regional-inputs',context);
++    const inputs=await read('regional-disk-inputs',context);
+     const captured=await createInstalledCapacityAdapter({scope,read:async()=>inputs}).readCapacity(context);
+@@ -30,2 +31,3 @@
+     const hosted=regionalHeadroom({...inputs,sourceSha:scope.sourceSha,buildRunId:String(scope.applicationBuildRunId)});
++    assert.deepEqual(captured.dataDisks,hosted.dataDisks,'Installed and hosted disk estimates differ');
+     assert.deepEqual(captured.initialProvisioning,hosted.initialProvisioning,'Installed and hosted quota calculations differ');

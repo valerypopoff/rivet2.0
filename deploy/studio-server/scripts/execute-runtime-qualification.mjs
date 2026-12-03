@@ -24,6 +24,7 @@ import {
 } from './lib/runtime-qualification-installation.mjs';
 import { runManagedGateCommand as run } from './kubernetes-managed-release-gate.mjs';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
+import { assertAdmittedRecovery } from './lib/staging-disk-claims.mjs';
 import { assertReleaseManifestMatchesCurrentChart } from './lib/studio-server-release-manifest.mjs';
 import { continuityTimeoutMs } from './lib/request-continuity.mjs';
 import { prepareQualificationReadinessPolicy } from './lib/runtime-qualification-readiness.mjs';
@@ -190,7 +191,10 @@ async function main(mode) {
     return;
   }
   if (mode === 'inspect') {
-    await write(path.join(packet, 'installed.json'), await inspect());
+    const installed = await inspect();
+    if (process.env.RIVET_QUALIFICATION_STAGING_HEADROOM_FILE)
+      assertAdmittedRecovery(await read(process.env.RIVET_QUALIFICATION_STAGING_HEADROOM_FILE), installed);
+    await write(path.join(packet, 'installed.json'), installed);
     return;
   }
   if (mode === 'deploy') {
@@ -369,6 +373,16 @@ async function main(mode) {
   const driverManifest = await read(path.join(bundle, 'driver.json'));
   const settings = driverManifest.files['settings.json'] ? await read(path.join(bundle, 'settings.json')) : {};
   assert.deepEqual(settings.sizingRequests, sizing, 'Sizing input differs from the reviewed driver');
+  let dataDisks;
+  if (
+    settings.productionExclusion &&
+    settings.productionExclusion.projectId === settings.projectId &&
+    settings.productionExclusion.region === settings.region
+  ) {
+    const receipt = await read(process.env.RIVET_QUALIFICATION_STAGING_HEADROOM_FILE);
+    assertAdmittedRecovery(receipt, installed);
+    dataDisks = receipt.dataDisks;
+  }
   const operation = qualificationOperation({
     candidate,
     previous,
@@ -403,6 +417,7 @@ async function main(mode) {
       driverBundleSha256: bundleDigest,
       staging: {
         mode: 'reusable-cluster',
+        ...(dataDisks ? { dataDisks } : {}),
         ...(settings.productionExclusion
           ? Object.fromEntries(
               [

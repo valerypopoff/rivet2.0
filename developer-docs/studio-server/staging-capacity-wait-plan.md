@@ -30,6 +30,8 @@ For each applicable CPU family and disk counter use the greater of the evaluator
 
 Obtain a fresh regional response for every sample and the final check. The evaluator's local calculation timestamp cannot establish that two responses were independent. The private adapter owns authenticated reads. The repository owns the decision. Replace both the installation's standalone wait loop and its duplicate hardcoded capacity assertions for new opted-in operations. Retain operation-specific restrictions through the approved scope. Preserve legacy behavior for existing scopes.
 
+Read the installed recovery request and any reviewed retained disks on the first sample and again after full preflight. The intervening quota polls reuse that attempt's disk observation. Follow the [disk admission checklist](staging-disk-admission-plan.md#next-approved-release) when preparing the next private operator.
+
 ## 3. Put the wait and stop conditions in the actual operator
 
 1. In [runOperator](../../scripts/ci/qualification-operator.mjs), enter the wait only on fresh staging activation. Verify scope, campaign, ownership, closed admission, target identities and healthy production before waiting. Poll capacity only. Waiting must issue zero admission writes, dispatches or cloud resource mutations. No GitHub runner should be occupied.

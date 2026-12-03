@@ -25,6 +25,8 @@ import { qualificationOnlyInput } from './lib/release-execution-mode.mjs';
 import { assertStagingTarget } from './lib/staging-target-identity.mjs';
 import { verifyStagingIsolation } from './lib/staging-isolation-policy.mjs';
 import { regionalHeadroom, RegionalHeadroomError } from './lib/staging-regional-headroom.mjs';
+import { readInstalledRecovery, readStagingDiskInputs, retainedDiskFields } from './lib/staging-disk-observation.mjs';
+import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
 import { executionPoolCapacityProfile } from './lib/runtime-qualification-installation.mjs';
 import { executionProfile, assertExecutionProfile } from './lib/execution-profile.mjs';
 import { validateRecordingTransitionConfiguration } from './lib/recording-transition-command.mjs';
@@ -113,6 +115,7 @@ async function prepareHostedReleaseWork(
   {
     environment = process.env,
     run = runCommand,
+    monotonicNow = () => performance.now(),
     cloudEvidence = privateCloudEvidence,
     publicationFile = path.join(root, 'artifacts/qualification-image-publication/publication.json'),
     phase,
@@ -275,25 +278,74 @@ async function prepareHostedReleaseWork(
     });
     if (s.projectId === p.projectId && s.region === p.region) {
       phase.name = 'regional-headroom';
+      const until = monotonicNow() + 60_000;
+      const remaining = () => {
+        const ms = Math.min(15_000, Math.floor(until - monotonicNow()));
+        if (ms <= 0) throw Object.assign(new Error('Regional staging observation expired'), { code: 'ETIMEDOUT' });
+        return ms;
+      };
       const describe = (args) =>
         JSON.parse(
-          run('gcloud', [...args, '--project', s.projectId, '--format=json', '--quiet'], credentialEnvironment),
+          run(
+            'gcloud',
+            [...args, '--project', s.projectId, '--format=json', '--quiet'],
+            credentialEnvironment,
+            remaining(),
+          ),
         );
       const cluster = (target) =>
         describe(['container', 'clusters', 'describe', target.clusterName, '--region', target.region]);
       const clusters = { staging: cluster(s), production: cluster(p) };
+
+      const review = environment.RIVET_QUALIFICATION_REGION_REVIEW
+        ? JSON.parse(environment.RIVET_QUALIFICATION_REGION_REVIEW)
+        : undefined;
+      phase.name = 'staging-disk-observation';
+      const diskInputs = await readStagingDiskInputs({
+        settings,
+        review,
+        readRecovery: () =>
+          readInstalledRecovery(p, (args) =>
+            run(resolveHelmBinOrThrow(root, { env: environment }), args, credentialEnvironment, remaining()),
+          ),
+        read: (type, name, namespace) => read(type, name, namespace, undefined, remaining()),
+        readDisk: (zone, name) =>
+          JSON.parse(
+            run(
+              'gcloud',
+              [
+                'compute',
+                'disks',
+                'describe',
+                name,
+                '--zone',
+                zone,
+                '--project',
+                s.projectId,
+                `--format=json(${retainedDiskFields})`,
+                '--quiet',
+              ],
+              credentialEnvironment,
+              remaining(),
+            ),
+          ),
+      });
+      phase.name = 'regional-headroom';
       const region = describe(['compute', 'regions', 'describe', s.region]);
-      const review = environment.RIVET_QUALIFICATION_REGION_REVIEW;
       const receipt = regionalHeadroom({
         settings,
         production: p,
         clusters,
         region,
-        review: review ? JSON.parse(review) : undefined,
+        review,
+        diskInputs,
         sourceSha: environment.GITHUB_SHA,
         buildRunId: environment.BUILD_RUN_ID,
       });
-      await fs.writeFile(path.join(directory, 'regional-headroom.json'), JSON.stringify(receipt), {
+      remaining(); // A completed command can still return after the shared sample deadline.
+      const receiptFile = path.join(directory, 'regional-headroom.json');
+      variables.RIVET_QUALIFICATION_STAGING_HEADROOM_FILE = receiptFile;
+      await fs.writeFile(receiptFile, JSON.stringify(receipt), {
         mode: 0o600,
         flag: 'wx',
       });

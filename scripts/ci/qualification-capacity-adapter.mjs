@@ -107,28 +107,38 @@ export async function readOperatorChild({ entry, action, cwd, context }) {
 export function createInstalledCapacityAdapter({ scope: { sourceSha, applicationBuildRunId }, read }) {
   assert.match(sourceSha, /^[a-f0-9]{40}$/);
   assert.ok(Number.isSafeInteger(applicationBuildRunId) && applicationBuildRunId > 0, 'Invalid application build ID');
+  let sampledDisks, firstDiskReport;
   return {
     inspectTargets: async (context) => {
+      sampledDisks = firstDiskReport = undefined;
       const target = await read('targets', context);
       assert.ok(target === 'shared-region' || target === 'separate-region', 'Unverified capacity target');
       return target;
     },
-    readCapacity: async (context) => {
-      const inputs = await read('regional-inputs', context);
+    readCapacity: async (context, { final = false } = {}) => {
+      const refreshDisks = !sampledDisks || final;
+      const inputs = await read(refreshDisks ? 'regional-disk-inputs' : 'regional-inputs', context);
       context.check();
       assert.ok(inputs.settings.projectId && inputs.settings.region, 'Unknown staging target');
       assert.equal(inputs.production.projectId, inputs.settings.projectId, 'Regional projects differ');
       assert.equal(inputs.production.region, inputs.settings.region, 'Regional locations differ');
       const { settings, production, clusters, region, review } = inputs;
-      return regionalHeadroom({
+      const diskInputs = refreshDisks ? inputs.diskInputs : sampledDisks;
+      const report = regionalHeadroom({
         settings,
         production,
         clusters,
         region,
         review,
+        diskInputs,
         sourceSha,
         buildRunId: String(applicationBuildRunId),
       });
+      if (firstDiskReport)
+        assert.deepEqual(report.dataDisks, firstDiskReport, 'Staging disks changed during capacity wait');
+      else firstDiskReport = report.dataDisks;
+      if (refreshDisks) sampledDisks = structuredClone(diskInputs);
+      return report;
     },
   };
 }

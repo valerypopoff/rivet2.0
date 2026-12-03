@@ -72,6 +72,7 @@ test('CI covers every standalone Kubernetes suite once and keeps partially check
     }
   }
   for (const name of [
+    'backend-overlap-helm',
     'provider-tool-contracts',
     'reusable-staging',
     'ha-gke-availability',

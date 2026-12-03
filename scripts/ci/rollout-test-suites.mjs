@@ -49,6 +49,7 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/release-execution-mode.test.mjs',
   'deploy/studio-server/scripts/staging-target-identity.test.mjs',
   'deploy/studio-server/scripts/staging-isolation.test.mjs',
+  'deploy/studio-server/scripts/staging-disk-claims.test.mjs',
   'deploy/studio-server/scripts/execution-profile.test.mjs',
   'deploy/studio-server/scripts/prepare-hosted-release.test.mjs',
   'deploy/studio-server/scripts/reusable-staging-coordinator.test.mjs',
@@ -65,6 +66,7 @@ export const rolloutSourceTests = [
 ];
 
 export const nativeProviderTests = [
+  'deploy/studio-server/scripts/backend-overlap-helm.test.mjs',
   'deploy/studio-server/scripts/provider-tool-contracts.test.mjs',
   'deploy/studio-server/scripts/reusable-staging.test.mjs',
   'deploy/studio-server/scripts/ha-gke-availability.test.mjs',
