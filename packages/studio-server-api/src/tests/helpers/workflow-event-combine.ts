@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from 'pg';
-import type { CombineQuery, CombineSource } from '../../../../studio-server-shared/workflow-events-combine.js';
+import type { CombineQuery, CombineSource } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import type { WorkflowEventStore } from '../../workflow-events/store.js';
 import { candidateProbe, readCombine } from '../../workflow-events/combine-read.js';
 import { compileEventQuery } from '../../workflow-events/query.js';

@@ -427,9 +427,14 @@ stores its definition, never that transient view.
 The completion tracker, event field definitions and duration formatter stay in
 `studio-server-shared`. API builds compile shared TypeScript beside the API,
 and the editor bundles the shared formatter; this package has no standalone
-JavaScript runtime build. The four new cross-workspace source imports are
-explicitly reviewed in `scripts/checks/import-boundary-debt.json`, following
-that existing packaging convention without duplicating the contracts.
+JavaScript runtime build. Type-only imports use the workspace package name,
+`@valerypopoff/rivet-studio-server-shared/<module>.js`, and are erased on
+compilation. Runtime imports use relative paths to the emitted sibling modules;
+their exact source/specifier pairs are reviewed in
+`scripts/checks/import-boundary-debt.json`. This includes Combine's
+`combine-read.ts` and `store.ts` imports of the shared outcome-field helpers.
+Run `yarn check:file-tree` after changing imports. The checker rejects
+unreviewed dependencies and stale or duplicate allowances.
 
 Schema 25 adds `workflow_event_run_results`, keyed by source and the existing
 root project/run identity. Event INSERTs, payloads and receipts are unchanged.

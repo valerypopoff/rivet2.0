@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CombineConditions } from '../../../studio-server-shared/workflow-events-combine.js';
+import type { CombineConditions } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   outcomeFilter,

@@ -418,6 +418,8 @@
     "packages/studio-server-api/src/workflow-events/completion.ts\t../../../studio-server-shared/workflow-event-completion.js",
     "packages/studio-server-api/src/workflow-events/outcome-view.ts\t../../../studio-server-shared/workflow-events-types.js",
     "packages/studio-server-api/src/workflow-events/runtime.ts\t../../../studio-server-shared/workflow-event-completion.js",
-    "packages/app/src/utils/runActivityDuration.ts\t../../../studio-server-shared/run-duration.js"
+    "packages/app/src/utils/runActivityDuration.ts\t../../../studio-server-shared/run-duration.js",
+    "packages/studio-server-api/src/workflow-events/combine-read.ts\t../../../studio-server-shared/workflow-events-types.js",
+    "packages/studio-server-api/src/workflow-events/store.ts\t../../../studio-server-shared/workflow-events-types.js"
   ]
 }

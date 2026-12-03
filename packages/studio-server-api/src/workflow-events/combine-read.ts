@@ -7,7 +7,7 @@ import type {
   CombineRow,
   CombineCell,
   CombineSelector,
-} from '../../../studio-server-shared/workflow-events-combine.js';
+} from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import {
   isWorkflowEventRunField,
   type WorkflowEventField,

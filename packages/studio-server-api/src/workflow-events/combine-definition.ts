@@ -5,8 +5,11 @@ import type {
   CombineQuery,
   CombineRef,
   CombineSelector,
-} from '../../../studio-server-shared/workflow-events-combine.js';
-import type { WorkflowEventField, WorkflowEventRule } from '../../../studio-server-shared/workflow-events-types.js';
+} from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
+import type {
+  WorkflowEventField,
+  WorkflowEventRule,
+} from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 import { eventFieldSchema, eventRuleSchema, EventQueryError, portableString, sqlEventComparison } from './query.js';
 
 const text = (length: number) => z.string().min(1).max(length).refine(portableString);

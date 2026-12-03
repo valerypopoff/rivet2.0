@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
-import type { SavedCombineQueries } from '../../../studio-server-shared/workflow-events-combine.js';
+import type { SavedCombineQueries } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { EventQueryError, portableString } from './query.js';
 import { parseCombine } from './combine-definition.js';
