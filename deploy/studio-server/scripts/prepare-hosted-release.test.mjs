@@ -733,20 +733,25 @@ test('cleanup-worker identity follows the named container and its mounted code',
   assert.equal((await f.cleanup()).state, 'closed');
 });
 
-test('failed pre-operation setup closes only its known lock after fresh health and absence checks', async (t) => {
-  for (const step of ['upload', 'create-code', 'rollout'])
+test('pre-operation failures close only the owned setup lock after fresh health and absence checks', async (t) => {
+  for (const step of ['upload', 'create-code', 'rollout', 'after-setup'])
     await t.test(step, async (t) => {
       const f = await fixture(t, step);
-      await assert.rejects(f.prepare());
+      if (step === 'after-setup') await f.prepare();
+      else await assert.rejects(f.prepare());
+      const endOfSetup = f.events.length;
       assert.equal((await f.cleanup()).state, 'closed');
       assert.equal(f.lockGeneration, undefined);
-      assert.ok(f.events.indexOf('actor-job') < f.events.indexOf('release'));
-      assert.ok(f.events.indexOf('actor-pods') < f.events.indexOf('release'));
-      assert.ok(f.events.indexOf('assert-owner') < f.events.indexOf('release'));
+      const beforeRelease = f.events.slice(endOfSetup, f.events.indexOf('release'));
+      for (const check of ['assert-owner', 'operation-registry', 'actor-job', 'actor-pods'])
+        assert.ok(beforeRelease.includes(check), `Missing cleanup check: ${check}`);
       assert.equal(f.events.at(-1), 'lock-absent');
       assert.equal((await f.cleanup()).state, 'closed');
       assert.equal(f.events.filter((event) => event === 'release').length, 1);
-      assert.equal(f.events.filter((event) => event === 'apply').length, step === 'rollout' ? 1 : 0);
+      assert.equal(
+        f.events.filter((event) => event === 'apply').length,
+        ['rollout', 'after-setup'].includes(step) ? 1 : 0,
+      );
     });
 });
 
@@ -771,6 +776,7 @@ test('unknown acquire or apply acknowledgements retain the setup lock without re
 test('changed ownership, admitted work or unhealthy setup prevents lock release', async (t) => {
   for (const change of [
     'lock',
+    'local-execution',
     'deployment-uid',
     'terminating-worker',
     'spec',
@@ -785,6 +791,12 @@ test('changed ownership, admitted work or unhealthy setup prevents lock release'
       const f = await fixture(t, 'rollout');
       await assert.rejects(f.prepare());
       if (change === 'lock') f.lockGeneration = '52';
+      if (change === 'local-execution') {
+        // The provider may have received a request even if no actor or registry is visible yet.
+        const inventory = path.join(path.dirname(f.setupFile), 'inventory');
+        await fs.mkdir(inventory);
+        await fs.writeFile(path.join(inventory, 'active.lock'), 'uncertain execution');
+      }
       if (change === 'deployment-uid') f.deployment.metadata.uid = 'foreign-worker';
       if (change === 'terminating-worker') f.deployment.metadata.deletionTimestamp = new Date().toISOString();
       if (change === 'spec') f.deployment.spec.template.metadata.labels.unreviewed = 'changed';

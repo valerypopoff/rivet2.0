@@ -176,7 +176,11 @@ export function stagingDataDisks({ settings, review, diskInputs }) {
 }
 
 export function assertChartDiskClaims(resources, { namespace, storageClassName, legacyRestore }) {
-  assert.ok(!resources.some((r) => r.kind === 'List'), 'Unexpected resource list in staging chart');
+  // The admission checks below inspect individual resources. Helm can expand list manifests.
+  assert.ok(
+    !resources.some((r) => r.kind?.endsWith('List') || Array.isArray(r.items)),
+    'Unexpected resource list in staging chart',
+  );
   const pvcs = resources.filter((r) => r.kind === 'PersistentVolumeClaim');
   assert.equal(pvcs.length, 1, 'Staging chart must render exactly one recovery PVC');
   const [claim] = pvcs;

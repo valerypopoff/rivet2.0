@@ -1529,7 +1529,9 @@ Roles, including denied Pod GET and actor exec/cleanup permissions. Unresolved,
 malformed or incomplete operation inventories fail before taking a new lock;
 the inventory is rechecked under the lock to cover concurrent admission.
 
-Preparation then acquires an exclusive generation-bound lock in private GCS.
+### Staging setup lock recovery
+
+Preparation acquires an exclusive generation-bound lock in private GCS.
 It creates the janitor's immutable ConfigMap or verifies the exact existing
 content before applying the Deployment. The ConfigMap name includes a hash of
 its code and settings. Use create for this ConfigMap because client-side apply
@@ -1539,18 +1541,26 @@ The acknowledged Deployment must retain its UID and use the exact published
 image and packaged code ConfigMap mounted by the named janitor container before
 rollout waiting or success export. Container order and an unused code volume
 cannot change that identity check.
-These identity checks are shared with setup closure. Its health and approved
-driver hash must pass admission. A private setup receipt
-records intent before acquiring the lock or applying the update, then records
-acknowledged generation/specification and writer closure. If preparation or
-read-only predecessor inspection fails before execution starts, the workflow's
-bounded `always()` cleanup verifies the exact owner/generation, cluster, unchanged
-acknowledged worker, fresh janitor health and absence of an actor/operation before
-releasing that lock and confirming absence. It does not remove test workloads or
-take over normal execution cleanup. Uncertain acquisition/apply acknowledgements,
-unknown writer closure, admitted work or changed ownership keep the lock for
-inspection; no mutation is replayed. Cancellation without writer-closure proof
-also retains the lock.
+Setup cleanup repeats the janitor identity and health checks and verifies its
+approved driver hash. A private setup receipt records intent before acquiring the
+lock or applying the update, then records the acknowledged generation, specification
+and writer closure. If preparation or
+read-only predecessor inspection fails and execution is skipped, the workflow can
+close setup. A failed execution step can request the same cleanup only when its
+input checks report `staging_work_not_started=true`. For example, the disk receipt
+can become unreadable after inspection. The CLI emits this output only when
+preparation fails before handing control to the code that takes the exclusive
+local execution lock. A failure acquiring that lock, a provider failure, a
+cancelled execution or missing output grants no cleanup authority.
+
+Setup cleanup has ten minutes to verify the setup writer has finished, the local
+execution inventory is empty or absent, the cluster and cloud lock owner and
+generation match, the acknowledged janitor is unchanged and healthy, and there
+is no operation record, actor Job or actor Pod. Only then can it release that
+generation and confirm the lock is gone. It never deletes workloads or replays
+a mutation. If execution failed and cleanup was skipped or could not verify
+these checks, preserve the lock and inspect the original run's private receipts
+before retrying.
 
 Setup failures report a safe phase/code publicly. Bounded underlying error details
 remain in private `RUNNER_TEMP/rivet-staging/preparation-failure.json` (or
@@ -1568,6 +1578,8 @@ Closure failures use
 original error rather than replacing it. Raw configuration, native command
 output and cause chains are never printed by the CLI or uploaded to public
 Actions artifacts.
+
+### Operation execution and recovery
 
 `lib/reusable-staging-coordinator.mjs` creates one
 non-retrying finite-lifetime actor Job, journals its intent/UID before waiting,

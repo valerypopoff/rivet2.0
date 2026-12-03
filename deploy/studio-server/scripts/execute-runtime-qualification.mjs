@@ -88,7 +88,7 @@ const inspect = async () =>
       }),
   });
 
-async function main(mode) {
+async function validateCommand(mode) {
   const qualificationOnly = qualificationOnlyInput(process.env);
   assert.ok(
     !qualificationOnly || !['deploy', 'preflight'].includes(mode),
@@ -109,8 +109,33 @@ async function main(mode) {
     (mode === 'execute' && process.env.RIVET_QUALIFICATION_ENVIRONMENT_MODE !== 'temporary')
   ) {
     assertActionsQualificationWindow(Number(process.env.RIVET_QUALIFICATION_MAX_SECONDS));
-    if (mode === 'validate-window') return;
   }
+  return sizing;
+}
+
+async function readArtifacts() {
+  const build = await read(path.join(packet, 'build-identity.json'));
+  return assertRuntimeQualificationArtifacts({
+    repository: process.env.GITHUB_REPOSITORY,
+    sourceSha: build.sourceSha ?? process.env.GITHUB_SHA,
+    build,
+    candidate: await read(path.join(packet, 'candidate/candidate-release-manifest.json')),
+    promoted: await read(path.join(packet, 'original/promoted-release-manifest.json')),
+  });
+}
+
+async function main(mode) {
+  if (mode === 'execute') {
+    const start = await prepareExecution().catch(async (error) => {
+      // This handler only covers preparation. A failure in start() must never authorize setup cleanup.
+      if (process.env.RIVET_QUALIFICATION_ENVIRONMENT_MODE === 'reusable-cluster' && process.env.GITHUB_OUTPUT)
+        await emitText('staging_work_not_started', 'true');
+      throw error;
+    });
+    return start();
+  }
+  const sizing = await validateCommand(mode);
+  if (mode === 'validate-mode' || mode === 'validate-window') return;
   if (mode === 'validate-run-id') {
     assert.equal(process.env.RIVET_AUTOMATED_QUALIFICATION_ENABLED, 'true');
     assert.match(process.env.BUILD_RUN_ID ?? '', /^[1-9][0-9]*$/);
@@ -171,18 +196,8 @@ async function main(mode) {
     }
     return;
   }
-  const artifacts = async () => {
-    const build = await read(path.join(packet, 'build-identity.json'));
-    return assertRuntimeQualificationArtifacts({
-      repository: process.env.GITHUB_REPOSITORY,
-      sourceSha: build.sourceSha ?? process.env.GITHUB_SHA,
-      build,
-      candidate: await read(path.join(packet, 'candidate/candidate-release-manifest.json')),
-      promoted: await read(path.join(packet, 'original/promoted-release-manifest.json')),
-    });
-  };
   if (mode === 'validate-candidate') {
-    const { candidate } = await artifacts();
+    const { candidate } = await readArtifacts();
     assertReleaseManifestMatchesCurrentChart(candidate, root, { requirePromoted: false });
     await emitText(
       'predecessor_reference',
@@ -326,8 +341,13 @@ async function main(mode) {
     await write(path.join(packet, 'deployment-readiness.json'), result);
     return;
   }
-  assert.equal(mode, 'execute');
-  const { candidate } = await artifacts();
+  assert.fail('Unknown runtime qualification command');
+}
+
+// Only the returned function may take the execution lock or start provider work.
+async function prepareExecution() {
+  const sizing = await validateCommand('execute');
+  const { candidate } = await readArtifacts();
   const previous = await read(path.join(packet, 'predecessor.json'));
   assert.equal(
     candidate.source.sha,
@@ -348,7 +368,7 @@ async function main(mode) {
   );
   if (process.env.RIVET_QUALIFICATION_ENVIRONMENT_MODE === 'temporary') {
     const { executeTemporaryQualification } = await import('./temporary-staging.mjs');
-    await executeTemporaryQualification({
+    const options = {
       packet,
       inputs: {
         candidate,
@@ -363,8 +383,8 @@ async function main(mode) {
           : {}),
       },
       refreshInstalled: inspect,
-    });
-    return;
+    };
+    return () => executeTemporaryQualification(options);
   }
   const bundle = process.env.RIVET_QUALIFICATION_DRIVER_DIRECTORY;
   const bundleDigest = process.env.RIVET_QUALIFICATION_DRIVER_SHA256;
@@ -444,6 +464,10 @@ async function main(mode) {
     'Durable private inventory must be outside the checkout',
   );
   await fs.mkdir(store, { recursive: true, mode: 0o700 });
+  return () => executeReusableQualification({ store, operation, settings, bundle, bundleDigest });
+}
+
+async function executeReusableQualification({ store, operation, settings, bundle, bundleDigest }) {
   const lock = await fs.open(path.join(store, 'active.lock'), 'wx', 0o600);
   let succeeded = false;
   try {

@@ -79,6 +79,12 @@ export async function closeStagingSetup({ directory, environment, run, cloudEvid
     !receipt.updateIssued || receipt.updateAcknowledged,
     'Shared update acknowledgement is uncertain; retain the lock',
   );
+  // A previous invocation may already have handed off, even when its actor is not visible yet.
+  const inventory = await fs.readdir(path.join(directory, 'inventory')).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  assert.equal(inventory.length, 0, 'Local execution evidence exists; retain the lock for operation recovery');
   const { settings } = receipt;
   const read = setupKubernetes(settings, path.join(directory, 'kubeconfig'), run);
   assert.equal(read('namespace', 'kube-system', null)?.metadata.uid, settings.clusterUid, 'Staging cluster changed');

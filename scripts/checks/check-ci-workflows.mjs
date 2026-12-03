@@ -205,7 +205,8 @@ assert.ok(
 );
 assert.equal(
   qualifiedSteps[closeSetup].if,
-  "${{ always() && steps.execute.outcome == 'skipped' && (steps.prepare.outcome == 'failure' || steps.inspect.outcome == 'failure') }}",
+  "${{ always() && ((steps.execute.outcome == 'skipped' && (steps.prepare.outcome == 'failure' || steps.inspect.outcome == 'failure')) || " +
+    "(steps.execute.outcome == 'failure' && steps.execute.outputs.staging_work_not_started == 'true')) }}",
   'Only failed pre-operation setup may use setup lock closure',
 );
 assert.equal(qualifiedSteps[closeSetup]['timeout-minutes'], 10);

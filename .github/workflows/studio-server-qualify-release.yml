@@ -258,7 +258,9 @@ jobs:
         id: execute
         run: corepack yarn node deploy/studio-server/scripts/execute-runtime-qualification.mjs execute
       - name: Close failed pre-operation staging setup
-        if: ${{ always() && steps.execute.outcome == 'skipped' && (steps.prepare.outcome == 'failure' || steps.inspect.outcome == 'failure') }}
+        if: >-
+          ${{ always() && ((steps.execute.outcome == 'skipped' && (steps.prepare.outcome == 'failure' || steps.inspect.outcome == 'failure')) ||
+          (steps.execute.outcome == 'failure' && steps.execute.outputs.staging_work_not_started == 'true')) }}
         timeout-minutes: 10
         run: corepack yarn node deploy/studio-server/scripts/prepare-hosted-release.mjs cleanup-staging-setup
       - name: Retain sanitized successful staging packet

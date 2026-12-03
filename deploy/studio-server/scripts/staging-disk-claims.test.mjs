@@ -221,7 +221,14 @@ test('chart admission rejects unaccounted claims, templates and storage-class dr
     { kind: 'CronJob', spec: { jobTemplate: { spec: { template: { spec: pod } } } } },
   ])
     assert.throws(() => assertChartDiskClaims([claim, extra], options), /template/);
-  assert.throws(() => assertChartDiskClaims([{ kind: 'List', items: [claim] }], options), /resource list/);
+  const extraClaim = { ...claim, metadata: { name: 'extra-data' } };
+  for (const list of [
+    { kind: 'List', items: [extraClaim] },
+    { kind: 'PersistentVolumeClaimList', items: [extraClaim] },
+    { kind: 'StatefulSetList', items: null },
+    { kind: 'ImportedResources', items: [extraClaim] },
+  ])
+    assert.throws(() => assertChartDiskClaims([claim, list], options), /resource list/);
   assert.throws(() => assertChartDiskClaims([claim], { ...options, storageClassName: 'replacement' }), /class changed/);
 });
 test('the provider creates the admitted store claims and rejects unexpected chart disks before mutation', async () => {
