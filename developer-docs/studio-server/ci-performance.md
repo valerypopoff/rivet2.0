@@ -17,6 +17,36 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Editor shard timing refresh, December 3, 2026
+
+The editor suite selected 52 spec files in [main Build Images](https://github.com/valerypopoff/rivet2.0/actions/runs/46970467960)
+and the two latest develop verifications ([47055264552](https://github.com/valerypopoff/rivet2.0/actions/runs/47055264552)
+and [47062057792](https://github.com/valerypopoff/rivet2.0/actions/runs/47062057792)).
+Each run had 512 passing cases; two PostgreSQL cases are owned by the managed
+integration runner and skip in the ordinary editor lanes. In all three runs
+shard 3 finished its browser tests last. Its older weights
+allocated 105 seconds of case work to project settings, 100 to scheduled runs
+and 20 to workflow events. Hosted maxima rounded to five seconds were 260, 200
+and 85 seconds respectively.
+
+The [shard registry](../../scripts/ci/editor-test-shards.mjs) now uses each
+spec's highest sum of passing case durations from those runs, rounded up to
+five seconds. The existing allocator, six runners, case selection and
+deadlines are unchanged. Five lanes share the workload with two browser
+workers each. Lane six intentionally runs hosted Subgraph authentication
+alone with one worker to protect its API cold start.
+
+| Hosted run | Slowest browser step observed | Most case work on a shared lane, original grouping | Same case times, new grouping |
+| --- | ---: | ---: | ---: |
+| 46970467960 | 11m32s | 1,232s | 1,018s |
+| 47055264552 | 9m48s | 1,042s | 950s |
+| 47062057792 | 11m27s | 1,211s | 1,035s |
+
+Case work can overlap on the two workers. These projections exclude fixture
+startup, runner speed changes, queues and the final wait for the last test.
+Check the slowest browser step and queue-inclusive workflow duration on the
+next ordinary hosted runs before reporting any elapsed-time improvement.
+
 ## Fail-fast formatting: December 3, 2026
 
 Build [46996516093](https://github.com/valerypopoff/rivet2.0/actions/runs/46996516093)
@@ -35,9 +65,10 @@ change avoids downstream work on malformed source; it does not claim a measured
 speedup for successful builds.
 
 Local validation passed the unchanged formatting command, all 12 release-policy
-tests, the complete rollout-source suite and documentation links. Hosted
-verification of this isolated CI follow-up remains pending; the current rollout
-uses its already validated main revision.
+tests, the complete rollout-source suite and documentation links. The subsequent
+develop [Build](https://github.com/valerypopoff/rivet2.0/actions/runs/47062057831)
+and [Server verification](https://github.com/valerypopoff/rivet2.0/actions/runs/47062057792)
+passed. The rollout uses its already validated main revision independently.
 
 For this rollout, develop Server verification
 [47055264552](https://github.com/valerypopoff/rivet2.0/actions/runs/47055264552)
