@@ -308,6 +308,40 @@ test('called-project terminal events tolerate inactive snapshots created before 
   assert.equal(Object.hasOwn(snapshot, 'userInputQuestions'), false);
 });
 
+test('omitted node observations survive completion without hiding real values from the other frame', () => {
+  const nodeId = 'expr' as NodeId;
+  for (const omission of ['inputs', 'outputs', 'none'] as const) {
+    const context = { projectId: 'project' as ProjectId, refStore: createDataRefStore() };
+    const event = { node: { id: nodeId }, processId: 'process' as ProcessId };
+    const inputs = omission === 'inputs' ? {} : { a: { type: 'string', value: '' } };
+    const outputs = omission === 'outputs' ? {} : { output: { type: 'string', value: 'string' } };
+    const start = applyProcessEventToProjectExecutionSnapshot({
+      ...context,
+      message: 'nodeStart',
+      snapshot: undefined,
+      data: { ...event, inputs, diagnosticsIncomplete: omission === 'inputs' } as never,
+    });
+    const { snapshot } = applyProcessEventToProjectExecutionSnapshot({
+      ...context,
+      message: 'nodeFinish',
+      snapshot: start.snapshot,
+      data: { ...event, outputs, diagnosticsIncomplete: omission === 'outputs' } as never,
+    });
+    const data = snapshot.lastRunDataByNode[nodeId]![0]!.data;
+    assert.equal(data.status?.type, 'ok');
+    assert.equal(Boolean(data.diagnosticsIncomplete), omission !== 'none');
+    assert.equal(Boolean(data.inputDataOmitted), omission === 'inputs');
+    assert.deepEqual(
+      data.inputData,
+      omission === 'inputs' ? {} : { a: { type: 'string', storage: 'inline', value: '' } },
+    );
+    assert.deepEqual(
+      data.outputData,
+      omission === 'outputs' ? {} : { output: { type: 'string', storage: 'inline', value: 'string' } },
+    );
+  }
+});
+
 test('inactive non-split partials retain selected history while split partials continue following latest', () => {
   const nodeId = 'selection-node' as NodeId;
   const processId = 'selection-process' as ProcessId;

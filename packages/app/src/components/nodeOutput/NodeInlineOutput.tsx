@@ -37,6 +37,7 @@ import { AgentResponseInspector } from '../agentTrace/AgentResponseInspector.js'
 import { buildModelInvocationTrace, hasModelResponseInspector } from '../agentTrace/agentTraceViewModel.js';
 import { CodeNodeErrorOutput } from '../nodes/CodeNode.js';
 import {
+  DebuggerOmissionNotice,
   getNodeOutputContentKey,
   NodeOutputContentFade,
   useOutputDataWithReplacementGrace,
@@ -329,7 +330,7 @@ const NodeOutputSingleProcess: FC<{
   const displayedOutputInnerClassName =
     displayedData.status?.type === 'error' ? `${outputInnerClassName} errored` : outputInnerClassName;
 
-  if (content.kind === 'code-error') {
+  if (content.kind === 'code-error' || content.kind === 'generic-error') {
     const contentKey = getNodeOutputContentKey(processId, displayedData, content.contentKeyKind);
 
     return (
@@ -347,35 +348,14 @@ const NodeOutputSingleProcess: FC<{
         {responseInspector}
         {llmChatOutputHistoryPager}
         <NodeOutputContentFade key={contentKey} contentKey={contentKey}>
+          {displayedData.diagnosticsIncomplete && <DebuggerOmissionNotice />}
           {showDurationSummary && <NodeRunDurationSummaryMeta processData={durationProcessData} hasBody />}
           {showDurationMeta && <NodeRunDurationMeta data={displayedData} hasBody />}
-          <CodeNodeErrorOutput data={displayedData} />
-        </NodeOutputContentFade>
-      </div>
-    );
-  }
-
-  if (content.kind === 'generic-error') {
-    const contentKey = getNodeOutputContentKey(processId, displayedData, content.contentKeyKind);
-
-    return (
-      <div className={displayedOutputInnerClassName}>
-        <NodeOutputOverlayButtons
-          hasPromptDesignerAction={hasPromptDesignerAction}
-          hasResponseInspectorAction={hasResponseInspectorAction}
-          hasLlmChatOutputHistoryPager={hasLlmChatOutputHistoryPager}
-          onCopyToClipboard={handleCopyToClipboard}
-          onOpenFullscreenModal={onOpenFullscreenModal}
-          onOpenPromptDesigner={handleOpenPromptDesigner}
-          onOpenResponseInspector={() => setInspectorOpen(true)}
-          onToggleExpandedOutput={onToggleExpandedOutput}
-        />
-        {responseInspector}
-        {llmChatOutputHistoryPager}
-        <NodeOutputContentFade key={contentKey} contentKey={contentKey}>
-          {showDurationSummary && <NodeRunDurationSummaryMeta processData={durationProcessData} hasBody />}
-          {showDurationMeta && <NodeRunDurationMeta data={displayedData} hasBody />}
-          <div className="node-output-error-message">{content.error}</div>
+          {content.kind === 'code-error' ? (
+            <CodeNodeErrorOutput data={displayedData} />
+          ) : (
+            <div className="node-output-error-message">{content.error}</div>
+          )}
         </NodeOutputContentFade>
       </div>
     );
@@ -445,6 +425,7 @@ const NodeOutputSingleProcess: FC<{
       <NodeOutputContentFade key={contentKey} contentKey={contentKey}>
         {showDurationSummary && <NodeRunDurationSummaryMeta processData={durationProcessData} hasBody={hasBody} />}
         {showDurationMeta && <NodeRunDurationMeta data={displayedData} hasBody={hasBody} />}
+        {displayedData.diagnosticsIncomplete && <DebuggerOmissionNotice />}
         {content.kind === 'output' && content.errorMessage && (
           <div className="node-output-error-message">{content.errorMessage}</div>
         )}

@@ -1,17 +1,11 @@
-import {
-  EXPRESSION_OUTPUT_PORT_ID,
-  type ExpressionNode,
-  type Inputs,
-  interpolateExpressionSource,
-} from '@valerypopoff/rivet2-core';
+import { EXPRESSION_OUTPUT_PORT_ID, type ExpressionNode, interpolateExpressionSource } from '@valerypopoff/rivet2-core';
 import { type FC, useMemo } from 'react';
 import { RenderDataValue, type OutputRenderMode } from '../RenderDataValue.js';
 import { useDataRefs } from '../../providers/ProvidersContext.js';
 import { type NodeRunDataWithRefs } from '../../state/dataFlow.js';
-import { tryRestoreStoredPortMap } from '../../utils/executionDataReaders.js';
 import { type NodeComponentDescriptor } from '../../hooks/useNodeTypes.js';
 import { getExpressionPreviewSource, hasExpressionInterpolationInputs } from './expressionOutputUtils.js';
-import { shouldShowStructuredOutputDetails } from './parsedSourceDisplayUtils.js';
+import { parseWithRecordedInputs, shouldShowStructuredOutputDetails } from './parsedSourceDisplayUtils.js';
 import { StructuredNodeOutput, StructuredNodeOutputSection } from './StructuredNodeOutput.js';
 import { getSortedRenderableSplitOutputEntries } from '../nodeOutput/splitOutputEntries.js';
 
@@ -29,15 +23,15 @@ const ExpressionNodeOutputBody: FC<{
   const expressionSource = getExpressionPreviewSource(node, data);
   const isCompactPreview = renderMode === 'compact';
   const showStructuredDetails = shouldShowStructuredOutputDetails(renderMode);
-  const shouldShowParsedExpression = showStructuredDetails && hasExpressionInterpolationInputs(expressionSource);
+  const shouldShowParsedExpression =
+    !data.inputDataOmitted && showStructuredDetails && hasExpressionInterpolationInputs(expressionSource);
   const splitOutputEntries = getSortedRenderableSplitOutputEntries(data.splitOutputData);
   const hasSplitOutputs = splitOutputEntries.length > 0;
   const parsedExpression = useMemo(
     () =>
       shouldShowParsedExpression
-        ? interpolateExpressionSource(
-            expressionSource,
-            (tryRestoreStoredPortMap(data.inputData, dataRefs) as Inputs | undefined) ?? {},
+        ? parseWithRecordedInputs(data.inputData, dataRefs, (inputs) =>
+            interpolateExpressionSource(expressionSource, inputs),
           )
         : undefined,
     [data.inputData, dataRefs, expressionSource, shouldShowParsedExpression],
@@ -91,7 +85,7 @@ const ExpressionNodeOutputBody: FC<{
       renderMode={renderMode}
       allowLargeStoredValueActions={allowLargeStoredValueActions}
       wrapLines={wrapLines}
-      parsedSource={shouldShowParsedExpression ? parsedExpression ?? '' : undefined}
+      parsedSource={parsedExpression}
       parsedSourceLanguage="javascript"
     >
       {hasSplitOutputs && (
@@ -113,7 +107,14 @@ export const expressionNodeDescriptor: NodeComponentDescriptor<'expression'> = {
       wrapLines={wrapLines}
     />
   ),
-  FullscreenOutput: ({ node, data, renderMarkdown, renderMode = 'expanded-preview', allowLargeStoredValueActions, wrapLines }) => (
+  FullscreenOutput: ({
+    node,
+    data,
+    renderMarkdown,
+    renderMode = 'expanded-preview',
+    allowLargeStoredValueActions,
+    wrapLines,
+  }) => (
     <ExpressionNodeOutputBody
       node={node}
       data={data}

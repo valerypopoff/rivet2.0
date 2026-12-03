@@ -16,6 +16,24 @@ unobservable. Missing diagnostic values cannot be frozen or preloaded as complet
 outputs. This transport does not change the dashboard `postMessage` bridge or
 published web-app execution. See [executor recovery](editor-executor-recovery-plan.md).
 
+For a long Text or Object result, check which editor connection delivered it.
+A local Node executor can send ordinary WebSocket events while a production
+Node executor uses resumable v2. Selecting **Node** in both editors does not
+exercise the same delivery code. Test v2 with both a fitting value and one
+that exceeds the diagnostic frame limit. A fitting value should survive the
+trip unchanged. When an observation is omitted, the node output should say so.
+For example, if an Expression receives a string but its input observation is
+omitted, the editor can still show the recorded result of `typeof`. It must
+not reconstruct `typeof(undefined)` from missing evidence. If a replay contains
+only the finish or a stored input is no longer available, parsed-source previews
+show **Recorded inputs are unavailable**. A captured empty input map still
+represents a real observation.
+
+To check what the caller received, inspect the reliable `graphOutputsReady`
+or `done` reply. Node previews are diagnostic copies and can be omitted
+independently. Published HTTP endpoints serialize the graph outputs directly
+and do not use the editor's preview frames.
+
 Hosted Node web-app previews use the same recording capability and editor toggle
 as ordinary editor runs. Each accepted request owns its recording and correlation
 identity, including overlapping preview actions. A returned chat answer does not

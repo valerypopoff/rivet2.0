@@ -47,6 +47,36 @@ Removing repeated authored project/graph/node bodies does not itself mark the
 run partial: recordings already store the project separately. The marker is
 reserved for missing observed values/events, so large projects with small run
 values still produce complete recordings. Normalized progress is preserved.
+
+The diagnostic limit applies to the encoded frame, including metadata and the
+sequence number. String length alone cannot decide whether a frame fits:
+ordinary text, escaped control characters and multibyte Unicode have different
+wire sizes. Keep sizing work bounded, compact repeated authored data when
+needed, and check the final serialized bytes before retaining a frame. Preserve
+the node lifecycle and mark missing observations when the value cannot be sent.
+An omitted input and an omitted output are separate display conditions. A
+complete finish can still supply a usable result after an omitted input.
+When compacting an oversized encoded frame, reuse the prepared transport values.
+Calling an Object’s custom serializer again can produce a different observation,
+and sanitizing a second time can change the representation of a genuine
+`undefined`. A start whose identity cannot fit must take the existing typed
+delivery failure path. The reliable inbox rejects diagnostic traces.
+
+The regression in the production editor was reproducible with 7,856 characters
+of ordinary text. The old estimate charged six bytes per character, and the
+cutoff varied with event metadata. The regression cases in
+[`debuggerSessionRecovery.test.ts`](../../packages/node/test/debuggerSessionRecovery.test.ts)
+run real Text and Object nodes connected to Graph Output. They compare the
+producer and consumer previews, the processor's returned value, and the
+reassembled `done` reply from the same run. At 7,856 characters the previews
+carry the full value. At 72,000 characters both previews report an omission.
+The workflow and the reliable reply return the exact value in both cases.
+The socket tests also check early `graphOutputsReady` replies through a burst
+or reconnect. Separate checks cover the exact frame limit and JSON escaping. The
+[hosted editor browser test](../../packages/studio-server-web/playwright-observe/hosted-executor-origin.spec.ts)
+checks what an operator sees. Running the same graph over a local, non-resumable
+connection does not exercise this regression.
+
 The same paced writer handles live delivery and replay. Functional outcomes,
 storage patches, prompts, pause/resume and dataset requests are not trimmed.
 Storage patches retain their original ordering before outputs. Oversized results

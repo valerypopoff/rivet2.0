@@ -39,7 +39,8 @@ export function storeNodeDataForHistory(
   scope: Omit<RefScope, 'channel'>,
 ): Partial<NodeRunDataWithRefs> {
   const storedData: Partial<NodeRunDataWithRefs> = {};
-  if (data.diagnosticsIncomplete !== undefined) storedData.diagnosticsIncomplete = data.diagnosticsIncomplete;
+  if (data.diagnosticsIncomplete) storedData.diagnosticsIncomplete = true;
+  if (data.inputDataOmitted) storedData.inputDataOmitted = true;
 
   if (data.startedAt !== undefined) {
     storedData.startedAt = data.startedAt;

@@ -2,6 +2,145 @@ import { expect, test } from '@playwright/test';
 import { mockHostedEditorBootstrap } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 import { ExecutionRecorder, ExecutorReliableOutbox } from '@valerypopoff/rivet2-core';
+import { encodeDebuggerDiagnostic } from '../../node/src/debuggerSessionProjection';
+
+test('resumable node diagnostics show fitting values and explain omitted values without inventing expression inputs', async ({
+  page,
+}) => {
+  const graphId = 'size-graph',
+    projectId = 'size-project';
+  const suffix = 'diagnostic-tail-7e45';
+  const fitting = 'full text ' + 'x'.repeat(12_000) + suffix;
+  const large = { text: 'x'.repeat(80_000) };
+  const nodes = [
+    { id: 'text', type: 'text', title: 'Fitting text', data: { text: fitting }, visualData: { x: 0, y: 0 } },
+    {
+      id: 'object',
+      type: 'object',
+      title: 'Large object',
+      data: { jsonTemplate: JSON.stringify(large) },
+      visualData: { x: 330, y: 0 },
+    },
+    {
+      id: 'expression',
+      type: 'expression',
+      title: 'Expression',
+      data: { expression: 'typeof({{a}})' },
+      visualData: { x: 660, y: 0 },
+    },
+    {
+      id: 'replayed',
+      type: 'expression',
+      title: 'Replayed expression',
+      data: { expression: 'typeof({{a}})' },
+      visualData: { x: 0, y: 350 },
+    },
+  ];
+  const graph = {
+    metadata: { id: graphId, name: 'Main Graph' },
+    nodes,
+    connections: [{ outputNodeId: 'object', outputId: 'output', inputNodeId: 'expression', inputId: 'a' }],
+  };
+  await seedHostedEditorProject(page, {
+    graphId,
+    projectId,
+    projectPath: '/sizes.rivet-project',
+    title: 'Sizes',
+    loaded: true,
+    graph,
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: false })),
+  );
+  await mockHostedEditorBootstrap(page);
+  await page.route('**/api/config', (route) =>
+    route.fulfill({
+      json: { executorWsUrl: 'ws://127.0.0.1:8081/ws/executor/owner/sizes', remoteDebuggerDefaultWs: '' },
+    }),
+  );
+  await page.routeWebSocket('**/ws/executor/owner/**', (socket) => {
+    const outbox = new ExecutorReliableOutbox();
+    const reliable = (message: string, data: unknown, requestId?: string) => {
+      outbox.add(JSON.stringify({ message, data, requestId }));
+      for (let chunk = outbox.next(); chunk; chunk = outbox.next())
+        socket.send(JSON.stringify({ message: 'executor-reliable', data: chunk }));
+    };
+    let project: unknown;
+    let sequence = 0;
+    socket.onMessage((raw) => {
+      if (typeof raw !== 'string') return;
+      const { type, data } = JSON.parse(raw);
+      if (type === 'executor-receipt') return outbox.acknowledge(data.id);
+      if (type === 'set-dynamic-data') project = data.project;
+      if (type !== 'run') return;
+      const { requestId } = data;
+      const execution = { projectId, graphId, graphRunId: 'size-graph-run', rootRunId: 'size-root' };
+      reliable('start', { execution, project, startGraph: graph, inputs: {}, contextValues: {} }, requestId);
+      for (const node of nodes) {
+        const identity = { execution, node, processId: node.id + '-process' };
+        const object = { type: 'object', value: large };
+        const value =
+          node.type === 'text'
+            ? { type: 'string', value: fitting }
+            : node.type === 'expression'
+              ? { type: 'string', value: 'object' }
+              : object;
+        for (const [message, ports] of [
+          ['nodeStart', { inputs: node.type === 'expression' ? { a: object } : {} }],
+          ['nodeFinish', { outputs: { output: value }, durationMs: 1 }],
+        ] as const) {
+          if (node.id === 'replayed' && message === 'nodeStart') {
+            socket.send(
+              JSON.stringify({
+                message: 'executor-diagnostics-gap',
+                data: { after: sequence, through: ++sequence, requestIds: [requestId] },
+              }),
+            );
+            continue;
+          }
+          socket.send(
+            encodeDebuggerDiagnostic({ message, requestId, data: { ...identity, ...ports }, rivetSequence: ++sequence })
+              .payload,
+          );
+        }
+      }
+      reliable('done', { execution, results: {} }, requestId);
+    });
+    socket.send(JSON.stringify({ message: 'executor-session', data: { protocol: 2, capability: 's'.repeat(43) } }));
+    socket.send(JSON.stringify({ message: 'executor-session-state', data: { requests: [], incompleteRequests: [] } }));
+    reliable('graph-upload-allowed', {});
+    socket.send(JSON.stringify({ message: 'executor-session-ready', data: { protocol: 2 } }));
+  });
+  await page.goto('/?editor');
+  await page.getByRole('button', { name: 'Run project', exact: true }).click();
+  const panel = (id: string) => page.locator(`.node[data-nodeid="${id}"] .node-output`);
+  const notice = 'The debugger omitted some values from this node’s execution.';
+  await expect(panel('text')).toContainText('full text');
+  await expect(panel('text')).not.toContainText(notice);
+  const modal = page.getByTestId('fullscreen-output-modal');
+  await panel('text').hover();
+  await panel('text').locator('.expand-button').click();
+  await modal.locator('.search-input').fill(suffix);
+  await expect(modal.locator('.search-count')).toHaveText('1 / 1');
+  // Escape in the search box clears the search and returns focus to the viewer.
+  await modal.locator('.search-input').press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await expect(panel('object')).toContainText(notice);
+  await panel('expression').hover();
+  await panel('expression').locator('.expand-button').click();
+  await expect(modal).toContainText(notice);
+  await expect(modal.getByText('object', { exact: true })).toBeVisible();
+  await expect(modal.getByText('Parsed expression', { exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await panel('replayed').hover();
+  await panel('replayed').locator('.expand-button').click();
+  await expect(modal.getByText('object', { exact: true })).toBeVisible();
+  await expect(modal).toContainText('Recorded inputs are unavailable.');
+  await expect(modal.getByText('Parsed expression', { exact: true })).toHaveCount(0);
+  expect(await page.pageErrors()).toEqual([]);
+});
 
 for (const { loseReceipt, gap, failed } of [
   { loseReceipt: false, gap: true, failed: false },

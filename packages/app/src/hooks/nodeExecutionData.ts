@@ -15,7 +15,7 @@ import { getRecordedNodeTimingPatch } from '../utils/recordedNodeTiming.js';
 export const nodeExecutionData = {
   start(event: ProcessEvents['nodeStart'], includeDebugData = true): Partial<NodeRunData> {
     return {
-      diagnosticsIncomplete: isIncomplete(event),
+      ...debuggerOmissions(event, true),
       ...(includeDebugData ? getNodeRunDebugData(event.node) : {}),
       inputData: sanitizeInputsOrOutputs(event.inputs),
       ...getRecordedNodeTimingPatch(event, 'start'),
@@ -25,7 +25,7 @@ export const nodeExecutionData = {
   },
   finish(event: ProcessEvents['nodeFinish']): Partial<NodeRunData> {
     return {
-      diagnosticsIncomplete: isIncomplete(event),
+      ...debuggerOmissions(event),
       outputData: sanitizeInputsOrOutputs(event.outputs),
       status: { type: 'ok' },
       finishedAt: Date.now(),
@@ -37,7 +37,7 @@ export const nodeExecutionData = {
   },
   excluded(event: ProcessEvents['nodeExcluded'], includeDebugData = true): Partial<NodeRunData> {
     return {
-      diagnosticsIncomplete: isIncomplete(event),
+      ...debuggerOmissions(event, true),
       ...(includeDebugData ? getNodeRunDebugData(event.node) : {}),
       inputData: sanitizeInputsOrOutputs(event.inputs),
       outputData: sanitizeInputsOrOutputs(event.outputs),
@@ -49,7 +49,7 @@ export const nodeExecutionData = {
   },
   error(event: ProcessEvents['nodeError']): Partial<NodeRunData> {
     return {
-      diagnosticsIncomplete: isIncomplete(event),
+      ...debuggerOmissions(event),
       ...(isIncomplete(event) ? { outputData: {}, splitOutputData: {} } : {}),
       status: { type: 'error', error: typeof event.error === 'string' ? event.error : event.error.toString() },
       finishedAt: Date.now(),
@@ -63,11 +63,17 @@ export const nodeExecutionData = {
   partial(event: ProcessEvents['partialOutput']): Partial<NodeRunData> {
     const outputs = sanitizeInputsOrOutputs(event.outputs);
     return {
-      diagnosticsIncomplete: isIncomplete(event),
+      ...debuggerOmissions(event),
       ...(event.node.isSplitRun ? { splitOutputData: { [event.index]: outputs } } : { outputData: outputs }),
     };
   },
 };
+
+// A complete later frame cannot recover observations omitted earlier in this process.
+function debuggerOmissions(event: object, includesInputs = false): Partial<NodeRunData> {
+  if (!isIncomplete(event)) return {};
+  return includesInputs ? { diagnosticsIncomplete: true, inputDataOmitted: true } : { diagnosticsIncomplete: true };
+}
 
 function isIncomplete(event: object): boolean {
   return (event as { diagnosticsIncomplete?: boolean }).diagnosticsIncomplete === true;

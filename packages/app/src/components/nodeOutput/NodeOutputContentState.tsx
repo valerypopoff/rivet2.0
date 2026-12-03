@@ -57,6 +57,8 @@ const nodeOutputContentFadeCss = css`
   }
 `;
 
+export const DebuggerOmissionNotice = () => <div>The debugger omitted some values from this node’s execution.</div>;
+
 export const NodeOutputContentFade: FC<{ children: ReactNode; contentKey: string }> = ({ children, contentKey }) => {
   const shouldAnimateRef = useRef(!seenNodeOutputContentKeys.has(contentKey));
   const className = shouldAnimateRef.current
