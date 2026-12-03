@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { containerServerConfig, createManagedCompose } from './lib/container-server-config.mjs';
 import { verifyFolderParentMigration } from './lib/verify-folder-parent-migration.mjs';
 import { verifyNamespaceMutations } from './lib/verify-namespace-mutations.mjs';
-import { probeSchemaLockContention, probeSchemaRepositories } from './lib/schema-compatibility-probe.mjs';
+import { probeSchemaLockContention, probeSchemaRepositories, schemaJobDeadline } from './lib/schema-compatibility-probe.mjs';
 import { verifySchemaImagePair } from './lib/verify-schema-image-pair.mjs';
 import { verifyWorkflowEventMigration } from './lib/verify-workflow-event-migration.mjs';
 
@@ -220,6 +220,8 @@ try {
     // Schema 23 uses a maintenance cutover and has no mixed-writer probe.
     const rollingProbeVersion = 22;
     for (const lateRole of ['previous', 'candidate']) {
+      const jobDeadline = schemaJobDeadline();
+      const joinDeadline = Date.now() + 5000;
       const runId = randomUUID().replaceAll('-', '');
       const results = await Promise.allSettled(
         ['previous', 'candidate'].map(async (role) => {
@@ -234,7 +236,8 @@ try {
               version: rollingProbeVersion,
               targetVersion: rollingProbeVersion,
               timeoutMs: 1000,
-              startupTimeoutMs: 5000,
+              jobDeadline,
+              joinDeadline,
             });
           } finally {
             await peerPool.end();
@@ -263,7 +266,8 @@ try {
         version: rollingProbeVersion,
         targetVersion: rollingProbeVersion,
         timeoutMs: 1000,
-        startupTimeoutMs: 100,
+        jobDeadline: schemaJobDeadline(),
+        joinDeadline: Date.now() + 100,
       }),
       /bounded startup barrier/,
     );
@@ -322,7 +326,6 @@ try {
       }),
     );
     await verifySchemaImagePair(docker, containerId, process.env, {
-      from: 24,
       to: CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION,
       database: 'rivet_event_upgrade_check',
       user: 'rivet_event_schema_owner',

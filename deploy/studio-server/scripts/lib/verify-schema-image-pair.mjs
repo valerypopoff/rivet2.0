@@ -3,18 +3,56 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readSchemaRepositoryReceipt, SCHEMA_PROBE_TIMING } from './schema-compatibility-probe.mjs';
+import {
+  assertProbedSchemaTransition,
+  readSchemaRepositoryReceipt,
+  schemaJobDeadline,
+} from './schema-compatibility-probe.mjs';
 
 /** Optional local exact-image check on the schema gate's disposable PostgreSQL.
  * No registry pulls, cloud credentials or caller-provided database are accepted.
  * Module mounts are diagnostic source-built checks, never exact-image evidence. */
 export async function verifySchemaImagePair(docker, postgresId, env = process.env, versions = { from: 17, to: 18 }) {
   const images = [env.RIVET_SCHEMA_PREDECESSOR_IMAGE, env.RIVET_SCHEMA_CANDIDATE_IMAGE];
-  if (images.every((i) => !i)) return;
+  const requireExact = env.RIVET_SCHEMA_REQUIRE_EXACT_IMAGES === '1';
+  if (images.every((i) => !i) && !requireExact) return;
+  if (requireExact)
+    assert.ok(
+      !env.RIVET_SCHEMA_PREDECESSOR_MODULES && !env.RIVET_SCHEMA_CANDIDATE_MODULES,
+      'Exact-image qualification does not accept source overlays',
+    );
   assert.ok(
     images.every((i) => /^(?:sha256:)?[a-f0-9]{12,64}$/.test(i ?? '')),
     'Use two immutable locally cached image IDs',
   );
+  const previousModules = env.RIVET_SCHEMA_PREDECESSOR_MODULES;
+  const from =
+    env.RIVET_SCHEMA_PREDECESSOR_VERSION === undefined
+      ? versions.from ??
+        Number(
+          docker(
+            'run',
+            '--rm',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--entrypoint',
+            'node',
+            ...(previousModules
+              ? [
+                  '--mount',
+                  `type=bind,src=${path.resolve(previousModules)},dst=/app/packages/studio-server-api/dist,readonly`,
+                ]
+              : []),
+            images[0],
+            '--input-type=module',
+            '-e',
+            "import {CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION as v} from '/app/packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/schema-migrations.js'; console.log(v);",
+          ),
+        )
+      : Number(env.RIVET_SCHEMA_PREDECESSOR_VERSION);
+  assertProbedSchemaTransition(from, versions.to);
   const runId = randomUUID().replaceAll('-', ''),
     network = `rivet-schema-${runId}`;
   const root = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
@@ -26,6 +64,7 @@ export async function verifySchemaImagePair(docker, postgresId, env = process.en
     networkId = docker('network', 'create', '--internal', network);
     docker('network', 'connect', '--alias', 'release-gate-postgres', networkId, postgresId);
     connected = true;
+    const jobDeadline = schemaJobDeadline();
     for (const [i, role] of ['previous', 'candidate'].entries()) {
       const mounts = [
         '--mount',
@@ -56,7 +95,9 @@ export async function verifySchemaImagePair(docker, postgresId, env = process.en
           '-e',
           `RIVET_SCHEMA_PROBE_ID=${runId}`,
           '-e',
-          `RIVET_SCHEMA_PROBE_VERSION=${i === 0 ? versions.from : versions.to}`,
+          `RIVET_SCHEMA_JOB_DEADLINE=${jobDeadline}`,
+          '-e',
+          `RIVET_SCHEMA_PROBE_VERSION=${i === 0 ? from : versions.to}`,
           '-e',
           `RIVET_SCHEMA_PROBE_TARGET=${versions.to}`,
           '-e',
@@ -82,7 +123,7 @@ export async function verifySchemaImagePair(docker, postgresId, env = process.en
                 child.kill();
                 reject(Error('Schema image fixture exceeded its deadline'));
               },
-              (SCHEMA_PROBE_TIMING.jobSeconds + 10) * 1000,
+              Math.max(1, jobDeadline + 10_000 - Date.now()),
             );
             child.stdout.on('data', (b) => {
               output += b;
@@ -105,12 +146,12 @@ export async function verifySchemaImagePair(docker, postgresId, env = process.en
       if (result.status === 'rejected') throw result.reason;
       readSchemaRepositoryReceipt(result.value, {
         role: index === 0 ? 'previous' : 'candidate',
-        version: index === 0 ? versions.from : versions.to,
+        version: index === 0 ? from : versions.to,
         runId,
       });
     }
     console.log(
-      `Schema repositories: historical ${versions.from} / candidate ${versions.to} mixed writes and cross-reads passed` +
+      `Schema repositories: historical ${from} / candidate ${versions.to} mixed writes and cross-reads passed` +
         (env.RIVET_SCHEMA_PREDECESSOR_MODULES || env.RIVET_SCHEMA_CANDIDATE_MODULES
           ? ' (source overlays; not release-image qualification).'
           : ' (cached exact images).'),

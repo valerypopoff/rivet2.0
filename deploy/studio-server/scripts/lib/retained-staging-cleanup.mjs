@@ -194,6 +194,87 @@ async function cleanupFixtureProjects(state, gate, folder) {
   }
 }
 
+async function removeOwnedFixtureFolder(state, gate, record) {
+  const tree = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
+  assert.ok(Array.isArray(tree.folders));
+  const folder = tree.folders.find((item) => item.relativePath === record.fixtureFolder.relativePath);
+  if (folder) {
+    assert.equal(folder.namespaceId, record.fixtureFolder.namespaceId, 'Fixture folder was replaced');
+    assert.ok(!record.fixtureFolderDelete, 'Fixture deletion acknowledgement is unknown; observe without replay');
+    await cleanupFixtureProjects(state, gate, folder);
+    const request = {
+      operationId: randomUUID(),
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+      command: { kind: 'delete', itemType: 'folder', relativePath: folder.relativePath },
+      expectedSource: { id: folder.namespaceId },
+    };
+    await state.change((current) => {
+      current.fixtureFolderDelete = request;
+    });
+    await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/namespace/mutate', {
+      method: 'POST',
+      headers: { 'X-Rivet-Namespace-Intent': '1' },
+      body: JSON.stringify(request),
+    });
+  } else assert.ok(record.fixtureFolderDelete, 'Fixture data disappeared without its deletion intent');
+  const remaining = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
+  assert.ok(!remaining.folders.some((item) => item.relativePath === record.fixtureFolder.relativePath));
+}
+
+// Maintenance has its own journal and fence. A failed operation can lose only
+// its archived fixtures and never obtains an upgrade or qualification receipt.
+export async function cleanQuarantinedStagingFixtures({ state, gate, failed, retained, assertFenced }) {
+  const operationId = failed.operation.operationId;
+  assert.match(operationId, /^rivet-q-[1-9][0-9]*-[1-9][0-9]*$/);
+  assert.ok(failed.closed && failed.cleanupVerified && failed.acceptedWorkSettled && failed.phase === 'cleaned');
+  assert.ok(failed.workers.length && failed.workers.every((worker) => worker.closed) && failed.processes.length === 0);
+  assert.equal(failed.retainedCleanup.phase, 'quarantined');
+  assert.equal(retained.phase, 'quarantined');
+  assert.ok(!retained.owner && retained.lastReceipt.healthy === false && retained.lastReceipt.dataCleaned === false);
+  assert.equal(retained.lastOperationId, operationId);
+  assert.equal(retained.lastReceipt.operationId, operationId);
+  assert.equal(retained.namespaceUid, failed.namespaceUid);
+  assert.equal(retained.namespace, failed.namespace);
+  assert.equal(failed.fixtureFolder.relativePath, operationId);
+  assert.ok(failed.fixtureFolder.namespaceId);
+  assert.ok(
+    !failed.fixtureFolderDelete && !Object.keys(failed.fixtureProjectWrites ?? {}).length,
+    'Earlier fixture writes require reconciliation in their own operation',
+  );
+  await assertFenced();
+  const { record } = await state.read();
+  assert.deepEqual(record.fixtureFolder, failed.fixtureFolder);
+  assert.ok(Array.isArray(record.fixtureProjects), 'Maintenance requires the archived project inventory');
+  const tree = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
+  assert.ok(
+    Array.isArray(tree.projects) &&
+      tree.projects.length === 0 &&
+      tree.folders.every((item) => item.relativePath === operationId),
+    'The staging application contains data outside the failed fixture folder',
+  );
+  await removeOwnedFixtureFolder(
+    {
+      read: () => state.read(),
+      change: async (transform) => {
+        await assertFenced();
+        await state.change(transform);
+      },
+    },
+    {
+      config: gate.config,
+      requestWorkflow: async (base, route, options) => {
+        if (options?.method === 'POST') await assertFenced();
+        return gate.requestWorkflow(base, route, options);
+      },
+    },
+    record,
+  );
+  await assertFenced();
+  const after = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
+  assert.deepEqual(after.projects, []);
+  assert.deepEqual(after.folders, []);
+}
+
 export async function cleanupRetainedStaging(state, gate, owner, { qualificationPassed = false } = {}) {
   assert.equal(typeof qualificationPassed, 'boolean');
   const { record } = await state.read();
@@ -207,30 +288,7 @@ export async function cleanupRetainedStaging(state, gate, owner, { qualification
     gate.cleanupOwner = owner;
     await gate.retainedSecrets();
     await gate.loadWorkflowKey();
-    const tree = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
-    assert.ok(Array.isArray(tree.folders));
-    const folder = tree.folders.find((item) => item.relativePath === record.fixtureFolder.relativePath);
-    if (folder) {
-      assert.equal(folder.namespaceId, record.fixtureFolder.namespaceId, 'Fixture folder was replaced');
-      assert.ok(!record.fixtureFolderDelete, 'Fixture deletion acknowledgement is unknown; observe without replay');
-      await cleanupFixtureProjects(state, gate, folder);
-      const request = {
-        operationId: randomUUID(),
-        expiresAt: new Date(Date.now() + 600000).toISOString(),
-        command: { kind: 'delete', itemType: 'folder', relativePath: folder.relativePath },
-        expectedSource: { id: folder.namespaceId },
-      };
-      await state.change((current) => {
-        current.fixtureFolderDelete = request;
-      });
-      await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/namespace/mutate', {
-        method: 'POST',
-        headers: { 'X-Rivet-Namespace-Intent': '1' },
-        body: JSON.stringify(request),
-      });
-    } else assert.ok(record.fixtureFolderDelete, 'Fixture data disappeared without its deletion intent');
-    const remaining = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
-    assert.ok(!remaining.folders.some((item) => item.relativePath === record.fixtureFolder.relativePath));
+    await removeOwnedFixtureFolder(state, gate, record);
     dataCleaned = true; // Guarded logical deletion; normal housekeeping owns blob GC.
     await gate.verifyProtectedProxyAvailability();
     if (state.operation.stagingExecutionProfile) await gate.idleRetainedExecutionProfile();

@@ -10,6 +10,7 @@ import { waitForStagingJanitor, observeStagingJanitor } from './lib/staging-jani
 import { stagingCoordinatorControlRole, stagingCoordinatorRunnerRole } from './lib/staging-coordinator-access.mjs';
 import { spawnSync } from 'node:child_process';
 import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
+import { regionalHeadroom } from './lib/staging-regional-headroom.mjs';
 import { setupKubernetes, assertClosedSetupInventory } from './lib/hosted-staging-setup.mjs';
 
 const setupCause = (error) => (error.cause instanceof AggregateError ? error.cause.errors[0] : error.cause ?? error);
@@ -172,6 +173,18 @@ async function fixture(t, failedStep) {
         environment: { ...environment, RIVET_DEPLOYMENT_CONFIGURATION: JSON.stringify(configuration) },
         publicationFile,
         run: (this.run = (bin, args) => {
+          if (bin === 'gcloud' && args[2] === 'describe') {
+            assert.equal(args[args.indexOf('--project') + 1], configuration.staging.projectId);
+            if (args[0] === 'compute') {
+              action('quota');
+              if (this.quotaDenied) throw Error('permission denied for compute.regions.get');
+              return JSON.stringify({ name: args[3], selfLink: 'https://www.googleapis.com/compute/v1/projects/' + configuration.staging.projectId + '/regions/' + args[3],
+                quotas: [{ metric: 'CPUS', usage: 41, limit: this.cpuLimit ?? 500 }, { metric: 'SSD_TOTAL_GB', usage: 500, limit: 5000 }] });
+            }
+            action('pool-shapes');
+            return JSON.stringify({ name: args[3], location: args[args.indexOf('--region') + 1],
+              nodePools: [{ config: { machineType: 'e2-standard-4', diskSizeGb: 100, diskType: 'pd-balanced' } }] });
+          }
           if (args.includes('production-context')) {
             action('production-identity');
             if (args.includes('config')) return 'https://production.invalid';
@@ -370,7 +383,7 @@ test('changed production namespace is rejected before any cloud write', async (t
 });
 
 test('shared-project preparation binds live production identity and requires every enforcing policy', async (t) => {
-  for (const missing of [false, true]) await t.test(missing ? 'missing policy' : 'verified policy', async (t) => {
+  for (const scenario of ['verified policy', 'missing policy', 'quota denied', 'insufficient CPU']) await t.test(scenario, async (t) => {
     const f = await fixture(t);
     const s = f.configuration.staging, p = f.configuration.production;
     p.projectId = 'wartime-storyteller';
@@ -386,17 +399,53 @@ test('shared-project preparation binds live production identity and requires eve
     f.configuration.janitorServiceAccount = s.sharedProjectAccess.actorServiceAccount;
     f.controlRole = stagingCoordinatorControlRole(s.controlNamespace);
     f.runnerRole = stagingCoordinatorRunnerRole(s.runnerNamespace);
-    f.missingIsolationPolicy = missing;
-    if (missing) {
+    f.missingIsolationPolicy = scenario === 'missing policy';
+    f.quotaDenied = scenario === 'quota denied';
+    if (scenario === 'insufficient CPU') f.cpuLimit = 45;
+    if (f.missingIsolationPolicy) {
       await assert.rejects(f.prepare(), (e) => /admission protection is missing/.test(setupCause(e).message));
       assert.ok(!f.events.includes('acquire') && !f.events.includes('apply'));
+    } else if (f.quotaDenied || f.cpuLimit) {
+      await assert.rejects(f.prepare(), f.quotaDenied ? /regional-headroom \(permission_denied\)/ : /CPUS short by \d+ \(usage 41/);
+      assert.ok(f.events.includes('quota'));
+      assert.ok(!f.events.some((e) => ['acquire', 'create-code', 'apply', 'upload'].includes(e)));
+      assert.equal(existsSync(f.setupFile), false);
     } else {
       await f.prepare();
-      assert.ok(f.events.indexOf('isolation-policy') < f.events.indexOf('acquire'));
+      assert.ok(f.events.indexOf('isolation-policy') < f.events.indexOf('quota'));
+      assert.ok(f.events.indexOf('quota') < f.events.indexOf('acquire'));
       const stored = JSON.parse(await fs.readFile(path.join(path.dirname(f.setupFile), 'package/driver/settings.json'), 'utf8'));
       assert.deepEqual(stored.productionExclusion, s.productionExclusion);
     }
   });
+});
+
+test('regional headroom counts occupied hosts once and reserves both CPU families and replacement disks', () => {
+  const now = Date.now(), sourceSha = 'b'.repeat(40), buildRunId = '1001';
+  const makeCluster = (name, machineTypes) => ({
+    name, location: 'europe-central2', nodePools: machineTypes.map(machineType => ({config: {machineType, diskType: 'pd-balanced', diskSizeGb: 100}})),
+  });
+  const settings = {projectId: 'wartime-storyteller', region: 'europe-central2', clusterUid: 'stage', clusterName: 'stage',
+    productionExclusion: {clusterUid: 'prod'}, policy: {minReplicas: 2, maxReplicas: 7, maxSurgeReplicas: 7}};
+  const production = {clusterName: 'prod', namespaceUid: 'ns', region: settings.region, proxyMinimum: 1};
+  const clusters = {staging: makeCluster('stage', ['e2-standard-2', 'e2-standard-4']), production: makeCluster('prod', ['n2-standard-8'])};
+  const region = {name: settings.region, selfLink: 'https://www.googleapis.com/compute/v1/projects/wartime-storyteller/regions/europe-central2',
+    quotas: [{metric: 'CPUS', limit: 100, usage: 73}, {metric:'N2_CPUS', limit: 80, usage: 44}, {metric:'SSD_TOTAL_GB',limit: 3200,usage: 1500}]};
+  const uid = (n) => '00000000-0000-0000-0000-' + String(n).padStart(12, '0');
+  const placement = (machineType, ids = []) => ({machineTypes: [machineType], occupiedNodeUids: ids.map(uid)});
+  const review = {protocol: 1, observedAt: new Date(now).toISOString(),
+    target: {sourceSha, buildRunId, projectId: settings.projectId, region: settings.region, stagingClusterUid:'stage', productionClusterUid:'prod', productionNamespaceUid:'ns'},
+    groups: {stagingExecution: placement('e2-standard-4', [1,2]), stagingServices: placement('e2-standard-2', [3]), actor: placement('e2-standard-4'),
+      replacement: placement('e2-standard-4'),productionExecution: placement('n2-standard-8', [4,5])}, ownedClaimsGiB: 68};
+  const args = {settings,production,clusters,region,review,sourceSha,buildRunId,now};
+  assert.deepEqual(regionalHeadroom(args).quotas.map(q => [q.metric,q.additional,q.shortfall]),
+    [['CPUS',66,39],['SSD_TOTAL_GB',2200,500],['N2_CPUS',40,4]]);
+  assert.equal(regionalHeadroom({...args,review:undefined}).hosts.stagingExecution.additional,14);
+  assert.throws(() => regionalHeadroom({...args,buildRunId:'2002'}), /different release/);
+  assert.throws(() => regionalHeadroom({...args,now:now+31*60_000}), /stale/);
+  assert.throws(() => regionalHeadroom({...args,region:{...region,quotas:region.quotas.slice(1)}}), /Missing or duplicate/);
+  review.groups.productionExecution.occupiedNodeUids[0] = uid(1);
+  assert.throws(() => regionalHeadroom(args), /credited twice/);
 });
 
 test('a staging identity pointing to production is rejected before acquiring evidence or updating the janitor', async (t) => {

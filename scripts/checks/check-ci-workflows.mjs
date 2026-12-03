@@ -103,11 +103,22 @@ assert.deepEqual(Object.keys(automaticQualification.on.workflow_dispatch.inputs)
   'recovered_operation_uri',
   'recovered_operation_sha256',
   'production_preflight_only',
+  'staging_quota_only',
 ]);
+const quotaProbe = automaticQualification.jobs['staging-quota'];
+assert.equal(quotaProbe.if, '${{ inputs.staging_quota_only }}');
+assert.equal(quotaProbe.environment, 'rivet-managed-staging');
+assert.deepEqual(quotaProbe.permissions, { contents: 'read', 'id-token': 'write' });
+assert.match(quotaProbe.steps[0].env.VALID, /!inputs\.deploy_production/);
+assert.match(
+  quotaProbe.steps.at(-1).run,
+  /gcloud compute regions describe europe-central2 --project=wartime-storyteller/,
+);
+assert.match(automaticQualification.jobs.deploy.if, /!inputs\.staging_quota_only/);
 assert.equal(automaticQualification.concurrency['cancel-in-progress'], false);
 assert.equal(
   automaticQualification.jobs.built.if,
-  "${{ inputs.qualified_publication_run_id == '' || inputs.qualification_only }}",
+  "${{ !inputs.staging_quota_only && (inputs.qualified_publication_run_id == '' || inputs.qualification_only) }}",
 );
 assert.equal(automaticQualification.jobs.qualified.if, "${{ inputs.qualified_publication_run_id == '' }}");
 assert.equal(automaticQualification.jobs.built.steps[0].run, 'test "$GITHUB_REF" = refs/heads/main');

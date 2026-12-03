@@ -22,6 +22,9 @@ import {
   assertProbedSchemaTransition,
   probeSchemaLockContention,
   readSchemaRepositoryReceipt,
+  schemaJobDeadline,
+  schemaJoinDeadline,
+  waitForSchemaPeer,
   SCHEMA_PROBE_TIMING,
 } from './lib/schema-compatibility-probe.mjs';
 
@@ -614,6 +617,38 @@ test('lock probe measures the application read without charging peer cleanup to 
   }
 });
 
+test('schema join allows the observed cold pull and rejects a successful SQL reply at expiry', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000 });
+  const finish = schemaJobDeadline();
+  const join = schemaJoinDeadline(finish);
+  t.mock.timers.tick(64_256);
+  await waitForSchemaPeer(async () => true, join, 'startup');
+  assert.ok(finish - join >= 3 * SCHEMA_PROBE_TIMING.roundMs + SCHEMA_PROBE_TIMING.settlementMs);
+  await assert.rejects(
+    waitForSchemaPeer(
+      async () => {
+        t.mock.timers.tick(join - Date.now());
+        return true;
+      },
+      join,
+      'startup',
+    ),
+    /bounded startup barrier/,
+  );
+  let dispatched = false;
+  await assert.rejects(
+    waitForSchemaPeer(
+      async () => {
+        dispatched = true;
+      },
+      join,
+      'startup',
+    ),
+    /bounded startup barrier/,
+  );
+  assert.equal(dispatched, false);
+});
+
 test('local and Kubernetes schema receipts reject wrong roles, versions, incomplete rounds and missing lock proof', () => {
   for (const [role, version] of [
     ['previous', 17],
@@ -719,6 +754,11 @@ test('mixed schema gate checks exact images, Job failures and complete receipts'
           code = JSON.parse(extra.input).items.find((r) => r.kind === 'ConfigMap');
           jobs = JSON.parse(extra.input).items.filter((r) => r.kind === 'Job');
           assert.equal(jobs.length, 2);
+          const deadlines = jobs.map((j) =>
+            Number(j.spec.template.spec.containers[0].env.find((e) => e.name === 'RIVET_SCHEMA_JOB_DEADLINE')?.value),
+          );
+          assert.ok(schemaJoinDeadline(deadlines[0]) > Date.now());
+          assert.equal(deadlines[0], deadlines[1]);
           for (const job of jobs) {
             assert.equal(job.spec.backoffLimit, 0);
             assert.equal(job.spec.activeDeadlineSeconds, SCHEMA_PROBE_TIMING.jobSeconds);

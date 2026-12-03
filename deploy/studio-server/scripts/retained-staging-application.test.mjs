@@ -16,11 +16,50 @@ import {
 import {
   settleRetainedStaging,
   cleanupRetainedStaging,
+  cleanQuarantinedStagingFixtures,
   verifyRetainedStagingCleanup,
 } from './lib/retained-staging-cleanup.mjs';
 
 const previous = 'sha256:' + 'a'.repeat(64),
   candidate = 'sha256:' + 'b'.repeat(64);
+
+test('quarantine maintenance fences every fixture write and preserves the failed operation', async () => {
+  const id = 'rivet-q-101-1';
+  const folder = {relativePath: id, namespaceId: 'folder-id', folders: [], projects: []};
+  const failed = {operation: {operationId: id}, phase: 'cleaned', closed: true, cleanupVerified: true,
+    acceptedWorkSettled: true, workers: [{closed:true}], processes: [], retainedCleanup: {phase:'quarantined'},
+    fixtureFolder: {relativePath:id, namespaceId:folder.namespaceId}, namespace:'rivet-staging-fixture',namespaceUid:'ns'};
+  const retained = {phase:'quarantined', namespace:failed.namespace, namespaceUid:'ns', lastOperationId:id,
+    lastReceipt: {operationId:id,healthy:false,dataCleaned:false}};
+  const original = structuredClone([failed,retained]);
+  let stored, foreign, stopOnIntent, folders, posted;
+  const start = () => {
+    stored = {fixtureFolder:structuredClone(failed.fixtureFolder),fixtureProjects:[]};
+    foreign = false; stopOnIntent = false; folders = [folder]; posted = 0;
+  };
+  const state = {read: async () => ({record: structuredClone(stored)}), change: async transform => transform(stored)};
+  const assertFenced = async () => { assert.ok(!(stopOnIntent && stored.fixtureFolderDelete), 'maintenance lock changed'); };
+  const gate = {config:{baseUrl:'https://staging.invalid'}, requestWorkflow: async (_base, route, options) => {
+    if (!options) return {projects: foreign ? [{id:'unowned'}] : [], folders};
+    assert.equal(route,'/api/workflows/namespace/mutate');
+    assert.deepEqual(JSON.parse(options.body).expectedSource,{id:folder.namespaceId});
+    posted++; folders = [];
+  }};
+  const clean = () => cleanQuarantinedStagingFixtures({state,gate,failed,retained,assertFenced});
+  start(); foreign = true;
+  await assert.rejects(clean(), /outside the failed fixture/);
+  assert.equal(posted,0);
+  start(); stopOnIntent = true;
+  await assert.rejects(clean(), /maintenance lock changed/);
+  assert.ok(stored.fixtureFolderDelete);
+  stopOnIntent = false;
+  await assert.rejects(clean(), /observe without replay/);
+  assert.equal(posted,0);
+  start();
+  await clean();
+  assert.equal(posted,1);
+  assert.deepEqual([failed,retained],original);
+});
 
 test('publication-aware retention has an explicit compatibility marker before provider setup', () => {
   const names = { namespace: 'rivet-staging-persistent', recordName: 'rivet-staging-application' };

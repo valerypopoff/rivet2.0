@@ -24,6 +24,7 @@ import { sizingInput } from './lib/resource-sizing.mjs';
 import { qualificationOnlyInput } from './lib/release-execution-mode.mjs';
 import { assertStagingTarget } from './lib/staging-target-identity.mjs';
 import { verifyStagingIsolation } from './lib/staging-isolation-policy.mjs';
+import { regionalHeadroom, RegionalHeadroomError } from './lib/staging-regional-headroom.mjs';
 import { executionPoolCapacityProfile } from './lib/runtime-qualification-installation.mjs';
 import { executionProfile, assertExecutionProfile } from './lib/execution-profile.mjs';
 import { validateRecordingTransitionConfiguration } from './lib/recording-transition-command.mjs';
@@ -49,6 +50,7 @@ function assertClusterIdentity(identity) {
 }
 
 function failureCode(error) {
+  if (error instanceof RegionalHeadroomError) return error.code;
   if (
     String(error.stdout ?? '').trim() === 'no' ||
     /forbidden|permission.?denied|denied read/i.test(String(error.stderr ?? error.message))
@@ -96,7 +98,9 @@ async function preparationFailure(error, phase) {
     }
   }
   const wrapped = new Error(
-    `Hosted release preparation failed at ${phase.name} (${detail.code}); inspect private setup evidence.`,
+    primary instanceof RegionalHeadroomError
+      ? `Hosted staging regional quota is insufficient: ${primary.message}.`
+      : `Hosted release preparation failed at ${phase.name} (${detail.code}); inspect private setup evidence.`,
     { cause: failures.length === 1 ? error : new AggregateError(failures, 'Setup and diagnostic persistence failed') },
   );
   // Only this fixed message is public. Native command errors remain in the private cause/receipt.
@@ -269,6 +273,32 @@ async function prepareHostedReleaseWork(
       const parts = resource.split('/');
       return read(`${parts.at(-2)}.admissionregistration.k8s.io`, parts.at(-1), null);
     });
+    if (s.projectId === p.projectId && s.region === p.region) {
+      phase.name = 'regional-headroom';
+      const describe = (args) =>
+        JSON.parse(
+          run('gcloud', [...args, '--project', s.projectId, '--format=json', '--quiet'], credentialEnvironment),
+        );
+      const cluster = (target) =>
+        describe(['container', 'clusters', 'describe', target.clusterName, '--region', target.region]);
+      const clusters = { staging: cluster(s), production: cluster(p) };
+      const region = describe(['compute', 'regions', 'describe', s.region]);
+      const review = environment.RIVET_QUALIFICATION_REGION_REVIEW;
+      const receipt = regionalHeadroom({
+        settings,
+        production: p,
+        clusters,
+        region,
+        review: review ? JSON.parse(review) : undefined,
+        sourceSha: environment.GITHUB_SHA,
+        buildRunId: environment.BUILD_RUN_ID,
+      });
+      await fs.writeFile(path.join(directory, 'regional-headroom.json'), JSON.stringify(receipt), {
+        mode: 0o600,
+        flag: 'wx',
+      });
+      if (receipt.quotas.some((entry) => entry.shortfall)) throw new RegionalHeadroomError(receipt.quotas);
+    }
     phase.name = 'package';
     const cloud = cloudEvidence({ bucket: configuration.evidenceBucket, prefix: 'qualification' });
     phase.cloud = cloud;
