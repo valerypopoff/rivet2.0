@@ -163,6 +163,21 @@ export function assertFastReleasePolicy({ images, verify, publisher, source, bui
   assert.equal(checkout?.['timeout-minutes'], 5);
   assert.equal(checkout.env?.GIT_HTTP_LOW_SPEED_LIMIT, '1024');
   assert.equal(checkout.env?.GIT_HTTP_LOW_SPEED_TIME, '30');
+  const formatting = source.jobs.source.steps.filter((step) => step.run === 'yarn prettier:check');
+  assert.equal(formatting.length, 1, 'Formatting must run once in the shared source prerequisite');
+  assert.equal(formatting[0].if, undefined, 'Formatting must not be conditional');
+  assert.equal(formatting[0]['continue-on-error'], undefined, 'Formatting failures must block expensive work');
+  const sourceVerification = source.jobs.source.steps.findIndex(
+    (step) => step.run === 'yarn node scripts/ci/verify-rollout-source.mjs',
+  );
+  assert.ok(
+    source.jobs.source.steps.indexOf(formatting[0]) < sourceVerification,
+    'Formatting must fail before the rollout source tests and downstream builds',
+  );
+  assert.ok(
+    !Object.values(build.jobs).some((job) => job.steps?.some((step) => /\bprettier:check\b/.test(step.run ?? ''))),
+    'Build must use the shared formatting result instead of repeating it after expensive work',
+  );
   const commands = source.jobs.source.steps.map((s) => s.run ?? '').join('\n');
   assert.match(commands, /--immutable --immutable-cache/);
   assert.match(commands, /--mode=skip-build\b/);

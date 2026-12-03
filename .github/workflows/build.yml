@@ -238,8 +238,6 @@ jobs:
         run: yarn test:docs
       - name: Test style
         run: yarn test:style
-      - name: Prettier
-        run: yarn prettier:check
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Static repository validation"

@@ -2,6 +2,31 @@
 
 Reassessed December 3, 2026, Tbilisi time. The mixed-schema repair passed its exact-image checks. The quarantined staging application was backed up, restore-verified and retired with its storage and route resources. Application build `46970467960` remains reusable after verifying exact artifacts, lineage and identical committed application inputs. A fresh successful hosted qualification and guarded production deployment remain pending.
 
+## Keep the current release on the shortest verified path
+
+The corrected quota check passed develop's full Server verification `47055264552`,
+Build `47055264627` and PR Build `47055313629`, and was merged as main `99be7487c`.
+Main Build `47058015698` and qualification-tool publication `47058832601` passed.
+The registry's current application manifest still matches the previously verified
+build. Reuse that exact application and the corrected tooling; do not restart the
+application image build or desktop packaging for this tooling-only correction.
+
+The incident review found one confirmed avoidable CI cycle: Build `46996516093`
+reported a formatting failure late in static validation. Move that same check to
+the existing shared source prerequisite and remove its late duplicate. Verify
+that malformed source cannot reach downstream builds and that all existing
+runtime and deployment gates remain required. Keep this isolated CI improvement
+separate from the already verified release packet so it does not force another
+tool-image publication before staging. Its hosted validation is pending.
+
+Next, admit one guarded staging attempt using fresh regional usage and the
+corrected initial allowance. Actual provider scheduling, observation, schema and
+recording checks must pass. If a provider quota denial occurs, use that request
+and the live inventory to identify the concrete shortfall; do not turn the full
+planning ceiling into a quota request. After successful qualification and
+cleanup, run production-only preflight and the guarded deployment. Verify the
+same qualified digest and return staging to its small retained idle profile.
+
 ## What the evidence establishes
 
 | Observation | Consequence for this release |

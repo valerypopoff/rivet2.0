@@ -210,6 +210,30 @@ test('parallel build/recovery lanes retain cheap prerequisites and unconditional
   assert.doesNotThrow(() => assertFastReleasePolicy(fixture()));
 });
 
+test('formatting cannot be skipped, deferred until after tests, or duplicated in Build', () => {
+  const name = 'Verify formatting before expensive work';
+  for (const mutate of [
+    (f) => removeStep(f.source.jobs.source, name),
+    (f) => {
+      step(f.source.jobs.source, name).if = 'false';
+    },
+    (f) => {
+      step(f.source.jobs.source, name)['continue-on-error'] = true;
+    },
+    (f) => {
+      const job = f.source.jobs.source;
+      const formatting = step(job, name);
+      removeStep(job, name);
+      job.steps.push(formatting);
+    },
+    (f) => f.build.jobs['static-validation'].steps.push({ name: 'Prettier', run: 'yarn prettier:check' }),
+  ]) {
+    const f = fixture();
+    mutate(f);
+    assert.throws(() => assertFastReleasePolicy(f), /Formatting|formatting/);
+  }
+});
+
 test('cold checkout allowance stays distinct from stalled transfers and the source job deadline', () => {
   for (const mutate of [
     (job) => {

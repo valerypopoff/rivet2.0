@@ -17,6 +17,35 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## Fail-fast formatting: December 3, 2026
+
+Build [46996516093](https://github.com/valerypopoff/rivet2.0/actions/runs/46996516093)
+failed on Prettier after the independent compilation and test work had already
+started. The same source could pass the rollout-contract checks before this
+formatting failure became visible. Formatting now runs once in the shared source
+prerequisite, immediately after the immutable dependency install and before the
+source tests. Build, image publication and Server verification already depend on
+that prerequisite. The late duplicate in Build's static-validation job is removed;
+the command and its file coverage remain unchanged.
+
+The workflow-policy regression rejects a missing, conditional, non-blocking,
+late or duplicated formatting check. Compilation, runtime, browser, migration,
+security and cleanup gates keep their existing conditions and deadlines. This
+change avoids downstream work on malformed source; it does not claim a measured
+speedup for successful builds.
+
+Local validation passed the unchanged formatting command, all 12 release-policy
+tests, the complete rollout-source suite and documentation links. Hosted
+verification of this isolated CI follow-up remains pending; the current rollout
+uses its already validated main revision.
+
+For this rollout, develop Server verification
+[47055264552](https://github.com/valerypopoff/rivet2.0/actions/runs/47055264552)
+passed in 19m31s including prerequisites and queueing. Both develop Builds and
+the corresponding main Build also passed. The longer incident duration includes
+staging recovery and quota investigation, not eight hours of repeated CI test
+failures. Keep those durations separate when reviewing release efficiency.
+
 ## Pull-request and branch cancellation: December 2, 2026
 
 Main Build `46929858646` had its running test and frontend jobs canceled when

@@ -35,6 +35,8 @@ jobs:
           node-version: 24.22.1
       - name: Install immutable source-test dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache --mode=skip-build
+      - name: Verify formatting before expensive work
+        run: yarn prettier:check
       - name: Verify rollout source before expensive work
         run: yarn node scripts/ci/verify-rollout-source.mjs
       - name: Install native provider test tools
