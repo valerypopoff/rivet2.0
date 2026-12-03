@@ -1,6 +1,10 @@
 # Preventing CI and staging rollout failures
 
-Reassessed December 3, 2026, Tbilisi time. The mixed-schema repair passed its exact-image checks. The quarantined staging application was backed up, restore-verified and retired with its storage and route resources. Application build `46970467960` remains reusable after verifying exact artifacts, lineage and identical committed application inputs. A fresh successful hosted qualification and guarded production deployment remain pending.
+Completed December 3, 2026. After the mixed-schema repair and staging recovery,
+the release reused application build `46970467960` with separately verified
+qualification tooling. Staging and production passed under the existing
+regional quota. The sections below preserve the decisions and checks that led
+to the [verified production rollout](https://github.com/valerypopoff/rivet2.0/actions/runs/47090977484).
 
 ## Keep the current release on the shortest verified path
 

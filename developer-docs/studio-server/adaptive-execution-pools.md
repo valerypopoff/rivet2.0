@@ -1,7 +1,15 @@
 # Adaptive execution worker pools
 
-Status: implementation and local Linux qualification complete, 1 December 2026.
-Baseline: `2ca428464` on develop. No production change is authorized by this document.
+Implemented and qualified locally on Linux on December 1, 2026, against the
+fully warm baseline `2ca428464`. The [December 3 production rollout](https://github.com/valerypopoff/rivet2.0/actions/runs/47090977484)
+shipped adaptive pools. Both production execution replicas still enforced 16
+concurrent runs. Kubernetes resource requests and production scaling policy
+were unchanged.
+
+At that 16-run limit, the Linux comparison measured about 81% less idle memory
+with adaptive workers. Peak memory stayed similar, and a burst from idle took
+longer while workers started. Production verification confirmed the installed
+release and the admission limit. It did not measure production RAM savings.
 
 ## Why
 

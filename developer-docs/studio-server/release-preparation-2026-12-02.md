@@ -243,14 +243,13 @@ Main `acec7e447` passed Build and all 41 Build Images jobs. Staging qualificatio
 `46977758630` then failed in its mixed-schema worker startup barrier: the old
 worker stopped one second before the cold candidate worker started. A separate
 regional CPUS quota delay occurred earlier in provisioning. Production was not
-deployed. Workers and accepted work settled; the actor was removed and the
-retained staging application remains quarantined for explicit recovery.
+deployed by that attempt. Workers and accepted work settled, the actor was
+removed, and the retained staging application was quarantined for recovery.
 
 The December 3 read-only recheck found staging still quarantined and six of six
-production Pods ready on the installed predecessor. The next release needs an
-exact schema 23 → 25 image-pair check, verified staging recovery and fresh
-regional CPU admission. If the application inputs match, reuse Build Images
-`46970467960` with a new qualification-tooling run. One successful focused
-staging run must publish the manifest used for production preflight and deployment.
-The [revised release plan](release-reliability-plan-2026-12-03.md) specifies the
-dispatch inputs, recovery alternatives and evidence required at each step.
+production Pods ready on the installed predecessor. The subsequent release
+verified the schema 23 → 25 image pair, recovered staging, and checked fresh
+regional CPU availability. It reused Build Images `46970467960` with separately
+verified tooling. The [completed release plan](release-reliability-plan-2026-12-03.md)
+records staging qualification, production preflight, deployment and the
+independent installation check.

@@ -44,8 +44,17 @@ alone with one worker to protect its API cold start.
 
 Case work can overlap on the two workers. These projections exclude fixture
 startup, runner speed changes, queues and the final wait for the last test.
-Check the slowest browser step and queue-inclusive workflow duration on the
-next ordinary hosted runs before reporting any elapsed-time improvement.
+
+On the first ordinary `develop` push after the rebalance,
+[Verify Studio Server](https://github.com/valerypopoff/rivet2.0/actions/runs/47071509603)
+finished in 16m57s, down from 19m13s on the
+[preceding push](https://github.com/valerypopoff/rivet2.0/actions/runs/47062057792).
+Those elapsed times include runner queues. The slowest browser test step fell
+from 11m27s to 9m19s. Queues were also shorter on the second run, so the full
+2m16s difference cannot be attributed to balancing the tests. At the time of
+the December 3 production rollout, both the rebalance and the early formatting
+check were on `develop`. The rollout used the previously validated `main`
+revision, which already included the staging quota-check correction.
 
 ## Fail-fast formatting: December 3, 2026
 
