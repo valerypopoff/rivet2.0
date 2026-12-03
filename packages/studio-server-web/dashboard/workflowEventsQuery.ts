@@ -1,3 +1,4 @@
+import type { CombineConditions } from '../../studio-server-shared/workflow-events-combine';
 import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import type {
   WorkflowEventField,
@@ -21,6 +22,16 @@ export const decodeEventColumn = (column: string): WorkflowEventColumn =>
     ? (column as (typeof WORKFLOW_EVENT_DEFAULT_COLUMNS)[number])
     : decodeEventField(column);
 
+/** Saved definitions require UUIDv4. getRandomValues also works on HTTP LAN dashboards. */
+export function newWorkflowEventQueryId(): string {
+  if (globalThis.crypto.randomUUID) return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 export function initialWorkflowEventRange(now = Date.now()) {
   const localInput = (time: number) =>
     new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -30,6 +41,11 @@ export function initialWorkflowEventRange(now = Date.now()) {
     from: localInput(Math.ceil((now - 86400000 + 60000) / 60000) * 60000),
     to: localInput(Math.ceil(now / 60000) * 60000),
   };
+}
+
+export function parseEventDataPath(text: string): WorkflowEventField {
+  const path: unknown = text.startsWith('[') ? JSON.parse(text) : text.split('.');
+  return decodeEventField(JSON.stringify({ kind: 'data', path }));
 }
 
 export function decodeEventField(value: string): WorkflowEventField {
@@ -70,13 +86,20 @@ export function toEventFilter(
   group: RuleGroupType,
   fieldTypes: ReadonlyMap<string, string>,
 ): WorkflowEventFilter | undefined {
+  return toTypedEventFilter(group, fieldTypes, decodeEventField);
+}
+export function toTypedEventFilter<F>(
+  group: RuleGroupType,
+  fieldTypes: ReadonlyMap<string, string>,
+  decode: (name: string) => F,
+): CombineConditions<F> | undefined {
   if (!['and', 'or'].includes(group.combinator) || group.not) throw new Error('Unsupported filter group.');
   if (!group.rules.length) return undefined;
   return {
     combinator: group.combinator as 'and' | 'or',
     rules: group.rules.map((item) => {
       if ('rules' in item) {
-        const nested = toEventFilter(item as RuleGroupType, fieldTypes);
+        const nested = toTypedEventFilter(item as RuleGroupType, fieldTypes, decode);
         if (!nested) throw new Error('Remove empty filter groups.');
         return nested;
       }
@@ -84,7 +107,7 @@ export function toEventFilter(
       const operator = operators[rule.operator];
       if (!operator || rule.field === '~' || (rule.valueSource && rule.valueSource !== 'value'))
         throw new Error('Complete or remove the unfinished filter.');
-      const field = decodeEventField(rule.field);
+      const field = decode(rule.field);
       const type = fieldTypes.get(rule.field) ?? 'string';
       if (
         !['missing', 'exists', 'isNull', 'notNull'].includes(operator) &&
@@ -116,7 +139,7 @@ export function toEventFilter(
                 ? (Array.isArray(rule.value) ? rule.value : String(rule.value).split(',')).map(parse)
                 : parse(rule.value),
             }),
-      } as WorkflowEventFilter;
+      } as CombineConditions<F>;
     }),
   };
 }
@@ -150,6 +173,10 @@ export function removeWorkflowEventField(draft: WorkflowEventQueryDraft & { colu
   };
 }
 
+// A restored instant may carry finer precision than JavaScript Date or a local input.
+const absoluteEventTime = (value: string, parsed: number) =>
+  /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : new Date(parsed).toISOString();
+
 /** The same projection drives submission and stale-result detection. */
 export function buildWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns?: string[] },
@@ -182,8 +209,8 @@ export function buildWorkflowEventQuery(
     })
       ? { includeRunMetadata: true }
       : {}),
-    from: new Date(start).toISOString(),
-    to: new Date(end).toISOString(),
+    from: absoluteEventTime(draft.from, start),
+    to: absoluteEventTime(draft.to, end),
     mode: draft.mode,
     ...(draft.eventName ? { eventName: draft.eventName } : {}),
     ...(filter ? { filter } : {}),
@@ -243,20 +270,10 @@ export function captureWorkflowEventQuery(
 
 export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['definition']) {
   const { query } = definition;
-  const local = (value: string) => {
-    const date = new Date(value);
-    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
-  };
-  const restoreFilter = (filter: WorkflowEventFilter): RuleType | RuleGroupType => {
-    if ('rules' in filter) return { combinator: filter.combinator, rules: filter.rules.map(restoreFilter) };
-    const operator = Object.entries(operators).find(([, value]) => value === filter.operator)?.[0];
-    if (!operator) throw new Error('Unsupported saved query operator.');
-    return { field: encodeEventField(filter.field), operator, value: filter.value ?? '' };
-  };
-  const restored = query.filter ? restoreFilter(query.filter) : undefined;
+  const restored = query.filter ? restoreEventFilter(query.filter, encodeEventField) : undefined;
   const draft: WorkflowEventQueryDraft & { columns: string[] } = {
-    from: local(query.from),
-    to: local(query.to),
+    from: query.from,
+    to: query.to,
     eventName: query.eventName ?? '',
     source: definition.source,
     projectId: definition.projectId,
@@ -276,3 +293,20 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
   buildWorkflowEventQuery(draft, types);
   return { draft, fields };
 }
+
+export function restoreEventFilter<F>(
+  filter: CombineConditions<F>,
+  encode: (f: F) => string,
+): RuleType | RuleGroupType {
+  if ('rules' in filter)
+    return { combinator: filter.combinator, rules: filter.rules.map((r) => restoreEventFilter(r, encode)) };
+  const operator = Object.entries(operators).find(([, v]) => v === filter.operator)?.[0];
+  if (!operator) throw new Error('Unsupported saved query operator.');
+  return { field: encode(filter.field), operator, value: filter.value ?? '' };
+}
+
+export const localTime = (value: string) => {
+  if (!value) return '';
+  const d = new Date(value);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, -1);
+};

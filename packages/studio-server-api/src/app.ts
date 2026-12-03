@@ -54,7 +54,8 @@ import {
 } from './request-correlation.js';
 import { createResourceHistoryRouter, createResourceReportRouter } from './resource-monitoring/routes.js';
 import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from './workflow-events/routes.js';
-import { appSettingsRouter } from './routes/app-settings.js';
+import { COMBINE_QUALIFIED } from './workflow-events/combine-release.js';
+import { appSettingsRouter, createCombineSettingsRouter } from './routes/app-settings.js';
 import { configRouter } from './routes/config.js';
 import { createDeploymentStatusRouter } from './routes/deployment-status.js';
 import { nativeRouter } from './routes/native.js';
@@ -422,6 +423,7 @@ function mountControlPlaneRoutes(
       };
     }),
   );
+  if (COMBINE_QUALIFIED) app.use('/api/app-settings', createCombineSettingsRouter());
   app.use('/api/app-settings', appSettingsRouter);
   app.use('/api/legacy-restore', legacyRestoreRouter);
   app.use('/api', configRouter);

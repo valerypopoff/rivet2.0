@@ -112,6 +112,10 @@ export const workflowEventSettingsResource = createAppSettingsResource<
   WorkflowEventSettings,
   WorkflowEventSettingsDraft
 >('workflow-events');
+export const savedCombineResource = createAppSettingsResource<
+  import('../../studio-server-shared/workflow-events-combine').SavedCombineQueries,
+  import('../../studio-server-shared/workflow-events-combine').SavedCombineQueries
+>('workflow-event-combinations');
 export const savedWorkflowEventQueriesResource = createAppSettingsResource<
   SavedWorkflowEventQueries,
   SavedWorkflowEventQueries

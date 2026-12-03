@@ -1,22 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import {
-  isWorkflowEventRunField,
-  type WorkflowEventFilter,
-  type WorkflowEventQuery,
-} from '../../../studio-server-shared/workflow-events-types.js';
-
-export function outcomeFilter(filter: WorkflowEventFilter | undefined): boolean {
-  return !!filter && ('rules' in filter ? filter.rules.some(outcomeFilter) : isWorkflowEventRunField(filter.field));
-}
-export function needsOutcomeView(query: WorkflowEventQuery): boolean {
-  return (
-    !!query.includeRunMetadata ||
-    outcomeFilter(query.filter) ||
-    !!query.groupBy?.some(isWorkflowEventRunField) ||
-    !!(query.distinctField && isWorkflowEventRunField(query.distinctField))
-  );
-}
+import type { WorkflowEventQuery } from '../../../studio-server-shared/workflow-events-types.js';
 export function eventQueryFingerprint(query: WorkflowEventQuery): string {
   return createHash('sha256')
     .update(JSON.stringify({ ...query, cursor: undefined, limit: undefined, outcomeView: undefined }))

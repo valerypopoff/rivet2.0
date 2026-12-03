@@ -1,14 +1,18 @@
 import { z } from 'zod';
+import type { CombineConditions } from '../../../studio-server-shared/workflow-events-combine.js';
 import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
+  outcomeFilter,
+  needsOutcomeView,
   WORKFLOW_EVENT_METADATA_FIELDS,
   type WorkflowEventField,
   type WorkflowEventQuery,
   type WorkflowEventFilter,
+  type WorkflowEventRule,
 } from '../../../studio-server-shared/workflow-events-types.js';
-import { eventQueryFingerprint, outcomeFilter, needsOutcomeView } from './outcome-view.js';
+import { eventQueryFingerprint } from './outcome-view.js';
 
-const portableString = (value: string) => {
+export const portableString = (value: string) => {
   try {
     validateWorkflowEventString(value);
     return true;
@@ -31,7 +35,7 @@ export const eventFieldSchema = z.union([
   }),
   z.strictObject({ kind: z.literal('metadata'), name: z.enum(WORKFLOW_EVENT_METADATA_FIELDS) }),
 ]);
-const rule = z.strictObject({
+export const eventRuleSchema = z.strictObject({
   field: eventFieldSchema,
   operator: z.enum([
     'eq',
@@ -53,7 +57,10 @@ const rule = z.strictObject({
   value: z.union([scalar, z.array(scalar).min(1).max(100)]).optional(),
 });
 const filter: z.ZodType<WorkflowEventFilter> = z.lazy(() =>
-  z.union([rule, z.strictObject({ combinator: z.enum(['and', 'or']), rules: z.array(filter).min(1).max(32) })]),
+  z.union([
+    eventRuleSchema,
+    z.strictObject({ combinator: z.enum(['and', 'or']), rules: z.array(filter).min(1).max(32) }),
+  ]),
 );
 const schema = z.strictObject({
   includeRunMetadata: z.boolean().optional(),
@@ -73,7 +80,7 @@ export class EventQueryError extends Error {
   readonly status = 400;
 }
 export const eventTimeSql = `to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-const columns: Record<string, string> = {
+export const eventMetadataColumns: Readonly<Record<string, string | undefined>> = {
   eventName: 'event_name',
   source: 'source',
   projectId: 'project_id',
@@ -129,9 +136,76 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
 
 export function parseEventQuery(input: unknown, retentionDays: number, now = Date.now()): WorkflowEventQuery {
   const q = parseEventQueryDefinition(input);
+  checkEventRetention(q, retentionDays, now);
+  return q;
+}
+
+export function checkEventRetention(
+  q: Pick<WorkflowEventQuery, 'from' | 'to'>,
+  retentionDays: number,
+  now = Date.now(),
+) {
   if (Date.parse(q.from) < now - retentionDays * 86400000 || Date.parse(q.to) > now + 86400000)
     throw new EventQueryError('Choose a valid range within event retention.');
-  return q;
+}
+
+export function sqlEventField(f: WorkflowEventField, param: (value: unknown) => string, alias = ''): string {
+  const c = (name: string) => (alias ? alias + '.' + name : name);
+  return f.kind === 'data'
+    ? `(${c('payload')} #> ${param(f.path)}::text[])`
+    : f.name === 'runResult'
+      ? `COALESCE(to_jsonb(${c('__run_result')}),'null'::jsonb)`
+      : f.name === 'runDurationMs'
+        ? `COALESCE(to_jsonb(${c('__run_duration')}),'null'::jsonb)`
+        : eventMetadataColumns[f.name]
+          ? `to_jsonb(${c(eventMetadataColumns[f.name]!)})`
+          : `(${c('metadata')} -> ${param(f.name)})`;
+}
+export function sqlEventComparison(
+  x: string,
+  op: WorkflowEventRule['operator'],
+  v: WorkflowEventRule['value'],
+  param: (value: unknown) => string,
+): string {
+  if (['missing', 'exists', 'isNull', 'notNull'].includes(op)) {
+    if (v !== undefined) throw new EventQueryError('This operator has no value.');
+    return op === 'missing'
+      ? `${x} IS NULL`
+      : op === 'exists'
+        ? `${x} IS NOT NULL`
+        : op === 'isNull'
+          ? `${x} = 'null'::jsonb`
+          : `(${x} IS NOT NULL AND ${x} <> 'null'::jsonb)`;
+  }
+  if (op === 'in' || op === 'notIn') {
+    if (!Array.isArray(v) || !v.length || v.some((item) => typeof item !== typeof v[0]))
+      throw new EventQueryError('Use a nonempty list of one value type.');
+    return `(jsonb_typeof(${x}) = ${param(typeof v[0])} AND ${x} ${op === 'in' ? 'IN' : 'NOT IN'} (${v.map((item) => `${param(JSON.stringify(item))}::jsonb`).join(',')}))`;
+  }
+  if (v === undefined || Array.isArray(v)) throw new EventQueryError('This operator needs one scalar value.');
+  if (['contains', 'startsWith', 'endsWith'].includes(op)) {
+    if (typeof v !== 'string') throw new EventQueryError('Text matching requires a string.');
+    const escaped = v.replace(/[\\%_]/g, '\\$&');
+    const pattern = `${op === 'startsWith' ? '' : '%'}${escaped}${op === 'endsWith' ? '' : '%'}`;
+    return `(jsonb_typeof(${x}) = 'string' AND (${x} #>> '{}') LIKE ${param(pattern)} ESCAPE '\\')`;
+  }
+  if (['gt', 'gte', 'lt', 'lte'].includes(op)) {
+    if (typeof v !== 'number') throw new EventQueryError('Range comparisons require a number.');
+    const operators = { gt: '>', gte: '>=', lt: '<', lte: '<=' };
+    return `(CASE WHEN jsonb_typeof(${x}) = 'number' THEN (${x} #>> '{}')::numeric END ${operators[op as keyof typeof operators]} ${param(v)})`;
+  }
+  return `(jsonb_typeof(${x}) = ${param(typeof v)} AND ${x} ${op === 'eq' ? '=' : '<>'} ${param(JSON.stringify(v))}::jsonb)`;
+}
+export function sqlFilter<F>(
+  f: CombineConditions<F>,
+  field: (f: F) => string,
+  param: (value: unknown) => string,
+): string {
+  if ('rules' in f)
+    return (
+      '(' + f.rules.map((child) => sqlFilter(child, field, param)).join(f.combinator === 'and' ? ' AND ' : ' OR ') + ')'
+    );
+  return sqlEventComparison(field(f.field), f.operator, f.value, param);
 }
 
 export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { snapshot: string; epoch: string }) {
@@ -140,50 +214,8 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
     values.push(v);
     return `$${values.length}`;
   };
-  const field = (f: WorkflowEventField): string =>
-    f.kind === 'data'
-      ? `(payload #> ${param(f.path)}::text[])`
-      : f.name === 'runResult'
-        ? `COALESCE(to_jsonb(__run_result),'null'::jsonb)`
-        : f.name === 'runDurationMs'
-          ? `COALESCE(to_jsonb(__run_duration),'null'::jsonb)`
-          : columns[f.name]
-            ? `to_jsonb(${columns[f.name]})`
-            : `(metadata -> ${param(f.name)})`;
-  const condition = (f: WorkflowEventFilter): string => {
-    if ('rules' in f) return `(${f.rules.map(condition).join(f.combinator === 'and' ? ' AND ' : ' OR ')})`;
-    const x = field(f.field),
-      op = f.operator,
-      v = f.value;
-    if (['missing', 'exists', 'isNull', 'notNull'].includes(op)) {
-      if (v !== undefined) throw new EventQueryError('This operator has no value.');
-      return op === 'missing'
-        ? `${x} IS NULL`
-        : op === 'exists'
-          ? `${x} IS NOT NULL`
-          : op === 'isNull'
-            ? `${x} = 'null'::jsonb`
-            : `(${x} IS NOT NULL AND ${x} <> 'null'::jsonb)`;
-    }
-    if (op === 'in' || op === 'notIn') {
-      if (!Array.isArray(v) || !v.length || v.some((item) => typeof item !== typeof v[0]))
-        throw new EventQueryError('Use a nonempty list of one value type.');
-      return `(jsonb_typeof(${x}) = ${param(typeof v[0])} AND ${x} ${op === 'in' ? 'IN' : 'NOT IN'} (${v.map((item) => `${param(JSON.stringify(item))}::jsonb`).join(',')}))`;
-    }
-    if (v === undefined || Array.isArray(v)) throw new EventQueryError('This operator needs one scalar value.');
-    if (['contains', 'startsWith', 'endsWith'].includes(op)) {
-      if (typeof v !== 'string') throw new EventQueryError('Text matching requires a string.');
-      const escaped = v.replace(/[\\%_]/g, '\\$&');
-      const pattern = `${op === 'startsWith' ? '' : '%'}${escaped}${op === 'endsWith' ? '' : '%'}`;
-      return `(jsonb_typeof(${x}) = 'string' AND (${x} #>> '{}') LIKE ${param(pattern)} ESCAPE '\\')`;
-    }
-    if (['gt', 'gte', 'lt', 'lte'].includes(op)) {
-      if (typeof v !== 'number') throw new EventQueryError('Range comparisons require a number.');
-      const operators = { gt: '>', gte: '>=', lt: '<', lte: '<=' };
-      return `(CASE WHEN jsonb_typeof(${x}) = 'number' THEN (${x} #>> '{}')::numeric END ${operators[op as keyof typeof operators]} ${param(v)})`;
-    }
-    return `(jsonb_typeof(${x}) = ${param(typeof v)} AND ${x} ${op === 'eq' ? '=' : '<>'} ${param(JSON.stringify(v))}::jsonb)`;
-  };
+  const field = (f: WorkflowEventField) => sqlEventField(f, param);
+  const condition = (f: WorkflowEventFilter) => sqlFilter(f, field, param);
   const filters = [`recorded_at >= ${param(q.from)}::timestamptz`, `recorded_at < ${param(q.to)}::timestamptz`];
   if (q.eventName) filters.push(`event_name = ${param(q.eventName)}`);
   if (q.filter) filters.push(condition(q.filter));

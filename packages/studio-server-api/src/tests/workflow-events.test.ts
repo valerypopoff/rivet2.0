@@ -1,3 +1,6 @@
+import { parseCombine } from '../workflow-events/combine-definition.js';
+import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events/combine-settings.js';
+import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compileEventQuery, parseEventQuery } from '../workflow-events/query.js';
@@ -222,6 +225,20 @@ test('an existing event reader applies changed retention without recreating its 
   });
 });
 
+// Each collection violates only one invariant, so duplicate IDs cannot mask a missing count limit.
+function invalidSavedCollections<T extends { id: string; name: string }>(item: T) {
+  const another = (i: number) => ({
+    ...item,
+    id: '00000000-0000-4000-8000-' + String(i).padStart(12, '0'),
+    name: 'Report ' + i,
+  });
+  return [
+    [item, { ...item, name: 'Different report' }],
+    [item, { ...another(1), name: item.name.toUpperCase() }],
+    Array.from({ length: 51 }, (_, i) => another(i)),
+  ];
+}
+
 test('saved queries survive reload and old dates; invalid and stale writes preserve the collection', async () => {
   await withMemoryAppSettings(async () => {
     const revision = savedWorkflowEventQueriesRepository.readSync().revision;
@@ -243,7 +260,7 @@ test('saved queries survive reload and old dates; invalid and stale writes prese
     await assert.rejects(writeSavedWorkflowEventQueries({ queries: [] }, revision), { status: 409 });
     const current = savedWorkflowEventQueriesRepository.readSync().revision;
     for (const queries of [
-      [item, item],
+      ...invalidSavedCollections(item),
       [{ ...item, name: ' ' }],
       [{ ...item, definition: { ...item.definition, columns: ['time', 'time'] } }],
       [
@@ -258,7 +275,6 @@ test('saved queries survive reload and old dates; invalid and stale writes prese
           },
         },
       ],
-      Array(51).fill(item),
       [{ ...item, definition: { ...item.definition, query: { ...base, cursor: 'next' } } }],
       [
         {
@@ -433,3 +449,241 @@ test('runtime policy failures stay nonfatal and unexpected store failures remain
     assert.ok(!JSON.stringify(unconfirmed).includes('Private'));
   });
 });
+
+const combination: CombineQuery = {
+  mode: 'combine',
+  from: base.from,
+  to: base.to,
+  match: 'run',
+  sources: ['a', 'b'].map((id, i) => ({
+    id,
+    label: id,
+    selector: { kind: 'event' as const, eventName: id },
+    required: !i,
+    pick: 'latest',
+    keys: [],
+    fields: [],
+  })),
+  columns: [{ alias: 'a', label: 'Time', field: { kind: 'time' } }],
+};
+test('Combine validates one shared condition budget, typed keys, alias ownership and expansion on both execute and save', () => {
+  const rule = { field: { kind: 'data', path: ['literal.key'] }, operator: 'exists' };
+  const items = [
+    { ...combination, cursor: 'no' },
+    { ...combination, sources: combination.sources.map((s) => ({ ...s, pick: 'all' })) },
+    { ...combination, match: 'fields' },
+    { ...combination, columns: [{ alias: 'removed', label: 'x', field: { kind: 'time' } }] },
+    {
+      ...combination,
+      sources: combination.sources.map((s) => ({ ...s, filter: { combinator: 'and', rules: Array(17).fill(rule) } })),
+    },
+  ];
+  for (const q of items) {
+    assert.throws(() => parseCombine(q));
+    assert.throws(() =>
+      parseSavedCombine({ queries: [{ id: '308aa8e0-07e5-40a3-ac1c-5a4a7904ad91', name: 'foo', definition: q }] }),
+    );
+  }
+  const old = { ...combination, from: '2020-01-01T00:00:00Z', to: '2020-01-02T00:00:00Z' };
+  assert.equal(parseCombine(old).from, old.from);
+  assert.throws(() => parseCombine(old, 30), /retention/);
+});
+test(
+  'Combine holds the only reader through dispatched SQL and checks cancellation, timeout and drain before any following query',
+  { timeout: 5000 },
+  async (t) => {
+    let now = performance.now();
+    t.mock.method(performance, 'now', () => now);
+    for (const stop of ['abort', 'drain', 'deadline', 'oversize', 'retention'] as const) {
+      let open!: () => void,
+        dispatched!: () => void,
+        discarded = false;
+      const entered = new Promise<void>((resolve) => {
+          dispatched = resolve;
+        }),
+        blocked = new Promise<void>((resolve) => {
+          open = resolve;
+        });
+      const calls: string[] = [];
+      const owner = new AbortController();
+      const client = {
+        query: async (text: string, params?: unknown[]) => {
+          calls.push(text);
+          if (text.startsWith('SELECT event_id FROM')) {
+            dispatched();
+            await blocked;
+            if (stop === 'oversize')
+              return { rows: Array.from({ length: Number(params?.at(-1)) }, () => ({ event_id: 'unused' })) };
+          }
+          return { rows: [] };
+        },
+        release: (discard: boolean) => {
+          discarded = discard;
+        },
+      };
+      const pool = { connect: async () => client } as unknown as Pool;
+      let days = 30;
+      const store = new WorkflowEventStore(pool, pool, () => days);
+      const task = store.combine(
+        { ...combination, from: new Date(Date.now() - 2 * 86400000).toISOString() },
+        owner.signal,
+      );
+      try {
+        await Promise.race([entered, task.then(() => assert.fail('Expected a dispatched candidate read'))]);
+        assert.equal(store.reads.active, 1);
+        await assert.rejects(store.combine(combination), /busy/);
+        if (stop === 'deadline') now += 5001;
+        if (stop === 'abort') owner.abort();
+        if (stop === 'drain') store.closeAdmission();
+        if (stop === 'retention') days = 1;
+        assert.equal(store.reads.active, 1);
+      } finally {
+        open();
+      }
+      await assert.rejects(
+        task,
+        { abort: /abort/i, drain: /draining/, deadline: /timed out/, oversize: /candidate/, retention: /retention/ }[
+          stop
+        ],
+      );
+      assert.equal(store.reads.active, 0);
+      assert.ok(discarded);
+      assert.equal(calls.filter((t) => t.startsWith('SELECT event_id FROM')).length, 1);
+      assert.ok(!calls.some((t) => /WITH k0|octet_length/.test(t)));
+    }
+  },
+);
+test('Combine definitions register on demand, preserve optional restore and cannot be deleted by an ordinary collection write', async () => {
+  const repo = getSavedCombineRepository();
+  await withMemoryAppSettings(async () => {
+    assert.equal(repo.descriptor.capturePerRequest, false);
+    const draft = {
+      queries: [{ id: '308aa8e0-07e5-40a3-ac1c-5a4a7904ad91', name: 'Combine', definition: combination }],
+    };
+    for (const queries of invalidSavedCollections(draft.queries[0]!))
+      assert.throws(() => parseSavedCombine({ queries }));
+    const previous = repo.readSync().revision;
+    await repo.update(() => parseSavedCombine(draft), previous);
+    await assert.rejects(
+      repo.update(() => ({ queries: [] }), previous),
+      { status: 409 },
+    );
+    await writeSavedWorkflowEventQueries({ queries: [] }, savedWorkflowEventQueriesRepository.readSync().revision);
+    const captured = captureRestoreSettings();
+    assert.deepEqual(repo.readSync().value.queries, draft.queries);
+    installRestoreSettings(
+      captured.filter((r) => r.key !== repo.descriptor.key),
+      'pre-combine',
+    );
+    assert.deepEqual(repo.readSync().value, { queries: [] });
+    installRestoreSettings(captured, 'combine-backup');
+    assert.deepEqual(repo.readSync().value.queries, draft.queries);
+  });
+});
+
+test('inferred field definitions cannot enlarge a saved collection past its restore limit', () => {
+  const definition = {
+    ...combination,
+    columns: Array.from({ length: 16 }, (_, i) => ({
+      alias: 'a',
+      field: { kind: 'data', path: ['x'.repeat(180) + i] },
+      label: 'Column ' + i,
+    })),
+  };
+  const queries = Array.from({ length: 40 }, (_, n) => ({
+    id: '00000000-0000-4000-8000-' + String(n).padStart(12, '0'),
+    name: 'Report ' + n,
+    definition,
+  }));
+  const raw = { queries };
+  assert.ok(Buffer.byteLength(JSON.stringify(raw)) < 256 * 1024);
+  const normalized = parseCombine(definition);
+  assert.ok(
+    Buffer.byteLength(JSON.stringify({ queries: queries.map((q) => ({ ...q, definition: normalized })) })) > 256 * 1024,
+  );
+  assert.throws(() => parseSavedCombine(raw), /256 KiB/);
+});
+
+test('readers discard results when retention shrinks or their store is replaced during SQL', async () => {
+  const range = { from: new Date(now - 2 * 86400000).toISOString(), to: base.to };
+  for (const mode of ['events', 'summary', 'fields', 'combineFields'] as const) {
+    for (const change of ['owner', 'retention'] as const) {
+      let days = 30,
+        replaced = false,
+        discarded = false;
+      const pool = {
+        connect: async () => ({
+          query: async () => {
+            if (change === 'owner') replaced = true;
+            else days = 1;
+            return { rows: [] };
+          },
+          release: (discard: boolean) => {
+            discarded = discard;
+          },
+        }),
+      } as unknown as Pool;
+      const store = new WorkflowEventStore(pool, pool, () => days);
+      const check = () => {
+        if (replaced) throw Error('Storage changed');
+      };
+      const read =
+        mode === 'combineFields'
+          ? store.combineFields(
+              { ...range, mode: 'combine', selector: combination.sources[0]!.selector },
+              undefined,
+              check,
+            )
+          : mode === 'fields'
+            ? store.fields(range, undefined, check)
+            : store.query({ ...range, mode }, undefined, check);
+      await assert.rejects(read, change === 'owner' ? /storage changed/i : /retention/);
+      assert.ok(discarded);
+      assert.equal(store.reads.active, 0);
+    }
+  }
+});
+
+test(
+  'an outcome read holds its permit until rollback settles and rechecks access before returning',
+  { timeout: 5000 },
+  async () => {
+    const owner = new AbortController();
+    let finish!: () => void, entered!: () => void;
+    const rollback = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let released = false;
+    const pool = {
+      connect: async () => ({
+        query: async (sql: string) => {
+          if (sql.includes('pg_current_snapshot')) return { rows: [{ snapshot: '1:2:', epoch: base.to }] };
+          if (sql === 'ROLLBACK') {
+            entered();
+            await rollback;
+          }
+          return { rows: [] };
+        },
+        release: () => {
+          released = true;
+        },
+      }),
+    } as unknown as Pool;
+    const store = new WorkflowEventStore(pool, pool, () => 30);
+    const read = store.query({ ...base, includeRunMetadata: true }, owner.signal);
+    try {
+      await Promise.race([started, read.then(() => assert.fail('Expected a pending rollback'))]);
+      owner.abort();
+      assert.equal(store.reads.active, 1);
+      assert.equal(released, false);
+    } finally {
+      finish();
+    }
+    await assert.rejects(read, { name: 'AbortError' });
+    assert.equal(store.reads.active, 0);
+    assert.equal(released, true);
+  },
+);

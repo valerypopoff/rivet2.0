@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Download } from '@playwright/test';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { installProjectSettingsRoutes, createProjectSettingsRouteTrackers } from './helpers/projectSettingsObserve';
@@ -21,6 +21,14 @@ const result = (rows = [row]) => ({
   nextCursor: null,
   truncated: false,
 });
+async function csvRows(download: Download) {
+  const stream = await download.createReadStream();
+  if (!stream) throw Error('CSV download has no stream');
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return parseCsv(Buffer.concat(chunks).toString('utf8'), { bom: true });
+}
+
 async function setup(page: Page) {
   await page.route('**/api/app-settings/workflow-event-queries', (route) =>
     route.fulfill({
@@ -145,10 +153,7 @@ test('run outcomes arrive later, support typed filters, and export numeric durat
   await expect(page.getByRole('cell', { name: 'No final result', exact: true })).toBeVisible();
   const download = page.waitForEvent('download');
   await page.getByTestId('workflow-events-export').click();
-  const stream = await (await download).createReadStream();
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream!) chunks.push(chunk);
-  const csv = parseCsv(Buffer.concat(chunks).toString('utf8'), { bom: true });
+  const csv = await csvRows(await download);
   expect(csv[0].slice(-2)).toEqual(['Run result', 'Run time (ms)']);
   expect(csv[1].slice(-2)).toEqual(['no-final-result', '1250']);
   await page.screenshot({ path: test.info().outputPath('workflow-event-run-outcomes.png') });
@@ -409,10 +414,7 @@ test('CSV downloads all matching pages and chosen columns with a loading button 
   const download = await downloaded;
   expect(download.suggestedFilename()).toMatch(/^workflow-events-.*\.csv$/);
   expect(await download.failure()).toBeNull();
-  const stream = await download.createReadStream();
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream!) chunks.push(chunk);
-  const rows = parseCsv(Buffer.concat(chunks).toString('utf8'), { bom: true });
+  const rows = await csvRows(download);
   expect(rows).toEqual([
     ['Event', 'Data: text'],
     ['workflow_step', '<script>not executable</script>'],
@@ -425,7 +427,7 @@ test('CSV downloads all matching pages and chosen columns with a loading button 
   await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
 });
 
-test('closing the explorer cancels a pending CSV and export errors preserve visible results', async ({ page }) => {
+test('closing cancels CSV, temporary errors preserve rows and revoked access clears them', async ({ page }) => {
   await setup(page);
   let release: (() => void) | undefined;
   let exports = 0;
@@ -445,7 +447,9 @@ test('closing the explorer cancels a pending CSV and export errors preserve visi
       }
       return;
     }
-    return route.fulfill({ status: 503, json: { error: 'Export is temporarily unavailable.' } });
+    return exports === 2
+      ? route.fulfill({ status: 503, json: { error: 'Export is temporarily unavailable.' } })
+      : route.fulfill({ status: 403, json: { error: 'Access revoked.' } });
   });
   await open(page);
   await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
@@ -460,7 +464,10 @@ test('closing the explorer cancels a pending CSV and export errors preserve visi
   await expect(page.getByRole('alert')).toContainText('Export is temporarily unavailable');
   await expect(button).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
-  expect(exports).toBe(2);
+  await button.click();
+  await expect(page.getByRole('alert')).toContainText('Access revoked');
+  await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toHaveCount(0);
+  expect(exports).toBe(3);
   expect(downloads).toBe(0);
 });
 
@@ -747,4 +754,306 @@ test('named event queries persist across reload, restore without running, update
   await expect(page.locator('.workflow-event-select__option')).toHaveCount(1);
   await page.getByRole('combobox', { name: 'Saved queries', exact: true }).press('Escape');
   await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
+});
+
+test('Combine saves a business-key join, shows typed values, and exports the current draft in one fresh read', async ({
+  page,
+}) => {
+  test.skip(!process.env.WORKFLOW_EVENTS_TEST_API, 'Disposable managed PostgreSQL is required.');
+  // Non-HTTPS LAN dashboards still have getRandomValues, but no native randomUUID.
+  await page.addInitScript(() => Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined }));
+  await setup(page);
+  const base = process.env.WORKFLOW_EVENTS_TEST_API!;
+  let joins = 0;
+  for (const suffix of [
+    'workflow-events/capabilities',
+    'workflow-events/query',
+    'app-settings/workflow-event-combinations',
+  ]) {
+    await page.route('**/api/' + suffix, async (route) => {
+      if (suffix.endsWith('/query')) {
+        if (route.request().postDataJSON().mode !== 'combine') return route.fulfill({ json: result() });
+        joins++;
+      }
+      await route.fulfill({ response: await route.fetch({ url: base + '/api/' + suffix }) });
+    });
+  }
+  await open(page);
+  const modal = page.getByRole('dialog');
+  await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
+  await chooseEventOption(page, 'Match on', 'Fields I choose');
+  for (const [i, event, key] of [
+    [1, 'combine_left', 'order_id'],
+    [2, 'combine_right', 'orderId'],
+  ] as const) {
+    const source = modal.getByRole('region', { name: 'Source ' + i, exact: true });
+    await source.getByRole('combobox', { name: 'Event name', exact: true }).fill(event);
+    for (const path of i === 1 ? [key, 'flag'] : [key]) {
+      await source.getByLabel('Data path', { exact: true }).fill(path);
+      await source.getByRole('button', { name: 'Add field' }).click();
+    }
+    await chooseEventOption(page, 'Key 1 for Source ' + i, key);
+  }
+  await chooseEventOption(page, 'Field for column 1', 'Source 1 · flag');
+  await chooseEventOption(page, 'Field for column 2', 'Source 2 · orderId');
+  await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Order ID');
+  await modal.getByLabel('Query name', { exact: true }).fill('Combined browser fixture');
+  await modal.getByRole('button', { name: 'Save query', exact: true }).click();
+  await expect(modal.getByText('Saved queries updated.')).toBeVisible();
+  await modal.getByRole('button', { name: 'Close workflow events' }).click();
+  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+  await chooseEventOption(page, 'Saved queries', 'Combined browser fixture');
+  await expect(modal.getByLabel('Event name', { exact: true }).first()).toHaveValue('combine_left');
+  expect(joins).toBe(0);
+  await modal.getByRole('button', { name: 'Run query', exact: true }).click();
+  await expect(modal.getByText(/61 combined rows/)).toBeVisible();
+  const rows = modal.locator('tbody tr');
+  await expect(rows.nth(0).getByRole('cell').nth(1)).toHaveText('"false"');
+  await expect(rows.nth(1).getByRole('cell').nth(1)).toHaveText('false');
+  await expect(rows.nth(0).getByRole('cell').nth(2)).toHaveText('"61"');
+  await modal.getByRole('button', { name: 'Next page' }).click();
+  await expect(modal.locator('tbody tr')).toHaveCount(11);
+  expect(joins).toBe(1);
+  await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Export order ID');
+  const downloading = page.waitForEvent('download');
+  await modal.getByRole('button', { name: 'Download CSV' }).click();
+  const csv = await csvRows(await downloading);
+  expect(csv).toHaveLength(62);
+  expect(csv[0]).toEqual(['Source 1 · flag', 'Export order ID']);
+  expect(csv.slice(1)).toEqual(Array.from({ length: 61 }, (_, i) => ['false', String(61 - i)]));
+  await expect(modal.getByRole('columnheader', { name: 'Order ID', exact: true })).toBeVisible();
+  expect(joins).toBe(2);
+  // A fresh access check must clear sensitive rows and never download the old result.
+  await page.route('**/api/workflow-events/query', (route) =>
+    route.fulfill({ status: 403, json: { error: 'Access revoked' } }),
+  );
+  await modal.getByRole('button', { name: 'Download CSV' }).click();
+  await expect(modal.getByRole('alert')).toContainText('Access revoked');
+  await expect(modal.locator('table')).toHaveCount(0);
+});
+
+async function setupMockCombine(page: Page) {
+  await setup(page);
+  await page.route('**/api/workflow-events/capabilities', (r) =>
+    r.fulfill({ json: { protocol: 1, canBrowse: true, canRecord: false, canCombine: true, retentionDays: 30 } }),
+  );
+  await page.route('**/api/app-settings/workflow-event-combinations', (r) =>
+    r.fulfill({ headers: { etag: '"empty"' }, json: { queries: [] } }),
+  );
+}
+
+test('a closed Combine export cannot download or repopulate rows after reopening', async ({ page }) => {
+  await setupMockCombine(page);
+  let started = 0,
+    downloads = 0,
+    release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  page.on('download', () => downloads++);
+  await page.route('**/api/workflow-events/query', async (route) => {
+    if (route.request().postDataJSON().mode !== 'combine') return route.fulfill({ json: result() });
+    const n = ++started;
+    if (n === 1) await held;
+    try {
+      await route.fulfill({
+        json: {
+          mode: 'combine',
+          queriedAt: new Date().toISOString(),
+          invalidKeys: [0, 0],
+          rows: [{ counts: [1, 1], cells: [['Fresh'], [n]] }],
+        },
+      });
+    } catch {
+      /* Request was cancelled by the close. */
+    }
+  });
+  await open(page);
+  const modal = page.getByTestId('workflow-events-modal');
+  await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
+  for (const name of ['Source 1', 'Source 2'])
+    await modal
+      .getByRole('region', { name, exact: true })
+      .getByRole('combobox', { name: 'Event name', exact: true })
+      .fill('parts');
+  await modal.getByRole('button', { name: 'Download CSV' }).click();
+  await expect.poll(() => started).toBe(1);
+  await modal.getByRole('button', { name: 'Close workflow events' }).click();
+  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+  await expect(modal.getByRole('button', { name: 'Run query', exact: true })).toBeVisible();
+  release();
+  await modal.getByRole('button', { name: 'Run query', exact: true }).click();
+  await expect(modal.getByRole('cell', { name: '2', exact: true })).toBeVisible();
+  expect(started).toBe(2);
+  expect(downloads).toBe(0);
+});
+
+test('Combine ignores field suggestions overtaken by date or custom-field edits', async ({ page }) => {
+  await setupMockCombine(page);
+  let release!: () => void,
+    queries = 0;
+
+  await page.route('**/api/workflow-events/fields', async (route) => {
+    if (route.request().postDataJSON().mode !== 'combine') return route.fallback();
+    const i = ++queries;
+    if (i !== 2)
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    await route.fulfill({
+      json: {
+        sampled: true,
+        truncated: false,
+        eventNames: ['parts'],
+        fields: [{ field: { kind: 'data', path: [i === 1 ? 'oldRange' : 'newRange'] }, types: ['string'] }],
+      },
+    });
+  });
+  await open(page);
+  const modal = page.getByTestId('workflow-events-modal');
+  await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
+  const source = modal.getByRole('region', { name: 'Source 1', exact: true });
+  await source.getByRole('combobox', { name: 'Event name', exact: true }).fill('parts');
+  const suggest = source.getByRole('button', { name: 'Suggest fields' });
+  await suggest.click();
+  await expect.poll(() => queries).toBe(1);
+  const from = modal.getByLabel('From (local time)', { exact: true });
+  const later = new Date(Date.parse((await from.inputValue()) + 'Z') + 60000).toISOString().slice(0, 16);
+  await from.fill(later);
+  release();
+  await expect(suggest).toBeEnabled();
+  await expect(source.getByText('oldRange', { exact: true })).toHaveCount(0);
+  await suggest.click();
+  await expect(source.getByText('newRange', { exact: true })).toBeVisible();
+  await suggest.click();
+  await expect.poll(() => queries).toBe(3);
+  await source.getByRole('button', { name: 'Remove newRange', exact: true }).click();
+  release();
+  await expect(suggest).toBeEnabled();
+  await expect(source.getByText('newRange', { exact: true })).toHaveCount(0);
+});
+
+for (const operation of ['read', 'write'] as const) {
+  test(`a denied ordinary saved-query ${operation} clears rows and preserves the edited query`, async ({ page }) => {
+    await setup(page);
+    let deny!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      deny = resolve;
+    });
+    const submitted: Record<string, unknown>[] = [];
+    let downloads = 0,
+      releaseCsv!: () => void;
+    const csvGate = new Promise<void>((resolve) => {
+      releaseCsv = resolve;
+    });
+    page.on('download', () => downloads++);
+    await page.route('**/api/app-settings/workflow-event-queries', async (route) => {
+      if (operation === 'write' && route.request().method() === 'GET') return route.fallback();
+      await gate;
+      await route.fulfill({ status: operation === 'read' ? 401 : 403, json: { error: 'Saved query access denied' } });
+    });
+    await page.route('**/api/workflow-events/query', async (route) => {
+      const query = route.request().postDataJSON();
+      if (query.limit === 100) {
+        await csvGate;
+        return route.fulfill({ json: result() }).catch(() => {}); // Browser may already have aborted.
+      }
+      submitted.push(query);
+      return route.fulfill({ json: result() });
+    });
+    await open(page);
+    const cell = page.getByRole('cell', { name: 'workflow_step', exact: true });
+    await expect(cell).toBeVisible();
+    await page.getByLabel('Event name', { exact: true }).fill('draft-event');
+    if (operation === 'write') await page.getByLabel('Query name', { exact: true }).fill('keep this draft');
+    await page.getByRole('button', { name: '+ Rule', exact: true }).click();
+    await chooseEventOption(page, 'Field', 'Data: user_id');
+    await page.getByTitle('Value', { exact: true }).fill('17');
+    const exportButton = page.getByTestId('workflow-events-export');
+    if (operation === 'write') {
+      await exportButton.click();
+      await expect(exportButton).toHaveAttribute('aria-busy', 'true');
+      await page.getByRole('button', { name: 'Save query', exact: true }).click();
+    }
+    deny();
+    try {
+      await expect(page.getByRole('alert')).toContainText('Saved query access denied');
+      await expect(exportButton).toHaveAttribute('aria-busy', 'false');
+    } finally {
+      releaseCsv();
+    }
+    await expect(cell).toHaveCount(0);
+    if (operation === 'write')
+      await expect(page.getByLabel('Query name', { exact: true })).toHaveValue('keep this draft');
+    await expect(page.locator('datalist option[value="workflow_step"]')).toHaveCount(0);
+    expect(submitted).toHaveLength(1);
+    await page.getByRole('button', { name: 'Run query', exact: true }).click();
+    await expect(cell).toBeVisible();
+    expect(submitted.at(-1)).toMatchObject({
+      eventName: 'draft-event',
+      filter: { rules: [{ field: { kind: 'data', path: ['user_id'] }, value: 17 }] },
+    });
+    expect(downloads).toBe(0);
+  });
+}
+
+test('Combine source and result conditions only offer operators supported by the field type', async ({ page }) => {
+  await setupMockCombine(page);
+  await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: result() }));
+  await open(page);
+  await page.getByRole('button', { name: 'Combine events', exact: true }).click();
+  const source = page.getByRole('region', { name: 'Source 1', exact: true });
+  const resultConditions = page.getByRole('heading', { name: 'Result conditions', exact: true }).locator('..');
+  await source.getByLabel('Data path', { exact: true }).fill('flag');
+  await chooseEventOption(page, 'Data type for Source 1', 'boolean');
+  await source.getByRole('button', { name: 'Add field', exact: true }).click();
+  for (const block of [source, resultConditions])
+    await block.getByRole('button', { name: '+ Rule', exact: true }).click();
+  const common = ['equals', 'does not equal', 'is one of', 'is not one of'];
+  const presence = ['is missing', 'exists', 'is null', 'is not null'];
+  const numeric = ['greater than', 'at least', 'less than', 'at most'];
+  const text = ['contains', 'starts with', 'ends with'];
+  for (const [block, field, extra] of [
+    [source, 'flag', []],
+    [source, 'Run time (ms)', numeric],
+    [resultConditions, 'Source 1 · Time (UTC)', text],
+    [resultConditions, 'Source 1 · Match count', numeric],
+    [resultConditions, 'Source 1 · Run result', []],
+  ] as const) {
+    await block.getByRole('combobox', { name: 'Field', exact: true }).click();
+    const menu = page.locator('.workflow-event-select__menu');
+    await menu.getByText(field, { exact: true }).click();
+    const operator = block.getByRole('combobox', { name: 'Operator', exact: true });
+    await operator.click();
+    await expect(menu.locator('.workflow-event-select__option')).toHaveText([...common, ...extra, ...presence]);
+    await operator.press('Escape');
+  }
+});
+
+test('a saved-query denial after switching to Combine invalidates retained ordinary event suggestions', async ({
+  page,
+}) => {
+  await setupMockCombine(page);
+  await page.route('**/api/workflow-events/query', (r) => r.fulfill({ json: result() }));
+  let deny!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    deny = resolve;
+  });
+  await page.route('**/api/app-settings/workflow-event-queries', async (r) => {
+    if (r.request().method() === 'GET') return r.fallback();
+    await pending;
+    return r.fulfill({ status: 403, json: { error: 'Access revoked' } });
+  });
+  await open(page);
+  await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+  await page.getByLabel('Query name', { exact: true }).fill('pending save');
+  await page.getByRole('button', { name: 'Save query', exact: true }).click();
+  await page.getByRole('button', { name: 'Combine events', exact: true }).click();
+  const suggestions = page.getByRole('region', { name: 'Source 1', exact: true }).locator('datalist option');
+  try {
+    await expect(suggestions).toHaveText(['workflow_step']);
+  } finally {
+    deny();
+  }
+  await expect(suggestions).toHaveCount(0);
 });

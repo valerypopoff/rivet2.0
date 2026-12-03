@@ -135,6 +135,26 @@ to fetch results. You can update or delete a saved query; deleting it does not
 delete events. The saved date range stays fixed, so adjust it when you want a
 new period. Select **Unsaved query** to save the current form as another query.
 
+On servers that advertise **Combine events**, a third view lets you put fields
+from several events on the same row. For example, select `order_created` as the
+base source and `payment_attempt` as the second source. Choose **Fields I choose**,
+map the order ID from each source, and select a total from the order and a status
+from the payment. Use **Same workflow run** instead when the run itself is the key.
+
+**Latest recorded** shows the last matching payment. Its match count still
+includes earlier attempts. Choose **One row per match** to see each payment, or
+**Require a match** to omit orders with no payment. A source condition decides
+which events can match. A result condition filters the resulting rows.
+An empty match means no qualifying event was *recorded* in that date range.
+Payload cells use JSON notation so you can distinguish `"false"` (text) from
+`false` (a boolean). **No match** means the source had no matching event.
+**Missing** means the event matched but did not have that field.
+
+Saving a Combine query preserves its definition and dates. **Run query** reads
+the current data. **Download CSV** makes one fresh read and exports every
+matching row, including later display pages. If the server asks you to narrow
+a query, reduce the date range or choose a more specific event source.
+
 Logging failures show a node warning and `recorded: false`; they do not stop the
 workflow. Counts describe events successfully stored, so they are not a complete
 delivery audit. The switch is saved for the server and applies without a restart.

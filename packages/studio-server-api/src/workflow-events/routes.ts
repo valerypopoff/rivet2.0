@@ -1,3 +1,5 @@
+import { COMBINE_QUALIFIED } from './combine-release.js';
+import { createHttpError } from '../utils/httpError.js';
 import { Router, json } from 'express';
 import { isTrustedExecutorRequest, isTrustedProxyRequest } from '../auth.js';
 import { createServerWorkflowEventService, getWorkflowEventStore } from './runtime.js';
@@ -5,7 +7,7 @@ import { recordStudioMetrics } from '../metrics.js';
 import { readLiveWorkflowEventSettings } from './settings.js';
 
 /** Mount only behind the control-plane operator authentication boundary. */
-export function createWorkflowEventsRouter(readStore = getWorkflowEventStore) {
+export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, combineEnabled = COMBINE_QUALIFIED) {
   const router = Router();
   router.get('/capabilities', (_req, res) => {
     const settings = readLiveWorkflowEventSettings();
@@ -13,6 +15,7 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore) {
       protocol: 1,
       canRecord: settings.enabled,
       canBrowse: true,
+      ...(combineEnabled ? { canCombine: true } : {}),
       retentionDays: settings.retentionDays,
     });
   });
@@ -24,7 +27,20 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore) {
       };
       res.once('close', abort);
       Promise.resolve()
-        .then(async () => await readStore()[operation](req.body, controller.signal))
+        .then(async () => {
+          const combine = req.body?.mode === 'combine';
+          if (combine && !combineEnabled) throw createHttpError(400, 'Combine events is unavailable on this server.');
+          const store = readStore();
+          const verifyAvailable = () => {
+            if (readStore() !== store) throw createHttpError(503, 'Workflow event storage changed.');
+          };
+          if (combine) {
+            return operation === 'query'
+              ? store.combine(req.body, controller.signal, verifyAvailable)
+              : store.combineFields(req.body, controller.signal, verifyAvailable);
+          }
+          return store[operation](req.body, controller.signal, verifyAvailable);
+        })
         .then((data) => {
           recordStudioMetrics((m) => m.recordWorkflowEventQuery(controller.signal.aborted ? 'cancelled' : 'completed'));
           if (!controller.signal.aborted) res.set('Cache-Control', 'no-store').json(data);

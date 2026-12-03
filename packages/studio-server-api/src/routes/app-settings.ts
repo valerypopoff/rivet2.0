@@ -77,6 +77,7 @@ import {
 export { readNodeExecutorProxySettings, writeNodeExecutorProxySettings } from '../node-executor-proxy-settings.js';
 export { readRunRecordingsSettings, writeRunRecordingsSettings } from './workflows/recordings-config.js';
 
+import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events/combine-settings.js';
 export const appSettingsRouter = Router();
 appSettingsRouter.get('/server-ui-session', (req, res) => {
   const mode = getServerUiAuthMode();
@@ -120,16 +121,19 @@ function sendSettingsResponse(res: Response, repository: SettingsRepositoryHandl
   res.json(settings);
 }
 
-function registerSettingsResource(options: {
-  path: string;
-  repository: SettingsRepositoryHandle;
-  read: SettingsReader;
-  write: SettingsWriter;
-  normalizeDraft?: (draft: unknown) => unknown;
-  afterWrite?: () => Promise<void>;
-  maxBytes?: number;
-}): void {
-  appSettingsRouter.get(options.path, async (_req, res, next) => {
+function registerSettingsResource(
+  options: {
+    path: string;
+    repository: SettingsRepositoryHandle;
+    read: SettingsReader;
+    write: SettingsWriter;
+    normalizeDraft?: (draft: unknown) => unknown;
+    afterWrite?: () => Promise<void>;
+    maxBytes?: number;
+  },
+  router = appSettingsRouter,
+): void {
+  router.get(options.path, async (_req, res, next) => {
     try {
       sendSettingsResponse(res, options.repository, await options.read());
     } catch (error) {
@@ -145,8 +149,28 @@ function registerSettingsResource(options: {
   });
 
   const body = options.maxBytes ? createJsonBodyParser(() => options.maxBytes!) : jsonBody;
-  appSettingsRouter.put(options.path, body, writeHandler);
-  appSettingsRouter.patch(options.path, body, writeHandler);
+  router.put(options.path, body, writeHandler);
+  router.patch(options.path, body, writeHandler);
+}
+
+export function createCombineSettingsRouter() {
+  const router = Router();
+  const repo = getSavedCombineRepository();
+  registerSettingsResource(
+    {
+      path: '/workflow-event-combinations',
+      repository: repo,
+      read: async () => (await repo.read()).value,
+      write: async (draft, revision) => {
+        if (!revision) throw createHttpError(428, 'Reload saved queries before saving.');
+        const value = parseSavedCombine(draft);
+        return (await repo.update(() => value, revision)).value;
+      },
+      maxBytes: 256 * 1024,
+    },
+    router,
+  );
+  return router;
 }
 
 registerSettingsResource({

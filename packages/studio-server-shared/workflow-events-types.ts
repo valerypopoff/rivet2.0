@@ -84,7 +84,13 @@ export type WorkflowEventQueryResult = {
   truncated: boolean;
   excludedCount?: string;
 };
-export type WorkflowEventCapabilities = { protocol: 1; canRecord: boolean; canBrowse: boolean; retentionDays: number };
+export type WorkflowEventCapabilities = {
+  protocol: 1;
+  canRecord: boolean;
+  canBrowse: boolean;
+  canCombine?: boolean;
+  retentionDays: number;
+};
 export type WorkflowEventFields = {
   sampled: true;
   fields: Array<{ field: WorkflowEventField; types: string[] }>;
@@ -108,3 +114,15 @@ export type SavedWorkflowEventQuery = {
   };
 };
 export type SavedWorkflowEventQueries = { queries: SavedWorkflowEventQuery[] };
+
+export function outcomeFilter(filter: WorkflowEventFilter | undefined): boolean {
+  return !!filter && ('rules' in filter ? filter.rules.some(outcomeFilter) : isWorkflowEventRunField(filter.field));
+}
+export function needsOutcomeView(query: WorkflowEventQuery): boolean {
+  return (
+    !!query.includeRunMetadata ||
+    outcomeFilter(query.filter) ||
+    !!query.groupBy?.some(isWorkflowEventRunField) ||
+    !!(query.distinctField && isWorkflowEventRunField(query.distinctField))
+  );
+}
