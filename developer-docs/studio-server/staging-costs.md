@@ -83,3 +83,30 @@ evidence. Production requests, limits, scaling and storage are outside this prof
 Small workload requests do not remove the cluster-management fee, Gateway/load
 balancer, NAT, public-address or evidence-storage charges. Describe estimates as
 list-price estimates with explicit region/credits, not verified invoice savings.
+
+## Staging nodes on demand
+
+On December 3, 2026, `rivet-staging` in `wartime-storyteller/europe-central2`
+switched its Autopilot general-purpose profile from the default (`NONE`) to
+`NO_PERFORMANCE`. This disables proactive node provisioning and keeps
+on-demand autoscaling enabled. The staging cluster and its retained application
+stay online. This is a staging cluster setting. Production's cluster profile,
+resource requests, and the regional 100-vCPU quota were unchanged.
+
+With the staging application absent, the 15 minutes before the update had nine
+distinct staging VM insert requests and eleven deletes. The 15 minutes after
+the update completed had no inserts and one delete. Shared regional CPU
+allocation ranged from 74–98 before and 58–62 afterward. Four staging
+foundation Pods and six production Rivet Pods remained ready in the sampled
+checks. The shared counter also includes other applications. These numbers do
+not establish a billing reduction or the idle footprint of retained staging.
+
+In the [first qualification on this profile](https://github.com/valerypopoff/rivet2.0/actions/runs/47083598422),
+the staging actor was ready 157 seconds after the first scale-up decision.
+All five replacement execution Pods became ready within 4 minutes 58 seconds
+of creation. Regional allocation briefly reached 100/100, and Google denied
+sixteen distinct staging VM insertions before placement completed. The normal
+handoff and cleanup passed. Future runs still need a fresh quota check and the
+full scheduling, continuity, and settlement checks. If cold provisioning
+becomes a recurring blocker, compare staging-only node requests and time to
+readiness before considering a return to the previous profile.

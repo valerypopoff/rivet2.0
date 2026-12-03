@@ -100,3 +100,19 @@ The corrected check passed against a fresh read of 82/100 regional CPUs and 1,91
 **Recovery evidence, December 2 UTC.** The failed staging namespace contained three fixture projects. Its PostgreSQL dump restored on PostgreSQL 16.8 at schema 25 with 3,166 recordings. MinIO restored 3,269 object versions and all 3,172 objects required by the restored database. The legacy recovery volume contained two files. The restricted recovery key decrypted all 13 settings. A fresh check found zero accepted execution work. These receipts establish recoverability before fixture removal. Develop Build `46996516093` separately found one incorrectly formatted assertion in the workflow checker. Run the repository’s `prettier:check` as well as the behavioral workflow check for edits to that file. [Build](https://github.com/valerypopoff/rivet2.0/actions/runs/46996516093)
 
 **Completion requires** a successful qualified publication, passing production preflight and a verified guarded production deployment of the very same digest. The historical green build, successful migration initialization, clean actor shutdown and this review each establish only their own result.
+
+**Completed December 3, 2026.** [Staging qualification and cleanup](https://github.com/valerypopoff/rivet2.0/actions/runs/47083598422),
+[production preflight](https://github.com/valerypopoff/rivet2.0/actions/runs/47090198476),
+and the [guarded production rollout](https://github.com/valerypopoff/rivet2.0/actions/runs/47090977484)
+passed with the regional quota unchanged at 100 vCPUs. Preflight made no
+workload changes. The installed manifest matched the qualified digest
+`sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`.
+At 11:25 UTC, Helm revision 103 was deployed, PostgreSQL had migrated from
+schema 23 to 25, and all six production Pods were ready on the qualified
+images. Both execution replicas still enforced 16 concurrent runs. The
+original eleven settings retained their revisions. The two new Workflow
+events settings were initialized at revision one. The temporary build
+predecessor pin was removed and its absence verified.
+
+See [staging nodes on demand](staging-costs.md#staging-nodes-on-demand) for
+the idle comparison, cold provisioning times and observed quota denials.
