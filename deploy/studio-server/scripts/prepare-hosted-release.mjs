@@ -99,7 +99,7 @@ async function preparationFailure(error, phase) {
   }
   const wrapped = new Error(
     primary instanceof RegionalHeadroomError
-      ? `Hosted staging regional quota is insufficient: ${primary.message}.`
+      ? `Initial staging provisioning has insufficient regional quota: ${primary.message}.`
       : `Hosted release preparation failed at ${phase.name} (${detail.code}); inspect private setup evidence.`,
     { cause: failures.length === 1 ? error : new AggregateError(failures, 'Setup and diagnostic persistence failed') },
   );
@@ -297,7 +297,8 @@ async function prepareHostedReleaseWork(
         mode: 0o600,
         flag: 'wx',
       });
-      if (receipt.quotas.some((entry) => entry.shortfall)) throw new RegionalHeadroomError(receipt.quotas);
+      if (receipt.initialProvisioning.quotas.some((entry) => entry.shortfall))
+        throw new RegionalHeadroomError(receipt.initialProvisioning.quotas);
     }
     phase.name = 'package';
     const cloud = cloudEvidence({ bucket: configuration.evidenceBucket, prefix: 'qualification' });

@@ -138,7 +138,9 @@ not install credentials, provision shared infrastructure or enable itself. It is
 main-only and dispatch-only and fails when
 `RIVET_AUTOMATED_QUALIFICATION_ENABLED` is not exactly `true`.
 
-On shared-project staging, the coordinator verifies regional CPU and disk quota before taking the setup lock or updating the janitor. **Release Rivet** also supports a standalone hosted quota read with `staging_quota_only=true`, `deploy_production=false` and empty release selectors. The read works with staging admission closed and produces no qualification certificate. The [regional headroom procedure](release-reliability-plan-2026-12-03.md) explains the protected placement review and how to check the coordinator’s access.
+On shared-project staging, the coordinator reads regional CPU and disk quota before taking the setup lock or updating the janitor. The initial admission allowance covers one potential actor node and the application data claims. The separate planning upper bound includes permitted staging execution overlap and replacements. A deficit in that upper bound does not reject an otherwise admissible start or establish the quota increase actually needed. The real provider must still schedule and pass the complete qualification within its existing deadlines, or fail and settle through the existing cleanup path. Currently allocated production resources are included in the live regional usage. Hypothetical future production expansion is outside this staging admission check.
+
+**Release Rivet** also supports a standalone hosted quota read with `staging_quota_only=true`, `deploy_production=false` and empty release selectors. The read works with staging admission closed and produces no qualification certificate. The [regional headroom procedure](release-reliability-plan-2026-12-03.md) explains the protected placement review and how to check the coordinator’s access.
 
 Normal qualification publication consumes the successful staging packet
 `qualification-result-<current run>-<current attempt>` as an artifact. JSON job

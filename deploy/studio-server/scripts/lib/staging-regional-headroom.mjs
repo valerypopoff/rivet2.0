@@ -58,7 +58,6 @@ export function regionalHeadroom({
     stagingServices: 1 + (production.proxyMinimum ?? 2),
     actor: 1,
     replacement: replacementHosts,
-    productionExecution: policy.maxReplicas,
   };
   const credits = new Set();
   const demand = { CPUS: 0, SSD_TOTAL_GB: dataClaimsGiB };
@@ -79,15 +78,19 @@ export function regionalHeadroom({
     );
     const age = now - Date.parse(review.observedAt);
     assert.ok(age >= 0 && age <= reviewLifetimeMs, 'Quota placement review is stale');
+    // Older operator reviews included hypothetical production expansion.
+    // Retain their readability without using that field as a staging credit.
     assert.deepEqual(
-      Object.keys(review.groups).sort(),
+      Object.keys(review.groups)
+        .filter((name) => name !== 'productionExecution')
+        .sort(),
       Object.keys(counts).sort(),
       'Quota placement review is incomplete',
     );
   }
   const hosts = {};
   for (const [group, maximum] of Object.entries(counts)) {
-    const eligible = new Map(group === 'productionExecution' ? shapes.production : shapes.staging);
+    const eligible = new Map(shapes.staging);
     if (group === 'replacement') {
       for (const [name, size] of shapes.production) {
         eligible.set(name, { ...size, disk: Math.max(eligible.get(name)?.disk ?? 0, size.disk) });
@@ -127,23 +130,36 @@ export function regionalHeadroom({
     );
     demand.SSD_TOTAL_GB -= review.ownedClaimsGiB;
   }
-  const quotas = Object.entries(demand).map(([metric, additional]) => {
-    const rows = region.quotas?.filter((row) => row.metric === metric);
-    assert.equal(rows?.length, 1, 'Missing or duplicate regional quota counter: ' + metric);
-    const { usage, limit } = rows[0];
-    assert.ok(
-      Number.isFinite(usage) && usage >= 0 && Number.isFinite(limit) && limit >= 0,
-      'Invalid regional quota counter',
-    );
-    return { metric, usage, limit, additional, shortfall: Math.max(0, usage + additional - limit) };
-  });
+  const inspectDemand = (amounts) =>
+    Object.entries(amounts).map(([metric, additional]) => {
+      const rows = region.quotas?.filter((row) => row.metric === metric);
+      assert.equal(rows?.length, 1, 'Missing or duplicate regional quota counter: ' + metric);
+      const { usage, limit } = rows[0];
+      assert.ok(
+        Number.isFinite(usage) && usage >= 0 && Number.isFinite(limit) && limit >= 0,
+        'Invalid regional quota counter',
+      );
+      return { metric, usage, limit, additional, shortfall: Math.max(0, usage + additional - limit) };
+    });
+  // The whole permitted overlap is a planning ceiling. It is not the amount
+  // allocated by every rollout, and it must not prevent trying the ordinary
+  // bounded provider qualification. Provider scheduling and its deadlines
+  // still decide whether that particular operation can complete.
+  const actorShapes = [...shapes.staging.values()];
+  const initialDemand = {
+    SSD_TOTAL_GB: dataClaimsGiB + Math.max(...actorShapes.map((shape) => shape.disk)),
+  };
+  for (const { metric, cpu } of actorShapes) {
+    initialDemand[metric] = Math.max(initialDemand[metric] ?? 0, cpu);
+  }
+  if (review?.ownedClaimsGiB !== undefined) initialDemand.SSD_TOTAL_GB -= review.ownedClaimsGiB;
   return {
     projectId,
     region: settings.region,
     observedAt: new Date(now).toISOString(),
     reviewedPlacements: Boolean(review),
-    hosts,
-    quotas,
+    planningUpperBound: { hosts, quotas: inspectDemand(demand) },
+    initialProvisioning: { quotas: inspectDemand(initialDemand) },
   };
 }
 
