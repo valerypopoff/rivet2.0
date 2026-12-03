@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 
 /** Read-only health shared by hosted preparation and operation admission. A
  * started Pod alone does not prove the new cleanup program has run. */
@@ -34,13 +33,17 @@ export async function waitForStagingJanitor(
   read,
   settings,
   driverDigest,
-  { timeoutMs = 60000, intervalMs = 1000, now = Date.now } = {},
+  { timeoutMs = 60000, intervalMs = 1000, now = Date.now, monotonic } = {},
 ) {
-  const deadline = now() + timeoutMs;
-  while (now() < deadline) {
-    const health = await observeStagingJanitor(read, settings, driverDigest, now);
-    if (health) return health;
-    await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
-  }
-  assert.fail('Independent janitor is not freshly healthy for this exact driver');
+  return pollStagingReadiness(
+    (remaining) =>
+      observeStagingJanitor((resource, name) => read(resource, name, remaining()), settings, driverDigest, now),
+    {
+      timeoutMs,
+      intervalMs,
+      now,
+      monotonic,
+      timeoutMessage: 'Independent janitor is not freshly healthy for this exact driver',
+    },
+  );
 }

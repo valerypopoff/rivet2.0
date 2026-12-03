@@ -12,6 +12,7 @@ import { assertStagingRecord, stagingRecordPath } from './reusable-staging-state
 import { describeProviderPhaseReceipt } from './provider-phase-receipt.mjs';
 import { observeProviderProgress } from './provider-progress.mjs';
 import { operationToolingSource } from './release-tooling.mjs';
+import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 class ProviderPhaseFailed extends Error {
@@ -23,13 +24,7 @@ class ProviderPhaseFailed extends Error {
 const ready = (pod) =>
   !pod.metadata.deletionTimestamp && pod.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True');
 export async function waitForStagingActor(label, check, timeoutMs = 600000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const result = await check();
-    if (result) return result;
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
-  throw Error(`Timed out waiting for ${label}`);
+  return pollStagingReadiness(check, { timeoutMs, intervalMs: 2000, timeoutMessage: `Timed out waiting for ${label}` });
 }
 
 /** The coordinator uses refreshable, main-workflow-only Google credentials.
@@ -43,7 +38,7 @@ export function coordinatorKubernetes(
     execFileSync(
       process.env.RIVET_K8S_KUBECTL_BIN || 'kubectl',
       ['--kubeconfig', kubeconfig, '--context', settings.context, 'config', 'view', '--minify', '--raw', '-o', 'json'],
-      { encoding: 'utf8', stdio: 'pipe', windowsHide: true },
+      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 30000 },
     ),
   );
   assert.equal(new URL(config.clusters[0].cluster.server).origin, new URL(settings.clusterServer).origin);
@@ -216,8 +211,10 @@ export async function prepareStagingActor(
     mode: 0o600,
   });
   await persist();
-  const pod = await wait('exact staging actor Ready', async () => {
-    const pods = await api.json(
+  const observationApi = (remaining) =>
+    remaining && api.withTimeout ? api.withTimeout(Math.min(30000, remaining())) : api;
+  const pod = await wait('exact staging actor Ready', async (remaining) => {
+    const pods = await observationApi(remaining).json(
       'GET',
       `/api/v1/namespaces/${settings.runnerNamespace}/pods?labelSelector=${encodeURIComponent(`job-name=${operation.operationId}`)}`,
     );
@@ -631,7 +628,7 @@ export async function prepareStagingActor(
             propagationPolicy: 'Foreground',
             preconditions: { uid: job.metadata.uid },
           });
-          await wait('actor removal', async () => !(await api.json('GET', actorPath)));
+          await wait('actor removal', async (remaining) => !(await observationApi(remaining).json('GET', actorPath)));
         } catch (error) {
           if (failure) throw new AggregateError([failure, error], 'Actor diagnostics and removal both failed');
           throw error;

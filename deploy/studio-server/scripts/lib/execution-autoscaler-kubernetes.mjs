@@ -75,8 +75,13 @@ export function createKubernetesTransport({
     (base.protocol !== 'https:' && !(allowLoopbackHttp && base.protocol === 'http:' && base.hostname === '127.0.0.1'))
   )
     throw new Error('Kubernetes transport requires a trusted HTTPS origin.');
-  const credentials = () => ({
-    headers: { authorization: `Bearer ${token()}` },
+  const remaining = (deadline) => {
+    const ms = Math.ceil(deadline - performance.now());
+    if (ms <= 0) throw new Error('Kubernetes request deadline exceeded before dispatch.');
+    return ms;
+  };
+  const credentials = (deadline) => ({
+    headers: { authorization: `Bearer ${token(remaining(deadline))}` },
     ...(base.protocol === 'https:' ? { ca: ca(), rejectUnauthorized: true } : {}),
   });
   return {
@@ -84,20 +89,25 @@ export function createKubernetesTransport({
       const deadline = performance.now() + timeoutMs;
       const requestOnce = () =>
         new Promise((resolve, reject) => {
-          const auth = credentials();
+          const auth = credentials(deadline);
           const payload = body === undefined ? undefined : JSON.stringify(body);
-          const request = (base.protocol === 'https:' ? https : http).request(
-            new URL(path, base),
-            {
-              ...auth,
-              method,
-              headers: {
-                ...auth.headers,
-                accept: 'application/json',
-                'content-type': contentType,
-                ...(payload === undefined ? {} : { 'content-length': Buffer.byteLength(payload) }),
-              },
+          const url = new URL(path, base);
+          const options = {
+            ...auth,
+            method,
+            headers: {
+              ...auth.headers,
+              accept: 'application/json',
+              'content-type': contentType,
+              ...(payload === undefined ? {} : { 'content-length': Buffer.byteLength(payload) }),
             },
+          };
+          // Credentials and payload preparation are synchronous. An elapsed
+          // timer cannot interrupt them; never hand a late mutation to HTTP.
+          remaining(deadline);
+          const request = (base.protocol === 'https:' ? https : http).request(
+            url,
+            options,
             (response) => {
               const chunks = [];
               let bytes = 0;
@@ -129,7 +139,6 @@ export function createKubernetesTransport({
         });
       for (let attempt = 0; ; attempt++) {
         try {
-          if (performance.now() >= deadline) throw new Error('Kubernetes request deadline exceeded.');
           return await requestOnce();
         } catch (error) {
           if (method !== 'GET' || !(error instanceof KubernetesResponseError) || error.status !== 429 || attempt >= 2)
@@ -157,6 +166,7 @@ export function createKubernetesTransport({
         throw new Error('Kubernetes diagnostic sink is invalid.');
       if (!Number.isSafeInteger(keepAliveMs) || keepAliveMs < 1)
         throw new Error('Kubernetes exec keepalive interval is invalid.');
+      const deadline = performance.now() + timeoutMs;
       return new Promise((resolve, reject) => {
         const url = new URL(path, base);
         url.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -166,12 +176,14 @@ export function createKubernetesTransport({
         url.searchParams.set('stderr', 'true');
         if (stdin !== undefined) url.searchParams.set('stdin', 'true');
         const WebSocket = WebSocketClass ?? createRequire(import.meta.url)('ws');
+        const auth = credentials(deadline);
+        if (signal?.aborted) throw new Error('Kubernetes exec aborted before dispatch.');
         const socket = new WebSocket(
           url,
           stdin === undefined ? ['v5.channel.k8s.io', 'v4.channel.k8s.io'] : ['v5.channel.k8s.io'],
           {
-            ...credentials(),
-            handshakeTimeout: timeoutMs,
+            ...auth,
+            handshakeTimeout: remaining(deadline),
             maxPayload: 1024 * 1024,
           },
         );
@@ -197,7 +209,7 @@ export function createKubernetesTransport({
         const timer = setTimeout(
           () =>
             finish(new KubernetesExecOutcomeUnknown('Kubernetes exec deadline exceeded; command outcome is unknown.')),
-          timeoutMs,
+          Math.max(1, deadline - performance.now()),
         );
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) {

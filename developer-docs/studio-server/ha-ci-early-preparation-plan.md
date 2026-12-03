@@ -215,6 +215,11 @@ The helper must:
    identity mismatches. Once producers finish, allow at most 60 seconds within
    the remaining opportunity for artifact metadata visibility. A confirmed
    missing artifact after that grace is an error, not an older-attempt fallback.
+   A complete listing must arrive before the cutoff to pin the artifact.
+   If pagination remains inconclusive, defer without starting another page.
+   UTC and elapsed time both bound polling and ZIP visibility so a backward
+   clock adjustment cannot extend either. The final identity read keeps its
+   existing allowance after a timely ZIP response.
 5. Locate exactly one unexpired, nonempty artifact named
    `studio-server-candidate-release-manifest-<run-id>-<attempt>` in that run.
    Verify its repository/run/SHA/ref ownership and pin its immutable artifact ID.

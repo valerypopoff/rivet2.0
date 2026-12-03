@@ -266,3 +266,55 @@ test('transport retains status/request ID for non-JSON errors and never retries 
   assert.ok(!JSON.stringify(result.diagnostics).includes('private upstream'));
   await assert.rejects(api('GET', '../../../other/repo'), /escaped/);
 });
+
+test('cancelling a stalled credential or response read settles without a later or repeated send', async () => {
+  for (const stage of ['credential', 'body']) {
+    const stop = new AbortController();
+    const stalled = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    let sends = 0;
+    const pause = () => {
+      started.resolve();
+      return stalled.promise;
+    };
+    const api = createQualificationGithubApi({
+      repository: 'example/repo',
+      token: stage === 'credential' ? pause : () => 'test',
+      fetch: async () => {
+        sends++;
+        return { text: pause };
+      },
+    });
+    const sending = api('POST', 'actions/workflows/release.yml/dispatches', {}, { signal: stop.signal });
+    await started.promise;
+    stop.abort(new Error('operation cancelled'));
+    await assert.rejects(sending, /operation cancelled/);
+    stalled.resolve('late value');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(sends, stage === 'credential' ? 0 : 1);
+  }
+});
+
+test('an enabling PATCH cannot escape a deadline reached in credentials or in command intent persistence', async () => {
+  for (const stage of ['credential', 'intent']) {
+    const f = fixture({ attempts: 2 });
+    const expire = () => f.sleep(60000);
+    const transport = createQualificationGithubApi({
+      repository: 'example/repo',
+      token: async () => {
+        if (stage === 'credential') await expire();
+        return 'test';
+      },
+      fetch: () => assert.fail('An expired PATCH was sent'),
+    });
+    const api = (method, ...args) => (method === 'PATCH' ? transport(method, ...args) : f.api(method, ...args));
+    const persist = async (name, value) => {
+      await f.persist(name, value);
+      if (stage === 'intent' && name.endsWith('-COMMAND-INTENT.private.json')) await expire();
+    };
+    await assert.rejects(setAdmission({ ...f, api, persist }), /Admission recovery expired/);
+    assert.ok(f.records.has('ADMISSION-ENABLE-0-COMMAND-INTENT.private.json'));
+    assert.ok(!f.records.has('ADMISSION-ENABLE-0-ACK.private.json'));
+    assert.equal(f.writes.length, 0);
+  }
+});

@@ -7,14 +7,15 @@ import { execFileSync } from 'node:child_process';
 
 let cachedToken,
   tokenAt = 0;
-export function deploymentGoogleToken() {
+export function deploymentGoogleToken(remainingMs = 30000) {
+  assert.ok(Number.isSafeInteger(remainingMs) && remainingMs > 0, 'Cloud credential deadline expired');
   if (!cachedToken || Date.now() - tokenAt > 240000) {
     try {
       cachedToken = execFileSync(process.env.RIVET_GCLOUD_BIN || 'gcloud', ['auth', 'print-access-token'], {
         encoding: 'utf8',
         stdio: 'pipe',
         windowsHide: true,
-        timeout: 30000,
+        timeout: Math.min(30000, remainingMs),
       }).trim();
       assert.ok(cachedToken);
       tokenAt = Date.now();

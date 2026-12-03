@@ -59,6 +59,9 @@ const suites = [
   'scripts/ci/ha-candidate-admission.test.mjs',
   'scripts/ci/qualification-build-cache.test.mjs',
   'scripts/ci/qualification-admission.test.mjs',
+  'scripts/ci/qualification-capacity-wait.test.mjs',
+  'scripts/ci/qualification-capacity-adapter.test.mjs',
+  'scripts/ci/qualification-owned-read.test.mjs',
   'scripts/ci/qualification-operator.test.mjs',
 ];
 for (const args of [

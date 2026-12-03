@@ -32,12 +32,12 @@ import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { assertToolingRun, toolingPublicationIdentity, applicationInputDigest } from './lib/release-tooling.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const runCommand = (bin, args, env = process.env) =>
+const runCommand = (bin, args, env = process.env, timeoutMs = 600000) =>
   execFileSync(bin, args, {
     encoding: 'utf8',
     stdio: 'pipe',
     windowsHide: true,
-    timeout: 600000,
+    timeout: timeoutMs,
     maxBuffer: 4 * 1024 * 1024, // Match the existing Kubernetes inventory transport bound.
     env,
   }).trim();
@@ -434,7 +434,11 @@ async function prepareHostedReleaseWork(
       '--timeout=10m',
     ]);
     phase.name = 'janitor-health';
-    await waitForStagingJanitor(read, s, packaged.driverDigest);
+    await waitForStagingJanitor(
+      (resource, name, ms) => read(resource, name, s.controlNamespace, undefined, ms),
+      s,
+      packaged.driverDigest,
+    );
   } else {
     phase.name = 'production-installation';
     assert.match(configuration.installationUri, /^gs:\/\/[a-z0-9.-]+\/[a-zA-Z0-9/_-]+\.json#[1-9][0-9]*$/);

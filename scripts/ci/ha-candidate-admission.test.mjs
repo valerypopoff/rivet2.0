@@ -265,6 +265,45 @@ test('pagination, artifact visibility and bounded download 404s retain exact ide
   );
 });
 
+test('an artifact first observed at the metadata cutoff cannot be pinned', async () => {
+  const f = fixture();
+  f.state.respond = (url) => {
+    if (url.pathname.endsWith('/artifacts')) f.advance(60_000);
+  };
+  await assert.rejects(f.execute(), /HA candidate artifact metadata arrived too late/);
+  assert.ok(!f.state.calls.some((p) => p.endsWith('/zip')));
+
+  // An incomplete last page is not proof of a missing artifact. Stop without
+  // reading another page or guessing its identity after the same cutoff.
+  const paged = fixture();
+  paged.state.respond = (url) => {
+    if (!url.pathname.endsWith('/artifacts')) return;
+    paged.advance(60_000);
+    return Response.json({ total_count: 101, artifacts: Array.from({ length: 100 }, (_, i) => ({ id: i + 1 })) });
+  };
+  assert.equal((await paged.execute()).outcome, 'deferred');
+  assert.equal(paged.state.calls.filter((p) => p.endsWith('/artifacts')).length, 1);
+  assert.ok(!paged.state.calls.some((p) => p.endsWith('/zip')));
+});
+
+test('a backwards clock step cannot extend preparation or ZIP visibility', async () => {
+  for (const stage of ['prepare', 'zip']) {
+    const f = fixture();
+    let elapsed = 0;
+    f.options.monotonic = () => elapsed;
+    f.state.respond = (url) => {
+      if (url.pathname.endsWith(stage === 'prepare' ? '/jobs' : '/zip')) {
+        elapsed += stage === 'prepare' ? 100_000 : 60_000;
+        f.advance(-5_000);
+      }
+    };
+    if (stage === 'prepare') {
+      assert.equal((await f.execute()).outcome, 'deferred');
+      assert.ok(!f.state.calls.some((p) => p.endsWith('/zip')));
+    } else await assert.rejects(f.execute(), /HA artifact download deadline exceeded/);
+  }
+});
+
 test('post-admission failures never defer or replace the pinned artifact', async () => {
   for (const status of [403, 404, 500]) {
     const f = fixture((s) => {

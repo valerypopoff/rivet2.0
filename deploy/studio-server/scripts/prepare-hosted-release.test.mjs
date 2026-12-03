@@ -792,10 +792,23 @@ test('verified old operations do not block a new worker and startup waits for it
 
 test('janitor health polling has a deadline and never retries denied reads', async () => {
   const settings = { clusterUid: 'cluster' };
+  let elapsed = 0;
+  const budgets = [];
   await assert.rejects(
-    waitForStagingJanitor(async () => null, settings, 'driver', { timeoutMs: 10, intervalMs: 1 }),
+    waitForStagingJanitor(
+      async (_resource, _name, remaining) => {
+        budgets.push(remaining);
+        assert.ok(budgets.length <= 2, 'No third read is allowed');
+        elapsed += 30_000;
+        return null;
+      },
+      settings,
+      'driver',
+      { intervalMs: 1, now: () => elapsed, monotonic: () => elapsed },
+    ),
     /not freshly healthy/,
   );
+  assert.deepEqual(budgets, [60_000, 30_000]);
   let reads = 0;
   await assert.rejects(
     waitForStagingJanitor(
@@ -838,6 +851,47 @@ test('janitor health polling has a deadline and never retries denied reads', asy
     undefined,
     'Health that expires during the Pod read cannot admit an operation',
   );
+});
+
+test('a fresh janitor observation cannot pass at the elapsed deadline, including after a clock correction', async () => {
+  let elapsed = 0;
+  const budgets = [];
+  const read = setupKubernetes(
+    { context: 'staging', controlNamespace: 'control' },
+    '/kubeconfig',
+    (_bin, args, _env, ms) => {
+      budgets.push(ms);
+      if (args.includes('configmaps')) {
+        elapsed = 59_000;
+        return JSON.stringify({
+          data: {
+            health: JSON.stringify({
+              clusterUid: 'cluster',
+              driverDigest: 'driver',
+              observedAt: 1000,
+              podName: 'janitor',
+              podUid: 'uid',
+            }),
+          },
+        });
+      }
+      elapsed = 60_000;
+      return JSON.stringify({
+        metadata: { uid: 'uid' },
+        status: { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }] },
+      });
+    },
+  );
+  await assert.rejects(
+    waitForStagingJanitor(
+      (resource, name, ms) => read(resource, name, undefined, undefined, ms),
+      { clusterUid: 'cluster' },
+      'driver',
+      { now: () => (elapsed === 0 ? 60_000 : 1000), monotonic: () => elapsed },
+    ),
+    /not freshly healthy/,
+  );
+  assert.deepEqual(budgets, [60_000, 1000]);
 });
 
 for (const profile of [

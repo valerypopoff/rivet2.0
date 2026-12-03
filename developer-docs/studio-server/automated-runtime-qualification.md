@@ -163,6 +163,71 @@ installation values and operation approvals stay outside the repository. These
 helpers are independent of application images. Local changes and tests neither
 reopen a closed campaign nor authorize another cloud operation.
 
+The installed shared-region operator selects the [bounded capacity wait before
+staging qualification](staging-capacity-wait-plan.md) by default for new
+releases. Committing or merging the code does not start the wait. It runs on the
+operator host during `execute`, before either admission flag opens or GitHub
+receives a dispatch. Ordinary push CI and direct workflow dispatches do not
+enter this wait.
+
+For the first release containing this change, select a successful **Build
+Images** run from `main` that contains the change. The API image packages the
+[Kubernetes client used by the autoscaler](../../deploy/studio-server/scripts/lib/execution-autoscaler-kubernetes.mjs).
+The [release compatibility check](../../deploy/studio-server/scripts/lib/release-tooling.mjs)
+therefore requires a fresh application build for this change.
+
+On first use, complete the installation review below before running
+`qualification.mjs prepare`. Preparation requires a passing installation
+qualification and an independent approval that already includes `capacityWait`
+in its digest. Missing either stops preparation without creating a scope.
+Existing frozen approvals and their recovery paths remain unchanged.
+The private adapter must supply fresh, read-only observations.
+Use `approvedAt` in UTC. Optional `minimumFree` values are floors for named
+initial-provisioning metrics. Set `consecutive: 3` only if this particular
+approval requires three readings. An ordinary healthy start needs no sleep.
+
+The hard start window lasts at most ten minutes from approval, including final
+preflight and sending the dispatch. Polling ends 90 seconds earlier. Each
+quota read has at most 15 seconds, including credentials and helper shutdown.
+A backward clock adjustment cannot extend a read or an approval. A
+`not-started` result stops the release. A spent wait receipt cannot authorize
+another attempt. If activation or dispatch might already have occurred, use
+the existing recovery procedure below. Never use the wait as evidence that
+capacity is reserved or that an uncertain write failed. Direct dispatches
+still run the independent hosted quota check. Cleanup retains its own deadline.
+On a successful start, the existing operator intent records the actual local
+polling time, the sample count including the final recheck, and the final quota
+figures. Compare this time separately from GitHub queue and runner time.
+
+For first adoption, use a clean checkout containing the reviewed operator and
+a new private operation directory for the approved successor. Bind the packet
+to that release's application and tooling runs, the currently deployed
+predecessor, and its actual campaign and ownership evidence. Keep the previous
+release's packet and receipts unchanged. Run the installation's read-only
+`review-capacity` command for the successor while admission is closed. It
+does not prepare the activation scope. Keep the passing implementation and
+installation qualification separate from each release approval. A subsequent
+approval on unchanged qualified tooling and targets can start its bounded
+wait during a shortage. A changed installation or missing qualification
+requires a fresh review. Every release still needs its own immutable approval,
+fresh preflight and hosted gate. The installed preflight verifies the full
+approved scope digest before and after its reads. A change to the scope or
+the qualified installation during the wait stops activation. The review's
+90-second limit includes helper shutdown. The host must confirm settlement
+within the approval deadline before it reports a passing preflight.
+
+The operator sends at most one dispatch within its recorded 60-second run
+identification window. If its journal or credentials take too long, it cannot
+send late. If GitHub may have received the request, use the original receipt
+to identify the exact run under the cleanup deadline. If the run cannot be
+identified, preserve the receipts and report it as unresolved.
+
+The installed production operator applies its own 60-second dispatch window at
+the network send, after writing the intent and obtaining credentials. Production
+observation is also bounded by the original intent's 100-minute cutoff. A late
+read cannot establish completion. An uncertain send still requires observation
+of the original run. The staging wait never authorizes production.
+
 For an uncertain flag PATCH, read back both flags and protected limits before
 considering another write. An owned write observed at its intended value can
 complete without another PATCH, including after a lost acknowledgement or process
@@ -173,8 +238,10 @@ provide a fresh ownership guard before writes and reconciliation.
 
 One PATCH per flag is the default. A separately authorized operation may explicitly
 include `admissionRecovery: { maxAttempts: 2, deadline: "<UTC setup deadline>" }` in
-its frozen scope. The deadline cannot exceed the approved latest test start;
-at most three total PATCH attempts per flag are supported. Only transient API or
+its frozen scope. The deadline cannot exceed the approved latest test start.
+The same earlier deadline bounds the capacity wait, preflight and opening the
+flags. Dispatch and cleanup keep their own deadlines. At most three total
+PATCH attempts per flag are supported. Only transient API or
 transport failures are eligible. Retries use bounded readback and backoff, respect
 `Retry-After`/primary rate-limit reset, and stop if the required delay exceeds
 30 seconds or the remaining window. Receipts preserve attempt counts on resume;

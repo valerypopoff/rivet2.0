@@ -5,7 +5,7 @@ import { stagingOwner } from './reusable-staging-state.mjs';
 import { observeStagingJanitor } from './staging-janitor-health.mjs';
 
 export function setupKubernetes(settings, kubeconfig, run) {
-  return (resource, name, namespace = settings.controlNamespace, selector) => {
+  return (resource, name, namespace = settings.controlNamespace, selector, timeoutMs) => {
     const output = run('kubectl', [
       '--kubeconfig',
       kubeconfig,
@@ -22,7 +22,7 @@ export function setupKubernetes(settings, kubeconfig, run) {
       '-o',
       'json',
       '--request-timeout=15s',
-    ]);
+    ], undefined, timeoutMs);
     return output ? JSON.parse(output) : null;
   };
 }

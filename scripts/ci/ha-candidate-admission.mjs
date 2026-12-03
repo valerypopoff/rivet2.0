@@ -25,6 +25,7 @@ export async function admitHaCandidate({
   apiUrl = 'https://api.github.com/',
   fetchRequest = fetch,
   now = Date.now,
+  monotonic = () => performance.now(),
   wait = (ms, signal) => sleep(ms, undefined, { signal }),
   signal,
   pollMs = 10_000,
@@ -47,7 +48,21 @@ export async function admitHaCandidate({
     base.protocol === 'https:' || (base.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(base.hostname)),
   );
   let failures = 0;
-  let artifactDeadline;
+  // UTC fences the original workflow deadline across suspend; elapsed time
+  // keeps a backward clock correction from extending any local window.
+  const timeWindow = (cutoff) => {
+    const elapsed = monotonic();
+    const wall = now();
+    const end = cutoff(wall);
+    const elapsedEnd = elapsed + (end - wall);
+    return { start: wall, remaining: () => Math.min(end - now(), elapsedEnd - monotonic()) };
+  };
+  const { remaining: opportunity } = timeWindow(() => deadline);
+  let metadataRemaining;
+  let confirmedMissing = false;
+  const pollRemaining = () => Math.min(opportunity(), metadataRemaining?.() ?? Infinity);
+  const missingArtifact =
+    'Missing current-attempt HA candidate artifact within visibility window; rerun the full producer chain';
   let admitted = false;
   const defer = (reason) => ({ outcome: 'deferred', reason });
   const active = () => signal?.throwIfAborted();
@@ -77,9 +92,11 @@ export async function admitHaCandidate({
     if (run.status === 'completed' && run.conclusion !== 'success') throw Error('HA producer run did not succeed');
   };
 
-  async function request(endpoint, { probe = false, until = deadline } = {}) {
+  async function request(endpoint, { probe = false, remaining = pollRemaining } = {}) {
     active();
-    const timeout = AbortSignal.timeout(Math.max(1, Math.min(requestTimeoutMs, until - now())));
+    const ms = remaining();
+    if (ms <= 0) throw new Unconfirmed('deadline');
+    const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(requestTimeoutMs, ms))));
     let response;
     try {
       response = await fetchRequest(new URL(`repos/${repository}/${endpoint}`, base), {
@@ -149,7 +166,6 @@ export async function admitHaCandidate({
     let total;
     const items = [];
     for (let page = 1; page <= 10; page++) {
-      if (now() >= deadline) throw new Unconfirmed('deadline');
       const data = await request(`${endpoint}?per_page=100&page=${page}`);
       assert.ok(
         Number.isInteger(data.total_count) &&
@@ -172,8 +188,13 @@ export async function admitHaCandidate({
     throw Error('HA evidence listing exceeds page bound');
   }
 
-  while (now() < deadline) {
+  while (opportunity() > 0) {
     active();
+    if (metadataRemaining?.() <= 0) {
+      assert.ok(!confirmedMissing, missingArtifact);
+      return defer('artifact-metadata-unconfirmed');
+    }
+    confirmedMissing = false;
     try {
       const run = await request(`actions/runs/${runId}`);
       checkRun(run);
@@ -199,10 +220,16 @@ export async function admitHaCandidate({
         return true;
       }).every(Boolean);
       if (ready) {
-        artifactDeadline ??= now() + 60_000;
+        metadataRemaining ??= timeWindow((start) => start + 60_000).remaining;
         const name = `studio-server-candidate-release-manifest-${runId}-${runAttempt}`;
         const matches = (await list(`actions/runs/${runId}/artifacts`, 'artifacts')).filter((a) => a.name === name);
         assert.ok(matches.length <= 1, 'Ambiguous HA candidate artifact');
+        active();
+        assert.ok(
+          metadataRemaining() > 0,
+          matches.length ? 'HA candidate artifact metadata arrived too late' : missingArtifact,
+        );
+        confirmedMissing = matches.length === 0;
         if (matches.length) {
           const artifact = matches[0];
           const owner = artifact.workflow_run;
@@ -216,48 +243,47 @@ export async function admitHaCandidate({
               owner.head_branch === run.head_branch,
             'Invalid HA candidate artifact ownership',
           );
-          checkRun(await request(`actions/runs/${runId}`));
+          checkRun(await request(`actions/runs/${runId}`, { remaining: opportunity }));
           active();
-          if (now() >= deadline) return defer('opportunity-expired');
+          const { start: admittedAt, remaining: zipRemaining } = timeWindow((start) => start + 60_000);
+          if (opportunity() <= 0) return defer('opportunity-expired');
           // The pinned ID is the irreversible admission boundary. No fallback
           // is allowed even for a subsequent transport or ZIP-visibility failure.
-          const admittedAt = now();
           admitted = true;
-          const zipDeadline = admittedAt + 60_000;
-          while (now() < zipDeadline) {
-            const download = await request(`actions/artifacts/${artifact.id}/zip`, { probe: true, until: zipDeadline });
+          while (zipRemaining() > 0) {
+            const download = await request(`actions/artifacts/${artifact.id}/zip`, {
+              probe: true,
+              remaining: zipRemaining,
+            });
             if (download.status === 302 && download.headers.get('location')) {
               // ZIP visibility can lag by a minute. Recheck at the handoff,
               // not just before that wait, and never fall back after admission.
-              assert.ok(now() < zipDeadline, 'HA artifact download deadline exceeded');
-              const handoffDeadline = zipDeadline + Math.min(requestTimeoutMs, 10_000);
-              checkRun(await request(`actions/runs/${runId}`, { until: handoffDeadline }));
+              assert.ok(zipRemaining() > 0, 'HA artifact download deadline exceeded');
+              const handoffRemaining = () => zipRemaining() + Math.min(requestTimeoutMs, 10_000);
+              checkRun(await request(`actions/runs/${runId}`, { remaining: handoffRemaining }));
               active();
-              assert.ok(now() < handoffDeadline, 'HA artifact handoff deadline exceeded');
+              assert.ok(handoffRemaining() > 0, 'HA artifact handoff deadline exceeded');
               return { outcome: 'admitted', artifactId: artifact.id, admittedAt };
             }
             assert.equal(download.status, 404, 'HA candidate download failed after admission');
-            await pause(Math.min(pollMs, zipDeadline - now()));
+            if (zipRemaining() > 0) await pause(Math.min(pollMs, zipRemaining()));
           }
           throw Error('Exact HA candidate download did not become available');
         }
-        assert.ok(
-          now() < artifactDeadline,
-          'Missing current-attempt HA candidate artifact; rerun the full producer chain',
-        );
       }
       failures = 0;
     } catch (error) {
       active();
       if (admitted) throw error;
       if (error instanceof Unavailable) {
-        if (++failures > 2 || now() + (error.delay ?? pollMs) >= deadline) return defer(error.message);
+        if (++failures > 2 || (error.delay ?? pollMs) >= pollRemaining()) return defer(error.message);
         await pause(error.delay ?? pollMs);
         continue;
       }
       if (!(error instanceof Unconfirmed)) throw error;
     }
-    if (now() < deadline) await pause(Math.min(pollMs, deadline - now()));
+    const remaining = pollRemaining();
+    if (remaining > 0) await pause(Math.min(pollMs, remaining));
   }
   active();
   return defer('opportunity-expired');

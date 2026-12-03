@@ -1989,6 +1989,53 @@ test('strict transport rejects remote plaintext and unreachable local connection
   assert.throws(() => cpuQuantity('garbage'));
 });
 
+test('expired credential lookup cannot send Kubernetes writes even if the timeout callback has not run', async (t) => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const received = [];
+  const server = createServer((request, response) => {
+    received.push(request.method);
+    response.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const budgets = [];
+  const api = createKubernetesTransport({
+    origin: `http://127.0.0.1:${server.address().port}`,
+    allowLoopbackHttp: true,
+    timeoutMs: 50,
+    token: (ms) => {
+      budgets.push(ms);
+      elapsed += 50;
+      return 'fixture';
+    },
+    WebSocketClass: class {
+      constructor() {
+        received.push('exec');
+        throw Error('Unexpected exec dispatch');
+      }
+    },
+  });
+  const outcomes = [];
+  for (const method of ['POST', 'DELETE', 'exec']) {
+    const request = method === 'exec' ? api.exec('/pods/fixture/exec', ['true']) : api.json(method, '/pods/fixture');
+    outcomes.push(
+      await request.then(
+        () => '',
+        (error) => error.message,
+      ),
+    );
+  }
+  assert.deepEqual(received, []);
+  assert.deepEqual(budgets, [50, 50, 50]);
+  for (const outcome of outcomes) assert.match(outcome, /deadline/);
+});
+
 test('transport retries explicit GET throttling with Retry-After and a bounded fallback', async (t) => {
   for (const retryAfter of ['0', new Date(0).toUTCString(), 'invalid', undefined, '1'])
     await t.test(retryAfter ?? 'missing header', async (child) => {
