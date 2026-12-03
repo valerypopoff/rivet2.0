@@ -53,6 +53,7 @@ async function waitFor(check, label) {
 const portOf = (cwd) =>
   waitFor(async () => {
     try {
+      // test-style: fixture-read: The test child writes its ephemeral listening port into its temporary directory.
       return JSON.parse(await readFile(join(cwd, 'ready.json'), 'utf8'));
     } catch (error) {
       if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;

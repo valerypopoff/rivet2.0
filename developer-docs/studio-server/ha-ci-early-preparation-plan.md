@@ -144,10 +144,10 @@ the caller. Put `runs-on` and timeouts inside the callee, where they are support
 
 The caller contains:
 
-- An early upgrade job, needing `changes` and `source-contracts`, enabled only
+- An early upgrade job, needing `source-contracts`, enabled only
   by the normalized early-preparation selection described below.
-- The existing recovery job, now a two-scenario matrix needing the original
-  `changes`, `build-and-push`, `release-manifest` and `scan-images` gates.
+- The recovery job, a two-scenario matrix needing the `build-and-push`,
+  `release-manifest` and `scan-images` gates.
 - An ordinary upgrade job with those same native prerequisites, additionally
   requiring either early preparation deliberately disabled or successful early
   cleanup with an explicit `deferred` result.
@@ -378,8 +378,8 @@ pending; they gate default activation rather than this opt-in implementation.
 
 A manual `early_ha_preparation` boolean starts as an opt-in for same-source A/B
 measurements. Ordinary push, tag and scheduled behavior stays gated until the
-hosted acceptance criteria pass. Normalize the choice once in `changes` and
-validate it as a boolean in the workflow policy. Disabled means skipping the
+hosted acceptance criteria pass. Read the typed manual input at the job conditions and pass the same decision
+to the evidence check. The workflow policy verifies both paths. Disabled means skipping the
 early job entirely, with no runner allocation or resource creation; the ordinary
 job still runs every test. After measurement, a separate reviewed default change
 may enable early preparation for normal triggers. The manual selector remains

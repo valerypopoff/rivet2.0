@@ -380,7 +380,7 @@ The existing early source workflow runs both commands before compilation/images:
 
 ```sh
 yarn node scripts/ci/verify-rollout-source.mjs
-yarn node --test deploy/studio-server/scripts/provider-tool-contracts.test.mjs deploy/studio-server/scripts/reusable-staging.test.mjs deploy/studio-server/scripts/runtime-control-local.test.mjs deploy/studio-server/scripts/ha-gke-availability.test.mjs
+yarn node scripts/ci/verify-rollout-source.mjs --native-provider
 ```
 
 The native test assembles the real `packageReusableStaging` bundle, then invokes
@@ -922,6 +922,11 @@ autoscaler closure embedded in the API image must be unchanged. Unknown changes
 require a new application build. Tool-only script/docs/test changes may reuse
 the application images; declarations cannot substitute other image digests.
 
+The source comparison also rejects a change to the application scanner, scan
+verifier, HA candidate admission or HA scenario runner between the selected
+build and tooling revisions. An older successful run did not execute the revised
+checks. This comparison leaves the application fingerprint in existing receipts unchanged.
+
 The operation and qualification certificate bind the tooling commit, publication
 run/attempt, publication-content digest, and unchanged application-input digest.
 The single-commit offline actor verifies its current input tree without fetching
@@ -1416,7 +1421,7 @@ contract compares configuration digests. This setting affects only the publicati
 job's fresh Docker daemon; cluster runtimes and application image jobs are unchanged.
 The publisher still checks the exact vendor image ID and release version, retains the original vendor provenance,
 and refuses changed bytes; it adds no registry credential to a test Pod.
-It runs alongside application-image building in main Build Images. The release
+In main Build Images, the publisher and application-image matrix use the same successful source check and can run in parallel. The separate tooling workflow runs its own source check. Both use the [same publishing steps](../../deploy/studio-server/scripts/actions/publish-qualification-images/action.yml) and share a publication lock. The release
 qualification job accepts that exact successful build run's same-source publication
 receipt, without rebuilding the actor at release time. The legacy administrator
 archive publisher remains a CLI; normal CI needs no prebuilt host archive.

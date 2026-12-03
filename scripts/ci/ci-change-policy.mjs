@@ -7,6 +7,19 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..',
 
 const rootDependencyFiles = new Set(['.pnp.cjs', '.pnp.loader.mjs', '.yarnrc.yml', 'package.json', 'yarn.lock']);
 
+const studioFiles = new Set([
+  '.dockerignore',
+  'tsconfig.base.json',
+  'scripts/build-wrapper-target.mjs',
+  'scripts/ci-timing.mjs',
+  'scripts/checks/check-package-manager.mjs',
+  'scripts/checks/check-pnp-install-state.mjs',
+  'scripts/checks/check-ci-workflows.mjs',
+  'scripts/checks/check-rollout-entrypoints.mjs',
+  'scripts/build-and-publish-qualification-images.mjs',
+  'scripts/qualification-image-publication.mjs',
+]);
+
 const studioRuntimePrefixes = [
   '.yarn/',
   '.github/actions/setup-yarn/',
@@ -19,9 +32,7 @@ const studioRuntimePrefixes = [
   'packages/evaluations/',
   'packages/node/',
   'packages/studio-server-',
-  'scripts/build-wrapper-target.mjs',
   'scripts/ci/',
-  'scripts/checks/check-pnp-install-state.mjs',
 ];
 
 const desktopPrefixes = [
@@ -86,9 +97,13 @@ function matches(pathName, prefixes) {
 
 export function classifyChangedPaths(changedPaths) {
   const normalized = [...new Set(changedPaths.map((value) => value.replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
+  const studio = normalized.some(
+    (file) =>
+      studioFiles.has(file) || /^packages\/[^/]+\/package\.json$/.test(file) || matches(file, studioRuntimePrefixes),
+  );
   return {
-    studioServer: normalized.some((pathName) => matches(pathName, studioRuntimePrefixes)),
-    studioImages: normalized.some((pathName) => matches(pathName, studioRuntimePrefixes)),
+    studioServer: studio,
+    studioImages: studio,
     desktop: normalized.some((pathName) => matches(pathName, desktopPrefixes)),
     npm: normalized.some((pathName) => matches(pathName, npmPrefixes)),
     fullKubernetes: normalized.some((pathName) => matches(pathName, fullKubernetesPrefixes)),

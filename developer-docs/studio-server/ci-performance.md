@@ -17,6 +17,28 @@ Keep the full real-time routing-withdrawal, accepted-work and recovery proofs;
 look for independent preparation and duplicated work around them, rather than
 reducing their protection windows or assuming a faster compiler halves the run.
 
+## One source check per image build, December 3, 2026
+
+[Build Images](../../.github/workflows/studio-server-images.yml) runs the source
+suite once. After it succeeds, the service-image matrix, full verification and
+main-only qualification-image publisher can start in parallel. Every image
+release still requires both Kind recovery scenarios and a proven HA upgrade.
+A standalone Studio Server verification or tooling publication owns its own
+source check. See the [implementation and validation record](image-build-source-checks-plan.md).
+
+Read the verification duration from the final `verify` job. On a standalone
+run, this includes the wait for the public required check, even on a change
+that needs no verification lanes. In Build Images, the shared verification job
+reports it. Each entry point attempts one report unless the run was cancelled.
+A timing checkout or API failure leaves the verification result intact. For
+push-to-completion comparisons, also include the time before the workflow started.
+
+In [main build 46970467960](https://github.com/valerypopoff/rivet2.0/actions/runs/46970467960),
+the two redundant source jobs used 4m09s of runner time and the two classifier
+jobs used another 12s. The new standalone verifier has one additional small
+summary job on relevant changes. Hosted net runner time and elapsed time
+including queueing have yet to be measured.
+
 ## Editor shard timing refresh, December 3, 2026
 
 The editor suite selected 52 spec files in [main Build Images](https://github.com/valerypopoff/rivet2.0/actions/runs/46970467960)
@@ -166,6 +188,12 @@ The fixture now uses an explicit file URL, matching the existing migration-histo
 fixture. All 13 change-policy cases pass without weakening shallow-history,
 missing-object or exact-commit assertions. This is a fixture portability repair,
 not a claim of faster hosted workflows.
+
+On December 3 the explicit file URL still produced one failed lazy fetch for
+`fixture-4.txt` while setting up the test. The fixture now seeds that single
+blob from its local origin and disables implicit fetches in its setup and
+assertions. The classifier still has to fetch the missing base commit itself.
+Three fresh sparse checkouts and the complete classifier suite passed.
 
 The first connection-map push also exposed a stale exact-menu expectation in
 the Bundle Merge browser suite: the implemented **Project connections** action
@@ -466,7 +494,7 @@ inside `workflow-storage-migration-managed.integration.ts`: its negative cases,
 idempotent retries, source mutations, rollback checks and supervised restores
 deliberately share fixture state.
 
-`studio-server-verify.yml` now has four deployment-contract lanes: `managed`,
+The four deployment-contract lanes in `studio-server-verification-jobs.yml` are `managed`,
 `migration`, `deployment` and `gateway`, with up to four separate standard runners.
 They retain the same source/build prerequisites, verified exact-commit artifact,
 20-minute job limits and fail-fast-disabled behavior. The existing final status
@@ -539,7 +567,7 @@ native verification cost 203s. Removing intentional warm-ups gives an estimated
 checked path of 8m02s versus 7m43s, excluding queueing. Keep the normal native
 release runners; this did not establish an overall warm-path speedup.
 
-For **main**, `Build Images` invokes this same verification with `force: true`,
+For **main**, `Build Images` invokes the full verification jobs directly,
 so it can benefit from a shorter verification lane. However, the reviewed main
 33m36s baseline used source `9e0506a39`, before the current develop optimizations;
 its 22m16s HA lane was longer than verification. Do not claim a three-minute
@@ -754,10 +782,18 @@ exact-image scans remain the next normal CI run's responsibility.
 The required deployment-command job starts after the source contracts pass, in
 parallel with Studio compilation. It runs the complete `deployment-command.test.mjs`
 file with the pinned Kubernetes tools and an immutable source-only Yarn install.
-The post-build deployment job passes `--exclude-deployment-command` to avoid
-repeating those journeys. For local verification, use `yarn studio-server:verify:kubernetes`
-without arguments to run both groups. The final Studio verification requires both
-jobs on applicable pushes, including when Build Images invokes the workflow.
+The post-build deployment job uses `--ci-deployment-lane`. Its callers require a
+successful source gate, including the pinned Helm and kubectl tests. The final
+result also requires the deployment-command job. The deployment lane therefore
+omits full test files assigned to those jobs. Files checked early with a name
+filter still run in full in the deployment lane.
+
+Use `yarn studio-server:verify:kubernetes` without arguments for standalone
+verification. It keeps the complete Kubernetes coverage and Helm renders.
+On Linux the staging actor suite runs once with the housekeeping checks. On
+Windows it runs in the Linux container and on the Windows host to check both
+platforms. The [suite lists](../../scripts/ci/rollout-test-suites.mjs) are shared
+by the launchers.
 
 Deployment-command tests compile their Helm/kubectl stand-in once per suite with
 the existing esbuild dependency. Helper processes run that self-contained file
@@ -1226,8 +1262,8 @@ skip or cancellation blocks expensive dependents; required aggregate checks stil
 fail. Full repository verification remains parallel with image work.
 
 The provider's journal-persistence/observer contract is a separate source-only
-suite (`provider-rollout-observation.test.mjs`) and runs in this gate as well as
-the full Kubernetes contract suite. It checks persistence before observation and
+suite (`provider-rollout-observation.test.mjs`). The source gate runs it for CI.
+The standalone Kubernetes command also includes it. It checks persistence before observation and
 both failure paths, while treating the timing file as diagnostic output rather
 than a journal observation. The source command also checks hosted setup access,
 coordinator/worker settlement and real TLS/WebSocket transports. Helm-dependent
@@ -1643,7 +1679,7 @@ their tests in 6.3 and 5.1 minutes. A cancelled shard is not a successful releas
 and image promotion correctly remained blocked.
 
 The editor shards connect to Chromium in the official Playwright
-1.62.1 Noble image, pinned by OCI digest in `studio-server-verify.yml`. It supplies
+1.62.1 Noble image, pinned by OCI digest in `studio-server-verification-jobs.yml`. It supplies
 browsers and Linux libraries without `apt` or browser downloads in each job.
 Node tests still run on the GitHub host: the hosted-Subgraph regressions start
 real Docker PostgreSQL/MinIO fixtures and must retain host loopback access.

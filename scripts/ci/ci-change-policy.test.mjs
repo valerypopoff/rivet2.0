@@ -8,13 +8,8 @@ import { pathToFileURL } from 'node:url';
 
 import { classifyChangedPaths, listChangedPaths, ensureDiffCommits } from './ci-change-policy.mjs';
 
-test('qualification cache runtime edits select server verification and images', () => {
-  const result = classifyChangedPaths(['.github/actions/build-cache-runtime/runtime.cjs']);
-  assert.equal(result.studioServer, true);
-  assert.equal(result.studioImages, true);
-});
-
-test('early HA implementation edits still select the complete Kubernetes verification', () => {
+// These are classifier outputs. Build Images selects pushes in its workflow and requires Kind on every run.
+test('early HA inputs retain their Studio Server, image and Kubernetes classifications', () => {
   for (const file of [
     '.github/workflows/studio-server-ha-scenario.yml',
     'scripts/ci/ha-scenario-run.mjs',
@@ -37,7 +32,7 @@ test('shallow classification fetches exact distant endpoints without downloading
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: args[0] === 'cat-file' ? { ...process.env, GIT_NO_LAZY_FETCH: '1' } : process.env,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
     }).trim();
   try {
     git(origin, 'init', '--quiet');
@@ -62,8 +57,13 @@ test('shallow classification fetches exact distant endpoints without downloading
       pathToFileURL(origin).href,
       checkout,
     );
+    // The runner has already checked out its visible files before classification.
+    // Seed that one blob locally so fixture setup never needs a lazy fetch.
+    git(checkout, 'hash-object', '-w', path.join(origin, 'fixture-4.txt'));
     git(checkout, 'sparse-checkout', 'set', '--no-cone', '/fixture-4.txt');
     git(checkout, 'checkout', '--quiet', 'HEAD');
+    // test-style: fixture-read: Check the visible file written in this test's temporary Git repository.
+    assert.equal(fs.readFileSync(path.join(checkout, 'fixture-4.txt'), 'utf8'), '4');
     assert.equal(fs.existsSync(path.join(checkout, 'fixture-1.txt')), false);
     assert.throws(() => git(checkout, 'cat-file', '-e', commits[0]));
     assert.throws(() => ensureDiffCommits(commits[0], '--all', checkout), /full commit SHAs/);
@@ -112,7 +112,7 @@ test('deleted and moved deployment files still require verification of their ori
   }
 });
 
-test('Yarn runtime changes reach all deliverables and Kubernetes fixture changes require the live gate', () => {
+test('Yarn runtime and Kubernetes fixture changes retain their classifications', () => {
   const yarn = classifyChangedPaths(['.yarn/releases/yarn-4.17.1.cjs']);
   assert.equal(yarn.studioServer, true);
   assert.equal(yarn.desktop, true);
@@ -163,7 +163,7 @@ test('public documentation changes trigger only the desktop documentation releas
   });
 });
 
-test('deployment changes require the full Kubernetes gate', () => {
+test('Helm values are classified as Studio Server and Kubernetes inputs', () => {
   const result = classifyChangedPaths(['deploy/studio-server/helm/rivet/values.yaml']);
   assert.equal(result.studioServer, true);
   assert.equal(result.studioImages, true);
@@ -171,15 +171,15 @@ test('deployment changes require the full Kubernetes gate', () => {
   assert.equal(result.desktop, false);
 });
 
-test('proxy, image, and production Compose changes require the full Kubernetes gate', () => {
+test('proxy and production Compose inputs retain their image and Kubernetes classifications', () => {
   for (const changedPath of [
     'deploy/studio-server/images/proxy/default.conf.template',
     'deploy/studio-server/compose/docker-compose.yml',
     'deploy/studio-server/scripts/prod-docker.mjs',
   ]) {
     const result = classifyChangedPaths([changedPath]);
-    assert.equal(result.studioImages, true, `${changedPath} must rebuild candidate images.`);
-    assert.equal(result.fullKubernetes, true, `${changedPath} must require full Kubernetes verification.`);
+    assert.equal(result.studioImages, true, changedPath);
+    assert.equal(result.fullKubernetes, true, changedPath);
   }
 });
 test('publishable CLI changes trigger npm without rebuilding desktop or Studio Server images', () => {

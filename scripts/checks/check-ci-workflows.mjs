@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { parseDocument } from 'yaml';
 import { imagePlatforms, nginxImage, runtimeNodeImage, esbuildCompilerImage } from '../ci/scan-container-images.mjs';
@@ -8,10 +9,12 @@ import { browserCiEndpoint } from '../ci/verify-browser-environment.mjs';
 import { ACTIONS_QUALIFICATION_MAX_SECONDS } from '../../deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs';
 import {
   assertFastReleasePolicy,
+  assertSharedCallers,
   assertEarlyHaPolicy,
   assertParallelMigrationVerification,
   assertPinnedProviderHelm,
   readWorkflowConfiguration,
+  selectsPushPath,
 } from '../ci/release-workflow-policy.mjs';
 
 const rootDir = process.cwd();
@@ -20,8 +23,11 @@ function read(relativePath) {
   return fs.readFileSync(path.join(rootDir, relativePath), 'utf8');
 }
 
+const parsedWorkflows = new Map();
 function parseWorkflow(relativePath) {
-  return readWorkflowConfiguration(path.join(rootDir, relativePath));
+  if (!parsedWorkflows.has(relativePath))
+    parsedWorkflows.set(relativePath, readWorkflowConfiguration(path.join(rootDir, relativePath)));
+  return parsedWorkflows.get(relativePath);
 }
 
 function asArray(value) {
@@ -77,18 +83,19 @@ assert.equal(qualificationPublisher.jobs.publish.if, "${{ github.ref == 'refs/he
 assert.equal(qualificationPublisher.jobs.publish['runs-on'], 'ubuntu-latest');
 assert.equal(qualificationPublisher.jobs.publish.permissions?.['id-token'], undefined);
 assert.equal(qualificationPublisher.on.workflow_dispatch.inputs.application_build_run_id.type, 'string');
-const toolingPreflight = qualificationPublisher.jobs.publish.steps.find((s) =>
+const publishAction = parseWorkflow(
+  'deploy/studio-server/scripts/actions/publish-qualification-images/action.yml',
+).workflow;
+const toolingPreflight = publishAction.runs.steps.find((s) =>
   s.run?.includes('execute-runtime-qualification.mjs validate-application-reuse'),
 );
 assert.equal(toolingPreflight.if, "${{ inputs.application_build_run_id != '' }}");
 assert.ok(
-  qualificationPublisher.jobs.publish.steps.indexOf(toolingPreflight) <
-    qualificationPublisher.jobs.publish.steps.findIndex((s) =>
-      s.run?.includes('build-and-publish-qualification-images.mjs'),
-    ),
+  publishAction.runs.steps.indexOf(toolingPreflight) <
+    publishAction.runs.steps.findIndex((s) => s.run?.includes('build-and-publish-qualification-images.mjs')),
 );
 assert.ok(
-  qualificationPublisher.jobs.publish.steps.every(
+  publishAction.runs.steps.every(
     (s) => !s.uses || s.uses === './.github/actions/build-cache-runtime' || /@[a-f0-9]{40}$/.test(s.uses),
   ),
 );
@@ -580,24 +587,23 @@ assert.deepEqual(
   'Staging pushes use reusable Studio Server verification inside Build Images, not a duplicate standalone run.',
 );
 assertIncludesAll(studio.workflow.on.pull_request.branches, ['develop', 'staging'], 'Studio Server PR branches');
-const studioJobs = studio.workflow.jobs;
-assert.equal(findStep(studioJobs.changes, 'Check Out Repository', 'Studio classification').with?.['fetch-depth'], 1);
+const verificationBody = parseWorkflow('.github/workflows/studio-server-verification-jobs.yml');
+const studioJobs = verificationBody.workflow.jobs;
 assert.equal(
-  findStep(studioJobs.changes, 'Check Out Repository', 'Studio classification').with?.['sparse-checkout'],
+  findStep(studio.workflow.jobs.changes, 'Check Out Repository', 'Studio classification').with?.['fetch-depth'],
+  1,
+);
+assert.equal(
+  findStep(studio.workflow.jobs.changes, 'Check Out Repository', 'Studio classification').with?.['sparse-checkout'],
   'scripts/ci/ci-change-policy.mjs',
 );
 assert.equal(
-  findStep(studioJobs.changes, 'Check Out Repository', 'Studio classification').with?.['sparse-checkout-cone-mode'],
+  findStep(studio.workflow.jobs.changes, 'Check Out Repository', 'Studio classification').with?.[
+    'sparse-checkout-cone-mode'
+  ],
   false,
 );
-const studioTimingCheckout = findActionStep(
-  studioJobs.verify,
-  'actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5',
-  'Studio timing',
-);
-assert.equal(studioTimingCheckout.with?.['sparse-checkout'], 'scripts/ci/job-timing.mjs');
-assert.equal(studioTimingCheckout.with?.['sparse-checkout-cone-mode'], false);
-assert.ok(studio.workflow.on.workflow_call, 'Studio Server verification must remain reusable by the image pipeline.');
+assert.ok(studio.workflow.on.workflow_call, 'Standalone verification must retain its guarded callable entry point.');
 assert.equal(
   studio.workflow.concurrency.group,
   'verify-studio-server-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}',
@@ -616,7 +622,6 @@ assert.match(
 assertIncludesAll(
   Object.keys(studioJobs),
   [
-    'changes',
     'build-studio-server',
     'api-tests',
     'web-tests',
@@ -651,10 +656,10 @@ assert.equal(
   ).env?.RIVET_API_TEST_RUNTIME,
   'prebuilt',
 );
-assert.deepEqual(asArray(studioJobs['build-studio-server'].needs), ['changes', 'source-contracts']);
-assert.deepEqual(asArray(studioJobs['api-tests'].needs), ['changes', 'build-studio-server']);
-assert.deepEqual(asArray(studioJobs['web-tests'].needs), ['changes', 'build-studio-server']);
-assert.deepEqual(asArray(studioJobs['editor-regression'].needs), ['changes', 'build-studio-server']);
+assert.deepEqual(asArray(studioJobs['build-studio-server'].needs), []);
+assert.deepEqual(asArray(studioJobs['api-tests'].needs), ['build-studio-server']);
+assert.deepEqual(asArray(studioJobs['web-tests'].needs), ['build-studio-server']);
+assert.deepEqual(asArray(studioJobs['editor-regression'].needs), ['build-studio-server']);
 assert.deepEqual(studioJobs['editor-regression'].strategy.matrix.include, [
   { shard: '1/6', label: 1 },
   { shard: '2/6', label: 2 },
@@ -758,8 +763,8 @@ assert.ok(
     ),
   'Real executor retirement requires verified same-commit Core/Node builds, not source-only contracts.',
 );
-assert.deepEqual(asArray(studioJobs['host-compatibility'].needs), ['changes', 'source-contracts']);
-assert.deepEqual(asArray(studioJobs['repository-contracts'].needs), ['changes', 'source-contracts']);
+assert.deepEqual(asArray(studioJobs['host-compatibility'].needs), []);
+assert.deepEqual(asArray(studioJobs['repository-contracts'].needs), []);
 const repositoryContracts = studioJobs['repository-contracts'];
 const repositoryCheckout = findStep(repositoryContracts, 'Check Out Repository', 'Repository contracts');
 assert.equal(repositoryCheckout.with['fetch-depth'], 1);
@@ -792,11 +797,15 @@ assert.equal(
   "${{ !cancelled() && env.RIVET_CI_JOB_STARTED_AT != '' }}",
 );
 const deploymentContracts = studioJobs['deployment-contracts'];
-assert.equal(
-  findStep(deploymentContracts, 'Verify Kubernetes and deployment contracts', 'Deployment contracts').run,
-  'yarn studio-server:verify:kubernetes --exclude-deployment-command',
+const deploymentTests = findStep(
+  deploymentContracts,
+  'Verify Kubernetes and deployment contracts',
+  'Deployment contracts',
 );
-assertParallelMigrationVerification(studio.workflow);
+assert.equal(deploymentTests.run, 'yarn studio-server:verify:kubernetes --ci-deployment-lane');
+assert.equal(deploymentTests.if, "matrix.lane == 'deployment'");
+assert.equal(deploymentTests['continue-on-error'], undefined);
+assertParallelMigrationVerification(verificationBody.workflow);
 for (const [lane, names] of [
   [
     'managed',
@@ -873,77 +882,36 @@ for (const jobName of ['api-tests', 'web-tests', 'editor-regression', 'deploymen
     `${jobName} must verify restored workspace dependencies after download.`,
   );
 }
-assertIncludesAll(
-  asArray(studioJobs.verify.needs),
-  [
-    'deployment-command-tests',
-    'changes',
-    'build-studio-server',
-    'api-tests',
-    'web-tests',
-    'editor-regression',
-    'host-compatibility',
-    'repository-contracts',
-    'deployment-contracts',
-  ],
-  'Studio Server verify aggregator',
-);
-const studioGate = findStep(studioJobs.verify, 'Require every applicable Studio Server gate', 'Studio verifier');
-assert.equal(studioGate.env?.CLASSIFICATION_RESULT, '${{ needs.changes.result }}');
-assert.equal(studioGate.env?.EDITOR_REGRESSION_RESULT, '${{ needs.editor-regression.result }}');
-assert.match(studioGate.run, /\$CLASSIFICATION_RESULT.*success/);
-assert.match(studioGate.run, /\$EDITOR_REGRESSION_RESULT/);
-assert.match(studioGate.run, /\$RELEVANT.*!= "true".*\$RELEVANT.*!= "false"/);
-assert.match(studioGate.run, /if \[\[ "\$RELEVANT" == "false" \]\]/);
-assert.match(
-  studio.source,
-  /Studio Server verification critical path[\s\S]*job-timing\.mjs finish-at/,
-  'Studio verification must report its total critical path.',
-);
 
 const images = parseWorkflow('.github/workflows/studio-server-images.yml');
 const haWorkflow = parseWorkflow('.github/workflows/studio-server-ha-scenario.yml');
 const haScenario = haWorkflow.workflow.jobs.scenario;
 assertEarlyHaPolicy(images.workflow, haWorkflow.workflow);
 const imageJobs = images.workflow.jobs;
-for (const pattern of [
-  '!deploy/studio-server/scripts/**',
-  '!deploy/studio-server/images/qualification/**',
-  '!packages/studio-server-api/src/tests/**',
-  'deploy/studio-server/scripts/lib/execution-autoscaler*.mjs',
-  'deploy/studio-server/scripts/lib/release-operation-journal.mjs',
-  'deploy/studio-server/scripts/lib/release-operation-state.mjs',
-  'deploy/studio-server/scripts/lib/read-concurrently.mjs',
+for (const file of [
+  'deploy/studio-server/scripts/prod-docker.mjs',
+  'deploy/studio-server/images/qualification/Dockerfile',
+  'packages/studio-server-api/src/tests/workflow-storage-migration-managed.integration.ts',
 ])
-  assert.ok(images.workflow.on.push.paths.includes(pattern), `Missing image/tooling build boundary: ${pattern}`);
+  assert.equal(
+    selectsPushPath(images.workflow, file),
+    false,
+    `Tooling alone must not build application images: ${file}`,
+  );
 for (const runtime of [
-  'execution-autoscaler*.mjs',
+  'execution-autoscaler-entry.mjs',
   'release-operation-journal.mjs',
   'release-operation-state.mjs',
   'read-concurrently.mjs',
 ])
   assert.ok(
-    images.workflow.on.push.paths.indexOf('deploy/studio-server/scripts/lib/' + runtime) >
-      images.workflow.on.push.paths.indexOf('!deploy/studio-server/scripts/**'),
-    'Embedded runtime inclusions must follow tooling exclusions in GitHub path filters',
+    selectsPushPath(images.workflow, 'deploy/studio-server/scripts/lib/' + runtime),
+    `Missing runtime input: ${runtime}`,
   );
-assert.ok(
-  images.workflow.on.push.paths.indexOf('!packages/studio-server-api/src/tests/**') >
-    images.workflow.on.push.paths.indexOf('packages/studio-server-*/**'),
-);
 assert.equal(
   imageJobs['release-manifest'].env.INSTALLED_PREDECESSOR_DIGEST,
   "${{ github.ref == 'refs/heads/main' && (inputs.installed_predecessor_digest || vars.RIVET_INSTALLED_PREDECESSOR_DIGEST) || '' }}",
   'Only main may use an installed-predecessor pin; explicit dispatch input takes precedence over the temporary build pin.',
-);
-assert.equal(findStep(imageJobs.changes, 'Check Out Repository', 'Image classification').with?.['fetch-depth'], 1);
-assert.equal(
-  findStep(imageJobs.changes, 'Check Out Repository', 'Image classification').with?.['sparse-checkout'],
-  'scripts/ci/ci-change-policy.mjs',
-);
-assert.equal(
-  findStep(imageJobs.changes, 'Check Out Repository', 'Image classification').with?.['sparse-checkout-cone-mode'],
-  false,
 );
 assertIncludesAll(images.workflow.on.push.branches, ['staging', 'main'], 'Image push branches');
 const capacityDispatchInput = images.workflow.on.workflow_dispatch?.inputs?.run_managed_kubernetes_capacity_gate;
@@ -989,12 +957,6 @@ assert.match(
   /event_name.*push.*ref_type.*branch/,
   'Image runs may be canceled only for stale branch pushes.',
 );
-assert.equal(
-  imageJobs['build-and-push'].needs,
-  'source-contracts',
-  'Candidate image builds must require the cheap source gate, not full verification.',
-);
-assert.equal(imageJobs['verify-repository'].uses, './.github/workflows/studio-server-verify.yml');
 assert.match(
   images.source,
   /SOURCE_TAG: candidate-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/,
@@ -1003,7 +965,7 @@ assert.match(
 assertIncludesAll(
   Object.keys(imageJobs),
   [
-    'changes',
+    'source-contracts',
     'verify-repository',
     'build-and-push',
     'release-manifest',
@@ -1015,42 +977,7 @@ assertIncludesAll(
   ],
   'Image jobs',
 );
-assert.equal(
-  imageJobs.changes.outputs.require_kind,
-  'true',
-  'Every image release must retain managed Kubernetes qualification alongside Docker support.',
-);
-assert.equal(
-  imageJobs['managed-kubernetes-release-gate'].if,
-  "needs.changes.outputs.require_kind == 'true'",
-  'The Kind job must follow the single release classification decision.',
-);
 const promotionCondition = String(imageJobs['promote-images'].if);
-for (const requiredGate of [
-  'verify-repository',
-  'build-and-push',
-  'scan-images',
-  'fast-container-smoke',
-  'managed-kubernetes-release-gate',
-  'managed-kubernetes-ha-evidence',
-  'managed-kubernetes-provider-gate',
-]) {
-  assert.match(
-    promotionCondition,
-    new RegExp(`needs\\.${requiredGate.replaceAll('-', '\\-')}\\.result`),
-    `Image promotion must depend on ${requiredGate}.`,
-  );
-}
-assert.match(
-  promotionCondition,
-  /require_kind == 'true'.*managed-kubernetes-release-gate\.result == 'success'/,
-  'A release requiring Kind may be promoted only after that gate succeeds.',
-);
-assert.match(
-  promotionCondition,
-  /require_kind == 'false'.*managed-kubernetes-release-gate\.result == 'skipped'/,
-  'A skipped Kind gate is acceptable only when the classifier explicitly permits it.',
-);
 assert.deepEqual(asArray(imageJobs['fast-container-smoke'].needs), ['build-and-push', 'release-manifest']);
 assert.equal(
   imageJobs['fast-container-smoke'].env.STUDIO_SERVER_CANDIDATE_MANIFEST,
@@ -1396,25 +1323,10 @@ assert.ok(
 );
 assert.deepEqual(
   asArray(imageJobs['managed-kubernetes-release-gate'].needs),
-  ['changes', 'build-and-push', 'release-manifest', 'scan-images'],
+  ['build-and-push', 'release-manifest', 'scan-images'],
   'The Kubernetes compatibility gate must consume the same manifest-bound predecessor that the candidate records.',
 );
 assert.deepEqual(asArray(imageJobs['managed-kubernetes-provider-gate'].needs), ['build-and-push']);
-assertIncludesAll(
-  asArray(imageJobs['promote-images'].needs),
-  [
-    'changes',
-    'verify-repository',
-    'build-and-push',
-    'release-manifest',
-    'scan-images',
-    'fast-container-smoke',
-    'managed-kubernetes-release-gate',
-    'managed-kubernetes-ha-evidence',
-    'managed-kubernetes-provider-gate',
-  ],
-  'Image promotion dependencies',
-);
 const branchFreshness = findStep(
   imageJobs['promote-images'],
   'Confirm branch still points to this release',
@@ -1560,7 +1472,6 @@ assert.match(
   /ha-candidate-admission\.mjs check-results/,
 );
 assert.deepEqual(assembly.needs, [
-  'changes',
   'release-manifest',
   'managed-kubernetes-release-gate',
   'managed-kubernetes-early-upgrade',
@@ -1583,8 +1494,6 @@ assert.match(
   findStep(assembly, 'Assemble exact HA evidence', 'HA assembler').run,
   /yarn node .*kubernetes-ha-release-gate\.mjs assemble/,
 );
-assert.match(promotionCondition, /require_kind == 'true'[^)]*managed-kubernetes-ha-evidence\.result == 'success'/);
-assert.match(promotionCondition, /require_kind == 'false'[^)]*managed-kubernetes-ha-evidence\.result == 'skipped'/);
 assert.deepEqual(
   findStep(proofMatrix, 'Upload Managed Kubernetes Gate Artifacts', 'HA diagnostics').with.path.trim().split(/\s+/),
   [
@@ -2230,10 +2139,33 @@ assert.equal(
   'An active npm publication must never be canceled.',
 );
 
+// The full verification workflow and publishing action have no standalone gate of their own.
+const callerFiles = execFileSync(
+  'git',
+  [
+    'ls-files',
+    '--cached',
+    '--others',
+    '--exclude-standard',
+    '-z',
+    '--',
+    '.github/workflows/*.yml',
+    '.github/workflows/*.yaml',
+    ':(glob)**/action.yml',
+    ':(glob)**/action.yaml',
+  ],
+  { cwd: rootDir, encoding: 'utf8' },
+)
+  .split('\0')
+  .filter((file) => file && fs.existsSync(path.join(rootDir, file)));
+assertSharedCallers(new Map(callerFiles.map((file) => [file, parseWorkflow(file).workflow])));
+
 assertFastReleasePolicy({
   build: build.workflow,
   images: images.workflow,
   verify: studio.workflow,
+  work: verificationBody.workflow,
+  publishAction,
   publisher: qualificationPublisher,
   source: parseWorkflow('.github/workflows/studio-server-source-contracts.yml').workflow,
 });

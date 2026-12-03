@@ -828,6 +828,7 @@ void test('CI and production launchers publish and run the Studio Server image s
   const imageBuildWorkflow = readRepoFile('.github/workflows/studio-server-images.yml').replace(/\r\n/g, '\n');
   const haScenarioWorkflow = readRepoFile('.github/workflows/studio-server-ha-scenario.yml').replace(/\r\n/g, '\n');
   const verificationWorkflow = readRepoFile('.github/workflows/studio-server-verify.yml').replace(/\r\n/g, '\n');
+  const verificationJobs = readRepoFile('.github/workflows/studio-server-verification-jobs.yml').replace(/\r\n/g, '\n');
   const prodCompose = readRepoFile('deploy/studio-server/compose/docker-compose.yml');
   const prodDockerLauncher = readRepoFile('deploy/studio-server/scripts/prod-docker.mjs');
   const packageJson = readRepoJson<{
@@ -842,18 +843,14 @@ void test('CI and production launchers publish and run the Studio Server image s
   assert.match(verificationWorkflow, /push:\r?\n\s+branches:\r?\n\s+- develop/);
   assert.match(verificationWorkflow, /pull_request:\r?\n\s+branches:\r?\n\s+- develop/);
   assert.doesNotMatch(verificationWorkflow, /codex\/import-studio-server/);
-  assert.match(verificationWorkflow, /node \.yarn\/releases\/yarn-4\.17\.1\.cjs install --immutable --immutable-cache/);
+  assert.match(verificationJobs, /node \.yarn\/releases\/yarn-4\.17\.1\.cjs install --immutable --immutable-cache/);
   // check-ci-workflows.mjs owns checkout depth and ordered migration-evidence
   // preparation; this image contract must not prescribe a second history policy.
-  assert.match(verificationWorkflow, /api-tests:[\s\S]*--shard-index \$\{\{ matrix\.shard \}\} --shard-count 4/);
-  assert.match(verificationWorkflow, /host-compatibility:[\s\S]*studio-server:verify:host-compatibility/);
-  assert.match(verificationWorkflow, /repository-contracts:[\s\S]*studio-server:verify:production-cutover/);
-  assert.match(verificationWorkflow, /deployment-contracts:[\s\S]*studio-server:verify:kubernetes/);
-  assert.match(verificationWorkflow, /\n  verify:\n[\s\S]*Require every applicable Studio Server gate/);
-  assert.match(
-    imageBuildWorkflow,
-    /verify-repository:\n\s+uses: \.\/\.github\/workflows\/studio-server-verify\.yml\n\s+with:\n\s+force: true/,
-  );
+  assert.match(verificationJobs, /api-tests:[\s\S]*--shard-index \$\{\{ matrix\.shard \}\} --shard-count 4/);
+  assert.match(verificationJobs, /host-compatibility:[\s\S]*studio-server:verify:host-compatibility/);
+  assert.match(verificationJobs, /repository-contracts:[\s\S]*studio-server:verify:production-cutover/);
+  assert.match(verificationJobs, /deployment-contracts:[\s\S]*studio-server:verify:kubernetes/);
+  assert.match(verificationJobs, /\n  verify:\n[\s\S]*Require every applicable Studio Server gate/);
   assert.match(packageJson.scripts['studio-server:test'], /studio-server:verify:migration-ledger/);
   assert.equal(packageJson.packageManager, 'yarn@4.17.1');
   assert.equal(packageJson.scripts.preinstall, 'node scripts/checks/check-package-manager.mjs');
@@ -872,7 +869,7 @@ void test('CI and production launchers publish and run the Studio Server image s
   assert.match(haScenarioWorkflow, /gate_script=studio-server:verify:kubernetes:managed-disruption/);
   assert.ok(imageBuildWorkflow.includes("type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}"));
   assert.doesNotMatch(
-    `${imageBuildWorkflow}\n${haScenarioWorkflow}\n${verificationWorkflow}`,
+    `${imageBuildWorkflow}\n${haScenarioWorkflow}\n${verificationWorkflow}\n${verificationJobs}`,
     /resolve-rivet|RIVET_REPO_|build-contexts|rivet_source|rivet_dependency_metadata|(?:^|\s)wrapper\//m,
   );
 

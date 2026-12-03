@@ -61,6 +61,8 @@ test('application reuse rejects runtime/container/chart/dependency changes inclu
     'deploy/studio-server/scripts/qualification/provider-entry.mjs',
     'deploy/studio-server/images/janitor/Dockerfile',
     'scripts/ci/verify-rollout-source.mjs',
+    '.github/workflows/studio-server-verification-jobs.yml',
+    'deploy/studio-server/scripts/actions/publish-qualification-images/action.yml',
     'scripts/checks/check-rollout-entrypoints.mjs',
     'security/rust-audit-exceptions.json',
     'developer-docs/studio-server/production-update-continuity.md',
@@ -69,7 +71,7 @@ test('application reuse rejects runtime/container/chart/dependency changes inclu
     assert.equal(isToolingOnlyPath(file), true, file);
 });
 
-test('real committed-tree comparison permits tooling-only changes and rejects renamed or modified application inputs', async (t) => {
+test('release selection permits tooling repairs and requires matching application inputs and build checks', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-tooling-source-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const git = (...args) =>
@@ -80,6 +82,9 @@ test('real committed-tree comparison permits tooling-only changes and rejects re
     }).trim();
   git('init');
   await fs.writeFile(path.join(dir, 'package.json'), '{}');
+  const scanner = path.join(dir, 'scripts/ci/scan-container-images.mjs');
+  await fs.mkdir(path.dirname(scanner), { recursive: true });
+  await fs.writeFile(scanner, 'export const check=1');
   const janitorDirectory = path.join(dir, 'deploy/studio-server/images/janitor');
   await fs.mkdir(janitorDirectory, { recursive: true });
   await fs.writeFile(path.join(janitorDirectory, 'Dockerfile'), 'FROM cleanup-base:old');
@@ -96,7 +101,6 @@ test('real committed-tree comparison permits tooling-only changes and rejects re
   git('add', '.');
   git('commit', '-m', 'tooling');
   const tools = git('rev-parse', 'HEAD');
-  assert.doesNotThrow(() => assertToolingCompatibleSource(dir, app, tools));
   const proof = assertToolingCompatibleSource(dir, app, tools);
   const applicationRun = {
     ...run(),
@@ -136,17 +140,36 @@ test('real committed-tree comparison permits tooling-only changes and rejects re
     proof.applicationInputsDigest,
     'a one-commit actor verifies the application fingerprint without missing Git history or network access',
   );
+  await fs.writeFile(scanner, 'export const check=2');
+  git('add', '.');
+  git('commit', '-m', 'change application verification');
+  const checksSha = git('rev-parse', 'HEAD');
+  const updatedTooling = { ...selection, sourceSha: checksSha, toolingRun: { ...run(), head_sha: checksSha } };
+  assert.equal(
+    applicationInputDigest(dir, checksSha),
+    proof.applicationInputsDigest,
+    'keep the application fingerprint stable',
+  );
+  assert.throws(() => selectReleaseInputs(updatedTooling), {
+    code: 'RIVET_APPLICATION_REBUILD_REQUIRED',
+    message: /Required application verification changed.*scan-container-images\.mjs/,
+  });
+  assert.doesNotThrow(() =>
+    selectReleaseInputs({ ...updatedTooling, applicationRun: { ...applicationRun, head_sha: checksSha } }),
+  );
+
   git('mv', 'package.json', 'deploy/studio-server/scripts/old-package.json');
   git('commit', '-m', 'rename');
-  assert.throws(() => assertToolingCompatibleSource(dir, app, git('rev-parse', 'HEAD')), /Application inputs changed/);
+  const renamed = git('rev-parse', 'HEAD');
   assert.throws(
     () =>
       selectReleaseInputs({
         ...selection,
-        sourceSha: git('rev-parse', 'HEAD'),
-        toolingRun: { ...run(), head_sha: git('rev-parse', 'HEAD') },
+        applicationRun: { ...applicationRun, head_sha: checksSha },
+        sourceSha: renamed,
+        toolingRun: { ...run(), head_sha: renamed },
       }),
-    /Application inputs changed/,
+    /Application inputs changed.*package\.json/,
   );
 });
 

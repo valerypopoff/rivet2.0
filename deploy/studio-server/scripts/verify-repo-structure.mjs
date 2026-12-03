@@ -35,6 +35,7 @@ const requiredPaths = [
   '.github/workflows/studio-server-images.yml',
   '.github/workflows/studio-server-ha-scenario.yml',
   '.github/workflows/studio-server-verify.yml',
+  '.github/workflows/studio-server-verification-jobs.yml',
   'deploy/studio-server/scripts/api-test-files.mjs',
   'deploy/studio-server/scripts/run-api-tests.mjs',
   'deploy/studio-server/scripts/candidate-image-smoke.mjs',
@@ -298,9 +299,10 @@ for (const markdownPath of [
 const verifyWorkflow = readText('.github/workflows/studio-server-verify.yml');
 assert.match(verifyWorkflow, /pull_request:\r?\n\s+branches:\r?\n\s+- develop/);
 assert.doesNotMatch(verifyWorkflow, /codex\/import-studio-server/);
-assert.match(verifyWorkflow, /Prepare migration Git evidence[\s\S]*node scripts\/ci\/prepare-migration-history\.mjs/);
+const verificationJobs = readText('.github/workflows/studio-server-verification-jobs.yml');
+assert.match(verificationJobs, /Prepare migration Git evidence[\s\S]*node scripts\/ci\/prepare-migration-history\.mjs/);
 assert.match(verifyWorkflow, /workflow_call:/);
-assert.match(verifyWorkflow, /run-api-tests\.mjs --shard-index/);
+assert.match(verificationJobs, /run-api-tests\.mjs --shard-index/);
 
 const compatibilityScanner = readText('deploy/studio-server/scripts/update-check.sh');
 assert.match(compatibilityScanner, /SCRIPT_DIR\/\.\.\/\.\.\/\.\./);
@@ -309,7 +311,6 @@ assert.doesNotMatch(compatibilityScanner, /replacing rivet\//i);
 const imageWorkflow = readText('.github/workflows/studio-server-images.yml');
 const haScenarioWorkflow = readText('.github/workflows/studio-server-ha-scenario.yml');
 assert.match(imageWorkflow, /uses: \.\/\.github\/workflows\/studio-server-ha-scenario\.yml/);
-assert.match(imageWorkflow, /verify-repository:\s*\r?\n\s+uses: \.\/\.github\/workflows\/studio-server-verify\.yml/);
 assert.match(imageWorkflow, /fast-container-smoke:[\s\S]*studio-server:verify:candidate-images/);
 const imageWorkflowPermissions = /^permissions:\r?\n((?:^[ \t]+[^\r\n]*\r?\n)+)/m.exec(imageWorkflow)?.[1] ?? '';
 assert.match(imageWorkflowPermissions, /^\s+actions:\s+read\s*$/m);

@@ -325,12 +325,12 @@ type-check them; `.mjs` helpers statically imported by these tests need a
 colocated `.d.mts` declaration. Keep the declaration with the helper in the
 same commit. Wait for every command's final exit code before reporting success.
 
-Change classification includes deletions and both locations of moved files,
-plus the checked-in Yarn runtime. Moving a deployment file out of the deployment
-tree still requires verification of the original location. Local Kubernetes
-fixture changes require the full Kubernetes gate. The Studio Server aggregate
-accepts a skip only after successful classification explicitly returns `false`;
-a failed classifier or missing decision fails verification.
+Standalone Studio Server verification considers deletions, both paths of a
+rename and changes to the checked-in Yarn runtime. Moving a deployment file
+out of the deployment tree still requires verification. The public `verify`
+check accepts skipped work only when classification succeeds and explicitly
+marks the change irrelevant. Build Images uses its own push path filters.
+Every image build requires full verification and Kind evidence.
 
 The root App runner builds Core's ESM prerequisite locally (or validates the
 same-commit artifact in CI), then explicitly executes every discovered TS/TSX
@@ -1082,22 +1082,27 @@ Workflows live under [`.github/workflows/`](../.github/workflows/).
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Push to `develop`          | Repository-wide **Build** plus changed-path **Verify Studio Server**                                                                                |
 | PR into `staging`          | **Verify Studio Server** against the proposed merge; no general Build/desktop/Rust matrix                                                           |
-| Relevant push to `staging` | **Build Images**, including one reusable Studio Server verifier, four candidate images, Compose smoke and local-upgrade image/Linux-host rehearsals |
+| Relevant push to `staging` | **Build Images**, including full Studio Server verification, four candidate images, container smoke and the Kind upgrade and recovery gates |
 | Push to `main`             | Repository-wide **Build**; relevant image changes also run **Build Images** and its applicable release gates                                        |
 
-The PR's displayed source branch can be `develop` while its post-merge image run
-shows `staging`; these are different events and revisions. A staging push does not
-launch a duplicate standalone verifier or desktop application build. It skips the
-managed Kubernetes Kind gate; protected provider/capacity/Evaluation gates are
-explicit manual dispatches, not ordinary staging VM trials. Main image releases
-still apply changed-path Kubernetes classification; tags, schedules and forced
-manual release options have their own gate requirements.
+Build Images runs the source checks once. After they succeed, the four candidate
+images, full Studio Server verification and the main-only qualification-image
+publisher can run in parallel. Standalone verification and standalone tooling
+publication each retain their own source checks. A failed, skipped or cancelled
+source job blocks candidate builds. A failed candidate build blocks promotion.
+All image builds, including
+staging, tags, schedules and manual runs, require a proven Kind upgrade and both
+recovery scenarios. The protected provider, capacity and hosted Evaluation
+checks are separate manual options. See the
+[source-check plan and validation record](./studio-server/image-build-source-checks-plan.md).
 
 Promotion is gated by verification, candidate rehearsals and container vulnerability
 scans of every published architecture at the exact candidate digest. Staging publishes
 the staging branch and short-SHA aliases, never `latest` or the durable production
 release pointer. Alias retags are not atomic and are not evidence that a run passed.
-Wait for the intended **Build Images** run to succeed, then use
+The managed staging and production rollout selects a successful main image build
+in [**Release Rivet**](./studio-server/automated-runtime-qualification.md).
+For a staging VM, wait for the intended **Build Images** run to succeed, then use
 `yarn studio-server:staging` from the clean matching staging checkout. It checks
 existing data mounts/volumes, commit labels and immutable digests before recreating
 the current VM stack; it does not start a storage conversion. See
@@ -1106,16 +1111,29 @@ for environment/TLS handling and production-data risks.
 
 ### Independent rollout-tool repairs
 
-Rollout-only changes under `deploy/studio-server/scripts/` and qualification
-actor recipes no longer automatically build the four application images. The
-embedded API autoscaler closure retains image-build triggers. General PR checks
-remain unchanged. Use the existing **Publish qualification images** workflow,
+Rollout-only scripts and the qualification actor and janitor recipes use the
+tooling publisher. Changing just the janitor Dockerfile still selects Studio Server
+verification on develop or a relevant PR. It does not start the four application builds.
+Every local module bundled into the API autoscaler, including
+`kubernetes-response-error.mjs`, selects **Build Images** on a staging or main push.
+The packaging test checks the bundler's actual inputs against both the push rules
+and the rule that permits reuse of an existing image.
+
+Shared Docker build inputs also select verification and application builds. These
+include `.dockerignore`, the base TypeScript configuration, the package-manager
+check, the timing helper imported by the build wrapper, and the workspace
+manifests used by the immutable install. Editing only CLI source or documentation
+prose does not select a Studio Server image build.
+General PR checks remain unchanged. Use the existing **Publish qualification images** workflow,
 optionally passing `application_build_run_id` for an early compatibility check,
 then select that tooling run and an existing verified application build in
 **Release Rivet**. The release verifies unchanged application inputs and binds
 the exact tooling identity through staging, publication and production. Runtime,
 chart, dependency, application-image recipe or application-build-workflow changes
-require a new application build. The initial pipeline migration therefore uses
+require a new application build. The same applies when the application scanner,
+scan verifier, HA candidate admission or HA scenario runner changes. Select a
+successful application build that ran those checks at their revised versions.
+The initial pipeline migration therefore uses
 normal application-build validation once. Local tests do not publish tooling or
 authorize GCP work. See
 [release inputs and evidence](./studio-server/automated-runtime-qualification.md#application-builds-and-independent-tooling).
