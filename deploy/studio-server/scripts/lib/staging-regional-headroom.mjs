@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { autoscalerPolicy, executionPoolLimit } from './execution-autoscaler.mjs';
+import { stagingDataDisks } from './staging-disk-claims.mjs';
 
-// The shared installation uses 100 GiB balanced boot disks, a 64 GiB recovery
-// claim and two 2 GiB stores. Read boot disk sizes from GKE for each operation.
-const dataClaimsGiB = 64 + 2 + 2;
 const replacementHosts = 3;
 const reviewLifetimeMs = 30 * 60_000;
 
@@ -32,6 +30,7 @@ export function regionalHeadroom({
   clusters,
   region,
   review,
+  diskInputs,
   sourceSha,
   buildRunId,
   now = Date.now(),
@@ -60,7 +59,7 @@ export function regionalHeadroom({
     replacement: replacementHosts,
   };
   const credits = new Set();
-  const demand = { CPUS: 0, SSD_TOTAL_GB: dataClaimsGiB };
+
   if (review) {
     assert.equal(review.protocol, 1);
     assert.deepEqual(
@@ -88,6 +87,8 @@ export function regionalHeadroom({
       'Quota placement review is incomplete',
     );
   }
+  const dataDisks = stagingDataDisks({ settings, review, diskInputs });
+  const demand = { CPUS: 0, SSD_TOTAL_GB: dataDisks.additionalGiB };
   const hosts = {};
   for (const [group, maximum] of Object.entries(counts)) {
     const eligible = new Map(shapes.staging);
@@ -122,14 +123,7 @@ export function regionalHeadroom({
       demand[metric] = (demand[metric] ?? 0) + additional * largest;
     }
   }
-  if (review?.ownedClaimsGiB !== undefined) {
-    assert.ok(
-      Number.isSafeInteger(review.ownedClaimsGiB) &&
-        review.ownedClaimsGiB >= 0 &&
-        review.ownedClaimsGiB <= dataClaimsGiB,
-    );
-    demand.SSD_TOTAL_GB -= review.ownedClaimsGiB;
-  }
+
   const inspectDemand = (amounts) =>
     Object.entries(amounts).map(([metric, additional]) => {
       const rows = region.quotas?.filter((row) => row.metric === metric);
@@ -147,17 +141,18 @@ export function regionalHeadroom({
   // still decide whether that particular operation can complete.
   const actorShapes = [...shapes.staging.values()];
   const initialDemand = {
-    SSD_TOTAL_GB: dataClaimsGiB + Math.max(...actorShapes.map((shape) => shape.disk)),
+    SSD_TOTAL_GB: dataDisks.additionalGiB + Math.max(...actorShapes.map((shape) => shape.disk)),
   };
   for (const { metric, cpu } of actorShapes) {
     initialDemand[metric] = Math.max(initialDemand[metric] ?? 0, cpu);
   }
-  if (review?.ownedClaimsGiB !== undefined) initialDemand.SSD_TOTAL_GB -= review.ownedClaimsGiB;
+
   return {
     projectId,
     region: settings.region,
     observedAt: new Date(now).toISOString(),
     reviewedPlacements: Boolean(review),
+    dataDisks,
     planningUpperBound: { hosts, quotas: inspectDemand(demand) },
     initialProvisioning: { quotas: inspectDemand(initialDemand) },
   };

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { assertOperatorReleaseSources, runOperator } from './qualification-operator.mjs';
+import { assertOperatorReleaseSources, createOperatorApi, runOperator } from './qualification-operator.mjs';
+import { DeadlineExpiredError } from './qualification-capacity-wait.mjs';
 
 const sha = 'e'.repeat(40),
   stepName = 'Run approved provider operation and compile evidence after cleanup';
@@ -37,8 +39,13 @@ test('tooling-only approval binds the application receipt and dispatch to their 
 
 function fixture(options = {}) {
   let time = Date.parse('2026-11-07T00:00:00Z'),
-    dispatched = false,
+    elapsed = 0,
+    dispatchedAt,
     polls = 0;
+  const advance = (ms) => {
+    elapsed += ms;
+    time += ms;
+  };
   const scope = {
     approved: true,
     operationId: 'local-simulation',
@@ -71,7 +78,7 @@ function fixture(options = {}) {
     event: 'workflow_dispatch',
     actor: { id: 1234 },
     head_branch: 'main',
-    created_at: options.laterRun ? '2026-11-07T00:05:00Z' : '2026-11-07T00:00:01Z',
+    created_at: options.laterRun ? '2026-11-07T00:05:00Z' : new Date(dispatchedAt).toISOString(),
     status: polls >= 3 ? 'completed' : 'in_progress',
     conclusion: polls >= 3 ? (options.earlyFailure ? 'failure' : 'success') : null,
   });
@@ -111,7 +118,8 @@ function fixture(options = {}) {
       if (options.partialEnable && resource.startsWith('environments/') && body.value === 'true')
         return { status: 502 };
       if (options.rejectClose && body.value === 'false') return { status: 502 };
-      flags.set(resource, { ...flags.get(resource), value: body.value, updated_at: String(time++) });
+      flags.set(resource, { ...flags.get(resource), value: body.value, updated_at: String(time) });
+      advance(1);
       if (options.uncertainAppliedClose && resource.startsWith('actions/') && body.value === 'false')
         return { status: 502 };
       return { status: 204 };
@@ -122,8 +130,9 @@ function fixture(options = {}) {
         'Dispatch requires both enabled flags',
       );
       writes.push({ method, resource, body });
-      dispatched = true;
+      dispatchedAt = time;
       if (options.interruptPost) throw Error('Simulated operator interruption');
+      if (options.lostPost) throw new TypeError('Connection lost following dispatch');
       return { status: options.uncertainPost ? 502 : 204 };
     }
     assert.equal(method, 'GET');
@@ -135,7 +144,7 @@ function fixture(options = {}) {
         failedRead = true;
         throw options.readFailure;
       }
-      return { status: 200, value: { object: { sha: options.mainAdvances && dispatched ? 'f'.repeat(40) : sha } } };
+      return { status: 200, value: { object: { sha: options.mainAdvances && dispatchedAt ? 'f'.repeat(40) : sha } } };
     }
     if (resource === 'actions/workflows/studio-server-qualify-release.yml') return { status: 200, value: { id: 9 } };
     if (resource.includes('/runs?') && options.olderActive && resource.includes('status=queued'))
@@ -151,9 +160,9 @@ function fixture(options = {}) {
       return {
         status: 200,
         value: {
-          total_count: dispatched ? 1 : 0,
+          total_count: dispatchedAt ? 1 : 0,
           workflow_runs:
-            dispatched && !options.hiddenRun ? (options.ambiguous ? [run(), { ...run(), id: 72 }] : [run()]) : [],
+            dispatchedAt && !options.hiddenRun ? (options.ambiguous ? [run(), { ...run(), id: 72 }] : [run()]) : [],
         },
       };
     if (resource === 'actions/runs/71') {
@@ -186,9 +195,12 @@ function fixture(options = {}) {
     flags,
     events,
     now: () => time,
-    sleep: async () => {
-      time += 1000;
+    monotonic: () => elapsed,
+    advance,
+    adjustWall: (ms) => {
+      time += ms;
     },
+    sleep: async (ms) => advance(ms),
     preflight: async () => ({
       activationReady: !options.blockedPreflight,
       sourceSha: sha,
@@ -200,18 +212,6 @@ function fixture(options = {}) {
   };
 }
 
-test('the whole command enables both flags, dispatches once, waits for capture and closes both', async () => {
-  const f = fixture();
-  const result = await runOperator(f);
-  assert.equal(result.conclusion, 'success');
-  assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
-  assert.deepEqual(
-    f.writes.map((w) => w.method),
-    ['PATCH', 'PATCH', 'POST', 'PATCH', 'PATCH'],
-  );
-  assert.ok([...f.flags.values()].every((flag) => flag.value === 'false'));
-  assert.ok(f.records.has('OPERATOR-COMPLETED.private.json'));
-});
 test('blocked preflight performs no mutation', async () => {
   const f = fixture({ blockedPreflight: true });
   await assert.rejects(runOperator(f), /preflight/i);
@@ -219,15 +219,21 @@ test('blocked preflight performs no mutation', async () => {
 });
 
 for (const embedded of [true, false])
-  test(`dispatch selects ${embedded ? 'embedded' : 'separate'} tooling without changing the approved build`, async () => {
+  test(`one dispatch uses the approved build and ${embedded ? 'embedded' : 'separate'} tooling, then closes admission`, async () => {
     const f = fixture();
     if (embedded) f.scope.toolingRunId = f.scope.applicationBuildRunId;
-    await runOperator(f);
+    assert.equal((await runOperator(f)).conclusion, 'success');
+    assert.deepEqual(
+      f.writes.map((w) => w.method),
+      ['PATCH', 'PATCH', 'POST', 'PATCH', 'PATCH'],
+    );
     const dispatch = f.writes.find((write) => write.method === 'POST');
     assert.equal(dispatch.body.inputs.build_run_id, String(f.scope.applicationBuildRunId));
     assert.equal(dispatch.body.inputs.tooling_run_id, embedded ? '' : String(f.scope.toolingRunId));
     assert.deepEqual(dispatch.body.inputs, f.records.get('OPERATOR-INTENT.private.json').inputs);
     assert.equal(dispatch.body.inputs.deploy_production, 'false');
+    assert.ok([...f.flags.values()].every((flag) => flag.value === 'false'));
+    assert.ok(f.records.has('OPERATOR-COMPLETED.private.json'));
   });
 
 test('partial enable cannot dispatch or replay activation', async () => {
@@ -239,9 +245,13 @@ test('partial enable cannot dispatch or replay activation', async () => {
   assert.equal(f.writes.length, count);
 });
 test('uncertain dispatch observes the existing run without repeating POST', async () => {
-  const f = fixture({ uncertainPost: true });
-  assert.equal((await runOperator(f)).runId, 71);
-  assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
+  for (const options of [{ uncertainPost: true }, { lostPost: true }]) {
+    const f = fixture(options);
+    const result = await runOperator(f);
+    assert.equal(result.runId, 71);
+    assert.equal(result.admissionClosed, true);
+    assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
+  }
 });
 test('interrupted dispatch resumes discovery and monitoring without re-enabling or posting', async () => {
   const f = fixture({ interruptPost: true });
@@ -293,25 +303,39 @@ test('early failure closes admission without waiting for an execution step', asy
   assert.equal((await runOperator(f)).conclusion, 'failure');
   assert.ok([...f.flags.values()].every((flag) => flag.value === 'false'));
 });
-test('unobserved or ambiguous dispatch outcomes never produce another POST', async () => {
-  for (const options of [{ hiddenRun: true }, { ambiguous: true }]) {
+test('a missing, ambiguous or late run cannot bind a dispatch or trigger a second POST on recovery', async () => {
+  for (const [options, failure] of [
+    [{ hiddenRun: true }, /not observed/],
+    [{ ambiguous: true }, /Ambiguous dispatch/],
+    [{ laterRun: true }, /not observed/],
+  ]) {
     const f = fixture(options);
-    await assert.rejects(runOperator(f), /observ|ambiguous/i);
-    await assert.rejects(runOperator({ ...f, observeOnly: true }), /observ|ambiguous/i);
+    await assert.rejects(runOperator(f), failure);
+    await assert.rejects(runOperator({ ...f, observeOnly: true }), failure);
     assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
+    assert.ok(!f.records.has('OPERATOR-RUN.private.json'));
   }
-});
-test('observation cannot attach to a much later same-source run', async () => {
-  const f = fixture({ laterRun: true });
-  await assert.rejects(runOperator(f), /not observed/);
-  await assert.rejects(runOperator({ ...f, observeOnly: true }), /not observed/);
-  assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
-  assert.ok(!f.records.has('OPERATOR-RUN.private.json'));
 });
 test('an older queued run outside the latest-history page blocks activation', async () => {
   const f = fixture({ olderActive: true });
   await assert.rejects(runOperator(f), /active/);
   assert.equal(f.writes.length, 0);
+});
+
+test('a repeated run across active inventory pages cannot hide a competing owner during closure', async () => {
+  const f = fixture();
+  const api = f.api;
+  f.api = (method, resource, ...args) => {
+    if (f.records.has('OPERATOR-RUN.private.json') && resource.includes('/runs?status=queued'))
+      return { status: 200, value: { total_count: 2, workflow_runs: [{ id: 71, status: 'queued' }] } };
+    return api(method, resource, ...args);
+  };
+  await assert.rejects(runOperator(f), /repeated active run/);
+  assert.deepEqual(
+    f.writes.map((w) => w.method),
+    ['PATCH', 'PATCH', 'POST'],
+  );
+  assert.ok(!f.records.has('OPERATOR-COMPLETED.private.json'));
 });
 test('a truncated JSON read or read timeout is retried without replaying dispatch', async () => {
   for (const readFailure of [
@@ -365,4 +389,316 @@ test('a competing release discovered during recovery prevents another PATCH or d
   await assert.rejects(runOperator(f), /Another release is active/);
   assert.equal(f.writes.filter((w) => w.method === 'PATCH').length, 1);
   assert.equal(f.writes.filter((w) => w.method === 'POST').length, 0);
+});
+
+function withCapacity(f, readings, { floor = 8, topology = 'shared-region' } = {}) {
+  f.scope.capacityWait = { approvedAt: new Date(f.now()).toISOString(), minimumFree: { CPUS: floor } };
+  const { requestSha256: _oldDigest, ...approved } = f.scope;
+  f.scope.requestSha256 = createHash('sha256').update(JSON.stringify(approved)).digest('hex');
+  const stages = [];
+  f.capacity = {
+    inspectTargets(ctx) {
+      ctx.check();
+      stages.push('targets');
+      return topology;
+    },
+    readCapacity(ctx, { final = false } = {}) {
+      ctx.check();
+      assert.equal(final, stages.includes('preflight'), 'Only the final read must refresh disks after preflight');
+      assert.ok(readings.length, 'Unexpected quota read');
+      const free = readings.shift();
+      stages.push('free=' + free);
+      return { initialProvisioning: { quotas: [{ metric: 'CPUS', limit: 100, usage: 100 - free, additional: 8 }] } };
+    },
+  };
+  const preflight = f.preflight;
+  f.preflight = (ctx) => {
+    ctx.check();
+    stages.push('preflight');
+    return preflight();
+  };
+  return stages;
+}
+
+test('existing host-side production callers can still use the two-argument GET retry wrapper', async () => {
+  const statuses = [503, 200, 503];
+  const delays = [];
+  const request = createOperatorApi(
+    async () => ({ status: statuses.shift() }),
+    async (ms) => delays.push(ms),
+  );
+  assert.equal((await request('GET', 'test')).status, 200);
+  assert.equal((await request('POST', 'test')).status, 503);
+  assert.deepEqual(delays, [500]);
+});
+
+test('only shared-region executions poll, then recheck quota after full preflight before one dispatch', async () => {
+  for (const [topology, readings, expected] of [
+    ['shared-region', [8, 8], ['targets', 'free=8', 'preflight', 'free=8']],
+    ['shared-region', [4, 6, 8, 9], ['targets', 'free=4', 'free=6', 'free=8', 'preflight', 'free=9']],
+    ['separate-region', [], ['targets', 'preflight']],
+  ]) {
+    const f = fixture();
+    const stages = withCapacity(f, readings, { topology });
+    assert.equal((await runOperator(f)).conclusion, 'success');
+    assert.deepEqual(stages, expected);
+    assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
+    assert.equal(f.records.has('CAPACITY-WAIT-STARTED.private.json'), topology === 'shared-region');
+    const evidence = f.records.get('OPERATOR-INTENT.private.json').capacityWait;
+    if (topology === 'shared-region') {
+      const readCount = stages.filter((stage) => stage.startsWith('free=')).length;
+      assert.equal(evidence.samples, readCount);
+      assert.equal(evidence.pollingMs, (readCount - 2) * 30000);
+      assert.equal(evidence.finalQuotas[0].free, Number(stages.at(-1).slice(5)));
+    } else assert.equal(evidence, undefined);
+  }
+});
+
+test('capacity stops are non-success, leave admission untouched and cannot start another wait', async () => {
+  for (const [floor, readings, latestMs, reason] of [
+    [105, [20], 600000, 'impossible'],
+    [8, [4], 120000, 'expired'],
+    [32, [32, 31], 600000, 'final-shortage'],
+  ]) {
+    const f = fixture();
+    f.scope.latestTestStart = new Date(f.now() + latestMs).toISOString();
+    const stages = withCapacity(f, readings, { floor });
+    const result = await runOperator(f);
+    assert.equal(result.conclusion, 'not-started');
+    assert.equal(result.reason, reason);
+    assert.equal(result.quotas[0].required, floor);
+    const initial = [...stages];
+    await assert.rejects(runOperator(f), /already started/);
+    assert.deepEqual(stages, initial);
+    assert.equal(f.writes.length, 0);
+    assert.deepEqual([...f.records.keys()], ['CAPACITY-WAIT-STARTED.private.json']);
+  }
+});
+
+test('only a quota read completed before the 90-second preflight reserve can authorize progress', async () => {
+  for (const readMs of [4_999, 5_000]) {
+    const f = fixture();
+    f.scope.latestTestStart = new Date(f.now() + 95_000).toISOString();
+    const stages = withCapacity(f, [8, 8]);
+    const read = f.capacity.readCapacity;
+    f.capacity.readCapacity = (...args) => {
+      const result = read(...args);
+      f.advance(readMs);
+      return result;
+    };
+    if (readMs === 4_999) {
+      assert.equal((await runOperator(f)).conclusion, 'success');
+      assert.deepEqual(stages, ['targets', 'free=8', 'preflight', 'free=8']);
+    } else {
+      await assert.rejects(runOperator(f), (error) => error.cause instanceof DeadlineExpiredError);
+      assert.deepEqual(stages, ['targets', 'free=8']);
+      assert.deepEqual(f.writes, []);
+      assert.deepEqual([...f.records.keys()], ['CAPACITY-WAIT-STARTED.private.json']);
+    }
+  }
+});
+
+test('a provider read error before or after preflight stops admission and preserves the original error', async () => {
+  for (const failOnRead of [1, 2]) {
+    const f = fixture();
+    const stages = withCapacity(f, [8]);
+    const read = f.capacity.readCapacity;
+    const denied = new Error('Quota access denied');
+    let reads = 0;
+    f.capacity.readCapacity = (...args) => {
+      if (++reads === failOnRead) throw denied;
+      return read(...args);
+    };
+    await assert.rejects(runOperator(f), (error) => error === denied);
+    assert.equal(reads, failOnRead);
+    assert.equal(stages.includes('preflight'), failOnRead === 2);
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual([...f.records.keys()], ['CAPACITY-WAIT-STARTED.private.json']);
+  }
+});
+
+test('deadline equality during exclusive command persistence fences both the first PATCH and dispatch POST', async () => {
+  for (const name of ['ADMISSION-ENABLE-0-COMMAND-INTENT.private.json', 'DISPATCH-COMMAND-INTENT.private.json']) {
+    const f = fixture();
+    withCapacity(f, [8, 8]);
+    const create = f.store.create;
+    f.store.create = async (file, value) => {
+      await create(file, value);
+      if (file === name) f.advance(Date.parse(f.scope.latestTestStart) - f.now());
+    };
+    await assert.rejects(runOperator(f), /expir|uncertain/i);
+    assert.equal(f.writes.filter((w) => w.method === 'POST').length, 0);
+    assert.equal(f.writes.length, name.startsWith('ADMISSION') ? 0 : 2);
+    await assert.rejects(runOperator(f));
+  }
+});
+
+test('a final preflight finishing at the cutoff cannot create an activation intent', async () => {
+  const f = fixture();
+  withCapacity(f, [8]);
+  const preflight = f.preflight;
+  f.preflight = async (ctx) => {
+    const result = await preflight(ctx);
+    f.advance(600000);
+    return result;
+  };
+  assert.equal((await runOperator(f)).reason, 'expired');
+  assert.equal(f.writes.length, 0);
+  assert.ok(!f.records.has('OPERATOR-INTENT.private.json'));
+});
+
+test('quota polling stops when the next poll cannot fit before admission recovery expires', async () => {
+  const f = fixture();
+  f.scope.admissionRecovery = { maxAttempts: 2, deadline: new Date(f.now() + 20000).toISOString() };
+  const stages = withCapacity(f, [4]);
+  const result = await runOperator(f);
+  assert.equal(result.conclusion, 'not-started');
+  assert.equal(result.reason, 'expired');
+  assert.deepEqual(stages, ['targets', 'free=4']);
+  assert.deepEqual(f.writes, []);
+  assert.ok(!f.records.has('OPERATOR-INTENT.private.json'));
+});
+
+test('a clock step immediately after approval validation cannot extend activation', async () => {
+  const f = fixture();
+  withCapacity(f, [8, 8]);
+  let reads = 0;
+  const now = f.now,
+    preflight = f.preflight;
+  f.now = () => {
+    if (++reads === 2) f.adjustWall(-480_000);
+    return now();
+  };
+  f.preflight = (ctx) => {
+    const result = preflight(ctx);
+    f.advance(600000);
+    return result;
+  };
+  assert.equal((await runOperator(f)).conclusion, 'not-started');
+  assert.equal(f.writes.length, 0);
+  assert.ok(!f.records.has('OPERATOR-INTENT.private.json'));
+});
+
+test('clock rollback cannot extend the separate admission-recovery deadline', async () => {
+  const f = fixture({ transientEnable: true });
+  f.scope.admissionRecovery = { maxAttempts: 2, deadline: new Date(f.now() + 60000).toISOString() };
+  withCapacity(f, [8, 8]);
+  const create = f.store.create;
+  f.store.create = async (name, value) => {
+    await create(name, value);
+    if (name === 'ADMISSION-ENABLE-0-RETRY-1-COMMAND-INTENT.private.json') {
+      f.advance(60_000);
+      f.adjustWall(-65_000);
+    }
+  };
+  await assert.rejects(runOperator(f), /Admission recovery deadline expired/);
+  assert.deepEqual(
+    f.writes.map((w) => w.method),
+    ['PATCH'],
+  );
+  assert.ok(!f.records.has('DISPATCH-COMMAND-INTENT.private.json'));
+});
+
+test('a slow dispatch journal, a closed campaign or clock rollback at send cannot launch an unbindable run', async () => {
+  for (const [failure, expected] of [
+    ['late journal', /Dispatch binding deadline expired/],
+    ['campaign closed', /Campaign is closed/],
+    ['clock rollback at send', /Outside recorded dispatch window/],
+  ]) {
+    const f = fixture();
+    withCapacity(f, [8, 8]);
+    const create = f.store.create,
+      invoke = f.api;
+    f.store.create = async (name, value) => {
+      await create(name, value);
+      if (name !== 'DISPATCH-COMMAND-INTENT.private.json') return;
+      if (failure === 'late journal') f.advance(60000);
+      if (failure === 'campaign closed') await create('CAMPAIGN-CLOSED.private.json', { closed: true });
+    };
+    f.api = async (method, path, body, context) => {
+      if (method === 'POST' && failure === 'clock rollback at send') {
+        // The real transport repeats this check after obtaining credentials.
+        f.adjustWall(-1);
+        context.check();
+      }
+      return invoke(method, path, body);
+    };
+    await assert.rejects(runOperator(f), expected);
+    assert.deepEqual(
+      f.writes.map((w) => w.method),
+      ['PATCH', 'PATCH'],
+    );
+    assert.ok(f.records.has('DISPATCH-COMMAND-INTENT.private.json'));
+    assert.ok(!f.records.has('OPERATOR-COMPLETED.private.json'));
+  }
+});
+
+test('two invocations racing the same approval can consume only one wait and dispatch', async () => {
+  const f = fixture();
+  withCapacity(f, [8, 8]);
+  const starts = await Promise.allSettled([runOperator(f), runOperator(f)]);
+  assert.equal(
+    starts.filter((result) => result.status === 'fulfilled' && result.value.conclusion === 'success').length,
+    1,
+  );
+  const loser = starts.find((result) => result.status === 'rejected');
+  assert.match(loser.reason.message, /already exists|already started|intent/i);
+  assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
+});
+
+test('a conflicting activation journal cannot be reported as a harmless capacity stop', async () => {
+  const f = fixture();
+  withCapacity(f, [8], { floor: 101 });
+  const inspect = f.capacity.readCapacity;
+  f.capacity.readCapacity = async (...args) => {
+    await f.store.create('DISPATCH-COMMAND-INTENT.private.json', { at: new Date(f.now()).toISOString() });
+    return inspect(...args);
+  };
+  await assert.rejects(runOperator(f), /Possible activation; reconcile/);
+  assert.equal(f.writes.length, 0);
+});
+
+test('cancelled read backoff never repeats the GET or enables admission', async () => {
+  const f = fixture({ readFailure: new TypeError('Network fault') });
+  withCapacity(f, []);
+  const cancel = new AbortController();
+  f.sleep = async () => {
+    cancel.abort(new Error('Cancelled by operator'));
+  };
+  await assert.rejects(runOperator({ ...f, signal: cancel.signal }), /Cancelled by operator/);
+  assert.equal(f.events.filter((e) => e.resource === 'git/ref/heads/main').length, 1);
+  assert.equal(f.writes.length, 0);
+});
+
+test('cancellation after dispatch cannot suppress exact-run observation and closure', async () => {
+  const f = fixture();
+  const stages = withCapacity(f, [8, 8]);
+  const cancel = new AbortController();
+  const invoke = f.api;
+  f.api = async (method, ...args) => {
+    const response = await invoke(method, ...args);
+    if (method === 'POST') cancel.abort(new Error('Cancelled after send'));
+    return response;
+  };
+  assert.equal((await runOperator({ ...f, signal: cancel.signal })).conclusion, 'success');
+  assert.deepEqual(stages, ['targets', 'free=8', 'preflight', 'free=8']);
+  assert.deepEqual(
+    f.writes.map((w) => w.method),
+    ['PATCH', 'PATCH', 'POST', 'PATCH', 'PATCH'],
+  );
+  assert.equal((await runOperator({ ...f, signal: cancel.signal, observeOnly: true })).conclusion, 'success');
+  assert.equal(stages.length, 4);
+});
+
+test('late cleanup reads leave the dispatch unresolved without replay', async () => {
+  const f = fixture();
+  withCapacity(f, [8, 8]);
+  const invoke = f.api;
+  f.api = async (method, path, ...args) => {
+    if (path === 'actions/runs/71') f.advance(Date.parse(f.scope.cleanupDeadline) - f.now());
+    return invoke(method, path, ...args);
+  };
+  await assert.rejects(runOperator(f), /Observation\/cleanup.*expired/);
+  assert.ok(!f.records.has('OPERATOR-COMPLETED.private.json'));
+  assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
 });

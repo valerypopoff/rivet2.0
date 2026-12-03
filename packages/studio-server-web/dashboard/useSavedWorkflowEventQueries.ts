@@ -1,28 +1,63 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SavedWorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
-import { savedWorkflowEventQueriesResource } from './appSettingsApi';
+import { savedWorkflowEventQueriesResource, type AppSettingsResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
-import { restoreWorkflowEventQuery } from './workflowEventsQuery';
+import { newWorkflowEventQueryId, restoreWorkflowEventQuery } from './workflowEventsQuery';
 
-const empty: SavedWorkflowEventQuery[] = [];
+const empty: never[] = [];
 
 export function useSavedWorkflowEventQueries(
   open: boolean,
   controller: {
+    onAccessDenied(): void;
     captureQuery(): SavedWorkflowEventQuery['definition'];
     restoreQuery(definition: SavedWorkflowEventQuery['definition']): void;
   },
 ) {
+  return useSavedEventDefinitions(open, controller, savedWorkflowEventQueriesResource, restoreWorkflowEventQuery);
+}
+type Entry<D> = { id: string; name: string; definition: D };
+export function useSavedEventDefinitions<D>(
+  open: boolean,
+  controller: { captureQuery(): D; restoreQuery(value: D): void; onAccessDenied(): void },
+  resource: AppSettingsResource<{ queries: Entry<D>[] }, { queries: Entry<D>[] }>,
+  validate: (value: D) => unknown,
+) {
+  // Ordinary rows survive a close. A denial still owns them until the next opening.
+  const latestOpening = useRef<object | null>(null);
+  const onDenied = useRef(controller.onAccessDenied);
+  onDenied.current = controller.onAccessDenied;
+  const scope = useMemo(() => ({ resource, open }), [resource, open]);
+  useEffect(() => {
+    if (scope.open) latestOpening.current = scope;
+  }, [scope]);
+  useEffect(
+    () => () => {
+      latestOpening.current = null;
+    },
+    [],
+  );
+  const guardedResource = useMemo(() => {
+    const denied = (error: unknown): never => {
+      const status = (error as { status?: number } | null)?.status;
+      if (latestOpening.current === scope && (status === 401 || status === 403)) onDenied.current();
+      throw error;
+    };
+    return {
+      read: () => scope.resource.read().catch(denied),
+      update: (...args: Parameters<typeof resource.update>) => scope.resource.update(...args).catch(denied),
+    };
+  }, [scope]);
   const collection = useSettingsFormResource({
     enabled: open,
-    defaultForm: empty,
-    resource: savedWorkflowEventQueriesResource,
+    defaultForm: empty as Entry<D>[],
+    resource: guardedResource,
     toForm: (settings) => {
       if (!Array.isArray(settings.queries) || settings.queries.length > 50)
         throw new Error('Invalid saved queries response.');
       for (const query of settings.queries) {
         if (typeof query.id !== 'string' || typeof query.name !== 'string') throw new Error('Invalid saved query.');
-        restoreWorkflowEventQuery(query.definition);
+        validate(query.definition);
       }
       return settings.queries;
     },
@@ -62,7 +97,7 @@ export function useSavedWorkflowEventQueries(
         queries.some((query) => query.id !== selectedId && query.name.toLowerCase() === title.toLowerCase())
       )
         throw new Error('A query with this name already exists. Select it to update it, or choose another name.');
-      const id = selectedId || crypto.randomUUID();
+      const id = selectedId || newWorkflowEventQueryId();
       const next = queries.filter((query) => query.id !== id);
       if (!remove) next.push({ id, name: title, definition: controller.captureQuery() });
       const saved = await collection.save({ queries: next });

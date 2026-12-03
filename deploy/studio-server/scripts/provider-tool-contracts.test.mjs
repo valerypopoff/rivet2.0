@@ -14,6 +14,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { runManagedGateCommand as run } from './lib/managed-gate-command.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { stagingDataDisks } from './lib/staging-disk-claims.mjs';
+import { diskFixture } from './test-fixtures/staging-disks.mjs';
 import {
   createStudioServerReleaseManifest,
   promoteStudioServerReleaseManifest,
@@ -317,7 +319,7 @@ test(
   },
 );
 
-function providerOperation() {
+function providerOperation(diskInputs) {
   const make = (letter, predecessorRelease) =>
     createStudioServerReleaseManifest({
       rootDir,
@@ -333,6 +335,8 @@ function providerOperation() {
     });
   const previous = promoteStudioServerReleaseManifest(make('a'), { promotionEvidence: evidence });
   const { inputHash, ...input } = operation();
+  if (diskInputs)
+    input.staging = { ...input.staging, dataDisks: stagingDataDisks({ settings: settings(), diskInputs }) };
   Object.assign(input, {
     previous,
     candidate: make('b', previous),
@@ -387,7 +391,8 @@ for (const fault of ['none', 'admission', 'lost-ack', 'interrupt'])
         ? delete process.env.RIVET_QUALIFICATION_RECEIPT_STDOUT
         : (process.env.RIVET_QUALIFICATION_RECEIPT_STDOUT = previousCapture),
     );
-    const op = providerOperation();
+    const disks = diskFixture('8Gi');
+    const op = providerOperation(fault === 'none' ? disks : undefined);
     const errors = [],
       admitted = [];
     const cancellation = new AbortController();
@@ -576,11 +581,7 @@ for (const fault of ['none', 'admission', 'lost-ack', 'interrupt'])
         },
       },
     );
-    f.store(`/apis/storage.k8s.io/v1/storageclasses/${settings().storageClassName}`, {
-      metadata: { uid: 'storage-uid' },
-      provisioner: 'pd.csi.storage.gke.io',
-      reclaimPolicy: 'Delete',
-    });
+    f.store(`/apis/storage.k8s.io/v1/storageclasses/${settings().storageClassName}`, disks.storageClass);
     f.store('/apis/metrics.k8s.io/v1beta1/nodes', {
       metadata: {},
       items: [{ timestamp: new Date().toISOString(), usage: { cpu: '10m', memory: '100Ki' } }],

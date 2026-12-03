@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import express from 'express';
 import { createServer } from 'node:http';
 import { listenTestServer } from './helpers/http-server-harness.js';
-import { createInternalWorkflowEventsRouter } from '../workflow-events/routes.js';
+import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from '../workflow-events/routes.js';
 import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
 import { workflowEventFailure } from '@valerypopoff/rivet2-core';
 
@@ -55,5 +55,31 @@ test('internal event writes require both trusted credentials before parsing and 
     await server.close();
     if (previous === undefined) delete process.env.RIVET_KEY;
     else process.env.RIVET_KEY = previous;
+  }
+});
+
+test('an unqualified release rejects Combine and discovery without opening event storage', async () => {
+  const app = express();
+  let storeReads = 0;
+  app.use(
+    '/api/workflow-events',
+    createWorkflowEventsRouter(() => {
+      storeReads++;
+      throw Error('unexpected event storage');
+    }, false),
+  );
+  const server = await listenTestServer(createServer(app));
+  try {
+    for (const name of ['query', 'fields']) {
+      const r = await fetch(server.baseUrl + '/api/workflow-events/' + name, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'combine' }),
+      });
+      assert.equal(r.status, 400);
+    }
+    assert.equal(storeReads, 0);
+  } finally {
+    await server.close();
   }
 });

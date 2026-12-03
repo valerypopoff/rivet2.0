@@ -100,6 +100,7 @@ test('nodeRunDataHasVisibleOutput treats duration-only output as visible only wh
   } as const;
 
   assert.equal(nodeRunDataHasVisibleOutput('text', durationOnly), false);
+  assert.equal(nodeRunDataHasVisibleOutput('text', { ...durationOnly, diagnosticsIncomplete: true }), true);
   assert.equal(nodeRunDataHasVisibleOutput('text', durationOnly, { showNodeRunDuration: true }), true);
   assert.equal(nodeRunDataHasVisibleOutput('subGraph', durationOnly, { showNodeRunDuration: true }), false);
   assert.equal(

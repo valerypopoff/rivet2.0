@@ -11,6 +11,7 @@ import { stagingCoordinatorControlRole, stagingCoordinatorRunnerRole } from './l
 import { spawnSync } from 'node:child_process';
 import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
 import { regionalHeadroom } from './lib/staging-regional-headroom.mjs';
+import { diskFixture, retainedClaimFixture } from './test-fixtures/staging-disks.mjs';
 import { setupKubernetes, assertClosedSetupInventory } from './lib/hosted-staging-setup.mjs';
 
 const setupCause = (error) => (error.cause instanceof AggregateError ? error.cause.errors[0] : error.cause ?? error);
@@ -127,6 +128,7 @@ async function fixture(t, failedStep) {
     RUNNER_TEMP: directory,
     GITHUB_ENV: jobEnv,
     RIVET_QUALIFICATION_MAX_SECONDS: '7200',
+    RIVET_K8S_HELM_BIN: 'fixture-helm',
   };
   const events = [];
   const job = path.join(directory, 'rivet-staging');
@@ -172,18 +174,40 @@ async function fixture(t, failedStep) {
       return prepareHostedRelease('staging', {
         environment: { ...environment, RIVET_DEPLOYMENT_CONFIGURATION: JSON.stringify(configuration) },
         publicationFile,
-        run: (this.run = (bin, args) => {
+        monotonicNow: this.monotonicNow,
+        run: (this.run = (bin, args, _env, timeoutMs) => {
+          const regionalRead = (step) => {
+            action(step);
+            this.onRegionalRead?.(step, timeoutMs);
+          };
           if (bin === 'gcloud' && args[2] === 'describe') {
             assert.equal(args[args.indexOf('--project') + 1], configuration.staging.projectId);
-            if (args[0] === 'compute') {
-              action('quota');
+            if (args[1] === 'disks') {
+              regionalRead('retained-disk');
+              const disk = this.retained.disk;
+              assert.equal(args[3], disk.name);
+              assert.equal(args[args.indexOf('--zone') + 1], disk.zone.split('/').at(-1));
+              const fields = /^--format=json\(([^)]+)\)$/.exec(args.find(arg => arg.startsWith('--format=')))[1].split(',');
+              return JSON.stringify(Object.fromEntries(Object.entries(disk).filter(([key]) => fields.includes(key))));
+            }
+            if (args[1] === 'regions') {
+              regionalRead('quota');
               if (this.quotaDenied) throw Error('permission denied for compute.regions.get');
               return JSON.stringify({ name: args[3], selfLink: 'https://www.googleapis.com/compute/v1/projects/' + configuration.staging.projectId + '/regions/' + args[3],
                 quotas: [{ metric: 'CPUS', usage: 41, limit: this.cpuLimit ?? 500 }, { metric: 'SSD_TOTAL_GB', usage: 500, limit: this.ssdLimit ?? 5000 }] });
             }
-            action('pool-shapes');
+            assert.equal(args[1], 'clusters');
+            regionalRead('pool-shapes');
             return JSON.stringify({ name: args[3], location: args[args.indexOf('--region') + 1],
               nodePools: [{ config: { machineType: 'e2-standard-4', diskSizeGb: 100, diskType: 'pd-balanced' } }] });
+          }
+          if (args.includes('--kube-context') && args.includes('values')) {
+            regionalRead('recovery-request');
+            assert.ok(args.includes('production-context') && args.includes(configuration.production.release) && args.includes('--all'));
+            return this.helmOutput ?? JSON.stringify({legacyRestore:diskFixture(this.recoverySize).legacyRestore});
+          }
+          if (args.includes('storageclass')) {
+            regionalRead('storage-class'); return JSON.stringify(diskFixture().storageClass);
           }
           if (args.includes('production-context')) {
             action('production-identity');
@@ -226,9 +250,19 @@ async function fixture(t, failedStep) {
           }
           if (args.includes('get') && [this.controlRole.metadata.namespace, this.runnerRole.metadata.namespace].includes(ns)) {
             assert.ok(
-              allowed('get', args[args.indexOf('get') + 1]),
+              allowed('get', args[args.indexOf('get') + 1].replace(/^configmap$/, 'configmaps')),
               'Runtime read is not covered by the installed namespace Role',
             );
+          }
+          if (this.retained && args.includes('get')) {
+            const [kind, name] = args.slice(args.indexOf('get') + 1);
+            const obj = this.retained[kind];
+            if (obj?.metadata?.name === name) {
+              assert.equal(args[args.indexOf('--context') + 1], configuration.staging.context);
+              assert.equal(args.includes('--namespace') ? ns : undefined, obj.metadata.namespace);
+              regionalRead(kind);
+              return JSON.stringify(obj);
+            }
           }
           const step =
             bin === 'gcloud'
@@ -382,44 +416,154 @@ test('changed production namespace is rejected before any cloud write', async (t
   assert.ok(f.events.every((e) => ['credentials', 'production-identity'].includes(e)));
 });
 
-test('shared-project preparation binds live production identity and requires every enforcing policy', async (t) => {
-  for (const scenario of ['verified policy', 'missing policy', 'quota denied', 'insufficient CPU', 'insufficient initial storage', 'planning deficit only']) await t.test(scenario, async (t) => {
-    const f = await fixture(t);
-    const s = f.configuration.staging, p = f.configuration.production;
-    p.projectId = 'wartime-storyteller';
-    Object.assign(s, {
-      projectId: p.projectId, projectNumber: '530337102725',
-      controlNamespace: 'rivet-staging-control', runnerNamespace: 'rivet-staging-runners', gatewayNamespace: 'rivet-staging-edge',
-      productionExclusion: { projectId: p.projectId, clusterName: p.clusterName, region: p.region,
-        clusterUid: 'production-cluster-uid', clusterServer: 'https://production.invalid', namespace: p.namespace, namespaceUid: p.namespaceUid },
-      sharedProjectAccess: { coordinatorServiceAccount: 'rivet-staging-coordinator@unstructured-448515.iam.gserviceaccount.com',
-        actorServiceAccount: 'rivet-staging-reader@wartime-storyteller.iam.gserviceaccount.com',
-        workloadServiceAccounts: ['rivet-staging-reader@wartime-storyteller.iam.gserviceaccount.com'] },
-    });
-    f.configuration.janitorServiceAccount = s.sharedProjectAccess.actorServiceAccount;
-    f.controlRole = stagingCoordinatorControlRole(s.controlNamespace);
-    f.runnerRole = stagingCoordinatorRunnerRole(s.runnerNamespace);
-    f.missingIsolationPolicy = scenario === 'missing policy';
-    f.quotaDenied = scenario === 'quota denied';
-    if (scenario === 'insufficient CPU') f.cpuLimit = 44;
-    if (scenario === 'insufficient initial storage') f.ssdLimit = 667;
-    if (scenario === 'planning deficit only') f.cpuLimit = 49;
-    if (f.missingIsolationPolicy) {
-      await assert.rejects(f.prepare(), (e) => /admission protection is missing/.test(setupCause(e).message));
-      assert.ok(!f.events.includes('acquire') && !f.events.includes('apply'));
-    } else if (f.quotaDenied || scenario.startsWith('insufficient')) {
-      await assert.rejects(f.prepare(), f.quotaDenied ? /regional-headroom \(permission_denied\)/ : /(?:CPUS|SSD_TOTAL_GB) short by \d+/);
-      assert.ok(f.events.includes('quota'));
-      assert.ok(!f.events.some((e) => ['acquire', 'create-code', 'apply', 'upload'].includes(e)));
+test('shared-project preparation enforces isolation and fresh capacity before taking the lock', async (t) => {
+  for (const scenario of [
+    'missing policy',
+    'quota denied',
+    'invalid recovery',
+    'expired before quota',
+    'late quota',
+    'insufficient CPU',
+    'insufficient initial storage',
+    'exact capacity with retained credit',
+  ])
+    await t.test(scenario, async (t) => {
+      const f = await fixture(t);
+      const s = f.configuration.staging,
+        p = f.configuration.production;
+      p.projectId = 'wartime-storyteller';
+      Object.assign(s, {
+        projectId: p.projectId,
+        projectNumber: '530337102725',
+        controlNamespace: 'rivet-staging-control',
+        runnerNamespace: 'rivet-staging-runners',
+        gatewayNamespace: 'rivet-staging-edge',
+        productionExclusion: {
+          projectId: p.projectId,
+          clusterName: p.clusterName,
+          region: p.region,
+          clusterUid: 'production-cluster-uid',
+          clusterServer: 'https://production.invalid',
+          namespace: p.namespace,
+          namespaceUid: p.namespaceUid,
+        },
+        sharedProjectAccess: {
+          coordinatorServiceAccount: 'rivet-staging-coordinator@unstructured-448515.iam.gserviceaccount.com',
+          actorServiceAccount: 'rivet-staging-reader@wartime-storyteller.iam.gserviceaccount.com',
+          workloadServiceAccounts: ['rivet-staging-reader@wartime-storyteller.iam.gserviceaccount.com'],
+        },
+      });
+      f.configuration.janitorServiceAccount = s.sharedProjectAccess.actorServiceAccount;
+      f.controlRole = stagingCoordinatorControlRole(s.controlNamespace);
+      f.runnerRole = stagingCoordinatorRunnerRole(s.runnerNamespace);
+      f.missingIsolationPolicy = scenario === 'missing policy';
+      f.quotaDenied = scenario === 'quota denied';
+      if (scenario === 'insufficient CPU') f.cpuLimit = 44;
+      f.recoverySize = '96Gi';
+      if (scenario === 'invalid recovery') f.helmOutput = '{private-invalid-helm';
+      if (scenario === 'insufficient initial storage') f.ssdLimit = 699;
+      if (scenario === 'exact capacity with retained credit') {
+        Object.assign(s, {
+          qualificationSuite: 'focused',
+          hostname: 'retained.' + s.domain,
+          retainedApplication: {
+            protocol: 1,
+            namespace: 'rivet-staging-persistent',
+            recordName: 'rivet-staging-application',
+          },
+        });
+        f.retained = retainedClaimFixture(s);
+        f.environment.BUILD_RUN_ID = '1001';
+        f.environment.RIVET_QUALIFICATION_REGION_REVIEW = JSON.stringify({
+          protocol: 1,
+          observedAt: new Date().toISOString(),
+          target: {
+            projectId: s.projectId,
+            region: s.region,
+            stagingClusterUid: s.clusterUid,
+            productionClusterUid: s.productionExclusion.clusterUid,
+            productionNamespaceUid: p.namespaceUid,
+            sourceSha: f.environment.GITHUB_SHA,
+            buildRunId: f.environment.BUILD_RUN_ID,
+          },
+          groups: Object.fromEntries(
+            ['stagingExecution', 'stagingServices', 'actor', 'replacement'].map((key) => [
+              key,
+              { machineTypes: ['e2-standard-4'] },
+            ]),
+          ),
+          stagingNamespaceUid: 'ns',
+          ownedClaims: [{ name: 'release-gate-postgres', pvcUid: 'claim-0', pvUid: 'volume-0', diskId: '100' }],
+        });
+        f.ssdLimit = 698; // 500 in use + 100 boot + 100 data - 2 retained.
+        f.cpuLimit = 45; // 41 in use + one four-vCPU actor.
+        await f.prepare();
+        const steps = ['recovery-request', 'retained-disk', 'quota', 'acquire'];
+        assert.deepEqual(
+          f.events.filter((e) => steps.includes(e)),
+          steps,
+        );
+        assert.ok(f.events.slice(0, f.events.indexOf('recovery-request')).includes('isolation-policy'));
+        const stored = JSON.parse(
+          await fs.readFile(path.join(path.dirname(f.setupFile), 'package/driver/settings.json'), 'utf8'),
+        );
+        assert.deepEqual(stored.productionExclusion, s.productionExclusion);
+        const receiptPath = path.join(path.dirname(f.setupFile), 'regional-headroom.json');
+        const receipt = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
+        assert.ok(
+          (await fs.readFile(f.jobEnv, 'utf8'))
+            .split(/\r?\n/)
+            .includes(`RIVET_QUALIFICATION_STAGING_HEADROOM_FILE=${receiptPath}`),
+        );
+        assert.deepEqual([receipt.dataDisks.grossGiB, receipt.dataDisks.creditedGiB], [100, 2]);
+        const diskQuota = (section) => receipt[section].quotas.find((q) => q.metric === 'SSD_TOTAL_GB');
+        assert.equal(diskQuota('initialProvisioning').additional, 198);
+        assert.equal(diskQuota('initialProvisioning').shortfall, 0);
+        assert.ok(diskQuota('planningUpperBound').shortfall > 0);
+        return;
+      }
+      const budgets = [];
+      const early = scenario === 'expired before quota',
+        deadline = early || scenario === 'late quota';
+      if (deadline) {
+        let elapsed = 0;
+        f.monotonicNow = () => elapsed;
+        f.onRegionalRead = (step, ms) => {
+          budgets.push(ms);
+          if (early && step === 'storage-class') elapsed = 60_000;
+          else elapsed += step === 'quota' ? ms : 14_000;
+        };
+      }
+      const rejection = {
+        'missing policy': (e) => /admission protection is missing/.test(setupCause(e).message),
+        'quota denied': /regional-headroom \(permission_denied\)/,
+        'invalid recovery': (e) => {
+          const cause = setupCause(e);
+          return (
+            /staging-disk-observation \(setup_failed\)/.test(e.message) &&
+            cause.message === 'Could not parse installed Helm values' &&
+            !cause.cause &&
+            !e.message.includes('private-invalid-helm')
+          );
+        },
+        'insufficient CPU': /CPUS short by 1\b/,
+        'insufficient initial storage': /SSD_TOTAL_GB short by 1\b/,
+      };
+      await assert.rejects(f.prepare(), deadline ? /regional-headroom \(command_timeout\)/ : rejection[scenario]);
+      assert.equal(
+        f.events.includes('quota'),
+        !['missing policy', 'invalid recovery', 'expired before quota'].includes(scenario),
+      );
+      assert.deepEqual(
+        f.events.filter((e) => ['acquire', 'receipt', 'upload', 'create-code', 'apply'].includes(e)),
+        [],
+      );
       assert.equal(existsSync(f.setupFile), false);
-    } else {
-      await f.prepare();
-      assert.ok(f.events.indexOf('isolation-policy') < f.events.indexOf('quota'));
-      assert.ok(f.events.indexOf('quota') < f.events.indexOf('acquire'));
-      const stored = JSON.parse(await fs.readFile(path.join(path.dirname(f.setupFile), 'package/driver/settings.json'), 'utf8'));
-      assert.deepEqual(stored.productionExclusion, s.productionExclusion);
-    }
-  });
+      if (deadline) {
+        assert.deepEqual(budgets, early ? [15_000, 15_000, 15_000, 15_000] : [15_000, 15_000, 15_000, 15_000, 4_000]);
+        assert.equal(existsSync(path.join(path.dirname(f.setupFile), 'regional-headroom.json')), false);
+      }
+    });
 });
 
 test('regional planning separates the initial allowance from the full overlap forecast', () => {
@@ -438,20 +582,22 @@ test('regional planning separates the initial allowance from the full overlap fo
   const review = {protocol: 1, observedAt: new Date(now).toISOString(),
     target: {sourceSha, buildRunId, projectId: settings.projectId, region: settings.region, stagingClusterUid:'stage', productionClusterUid:'prod', productionNamespaceUid:'ns'},
     groups: {stagingExecution: placement('e2-standard-4', [1,2]), stagingServices: placement('e2-standard-2', [3]), actor: placement('e2-standard-4'),
-      replacement: placement('e2-standard-4'),productionExecution: placement('n2-standard-8', [4,5])}, ownedClaimsGiB: 68};
-  const args = {settings,production,clusters,region,review,sourceSha,buildRunId,now};
-  assert.deepEqual(regionalHeadroom(args).planningUpperBound.quotas.map(q => [q.metric,q.additional,q.shortfall]),
-    [['CPUS',66,39],['SSD_TOTAL_GB',1700,0]]);
-  assert.deepEqual(regionalHeadroom(args).initialProvisioning.quotas.map(q => [q.metric,q.additional,q.shortfall]),
-    [['SSD_TOTAL_GB',100,0],['CPUS',4,0]]);
+      replacement: placement('e2-standard-4'),productionExecution: placement('n2-standard-8', [4,5])}, ownedClaimsGiB: 0};
+  settings.storageClassName = 'standard-rwo';
+  const args = {settings,production,clusters,region,review,diskInputs:diskFixture(),sourceSha,buildRunId,now};
+  const planned = regionalHeadroom(args);
+  assert.deepEqual(planned.planningUpperBound.quotas.map(q => [q.metric,q.additional,q.shortfall]),
+    [['CPUS',66,39],['SSD_TOTAL_GB',1768,68]]);
+  assert.deepEqual(planned.initialProvisioning.quotas.map(q => [q.metric,q.additional,q.shortfall]),
+    [['SSD_TOTAL_GB',168,0],['CPUS',4,0]]);
   const smallerActorForecast = structuredClone(review);
   smallerActorForecast.groups.actor.machineTypes = ['e2-standard-2'];
   assert.deepEqual(regionalHeadroom({...args,review:smallerActorForecast}).initialProvisioning,
-    regionalHeadroom(args).initialProvisioning);
-  assert.equal(regionalHeadroom(args).planningUpperBound.hosts.productionExecution,undefined);
+    planned.initialProvisioning);
+  assert.equal(planned.planningUpperBound.hosts.productionExecution,undefined);
   const withoutLegacyProduction = structuredClone(review);
   delete withoutLegacyProduction.groups.productionExecution;
-  assert.deepEqual(regionalHeadroom({...args,review:withoutLegacyProduction}),regionalHeadroom(args));
+  assert.deepEqual(regionalHeadroom({...args,review:withoutLegacyProduction}),planned);
   assert.equal(regionalHeadroom({...args,review:undefined}).planningUpperBound.hosts.stagingExecution.additional,14);
   const elastic = regionalHeadroom({
     ...args,
@@ -587,20 +733,25 @@ test('cleanup-worker identity follows the named container and its mounted code',
   assert.equal((await f.cleanup()).state, 'closed');
 });
 
-test('failed pre-operation setup closes only its known lock after fresh health and absence checks', async (t) => {
-  for (const step of ['upload', 'create-code', 'rollout'])
+test('pre-operation failures close only the owned setup lock after fresh health and absence checks', async (t) => {
+  for (const step of ['upload', 'create-code', 'rollout', 'after-setup'])
     await t.test(step, async (t) => {
       const f = await fixture(t, step);
-      await assert.rejects(f.prepare());
+      if (step === 'after-setup') await f.prepare();
+      else await assert.rejects(f.prepare());
+      const endOfSetup = f.events.length;
       assert.equal((await f.cleanup()).state, 'closed');
       assert.equal(f.lockGeneration, undefined);
-      assert.ok(f.events.indexOf('actor-job') < f.events.indexOf('release'));
-      assert.ok(f.events.indexOf('actor-pods') < f.events.indexOf('release'));
-      assert.ok(f.events.indexOf('assert-owner') < f.events.indexOf('release'));
+      const beforeRelease = f.events.slice(endOfSetup, f.events.indexOf('release'));
+      for (const check of ['assert-owner', 'operation-registry', 'actor-job', 'actor-pods'])
+        assert.ok(beforeRelease.includes(check), `Missing cleanup check: ${check}`);
       assert.equal(f.events.at(-1), 'lock-absent');
       assert.equal((await f.cleanup()).state, 'closed');
       assert.equal(f.events.filter((event) => event === 'release').length, 1);
-      assert.equal(f.events.filter((event) => event === 'apply').length, step === 'rollout' ? 1 : 0);
+      assert.equal(
+        f.events.filter((event) => event === 'apply').length,
+        ['rollout', 'after-setup'].includes(step) ? 1 : 0,
+      );
     });
 });
 
@@ -625,6 +776,7 @@ test('unknown acquire or apply acknowledgements retain the setup lock without re
 test('changed ownership, admitted work or unhealthy setup prevents lock release', async (t) => {
   for (const change of [
     'lock',
+    'local-execution',
     'deployment-uid',
     'terminating-worker',
     'spec',
@@ -639,6 +791,12 @@ test('changed ownership, admitted work or unhealthy setup prevents lock release'
       const f = await fixture(t, 'rollout');
       await assert.rejects(f.prepare());
       if (change === 'lock') f.lockGeneration = '52';
+      if (change === 'local-execution') {
+        // The provider may have received a request even if no actor or registry is visible yet.
+        const inventory = path.join(path.dirname(f.setupFile), 'inventory');
+        await fs.mkdir(inventory);
+        await fs.writeFile(path.join(inventory, 'active.lock'), 'uncertain execution');
+      }
       if (change === 'deployment-uid') f.deployment.metadata.uid = 'foreign-worker';
       if (change === 'terminating-worker') f.deployment.metadata.deletionTimestamp = new Date().toISOString();
       if (change === 'spec') f.deployment.spec.template.metadata.labels.unreviewed = 'changed';
@@ -792,10 +950,23 @@ test('verified old operations do not block a new worker and startup waits for it
 
 test('janitor health polling has a deadline and never retries denied reads', async () => {
   const settings = { clusterUid: 'cluster' };
+  let elapsed = 0;
+  const budgets = [];
   await assert.rejects(
-    waitForStagingJanitor(async () => null, settings, 'driver', { timeoutMs: 10, intervalMs: 1 }),
+    waitForStagingJanitor(
+      async (_resource, _name, remaining) => {
+        budgets.push(remaining);
+        assert.ok(budgets.length <= 2, 'No third read is allowed');
+        elapsed += 30_000;
+        return null;
+      },
+      settings,
+      'driver',
+      { intervalMs: 1, now: () => elapsed, monotonic: () => elapsed },
+    ),
     /not freshly healthy/,
   );
+  assert.deepEqual(budgets, [60_000, 30_000]);
   let reads = 0;
   await assert.rejects(
     waitForStagingJanitor(
@@ -838,6 +1009,47 @@ test('janitor health polling has a deadline and never retries denied reads', asy
     undefined,
     'Health that expires during the Pod read cannot admit an operation',
   );
+});
+
+test('a fresh janitor observation cannot pass at the elapsed deadline, including after a clock correction', async () => {
+  let elapsed = 0;
+  const budgets = [];
+  const read = setupKubernetes(
+    { context: 'staging', controlNamespace: 'control' },
+    '/kubeconfig',
+    (_bin, args, _env, ms) => {
+      budgets.push(ms);
+      if (args.includes('configmaps')) {
+        elapsed = 59_000;
+        return JSON.stringify({
+          data: {
+            health: JSON.stringify({
+              clusterUid: 'cluster',
+              driverDigest: 'driver',
+              observedAt: 1000,
+              podName: 'janitor',
+              podUid: 'uid',
+            }),
+          },
+        });
+      }
+      elapsed = 60_000;
+      return JSON.stringify({
+        metadata: { uid: 'uid' },
+        status: { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }] },
+      });
+    },
+  );
+  await assert.rejects(
+    waitForStagingJanitor(
+      (resource, name, ms) => read(resource, name, undefined, undefined, ms),
+      { clusterUid: 'cluster' },
+      'driver',
+      { now: () => (elapsed === 0 ? 60_000 : 1000), monotonic: () => elapsed },
+    ),
+    /not freshly healthy/,
+  );
+  assert.deepEqual(budgets, [60_000, 1000]);
 });
 
 for (const profile of [

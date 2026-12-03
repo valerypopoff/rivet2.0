@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
-import { prepareWorkflowEventsCsv } from '../dashboard/workflowEventsCsv';
+import { prepareCombinedEventsCsv, prepareWorkflowEventsCsv } from '../dashboard/workflowEventsCsv';
 import {
   buildWorkflowEventQuery,
   captureWorkflowEventQuery,
@@ -14,7 +14,14 @@ import {
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
 } from '../dashboard/workflowEventsQuery';
-import { workflowEventsRequest } from '../dashboard/workflowEventsApi';
+import {
+  addCombineSource,
+  captureCombine,
+  newCombineDraft,
+  refId,
+  restoreCombine,
+} from '../dashboard/workflowEventsCombineDraft';
+import { requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
 
 const csvQuery = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', mode: 'events' as const };
 const csvRow = {
@@ -40,6 +47,7 @@ const csvPage = (
 
 test('CSV carries one outcome view across pages and exports numeric run time with enum results', async (t) => {
   const requests: Record<string, unknown>[] = [];
+  let nextView: string | undefined = 'same-view';
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
     const request = JSON.parse(String(init?.body));
     requests.push(request);
@@ -58,7 +66,7 @@ test('CSV carries one outcome view across pages and exports numeric run time wit
         ],
         request.cursor ? null : 'next',
       ),
-      outcomeView: 'same-view',
+      outcomeView: request.cursor ? nextView : 'same-view',
     });
   });
   const blob = await prepareWorkflowEventsCsv(
@@ -76,6 +84,12 @@ test('CSV carries one outcome view across pages and exports numeric run time wit
   ]);
   assert.equal(requests[0]!.includeRunMetadata, true);
   assert.equal(requests[1]!.outcomeView, 'same-view');
+  for (nextView of [undefined, 'different-view']) {
+    await assert.rejects(
+      prepareWorkflowEventsCsv(csvQuery, [{ kind: 'metadata', name: 'runDurationMs' }], new AbortController().signal),
+      /outcome view/i,
+    );
+  }
 });
 
 test('CSV exports every page with selected columns, literal text, JSON and exact timestamps', async (t) => {
@@ -122,7 +136,7 @@ test('CSV exports every page with selected columns, literal text, JSON and exact
   ]);
 });
 
-test('CSV summaries retain typed groups and reject truncated or failed exports', async (t) => {
+test('CSV preserves typed summary counts and refuses truncated groups or nonadvancing event pages', async (t) => {
   let response: unknown = {
     ...csvPage([]),
     groups: [{ keys: [{ type: 'string', value: 'normal' }], count: '12345678901234567890' }],
@@ -136,8 +150,10 @@ test('CSV summaries retain typed groups and reject truncated or failed exports',
   ]);
   response = { ...csvPage([]), truncated: true };
   await assert.rejects(prepareWorkflowEventsCsv(query, [], signal), /more summary groups/);
-  response = csvPage([csvRow], 'same');
-  await assert.rejects(prepareWorkflowEventsCsv(csvQuery, ['event'], signal), /pagination did not advance/);
+  for (const rows of [[], [csvRow]]) {
+    response = csvPage(rows, 'same');
+    await assert.rejects(prepareWorkflowEventsCsv(csvQuery, ['event'], signal), /pagination did not advance/);
+  }
 });
 
 test('CSV cancellation after a page prevents further reads and produces no completed file', async (t) => {
@@ -192,8 +208,8 @@ test('saved queries round-trip filters, value types, date range, grouping and di
   const user = encodeEventField({ kind: 'data', path: ['a.b', 'user_id'] });
   const active = encodeEventField({ kind: 'data', path: ['active'] });
   const draft = {
-    from: '2026-12-01T00:00',
-    to: '2026-12-01T01:00',
+    from: '2026-12-01T00:00:00.123456Z',
+    to: '2026-12-01T05:00:00.456+04:00',
     eventName: 'event',
     source: 'editor-server',
     projectId: 'project',
@@ -221,11 +237,11 @@ test('saved queries round-trip filters, value types, date range, grouping and di
     [active, 'boolean'],
   ]);
   const saved = captureWorkflowEventQuery(draft, types);
+  assert.deepEqual([saved.query.from, saved.query.to], [draft.from, draft.to]);
   const restored = restoreWorkflowEventQuery(JSON.parse(JSON.stringify(saved)));
   const restoredTypes = new Map(restored.fields.map(({ field, types }) => [encodeEventField(field), types[0]!]));
-  assert.deepEqual(buildWorkflowEventQuery(restored.draft, restoredTypes), buildWorkflowEventQuery(draft, types));
   assert.deepEqual(captureWorkflowEventQuery(restored.draft, restoredTypes), saved);
-  assert.deepEqual(restored.draft.columns, ['event', user, active]);
+  assert.deepEqual(saved.columns, ['event', decodeEventField(user), decodeEventField(active)]);
   assert.deepEqual(restoreWorkflowEventQuery({ ...saved, columns: [] }).draft.columns, []);
   assert.ok(!('cursor' in saved.query) && !('limit' in saved.query));
 });
@@ -255,9 +271,19 @@ test('unfinished rules reject instead of silently broadening a query', () => {
       assert.throws(() => toEventFilter({ combinator: 'and', rules: [{ field, operator, value }] }, new Map()));
 });
 
-test('malformed successful query responses are rejected before replacing visible results', async (t) => {
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ rows: null, groups: [] }));
-  await assert.rejects(workflowEventsRequest('query', {}, new AbortController().signal), /invalid.*response/i);
+test('query response validation requires snapshots for outcome predicates and aggregates even without projected run columns', async (t) => {
+  let body: unknown = { rows: null, groups: [] };
+  const signal = new AbortController().signal;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  await assert.rejects(workflowEventsRequest('query', csvQuery, signal), /invalid.*response/i);
+  body = csvPage([]);
+  const field = { kind: 'metadata', name: 'runResult' } as const;
+  for (const query of [
+    { ...csvQuery, filter: { combinator: 'or', rules: [{ field, operator: 'exists' }] } },
+    { ...csvQuery, mode: 'summary', groupBy: [field] },
+    { ...csvQuery, mode: 'summary', metric: 'distinct', distinctField: field },
+  ])
+    await assert.rejects(workflowEventsRequest('query', query, signal), /outcome view/i);
 });
 
 test('submitted query identity includes active types and excludes inactive controls and paging', () => {
@@ -355,7 +381,91 @@ test('successful event validation preserves arbitrary JSON keys without projecti
     truncated: false,
   };
   t.mock.method(globalThis, 'fetch', async () => Response.json(body));
-  const response = await workflowEventsRequest('query', {}, new AbortController().signal);
+  const response = await workflowEventsRequest('query', csvQuery, new AbortController().signal);
   assert.deepEqual(response.rows[0]?.data, data);
   assert.equal(Object.hasOwn(response.rows[0]!.data, '__proto__'), true);
+});
+
+test('Combine keeps alias identity, typed paths and headers across save and editing; dangling selections cannot run', () => {
+  const d = newCombineDraft(),
+    f = { kind: 'data' as const, path: ['id.with.dot'] },
+    key = JSON.stringify(f);
+  for (const [i, s] of d.sources.entries()) {
+    s.selector = { kind: 'event', eventName: 'business-' + i };
+    s.fields = [{ field: f, type: 'number' }];
+    s.keys = [key];
+  }
+  d.match = 'fields';
+  d.columns = [{ alias: d.sources[0]!.id, key, label: 'Business ID' }];
+  d.conditions = { combinator: 'and', rules: [{ field: refId(d.sources[0]!.id, f), operator: '=', value: '0' }] };
+  const saved = captureCombine(d),
+    reopened = restoreCombine(saved);
+  assert.deepEqual(captureCombine(reopened), saved);
+  reopened.sources[0]!.label = 'Renamed source';
+  assert.deepEqual(captureCombine(reopened).filter, saved.filter);
+  const three = addCombineSource(reopened);
+  const replacement = addCombineSource({ ...three, sources: [three.sources[0]!, three.sources[2]!] });
+  assert.equal(new Set(replacement.sources.map((s) => s.label)).size, 3);
+  assert.notEqual(replacement.sources[2]!.id, three.sources[1]!.id);
+  reopened.sources[0]!.fields = [];
+  assert.throws(() => captureCombine(reopened));
+});
+test('Combine rejects ordinary results, wrong source arity and wrong column arity without replay', async (t) => {
+  const draft = newCombineDraft();
+  draft.sources.forEach((s) => {
+    s.selector = { kind: 'event', eventName: 'test' };
+  });
+  const q = captureCombine(draft),
+    now = new Date().toISOString();
+  let response: Response;
+  const fetch = t.mock.method(globalThis, 'fetch', async () => response.clone());
+  for (const invalid of [
+    csvPage(),
+    { mode: 'combine', queriedAt: now, invalidKeys: [0], rows: [] },
+    { mode: 'combine', queriedAt: now, invalidKeys: [0, 0], rows: [{ counts: [1], cells: [[], []] }] },
+    { mode: 'combine', queriedAt: now, invalidKeys: [0, 0], rows: [{ counts: [1, 1], cells: [[]] }] },
+  ]) {
+    response = Response.json(invalid);
+    const before = fetch.mock.callCount();
+    await assert.rejects(requestCombinedEvents(q, new AbortController().signal), /valid Combine/);
+    assert.equal(fetch.mock.callCount(), before + 1);
+  }
+  response = Response.json({ error: 'Invalid event query. Check its fields, operators and values.' }, { status: 400 });
+  const before = fetch.mock.callCount();
+  await assert.rejects(requestCombinedEvents(q, new AbortController().signal), /older version/);
+  assert.equal(fetch.mock.callCount(), before + 1);
+});
+
+test('Combine CSV writes empty headers and preserves no match, missing data, null, zero and formula escaping', async (t) => {
+  const d = newCombineDraft();
+  d.sources.forEach((s) => {
+    s.selector = { kind: 'event', eventName: 'orders' };
+  });
+  const q = captureCombine(d);
+  q.columns = [
+    { alias: q.sources[1]!.id, label: '=unsafe', field: { kind: 'data', path: ['v'] } },
+    { alias: q.sources[1]!.id, label: 'Attempts', field: { kind: 'matchCount' } },
+  ];
+  const rows: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ queriedAt: new Date().toISOString(), mode: 'combine', rows, invalidKeys: [0, 0] }),
+  );
+  const run = async () =>
+    parseCsv(await (await prepareCombinedEventsCsv(q, new AbortController().signal)).text(), { bom: true });
+  assert.deepEqual(await run(), [["'=unsafe", 'Attempts']]);
+  for (const [n, cell] of [
+    [0, []],
+    [1, []],
+    [1, [null]],
+    [1, [0]],
+    [2, ['=foo']],
+  ] as const)
+    rows.push({ counts: [1, n], cells: [cell, [n]] });
+  assert.deepEqual((await run()).slice(1), [
+    ['No match', '0'],
+    ['Missing', '1'],
+    ['null', '1'],
+    ['0', '1'],
+    ["'=foo", '2'],
+  ]);
 });

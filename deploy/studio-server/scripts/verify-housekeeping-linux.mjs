@@ -1,10 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-const root = process.cwd();
+import { linuxHousekeepingTests as files } from '../../../scripts/ci/rollout-test-suites.mjs';
 const folder = 'deploy/studio-server/images/api';
-const files = ['maintenance-lock.test.mjs', 'housekeeping-supervisor.test.mjs'].map((f) => `${folder}/${f}`);
-files.push('deploy/studio-server/scripts/temporary-staging-linux.test.mjs');
-files.push('deploy/studio-server/scripts/temporary-staging-actor.test.mjs');
 const result =
   process.platform === 'linux'
     ? spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' })

@@ -46,6 +46,7 @@ import { copyOutputJson, copyOutputValue } from './nodeOutputCopyActions.js';
 import { NodeOutputPager } from './NodeOutputPager.js';
 import { LLMChatOutputHistoryPager } from './LLMChatOutputHistoryPager.js';
 import { LLMChatSplitOutputHistory } from './LLMChatSplitOutputHistory.js';
+import { DebuggerOmissionNotice } from './NodeOutputContentState.js';
 import { renderNodeOutputBody } from './renderNodeOutputBody.js';
 import {
   NodeRunDurationMeta,
@@ -690,6 +691,7 @@ const NodeFullscreenOutput: FC<{ node: ChartNode }> = ({ node }) => {
             renderMarkdown ? ' markdown-lines' : ''
           }`}
         >
+          {selectedData.diagnosticsIncomplete && <DebuggerOmissionNotice />}
           {outputBody}
         </div>
       </FullscreenOutputSearchContext.Provider>

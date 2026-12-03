@@ -1242,24 +1242,28 @@ test('hosted qualification rejects invalid windows before private setup and acce
   }
 });
 
-test('real CLI runs two/four-hour hash-pinned drivers once, rejects over-limit windows and blocks publication on failure', async (t) => {
+test('real CLI runs approved drivers once and distinguishes pre-start failures from uncertain execution', async (t) => {
   await fs.mkdir(path.join(root, 'artifacts'), { recursive: true });
   const directory = await fs.mkdtemp(path.join(root, 'artifacts/qualification-command-'));
-  const privateStore = await fs.mkdtemp(path.join(os.tmpdir(), 'qualification-private-'));
-  const bundle = await fs.mkdtemp(path.join(os.tmpdir(), 'qualification-driver-'));
+  const stores = await fs.mkdtemp(path.join(os.tmpdir(), 'qualification-private-'));
   t.after(async () => {
-    await Promise.all([directory, privateStore, bundle].map((p) => fs.rm(p, { recursive: true, force: true })));
+    await Promise.all([directory, stores].map((p) => fs.rm(p, { recursive: true, force: true })));
   });
   const f = fixture();
   const entrypoint = await fs.readFile(
     path.join(root, 'deploy/studio-server/scripts/fixtures/qualification-phase-driver.mjs'),
   );
-  await fs.writeFile(path.join(bundle, 'entry.mjs'), entrypoint);
-  const files = { 'entry.mjs': createHash('sha256').update(entrypoint).digest('hex') };
-  const createBundle = async (facts) => {
-    const data = Buffer.from(JSON.stringify(facts));
-    await fs.writeFile(path.join(bundle, 'facts.json'), data);
-    files['facts.json'] = createHash('sha256').update(data).digest('hex');
+  const createBundle = async (bundle, facts, settings) => {
+    await fs.mkdir(bundle);
+    const files = {};
+    for (const [name, data] of Object.entries({
+      'entry.mjs': entrypoint,
+      'facts.json': JSON.stringify(facts),
+      ...(settings && { 'settings.json': JSON.stringify(settings) }),
+    })) {
+      await fs.writeFile(path.join(bundle, name), data);
+      files[name] = createHash('sha256').update(data).digest('hex');
+    }
     const manifest = {
       protocol: 1,
       provider: 'gke',
@@ -1276,8 +1280,14 @@ test('real CLI runs two/four-hour hash-pinned drivers once, rejects over-limit w
     [2, undefined, 14400],
     [3, 'window', 14401],
     [4, 'upgrade', 14400],
+    [5, 'disk-receipt', 7200],
+    [6, 'existing-lock', 7200],
   ]) {
     const target = path.join(directory, String(attempt));
+    const privateStore = path.join(stores, String(attempt));
+    const bundle = path.join(stores, `driver-${attempt}`);
+    await fs.mkdir(privateStore);
+    if (failure === 'existing-lock') await fs.writeFile(path.join(privateStore, 'active.lock'), 'prior operation');
     await fs.mkdir(path.join(target, 'candidate'), { recursive: true });
     await fs.mkdir(path.join(target, 'original'));
     const put = (file, value) => fs.writeFile(path.join(target, file), JSON.stringify(value));
@@ -1291,7 +1301,12 @@ test('real CLI runs two/four-hour hash-pinned drivers once, rejects over-limit w
     facts.fail = failure;
     // The fixture emits actual observation timestamps at execution, not forged old windows.
     facts.fixtureTime = start;
-    const driverDigest = await createBundle(facts);
+    const location = { projectId: 'isolated-project', region: 'test-region' };
+    const driverDigest = await createBundle(
+      bundle,
+      facts,
+      failure === 'disk-receipt' ? { ...location, productionExclusion: location } : undefined,
+    );
     const env = {
       ...process.env,
       GITHUB_REF: 'refs/heads/main',
@@ -1314,11 +1329,13 @@ test('real CLI runs two/four-hour hash-pinned drivers once, rejects over-limit w
       RIVET_QUALIFICATION_DRIVER_SHA256: driverDigest,
       RIVET_QUALIFICATION_PRIVATE_STORE: privateStore,
       RIVET_QUALIFICATION_STAGING_KUBECONFIG: 'local-fixture',
+      RIVET_QUALIFICATION_STAGING_HEADROOM_FILE: path.join(target, 'missing-headroom.json'),
       RIVET_QUALIFICATION_CLUSTER_UID: 'isolated-cluster',
       RIVET_QUALIFICATION_CLUSTER_SERVER: 'https://isolated.gke.goog',
       RIVET_QUALIFICATION_GATEWAY_UID: 'shared-staging-gateway',
       GITHUB_OUTPUT: path.join(target, 'outputs'),
     };
+    await fs.writeFile(env.GITHUB_OUTPUT, '');
     const result = spawnSync(
       process.execPath,
       [
@@ -1336,9 +1353,14 @@ test('real CLI runs two/four-hour hash-pinned drivers once, rejects over-limit w
     );
     assert.ok(!(result.stdout + result.stderr).includes('PRIVATE-TEST-CREDENTIAL'));
     const privateDirectory = path.join(privateStore, `rivet-q-456-${attempt}`);
-    if (failure === 'window') {
+    const preStartFailure = failure === 'window' || failure === 'disk-receipt';
+    const output = await fs.readFile(env.GITHUB_OUTPUT, 'utf8');
+    assert.equal(output.split('\n').includes('staging_work_not_started=true'), preStartFailure);
+    if (preStartFailure || failure === 'existing-lock') {
       await assert.rejects(fs.stat(privateDirectory), { code: 'ENOENT' });
-      await assert.rejects(fs.stat(path.join(privateStore, 'active.lock')), { code: 'ENOENT' });
+      if (failure === 'existing-lock')
+        assert.equal(await fs.readFile(path.join(privateStore, 'active.lock'), 'utf8'), 'prior operation');
+      else await assert.rejects(fs.stat(path.join(privateStore, 'active.lock')), { code: 'ENOENT' });
       continue;
     }
     const frozen = JSON.parse(await fs.readFile(path.join(privateDirectory, 'operation.json'), 'utf8')).operation;

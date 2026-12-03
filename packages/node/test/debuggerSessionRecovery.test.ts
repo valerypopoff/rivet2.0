@@ -2,9 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once, EventEmitter } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
-import { ExecutorReliableInbox, ExecutorReliableOutbox } from '@valerypopoff/rivet2-core';
+import {
+  ExecutorRecoveryError,
+  ExecutorReliableInbox,
+  ExecutorReliableOutbox,
+  GraphOutputNodeImpl,
+  ObjectNodeImpl,
+  TextNodeImpl,
+  type GraphId,
+  type PortId,
+  type ProjectId,
+} from '@valerypopoff/rivet2-core';
+import { createProcessor } from '../src/api.js';
 import { DebuggerSessionDelivery } from '../src/debuggerSessionDelivery.js';
-import { projectDebuggerEnvelope } from '../src/debuggerSessionProjection.js';
+import { DebuggerSessions } from '../src/debuggerSessions.js';
+import { stringifyDebuggerPayloadForTransport } from '../src/debuggerPayloadSanitizer.js';
+import { encodeDebuggerDiagnostic } from '../src/debuggerSessionProjection.js';
+
+const projectDebuggerEnvelope = (value: Record<string, unknown>) => JSON.parse(encodeDebuggerDiagnostic(value).payload);
 
 test('bounded diagnostics preserve progress while omitting large authored data', () => {
   const frame = projectDebuggerEnvelope({
@@ -33,12 +48,171 @@ test('bounded diagnostics preserve progress while omitting large authored data',
   assert.equal(start.diagnosticsIncomplete, undefined);
   assert.equal(start.data.inputs.small.value, 'preserved');
   const delivery = new DebuggerSessionDelivery({ bytes: 1024 * 1024, events: 20 }, { bytes: 0 });
-  delivery.send({ message: 'trace', requestId: 'custom', data: { toJSON: () => 'x'.repeat(100000) } });
-  assert.ok(delivery.events.every((event) => event.bytes < 64 * 1024));
+  let calls = 0;
+  const custom = {
+    toJSON() {
+      calls++;
+      return 'x'.repeat(100000);
+    },
+  };
+  delivery.send({
+    message: 'nodeFinish',
+    requestId: 'custom',
+    data: { node: { id: 'node', type: 'object' }, processId: 'p', outputs: { output: custom } },
+  });
+  const omitted = JSON.parse(delivery.events[0]!.payload);
+  assert.equal(calls, 1);
+  assert.ok(delivery.events[0]!.bytes < 64 * 1024);
   assert.equal(delivery.incomplete.has('custom'), true);
+  assert.equal(omitted.data.node.id, 'node');
+  assert.deepEqual(omitted.data.outputs, {});
   delivery.dispose();
 });
-import { DebuggerSessions } from '../src/debuggerSessions.js';
+
+for (const kind of ['text', 'object'] as const) {
+  for (const [length, omitted] of [
+    [7856, false],
+    [72000, true],
+  ] as const) {
+    test(`resumable ${kind} preview at ${length} characters preserves the actual workflow result`, async (t) => {
+      const text = 'x'.repeat(length - 4) + 'tail';
+      const object = { prompt: text, description: '日😀\n"\\'.repeat(2000) };
+      const source = kind === 'text' ? TextNodeImpl.create() : ObjectNodeImpl.create();
+      if (source.type === 'text') source.data.text = text;
+      else source.data.jsonTemplate = JSON.stringify(object);
+      const expected = kind === 'text' ? { type: 'string', value: text } : { type: 'object', value: object };
+      const sink = GraphOutputNodeImpl.create();
+      sink.data = { id: 'answer', dataType: kind === 'text' ? 'string' : 'object' };
+      const graphId = 'main' as GraphId;
+      const run = createProcessor(
+        {
+          metadata: { id: 'project' as ProjectId, title: 'Preview and result', description: '', mainGraphId: graphId },
+          graphs: {
+            [graphId]: {
+              metadata: { id: graphId, name: 'Main' },
+              nodes: [source, sink],
+              connections: [
+                {
+                  outputNodeId: source.id,
+                  outputId: 'output' as PortId,
+                  inputNodeId: sink.id,
+                  inputId: 'value' as PortId,
+                },
+              ],
+            },
+          },
+        },
+        {},
+      );
+      t.after(() => run.dispose());
+      const delivery = new DebuggerSessionDelivery({ bytes: 1024 * 1024, events: 20 }, { bytes: 0 });
+      t.after(() => delivery.dispose());
+      for (const message of ['nodeStart', 'nodeFinish', 'done'] as const) {
+        run.processor.on(message, (data) => delivery.send({ message, data, requestId: 'run' }));
+      }
+
+      assert.deepEqual((await run.run()).answer, expected);
+      const previews = delivery.events.map(({ payload }) => JSON.parse(payload));
+      for (const [message, nodeId, ports, port] of [
+        ['nodeFinish', source.id, 'outputs', 'output'],
+        ['nodeStart', sink.id, 'inputs', 'value'],
+      ] as const) {
+        const frame = previews.find((e) => e.message === message && e.data.node.id === nodeId);
+        assert.ok(frame, `missing ${message} preview`);
+        assert.equal(frame.diagnosticsIncomplete, omitted ? true : undefined);
+        if (omitted) assert.deepEqual(frame.data[ports], {});
+        else assert.deepEqual(frame.data[ports][port], expected);
+      }
+
+      const inbox = new ExecutorReliableInbox();
+      const replies = [];
+      for (let chunk = delivery.outbox.next(); chunk; chunk = delivery.outbox.next()) {
+        const item = inbox.receive(chunk);
+        if (!item?.text) continue;
+        const { message, data } = JSON.parse(item.text);
+        replies.push({ message, answer: data.results?.answer });
+        delivery.acknowledge(item.id);
+      }
+      assert.deepEqual(replies, [{ message: 'done', answer: expected }]);
+    });
+  }
+}
+
+test('the size limit applies to the entire sequenced diagnostic frame', () => {
+  const delivery = new DebuggerSessionDelivery({ bytes: 1024 * 1024, events: 20 }, { bytes: 0 });
+  // Verify the exclusive limit, including metadata and the injected sequence.
+  const send = (value: string) => {
+    delivery.send({
+      message: 'nodeFinish',
+      requestId: 'run',
+      data: { processId: 'p', outputs: { out: { type: 'string', value } } },
+    });
+    return delivery.events.at(-1)!;
+  };
+  const overhead = send('').bytes;
+  const limit = 64 * 1024;
+  const fits = send('x'.repeat(limit - 1 - overhead));
+  assert.equal(fits.bytes, limit - 1);
+  assert.equal(JSON.parse(fits.payload).data.outputs.out.value.length, limit - 1 - overhead);
+  assert.equal(delivery.incomplete.size, 0);
+  for (const value of ['x'.repeat(limit - overhead), '\u0000'.repeat(12000)]) {
+    const entry = send(value),
+      frame = JSON.parse(entry.payload);
+    assert.ok(entry.bytes < limit);
+    assert.equal(frame.message, 'nodeFinish');
+    assert.equal(frame.data.processId, 'p');
+    assert.equal(frame.diagnosticsIncomplete, true);
+    assert.deepEqual(frame.data.outputs, {});
+  }
+  assert.equal(delivery.incomplete.has('run'), true);
+  delivery.dispose();
+});
+
+test('compacting authored data preserves fitting custom values without double-escaping undefined', () => {
+  let calls = 0;
+  const value = { text: 'x'.repeat(15000), absent: undefined };
+  const output = {
+    toJSON() {
+      calls++;
+      return value;
+    },
+  };
+  const frame = projectDebuggerEnvelope({
+    message: 'nodeFinish',
+    data: { node: { id: 'node', type: 'object', data: { jsonTemplate: '日'.repeat(20000) } }, outputs: { output } },
+  });
+  assert.equal(calls, 1);
+  assert.equal(frame.diagnosticsIncomplete, undefined);
+  assert.deepEqual(frame.data.outputs.output, JSON.parse(stringifyDebuggerPayloadForTransport(value)));
+});
+
+test('an oversized identity cannot put a diagnostic trace on the reliable start channel', () => {
+  const delivery = new DebuggerSessionDelivery({ bytes: 1024, events: 10 }, { bytes: 0 });
+  const data = { startGraph: { metadata: { id: 'x'.repeat(65536) } } };
+  assert.throws(
+    () => delivery.send({ message: 'start', requestId: 'run', data }),
+    (error) => error instanceof ExecutorRecoveryError && error.reason === 'retention-limit',
+  );
+  assert.equal(delivery.outbox.size, 0);
+  assert.equal(delivery.incomplete.has('run'), true);
+  delivery.dispose();
+});
+
+test('bounded observations reject cyclic, deep and dense objects without exceeding the wire ceiling', () => {
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  const deep = Array.from({ length: 40 }).reduce<object>((child) => ({ child }), {});
+  const dense = Array.from({ length: 6500 }, () => 1); // Only 13 KB on the wire; still exceeds the visit allowance.
+  for (const value of [cyclic, deep, dense]) {
+    const projected = projectDebuggerEnvelope({
+      message: 'nodeFinish',
+      data: { node: { id: 'node', type: 'object' }, outputs: { out: { type: 'object', value } } },
+    });
+    assert.equal(projected.message, 'nodeFinish');
+    assert.equal(projected.diagnosticsIncomplete, true);
+    assert.deepEqual(projected.data.outputs, {});
+  }
+});
 
 for (const smallHistory of [false, true])
   test(

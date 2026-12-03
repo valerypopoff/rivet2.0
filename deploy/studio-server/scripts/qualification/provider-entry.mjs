@@ -142,12 +142,18 @@ export async function executeProviderPhase({
     await step('prerequisites', () => gate.verifySharedPrerequisites());
     await step('namespace', () => state.namespace({ create: true }));
     const images = operation.sizingRequests ? operation.candidate.images : operation.previous.images;
+    const reuse = state.application && !(await state.read()).record.retainedApplication.bootstrap;
+    const disks = operation.staging?.dataDisks;
+    const initialManifest = operation.sizingRequests ? operation.candidate : gate.currentManifest ?? operation.previous;
+    let bootstrapChart;
     await step('admission', async () => {
+      if (!reuse && disks) assert.equal(disks.creditedGiB, 0, 'Bootstrap cannot use retained staging disk credit');
+      if (!reuse && disks && !operation.sizingRequests) bootstrapChart = await gate.predecessorChart(initialManifest);
+      if (reuse && disks) await gate.verifyRetainedDisks(disks, cloud);
       if (!operation.sizingRequests)
-        await gate.verifyAdmission(gate.values(images, true, gate.currentManifest), 'predecessor');
+        await gate.verifyAdmission(gate.values(images, true, gate.currentManifest), 'predecessor', bootstrapChart);
       await gate.verifyAdmission(gate.values(operation.candidate.images), 'candidate');
     });
-    const reuse = state.application && !(await state.read()).record.retainedApplication.bootstrap;
     if (reuse) {
       await step('retained-dependencies', () => gate.retainedSecrets());
       await step('retained-predecessor', () => gate.verifyRetainedInstallation());
@@ -156,14 +162,14 @@ export async function executeProviderPhase({
     } else {
       await step('dependencies', () => gate.installDependencies());
       await step('routing', () => gate.createPublicRoute());
-      const initialManifest = operation.sizingRequests
-        ? operation.candidate
-        : gate.currentManifest ?? operation.previous;
+
       await step('installation', async () =>
         gate.apply(
           gate.values(images, true, initialManifest),
           operation.sizingRequests ? 'provider-sizing-installation.json' : 'provider-predecessor.json',
-          operation.sizingRequests ? undefined : { chartDirectory: await gate.predecessorChart(initialManifest) },
+          operation.sizingRequests
+            ? undefined
+            : { chartDirectory: bootstrapChart ?? (await gate.predecessorChart(initialManifest)) },
         ),
       );
     }

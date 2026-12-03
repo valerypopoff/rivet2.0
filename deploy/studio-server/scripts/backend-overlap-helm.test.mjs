@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { parseAllDocuments } from 'yaml';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
+import { assertChartDiskClaims, stagingReleaseName } from './lib/staging-disk-claims.mjs';
+import { renderedKubernetesResources } from './kubernetes-runtime-control-local.mjs';
 
 const namespaceUid = 'f70a25bb-0c5f-44e4-9da4-3b347f87331d';
 function render(overrides = []) {
@@ -30,11 +31,16 @@ function render(overrides = []) {
   );
 }
 test('overlap renders one backend, existing RWO storage and backend-only same-node placement', () => {
-  const result = render();
+  // Helm emits a plain number for this valid exponential byte quantity.
+  const legacyRestore = { enabled: true, size: '103079215104e0' };
+  const result = render([
+    `fullnameOverride=${stagingReleaseName}`,
+    `legacyRestore.size=${legacyRestore.size}`,
+    'legacyRestore.storageClassName=standard-rwo',
+  ]);
   assert.equal(result.status, 0, result.stderr);
-  const resources = parseAllDocuments(result.stdout)
-    .map((d) => d.toJS())
-    .filter(Boolean);
+  const resources = renderedKubernetesResources(result.stdout);
+  assertChartDiskClaims(resources, { namespace: 'fixture', storageClassName: 'standard-rwo', legacyRestore });
   const backend = resources.find(
     (r) => r.kind === 'StatefulSet' && r.metadata.labels['app.kubernetes.io/component'] === 'backend',
   );
@@ -72,7 +78,11 @@ test('overlap renders one backend, existing RWO storage and backend-only same-no
     resources.some((r) => r.metadata.labels?.['app.kubernetes.io/component'] === 'maintenance'),
     false,
   );
-  const surge = render(['replicaCount.backend=2', `ha.rolloutResourceVersions.${backend.metadata.name}=123`]);
+  const surge = render([
+    `fullnameOverride=${stagingReleaseName}`,
+    'replicaCount.backend=2',
+    `ha.rolloutResourceVersions.${backend.metadata.name}=123`,
+  ]);
   assert.equal(surge.status, 0, surge.stderr);
 });
 test('unowned surge, namespace, shared cache and insufficient connection budget fail closed', () => {

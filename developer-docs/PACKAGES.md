@@ -2,6 +2,25 @@
 
 > Detailed package-by-package reference for the current monorepo.
 
+## Version update 2026-12-04 — Combine events and debugger fixes
+
+Review covers changes through `ff02261c1`. Most tracks last changed version
+in `16b797baa`; Server bootstrap was aligned in `69391b6e7`, and Docs last
+changed version in `904be93e5`. Compare each track with its own baseline.
+
+| Packages | Version | Reason |
+| --- | --- | --- |
+| All five Studio Server packages | `1.47.0` → `1.48.0` | Adds Combine events, source/key/column selection, saved combinations and CSV export. API, shared and web have implementation changes. Bootstrap and executor follow the required Server product version. Includes the bounded rollout-capacity, disk-admission and source-check repairs in the release tooling. |
+| Core, Node, CLI, Evaluations | `2.36.0` → `2.36.1` | Node fixes resumable debugger preview sizing while preserving actual results. Core has only compatible lint/type cleanup. CLI and Evaluations are unchanged release companions under public npm lockstep. |
+| Editor app | `2.41.0` → `2.41.1` | Fixes omitted-value display and parsed-source reconstruction, connects Record event documentation, and removes native test fixture collisions. |
+| App Executor | `2.25.0` → `2.25.1` | Rebuilds with the corrected bundled Node runtime. No package-local implementation change. |
+| Docs | `2.33.2` → `2.34.0` | Adds Record event and Combine events guidance and expands current search, project relationship, recording, evaluation and web-app instructions. |
+
+Desktop Tauri/Cargo metadata follows App, and the CLI Docker fallback follows
+the public npm family. Existing `workspace:^` dependency ranges remain valid.
+These updates change no dependency versions, migration/schema contract or Helm
+chart metadata. Publication and deployment require their existing separate gates.
+
 ## Version update 2026-11-29 — execution isolation and publication reliability
 
 App Executor last changed version in `aa50e6a79`; the other release tracks last

@@ -30,6 +30,7 @@ export function nodeRunDataHasVisibleOutput(
   options: NodeRunDurationVisibilityOptions = {},
 ): boolean {
   return (
+    data.diagnosticsIncomplete === true ||
     shouldUseCodeErrorOutput(nodeType, data) ||
     data.status?.type === 'error' ||
     hasVisibleStoredPortMapValues(data.outputData) ||
@@ -70,7 +71,9 @@ export function hasVisibleSplitRunDuration(data: NodeRunDataWithRefs): boolean {
 }
 
 export function nodeTypeHasOwnDurationOutput(nodeType: ChartNode['type']): boolean {
-  return nodeType === 'subGraph' || nodeType === 'callGraph' || nodeType === 'referencedGraphAlias' || nodeType === 'chat';
+  return (
+    nodeType === 'subGraph' || nodeType === 'callGraph' || nodeType === 'referencedGraphAlias' || nodeType === 'chat'
+  );
 }
 
 function hasStoredOutputWarnings(data: NodeRunDataWithRefs): boolean {

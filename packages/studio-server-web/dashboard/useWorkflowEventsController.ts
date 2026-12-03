@@ -3,7 +3,6 @@ import {
   WORKFLOW_EVENT_METADATA_FIELDS,
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   WORKFLOW_EVENT_RUN_FIELD_LABELS,
-  WORKFLOW_EVENT_RUN_RESULT_LABELS,
   type WorkflowEventField,
   type WorkflowEventFields,
   type WorkflowEventQuery,
@@ -17,7 +16,7 @@ import {
   buildWorkflowEventQuery,
   captureWorkflowEventQuery,
   restoreWorkflowEventQuery,
-  decodeEventField,
+  parseEventDataPath,
   decodeEventColumn,
   encodeEventField,
   initialWorkflowEventRange,
@@ -42,6 +41,8 @@ const initialDraft = (): Draft => ({
 
 export function useWorkflowEventsController(open: boolean) {
   const [draft, setDraft] = useState(initialDraft);
+  const currentDraft = useRef(draft);
+  currentDraft.current = draft;
   const [discovered, setDiscovered] = useState<WorkflowEventFields | null>(null);
   const [manualFields, setManualFields] = useState<Array<{ field: WorkflowEventField; types: string[] }>>([]);
   const [result, setResult] = useState<WorkflowEventQueryResult | null>(null);
@@ -77,11 +78,6 @@ export function useWorkflowEventsController(open: boolean) {
             : item.field.name === 'runResult'
               ? WORKFLOW_EVENT_RUN_FIELD_LABELS.runResult
               : item.field.name,
-      ...(item.field.kind === 'metadata' && item.field.name === 'runResult'
-        ? {
-            values: Object.entries(WORKFLOW_EVENT_RUN_RESULT_LABELS).map(([name, label]) => ({ name, label })),
-          }
-        : {}),
       type: item.types.length === 1 && ['number', 'boolean'].includes(item.types[0]!) ? item.types[0]! : 'string',
     }));
   }, [discovered, manualFields]);
@@ -98,6 +94,38 @@ export function useWorkflowEventsController(open: boolean) {
     exportRequest.current?.abort();
     exportRequest.current = null;
     setExporting(false);
+  }
+
+  function clearDeniedResults(error: unknown) {
+    const status = (error as { status?: number } | null)?.status;
+    if (status !== 401 && status !== 403) return false;
+    onAccessDenied();
+    return true;
+  }
+
+  function onAccessDenied() {
+    request.current?.abort();
+    sequence.current++;
+    setBusy(false);
+    cancelExport();
+    setResult(null);
+    setApplied(null);
+    setPages([]);
+    // Drop sampled names and unrelated fields, but keep the schema for edited
+    // conditions (including incomplete ones) so a numeric filter cannot become text.
+    const d = currentDraft.current;
+    const selected = new Set([...d.columns, ...d.groups, d.distinct]);
+    function visit(group: Draft['filters']) {
+      for (const rule of group.rules) {
+        if ('rules' in rule) visit(rule as Draft['filters']);
+        else selected.add(rule.field);
+      }
+    }
+    visit(d.filters);
+    setDiscovered((previous) => {
+      const fields = previous?.fields.filter((f) => selected.has(encodeEventField(f.field)));
+      return fields?.length ? { sampled: true, truncated: false, eventNames: [], fields } : null;
+    });
   }
 
   async function run(query: WorkflowEventQuery, previous: WorkflowEventQuery[], discover = false) {
@@ -123,13 +151,16 @@ export function useWorkflowEventsController(open: boolean) {
             owner.signal,
           );
           if (current === sequence.current && !owner.signal.aborted) setDiscovered(keys);
-        } catch {
-          /* Suggestions cannot invalidate a completed query. */
+        } catch (e) {
+          if (!owner.signal.aborted && current === sequence.current && clearDeniedResults(e))
+            setError(e instanceof Error ? e.message : 'Access denied.');
         }
       }
     } catch (e) {
-      if (!owner.signal.aborted && current === sequence.current)
+      if (!owner.signal.aborted && current === sequence.current) {
+        clearDeniedResults(e);
         setError(e instanceof Error ? e.message : 'Could not read workflow events.');
+      }
     } finally {
       if (!owner.signal.aborted && current === sequence.current) setBusy(false);
     }
@@ -175,8 +206,10 @@ export function useWorkflowEventsController(open: boolean) {
       const blob = await prepareWorkflowEventsCsv(desired.query, draft.columns.map(decodeEventColumn), owner.signal);
       if (!owner.signal.aborted && exportRequest.current === owner) triggerBrowserDownload(blob, fileName);
     } catch (e) {
-      if (!owner.signal.aborted && exportRequest.current === owner)
+      if (!owner.signal.aborted && exportRequest.current === owner) {
+        clearDeniedResults(e);
         setExportError(e instanceof Error ? e.message : 'Could not export workflow events.');
+      }
     } finally {
       if (exportRequest.current === owner) {
         exportRequest.current = null;
@@ -187,8 +220,7 @@ export function useWorkflowEventsController(open: boolean) {
 
   function addField(pathText: string, type: string) {
     try {
-      const path: unknown = pathText.startsWith('[') ? JSON.parse(pathText) : pathText.split('.');
-      const field = decodeEventField(JSON.stringify({ kind: 'data', path }));
+      const field = parseEventDataPath(pathText);
       setManualFields((previous) => [
         ...previous.filter((item) => encodeEventField(item.field) !== encodeEventField(field)).slice(-255),
         { field, types: [type] },
@@ -201,6 +233,7 @@ export function useWorkflowEventsController(open: boolean) {
   }
   return {
     draft,
+    onAccessDenied,
     setDraft,
     setColumns: (columns: string[]) => {
       const nextDraft = { ...draft, columns };

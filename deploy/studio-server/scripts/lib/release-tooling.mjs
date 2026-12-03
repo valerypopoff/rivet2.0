@@ -2,14 +2,22 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
-// The API image packages this closed autoscaler closure. These files are runtime
-// inputs even though they live alongside the deployment tools.
-export function isToolingOnlyPath(file) {
+// These programs produce or accept mandatory evidence attached to the application build.
+const applicationBuildChecks = new Set([
+  'scripts/ci/scan-container-images.mjs',
+  'scripts/ci/verify-container-scan.mjs',
+  'scripts/ci/ha-candidate-admission.mjs',
+  'scripts/ci/ha-scenario-run.mjs',
+]);
+
+// Preserve the application tree fingerprint used in existing certificates. It
+// includes the autoscaler modules shipped in the API image alongside deployment tools.
+function isApplicationInput(file) {
   if (file.startsWith('deploy/studio-server/scripts/'))
-    return !/^deploy\/studio-server\/scripts\/lib\/(?:execution-autoscaler[^/]*|release-operation-(?:journal|state)|read-concurrently|kubernetes-response-error)\.mjs$/.test(
+    return /^deploy\/studio-server\/scripts\/lib\/(?:execution-autoscaler[^/]*|release-operation-(?:journal|state)|read-concurrently|kubernetes-response-error)\.mjs$/.test(
       file,
     );
-  return (
+  return !(
     [
       'developer-docs/',
       'docs/',
@@ -25,6 +33,7 @@ export function isToolingOnlyPath(file) {
       '.github/workflows/studio-server-publish-qualification-images.yml',
       '.github/workflows/studio-server-source-contracts.yml',
       '.github/workflows/studio-server-verify.yml',
+      '.github/workflows/studio-server-verification-jobs.yml',
       'scripts/checks/check-ci-workflows.mjs',
       'scripts/checks/check-rollout-entrypoints.mjs',
       // Desktop audit metadata cannot change the hosted application binaries.
@@ -35,6 +44,10 @@ export function isToolingOnlyPath(file) {
       'deploy/studio-server/images/janitor/Dockerfile',
     ].includes(file)
   );
+}
+
+export function isToolingOnlyPath(file) {
+  return !isApplicationInput(file) && !applicationBuildChecks.has(file);
 }
 
 /** Compare committed trees, not timestamps or a claim that images are unchanged.
@@ -62,11 +75,15 @@ export function assertToolingCompatibleSource(root, applicationSha, toolingSha) 
     .split('\0')
     .filter(Boolean);
   const changed = files.filter((file) => !isToolingOnlyPath(file));
-  if (changed.length)
+  if (changed.length) {
+    const reason = changed.every((file) => applicationBuildChecks.has(file))
+      ? 'Required application verification changed'
+      : 'Application inputs changed';
     throw Object.assign(
-      Error(`Application inputs changed; build application images first: ${changed.slice(0, 8).join(', ')}`),
+      Error(`${reason}; build application images first: ${changed.slice(0, 8).join(', ')}`),
       { code: 'RIVET_APPLICATION_REBUILD_REQUIRED' },
     );
+  }
   assert.equal(applicationInputDigest(root, toolingSha), applicationInputsDigest);
   return { applicationSha, toolingSha, applicationInputsDigest };
 }
@@ -83,7 +100,7 @@ export function applicationInputDigest(root, sha) {
     .filter(Boolean)
     .filter((entry) => {
       assert.match(entry, /^\d{6} (?:blob|commit) [a-f0-9]{40}\t/);
-      return !isToolingOnlyPath(entry.slice(entry.indexOf('\t') + 1));
+      return isApplicationInput(entry.slice(entry.indexOf('\t') + 1));
     })
     .sort();
   assert.ok(inputs.length, 'Application input tree is empty');

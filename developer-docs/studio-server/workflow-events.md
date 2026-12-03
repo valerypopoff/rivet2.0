@@ -15,8 +15,67 @@ The [final run result and run time implementation](workflow-event-run-outcomes-p
 adds one completion record per root, reusing the identity in existing events
 without changing their INSERT. It covers typed filtering, stable outcome values
 during pagination/CSV and matching Run Activity duration while preserving event
-retention semantics. Correctness checks have passed; production performance
-qualification remains open by request.
+retention semantics. Its qualification closed on 2 December 2026 with the
+user-accepted latency deviation documented at the end of this guide.
+
+**Combine events is enabled for supported control-plane servers.** The
+[release decision and HTTP 429 investigation](./workflow-events-combine-plan.md#release-decision)
+record the accepted latency evidence and the 4,000-request admission comparison.
+The [run-outcome follow-up](./workflow-events-combine-plan.md#review-of-reports-that-use-run-outcomes)
+covers the completion-table lookup and concurrent outcome reports.
+The same 16-run limit returned HTTP 429 only for deliberate overload in the
+follow-up study. Recording can be switched off while retained events remain
+queryable. Older servers do not advertise Combine. There is no environment switch.
+
+The control-plane router owns capability negotiation. `combine-definition.ts`
+validates execution and saved definitions. `combine-read.ts` admits scoped
+event IDs, measures input, ranks whole events, bounds projected bytes, and
+returns the chosen cells in one read-only Repeatable Read transaction.
+Look up both events and run completions by primary key after admitting event IDs.
+This applies when a run result or duration is used as a key, filter or output.
+Keep the correlated `LIMIT 1` on those lookups. Without it PostgreSQL can hash the
+whole completion table for a small report. Reports and field suggestions recheck
+storage availability and a tightened retention policy before returning data.
+Reuse the existing event reader, authorization, retention and ordinary SQL predicates. Keep all of this out of event recording and completion.
+The additional saved collection has its own ETag and optional restore key. Only
+a qualified control or combined process registers it. There is no migration.
+
+The dashboard keeps the Combine draft separate from its last run. Pages slice
+one completed result. CSV runs one fresh authorized query and does not replace
+the displayed table. An absent source, a missing payload field and JSON null
+have distinct meanings. Render payload cells in JSON notation so strings, numbers,
+booleans and null remain distinguishable. CSV keeps its text representation
+and formula protection. Only an explicit operator action executes the query.
+Field suggestions apply only while their source, date range and custom fields
+remain current. Keep source aliases stable when a source is removed or added.
+Saved query and source IDs must also work on plain-HTTP local dashboards.
+
+Combine source and result condition menus follow the declared field type.
+Numeric fields support range comparisons, strings (including recorded time)
+support text matching, and booleans and run results use equality, membership
+and presence checks. Run results retain their enumerated value picker. The API
+remains authoritative when validating executed and saved definitions.
+
+### Ordinary Events and Summary reads
+
+Events, Summary and field suggestions recheck the active store, cancellation and
+the current retention window while reading and before returning results. A retention
+reduction can invalidate an in-flight report. Any dispatched SQL and transaction
+cleanup must settle before the reader's permit is released. These checks use
+in-process state and add no SQL to workflow execution or event recording.
+
+Restoring an ordinary saved query preserves its exact date bounds, including
+fractional seconds. The editor displays local time, and edits support millisecond
+precision. Queries using run results or run time in columns, filters or summaries
+require a completion snapshot. The browser rejects an absent or changed snapshot
+on subsequent pages and abandons the CSV before offering a file. An authorization
+denial clears displayed ordinary results and discovered fields while preserving
+the draft. This also applies to denials when loading or writing saved queries, including a
+conflict refresh. Cancel pending reads and exports so late results cannot
+repopulate the table. If the operator switches to Combine before an ordinary
+save is denied, clear the retained ordinary rows used for event and node
+suggestions there too. Keep field types explicitly used by the draft, including
+unfinished conditions. A transient export failure preserves the displayed results.
 
 ## Ownership
 
@@ -301,6 +360,19 @@ Retention checks cover legacy settings upgrade, invalid/stale saves, live reader
 updates, bounded cleanup while recording is disabled, and Settings persistence
 after a browser reload.
 
+The API tests share a controlled reader fixture for ordinary queries and field
+discovery. They check retention changes, store replacement, and cancellation
+during outcome transaction cleanup. Browser unit tests cover snapshot continuity,
+exact saved ranges and CSV encoding. Playwright checks actual downloads, stale UI
+responses and denied access. The managed browser run also exercises the complete
+saved business-key join against PostgreSQL. It requires the disposable API and
+is skipped in a browser-only run.
+
+The managed PostgreSQL fixture reuses one completion ledger for ordinary and
+Combine query plans. Inspect executed completion lookups and account for loop
+counts. Run Combine's EXPLAIN ANALYZE after the timed read with the same planner
+setting so instrumentation does not consume the report's deadline.
+
 Run-result test ownership stays split by boundary. Core uses a controlled clock
 for exact elapsed time, zero and processor reuse, and extends existing async
 branch cases for final root outcomes. Completion queue tests assert diagnostics
@@ -355,9 +427,14 @@ stores its definition, never that transient view.
 The completion tracker, event field definitions and duration formatter stay in
 `studio-server-shared`. API builds compile shared TypeScript beside the API,
 and the editor bundles the shared formatter; this package has no standalone
-JavaScript runtime build. The four new cross-workspace source imports are
-explicitly reviewed in `scripts/checks/import-boundary-debt.json`, following
-that existing packaging convention without duplicating the contracts.
+JavaScript runtime build. Type-only imports use the workspace package name,
+`@valerypopoff/rivet-studio-server-shared/<module>.js`, and are erased on
+compilation. Runtime imports use relative paths to the emitted sibling modules;
+their exact source/specifier pairs are reviewed in
+`scripts/checks/import-boundary-debt.json`. This includes Combine's
+`combine-read.ts` and `store.ts` imports of the shared outcome-field helpers.
+Run `yarn check:file-tree` after changing imports. The checker rejects
+unreviewed dependencies and stale or duplicate allowances.
 
 Schema 25 adds `workflow_event_run_results`, keyed by source and the existing
 root project/run identity. Event INSERTs, payloads and receipts are unchanged.

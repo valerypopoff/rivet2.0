@@ -1,6 +1,7 @@
+import type { CombineCell, CombineQuery } from '../../studio-server-shared/workflow-events-combine';
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import type { WorkflowEventColumn, WorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
-import { workflowEventsRequest } from './workflowEventsApi';
+import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
 import { workflowEventColumnLabel, workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
 import { isWorkflowEventRunField } from '../../studio-server-shared/workflow-events-types';
 
@@ -23,23 +24,7 @@ export async function prepareWorkflowEventsCsv(
   };
   const deadline = AbortSignal.timeout(EXPORT_TIMEOUT_MS);
   const active = AbortSignal.any([signal, deadline]);
-  const chunks: BlobPart[] = ['\uFEFF'];
-  const encoder = new TextEncoder();
-  let bytes = 3;
-  const append = (rows: unknown[][]) => {
-    const chunk = encoder.encode(
-      stringify(rows, {
-        record_delimiter: '\r\n',
-        // Escape untrusted text as literals without turning negative numbers into text.
-        cast: {
-          string: (value) => (/^(?:\s*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]|[\t\r])/u.test(value) ? `'${value}` : value),
-        },
-      }),
-    );
-    bytes += chunk.byteLength;
-    if (bytes > MAX_CSV_BYTES) throw new Error('CSV exceeds 32 MiB. Narrow the query and try again.');
-    chunks.push(chunk);
-  };
+  const { append, finish } = csvWriter();
   const cell = (value: unknown): unknown =>
     value === undefined
       ? 'Missing'
@@ -76,10 +61,63 @@ export async function prepareWorkflowEventsCsv(
       if (cursor) cursors.add(cursor);
     } while (cursor);
     active.throwIfAborted();
-    return new Blob(chunks, { type: 'text/csv;charset=utf-8' });
+    return finish();
   } catch (error) {
     if (deadline.aborted && !signal.aborted)
       throw new Error('CSV export took too long. Narrow the query and try again.');
     throw error;
   }
+}
+
+function csvWriter() {
+  const chunks: BlobPart[] = ['\uFEFF'];
+  const encoder = new TextEncoder();
+  let bytes = 3;
+  const append = (rows: unknown[][]) => {
+    const chunk = encoder.encode(
+      stringify(rows, {
+        record_delimiter: '\r\n',
+        // Escape untrusted text as literals without turning negative numbers into text.
+        cast: {
+          string: (value) => (/^(?:\s*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]|[\t\r])/u.test(value) ? `'${value}` : value),
+        },
+      }),
+    );
+    bytes += chunk.byteLength;
+    if (bytes > MAX_CSV_BYTES) throw new Error('CSV exceeds 32 MiB. Narrow the query and try again.');
+    chunks.push(chunk);
+  };
+  return { append, finish: () => new Blob(chunks, { type: 'text/csv;charset=utf-8' }) };
+}
+
+export function combinedCellValue(cell: CombineCell, missing: boolean) {
+  if (missing) return 'No match';
+  if (!cell.length) return 'Missing';
+  const value = cell[0];
+  return typeof value === 'number' || typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+// Export one complete, freshly authorized snapshot. Yield periodically so closing the modal cancels formatting too.
+export async function prepareCombinedEventsCsv(q: CombineQuery, signal: AbortSignal): Promise<Blob> {
+  const active = AbortSignal.any([signal, AbortSignal.timeout(EXPORT_TIMEOUT_MS)]);
+  const result = await requestCombinedEvents(q, active);
+  active.throwIfAborted();
+  const writer = csvWriter();
+  writer.append([q.columns.map((c) => c.label)]);
+  const aliases = q.columns.map((c) => q.sources.findIndex((s) => s.id === c.alias));
+  for (let i = 0; i < result.rows.length; i += 50) {
+    if (i && i % 250 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    active.throwIfAborted();
+    writer.append(
+      result.rows
+        .slice(i, i + 50)
+        .map((r) =>
+          r.cells.map((cell, k) =>
+            combinedCellValue(cell, !r.counts[aliases[k]!] && q.columns[k]!.field.kind !== 'matchCount'),
+          ),
+        ),
+    );
+  }
+  active.throwIfAborted();
+  return writer.finish();
 }

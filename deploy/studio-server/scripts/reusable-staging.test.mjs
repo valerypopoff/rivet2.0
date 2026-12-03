@@ -275,12 +275,19 @@ test('retained preparation preserves the installed staging manifest instead of i
   const candidate = { images: { api: 'new' } },
     calls = [];
   const record = { retainedApplication: { bootstrap: false, predecessorManifest: tested } };
+  const dataDisks = { creditedGiB: 2 },
+    cloud = { get: assert.fail };
   const gate = {
     config: {},
     verifySharedPrerequisites: async () => {},
     values: (images, _singleton, manifest = candidate) => ({ images, manifest }),
+    verifyRetainedDisks: async (receipt, reader) => {
+      assert.equal(receipt, dataDisks);
+      assert.equal(reader, cloud);
+      calls.push('disks');
+    },
     verifyAdmission: async ({ manifest }) => calls.push(manifest),
-    retainedSecrets: async () => {},
+    retainedSecrets: async () => calls.push('secrets'),
     verifyRetainedInstallation: async () => {
       assert.equal(gate.currentManifest, tested);
       assert.equal(gate.config.previousManifest, tested);
@@ -295,21 +302,33 @@ test('retained preparation preserves the installed staging manifest instead of i
     namespace: async () => {},
   };
   await assert.rejects(
-    executeProviderPhase({ phase: 'prepare', operation: { previous: published, candidate }, state, gate }),
+    executeProviderPhase({
+      phase: 'prepare',
+      operation: { previous: published, candidate, staging: { dataDisks } },
+      state,
+      gate,
+      cloud,
+    }),
     /retained predecessor verified/,
   );
-  assert.deepEqual(calls, [tested, candidate]);
+  assert.deepEqual(calls, ['disks', tested, candidate, 'secrets']);
 });
 
 test('fresh provider preparation starts a predecessor with its own chart and leaves sizing on the candidate chart', async () => {
-  for (const sizing of [false, true]) {
+  for (const mode of ['legacy', 'reviewed', 'sizing']) {
+    const sizing = mode === 'sizing';
     const previous = { images: { api: 'old' } },
       candidate = { images: { api: 'new' } };
     const calls = [];
     const gate = {
+      currentManifest: previous,
       verifySharedPrerequisites: async () => {},
       values: (images, _singleton, manifest = candidate) => ({ images, manifest }),
-      verifyAdmission: async () => {},
+      verifyAdmission: async ({ manifest }, name, chart) => {
+        assert.equal(manifest, name === 'candidate' ? candidate : previous);
+        assert.equal(chart, mode === 'reviewed' && name === 'predecessor' ? '/verified-predecessor-chart' : undefined);
+        calls.push(name);
+      },
       installDependencies: async () => calls.push('dependencies'),
       createPublicRoute: async () => calls.push('route'),
       predecessorChart: async (manifest) => {
@@ -325,16 +344,26 @@ test('fresh provider preparation starts a predecessor with its own chart and lea
       },
     };
     const state = { admission: async () => {}, change: async () => {}, namespace: async () => {} };
-    await assert.rejects(
+    const prepare = (dataDisks) =>
       executeProviderPhase({
         phase: 'prepare',
-        operation: { previous, candidate, ...(sizing ? { sizingRequests: {} } : {}) },
+        operation: { previous, candidate, staging: { dataDisks }, ...(sizing ? { sizingRequests: {} } : {}) },
         state,
         gate,
-      }),
-      /verified installation boundary/,
-    );
-    assert.deepEqual(calls, ['dependencies', 'route', ...(!sizing ? ['predecessor-chart'] : [])]);
+      });
+    if (mode === 'reviewed') {
+      await assert.rejects(prepare({ creditedGiB: 2 }), /Bootstrap cannot use retained/);
+      assert.deepEqual(calls, []);
+    }
+    await assert.rejects(prepare(mode === 'legacy' ? undefined : { creditedGiB: 0 }), /verified installation boundary/);
+    const admission = sizing ? ['candidate'] : ['predecessor', 'candidate'];
+    assert.deepEqual(calls, [
+      ...(mode === 'reviewed' ? ['predecessor-chart'] : []),
+      ...admission,
+      'dependencies',
+      'route',
+      ...(mode === 'legacy' ? ['predecessor-chart'] : []),
+    ]);
   }
 });
 

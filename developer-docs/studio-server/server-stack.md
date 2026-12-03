@@ -75,6 +75,19 @@ browser port; their named volumes, credentials and saved data are retained. A
 stale launcher lock is recovered automatically. If another startup is still
 running, the new command waits for it to finish rather than racing its build or
 migration. No extra recreate flag or manual lock deletion is needed.
+
+Compose installation names belong to the Docker engine, while each checkout has
+its own private `.env`. A second worktree using the default `rivet-dev-local`
+name can therefore find the existing installation with different generated
+credentials. The storage-identity rejection preserves that installation.
+Run from its original checkout or select its original private settings with
+`RIVET_ENV_FILE`. If reconciling another worktree explicitly, first verify
+the installed project and credentials, preserve its authentication and settings
+encryption keys as well as PostgreSQL/MinIO credentials, and keep the original
+private dotenv backed up. Never remove volumes or change resource labels to
+bypass this check. A different Compose project creates a separate installation
+and does not recover the existing data.
+
 Both dev storage choices now serve watched, immutable frontend bundles
 using the existing guarded development-refresh owner. Source changes in the
 hosted web, editor, browser-side Core, shared types and evaluations rebuild automatically;

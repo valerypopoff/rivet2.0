@@ -10,7 +10,7 @@ import {
   executorDeliveryPolicy,
 } from '@valerypopoff/rivet2-core';
 import { stringifyDebuggerPayloadForTransport } from './debuggerPayloadSanitizer.js';
-import { projectDebuggerEnvelope } from './debuggerSessionProjection.js';
+import { encodeDebuggerDiagnostic } from './debuggerSessionProjection.js';
 
 type Event = { sequence: number; order: number; payload: string; bytes: number; requestId?: string };
 export type ReliableProcessBudget = { bytes: number };
@@ -105,27 +105,21 @@ export class DebuggerSessionDelivery {
     }
     if (executorDeliveryPolicy(envelope.message) === 'reliable') {
       // Start only establishes display identity; authored project content is not a result.
-      const projected = envelope.message === 'start' ? projectDebuggerEnvelope(envelope) : envelope;
-      if (projected.diagnosticsIncomplete && requestId) this.#markIncomplete(requestId);
-      this.#retain(stringifyDebuggerPayloadForTransport(projected), order, emergency);
-    } else {
-      const projected = projectDebuggerEnvelope(envelope);
-      if (projected.diagnosticsIncomplete && requestId) this.#markIncomplete(requestId);
-      let payload = stringifyDebuggerPayloadForTransport({ ...projected, rivetSequence: ++this.sequence });
-      let bytes = Buffer.byteLength(payload);
-      // Custom serialization can expand a small-looking value. Enforce the wire bound as well.
-      if (bytes >= 64 * 1024) {
-        if (requestId) this.#markIncomplete(requestId);
-        payload = JSON.stringify({
-          message: 'trace',
-          requestId,
-          rivetSequence: this.sequence,
-          diagnosticsIncomplete: true,
-          data: 'Oversized run detail was omitted.',
-        });
-        bytes = Buffer.byteLength(payload);
+      if (envelope.message === 'start') {
+        const projected = encodeDebuggerDiagnostic(envelope);
+        if (projected.incomplete && requestId) this.#markIncomplete(requestId);
+        // A trace cannot substitute for a reliable start. Use the existing typed delivery failure.
+        if (projected.identityOmitted) throw new ExecutorRecoveryError('retention-limit');
+        this.#retain(projected.payload, order, emergency);
+      } else {
+        this.#retain(stringifyDebuggerPayloadForTransport(envelope), order, emergency);
       }
-      this.events.push({ sequence: this.sequence, order, payload, bytes, requestId });
+    } else {
+      const sequence = this.sequence + 1;
+      const { payload, bytes, incomplete } = encodeDebuggerDiagnostic({ ...envelope, rivetSequence: sequence });
+      this.sequence = sequence;
+      if (incomplete && requestId) this.#markIncomplete(requestId);
+      this.events.push({ sequence, order, payload, bytes, requestId });
       this.bytes += bytes;
       this.trim(this.limits.bytes, this.limits.events);
     }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { posix } from 'node:path';
 import { parseDocument } from 'yaml';
 
 export function readWorkflowConfiguration(file) {
@@ -9,6 +10,12 @@ export function readWorkflowConfiguration(file) {
     throw new Error(`${file} is not valid YAML:\n${document.errors.join('\n')}`);
   }
   return { source, workflow: document.toJS() };
+}
+
+// For the ordered path patterns used by our branch-push workflows, the last match wins.
+export function selectsPushPath(workflow, file) {
+  const last = workflow.on.push.paths.findLast((rule) => posix.matchesGlob(file, rule.replace(/^!/, '')));
+  return last !== undefined && !last.startsWith('!');
 }
 
 const needs = (job) => [job.needs ?? []].flat();
@@ -37,7 +44,7 @@ const depends = (job, expected) => {
  * database or files. Keep the full fixture mandatory and parallel to that lane. */
 export function assertParallelMigrationVerification(workflow) {
   const job = workflow.jobs['deployment-contracts'];
-  assert.deepEqual(needs(job), ['changes', 'build-studio-server']);
+  assert.deepEqual(needs(job), ['build-studio-server']);
   assert.deepEqual(job.strategy.matrix.lane, ['managed', 'migration', 'deployment', 'gateway']);
   assert.equal(job.strategy['max-parallel'], 4);
   assert.equal(job.strategy['fail-fast'], false);
@@ -67,34 +74,203 @@ export function assertParallelMigrationVerification(workflow) {
   );
   assert.ok(job.steps.indexOf(runtime) > job.steps.indexOf(find('Verify restored compiled workspace dependencies')));
   assert.ok(job.steps.indexOf(migration) > job.steps.indexOf(runtime));
-  const gate = workflow.jobs.verify;
-  assert.ok(needs(gate).includes('deployment-contracts'));
+}
+
+const verificationBody = './.github/workflows/studio-server-verification-jobs.yml';
+const publishActionPath = './deploy/studio-server/scripts/actions/publish-qualification-images';
+const mainOnly = "${{ github.ref == 'refs/heads/main' }}";
+const earlyHaRequested = "github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true";
+
+// GitHub also accepts owner/repo/path@ref. Resolve it for discovery, then
+// require the local spelling so the gate and its consumer use the same commit.
+function repositoryUse(uses) {
+  const local = uses?.replace(/^valerypopoff\/rivet2\.0\/(.+)@[^@]+$/i, './$1');
+  return local?.startsWith('./') ? './' + posix.normalize(local).replace(/\/$/, '') : undefined;
+}
+
+export function assertSharedCallers(configurations) {
+  const expected = new Map([
+    [verificationBody, ['studio-server-images.yml#verify-repository', 'studio-server-verify.yml#full-verification']],
+    [
+      publishActionPath,
+      ['studio-server-images.yml#qualification-actor', 'studio-server-publish-qualification-images.yml#publish'],
+    ],
+  ]);
+  const found = new Map([...expected.keys()].map((target) => [target, []]));
+  for (const [file, manifest] of configurations) {
+    for (const [id, job] of Object.entries(manifest.jobs ?? { composite: manifest.runs })) {
+      for (const use of [job.uses, ...(job.steps ?? []).map((step) => step.uses)].filter(Boolean)) {
+        const local = repositoryUse(use);
+        if (!found.has(local)) continue;
+        assert.equal(use, local, 'Both entry points must use the checked-out commit');
+        found.get(local).push(`${file}#${id}`);
+      }
+    }
+  }
+  for (const [target, callers] of expected)
+    assert.deepEqual(
+      found.get(target).sort(),
+      callers.map((caller) => '.github/workflows/' + caller),
+      `Unexpected callers of ${target}`,
+    );
+
+  // Count source calls along every local workflow path, including calls inside a newly added lane.
+  function sourceCalls(file, stack = []) {
+    assert.ok(!stack.includes(file), 'Reusable workflow cycle at ' + file);
+    const jobs = configurations.get(file)?.jobs;
+    assert.ok(jobs, 'Missing local workflow ' + file);
+    return Object.entries(jobs).flatMap(([id, job]) => {
+      const callee = repositoryUse(job.uses);
+      if (!callee?.startsWith('./.github/workflows/')) return [];
+      assert.equal(job.uses, callee, 'Reusable workflows on a source-checked path must use the checked-out commit');
+      if (callee === './.github/workflows/studio-server-source-contracts.yml') return [id];
+      return sourceCalls(callee.slice(2), [...stack, file]).map((child) => id + '/' + child);
+    });
+  }
+  for (const file of [
+    'studio-server-images.yml',
+    'studio-server-verify.yml',
+    'studio-server-publish-qualification-images.yml',
+  ])
+    assert.deepEqual(
+      sourceCalls('.github/workflows/' + file),
+      ['source-contracts'],
+      'Exactly one direct source check in ' + file,
+    );
+}
+
+function assertSharedSourceRouting({ images, verify, work, publisher, publishAction }) {
+  const imageJobs = images.jobs;
+  const callers = [verify.jobs['full-verification'], imageJobs['verify-repository']];
+  for (const job of callers) {
+    assert.equal(job.uses, verificationBody);
+    assert.deepEqual(needs(job), ['source-contracts']);
+    for (const key of ['if', 'secrets']) assert.equal(job[key], undefined);
+  }
+  assert.equal(imageJobs.changes, undefined, 'Image builds always require full verification');
+  assert.equal(imageJobs['source-contracts'].if, undefined);
+  assert.equal(imageJobs['source-contracts'].needs, undefined);
+  assert.deepEqual(Object.keys(work.on), ['workflow_call']);
+  const inputs = work.on.workflow_call.inputs;
+  assert.deepEqual(Object.keys(inputs), ['report_critical_path']);
+  assert.equal(inputs.report_critical_path.type, 'boolean');
+  assert.equal(inputs.report_critical_path.default, false);
+  assert.equal(callers[0].with, undefined);
+  assert.deepEqual(callers[1].with, { report_critical_path: true });
+  assert.deepEqual(work.permissions, { actions: 'read', contents: 'read' });
+  assert.deepEqual(callers[1].concurrency, verify.concurrency);
+  assert.equal(work.concurrency, undefined);
+  assert.deepEqual(needs(verify.jobs['source-contracts']), ['changes']);
+  assert.equal(verify.jobs['source-contracts'].if, "needs.changes.outputs.relevant == 'true'");
+  assert.deepEqual(Object.keys(verify.jobs).sort(), ['changes', 'full-verification', 'source-contracts', 'verify']);
+  const summary = verify.jobs.verify;
+  assert.equal(summary.if, 'always()');
+  assert.deepEqual(needs(summary), ['changes', 'source-contracts', 'full-verification']);
+  const decide = summary.steps[0];
+  assert.equal(decide.shell, 'node {0}');
+  assert.deepEqual(decide.env, {
+    CLASSIFICATION_RESULT: '${{ needs.changes.result }}',
+    RELEVANT: '${{ needs.changes.outputs.relevant }}',
+    SOURCE_RESULT: '${{ needs.source-contracts.result }}',
+    VERIFICATION_RESULT: '${{ needs.full-verification.result }}',
+  });
+  for (const item of [summary, decide]) assert.equal(item['continue-on-error'], undefined);
+  assert.equal(decide.if, undefined);
+
+  // Every work lane needs a successful result, including a newly added lane.
+  const gate = work.jobs.verify;
   assert.equal(gate.if, 'always()');
-  assert.equal(gate['continue-on-error'], undefined);
-  const requireAll = gate.steps.find((step) => step.name === 'Require every applicable Studio Server gate');
-  assert.equal(requireAll.if, undefined);
-  assert.equal(requireAll['continue-on-error'], undefined);
-  assert.equal(requireAll.env.DEPLOYMENT_RESULT, '${{ needs.deployment-contracts.result }}');
-  assert.match(
-    requireAll.run,
-    /for result in [^\n]*"\$DEPLOYMENT_RESULT"[^\n]*; do\s+test "\$result" = success\s+done\s*$/,
+  const laneIds = Object.keys(work.jobs)
+    .filter((id) => id !== 'verify')
+    .sort();
+  assert.deepEqual(needs(gate).toSorted(), laneIds);
+  const check = gate.steps[0];
+  assert.equal(check.shell, 'bash');
+  assert.equal(check.if, undefined);
+  for (const item of [gate, check]) assert.equal(item['continue-on-error'], undefined);
+  assert.deepEqual(
+    Object.values(check.env).sort(),
+    laneIds.map((id) => '${{ needs.' + id + '.result }}'),
   );
+  const loop = /^for result in (.+); do\n  test "\$result" = success \|\| exit 1\ndone$/.exec(check.run.trim());
+  assert.ok(loop, 'Every non-success result must stop verification');
+  assert.deepEqual(
+    loop[1].split(' ').sort(),
+    Object.keys(check.env)
+      .map((key) => '"$' + key + '"')
+      .sort(),
+  );
+  for (const id of laneIds) {
+    const lane = work.jobs[id];
+    for (const key of ['uses', 'if', 'continue-on-error']) assert.equal(lane[key], undefined, id);
+  }
+
+  assert.equal(publisher.jobs['source-contracts'].if, mainOnly);
+  assert.deepEqual(imageJobs['qualification-actor'].concurrency, publisher.concurrency);
+  assert.equal(publisher.jobs.publish.concurrency, undefined);
+  assert.equal(publishAction.runs.using, 'composite');
+  for (const job of [publisher.jobs.publish, imageJobs['qualification-actor']]) {
+    assert.equal(job.if, mainOnly);
+    assert.deepEqual(needs(job), ['source-contracts']);
+    assert.equal(job['runs-on'], 'ubuntu-latest');
+    assert.equal(job['timeout-minutes'], 75);
+    assert.equal(job['continue-on-error'], undefined);
+    const [checkout, publish] = job.steps;
+    assert.equal(job.steps.length, 2);
+    assert.match(checkout.uses, /^actions\/checkout@[a-f0-9]{40}$/);
+    assert.deepEqual(checkout.with, { 'persist-credentials': false });
+    assert.equal(publish.uses, publishActionPath);
+    assert.equal(publish.with['cache-mode'], "${{ vars.RIVET_QUALIFICATION_CACHE || 'gha' }}");
+    for (const step of job.steps) {
+      assert.equal(step.if, undefined);
+      assert.equal(step['continue-on-error'], undefined);
+    }
+  }
+  assert.equal(publisher.jobs.publish.steps[1].with.application_build_run_id, '${{ inputs.application_build_run_id }}');
+  assert.equal(imageJobs['qualification-actor'].steps[1].with.application_build_run_id, undefined);
+
+  const required = [
+    'source-contracts',
+    'verify-repository',
+    'build-and-push',
+    'release-manifest',
+    'scan-images',
+    'fast-container-smoke',
+    'managed-kubernetes-release-gate',
+    'managed-kubernetes-ha-evidence',
+  ];
+  const optional = [
+    'managed-kubernetes-provider-gate',
+    'managed-kubernetes-capacity-gate',
+    'managed-kubernetes-evaluation-gate',
+  ];
+  const promote = imageJobs['promote-images'];
+  assert.deepEqual(needs(promote).toSorted(), [...required, ...optional].sort());
+  const conditions = [
+    'always()',
+    ...required.map((id) => `needs.${id}.result == 'success'`),
+    ...optional.map((id) => `(needs.${id}.result == 'success' || needs.${id}.result == 'skipped')`),
+    "(github.event_name != 'workflow_dispatch' || inputs.run_managed_kubernetes_capacity_observe != true)",
+  ];
+  assert.equal(promote.if, '${{ ' + conditions.join(' && ') + ' }}');
 }
 
 /** Structural owner for prerequisite failure/skip/cancellation propagation.
  * Uses GitHub's default success condition, never a custom status evaluator. */
-export function assertFastReleasePolicy({ images, verify, publisher, source, build }) {
+export function assertFastReleasePolicy(configuration) {
+  const { images, verify, work, publisher, publishAction, source, build } = configuration;
+  assertSharedSourceRouting(configuration);
   const shared = './.github/workflows/studio-server-source-contracts.yml';
-  for (const workflow of [images, verify, publisher, build])
-    assert.equal(workflow.jobs['source-contracts'].uses, shared);
-  depends(images.jobs['build-and-push'], 'source-contracts');
+  for (const workflow of [images, verify, publisher, build]) {
+    const call = workflow.jobs['source-contracts'];
+    assert.equal(call.uses, shared);
+    assert.equal(call.strategy, undefined, 'A matrix would repeat the source suite');
+  }
   depends(build.jobs['compiled-artifacts'], 'source-contracts');
-  assert.deepEqual(
-    needs(images.jobs['build-and-push']),
-    ['source-contracts'],
-    'Keep full verification parallel with builds',
-  );
   const producer = images.jobs['build-and-push'];
+  assert.deepEqual(needs(producer), ['source-contracts'], 'Keep full verification parallel with builds');
+  assert.equal(producer.if, undefined, 'Candidate builds require a successful source gate');
+  assert.equal(producer['continue-on-error'], undefined, 'Candidate build failures must block promotion');
   const earlyScan = producer.steps.find((s) => s.name === 'Scan every published architecture immediately');
   assert.ok(earlyScan, 'Each image must be scanned before its build job completes');
   assert.equal(earlyScan.if, undefined, 'Reused images must also be freshly scanned');
@@ -123,70 +299,82 @@ export function assertFastReleasePolicy({ images, verify, publisher, source, bui
   assert.equal(scanUpload.if, '${{ always() }}');
   assert.equal(scanUpload.with['if-no-files-found'], 'error');
   for (const job of ['build-studio-server', 'repository-contracts', 'host-compatibility', 'deployment-command-tests'])
-    depends(verify.jobs[job], 'source-contracts');
-  const deploymentCommands = verify.jobs['deployment-command-tests'];
-  assert.deepEqual(needs(deploymentCommands), ['changes', 'source-contracts']);
-  assert.equal(deploymentCommands.if, verify.jobs['build-studio-server'].if);
-  assert.equal(deploymentCommands['continue-on-error'], undefined);
+    assert.deepEqual(needs(work.jobs[job]), []);
+  const deploymentCommands = work.jobs['deployment-command-tests'];
   const commandTests = deploymentCommands.steps.find((step) => step.name === 'Run deployment command journeys');
   assert.equal(commandTests?.run, 'yarn node --test deploy/studio-server/scripts/deployment-command.test.mjs');
   assert.equal(commandTests.if, undefined, 'Deployment command tests must not be conditional');
   assert.equal(commandTests['continue-on-error'], undefined, 'Deployment command failures must block verification');
-  depends(publisher.jobs.publish, 'source-contracts');
-  const builder = publisher.jobs.publish.steps.find(
-    (s) => s.name === 'Configure cache builder with classic-store output',
-  );
+  const builder = publishAction.runs.steps.find((s) => s.name === 'Configure cache builder with classic-store output');
   assert.equal(builder.with.driver, 'docker-container', 'Cached publication requires the archive-compatible builder');
-  const publication = publisher.jobs.publish.steps.find(
+  const publication = publishAction.runs.steps.find(
     (s) => s.name === 'Build exact source, verify archives, scan and publish immutable images',
   );
   assert.equal(publication.env.RIVET_QUALIFICATION_BUILDER, builder.with.name);
-  assert.ok(publisher.jobs.publish.steps.some((s) => s.uses === './.github/actions/build-cache-runtime'));
+  assert.equal(publication.run, 'corepack yarn node scripts/build-and-publish-qualification-images.mjs');
+  assert.equal(publication.if, undefined);
+  assert.equal(publication['continue-on-error'], undefined);
+  const receipt = publishAction.runs.steps.find(
+    (step) => step.with?.name === 'qualification-image-publication-${{ github.run_id }}-${{ github.run_attempt }}',
+  );
+  assert.ok(receipt?.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(receipt.with['if-no-files-found'], 'error');
+  assert.equal(receipt.if, undefined);
+  assert.equal(receipt['continue-on-error'], undefined);
+  assert.ok(publishAction.runs.steps.some((s) => s.uses === './.github/actions/build-cache-runtime'));
   const kind = images.jobs['managed-kubernetes-release-gate'];
   depends(kind, 'scan-images');
   assert.ok(!needs(kind).includes('qualification-actor'), 'Kind must not wait for unrelated actor compilation');
   assert.equal(kind.strategy['max-parallel'], 2);
   assert.equal(kind.strategy['fail-fast'], false);
-  assert.ok(needs(verify.jobs.verify).includes('source-contracts'));
-  assert.equal(verify.jobs.verify.steps[0].env.SOURCE_RESULT, '${{ needs.source-contracts.result }}');
-  assert.match(verify.jobs.verify.steps[0].run, /"\$SOURCE_RESULT"/);
-  assert.ok(needs(verify.jobs.verify).includes('deployment-command-tests'));
-  assert.equal(
-    verify.jobs.verify.steps[0].env.DEPLOYMENT_COMMAND_RESULT,
-    '${{ needs.deployment-command-tests.result }}',
-  );
-  assert.match(verify.jobs.verify.steps[0].run, /for result in [^\n]*"\$DEPLOYMENT_COMMAND_RESULT"/);
   assert.deepEqual(Object.keys(source.on), ['workflow_call']);
   assert.deepEqual(source.permissions, { contents: 'read' });
-  assert.equal(source.jobs.source['timeout-minutes'], 8);
-  const checkout = source.jobs.source.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+  assert.deepEqual(Object.keys(source.jobs), ['source'], 'The source workflow must remain one self-contained job');
+  const sourceJob = source.jobs.source;
+  assert.equal(sourceJob.strategy, undefined, 'A matrix would repeat the source suite');
+  assert.equal(sourceJob.if, undefined, 'The source job must run whenever called');
+  assert.equal(sourceJob['continue-on-error'], undefined);
+  assert.equal(sourceJob['timeout-minutes'], 8);
+  const { steps } = sourceJob;
+  const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));
   assert.equal(checkout?.['timeout-minutes'], 5);
   assert.equal(checkout.env?.GIT_HTTP_LOW_SPEED_LIMIT, '1024');
   assert.equal(checkout.env?.GIT_HTTP_LOW_SPEED_TIME, '30');
-  const commands = source.jobs.source.steps.map((s) => s.run ?? '').join('\n');
+  function requiredCommand(command, label) {
+    const matches = steps.filter((step) => step.run === command);
+    assert.equal(matches.length, 1, label + ' must run exactly once');
+    assert.equal(matches[0].if, undefined, label + ' must be unconditional');
+    assert.equal(matches[0]['continue-on-error'], undefined, label + ' must block expensive work on failure');
+    return matches[0];
+  }
+  const formatting = requiredCommand('yarn prettier:check', 'Formatting');
+  const suite = requiredCommand('yarn node scripts/ci/verify-rollout-source.mjs', 'The complete source suite');
+  assert.ok(
+    steps.indexOf(formatting) < steps.indexOf(suite),
+    'Formatting must fail before the rollout source tests and downstream builds',
+  );
+  assert.ok(
+    !Object.values(build.jobs).some((job) => job.steps?.some((step) => /\bprettier:check\b/.test(step.run ?? ''))),
+    'Build must use the shared formatting result instead of repeating it after expensive work',
+  );
+  const commands = steps.map((s) => s.run ?? '').join('\n');
   assert.match(commands, /--immutable --immutable-cache/);
   assert.match(commands, /--mode=skip-build\b/);
-  assert.match(commands, /yarn node scripts\/ci\/verify-rollout-source\.mjs/);
   assert.doesNotMatch(commands, /studio-server:build|docker|gcloud/);
-  const nativeTools = source.jobs.source.steps.find((s) => s.name === 'Install native provider test tools');
+  const nativeTools = steps.find((s) => s.name === 'Install native provider test tools');
   assert.equal(nativeTools?.['timeout-minutes'], 2);
   assert.equal(nativeTools.env.KUBECTL_VERSION, 'v1.36.6');
   assert.equal(nativeTools.env.HELM_VERSION, 'v3.22.1');
   assert.match(nativeTools.run, /sha256sum -c -/);
   assert.match(nativeTools.run, /RIVET_K8S_HELM_BIN=.*\$GITHUB_ENV/);
-  const native = source.jobs.source.steps.find(
-    (s) => s.name === 'Verify packaged provider preparation and cleanup before expensive work',
+  assert.equal(nativeTools.if, undefined);
+  assert.equal(nativeTools['continue-on-error'], undefined);
+  const native = requiredCommand(
+    'yarn node scripts/ci/verify-rollout-source.mjs --native-provider',
+    'Native provider contracts',
   );
-  assert.equal(native?.['timeout-minutes'], 2);
-  for (const step of [nativeTools, native]) {
-    assert.equal(step.if, undefined, 'Native provider contracts must not be conditional');
-    assert.equal(step['continue-on-error'], undefined, 'Native provider contracts must block expensive work');
-  }
-  assert.match(
-    native.run,
-    /--test deploy\/studio-server\/scripts\/provider-tool-contracts.test.mjs deploy\/studio-server\/scripts\/reusable-staging.test.mjs/,
-  );
-  assert.ok(source.jobs.source.steps.indexOf(nativeTools) < source.jobs.source.steps.indexOf(native));
+  assert.equal(native['timeout-minutes'], 2);
+  assert.ok(steps.indexOf(nativeTools) < steps.indexOf(native));
 }
 
 export function assertEarlyHaPolicy(images, reusable) {
@@ -194,9 +382,10 @@ export function assertEarlyHaPolicy(images, reusable) {
   const early = jobs['managed-kubernetes-early-upgrade'];
   const late = jobs['managed-kubernetes-upgrade'];
   const recovery = jobs['managed-kubernetes-release-gate'];
-  const native = ['changes', 'build-and-push', 'release-manifest', 'scan-images'];
-  assert.deepEqual(needs(early), ['changes', 'source-contracts']);
-  assert.equal(early.if, "needs.changes.outputs.require_kind == 'true' && needs.changes.outputs.early_ha == 'true'");
+  const native = ['build-and-push', 'release-manifest', 'scan-images'];
+  assert.deepEqual(needs(early), ['source-contracts']);
+  assert.equal(early.if, '${{ ' + earlyHaRequested + ' }}');
+  assert.equal(recovery.if, undefined);
   assert.deepEqual(needs(recovery), native);
   assert.deepEqual(recovery.strategy, {
     'fail-fast': false,
@@ -205,14 +394,15 @@ export function assertEarlyHaPolicy(images, reusable) {
   });
   assert.deepEqual(needs(late), [...native, 'managed-kubernetes-early-upgrade']);
   assert.equal(
-    late.if,
-    "${{ !cancelled() && needs.changes.result == 'success' && needs.build-and-push.result == 'success' && needs.release-manifest.result == 'success' && needs.scan-images.result == 'success' && needs.changes.outputs.require_kind == 'true' && ((needs.changes.outputs.early_ha == 'false' && needs.managed-kubernetes-early-upgrade.result == 'skipped') || (needs.changes.outputs.early_ha == 'true' && needs.managed-kubernetes-early-upgrade.result == 'success' && needs.managed-kubernetes-early-upgrade.outputs.outcome == 'deferred')) }}",
+    late.if.replace(/\s+/g, ' '),
+    "${{ !cancelled() && needs.build-and-push.result == 'success' && needs.release-manifest.result == 'success' && needs.scan-images.result == 'success' && " +
+      '((!(' +
+      earlyHaRequested +
+      ") && needs.managed-kubernetes-early-upgrade.result == 'skipped') || (" +
+      earlyHaRequested +
+      " && needs.managed-kubernetes-early-upgrade.result == 'success' && needs.managed-kubernetes-early-upgrade.outputs.outcome == 'deferred')) }}",
   );
   assert.equal(images.on.workflow_dispatch.inputs.early_ha_preparation.default, false);
-  assert.equal(
-    jobs.changes.outputs.early_ha,
-    "${{ github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true }}",
-  );
   const ref = './.github/workflows/studio-server-ha-scenario.yml';
   for (const [job, mode, scenario] of [
     [early, 'early', 'upgrade'],
@@ -302,8 +492,8 @@ export function assertEarlyHaPolicy(images, reusable) {
   assert.match(step('Report completed HA path').run, /test "\$HA_TEST_OUTCOME" = success/);
   assert.ok(names.indexOf('Delete Disposable Kind Cluster') < names.indexOf('Report completed HA path'));
   const assembler = jobs['managed-kubernetes-ha-evidence'];
+  assert.equal(assembler.if, 'always()');
   assert.deepEqual(needs(assembler), [
-    'changes',
     'release-manifest',
     'managed-kubernetes-release-gate',
     'managed-kubernetes-early-upgrade',
@@ -311,8 +501,8 @@ export function assertEarlyHaPolicy(images, reusable) {
   ]);
   const check = assembler.steps.find((s) => s.name === 'Require every HA scenario and its cleanup');
   assert.equal(check.run, 'node scripts/ci/ha-candidate-admission.mjs check-results');
+  assert.equal(check.env.HA_EARLY_ENABLED, '${{ ' + earlyHaRequested + " && 'true' || 'false' }}");
   for (const [key, value] of Object.entries({
-    HA_EARLY_ENABLED: 'changes.outputs.early_ha',
     HA_EARLY_RESULT: 'managed-kubernetes-early-upgrade.result',
     HA_EARLY_OUTCOME: 'managed-kubernetes-early-upgrade.outputs.outcome',
     HA_LATE_RESULT: 'managed-kubernetes-upgrade.result',
@@ -321,7 +511,10 @@ export function assertEarlyHaPolicy(images, reusable) {
   }))
     assert.equal(check.env[key], '${{ needs.' + value + ' }}');
   assert.equal(check.if, undefined);
-  assert.ok(assembler.steps.indexOf(check) < assembler.steps.findIndex((s) => s.name === 'Assemble exact HA evidence'));
+  assert.equal(check['continue-on-error'], undefined);
+  const install = assembler.steps.findIndex((s) => s.name === 'Install Workspace Dependencies');
+  assert.ok(assembler.steps.indexOf(check) < install, 'Check HA outcomes before installing workspace dependencies');
+  assert.ok(install < assembler.steps.findIndex((s) => s.name === 'Assemble exact HA evidence'));
   for (const entry of ['.github/workflows/studio-server-ha-scenario.yml', 'scripts/ci/ha-*.mjs'])
     assert.ok(images.on.push.paths.includes(entry));
 }

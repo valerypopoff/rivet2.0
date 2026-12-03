@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import { kubernetesContractTests } from '../../../scripts/ci/rollout-test-suites.mjs';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
 import { readManagedWorkflowSchemaReleaseContract } from './lib/studio-server-release-manifest.mjs';
 import { singleMachineConfig, singleMachineValues } from './lib/single-machine-kubernetes.mjs';
@@ -196,7 +197,9 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { 'exclude-deployment-command': { type: 'boolean' } } });
+  const { values } = parseArgs({
+    options: { 'ci-deployment-lane': { type: 'boolean' }, 'exclude-deployment-command': { type: 'boolean' } },
+  });
   const helmBin = resolveHelmBinOrThrow(rootDir, { env: process.env, launcherName });
   const nodeBin = process.execPath;
   const { tempDir, envPath } = writeLocalVerificationEnv();
@@ -210,67 +213,10 @@ async function main() {
       // file per host CPU can starve their local API processes on large Windows
       // workstations; each deployment-journey file already bounds its overlap.
       '--test-concurrency=4',
-      'deploy/studio-server/scripts/studio-server-release-manifest.test.mjs',
-      'deploy/studio-server/scripts/managed-release-cutover.test.mjs',
-      'deploy/studio-server/scripts/maintenance-deployment-plan.test.mjs',
-      'deploy/studio-server/scripts/maintenance-validation.test.mjs',
-      'deploy/studio-server/scripts/deployment-workflow.test.mjs',
-      'deploy/studio-server/scripts/deployment-readiness.test.mjs',
-      'deploy/studio-server/scripts/deployment-adapter-preflight.test.mjs',
-      'deploy/studio-server/scripts/deployment-operation.test.mjs',
-      'deploy/studio-server/scripts/housekeeping-handover.test.mjs',
-      'deploy/studio-server/scripts/backend-overlap-preflight.test.mjs',
-      'deploy/studio-server/scripts/backend-overlap-helm.test.mjs',
-      'deploy/studio-server/scripts/deployment-safety.test.mjs',
-      ...(values['exclude-deployment-command'] ? [] : ['deploy/studio-server/scripts/deployment-command.test.mjs']),
-      'deploy/studio-server/scripts/fixture-file-lock.test.mjs',
-      'deploy/studio-server/scripts/execution-fence-recovery.test.mjs',
-      'deploy/studio-server/scripts/installed-upgrade-plan.test.mjs',
-      'deploy/studio-server/scripts/kubernetes-release-settlement.test.mjs',
-      'deploy/studio-server/scripts/ha-release-evidence.test.mjs',
-      'deploy/studio-server/scripts/ha-release-gate.test.mjs',
-      'deploy/studio-server/scripts/ha-proof-scenarios.test.mjs',
-      'deploy/studio-server/scripts/ha-gke-availability.test.mjs',
-      'deploy/studio-server/scripts/ha-rolling-upgrade.test.mjs',
-      'deploy/studio-server/scripts/request-continuity.test.mjs',
-      'deploy/studio-server/scripts/proxy-continuity-transition.test.mjs',
-      'deploy/studio-server/scripts/request-continuity-evidence.test.mjs',
-      'deploy/studio-server/scripts/kubernetes-exec-continuity.test.mjs',
-      'deploy/studio-server/scripts/request-continuity-transport.test.mjs',
-      'deploy/studio-server/scripts/request-continuity-provider.test.mjs',
-      'deploy/studio-server/scripts/connection-reset-diagnostic.test.mjs',
-      'deploy/studio-server/scripts/ha-rollout-headroom.test.mjs',
-      'deploy/studio-server/scripts/ha-routing-withdrawal.test.mjs',
-      'deploy/studio-server/scripts/ha-control-topology.test.mjs',
-      'deploy/studio-server/scripts/ha-kubernetes-control-topology.test.mjs',
-      'deploy/studio-server/scripts/online-editor-adoption.test.mjs',
-      'deploy/studio-server/scripts/runtime-control-local.test.mjs',
-      'deploy/studio-server/scripts/runtime-upgrade-qualification.test.mjs',
-      'deploy/studio-server/scripts/runtime-qualification-execution.test.mjs',
-      'deploy/studio-server/scripts/fast-rollout-failure.test.mjs',
-      'deploy/studio-server/scripts/prepare-hosted-release.test.mjs',
-      'deploy/studio-server/scripts/release-qualification-policy.test.mjs',
-      'deploy/studio-server/scripts/reusable-staging.test.mjs',
-      'deploy/studio-server/scripts/reusable-staging-coordinator.test.mjs',
-      'deploy/studio-server/scripts/private-cloud-evidence.test.mjs',
-      'deploy/studio-server/scripts/temporary-staging.test.mjs',
-      'deploy/studio-server/scripts/temporary-staging-inventory.test.mjs',
-      'deploy/studio-server/scripts/temporary-staging-node-identity.test.mjs',
-      'deploy/studio-server/scripts/temporary-staging-actor.test.mjs',
-      'deploy/studio-server/scripts/qualification-browser-tools.test.mjs',
-      'deploy/studio-server/scripts/temporary-staging-bootstrap.test.mjs',
-      'deploy/studio-server/scripts/provider-overlap.test.mjs',
-      'deploy/studio-server/scripts/provider-rollout-observation.test.mjs',
-      'deploy/studio-server/scripts/resource-sizing.test.mjs',
-      'deploy/studio-server/scripts/reusable-staging-transport.test.mjs',
-      'deploy/studio-server/scripts/runtime-qualification-publication.test.mjs',
-      'deploy/studio-server/scripts/execution-autoscaler.test.mjs',
-      'deploy/studio-server/scripts/execution-profile.test.mjs',
-      'deploy/studio-server/scripts/execution-autoscaler-kubernetes.test.mjs',
-      'deploy/studio-server/scripts/single-machine-kubernetes.test.mjs',
-      'deploy/studio-server/scripts/server-launch-mode.test.mjs',
-      'deploy/studio-server/scripts/container-server.test.mjs',
-      'deploy/studio-server/scripts/container-launcher-owner.test.mjs',
+      ...kubernetesContractTests({
+        ciDeploymentLane: values['ci-deployment-lane'],
+        excludeDeploymentCommand: values['exclude-deployment-command'],
+      }),
     ]);
     await verifyLocalRender(nodeBin, envPath);
     await verifyLocalRender(nodeBin, path.join(rootDir, 'deploy', 'studio-server', '.env.kubernetes-local.example'));

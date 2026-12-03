@@ -140,6 +140,8 @@ main-only and dispatch-only and fails when
 
 On shared-project staging, the coordinator reads regional CPU and disk quota before taking the setup lock or updating the janitor. The initial admission allowance covers one potential actor node and the application data claims. The separate planning upper bound includes permitted staging execution overlap and replacements. A deficit in that upper bound does not reject an otherwise admissible start or establish the quota increase actually needed. The real provider must still schedule and pass the complete qualification within its existing deadlines, or fail and settle through the existing cleanup path. Currently allocated production resources are included in the live regional usage. Hypothetical future production expansion is outside this staging admission check.
 
+Disk admission uses the two store PVCs that the provider creates and the recovery size read from the installed production Helm release. It rounds each claim to whole GiB. With no placement review it budgets all three disks. A positive credit requires a reviewed retained namespace, matching PVC and PV UIDs, and a ready zonal disk with the reviewed ID and allocation. The provider rechecks those disks before adopting them. The hosted cluster, disk and quota reads share one 60-second deadline, with at most 15 seconds per command. An expired sample stops setup before the lock. The private `regional-headroom.json` records gross, credited and additional data GiB separately from the actor boot disk. A legacy positive aggregate credit must be reissued. The [implementation record and next-release checklist](staging-disk-admission-plan.md) cover the private reader update, closed-admission verification and warm staging comparison.
+
 **Release Rivet** also supports a standalone hosted quota read with `staging_quota_only=true`, `deploy_production=false` and empty release selectors. The read works with staging admission closed and produces no qualification certificate. The [regional headroom procedure](release-reliability-plan-2026-12-03.md) explains the protected placement review and how to check the coordinator’s access.
 
 Normal qualification publication consumes the successful staging packet
@@ -163,6 +165,71 @@ installation values and operation approvals stay outside the repository. These
 helpers are independent of application images. Local changes and tests neither
 reopen a closed campaign nor authorize another cloud operation.
 
+The installed shared-region operator selects the [bounded capacity wait before
+staging qualification](staging-capacity-wait-plan.md) by default for new
+releases. Committing or merging the code does not start the wait. It runs on the
+operator host during `execute`, before either admission flag opens or GitHub
+receives a dispatch. Ordinary push CI and direct workflow dispatches do not
+enter this wait.
+
+For the first release containing this change, select a successful **Build
+Images** run from `main` that contains the change. The API image packages the
+[Kubernetes client used by the autoscaler](../../deploy/studio-server/scripts/lib/execution-autoscaler-kubernetes.mjs).
+The [release compatibility check](../../deploy/studio-server/scripts/lib/release-tooling.mjs)
+therefore requires a fresh application build for this change.
+
+On first use, complete the installation review below before running
+`qualification.mjs prepare`. Preparation requires a passing installation
+qualification and an independent approval that already includes `capacityWait`
+in its digest. Missing either stops preparation without creating a scope.
+Existing frozen approvals and their recovery paths remain unchanged.
+The private adapter must supply fresh, read-only observations.
+Use `approvedAt` in UTC. Optional `minimumFree` values are floors for named
+initial-provisioning metrics. Set `consecutive: 3` only if this particular
+approval requires three readings. An ordinary healthy start needs no sleep.
+
+The hard start window lasts at most ten minutes from approval, including final
+preflight and sending the dispatch. Polling ends 90 seconds earlier. Each
+quota read has at most 15 seconds, including credentials and helper shutdown.
+A backward clock adjustment cannot extend a read or an approval. A
+`not-started` result stops the release. A spent wait receipt cannot authorize
+another attempt. If activation or dispatch might already have occurred, use
+the existing recovery procedure below. Never use the wait as evidence that
+capacity is reserved or that an uncertain write failed. Direct dispatches
+still run the independent hosted quota check. Cleanup retains its own deadline.
+On a successful start, the existing operator intent records the actual local
+polling time, the sample count including the final recheck, and the final quota
+figures. Compare this time separately from GitHub queue and runner time.
+
+For first adoption, use a clean checkout containing the reviewed operator and
+a new private operation directory for the approved successor. Bind the packet
+to that release's application and tooling runs, the currently deployed
+predecessor, and its actual campaign and ownership evidence. Keep the previous
+release's packet and receipts unchanged. Run the installation's read-only
+`review-capacity` command for the successor while admission is closed. It
+does not prepare the activation scope. Keep the passing implementation and
+installation qualification separate from each release approval. A subsequent
+approval on unchanged qualified tooling and targets can start its bounded
+wait during a shortage. A changed installation or missing qualification
+requires a fresh review. Every release still needs its own immutable approval,
+fresh preflight and hosted gate. The installed preflight verifies the full
+approved scope digest before and after its reads. A change to the scope or
+the qualified installation during the wait stops activation. The review's
+90-second limit includes helper shutdown. The host must confirm settlement
+within the approval deadline before it reports a passing preflight.
+
+The operator sends at most one dispatch within its recorded 60-second run
+identification window. If its journal or credentials take too long, it cannot
+send late. If GitHub may have received the request, use the original receipt
+to identify the exact run under the cleanup deadline. If the run cannot be
+identified, preserve the receipts and report it as unresolved.
+
+The installed production operator applies its own 60-second dispatch window at
+the network send, after writing the intent and obtaining credentials. Production
+observation is also bounded by the original intent's 100-minute cutoff. A late
+read cannot establish completion. An uncertain send still requires observation
+of the original run. The staging wait never authorizes production.
+
 For an uncertain flag PATCH, read back both flags and protected limits before
 considering another write. An owned write observed at its intended value can
 complete without another PATCH, including after a lost acknowledgement or process
@@ -173,8 +240,10 @@ provide a fresh ownership guard before writes and reconciliation.
 
 One PATCH per flag is the default. A separately authorized operation may explicitly
 include `admissionRecovery: { maxAttempts: 2, deadline: "<UTC setup deadline>" }` in
-its frozen scope. The deadline cannot exceed the approved latest test start;
-at most three total PATCH attempts per flag are supported. Only transient API or
+its frozen scope. The deadline cannot exceed the approved latest test start.
+The same earlier deadline bounds the capacity wait, preflight and opening the
+flags. Dispatch and cleanup keep their own deadlines. At most three total
+PATCH attempts per flag are supported. Only transient API or
 transport failures are eligible. Retries use bounded readback and backoff, respect
 `Retry-After`/primary rate-limit reset, and stop if the required delay exceeds
 30 seconds or the remaining window. Receipts preserve attempt counts on resume;
@@ -313,7 +382,7 @@ The existing early source workflow runs both commands before compilation/images:
 
 ```sh
 yarn node scripts/ci/verify-rollout-source.mjs
-yarn node --test deploy/studio-server/scripts/provider-tool-contracts.test.mjs deploy/studio-server/scripts/reusable-staging.test.mjs deploy/studio-server/scripts/runtime-control-local.test.mjs deploy/studio-server/scripts/ha-gke-availability.test.mjs
+yarn node scripts/ci/verify-rollout-source.mjs --native-provider
 ```
 
 The native test assembles the real `packageReusableStaging` bundle, then invokes
@@ -855,6 +924,11 @@ autoscaler closure embedded in the API image must be unchanged. Unknown changes
 require a new application build. Tool-only script/docs/test changes may reuse
 the application images; declarations cannot substitute other image digests.
 
+The source comparison also rejects a change to the application scanner, scan
+verifier, HA candidate admission or HA scenario runner between the selected
+build and tooling revisions. An older successful run did not execute the revised
+checks. This comparison leaves the application fingerprint in existing receipts unchanged.
+
 The operation and qualification certificate bind the tooling commit, publication
 run/attempt, publication-content digest, and unchanged application-input digest.
 The single-commit offline actor verifies its current input tree without fetching
@@ -1349,7 +1423,7 @@ contract compares configuration digests. This setting affects only the publicati
 job's fresh Docker daemon; cluster runtimes and application image jobs are unchanged.
 The publisher still checks the exact vendor image ID and release version, retains the original vendor provenance,
 and refuses changed bytes; it adds no registry credential to a test Pod.
-It runs alongside application-image building in main Build Images. The release
+In main Build Images, the publisher and application-image matrix use the same successful source check and can run in parallel. The separate tooling workflow runs its own source check. Both use the [same publishing steps](../../deploy/studio-server/scripts/actions/publish-qualification-images/action.yml) and share a publication lock. The release
 qualification job accepts that exact successful build run's same-source publication
 receipt, without rebuilding the actor at release time. The legacy administrator
 archive publisher remains a CLI; normal CI needs no prebuilt host archive.
@@ -1455,7 +1529,9 @@ Roles, including denied Pod GET and actor exec/cleanup permissions. Unresolved,
 malformed or incomplete operation inventories fail before taking a new lock;
 the inventory is rechecked under the lock to cover concurrent admission.
 
-Preparation then acquires an exclusive generation-bound lock in private GCS.
+### Staging setup lock recovery
+
+Preparation acquires an exclusive generation-bound lock in private GCS.
 It creates the janitor's immutable ConfigMap or verifies the exact existing
 content before applying the Deployment. The ConfigMap name includes a hash of
 its code and settings. Use create for this ConfigMap because client-side apply
@@ -1465,18 +1541,26 @@ The acknowledged Deployment must retain its UID and use the exact published
 image and packaged code ConfigMap mounted by the named janitor container before
 rollout waiting or success export. Container order and an unused code volume
 cannot change that identity check.
-These identity checks are shared with setup closure. Its health and approved
-driver hash must pass admission. A private setup receipt
-records intent before acquiring the lock or applying the update, then records
-acknowledged generation/specification and writer closure. If preparation or
-read-only predecessor inspection fails before execution starts, the workflow's
-bounded `always()` cleanup verifies the exact owner/generation, cluster, unchanged
-acknowledged worker, fresh janitor health and absence of an actor/operation before
-releasing that lock and confirming absence. It does not remove test workloads or
-take over normal execution cleanup. Uncertain acquisition/apply acknowledgements,
-unknown writer closure, admitted work or changed ownership keep the lock for
-inspection; no mutation is replayed. Cancellation without writer-closure proof
-also retains the lock.
+Setup cleanup repeats the janitor identity and health checks and verifies its
+approved driver hash. A private setup receipt records intent before acquiring the
+lock or applying the update, then records the acknowledged generation, specification
+and writer closure. If preparation or
+read-only predecessor inspection fails and execution is skipped, the workflow can
+close setup. A failed execution step can request the same cleanup only when its
+input checks report `staging_work_not_started=true`. For example, the disk receipt
+can become unreadable after inspection. The CLI emits this output only when
+preparation fails before handing control to the code that takes the exclusive
+local execution lock. A failure acquiring that lock, a provider failure, a
+cancelled execution or missing output grants no cleanup authority.
+
+Setup cleanup has ten minutes to verify the setup writer has finished, the local
+execution inventory is empty or absent, the cluster and cloud lock owner and
+generation match, the acknowledged janitor is unchanged and healthy, and there
+is no operation record, actor Job or actor Pod. Only then can it release that
+generation and confirm the lock is gone. It never deletes workloads or replays
+a mutation. If execution failed and cleanup was skipped or could not verify
+these checks, preserve the lock and inspect the original run's private receipts
+before retrying.
 
 Setup failures report a safe phase/code publicly. Bounded underlying error details
 remain in private `RUNNER_TEMP/rivet-staging/preparation-failure.json` (or
@@ -1494,6 +1578,8 @@ Closure failures use
 original error rather than replacing it. Raw configuration, native command
 output and cause chains are never printed by the CLI or uploaded to public
 Actions artifacts.
+
+### Operation execution and recovery
 
 `lib/reusable-staging-coordinator.mjs` creates one
 non-retrying finite-lifetime actor Job, journals its intent/UID before waiting,

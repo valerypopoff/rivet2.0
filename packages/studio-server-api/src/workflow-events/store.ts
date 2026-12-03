@@ -9,16 +9,17 @@ import {
   type WorkflowEventResult,
 } from '@valerypopoff/rivet2-core';
 import {
+  needsOutcomeView,
   type WorkflowEventQueryResult,
   type WorkflowEventFields,
   type WorkflowEventField,
   type WorkflowEventRow,
-} from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
+} from '../../../studio-server-shared/workflow-events-types.js';
 import { z } from 'zod';
-import { compileEventQuery, eventTimeSql, EventQueryError, parseEventQuery } from './query.js';
+import { checkEventRetention, compileEventQuery, eventTimeSql, EventQueryError, parseEventQuery } from './query.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
 import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
-import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView, needsOutcomeView } from './outcome-view.js';
+import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from './outcome-view.js';
 
 const metadataSchema = z.strictObject({
   rootRunId: z.string().min(1).max(128),
@@ -328,9 +329,73 @@ export class WorkflowEventStore {
       }
     });
   }
-  async query(input: unknown, signal?: AbortSignal): Promise<WorkflowEventQueryResult> {
-    const q = parseEventQuery(input, this.retentionDays);
+  #readAccess(
+    initialDays: number,
+    validateRange: (days: number) => void,
+    signal?: AbortSignal,
+    verifyAvailable?: () => void,
+  ) {
+    return () => {
+      this.#available();
+      signal?.throwIfAborted();
+      verifyAvailable?.();
+      const days = this.retentionDays;
+      if (days < initialDays) validateRange(days);
+    };
+  }
+  async combine(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
+    const deadline = performance.now() + 5000;
+    const { parseCombine, checkCombineRange } = await import('./combine-definition.js');
+    const { readCombine } = await import('./combine-read.js');
+    const days = this.retentionDays;
+    const q = parseCombine(input, days);
+    const check = this.#readAccess(days, (current) => checkCombineRange(q, current), signal, verifyAvailable);
+    return this.#read(signal, (client) => readCombine(client, q, deadline, check));
+  }
+  async combineFields(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
+    const { scopeSchema, checkCombineRange } = await import('./combine-definition.js');
+    const { candidateProbe } = await import('./combine-read.js');
+    const parsed = scopeSchema.safeParse(input);
+    if (!parsed.success) throw new EventQueryError('Choose a source and a date range for field discovery.');
+    const q = parsed.data;
+    const days = this.retentionDays;
+    const validateRange = (current: number) => checkCombineRange(q, current);
+    validateRange(days);
+    const check = this.#readAccess(days, validateRange, signal, verifyAvailable);
+    const probe = candidateProbe(q.selector, q.from, q.to, 33);
+    let predicate = '';
+    if (q.selector.kind === 'node') {
+      predicate = "WHERE e.metadata->>'graphId'=$5 AND e.metadata->>'nodeId'=$6";
+      probe.values.push(q.selector.graphId, q.selector.nodeId);
+    }
     return this.#read(signal, async (client) => {
+      check();
+      const { rows } = await client.query<{
+        eventName: string | null;
+        data: Record<string, unknown> | null;
+        more: boolean;
+      }>(
+        `WITH ids AS MATERIALIZED (SELECT ARRAY(${probe.text}) AS picked)
+        SELECT found.*,cardinality(picked)>32 AS more FROM ids LEFT JOIN LATERAL
+        (SELECT e.event_name AS "eventName",e.payload AS data FROM unnest(picked[1:32]) hit(id)
+        CROSS JOIN LATERAL (SELECT event_name,metadata,payload FROM public.workflow_events WHERE event_id=hit.id LIMIT 1) e ${predicate}) found ON true`,
+        probe.values,
+      );
+      check();
+      return describeFields(
+        rows.flatMap((r) =>
+          r.eventName === null || r.data === null ? [] : [{ eventName: r.eventName, data: r.data }],
+        ),
+        Boolean(rows[0]?.more),
+      );
+    });
+  }
+  async query(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void): Promise<WorkflowEventQueryResult> {
+    const days = this.retentionDays;
+    const q = parseEventQuery(input, days);
+    const check = this.#readAccess(days, (current) => checkEventRetention(q, current), signal, verifyAvailable);
+    const result = await this.#read(signal, async (client) => {
+      check();
       let transaction = false;
       let outcomeView: string | undefined;
       let snapshot: { snapshot: string; epoch: string } | undefined;
@@ -347,6 +412,7 @@ export class WorkflowEventStore {
             } else {
               await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
               transaction = true;
+              check();
               snapshot = (
                 await client.query<{ snapshot: string; epoch: string }>(
                   'SELECT pg_current_snapshot()::text AS snapshot, pg_postmaster_start_time()::text AS epoch',
@@ -355,11 +421,14 @@ export class WorkflowEventStore {
               outcomeView = encodeOutcomeView(q, snapshot);
             }
           } catch {
+            check();
             throw new EventQueryError('Invalid or expired run-result view. Run the query again.');
           }
         }
+        check();
         const compiled = compileEventQuery(q, snapshot);
         const data = await client.query(compiled.text, compiled.values);
+        check();
         if (q.mode === 'summary') {
           const totals = q.groupBy?.length ? data.rows.find((row) => row.total) : data.rows[0];
           const candidates = data.rows.filter((row) => !row.total);
@@ -416,30 +485,35 @@ export class WorkflowEventStore {
         if (transaction) await client.query('ROLLBACK');
       }
     });
+    check();
+    return result;
   }
-  async fields(input: unknown, signal?: AbortSignal): Promise<WorkflowEventFields> {
+  async fields(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void): Promise<WorkflowEventFields> {
     if (!input || typeof input !== 'object' || Array.isArray(input))
       throw new EventQueryError('Invalid field discovery query.');
-    const q = parseEventQuery({ ...(input as object), mode: 'events', limit: 32 }, this.retentionDays);
-    const result = await this.query(q, signal);
-    const fields = new Map<string, { field: WorkflowEventField; types: Set<string> }>();
-    const visit = (value: unknown, path: string[]) => {
-      if (fields.size >= 256 || path.length > 8) return;
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        for (const [key, child] of Object.entries(value)) visit(child, [...path, key]);
-      } else if (path.length && !Array.isArray(value)) {
-        const key = JSON.stringify(path),
-          item = fields.get(key) ?? { field: { kind: 'data' as const, path }, types: new Set<string>() };
-        item.types.add(value === null ? 'null' : typeof value);
-        fields.set(key, item);
-      }
-    };
-    for (const row of result.rows) visit(row.data, []);
-    return {
-      sampled: true,
-      fields: [...fields.values()].map((item) => ({ field: item.field, types: [...item.types] })),
-      eventNames: [...new Set(result.rows.map((row) => row.eventName))],
-      truncated: Boolean(result.nextCursor) || fields.size >= 256,
-    };
+    const result = await this.query({ ...(input as object), mode: 'events', limit: 32 }, signal, verifyAvailable);
+    return describeFields(result.rows, Boolean(result.nextCursor));
   }
+}
+
+function describeFields(rows: Pick<WorkflowEventRow, 'data' | 'eventName'>[], truncated: boolean): WorkflowEventFields {
+  const fields = new Map<string, { field: WorkflowEventField; types: Set<string> }>();
+  const visit = (value: unknown, path: string[]) => {
+    if (fields.size >= 256 || path.length > 8) return;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [key, child] of Object.entries(value)) visit(child, [...path, key]);
+    } else if (path.length && !Array.isArray(value)) {
+      const key = JSON.stringify(path),
+        item = fields.get(key) ?? { field: { kind: 'data' as const, path }, types: new Set<string>() };
+      item.types.add(value === null ? 'null' : typeof value);
+      fields.set(key, item);
+    }
+  };
+  for (const row of rows) visit(row.data, []);
+  return {
+    sampled: true,
+    fields: [...fields.values()].map((item) => ({ field: item.field, types: [...item.types] })),
+    eventNames: [...new Set(rows.map((row) => row.eventName))],
+    truncated: truncated || fields.size >= 256,
+  };
 }

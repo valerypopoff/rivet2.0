@@ -32,6 +32,14 @@ import { createHaProofTiming } from '../lib/ha-proof-timing.mjs';
 import { applySizingRequests } from '../lib/resource-sizing.mjs';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
 import { assertManagedGateActive } from '../lib/managed-gate-command.mjs';
+import {
+  assertChartDiskClaims,
+  assertReusableRequest,
+  stagingReleaseName,
+  stagingStoreClaims,
+  verifiedDiskCredit,
+} from '../lib/staging-disk-claims.mjs';
+import { readRetainedClaim } from '../lib/staging-disk-observation.mjs';
 import { qualificationExecutionBaseline } from '../lib/ha-release-evidence.mjs';
 import { applyExecutionProfile, assertExecutionProfile } from '../lib/execution-profile.mjs';
 import { transitionRetainedExecutionProfile } from '../lib/retained-execution-profile.mjs';
@@ -80,7 +88,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     { runRollout = runHaKubernetesRollout, accessToken = stagingAccessToken } = {},
   ) {
     const namespace = operation.retainedApplication?.namespace ?? `rivet-staging-${operation.operationId}`,
-      release = 'rivet-qualification';
+      release = stagingReleaseName;
     const config = {
       context: settings.context,
       allowedContext: settings.context,
@@ -127,10 +135,15 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
   async verifySharedPrerequisites() {
     return inspectStagingPrerequisites(this.state);
   }
-  async verifyAdmission(values, name = 'candidate') {
-    const items = (await this.resources(values, `provider-admission-${name}`)).filter((r) =>
-      ['Deployment', 'StatefulSet', 'Job'].includes(r.kind),
-    );
+  async verifyAdmission(values, name = 'candidate', chartDirectory) {
+    const resources = await this.resources(values, `provider-admission-${name}`, chartDirectory);
+    if (this.operation?.staging?.dataDisks)
+      assertChartDiskClaims(resources, {
+        namespace: this.config.namespace,
+        storageClassName: this.settings.storageClassName,
+        legacyRestore: this.operation.installed.qualificationValues.legacyRestore,
+      });
+    const items = resources.filter((r) => ['Deployment', 'StatefulSet', 'Job'].includes(r.kind));
     assert.ok(items.length > 0, 'Admission requires rendered application workloads');
     // Ask the real admission chain without creating workloads, PVCs or routes.
     // GKE can adjust resources; retain those facts rather than imposing a
@@ -641,6 +654,43 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     });
     return result;
   }
+  async verifyRetainedDisks(dataDisks, cloud) {
+    if (dataDisks.namespaceUid)
+      assert.equal(
+        (await this.state.read()).record.namespaceUid,
+        dataDisks.namespaceUid,
+        'Credited staging namespace was replaced',
+      );
+    const namespace = this.config.namespace;
+    const { storageClass } = dataDisks;
+    const read = (type, name) =>
+      this.state.api.json(
+        'GET',
+        type === 'pvc'
+          ? `/api/v1/namespaces/${namespace}/persistentvolumeclaims/${name}`
+          : '/api/v1/persistentvolumes/' + name,
+      );
+    const readDisk = (zone, name) => cloud.get(`projects/${this.settings.projectId}/zones/${zone}/disks/${name}`);
+    for (const claim of dataDisks.claims) {
+      const live = await readRetainedClaim({
+        settings: this.settings,
+        namespace,
+        name: claim.name,
+        storageClass,
+        read,
+        readDisk,
+        approved: claim.creditedGiB ? claim : undefined,
+      });
+      if (claim.creditedGiB) {
+        assert.ok(
+          verifiedDiskCredit(claim, live, claim.requestedBytes, storageClass.expandable) >= claim.creditedGiB,
+          'Retained disk no longer covers admitted credit',
+        );
+      } else {
+        assertReusableRequest(claim.name, live.request, claim.requestedBytes, storageClass.expandable);
+      }
+    }
+  }
   async installDependencies() {
     await this.assertProofContext();
     if (this.settings.registrySecret) {
@@ -674,7 +724,14 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
       assert.equal(d.errors.length, 0);
       return d.toJS();
     });
-    for (const item of objects.filter((r) => r.kind === 'Deployment')) {
+    const claims = stagingStoreClaims(this.config.namespace, this.settings.storageClassName);
+    const deployments = objects.filter((r) => r.kind === 'Deployment');
+    assert.deepEqual(
+      deployments.map((r) => r.metadata.name).sort(),
+      claims.map((r) => r.metadata.name).sort(),
+      'Staging store inventory changed',
+    );
+    for (const item of deployments) {
       const pod = item.spec.template.spec;
       delete pod.nodeSelector;
       delete pod.tolerations;
@@ -692,16 +749,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
           `max_connections=${this.operation.installed.qualificationValues.postgres.maxConnections}`,
         ];
       pod.volumes = [{ name: 'data', persistentVolumeClaim: { claimName: item.metadata.name } }];
-      const pvc = {
-        apiVersion: 'v1',
-        kind: 'PersistentVolumeClaim',
-        metadata: { name: item.metadata.name, namespace: this.config.namespace },
-        spec: {
-          accessModes: ['ReadWriteOnce'],
-          storageClassName: this.settings.storageClassName,
-          resources: { requests: { storage: '2Gi' } },
-        },
-      };
+      const pvc = claims.find((c) => c.metadata.name === item.metadata.name);
       await this.kube(['create', '-f', '-'], { input: JSON.stringify(pvc) });
     }
     await this.kube(['create', '-f', '-'], {

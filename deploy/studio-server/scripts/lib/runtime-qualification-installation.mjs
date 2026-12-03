@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { installedValuesArgs, parseInstalledValues, recoveryFields } from './staging-disk-observation.mjs';
 import { autoscalerPolicy, autoscalerPolicyDigest } from './execution-autoscaler.mjs';
 import { assertOrdinaryRuntimeLayout } from './ha-release-evidence.mjs';
 import { overlapQualificationProfile } from './qualification-overlap-profile.mjs';
@@ -94,7 +95,7 @@ export function qualificationSizing(values) {
     },
     rollout: pick(values.rollout, ['minReadySeconds', 'maxUnavailable', 'maxSurge']),
     postgres: pick(values.postgres, ['maxConnections', 'reservedConnections', 'poolMaxPerApiPod']),
-    legacyRestore: pick(values.legacyRestore, ['enabled', 'size']),
+    legacyRestore: recoveryFields(values.legacyRestore),
     publishedExecutionAdmission: pick(values.publishedExecutionAdmission, [
       'mode',
       'maxActiveRunsPerPod',
@@ -158,12 +159,8 @@ export async function inspectQualificationInstallation({
   );
   assert.equal(ns.metadata.uid, expectedNamespaceUid);
   assert.ok(!ns.metadata.deletionTimestamp);
-  const values = JSON.parse(
-    (
-      await run(helm, ['--kube-context', context, 'get', 'values', release, '-n', namespace, '--all', '-o', 'json'], {
-        capture: true,
-      })
-    ).stdout,
+  const values = parseInstalledValues(
+    (await run(helm, installedValuesArgs({ context, release, namespace }), { capture: true })).stdout,
   );
   const e = values.autoscaling.execution,
     c = values.autoscaling.executionController;

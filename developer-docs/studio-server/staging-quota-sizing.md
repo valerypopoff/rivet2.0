@@ -1,5 +1,7 @@
 # Shared staging quota calculation — December 2, 2026
 
+The table below records the December 2 quota request. Its 68 GB of staging data disks reflected the sizes used that day. For a new staging release, follow [staging disk quota admission](staging-disk-admission-plan.md) to calculate the current requests and verify any retained disks.
+
 The requested `SSD_TOTAL_GB` limit for `wartime-storyteller` in
 `europe-central2` is **3,200 GB**. Google accepted the request for review at
 06:45 UTC. At 06:47 UTC, both the quota preference and Compute Engine reported

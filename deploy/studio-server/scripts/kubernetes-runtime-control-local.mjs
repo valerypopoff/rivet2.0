@@ -107,6 +107,20 @@ const until = async (name, check, timeout = 180_000) => {
   }
 };
 
+export function renderedKubernetesResources(yaml) {
+  return parseAllDocuments(yaml)
+    .map((doc) => {
+      if (doc.errors.length) throw doc.errors[0];
+      const resource = doc.toJS();
+      // Kubernetes uses YAML 1.1 for bare storage quantities (010 = 8). Read
+      // the original PVC document so quoted values and YAML anchors retain their meaning.
+      if (resource?.kind === 'PersistentVolumeClaim' && typeof resource.spec?.resources?.requests?.storage === 'number')
+        return parse(yaml.slice(doc.range[0], doc.range[1]), { version: '1.1' });
+      return resource;
+    })
+    .filter(Boolean);
+}
+
 /** Local functional proof only, never a promoted manifest/provider certificate.
  * Reuses the real managed fixture and release/retirement adapters. */
 export class RuntimeControlLocalGate extends HaReleaseGate {
@@ -280,17 +294,17 @@ export class RuntimeControlLocalGate extends HaReleaseGate {
   kube(args, extra = {}) {
     return this.kubectl(['-n', this.config.namespace, '--request-timeout=30s', ...args], { capture: true, ...extra });
   }
-  async resources(values, name) {
+  async resources(values, name, chartDirectory = chart) {
     const file = path.join(this.config.artifactsDir, `${name}.json`);
     await fs.writeFile(file, JSON.stringify(values));
-    return parseAllDocuments(
+    return renderedKubernetesResources(
       (
         await run(
           this.helmBin,
           [
             'template',
             this.config.release,
-            chart,
+            chartDirectory,
             '-n',
             this.config.namespace,
             '-f',
@@ -301,12 +315,7 @@ export class RuntimeControlLocalGate extends HaReleaseGate {
           { capture: true },
         )
       ).stdout,
-    )
-      .map((d) => {
-        if (d.errors.length) throw d.errors[0];
-        return d.toJS();
-      })
-      .filter(Boolean);
+    );
   }
   async transition(singleton) {
     const values = this.values(this.config.images, singleton),

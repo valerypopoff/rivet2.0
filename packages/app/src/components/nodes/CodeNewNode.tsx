@@ -1,9 +1,8 @@
-import { CODE_NEW_OUTPUT_PORT_ID, type CodeNewNode, type Inputs } from '@valerypopoff/rivet2-core';
+import { CODE_NEW_OUTPUT_PORT_ID, type CodeNewNode } from '@valerypopoff/rivet2-core';
 import { type FC, useMemo } from 'react';
 import { RenderDataValue, type OutputRenderMode } from '../RenderDataValue.js';
 import { useDataRefs } from '../../providers/ProvidersContext.js';
 import { type NodeRunDataWithRefs } from '../../state/dataFlow.js';
-import { tryRestoreStoredPortMap } from '../../utils/executionDataReaders.js';
 import { type NodeComponentDescriptor } from '../../hooks/useNodeTypes.js';
 import {
   getCodeNewParsedSource,
@@ -11,7 +10,7 @@ import {
   hasCodeNewInterpolationInputs,
 } from './codeNewOutputUtils.js';
 import { getCodeNodeErrorViewModel } from './codeNodeOutputUtils.js';
-import { shouldShowStructuredOutputDetails } from './parsedSourceDisplayUtils.js';
+import { parseWithRecordedInputs, shouldShowStructuredOutputDetails } from './parsedSourceDisplayUtils.js';
 import { StructuredNodeOutput, StructuredNodeOutputSection } from './StructuredNodeOutput.js';
 import { getSortedRenderableSplitOutputEntries } from '../nodeOutput/splitOutputEntries.js';
 
@@ -29,17 +28,14 @@ const CodeNewNodeOutputBody: FC<{
   const codeSource = getCodeNewPreviewSource(node, data);
   const isCompactPreview = renderMode === 'compact';
   const showStructuredDetails = shouldShowStructuredOutputDetails(renderMode);
-  const shouldShowParsedCode = showStructuredDetails && hasCodeNewInterpolationInputs(codeSource);
+  const shouldShowParsedCode =
+    !data.inputDataOmitted && showStructuredDetails && hasCodeNewInterpolationInputs(codeSource);
   const splitOutputEntries = getSortedRenderableSplitOutputEntries(data.splitOutputData);
   const hasSplitOutputs = splitOutputEntries.length > 0;
   const parsedCode = useMemo(
     () =>
       shouldShowParsedCode
-        ? getCodeNewParsedSource(
-            node,
-            data,
-            (tryRestoreStoredPortMap(data.inputData, dataRefs) as Inputs | undefined) ?? {},
-          )
+        ? parseWithRecordedInputs(data.inputData, dataRefs, (inputs) => getCodeNewParsedSource(node, data, inputs))
         : undefined,
     [data, dataRefs, node, shouldShowParsedCode],
   );
@@ -92,7 +88,7 @@ const CodeNewNodeOutputBody: FC<{
       renderMode={renderMode}
       allowLargeStoredValueActions={allowLargeStoredValueActions}
       wrapLines={wrapLines}
-      parsedSource={shouldShowParsedCode ? parsedCode ?? '' : undefined}
+      parsedSource={parsedCode}
       parsedSourceLabel="Parsed code"
       parsedSourceLanguage="javascript"
     >
@@ -123,7 +119,14 @@ export const codeNewNodeDescriptor: NodeComponentDescriptor<'codeNew'> = {
       wrapLines={wrapLines}
     />
   ),
-  FullscreenOutput: ({ node, data, renderMarkdown, renderMode = 'expanded-preview', allowLargeStoredValueActions, wrapLines }) => (
+  FullscreenOutput: ({
+    node,
+    data,
+    renderMarkdown,
+    renderMode = 'expanded-preview',
+    allowLargeStoredValueActions,
+    wrapLines,
+  }) => (
     <CodeNewNodeOutputBody
       node={node}
       data={data}

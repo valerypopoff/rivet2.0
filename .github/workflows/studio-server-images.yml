@@ -6,6 +6,7 @@ on:
       - staging
       - main
     paths:
+      - '.dockerignore'
       - '.github/actions/setup-yarn/**'
       - '.github/actions/build-cache-runtime/**'
       - '.github/workflows/studio-server-images.yml'
@@ -17,6 +18,7 @@ on:
       - '.yarnrc.yml'
       - 'deploy/studio-server/**'
       - 'package.json'
+      - 'packages/*/package.json'
       - 'packages/app/**'
       - 'packages/app-executor/**'
       - 'packages/core/**'
@@ -24,15 +26,20 @@ on:
       - 'packages/node/**'
       - 'packages/studio-server-*/**'
       - 'scripts/build-wrapper-target.mjs'
+      - 'scripts/checks/check-package-manager.mjs'
+      - 'scripts/ci-timing.mjs'
       - 'scripts/ci/scan-container-images.mjs'
       - 'scripts/ci/verify-container-scan.mjs'
+      - 'tsconfig.base.json'
       - 'yarn.lock'
       # Rollout/test-tool repairs publish through Publish qualification images.
       # The embedded autoscaler closure is application runtime and remains here.
       - '!deploy/studio-server/scripts/**'
       - '!deploy/studio-server/images/qualification/**'
+      - '!deploy/studio-server/images/janitor/Dockerfile'
       - '!packages/studio-server-api/src/tests/**'
       - 'deploy/studio-server/scripts/lib/execution-autoscaler*.mjs'
+      - 'deploy/studio-server/scripts/lib/kubernetes-response-error.mjs'
       - 'deploy/studio-server/scripts/lib/release-operation-journal.mjs'
       - 'deploy/studio-server/scripts/lib/release-operation-state.mjs'
       - 'deploy/studio-server/scripts/lib/read-concurrently.mjs'
@@ -105,39 +112,30 @@ jobs:
     uses: ./.github/workflows/studio-server-source-contracts.yml
 
   qualification-actor:
-    name: Build and scan the exact-source qualification actor
+    name: Build and scan the exact-source qualification actor / publish
+    needs: source-contracts
     if: ${{ github.ref == 'refs/heads/main' }}
-    uses: ./.github/workflows/studio-server-publish-qualification-images.yml
-
-  changes:
-    name: Classify image release
+    concurrency:
+      group: rivet-qualification-image-publication-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    outputs:
-      # Docker and Kubernetes share the managed serving contract. Retain full
-      # cluster qualification for every release; legacy fixtures are not that proof.
-      require_kind: 'true'
-      early_ha: ${{ github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true }}
+    timeout-minutes: 75
     steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 1
-          sparse-checkout: scripts/ci/ci-change-policy.mjs
-          sparse-checkout-cone-mode: false
-      - name: Set Up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+          persist-credentials: false
+      - uses: ./deploy/studio-server/scripts/actions/publish-qualification-images
         with:
-          node-version: 24
-      - name: Classify changed paths
-        id: classify
-        env:
-          RIVET_CI_FORCE: ${{ github.event_name != 'push' || github.ref_type == 'tag' }}
-        run: node scripts/ci/ci-change-policy.mjs
+          cache-mode: ${{ vars.RIVET_QUALIFICATION_CACHE || 'gha' }}
 
   verify-repository:
-    uses: ./.github/workflows/studio-server-verify.yml
+    needs: source-contracts
+    uses: ./.github/workflows/studio-server-verification-jobs.yml
     with:
-      force: true
+      report_critical_path: true
+    concurrency:
+      group: verify-studio-server-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ (github.event_name == 'push' && github.ref_type == 'branch') || github.event_name == 'pull_request' }}
 
   build-and-push:
     needs: source-contracts
@@ -599,10 +597,8 @@ jobs:
         run: yarn studio-server:verify:candidate-images
   managed-kubernetes-early-upgrade:
     name: Prepare upgrade early
-    needs:
-      - changes
-      - source-contracts
-    if: needs.changes.outputs.require_kind == 'true' && needs.changes.outputs.early_ha == 'true'
+    needs: source-contracts
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true }}
     uses: ./.github/workflows/studio-server-ha-scenario.yml
     permissions:
       actions: read
@@ -613,9 +609,7 @@ jobs:
       mode: early
       run_managed_disruption: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_managed_kubernetes_disruption == true) }}
   managed-kubernetes-release-gate:
-    if: needs.changes.outputs.require_kind == 'true'
     needs:
-      - changes
       - build-and-push
       - release-manifest
       - scan-images
@@ -638,12 +632,17 @@ jobs:
   managed-kubernetes-upgrade:
     name: Gated upgrade
     needs:
-      - changes
       - build-and-push
       - release-manifest
       - scan-images
       - managed-kubernetes-early-upgrade
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.build-and-push.result == 'success' && needs.release-manifest.result == 'success' && needs.scan-images.result == 'success' && needs.changes.outputs.require_kind == 'true' && ((needs.changes.outputs.early_ha == 'false' && needs.managed-kubernetes-early-upgrade.result == 'skipped') || (needs.changes.outputs.early_ha == 'true' && needs.managed-kubernetes-early-upgrade.result == 'success' && needs.managed-kubernetes-early-upgrade.outputs.outcome == 'deferred')) }}
+    if: >-
+      ${{ !cancelled() &&
+      needs.build-and-push.result == 'success' &&
+      needs.release-manifest.result == 'success' &&
+      needs.scan-images.result == 'success' &&
+      ((!(github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true) && needs.managed-kubernetes-early-upgrade.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true && needs.managed-kubernetes-early-upgrade.result == 'success' && needs.managed-kubernetes-early-upgrade.outputs.outcome == 'deferred')) }}
     uses: ./.github/workflows/studio-server-ha-scenario.yml
     permissions:
       actions: read
@@ -657,8 +656,8 @@ jobs:
   managed-kubernetes-ha-evidence:
     # Retain the original required-check identity after splitting its work.
     name: managed-kubernetes-release-gate
-    if: ${{ always() && needs.changes.outputs.require_kind == 'true' }}
-    needs: [changes, release-manifest, managed-kubernetes-release-gate, managed-kubernetes-early-upgrade, managed-kubernetes-upgrade]
+    if: always()
+    needs: [release-manifest, managed-kubernetes-release-gate, managed-kubernetes-early-upgrade, managed-kubernetes-upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -677,19 +676,19 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - name: Install Workspace Dependencies
-        run: |
-          corepack enable
-          yarn install --immutable
       - name: Require every HA scenario and its cleanup
         env:
-          HA_EARLY_ENABLED: ${{ needs.changes.outputs.early_ha }}
+          HA_EARLY_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true && 'true' || 'false' }}
           HA_EARLY_RESULT: ${{ needs.managed-kubernetes-early-upgrade.result }}
           HA_EARLY_OUTCOME: ${{ needs.managed-kubernetes-early-upgrade.outputs.outcome }}
           HA_LATE_RESULT: ${{ needs.managed-kubernetes-upgrade.result }}
           HA_LATE_OUTCOME: ${{ needs.managed-kubernetes-upgrade.outputs.outcome }}
           HA_RECOVERY_RESULT: ${{ needs.managed-kubernetes-release-gate.result }}
         run: node scripts/ci/ha-candidate-admission.mjs check-results
+      - name: Install Workspace Dependencies
+        run: |
+          corepack enable
+          yarn install --immutable
       - name: Download candidate release manifest
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1072,7 +1071,7 @@ jobs:
           retention-days: 90
   promote-images:
     needs:
-      - changes
+      - source-contracts
       - verify-repository
       - build-and-push
       - release-manifest
@@ -1085,7 +1084,20 @@ jobs:
       - managed-kubernetes-evaluation-gate
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ always() && needs.changes.result == 'success' && needs.verify-repository.result == 'success' && needs.build-and-push.result == 'success' && needs.release-manifest.result == 'success' && needs.scan-images.result == 'success' && needs.fast-container-smoke.result == 'success' && ((needs.changes.outputs.require_kind == 'true' && needs.managed-kubernetes-release-gate.result == 'success' && needs.managed-kubernetes-ha-evidence.result == 'success') || (needs.changes.outputs.require_kind == 'false' && needs.managed-kubernetes-release-gate.result == 'skipped' && needs.managed-kubernetes-ha-evidence.result == 'skipped')) && (needs.managed-kubernetes-provider-gate.result == 'success' || needs.managed-kubernetes-provider-gate.result == 'skipped') && (needs.managed-kubernetes-capacity-gate.result == 'success' || needs.managed-kubernetes-capacity-gate.result == 'skipped') && (needs.managed-kubernetes-evaluation-gate.result == 'success' || needs.managed-kubernetes-evaluation-gate.result == 'skipped') && (github.event_name != 'workflow_dispatch' || inputs.run_managed_kubernetes_capacity_observe != true) }}
+    if: >-
+      ${{ always() &&
+      needs.source-contracts.result == 'success' &&
+      needs.verify-repository.result == 'success' &&
+      needs.build-and-push.result == 'success' &&
+      needs.release-manifest.result == 'success' &&
+      needs.scan-images.result == 'success' &&
+      needs.fast-container-smoke.result == 'success' &&
+      needs.managed-kubernetes-release-gate.result == 'success' &&
+      needs.managed-kubernetes-ha-evidence.result == 'success' &&
+      (needs.managed-kubernetes-provider-gate.result == 'success' || needs.managed-kubernetes-provider-gate.result == 'skipped') &&
+      (needs.managed-kubernetes-capacity-gate.result == 'success' || needs.managed-kubernetes-capacity-gate.result == 'skipped') &&
+      (needs.managed-kubernetes-evaluation-gate.result == 'success' || needs.managed-kubernetes-evaluation-gate.result == 'skipped') &&
+      (github.event_name != 'workflow_dispatch' || inputs.run_managed_kubernetes_capacity_observe != true) }}
     env:
       SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       CANDIDATE_RELEASE_MANIFEST: artifacts/studio-server-release-manifest/candidate-release-manifest.json
@@ -1146,7 +1158,6 @@ jobs:
           echo "::warning::Skipping mutable branch image aliases: this run built $GITHUB_SHA, but $GITHUB_REF now points to $current_sha."
 
       - name: Download HA Release Evidence
-        if: needs.managed-kubernetes-release-gate.result == 'success'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: studio-server-ha-evidence-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1165,17 +1176,13 @@ jobs:
           if [[ -s "$CURRENT_PRODUCTION_MANIFEST" ]]; then
             current_args=(--current "$CURRENT_PRODUCTION_MANIFEST")
           fi
-          ha_args=()
-          if [[ '${{ needs.managed-kubernetes-release-gate.result }}' == 'success' ]]; then
-            ha_args=(--ha-evidence artifacts/studio-server-ha-evidence/ha-evidence.json)
-          fi
           node deploy/studio-server/scripts/create-release-manifest.mjs promote \
             --input "$CANDIDATE_RELEASE_MANIFEST" \
             --output "$PROMOTED_RELEASE_MANIFEST" \
             --workflow "$GITHUB_WORKFLOW" \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            "${current_args[@]}" "${ha_args[@]}"
+            "${current_args[@]}" --ha-evidence artifacts/studio-server-ha-evidence/ha-evidence.json
 
       - name: Publish immutable release manifest
         if: ${{ github.ref_type != 'branch' || steps.branch_freshness.outputs.current == 'true' }}

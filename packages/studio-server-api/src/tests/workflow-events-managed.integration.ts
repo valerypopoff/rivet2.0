@@ -55,7 +55,8 @@ import {
   readLiveWorkflowEventSettings,
 } from '../workflow-events/settings.js';
 import { createServerWorkflowEventService, disposeWorkflowEvents } from '../workflow-events/runtime.js';
-import { appSettingsRouter } from '../routes/app-settings.js';
+import { verifyCombine } from './helpers/workflow-event-combine.js';
+import { appSettingsRouter, createCombineSettingsRouter } from '../routes/app-settings.js';
 
 const docker = (...args: string[]) =>
   execFileSync('docker', [...(process.platform === 'win32' ? ['--context', 'desktop-linux'] : []), ...args], {
@@ -163,6 +164,7 @@ try {
   await verifyRunOutcomeMigration(admin);
   assert.deepEqual((await migrateManagedWorkflowSchema(admin)).appliedVersions, []);
   const store = new WorkflowEventStore(writer, reader, () => readLiveWorkflowEventSettings().retentionDays);
+  await verifyCombine(admin, store);
   await verifyWorkflowEventRunOutcomes(admin, store);
   const receipts = await Promise.all(
     Array.from({ length: 20 }, () => store.append(event('duplicate', { n: 1 }), 'test')),
@@ -268,6 +270,7 @@ try {
   assert.equal(store.reads.active, 0);
 
   process.env.RIVET_KEY = 'workflow-events-integration-only';
+  const combineSettingsRouter = createCombineSettingsRouter();
   const bootstrap = await initializeMemoryAppSettings({ databaseConnectionString: config.connectionString });
   const settingsBackend = new PostgresAppSettingsBackend({
     poolConfig: config,
@@ -293,7 +296,7 @@ try {
     '/api/workflow-events',
     createWorkflowEventsRouter(() => store),
   );
-  app.use('/api/app-settings', appSettingsRouter);
+  app.use('/api/app-settings', combineSettingsRouter, appSettingsRouter);
   // Match the API's JSON error transport instead of Express's default HTML page.
   const jsonErrors: ErrorRequestHandler = (error, _req, res, _next) => {
     res.status(error.status ?? 500).json({ error: error.message });
@@ -362,11 +365,14 @@ try {
     { enabled: false, retentionDays: 7 },
     workflowEventSettingsRepository.readSync().revision,
   );
-  assert.equal(
-    ((await (await fetch(`${http.baseUrl}/api/workflow-events/capabilities`)).json()) as { retentionDays: number })
-      .retentionDays,
-    7,
-  );
+  const capabilities = (await (await fetch(`${http.baseUrl}/api/workflow-events/capabilities`)).json()) as {
+    canRecord: boolean;
+    canCombine: boolean;
+    retentionDays: number;
+  };
+  assert.equal(capabilities.canRecord, false);
+  assert.equal(capabilities.canCombine, true);
+  assert.equal(capabilities.retentionDays, 7);
   await assert.rejects(
     store.query({ ...range(), from: new Date(Date.now() - 8 * 86400000).toISOString() }),
     /retention/,
@@ -555,7 +561,13 @@ try {
   assert.ok(
     storedRows.every((row) => row.data.failure === 'lost-acknowledgement' || row.data.failure === 'database-timeout'),
   );
-  if (process.argv.includes('--browser'))
+  if (process.argv.includes('--browser')) {
+    await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+      SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+n*interval '1 microsecond',alias,gen_random_uuid()::text,'browser-combine','browser','browser',
+        jsonb_build_object('rootRunId',alias||n),CASE WHEN alias='combine_left'
+          THEN jsonb_build_object('order_id',n::text,'flag',CASE WHEN n%2=0 THEN 'false'::jsonb ELSE '"false"'::jsonb END)
+          ELSE jsonb_build_object('orderId',n::text) END
+      FROM generate_series(1,61)n CROSS JOIN unnest(ARRAY['combine_left','combine_right']) alias`);
     await new Promise<void>((resolve, reject) => {
       const root = path.resolve('../..');
       const child = spawn(
@@ -578,6 +590,7 @@ try {
         code === 0 ? resolve() : reject(new Error(`Workflow events browser exit ${code}`)),
       );
     });
+  }
   assert.equal((await settingsBackend.read('workflow events'))?.value.enabled, true);
 
   // Existing maintenance lease fences each retention transaction, even with writes disabled.

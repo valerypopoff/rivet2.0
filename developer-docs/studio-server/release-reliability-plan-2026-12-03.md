@@ -1,6 +1,35 @@
 # Preventing CI and staging rollout failures
 
-Reassessed December 3, 2026, Tbilisi time. The mixed-schema repair passed its exact-image checks. The quarantined staging application was backed up, restore-verified and retired with its storage and route resources. Application build `46970467960` remains reusable after verifying exact artifacts, lineage and identical committed application inputs. A fresh successful hosted qualification and guarded production deployment remain pending.
+Completed December 3, 2026. After the mixed-schema repair and staging recovery,
+the release reused application build `46970467960` with separately verified
+qualification tooling. Staging and production passed under the existing
+regional quota. The sections below preserve the decisions and checks that led
+to the [verified production rollout](https://github.com/valerypopoff/rivet2.0/actions/runs/47090977484).
+
+## Keep the current release on the shortest verified path
+
+The corrected quota check passed develop's full Server verification `47055264552`,
+Build `47055264627` and PR Build `47055313629`, and was merged as main `99be7487c`.
+Main Build `47058015698` and qualification-tool publication `47058832601` passed.
+The registry's current application manifest still matches the previously verified
+build. Reuse that exact application and the corrected tooling; do not restart the
+application image build or desktop packaging for this tooling-only correction.
+
+The incident review found one confirmed avoidable CI cycle: Build `46996516093`
+reported a formatting failure late in static validation. Move that same check to
+the existing shared source prerequisite and remove its late duplicate. Verify
+that malformed source cannot reach downstream builds and that all existing
+runtime and deployment gates remain required. Keep this isolated CI improvement
+separate from the already verified release packet so it does not force another
+tool-image publication before staging. Its hosted validation is pending.
+
+Next, admit one guarded staging attempt using fresh regional usage and the
+corrected initial allowance. Actual provider scheduling, observation, schema and
+recording checks must pass. If a provider quota denial occurs, use that request
+and the live inventory to identify the concrete shortfall; do not turn the full
+planning ceiling into a quota request. After successful qualification and
+cleanup, run production-only preflight and the guarded deployment. Verify the
+same qualified digest and return staging to its small retained idle profile.
 
 ## What the evidence establishes
 
@@ -75,3 +104,19 @@ The corrected check passed against a fresh read of 82/100 regional CPUs and 1,91
 **Recovery evidence, December 2 UTC.** The failed staging namespace contained three fixture projects. Its PostgreSQL dump restored on PostgreSQL 16.8 at schema 25 with 3,166 recordings. MinIO restored 3,269 object versions and all 3,172 objects required by the restored database. The legacy recovery volume contained two files. The restricted recovery key decrypted all 13 settings. A fresh check found zero accepted execution work. These receipts establish recoverability before fixture removal. Develop Build `46996516093` separately found one incorrectly formatted assertion in the workflow checker. Run the repository’s `prettier:check` as well as the behavioral workflow check for edits to that file. [Build](https://github.com/valerypopoff/rivet2.0/actions/runs/46996516093)
 
 **Completion requires** a successful qualified publication, passing production preflight and a verified guarded production deployment of the very same digest. The historical green build, successful migration initialization, clean actor shutdown and this review each establish only their own result.
+
+**Completed December 3, 2026.** [Staging qualification and cleanup](https://github.com/valerypopoff/rivet2.0/actions/runs/47083598422),
+[production preflight](https://github.com/valerypopoff/rivet2.0/actions/runs/47090198476),
+and the [guarded production rollout](https://github.com/valerypopoff/rivet2.0/actions/runs/47090977484)
+passed with the regional quota unchanged at 100 vCPUs. Preflight made no
+workload changes. The installed manifest matched the qualified digest
+`sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`.
+At 11:25 UTC, Helm revision 103 was deployed, PostgreSQL had migrated from
+schema 23 to 25, and all six production Pods were ready on the qualified
+images. Both execution replicas still enforced 16 concurrent runs. The
+original eleven settings retained their revisions. The two new Workflow
+events settings were initialized at revision one. The temporary build
+predecessor pin was removed and its absence verified.
+
+See [staging nodes on demand](staging-costs.md#staging-nodes-on-demand) for
+the idle comparison, cold provisioning times and observed quota denials.

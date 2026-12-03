@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { inspectAdmission, setAdmission, canCloseAdmission } from './qualification-admission.mjs';
-import { githubFailureDetails } from './qualification-github-api.mjs';
+import { githubFailureDetails, isGitHubTransportFailure } from './qualification-github-api.mjs';
+import {
+  createDeadline,
+  DeadlineExpiredError,
+  readCapacity,
+  readCapacityPolicy,
+  waitForCapacity,
+} from './qualification-capacity-wait.mjs';
 
 const workflow = 'studio-server-qualify-release.yml';
 const workflowPath = 'actions/workflows/' + workflow;
@@ -29,23 +37,28 @@ export function assertOperatorReleaseSources(scope, { application, tooling, disp
 
 // Only reads are repeated. This also covers truncated error responses and
 // AbortSignal.timeout failures from the existing GitHub transport.
-export const createOperatorApi = (api, sleep) => async (method, resource, body) => {
+export const createOperatorApi = (api, sleep, currentDeadline) => async (method, resource, body, guard) => {
+  // Existing host-side production tools also use this GET retry wrapper without
+  // an operator scope. Their transport and recovery ownership stay independent.
+  const deadline = currentDeadline?.();
+  const run = (fn) => (deadline ? deadline.run(fn) : fn());
+  const check = () => {
+    deadline?.check();
+    guard?.check();
+  };
+  const context = deadline ? { signal: deadline.signal, check } : guard;
   for (let pass = 0; ; pass++) {
-    let response;
     try {
-      response = await api(method, resource, body);
+      check();
+      const response = await run(() => api(method, resource, body, context));
+      assert.ok(Number.isInteger(response?.status), 'Invalid GitHub response');
+      if (method !== 'GET' || pass >= 2 || !transient.has(response.status)) return response;
     } catch (error) {
-      const retryable =
-        error instanceof TypeError ||
-        error instanceof SyntaxError ||
-        ['TimeoutError', 'AbortError'].includes(error.name) ||
-        ['ECONNRESET', 'ETIMEDOUT'].includes(error.code);
-      if (method !== 'GET' || pass >= 2 || !retryable) throw error;
-      await sleep(500 * (pass + 1));
-      continue;
+      // A cancelled operation is never a transient per-request timeout.
+      check();
+      if (method !== 'GET' || pass >= 2 || !isGitHubTransportFailure(error)) throw error;
     }
-    if (method !== 'GET' || pass >= 2 || !transient.has(response.status)) return response;
-    await sleep(500 * (pass + 1));
+    await run(() => sleep(500 * (pass + 1), deadline?.signal));
   }
 };
 
@@ -54,14 +67,19 @@ export const createOperatorApi = (api, sleep) => async (method, resource, body) 
 export async function activeReleaseRuns(get) {
   const results = await Promise.allSettled(
     ['in_progress', 'queued', 'requested', 'waiting', 'pending'].map(async (status) => {
-      const runs = [];
-      for (let page = 1; ; page++) {
+      const runs = new Map();
+      for (let page = 1; page <= 10; page++) {
         const value = await get(`${workflowPath}/runs?status=${status}&per_page=100&page=${page}`);
+        assert.ok(Number.isSafeInteger(value.total_count) && value.total_count >= 0, 'Invalid active run count');
         assert.ok(value.total_count < 1000, 'Active run search exceeds provider limit');
-        runs.push(...value.workflow_runs);
-        if (runs.length >= value.total_count) return runs;
+        for (const run of value.workflow_runs) {
+          assert.ok(Number.isSafeInteger(run.id) && run.id > 0 && !runs.has(run.id), 'Invalid or repeated active run');
+          runs.set(run.id, run);
+        }
+        if (runs.size >= value.total_count) return [...runs.values()];
         assert.ok(value.workflow_runs.length, 'Incomplete active run inventory');
       }
+      throw new Error('Incomplete active run inventory');
     }),
   );
   for (const result of results) if (result.status === 'rejected') throw result.reason;
@@ -75,21 +93,76 @@ export async function activeReleaseRuns(get) {
   ];
 }
 
-export async function runOperator({
+export async function runOperator(options) {
+  const { observeOnly, now = Date.now, monotonic = () => performance.now(), signal } = options;
+  const scope = structuredClone(options.scope);
+  const startBy = Date.parse(scope.latestTestStart);
+  const cleanupBy = Date.parse(scope.cleanupDeadline);
+  assert.ok(
+    Number.isFinite(startBy) && Number.isFinite(cleanupBy) && startBy <= cleanupBy,
+    'Invalid operator deadlines',
+  );
+  // Recovery must not depend on a spent capacity approval or its cancelled signal.
+  // A wall-clock correction between validation and arming either timer must
+  // not add elapsed time to this operation's approved windows.
+  const origin = { elapsed: monotonic(), wall: now() };
+  const clock = { now, monotonic, origin };
+  const policy = observeOnly ? null : readCapacityPolicy(scope, () => origin.wall);
+  const cleanup = createDeadline({ ...clock, cutoff: cleanupBy, label: 'Observation/cleanup' });
+  let activation, admission;
+  try {
+    if (!observeOnly) {
+      activation = createDeadline({
+        cutoff: policy?.activationBy ?? startBy,
+        ...clock,
+        signal,
+        label: 'Activation',
+      });
+      const recovery = scope.admissionRecovery;
+      if (recovery?.deadline || recovery?.maxAttempts > 1) {
+        const cutoff = Date.parse(recovery.deadline);
+        assert.ok(Number.isFinite(cutoff) && cutoff <= startBy, 'Invalid admission recovery deadline');
+        if (recovery.maxAttempts > 1) admission = activation.until(cutoff, 'Admission recovery');
+      }
+    }
+    return await operate({ ...options, scope, policy, activation, admission, cleanup });
+  } finally {
+    admission?.dispose();
+    activation?.dispose();
+    cleanup.dispose();
+  }
+}
+
+async function operate({
   api,
-  store,
+  store: journal,
   scope,
   preflight,
+  capacity,
+  policy,
+  activation,
+  admission,
+  cleanup,
   now = Date.now,
-  sleep,
+  monotonic = () => performance.now(),
+  sleep: pause = (ms, signal) => delay(ms, undefined, { signal }),
   progress = () => {},
   observeOnly = false,
   discoveryPolls = 12,
 }) {
+  // Do not wait for capacity past the time at which admission itself becomes impossible.
+  let deadline = admission ?? activation ?? cleanup;
+  const store = Object.fromEntries(
+    ['read', 'exists', 'create', 'update'].map((method) => [
+      method,
+      (...args) => deadline.run(() => journal[method](...args)),
+    ]),
+  );
+  const sleep = (ms) => deadline.run(({ signal }) => pause(ms, signal));
   const stamp = () => new Date(now()).toISOString();
   const limits = { allowanceUsd: scope.allowanceUsd, testSeconds: scope.testSeconds };
   const persist = (name, value) => store.create(name, { at: stamp(), ...value });
-  const request = createOperatorApi(api, sleep);
+  const request = createOperatorApi(api, pause, () => deadline);
   const get = async (resource) => {
     const response = await request('GET', resource);
     assert.equal(response.status, 200, 'Required operator read failed: ' + resource);
@@ -101,6 +174,13 @@ export async function runOperator({
       runs.every((run) => run.status === 'completed'),
       'Another release is active',
     );
+  const assertAdmissionClosed = async () => {
+    const flags = await inspectAdmission(request, limits);
+    assert.ok(
+      flags.every((flag) => flag.value === 'false'),
+      'Admission must initially be closed',
+    );
+  };
   const ownership = { operationId: scope.operationId, sourceSha: scope.sourceSha, requestSha256: scope.requestSha256 };
   const setFlags = (enabled) =>
     setAdmission({
@@ -123,8 +203,6 @@ export async function runOperator({
         if (enabled) {
           assert.equal((await get('git/ref/heads/main')).object.sha, scope.sourceSha, 'Main changed');
           assert.ok(!(await store.exists('DISPATCH-COMMAND-INTENT.private.json')), 'Dispatch may already exist');
-          if (scope.admissionRecovery?.deadline)
-            assert.ok(Date.parse(scope.admissionRecovery.deadline) <= Date.parse(scope.latestTestStart));
         }
         assertNoOtherRun((await activeReleaseRuns(get)).filter((run) => !(!enabled && run.id === binding?.runId)));
       },
@@ -149,37 +227,121 @@ export async function runOperator({
   assert.match(scope.sourceSha, /^[a-f0-9]{40}$/);
   for (const value of [scope.actorId, scope.applicationBuildRunId, scope.toolingRunId])
     assert.ok(Number.isSafeInteger(value) && value > 0);
-  assert.ok(
-    scope.operationId &&
-      Number.isFinite(Date.parse(scope.latestTestStart)) &&
-      Number.isFinite(Date.parse(scope.cleanupDeadline)),
-  );
-  assert.ok(now() < Date.parse(scope.cleanupDeadline), 'Observation/cleanup window expired');
+  assert.ok(scope.operationId, 'Missing operator identity');
   assert.ok(!(await store.exists('CAMPAIGN-CLOSED.private.json')), 'Campaign is closed');
 
-  let intent;
+  let intent, binding;
   if (!observeOnly) {
-    assert.ok(
-      !(await store.exists('OPERATOR-INTENT.private.json')),
-      'Existing activation intent; resume observation only',
-    );
+    const assertNoIntent = async () => {
+      assert.ok(
+        !(await store.exists('OPERATOR-INTENT.private.json')),
+        'Existing activation intent; reconcile ownership',
+      );
+      assert.ok(
+        !(await store.exists('DISPATCH-COMMAND-INTENT.private.json')),
+        'Possible dispatch; reconcile ownership',
+      );
+    };
+    await assertNoIntent();
     assert.ok(now() < Date.parse(scope.latestTestStart), 'Activation window expired');
-    const report = await preflight();
-    assert.equal(report.activationReady, true, 'Consolidated preflight is not ready');
-    for (const key of ['sourceSha', 'applicationBuildRunId', 'toolingRunId'])
-      assert.equal(report[key], scope[key], 'Preflight binding differs from approval: ' + key);
-    if (scope.applicationSourceSha) assertOperatorReleaseSources(scope, report.releaseSources);
-    const flags = await inspectAdmission(request, limits);
-    assert.ok(
-      flags.every((flag) => flag.value === 'false'),
-      'Admission must initially be closed',
-    );
-    assert.equal((await get('git/ref/heads/main')).object.sha, scope.sourceSha);
-    const info = await get(workflowPath),
+    let shared = false;
+    let waitStarted, pollingMs;
+    let samples = 0;
+    let quotas = [];
+    // Classify as not-started only before attempting an activation intent, and
+    // only with a readable, exclusively owned wait journal and no command intent.
+    const notStarted = async (reason) => {
+      const reportDeadline = cleanup.within(1000, 'Check local activation evidence');
+      try {
+        const started = await reportDeadline.run(() => journal.read('CAPACITY-WAIT-STARTED.private.json'));
+        assert.equal(started.operationId, scope.operationId, 'Wait owner changed');
+        assert.equal(started.requestSha256, scope.requestSha256, 'Wait approval changed');
+        for (const name of ['OPERATOR-INTENT.private.json', 'DISPATCH-COMMAND-INTENT.private.json'])
+          assert.ok(
+            !(await reportDeadline.run(() => journal.exists(name))),
+            'Possible activation; reconcile ownership',
+          );
+        assert.ok(
+          !(await reportDeadline.run(() => journal.exists('CAMPAIGN-CLOSED.private.json'))),
+          'Campaign is closed',
+        );
+        if (activation.signal.aborted && !(activation.signal.reason instanceof DeadlineExpiredError))
+          activation.signal.throwIfAborted();
+        return {
+          conclusion: 'not-started',
+          message: 'Staging did not start',
+          reason,
+          samples,
+          quotas,
+          elapsedMs: Math.ceil(monotonic() - waitStarted),
+          productionEnabled: false,
+        };
+      } finally {
+        reportDeadline.dispose();
+      }
+    };
+    if (policy) {
+      assert.ok(
+        !(await store.exists('CAPACITY-WAIT-STARTED.private.json')),
+        'Capacity wait already started; do not restart this approval',
+      );
+      assert.equal(typeof capacity?.inspectTargets, 'function', 'Missing staging capacity target inspector');
+      const topology = await deadline.run(capacity.inspectTargets);
+      assert.ok(['shared-region', 'separate-region'].includes(topology), 'Unknown staging capacity targets');
+      if (topology === 'shared-region') {
+        assert.equal(typeof capacity.readCapacity, 'function', 'Missing staging capacity reader');
+        shared = true;
+        waitStarted = monotonic();
+        await persist('CAPACITY-WAIT-STARTED.private.json', {
+          operationId: scope.operationId,
+          requestSha256: scope.requestSha256,
+        });
+      }
+    }
+    let info, before;
+    try {
+      if (shared) {
+        await assertAdmissionClosed();
+        assert.equal((await get('git/ref/heads/main')).object.sha, scope.sourceSha);
+        assertNoOtherRun(await activeReleaseRuns(get));
+        const pollStart = monotonic();
+        const initial = await waitForCapacity({ policy, deadline, read: capacity.readCapacity, sleep: pause });
+        pollingMs = Math.ceil(monotonic() - pollStart);
+        samples = initial.samples;
+        quotas = initial.quotas;
+        if (initial.status !== 'ready') return notStarted(initial.status);
+      }
+      const report = await deadline.run(preflight);
+      assert.equal(report.activationReady, true, 'Consolidated preflight is not ready');
+      for (const key of ['sourceSha', 'applicationBuildRunId', 'toolingRunId'])
+        assert.equal(report[key], scope[key], 'Preflight binding differs from approval: ' + key);
+      if (scope.applicationSourceSha) assertOperatorReleaseSources(scope, report.releaseSources);
+      await assertAdmissionClosed();
+      assert.equal((await get('git/ref/heads/main')).object.sha, scope.sourceSha);
+      info = await get(workflowPath);
       before = await listRuns();
-    assertNoOtherRun(await activeReleaseRuns(get));
+      assertNoOtherRun(await activeReleaseRuns(get));
+      if (shared) {
+        const final = await readCapacity({
+          policy,
+          deadline,
+          read: (ctx) => capacity.readCapacity(ctx, { final: true }),
+        });
+        quotas = final.quotas;
+        samples++;
+        if (final.status !== 'ready') return notStarted('final-' + final.status);
+      }
+      assert.ok(!(await store.exists('CAMPAIGN-CLOSED.private.json')), 'Campaign is closed');
+      await assertNoIntent();
+      deadline.check();
+    } catch (error) {
+      if (shared && error instanceof DeadlineExpiredError && deadline.remaining() <= 0)
+        return await notStarted('expired');
+      throw error;
+    }
     intent = {
       scope: structuredClone(scope),
+      ...(shared && { capacityWait: { pollingMs, samples, finalQuotas: quotas } }),
       workflowId: info.id,
       previousRunIds: before.map((run) => run.id),
       inputs: {
@@ -191,16 +353,43 @@ export async function runOperator({
     };
     await persist('OPERATOR-INTENT.private.json', intent);
     await setFlags(true);
+    deadline = activation;
     assert.equal((await get('git/ref/heads/main')).object.sha, scope.sourceSha);
     assertNoOtherRun(await activeReleaseRuns(get));
-    assert.ok(now() < Date.parse(scope.latestTestStart), 'Activation expired before dispatch');
-    await persist('DISPATCH-COMMAND-INTENT.private.json', {
-      workflowId: info.id,
-      inputs: intent.inputs,
-      createdBefore: new Date(Math.min(Date.parse(scope.latestTestStart), now() + 60000)).toISOString(),
-    });
-    const response = await request('POST', workflowPath + '/dispatches', { ref: 'main', inputs: intent.inputs });
-    await persist('DISPATCH-ACK.private.json', githubFailureDetails(response));
+    const dispatch = activation.within(60000, 'Dispatch binding');
+    deadline = dispatch;
+    let response;
+    try {
+      const issuedAt = now();
+      const createdBefore = Math.min(dispatch.cutoff, issuedAt + 60000);
+      await persist('DISPATCH-COMMAND-INTENT.private.json', {
+        at: new Date(issuedAt).toISOString(),
+        workflowId: info.id,
+        inputs: intent.inputs,
+        createdBefore: new Date(createdBefore).toISOString(),
+      });
+      assert.ok(!(await store.exists('CAMPAIGN-CLOSED.private.json')), 'Campaign is closed');
+      assert.deepEqual((await store.read('OPERATOR-INTENT.private.json')).scope, scope, 'Operation scope changed');
+      // The confirmation search is timestamp-bound. Do not send a command
+      // its own discovery window cannot match, even after credential lookup.
+      const guard = {
+        check: () => {
+          const time = now();
+          assert.ok(time >= issuedAt && time < createdBefore, 'Outside recorded dispatch window');
+        },
+      };
+      try {
+        response = await request('POST', workflowPath + '/dispatches', { ref: 'main', inputs: intent.inputs }, guard);
+      } catch (error) {
+        // A lost response can mean the run already exists. Recover with reads
+        // under the original cleanup authority. Never send a second POST.
+        if (!dispatch.signal.aborted && !isGitHubTransportFailure(error)) throw error;
+      }
+    } finally {
+      deadline = cleanup;
+      dispatch.dispose();
+    }
+    if (response) await persist('DISPATCH-ACK.private.json', githubFailureDetails(response));
     // A non-204 response can still have created a run. Discover/observe it; never POST again.
   } else {
     intent = await store.read('OPERATOR-INTENT.private.json');
@@ -220,7 +409,6 @@ export async function runOperator({
   assert.ok(Number.isFinite(issuedAt) && createdBefore >= issuedAt && createdBefore <= issuedAt + 60000);
   dispatchWindow = { start: issuedAt, end: createdBefore };
 
-  let binding;
   if (await store.exists('OPERATOR-RUN.private.json')) binding = await store.read('OPERATOR-RUN.private.json');
   else {
     for (let pass = 0; pass < discoveryPolls; pass++) {

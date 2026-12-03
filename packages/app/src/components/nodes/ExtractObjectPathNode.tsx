@@ -1,16 +1,16 @@
-import { type ExtractObjectPathNode, type Inputs, type PortId } from '@valerypopoff/rivet2-core';
+import { type ExtractObjectPathNode, type PortId } from '@valerypopoff/rivet2-core';
 import { type FC, useMemo } from 'react';
 import { RenderDataValue, type OutputRenderMode } from '../RenderDataValue.js';
 import { type NodeComponentDescriptor } from '../../hooks/useNodeTypes.js';
 import { useDataRefs } from '../../providers/ProvidersContext.js';
 import { type NodeRunDataWithRefs } from '../../state/dataFlow.js';
-import { tryRestoreStoredPortMap } from '../../utils/executionDataReaders.js';
 import {
   getExtractObjectPathPreviewSource,
   getExtractObjectPathUsePathInput,
   getParsedExtractObjectPathPreviewSource,
   hasExtractObjectPathInterpolationInputs,
 } from './extractObjectPathOutputUtils.js';
+import { parseWithRecordedInputs } from './parsedSourceDisplayUtils.js';
 import { StructuredNodeOutput, StructuredNodeOutputSection } from './StructuredNodeOutput.js';
 import { getSortedRenderableSplitOutputEntries } from '../nodeOutput/splitOutputEntries.js';
 
@@ -31,15 +31,16 @@ const ExtractObjectPathNodeOutputBody: FC<{
   const dataRefs = useDataRefs();
   const pathSource = getExtractObjectPathPreviewSource(node, data);
   const shouldShowParsedExpression =
-    !getExtractObjectPathUsePathInput(node, data) && hasExtractObjectPathInterpolationInputs(pathSource);
+    !data.inputDataOmitted &&
+    !getExtractObjectPathUsePathInput(node, data) &&
+    hasExtractObjectPathInterpolationInputs(pathSource);
   const splitOutputEntries = getSortedRenderableSplitOutputEntries(data.splitOutputData);
   const hasSplitOutputs = splitOutputEntries.length > 0;
   const parsedExpression = useMemo(
     () =>
       shouldShowParsedExpression
-        ? getParsedExtractObjectPathPreviewSource(
-            pathSource,
-            (tryRestoreStoredPortMap(data.inputData, dataRefs) as Inputs | undefined) ?? {},
+        ? parseWithRecordedInputs(data.inputData, dataRefs, (inputs) =>
+            getParsedExtractObjectPathPreviewSource(pathSource, inputs),
           )
         : undefined,
     [data.inputData, dataRefs, pathSource, shouldShowParsedExpression],
@@ -71,7 +72,7 @@ const ExtractObjectPathNodeOutputBody: FC<{
       renderMode={renderMode}
       allowLargeStoredValueActions={allowLargeStoredValueActions}
       wrapLines={wrapLines}
-      parsedSource={shouldShowParsedExpression ? parsedExpression ?? '' : undefined}
+      parsedSource={parsedExpression}
       parsedSourceLanguage="jsonpath"
     >
       {hasSplitOutputs && (
@@ -96,7 +97,14 @@ export const extractObjectPathNodeDescriptor: NodeComponentDescriptor<'extractOb
       wrapLines={wrapLines}
     />
   ),
-  FullscreenOutput: ({ node, data, renderMarkdown, renderMode = 'expanded-preview', allowLargeStoredValueActions, wrapLines }) => (
+  FullscreenOutput: ({
+    node,
+    data,
+    renderMarkdown,
+    renderMode = 'expanded-preview',
+    allowLargeStoredValueActions,
+    wrapLines,
+  }) => (
     <ExtractObjectPathNodeOutputBody
       node={node}
       data={data}

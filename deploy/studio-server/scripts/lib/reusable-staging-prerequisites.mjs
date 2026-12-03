@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import tls from 'node:tls';
 import { isIP } from 'node:net';
+import { stagingClassFacts } from './staging-disk-claims.mjs';
 import { stagingHostname } from './reusable-staging-state.mjs';
 
 /** TLS/SNI only: no credentials, HTTP requests, redirects or application writes. */
@@ -92,6 +93,12 @@ export async function inspectStagingPrerequisites(state, { verifyTls = verifySta
     storage.metadata?.uid && !storage.metadata.deletionTimestamp,
     'Staging storage class identity is unavailable',
   );
+  if (operation.staging?.dataDisks)
+    assert.deepEqual(
+      stagingClassFacts(storage, settings.storageClassName),
+      operation.staging.dataDisks.storageClass,
+      'Staging storage class changed since quota admission',
+    );
   const metrics = await api.json('GET', '/apis/metrics.k8s.io/v1beta1/nodes');
   const maxAge = operation.policy.metricsMaxAgeSeconds * 1000;
   assert.ok(Number.isFinite(maxAge) && maxAge > 0);

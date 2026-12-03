@@ -9,7 +9,12 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createKubernetesTransport } from './lib/execution-autoscaler-kubernetes.mjs';
-import { prepareStagingActor, stagingActorJob, stagingActorRole } from './lib/reusable-staging-coordinator.mjs';
+import {
+  prepareStagingActor,
+  stagingActorJob,
+  stagingActorRole,
+  waitForStagingActor,
+} from './lib/reusable-staging-coordinator.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { providerProgressStep, observeProviderProgress, markProviderFailure } from './lib/provider-progress.mjs';
 import {
@@ -319,6 +324,17 @@ async function fixture(t, operationOverride = operation) {
     prepare: () => prepareStagingActor(operation, options),
   };
 }
+
+test('a ready or removed actor observed at the polling cutoff cannot settle that phase', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  await assert.rejects(
+    waitForStagingActor('actor removal', async () => {
+      t.mock.timers.tick(600000);
+      return true;
+    }),
+    /Timed out waiting for actor removal/,
+  );
+});
 
 test('hosted coordinator crosses real HTTP/WebSocket stdin/EOF boundaries, journals before admission and closes once after cleanup', async (t) => {
   const f = await fixture(t);

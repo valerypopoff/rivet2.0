@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { githubFailureDetails } from './qualification-github-api.mjs';
+import { githubFailureDetails, isGitHubTransportFailure } from './qualification-github-api.mjs';
 
 const name = 'RIVET_AUTOMATED_QUALIFICATION_ENABLED';
 const scopes = ['actions/variables', 'environments/rivet-managed-staging/variables'];
 const transient = new Set([429, 500, 502, 503, 504]);
 const stepName = 'Run approved provider operation and compile evidence after cleanup';
 const identity = ({ value, updated_at, ...rest }) => rest;
-const transportFailure = (error) =>
-  error instanceof TypeError ||
-  error instanceof SyntaxError ||
-  ['TimeoutError', 'AbortError'].includes(error.name) ||
-  ['ECONNRESET', 'ETIMEDOUT'].includes(error.code);
 
 async function get(api, resource) {
   const result = await api('GET', resource);
@@ -151,11 +146,12 @@ export async function setAdmission({
         await checkOwnership();
         valid();
         await persist(commandName, { resource, target, ownership });
+        valid();
         let response;
         try {
-          response = await api('PATCH', resource, { name, value: target });
+          response = await api('PATCH', resource, { name, value: target }, { check: valid });
         } catch (error) {
-          if (!transportFailure(error)) throw error;
+          if (!isGitHubTransportFailure(error)) throw error;
           ack = {
             transportError: true,
             errorType: ['TimeoutError', 'AbortError', 'SyntaxError'].includes(error.name)

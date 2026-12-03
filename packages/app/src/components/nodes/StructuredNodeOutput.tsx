@@ -4,10 +4,7 @@ import type { DataValue } from '@valerypopoff/rivet2-core';
 import ColorizedPreformattedText from '../ColorizedPreformattedText.js';
 import { FoldingCodeBlock } from '../renderDataValue/FoldingCodeBlock.js';
 import { type OutputRenderMode } from '../renderDataValue/outputRenderTypes.js';
-import {
-  outputSectionFullscreenGroupGap,
-  outputSectionGroupGap,
-} from '../renderDataValue/renderDataValueStyles.js';
+import { outputSectionFullscreenGroupGap, outputSectionGroupGap } from '../renderDataValue/renderDataValueStyles.js';
 import { OutputSectionHeader } from '../renderDataValue/OutputSectionHeader.js';
 import {
   getOutputSectionStatsForValue,
@@ -80,7 +77,8 @@ export const StructuredNodeOutput: FC<{
   renderMode?: OutputRenderMode;
   allowLargeStoredValueActions?: boolean;
   wrapLines?: boolean;
-  parsedSource?: string;
+  // null means the input observation needed to reconstruct the source is unavailable.
+  parsedSource?: string | null;
   parsedSourceLabel?: string;
   parsedSourceLanguage?: string;
 }> = ({
@@ -96,7 +94,9 @@ export const StructuredNodeOutput: FC<{
   const useFoldableParsedSource = renderMode === 'expanded-preview' && allowLargeStoredValueActions === true;
   const showSectionStats = shouldShowOutputSectionStats({ mode: renderMode, allowLargeStoredValueActions });
   const parsedSourceSection =
-    parsedSource !== undefined && parsedSourceLanguage ? (
+    parsedSource === null ? (
+      <div>Recorded inputs are unavailable.</div>
+    ) : parsedSource !== undefined && parsedSourceLanguage ? (
       <ParsedSourceOutputSection
         label={parsedSourceLabel ?? 'Parsed expression'}
         source={parsedSource}

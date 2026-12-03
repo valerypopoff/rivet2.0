@@ -85,6 +85,8 @@ export type ProjectExecutionSnapshot = {
 export type NodeRunDataBase = {
   /** The transport omitted values; these previews cannot seed execution or frozen outputs. */
   diagnosticsIncomplete?: boolean;
+  /** Input observation was omitted, so interpolated source cannot be reconstructed. */
+  inputDataOmitted?: boolean;
   /** Privacy-bounded physical model/tool events correlated to this invocation. */
   agentTraceEvents?: AgentTraceEvent[];
   /** Historical node lifecycle bounds while a recording is replayed. */

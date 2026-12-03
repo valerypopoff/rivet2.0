@@ -1,6 +1,9 @@
+import type { CombineQuery, CombineResult } from '../../studio-server-shared/workflow-events-combine';
 import { z } from 'zod';
 import { createResponseError, parseJsonResponse } from './apiRequest';
 import {
+  needsOutcomeView,
+  type WorkflowEventQuery,
   WORKFLOW_EVENT_METADATA_FIELDS,
   WORKFLOW_EVENT_RUN_RESULT_LABELS,
   type WorkflowEventCapabilities,
@@ -65,6 +68,7 @@ const schemas = {
     protocol: z.literal(1),
     canRecord: z.boolean(),
     canBrowse: z.boolean(),
+    canCombine: z.boolean().optional(),
     retentionDays: z.number().int().min(1).max(3650),
   }),
 };
@@ -79,14 +83,7 @@ export async function workflowEventsRequest<K extends keyof Responses>(
   body: unknown,
   signal: AbortSignal,
 ): Promise<Responses[K]> {
-  const response = await fetch(`/api/workflow-events/${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    cache: 'no-store',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-  });
-  const data = await parseJsonResponse<unknown>(response);
+  const { data, response } = await eventRequest(path, body, signal);
   if (!schemas[path].safeParse(data).success)
     throw createResponseError(response.status, 'API returned an invalid workflow events response.');
   if (path === 'query') {
@@ -113,7 +110,59 @@ export async function workflowEventsRequest<K extends keyof Responses>(
       )
         throw createResponseError(response.status, 'Update the server to load workflow run results.');
     }
+    const request = body as WorkflowEventQuery;
+    if (
+      needsOutcomeView(request) &&
+      (!value.outcomeView || (request.outcomeView && value.outcomeView !== request.outcomeView))
+    )
+      throw createResponseError(
+        response.status,
+        'The server did not return the expected run outcome view. Run the query again.',
+      );
   }
   // Validate without replacing arbitrary JSON property names or values.
   return data as Responses[K];
+}
+
+async function eventRequest(path: string, body: unknown, signal: AbortSignal) {
+  const response = await fetch(`/api/workflow-events/${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    cache: 'no-store',
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+  });
+  return { data: await parseJsonResponse<unknown>(response), response };
+}
+export async function requestCombinedEvents(q: CombineQuery, signal: AbortSignal): Promise<CombineResult> {
+  const { data, response } = await eventRequest('query', q, signal).catch((error: unknown) => {
+    const e = error as { status?: number; message?: string };
+    if (
+      e.status === 404 ||
+      e.status === 405 ||
+      (e.status === 400 && e.message === 'Invalid event query. Check its fields, operators and values.')
+    )
+      throw createResponseError(
+        e.status,
+        'This server did not recognize Combine events. It may be running an older version. Your query was kept.',
+      );
+    throw error;
+  });
+  const count = z.number().int().min(0).max(5000);
+  const schema = z.object({
+    mode: z.literal('combine'),
+    queriedAt: z.string().datetime(),
+    invalidKeys: z.array(count).length(q.sources.length),
+    rows: z
+      .array(
+        z.object({
+          counts: z.array(count).length(q.sources.length),
+          cells: z.array(z.array(z.unknown()).max(1)).length(q.columns.length),
+        }),
+      )
+      .max(2000),
+  });
+  if (!schema.safeParse(data).success)
+    throw createResponseError(response.status, 'This server did not return a valid Combine events response.');
+  return data as CombineResult;
 }

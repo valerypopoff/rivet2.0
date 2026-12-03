@@ -1,15 +1,15 @@
-import { type Inputs, type JSFilterNode, type JSMapNode, type PortId } from '@valerypopoff/rivet2-core';
+import { type JSFilterNode, type JSMapNode, type PortId } from '@valerypopoff/rivet2-core';
 import { type FC, useMemo } from 'react';
 import { RenderDataValue, type OutputRenderMode } from '../RenderDataValue.js';
 import { useDataRefs } from '../../providers/ProvidersContext.js';
 import { type NodeRunDataWithRefs } from '../../state/dataFlow.js';
-import { tryRestoreStoredPortMap } from '../../utils/executionDataReaders.js';
 import { type NodeComponentDescriptor } from '../../hooks/useNodeTypes.js';
 import {
   getJSListCallbackPreviewSource,
   getParsedJSListCallbackPreviewSource,
   hasJSListCallbackInterpolationInputs,
 } from './jsListOutputUtils.js';
+import { parseWithRecordedInputs } from './parsedSourceDisplayUtils.js';
 import { StructuredNodeOutput, StructuredNodeOutputSection } from './StructuredNodeOutput.js';
 import { getSortedRenderableSplitOutputEntries } from '../nodeOutput/splitOutputEntries.js';
 
@@ -32,15 +32,14 @@ const JSListNodeOutputBody: FC<{
   const errorMessage = data.status?.type === 'error' ? data.status.error : undefined;
   const dataRefs = useDataRefs();
   const callbackBodySource = getJSListCallbackPreviewSource(node, data);
-  const shouldShowParsedExpression = hasJSListCallbackInterpolationInputs(callbackBodySource);
+  const shouldShowParsedExpression = !data.inputDataOmitted && hasJSListCallbackInterpolationInputs(callbackBodySource);
   const splitOutputEntries = getSortedRenderableSplitOutputEntries(data.splitOutputData);
   const hasSplitOutputs = splitOutputEntries.length > 0;
   const parsedExpression = useMemo(
     () =>
       shouldShowParsedExpression
-        ? getParsedJSListCallbackPreviewSource(
-            callbackBodySource,
-            (tryRestoreStoredPortMap(data.inputData, dataRefs) as Inputs | undefined) ?? {},
+        ? parseWithRecordedInputs(data.inputData, dataRefs, (inputs) =>
+            getParsedJSListCallbackPreviewSource(callbackBodySource, inputs),
           )
         : undefined,
     [callbackBodySource, data.inputData, dataRefs, shouldShowParsedExpression],
@@ -52,7 +51,7 @@ const JSListNodeOutputBody: FC<{
       renderMode={renderMode}
       allowLargeStoredValueActions={allowLargeStoredValueActions}
       wrapLines={wrapLines}
-      parsedSource={shouldShowParsedExpression ? parsedExpression ?? '' : undefined}
+      parsedSource={parsedExpression}
       parsedSourceLanguage="javascript"
     >
       {hasSplitOutputs && (
@@ -99,7 +98,14 @@ export const jsFilterNodeDescriptor: NodeComponentDescriptor<'jsFilter'> = {
       wrapLines={wrapLines}
     />
   ),
-  FullscreenOutput: ({ node, data, renderMarkdown, renderMode = 'expanded-preview', allowLargeStoredValueActions, wrapLines }) => (
+  FullscreenOutput: ({
+    node,
+    data,
+    renderMarkdown,
+    renderMode = 'expanded-preview',
+    allowLargeStoredValueActions,
+    wrapLines,
+  }) => (
     <JSListNodeOutputBody
       node={node}
       data={data}
@@ -122,7 +128,14 @@ export const jsMapNodeDescriptor: NodeComponentDescriptor<'jsMap'> = {
       wrapLines={wrapLines}
     />
   ),
-  FullscreenOutput: ({ node, data, renderMarkdown, renderMode = 'expanded-preview', allowLargeStoredValueActions, wrapLines }) => (
+  FullscreenOutput: ({
+    node,
+    data,
+    renderMarkdown,
+    renderMode = 'expanded-preview',
+    allowLargeStoredValueActions,
+    wrapLines,
+  }) => (
     <JSListNodeOutputBody
       node={node}
       data={data}
