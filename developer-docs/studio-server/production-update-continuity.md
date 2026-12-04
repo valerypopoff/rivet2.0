@@ -578,6 +578,15 @@ background work, recording checks and normal routing/fence/drain barriers prove
 safe owner removal. All original deadlines and readiness/capacity floors remain.
 The failed December 4 staging observation remains failed and requires a fresh
 qualification with this observer; its reports are not retroactively certified.
+
+The supervisor's immediate POST response can still be `checking` while it verifies
+both participants. That response establishes acceptance of the command, not
+withdrawal. When qualification observes this boundary, it polls status for that
+same operation/incarnation and confirms the original Pod UID until withdrawal is
+acknowledged, within the existing HA observation timeout. It sends no second
+withdrawal command. Failure, changed identity, a return to serving or late
+completion still blocks evidence. The regression exercises the real supervisor's
+asynchronous capability checks, rather than assuming a synchronous test response.
 The local HTTP regression executes the exact serialized Pod probe against the
 real four-slot admission implementation, proving one rejection followed by one
 accepted run retaining its permit. Fast source checks also cover no-replay and

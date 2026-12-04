@@ -12,6 +12,7 @@ import {
   assertHaRetirement,
 } from './lib/ha-rolling-upgrade.mjs';
 import { fixtureDeploymentSafety } from './fixtures/deployment-safety.mjs';
+import { createBackendRetirement } from '../images/api/backend-retirement.mjs';
 const runHaRollingUpgrade = (options) =>
   runRollingStrategy({
     ...options,
@@ -29,7 +30,107 @@ import {
   captureHaFrontendCapacity,
   haCandidateReady,
   waitForHaObservation,
+  waitForHaWithdrawalAcknowledgement,
 } from './lib/ha-kubernetes-rollout.mjs';
+
+test('withdrawal observation follows the real supervisor checking transition without replaying its command', async () => {
+  const incarnation = randomUUID(),
+    operationId = randomUUID();
+  let release,
+    withdrawals = 0,
+    time = 0,
+    reads = 0;
+  const capability = new Promise((resolve) => {
+    release = resolve;
+  });
+  const serving = { protocol: 1, withdrawalProtocol: 1, incarnation, operationId: null, state: 'serving' };
+  const api = {
+    status: async () => {
+      await capability;
+      return { ...serving };
+    },
+    withdraw: async (id) => {
+      withdrawals++;
+      return { ...serving, operationId: id, state: 'withdrawing' };
+    },
+  };
+  const owner = createBackendRetirement({
+    incarnation,
+    api,
+    executor: { status: async () => ({ ...serving }) },
+    available: () => true,
+  });
+  const initial = owner.withdraw(operationId, incarnation);
+  assert.equal(initial.state, 'checking');
+  const observed = await waitForHaWithdrawalAcknowledgement(
+    initial,
+    async () => {
+      reads++;
+      return owner.snapshot();
+    },
+    {
+      incarnation,
+      operationId,
+      timeoutMs: 2500,
+      clock: {
+        now: () => time,
+        sleep: async (ms) => {
+          time += ms;
+          release();
+          await new Promise(setImmediate);
+        },
+      },
+    },
+  );
+  assert.equal(observed.state, 'withdrawing');
+  assert.equal(observed.routingWithdrawn, true);
+  assert.equal(withdrawals, 1);
+  assert.equal(reads, 2);
+  assert.equal(time, 1000);
+  assert.equal((await owner.wait()).state, 'withdrawing', 'Observation must not start admission fencing');
+});
+
+test('withdrawal observation keeps owner identity, failure and deadline guards', async () => {
+  for (const fault of ['timeout', 'late', 'incarnation', 'operation', 'serving', 'failed']) {
+    const incarnation = randomUUID(),
+      operationId = randomUUID();
+    let time = 0;
+    const initial = { protocol: 1, withdrawalProtocol: 1, incarnation, operationId, state: 'checking' };
+    await assert.rejects(
+      waitForHaWithdrawalAcknowledgement(
+        initial,
+        async () => {
+          if (fault === 'late') time = 2500;
+          return {
+            ...initial,
+            state:
+              fault === 'timeout'
+                ? 'checking'
+                : fault === 'serving'
+                  ? 'serving'
+                  : fault === 'failed'
+                    ? 'failed'
+                    : 'withdrawing',
+            ...(fault === 'incarnation' ? { incarnation: randomUUID() } : {}),
+            ...(fault === 'operation' ? { operationId: randomUUID() } : {}),
+          };
+        },
+        {
+          incarnation,
+          operationId,
+          timeoutMs: 2500,
+          clock: {
+            now: () => time,
+            sleep: async (ms) => {
+              time += ms;
+            },
+          },
+        },
+      ),
+    );
+    if (['timeout', 'late'].includes(fault)) assert.equal(time, 2500);
+  }
+});
 
 test('owner readiness polls recover temporary reads without replaying an action or accepting late success', async () => {
   for (const scenario of ['recover', 'persistent', 'missing', 'late', 'invalid-state']) {
