@@ -10,6 +10,7 @@ import { parse, stringify } from 'yaml';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
 import { matchesKubernetesTemplate } from '../lib/kubernetes-template-match.mjs';
 import { ordinaryRuntimeReplicaBounds, qualificationProxyMinimum } from '../lib/ha-release-evidence.mjs';
+import { assertHaRetirement } from '../lib/ha-rolling-upgrade.mjs';
 import { extractWebAppRevisionKey, openWebSocketAction } from '../kubernetes-managed-release-gate.mjs';
 import {
   requestContinuityProfile,
@@ -548,6 +549,26 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
       await new Promise((r) => setTimeout(r, 500));
     }
   }
+  observeExecutionWithdrawal(pod, status) {
+    if (!this.prepared || this.gate.operation.qualification?.tier !== 'focused' || !this.executionWithdrawal) return;
+    if (pod.uid !== this.executionWithdrawal.podUid) return;
+    const owner = this.withdrawalOwner;
+    assert.equal(pod.name, owner.name);
+    assert.ok(owner.incarnation && owner.operationId, 'Withdrawal intent must identify the original execution owner');
+    assertHaRetirement(status, owner.incarnation, owner.operationId);
+    assert.ok(
+      ['withdrawing', 'draining', 'drained'].includes(status.state),
+      'Execution withdrawal was not acknowledged',
+    );
+    if (this.executionWithdrawal.observedAt) return;
+    // This is the authenticated withdrawal response, before later capacity and
+    // routing-propagation waits. beginIssued is an intent for a different boundary.
+    const { protocol, withdrawalProtocol, incarnation, operationId, state } = status;
+    Object.assign(this.executionWithdrawal, {
+      observedAt: new Date().toISOString(),
+      acknowledgement: { protocol, withdrawalProtocol, incarnation, operationId, state },
+    });
+  }
   async observeJournal(record) {
     if (!this.prepared) return;
     const state = record.proxyContinuity;
@@ -564,13 +585,10 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
       ? record.owner
       : record.executionPool?.owners?.find((owner) => owner.withdrawIssued);
     if (focused && executionOwner?.withdrawIssued && /-ha-execution(?:-next)?-[01]$/.test(executionOwner.name)) {
-      this.executionWithdrawal ??= { podUid: executionOwner.uid, dispatchedAt: new Date().toISOString() };
-      if (
-        executionOwner.uid === this.executionWithdrawal.podUid &&
-        executionOwner.beginIssued &&
-        !this.executionWithdrawal.observedAt
-      )
-        this.executionWithdrawal.observedAt = new Date().toISOString();
+      if (!this.executionWithdrawal) {
+        this.executionWithdrawal = { podUid: executionOwner.uid, dispatchedAt: new Date().toISOString() };
+        this.withdrawalOwner = structuredClone(executionOwner);
+      }
     }
     if (focused && record.phase === 'templates' && !this.replacement) await this.beforeProxyTemplates();
     if (!focused && state.mutations?.policy && !this.cohorts.has('policy-adoption'))

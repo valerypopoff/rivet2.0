@@ -488,6 +488,7 @@ for (const scenario of [
         for (const ordinal of parallelPool ? [0, 1, 2] : [0, 1]) {
           const pod = { name: `fixture-ha-execution-${ordinal}`, uid: `owner-${ordinal}` };
           await hooks.beforeRetirement(pod, { parallelPool });
+          await hooks.afterWithdrawalAcknowledged(pod, { uid: pod.uid });
           assert.ok(
             !probes.background.some((entry) => entry.uid === pod.uid),
             'background must not compete with routed public traffic',
@@ -556,6 +557,7 @@ for (const scenario of [
           proxySettingsPrepared = true;
         },
         prepare: async () => {},
+        observeExecutionWithdrawal: (pod, status) => assert.equal(status.uid, pod.uid),
         startCohort: async (stage) => {
           assert.equal(continuityClosed, false, 'No new protected cohort after failure');
           cohortStarts++;

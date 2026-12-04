@@ -225,6 +225,12 @@ test('focused continuity proves near-boundary full bodies within the total deadl
       x.upgrade.requestContinuity.executionWithdrawal.podUid = 'foreign-worker';
     },
     (x) => {
+      delete x.upgrade.requestContinuity.executionWithdrawal.acknowledgement;
+    },
+    (x) => {
+      x.upgrade.requestContinuity.executionWithdrawal.acknowledgement.state = 'serving';
+    },
+    (x) => {
       x.upgrade.requestContinuity.replacement.after[0] = x.upgrade.requestContinuity.replacement.before[0];
     },
     (x) => {
@@ -244,6 +250,33 @@ test('focused continuity proves near-boundary full bodies within the total deadl
     change(changed);
     assert.throws(() => compileRequestContinuityEvidence(changed.operation, changed.upgrade, changed.autoscaling));
   }
+});
+
+test('focused pool withdrawal is bound to its acknowledged owner even when the later fence waits beyond the HTTP deadline', () => {
+  const f = focusedFacts(),
+    withdrawal = f.upgrade.requestContinuity.executionWithdrawal;
+  f.upgrade.outcomes.executionPool = {
+    plan: { previous: { replicas: 2 } },
+    owners: [
+      {
+        uid: withdrawal.podUid,
+        incarnation: withdrawal.acknowledgement.incarnation,
+        operationId: withdrawal.acknowledgement.operationId,
+        beginIssued: true,
+      },
+    ],
+  };
+  const requests = f.upgrade.requestContinuity.requests.filter((r) => r.stage === 'execution-retirement');
+  f.upgrade.finishedAt = new Date(Date.parse(requests[0].startedAt) + 600000).toISOString();
+  assert.doesNotThrow(() => compileRequestContinuityEvidence(f.operation, f.upgrade));
+  for (const field of ['incarnation', 'operationId']) {
+    const changed = structuredClone(f.upgrade);
+    changed.requestContinuity.executionWithdrawal.acknowledgement[field] = '10000000-0000-4000-8000-000000000000';
+    assert.throws(() => compileRequestContinuityEvidence(f.operation, changed));
+  }
+  const late = structuredClone(f.upgrade);
+  late.requestContinuity.executionWithdrawal.observedAt = late.finishedAt;
+  assert.throws(() => compileRequestContinuityEvidence(f.operation, late), /Protected requests must be accepted/);
 });
 
 test('legacy first update observes bounded requests across routing, then accepted work across later owner withdrawal', () => {

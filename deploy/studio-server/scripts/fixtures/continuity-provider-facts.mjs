@@ -161,6 +161,13 @@ export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced 
     podUid: 'execution-owner',
     dispatchedAt: date(retirement + 4000),
     observedAt: date(retirement + 5000),
+    acknowledgement: {
+      protocol: 1,
+      withdrawalProtocol: 1,
+      incarnation: randomUUID(),
+      operationId: randomUUID(),
+      state: 'withdrawing',
+    },
   };
   if (proxyReplaced) {
     facts.replacement.dispatchedAt = date(adopted ? 4000 : 365000);

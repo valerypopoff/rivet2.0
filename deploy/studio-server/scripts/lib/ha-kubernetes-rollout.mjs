@@ -310,6 +310,7 @@ export async function runHaKubernetesRollout({
   timeoutMs = 900_000,
   artifact = async () => {},
   beforeRetirement = async () => {},
+  afterWithdrawalAcknowledged = async () => {},
   afterRoutingWithdrawal = async () => {},
   afterWithdrawal = async () => {},
   routingWithdrawalClock,
@@ -557,6 +558,11 @@ export async function runHaKubernetesRollout({
       (await kube(['exec', pod.name, '-c', pod.container, '--', 'node', '/opt/rivet/retire-backend.mjs', ...args]))
         .stdout,
     );
+  const withdraw = async (pod, operationId, incarnation) => {
+    const result = await exec(pod, [operationId, incarnation, '--withdraw-only']);
+    await afterWithdrawalAcknowledged(pod, result);
+    return result;
+  };
   const readSlices = async () => JSON.parse((await kube(['get', 'endpointslice', '-o', 'json'])).stdout).items;
   const readRoutedPeers = async (workloadName) => {
     const labels = resources.find((r) => r.kind === 'StatefulSet' && r.metadata.name === workloadName)?.spec.template
@@ -707,7 +713,7 @@ export async function runHaKubernetesRollout({
         status: async (pod) => assertHaRetirement(await exec(pod)),
         beforeRetirement,
         afterRoutingWithdrawal,
-        withdraw: (pod, op, inc) => exec(pod, [op, inc, '--withdraw-only']),
+        withdraw,
         begin: (pod, op, inc) => exec(pod, [op, inc, '--begin-only']),
         waitForRoutingWithdrawal,
         waitForWithdrawal: waitForOwnerWithdrawal,
@@ -854,7 +860,7 @@ export async function runHaKubernetesRollout({
         { timeoutMs },
       );
     },
-    withdraw: (pod, op, inc) => exec(pod, [op, inc, '--withdraw-only']),
+    withdraw,
     begin: (pod, op, inc) => exec(pod, [op, inc, '--begin-only']),
     waitForRoutingWithdrawal,
     removePod: async (pod) => {

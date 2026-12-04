@@ -418,8 +418,21 @@ test('focused journal observes real bridge boundaries without policy or late-adm
   state.phase = 'bridge-serving';
   await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
   await probes.observeJournal({ phase: 'templates', proxyContinuity: state });
-  const owner = { name: 'fixture-ha-execution-0', uid: 'worker-0', withdrawIssued: true };
+  const owner = {
+    name: 'fixture-ha-execution-0',
+    uid: 'worker-0',
+    withdrawIssued: true,
+    incarnation: randomUUID(),
+    operationId: randomUUID(),
+  };
   await probes.observeJournal({ phase: 'owners', owner, proxyContinuity: state });
+  probes.observeExecutionWithdrawal(owner, {
+    protocol: 1,
+    withdrawalProtocol: 1,
+    incarnation: owner.incarnation,
+    operationId: owner.operationId,
+    state: 'withdrawing',
+  });
   owner.beginIssued = true;
   await probes.observeJournal({ phase: 'owners', owner, proxyContinuity: state });
   state.mutations.normal = {};
@@ -438,6 +451,69 @@ test('focused journal observes real bridge boundaries without policy or late-adm
   assert.equal(probes.actionCompletion, undefined);
   assert.equal(probes.executionWithdrawal.podUid, 'worker-0');
   assert.ok(probes.executionWithdrawal.dispatchedAt && probes.executionWithdrawal.observedAt);
+});
+
+test('focused withdrawal proof uses the authenticated acknowledgement before a slow capacity check, never a fence intent', async (t) => {
+  const f = fixture(),
+    probes = new ProviderRequestContinuity(f.gate);
+  f.gate.operation.qualification = { tier: 'focused' };
+  probes.prepared = true;
+  const start = Date.parse('2026-12-04T03:35:17.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const owner = {
+    name: 'fixture-ha-execution-0',
+    uid: 'owner',
+    incarnation: randomUUID(),
+    operationId: randomUUID(),
+    withdrawIssued: true,
+  };
+  const journal = {
+    phase: 'owners',
+    proxyContinuity: { phase: 'protected', mutations: {} },
+    executionPool: { owners: [owner] },
+  };
+  await probes.observeJournal(journal);
+  assert.equal(probes.executionWithdrawal.observedAt, undefined);
+  owner.beginIssued = true;
+  await probes.observeJournal(journal);
+  assert.equal(
+    probes.executionWithdrawal.observedAt,
+    undefined,
+    'A later fence intent is not a withdrawal acknowledgement',
+  );
+  delete owner.beginIssued;
+  const acknowledgement = {
+    protocol: 1,
+    withdrawalProtocol: 1,
+    incarnation: owner.incarnation,
+    operationId: owner.operationId,
+    state: 'withdrawing',
+  };
+  t.mock.timers.setTime(start + 30000);
+  for (const invalid of [
+    { ...acknowledgement, incarnation: randomUUID() },
+    { ...acknowledgement, operationId: randomUUID() },
+    { ...acknowledgement, state: 'serving' },
+    { ...acknowledgement, withdrawalProtocol: 0 },
+  ]) {
+    assert.throws(() => probes.observeExecutionWithdrawal(owner, invalid));
+    assert.equal(probes.executionWithdrawal.observedAt, undefined);
+  }
+  probes.observeExecutionWithdrawal({ ...owner, uid: 'different-owner' }, acknowledgement);
+  assert.equal(probes.executionWithdrawal.observedAt, undefined);
+  probes.observeExecutionWithdrawal(owner, acknowledgement);
+  const observed = structuredClone(probes.executionWithdrawal);
+  assert.equal(observed.observedAt, new Date(start + 30000).toISOString());
+  assert.deepEqual(observed.acknowledgement, acknowledgement);
+  t.mock.timers.setTime(start + 390000);
+  owner.beginIssued = true;
+  await probes.observeJournal(journal);
+  probes.observeExecutionWithdrawal(owner, acknowledgement);
+  assert.deepEqual(
+    probes.executionWithdrawal,
+    observed,
+    'Later capacity, propagation and fence checkpoints cannot move the withdrawal boundary',
+  );
 });
 
 test('focused journal captures the confirmed legacy route before the protected drain wait', async () => {
