@@ -612,7 +612,7 @@ test('native Helm paired pools preserve the old selector and declare exact read/
     });
   await assert.rejects(
     rollbackCapacity(20),
-    /headroom needs permitted scaling/,
+    /"condition":"insufficient-headroom"/,
     'Larger old workers must not be retired when their accepted runs exceed candidate capacity',
   );
   const expected = render(...protectedValues, 'ha.executionPools.enabled=true');
@@ -1922,7 +1922,11 @@ test('exec requires an explicit successful exit status and enforces its deadline
   const f = await clusterFixture(t);
   for (const failure of ['exit', 'exit-open', 'no-status', 'hang']) {
     f.outputFailure(failure);
-    await assert.rejects(f.io.snapshot(), /successful exit|deadline/);
+    await assert.rejects(f.io.snapshot(), (error) => {
+      assert.match(error.message, /successful exit|deadline/);
+      if (failure.startsWith('exit')) assert.equal(error.message, 'Kubernetes exec did not report a successful exit.');
+      return true;
+    });
   }
 });
 

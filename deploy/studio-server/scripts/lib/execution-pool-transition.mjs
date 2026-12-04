@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { PendingKubernetesObservation } from './kubernetes-read-errors.mjs';
 import { readConcurrently } from './read-concurrently.mjs';
 
 /** One journal writer; participant drains run together. Writes have persisted
@@ -11,7 +12,7 @@ export async function runExecutionPoolTransition({
   io,
   timeoutMs,
   now = Date.now,
-  pause = () => new Promise((resolve) => setTimeout(resolve, 500)),
+  pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   uuid = randomUUID,
 }) {
   assert.equal(plan.protocol, 1);
@@ -26,14 +27,22 @@ export async function runExecutionPoolTransition({
   };
   const wait = async (label, check) => {
     const deadline = now() + timeoutMs;
+    let pendingDetail = '';
     for (;;) {
       operation.assertLease();
-      assert.ok(now() < deadline, `Execution pool ${label} timed out; owners retained`);
-      const result = await check();
+      assert.ok(now() < deadline, `Execution pool ${label} timed out; owners retained${pendingDetail}`);
+      let result;
+      try {
+        result = await check();
+      } catch (error) {
+        if (!(error instanceof PendingKubernetesObservation)) throw error;
+        result = { pending: error };
+      }
+      if (result?.pending) pendingDetail = ' — ' + result.pending.message;
       operation.assertLease();
-      assert.ok(now() < deadline, `Execution pool ${label} observation exceeded its deadline`);
-      if (result) return result;
-      await pause();
+      assert.ok(now() < deadline, `Execution pool ${label} observation exceeded its deadline${pendingDetail}`);
+      if (result && !result.pending) return result;
+      await pause(Math.min(500, deadline - now()));
     }
   };
   let state = operation.record.executionPool;

@@ -11,6 +11,10 @@ on:
         description: Optional successful main Publish qualification images run. Reuses the application build only when runtime inputs are unchanged.
         type: string
         default: ''
+      approved_release_digest:
+        description: Immutable release identity supplied by the packet-backed staging operator. Leave empty for manual releases.
+        type: string
+        default: ''
       deploy_production:
         description: Deploy after qualification and publication using the protected production environment.
         type: boolean
@@ -50,6 +54,7 @@ permissions:
   packages: write
 
 env:
+  RIVET_APPROVED_RELEASE_DIGEST: ${{ inputs.approved_release_digest }}
   RIVET_QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
   RIVET_QUALIFICATION_DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
   QUALIFIED_PUBLICATION_RUN_ID: ${{ inputs.qualified_publication_run_id }}
@@ -75,7 +80,7 @@ jobs:
     steps:
       - name: Require a standalone read-only request on main
         env:
-          VALID: ${{ github.ref == 'refs/heads/main' && !inputs.deploy_production && !inputs.qualification_only && !inputs.production_preflight_only && inputs.build_run_id == '' && inputs.tooling_run_id == '' && inputs.qualified_publication_run_id == '' && inputs.sizing_requests == '' && inputs.recovered_operation_uri == '' && inputs.recovered_operation_sha256 == '' }}
+          VALID: ${{ github.ref == 'refs/heads/main' && !inputs.deploy_production && !inputs.qualification_only && !inputs.production_preflight_only && inputs.build_run_id == '' && inputs.tooling_run_id == '' && inputs.approved_release_digest == '' && inputs.qualified_publication_run_id == '' && inputs.sizing_requests == '' && inputs.recovered_operation_uri == '' && inputs.recovered_operation_sha256 == '' }}
         run: test "$VALID" = true
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -280,6 +285,7 @@ jobs:
     with:
       build_run_id: ${{ inputs.build_run_id }}
       tooling_run_id: ${{ inputs.tooling_run_id }}
+      approved_release_digest: ${{ inputs.approved_release_digest }}
       use_qualification_artifact: true
 
   deploy:

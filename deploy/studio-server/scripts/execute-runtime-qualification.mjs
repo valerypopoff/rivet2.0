@@ -36,6 +36,7 @@ import {
   operationToolingSource,
 } from './lib/release-tooling.mjs';
 import { selectReleaseInputs } from './lib/release-inputs.mjs';
+import { assertApprovedQualificationRelease } from './lib/qualification-release-binding.mjs';
 import { deployQualifiedRelease } from './lib/deploy-qualified-release.mjs';
 import { runRecordingTransitionCommand } from './lib/recording-transition-command.mjs';
 import { privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
@@ -188,6 +189,14 @@ async function main(mode) {
       proof?.applicationInputsDigest ?? applicationInputDigest(root, process.env.GITHUB_SHA),
     );
     assert.equal(identity.sourceSha, process.env.GITHUB_SHA);
+    if (process.env.RIVET_APPROVED_RELEASE_DIGEST) {
+      // Both the built and staging jobs run this before obtaining cloud credentials.
+      assertApprovedQualificationRelease(process.env.RIVET_APPROVED_RELEASE_DIGEST, {
+        build,
+        ...(await readArtifacts()),
+        tooling: identity,
+      });
+    }
     try {
       assert.deepEqual(await read(path.join(packet, 'tooling-identity.json')), identity);
     } catch (error) {
@@ -581,6 +590,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
   }
 }
 main(process.argv[2]).catch((error) => {
+  if (error?.code === 'RIVET_QUALIFICATION_APPROVAL_MISMATCH') console.error(error.message);
   if (
     error?.code === 'RIVET_APPLICATION_REBUILD_REQUIRED' &&
     ['validate-build', 'validate-application-reuse'].includes(process.argv[2])

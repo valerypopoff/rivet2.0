@@ -165,6 +165,22 @@ installation values and operation approvals stay outside the repository. These
 helpers are independent of application images. Local changes and tests neither
 reopen a closed campaign nor authorize another cloud operation.
 
+Use [release packet preparation](qualification-packet-preparation.md) to select
+and verify the immutable inputs for a new attempt. The installation adapter
+supplies the protected configuration and obtains the independent approval.
+
+For packet-backed dispatches, `approved_release_digest` binds both source
+commits, both run IDs and attempts, the application input digest, the
+installed predecessor and the two publications. The hosted build and staging
+jobs derive this digest independently from their selected artifacts before
+cloud authentication. Publication checks it again before a registry write.
+A rerun with the same GitHub ID can therefore stop the release but cannot
+silently replace the approved attempt. Inspect a mismatch and prepare a new
+approval if the new attempt is intended. Never replay an uncertain dispatch.
+The private packet digest also covers local metadata and remains on the host.
+Existing direct releases can omit the new input. It grants no deployment or
+recovery authority.
+
 The installed shared-region operator selects the [bounded capacity wait before
 staging qualification](staging-capacity-wait-plan.md) by default for new
 releases. Committing or merging the code does not start the wait. It runs on the
@@ -223,6 +239,53 @@ identification window. If its journal or credentials take too long, it cannot
 send late. If GitHub may have received the request, use the original receipt
 to identify the exact run under the cleanup deadline. If the run cannot be
 identified, preserve the receipts and report it as unresolved.
+
+### When staging fails
+
+The release operator closes admission and reports the failed GitHub job and
+step when available, both during observation and in the returned failure
+summary. Existing completion receipts keep their original format. A closed
+flag or a terminal GitHub job does not prove
+that a provider worker has stopped, the data is settled, or the installation
+can be reused. Continue bounded observation and necessary cleanup under the
+original operation. Keep its journals and the original failure intact.
+
+Once GitHub confirms that the bound first attempt has completed, the operator
+closes admission under the existing ownership checks before collecting job
+details. A rerun sharing the same GitHub run ID counts as a competing attempt.
+If the jobs read fails, the operator reports the read failure. Resume observation
+of the original attempt to recover its job details without another dispatch.
+
+Before approving another staging run, the release owner records four facts
+in the private release handoff:
+
+1. The failed run and attempt, the provider phase and the last observation.
+   Identify what is known and what remains unexplained.
+2. What has changed since that run. Name the repair and commit, or the verified
+   external condition that changed. An unchanged retry is not a repair.
+3. Which focused regression or read-only check substantiates that change.
+   Use the hosted staging identity for permission checks. Operator access on
+   a workstation does not establish the hosted identity's access.
+4. The evidence that staging is eligible for reuse or fresh bootstrap.
+   If quarantine or an uncertain write remains, reconcile that operation
+   before opening admission for a successor.
+
+Use a fresh, separately approved packet and keep the normal limits. If the
+same unexplained symptom returns, stop dispatching and report both run IDs
+and their last observations. For a candidate-readiness timeout, compare
+controller generations, requested and ready replicas, and the last failed
+capacity or routing check. Do not enlarge the timeout or quota to make
+the run pass. A new run is eligible for consideration only when the four
+facts above have changed or been established. This is an operational
+release decision. Observing or cleaning up an existing run does not consume
+a second dispatch.
+
+For a failed upgrade that created staging fixtures, follow the
+[quarantine inspection and reset procedure](retained-staging-quarantine-recovery.md).
+It preserves the failed qualification and requires separate authorization
+for a destructive reset.
+
+### Production dispatch and admission recovery
 
 The installed production operator applies its own 60-second dispatch window at
 the network send, after writing the intent and obtaining credentials. Production
@@ -1274,6 +1337,16 @@ its absence there is expected. Owner/controller identity and stable Pod membersh
 remain checked for both roles. Missing worker/combined-backend metrics and nonzero
 accepted work still block settlement; they are never treated as zero.
 
+The supervisor's `/livez` startup probe can succeed before the API's metrics
+listener is ready. A confirmed non-successful metrics exec on an unready Pod
+therefore keeps the same bounded settlement wait pending, after rechecking that
+Pod's UID and absence of deletion. It does not mark work settled. A Ready Pod's
+failed exec, permission/transport errors, unknown command outcomes, malformed or
+missing metrics, changed owners and nonzero gauges still fail or block under
+their existing rules. No workflow, SQL command or cleanup mutation is replayed.
+The classification stays in cleanup tooling; the shipped autoscaler and its
+exec command protocol are unchanged, so the repair can reuse compatible images.
+
 ### Explicit cleanup-only recovery
 
 `lib/retained-qualification-recovery.mjs` supports an operator-approved recovery
@@ -2009,6 +2082,9 @@ These tests cover immutable admission, privacy, real CLI/child processes using
 a local driver, late cancellation/expiry, receipt mutation, phase-specific
 traffic/window validation, namespace replacement, cleanup ownership, credential
 filtering, no replay and existing publication composition—not GKE execution.
+If the local CLI fixture unexpectedly fails its upgrade, the test revalidates
+its own synthetic receipt against its frozen operation to identify the failing
+assertion. This diagnostic reads no hosted receipts and cannot rerun a phase.
 Existing real local seven-pod/browser evidence is separate in
 [runtime qualification](runtime-ha-qualification.md).
 

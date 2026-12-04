@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { assertOperatorReleaseSources, createOperatorApi, runOperator } from './qualification-operator.mjs';
 import { DeadlineExpiredError } from './qualification-capacity-wait.mjs';
+import { packetName, readPreparedRelease } from './qualification-packet-binding.mjs';
+import { qualificationReleaseDigest } from '../../deploy/studio-server/scripts/lib/qualification-release-binding.mjs';
 
 const sha = 'e'.repeat(40),
   stepName = 'Run approved provider operation and compile evidence after cleanup';
@@ -35,6 +40,48 @@ test('tooling-only approval binds the application receipt and dispatch to their 
   ]) {
     assert.throws(() => assertOperatorReleaseSources(scope, wrong));
   }
+});
+
+test('embedded tooling with its own receipt still belongs to the same build, attempt and commit', () => {
+  const application = { sourceSha: sha, runId: '10', runAttempt: 1 };
+  const scope = {
+    sourceSha: sha,
+    applicationSourceSha: sha,
+    applicationBuildRunId: 10,
+    applicationBuildRunAttempt: 1,
+    toolingRunId: 10,
+    toolingRunAttempt: 1,
+    applicationInputsDigest: 'sha256:' + 'c'.repeat(64),
+  };
+  const evidence = {
+    dispatchSha: sha,
+    application,
+    tooling: { ...application, applicationInputsDigest: scope.applicationInputsDigest },
+  };
+  assertOperatorReleaseSources(scope, evidence);
+  assert.throws(
+    () =>
+      assertOperatorReleaseSources(
+        { ...scope, toolingRunAttempt: 2 },
+        {
+          ...evidence,
+          tooling: { ...evidence.tooling, runAttempt: 2 },
+        },
+      ),
+    /two attempts/,
+  );
+  const oldSha = 'a'.repeat(40);
+  assert.throws(
+    () =>
+      assertOperatorReleaseSources(
+        { ...scope, applicationSourceSha: oldSha },
+        {
+          ...evidence,
+          application: { ...application, sourceSha: oldSha },
+        },
+      ),
+    /two source commits/,
+  );
 });
 
 function fixture(options = {}) {
@@ -170,7 +217,7 @@ function fixture(options = {}) {
       if (options.interruptMonitor && polls === 1) throw Error('Simulated operator interruption');
       return { status: 200, value: run() };
     }
-    if (resource.startsWith('actions/runs/71/jobs?'))
+    if (resource.startsWith('actions/runs/71/attempts/1/jobs?'))
       return {
         status: 200,
         value: {
@@ -179,7 +226,15 @@ function fixture(options = {}) {
             {
               name: options.earlyFailure ? 'Built' : 'Staging — observe candidate and verify cleanup',
               conclusion: options.earlyFailure && polls >= 3 ? 'failure' : null,
-              steps: options.earlyFailure ? [] : [{ name: stepName, status: polls >= 2 ? 'in_progress' : 'queued' }],
+              steps: options.earlyFailure
+                ? [
+                    {
+                      name: 'Read staging disk',
+                      status: polls >= 3 ? 'completed' : 'queued',
+                      conclusion: polls >= 3 ? 'failure' : null,
+                    },
+                  ]
+                : [{ name: stepName, status: polls >= 2 ? 'in_progress' : 'queued' }],
             },
           ],
         },
@@ -218,6 +273,14 @@ test('blocked preflight performs no mutation', async () => {
   assert.equal(f.writes.length, 0);
 });
 
+test('an empty packet digest cannot start an unbound legacy dispatch', async () => {
+  const f = fixture();
+  f.scope.releasePacketDigest = '';
+  await assert.rejects(runOperator(f), /prepared release directory/);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.records.size, 0);
+});
+
 for (const embedded of [true, false])
   test(`one dispatch uses the approved build and ${embedded ? 'embedded' : 'separate'} tooling, then closes admission`, async () => {
     const f = fixture();
@@ -232,6 +295,11 @@ for (const embedded of [true, false])
     assert.equal(dispatch.body.inputs.tooling_run_id, embedded ? '' : String(f.scope.toolingRunId));
     assert.deepEqual(dispatch.body.inputs, f.records.get('OPERATOR-INTENT.private.json').inputs);
     assert.equal(dispatch.body.inputs.deploy_production, 'false');
+    assert.equal(
+      dispatch.body.inputs.approved_release_digest,
+      undefined,
+      'Keep legacy/manual dispatch inputs unchanged',
+    );
     assert.ok([...f.flags.values()].every((flag) => flag.value === 'false'));
     assert.ok(f.records.has('OPERATOR-COMPLETED.private.json'));
   });
@@ -262,11 +330,60 @@ test('interrupted dispatch resumes discovery and monitoring without re-enabling 
   assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
   assert.equal(f.writes.slice(before).filter((w) => w.body.value === 'true').length, 0);
 });
-test('interrupted monitor resumes the bound run and closes admission', async () => {
+test('a packet-backed run resumes observation after losing the local packet, without another dispatch', async (t) => {
   const f = fixture({ interruptMonitor: true });
-  await assert.rejects(runOperator(f), /interruption/);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'qualification-observe-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const digest = (char) => 'sha256:' + char.repeat(64);
+  const release = {
+    sourceSha: sha,
+    applicationSourceSha: 'a'.repeat(40),
+    applicationInputsDigest: digest('a'),
+    applicationBuildRunId: f.scope.applicationBuildRunId,
+    toolingRunId: f.scope.toolingRunId,
+    applicationBuildRunAttempt: 2,
+    toolingRunAttempt: 1,
+    predecessorManifestDigest: digest('b'),
+    publicationManifestDigest: digest('c'),
+    toolingPublicationDigest: digest('d'),
+  };
+  const file = path.join(directory, packetName);
+  await fs.writeFile(file, JSON.stringify({ protocol: 1, release }));
+  Object.assign(f.scope, (await readPreparedRelease(directory)).approvalInputs);
+  const preflight = f.preflight;
+  f.preflight = async () => ({
+    ...(await preflight()),
+    installedManifestDigest: release.predecessorManifestDigest,
+    publicationManifestDigest: release.publicationManifestDigest,
+    releaseSources: {
+      dispatchSha: sha,
+      application: {
+        sourceSha: release.applicationSourceSha,
+        runId: String(release.applicationBuildRunId),
+        runAttempt: 2,
+      },
+      tooling: {
+        sourceSha: sha,
+        runId: String(release.toolingRunId),
+        runAttempt: 1,
+        applicationInputsDigest: release.applicationInputsDigest,
+        publicationDigest: release.toolingPublicationDigest,
+      },
+    },
+  });
+  await assert.rejects(runOperator({ ...f, packetDirectory: directory }), /interruption/);
+  const input = f.writes.find((write) => write.method === 'POST').body.inputs.approved_release_digest;
+  assert.equal(input, qualificationReleaseDigest(release));
+  assert.equal(input, f.records.get('DISPATCH-COMMAND-INTENT.private.json').inputs.approved_release_digest);
+  assert.notEqual(
+    input,
+    f.scope.releasePacketDigest,
+    'Hosted checks use observed artifacts, not private packet metadata',
+  );
+  await fs.unlink(file);
   assert.equal((await runOperator({ ...f, observeOnly: true })).conclusion, 'success');
   assert.equal(f.writes.filter((w) => w.method === 'POST').length, 1);
+  assert.ok([...f.flags.values()].every((flag) => flag.value === 'false'));
 });
 test('interruption after the first close write observes it and closes only the untouched scope', async () => {
   const f = fixture({ interruptClose: true });
@@ -298,10 +415,62 @@ test('preflight for another candidate cannot authorize this dispatch', async () 
   );
   assert.equal(f.writes.length, 0);
 });
-test('early failure closes admission without waiting for an execution step', async () => {
+test('early failure closes admission and identifies the failed step without dispatching again', async () => {
   const f = fixture({ earlyFailure: true });
-  assert.equal((await runOperator(f)).conclusion, 'failure');
+  let latest;
+  const result = await runOperator({ ...f, progress: (snapshot) => (latest = snapshot) });
+  assert.equal(result.conclusion, 'failure');
+  assert.equal(latest.jobs[0].step, 'Read staging disk');
+  assert.match(latest.nextAction, /Stop.*cleanup/);
+  assert.equal(result.nextAction, latest.nextAction);
+  assert.deepEqual(result.jobs, latest.jobs);
+  assert.equal(f.records.get('OPERATOR-COMPLETED.private.json').nextAction, undefined);
+  assert.equal(f.writes.filter((write) => write.method === 'POST').length, 1);
   assert.ok([...f.flags.values()].every((flag) => flag.value === 'false'));
+});
+test('a terminal run closes admission even when its job diagnostics cannot be read', async () => {
+  const f = fixture({ earlyFailure: true });
+  const api = f.api;
+  let terminal = false;
+  f.api = async (method, resource, ...args) => {
+    const reply = await api(method, resource, ...args);
+    if (resource === 'actions/runs/71') terminal = reply.value.status === 'completed';
+    if (terminal && resource.includes('/jobs?')) return { status: 403 };
+    return reply;
+  };
+  await assert.rejects(runOperator(f), /Required operator read failed/);
+  assert.ok([...f.flags.values()].every((flag) => flag.value === 'false'));
+  assert.ok(f.records.has('ADMISSION-CLOSED.private.json'));
+  assert.ok(!f.records.has('OPERATOR-COMPLETED.private.json'));
+  const writes = f.writes.length;
+  const result = await runOperator({ ...f, api, observeOnly: true });
+  assert.equal(result.conclusion, 'failure');
+  assert.equal(result.jobs[0].step, 'Read staging disk');
+  assert.equal(f.writes.length, writes);
+});
+test('a new attempt of the same GitHub run cannot be treated as the owned attempt during closure', async () => {
+  const f = fixture({ earlyFailure: true });
+  const api = f.api;
+  let terminal;
+  f.api = async (method, resource, ...args) => {
+    const reply = await api(method, resource, ...args);
+    if (resource === 'actions/runs/71' && reply.value.status === 'completed') terminal = reply.value;
+    if (terminal && resource.includes('status=queued'))
+      return {
+        status: 200,
+        value: { total_count: 1, workflow_runs: [{ ...terminal, status: 'queued', run_attempt: 2 }] },
+      };
+    // Active-state reads can straddle the rerun. The older view must not hide attempt two.
+    if (terminal && resource.includes('status=waiting'))
+      return { status: 200, value: { total_count: 1, workflow_runs: [{ ...terminal, status: 'waiting' }] } };
+    return reply;
+  };
+  await assert.rejects(runOperator(f), /Another release is active/);
+  assert.deepEqual(
+    f.writes.map((w) => w.method),
+    ['PATCH', 'PATCH', 'POST'],
+  );
+  assert.ok(!f.records.has('ADMISSION-CLOSE-INTENT.private.json'));
 });
 test('a missing, ambiguous or late run cannot bind a dispatch or trigger a second POST on recovery', async () => {
   for (const [options, failure] of [

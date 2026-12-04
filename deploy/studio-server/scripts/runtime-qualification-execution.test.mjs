@@ -1296,11 +1296,8 @@ test('real CLI runs approved drivers once and distinguishes pre-start failures f
     await put('predecessor.json', f.operation.previous);
     await put('installed.json', { ...f.operation.installed, observedAt: new Date().toISOString() });
     await put('build-identity.json', { runId: '123', runAttempt: 1 });
-    const start = Date.now() + 100; // Child creates its operation after this timestamp; reports must follow it.
     const facts = structuredClone(f.facts);
     facts.fail = failure;
-    // The fixture emits actual observation timestamps at execution, not forged old windows.
-    facts.fixtureTime = start;
     const location = { projectId: 'isolated-project', region: 'test-region' };
     const driverDigest = await createBundle(
       bundle,
@@ -1346,13 +1343,21 @@ test('real CLI runs approved drivers once and distinguishes pre-start failures f
       ],
       { cwd: root, env, encoding: 'utf8', timeout: 30000 },
     );
+    const privateDirectory = path.join(privateStore, `rivet-q-456-${attempt}`);
+    if (!failure && result.status !== 0 && /Phase upgrade failed/.test(result.stderr ?? '')) {
+      // Recheck only this test's synthetic receipt so CI names the assertion that failed.
+      const read = async (name) => JSON.parse(await fs.readFile(path.join(privateDirectory, name), 'utf8'));
+      const receipt = await read('upgrade-receipt.json').catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (receipt) assertOrdinaryProviderReport(receipt, (await read('operation.json')).operation);
+    }
     assert.equal(
       result.status,
       failure ? 1 : 0,
       `${result.stderr}\nPrivate filenames: ${JSON.stringify(await fs.readdir(privateStore))}\nPhase calls: ${await fs.readFile(path.join(privateStore, `rivet-q-456-${attempt}`, 'calls.jsonl'), 'utf8').catch(() => 'not started')}`,
     );
     assert.ok(!(result.stdout + result.stderr).includes('PRIVATE-TEST-CREDENTIAL'));
-    const privateDirectory = path.join(privateStore, `rivet-q-456-${attempt}`);
     const preStartFailure = failure === 'window' || failure === 'disk-receipt';
     const output = await fs.readFile(env.GITHUB_OUTPUT, 'utf8');
     assert.equal(output.split('\n').includes('staging_work_not_started=true'), preStartFailure);

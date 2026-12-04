@@ -11,13 +11,15 @@ const unsettled = () =>
 // The private Windows operator can run synchronous readers inside a kernel job.
 // A detached POSIX group alone does not contain a reader after the operator dies.
 // Other hosts must supply native cancellable reads until they have an equivalent owner.
-export async function readOperatorChild({ entry, action, cwd, context }) {
+export async function readOperatorChild({ entry, action, cwd, context, operationDirectory }) {
   context.check();
   assert.equal(process.platform, 'win32', 'The installed synchronous read helper requires a Windows job owner');
   assert.match(action, /^[a-z][a-z-]{0,63}$/);
   const grace = Math.min(2000, Math.floor(context.remaining() / 4));
   assert.ok(grace >= 1, 'No time remains for the operator helper to settle');
-  const owner = spawnOwnedWindowsCommand(process.execPath, [fileURLToPath(entry), action], {
+  const args = [fileURLToPath(entry), action];
+  if (operationDirectory !== undefined) args.push(operationDirectory);
+  const owner = spawnOwnedWindowsCommand(process.execPath, args, {
     cwd,
     stdio: ['pipe', 'pipe', 'ignore'],
     env: { ...process.env, RIVET_OPERATOR_READ_CHILD: '1' },

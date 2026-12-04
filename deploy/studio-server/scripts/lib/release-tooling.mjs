@@ -53,10 +53,10 @@ export function isToolingOnlyPath(file) {
 /** Compare committed trees, not timestamps or a claim that images are unchanged.
  * Both commits are independently bound to successful main workflow runs. Only
  * the two trees are needed, so shallow fetches need not download Git history. */
-export function assertToolingCompatibleSource(root, applicationSha, toolingSha) {
+export function assertToolingCompatibleSource(root, applicationSha, toolingSha, exec = execFileSync) {
   for (const sha of [applicationSha, toolingSha]) assert.match(sha ?? '', /^[a-f0-9]{40}$/);
-  const applicationInputsDigest = applicationInputDigest(root, applicationSha);
-  const files = execFileSync(
+  const applicationInputsDigest = applicationInputDigest(root, applicationSha, exec);
+  const files = exec(
     'git',
     [
       '--no-replace-objects',
@@ -79,18 +79,17 @@ export function assertToolingCompatibleSource(root, applicationSha, toolingSha) 
     const reason = changed.every((file) => applicationBuildChecks.has(file))
       ? 'Required application verification changed'
       : 'Application inputs changed';
-    throw Object.assign(
-      Error(`${reason}; build application images first: ${changed.slice(0, 8).join(', ')}`),
-      { code: 'RIVET_APPLICATION_REBUILD_REQUIRED' },
-    );
+    throw Object.assign(Error(`${reason}; build application images first: ${changed.slice(0, 8).join(', ')}`), {
+      code: 'RIVET_APPLICATION_REBUILD_REQUIRED',
+    });
   }
-  assert.equal(applicationInputDigest(root, toolingSha), applicationInputsDigest);
+  assert.equal(applicationInputDigest(root, toolingSha, exec), applicationInputsDigest);
   return { applicationSha, toolingSha, applicationInputsDigest };
 }
 
-export function applicationInputDigest(root, sha) {
+export function applicationInputDigest(root, sha, exec = execFileSync) {
   assert.match(sha ?? '', /^[a-f0-9]{40}$/);
-  const tree = execFileSync(
+  const tree = exec(
     'git',
     ['--no-replace-objects', '-c', 'core.fsmonitor=false', 'ls-tree', '-rz', '--full-tree', sha],
     { cwd: root, encoding: 'utf8', stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 },
@@ -172,4 +171,16 @@ export function operationToolingSource(operation) {
   const source = operation.qualification?.tooling?.sourceSha ?? operation.candidate.source.sha;
   assert.match(source ?? '', /^[a-f0-9]{40}$/);
   return source;
+}
+
+export function assertQualificationImageReferences(publication, repository) {
+  for (const [name, image] of [
+    ['qualification', publication.actor.image],
+    ['qualification-minio', publication.minio.image],
+    ['qualification-janitor', publication.janitor.image],
+  ]) {
+    const prefix = `ghcr.io/${repository.toLowerCase()}-studio-server/${name}@`;
+    assert.ok(image.startsWith(prefix));
+    assert.match(image.slice(prefix.length), /^sha256:[a-f0-9]{64}$/);
+  }
 }

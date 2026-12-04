@@ -55,6 +55,7 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/reusable-staging-coordinator.test.mjs',
   'deploy/studio-server/scripts/reusable-staging-transport.test.mjs',
   'deploy/studio-server/scripts/retained-staging-application.test.mjs',
+  'deploy/studio-server/scripts/retained-staging-quarantine.test.mjs',
   'scripts/ci/release-workflow-policy.test.mjs',
   'scripts/ci/ha-candidate-admission.test.mjs',
   'scripts/ci/qualification-build-cache.test.mjs',
@@ -63,6 +64,8 @@ export const rolloutSourceTests = [
   'scripts/ci/qualification-capacity-adapter.test.mjs',
   'scripts/ci/qualification-owned-read.test.mjs',
   'scripts/ci/qualification-operator.test.mjs',
+  'scripts/ci/prepare-qualification-packet.test.mjs',
+  'scripts/ci/run-packet-qualification.test.mjs',
 ];
 
 export const nativeProviderTests = [

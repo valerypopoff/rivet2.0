@@ -31,7 +31,12 @@ import { executionPoolCapacityProfile } from './lib/runtime-qualification-instal
 import { executionProfile, assertExecutionProfile } from './lib/execution-profile.mjs';
 import { validateRecordingTransitionConfiguration } from './lib/recording-transition-command.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
-import { assertToolingRun, toolingPublicationIdentity, applicationInputDigest } from './lib/release-tooling.mjs';
+import {
+  assertQualificationImageReferences,
+  assertToolingRun,
+  toolingPublicationIdentity,
+  applicationInputDigest,
+} from './lib/release-tooling.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const runCommand = (bin, args, env = process.env, timeoutMs = 600000) =>
@@ -213,15 +218,7 @@ async function prepareHostedReleaseWork(
       assert.equal(applicationInputDigest(root, environment.GITHUB_SHA), proof.applicationInputsDigest);
       toolingPublicationIdentity(publication, tooling, proof.applicationInputsDigest);
     }
-    for (const [name, image] of [
-      ['qualification', publication.actor.image],
-      ['qualification-minio', publication.minio.image],
-      ['qualification-janitor', publication.janitor.image],
-    ]) {
-      const prefix = `ghcr.io/${environment.GITHUB_REPOSITORY.toLowerCase()}-studio-server/${name}@`;
-      assert.ok(image.startsWith(prefix));
-      assert.match(image.slice(prefix.length), /^sha256:[a-f0-9]{64}$/);
-    }
+    assertQualificationImageReferences(publication, environment.GITHUB_REPOSITORY);
     const desired = { ...s, actorImage: publication.actor.image, objectStorageImage: publication.minio.image };
     if (sizing) {
       desired.sizingRequests = sizing;

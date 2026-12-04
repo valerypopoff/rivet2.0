@@ -1144,16 +1144,17 @@ test('loss of the two-owner floor fails immediately rather than waiting for util
   assert.equal(pauses, 0);
 });
 
-test('a successful observation cannot extend the headroom deadline', async () => {
+test('a late successful observation cannot extend the deadline or erase the last unmet headroom condition', async () => {
   let clock = 0;
   await assert.rejects(
     waitForHaHeadroom(
       async () => {
+        if (clock === 0) throw new PendingExecutionCpuSample('CPU sample pending');
         clock = 2000;
       },
-      { timeoutMs: 2000, now: () => clock },
+      { timeoutMs: 2000, now: () => clock, pause: async (ms) => (clock += ms) },
     ),
-    /deadline exceeded/,
+    /deadline exceeded.*CPU sample pending/,
   );
 });
 

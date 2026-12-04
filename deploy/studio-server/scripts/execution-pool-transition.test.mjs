@@ -112,7 +112,7 @@ function fixture(ownerCount = 2) {
     io,
     calls,
     participants,
-    run: () =>
+    run: (clock = {}) =>
       runExecutionPoolTransition({
         operation,
         plan,
@@ -122,9 +122,37 @@ function fixture(ownerCount = 2) {
         pause: async () => {
           time += 1000;
         },
+        ...clock,
       }),
   };
 }
+
+test('initial candidate readiness timeout identifies only the last failed observation and retains all owners', async () => {
+  const f = fixture();
+  let samples = 0;
+  let elapsed = 0;
+  const sleeps = [];
+  f.io.candidate = async () => ({
+    pending: new Error(++samples === 1 ? 'first observation' : 'last observation'),
+  });
+  await assert.rejects(
+    f.run({
+      timeoutMs: 700,
+      now: () => elapsed,
+      pause: async (ms) => {
+        sleeps.push(ms);
+        elapsed += ms;
+      },
+    }),
+    (error) => {
+      assert.match(error.message, /candidate readiness timed out; owners retained.*last observation/);
+      assert.doesNotMatch(error.message, /first observation/);
+      return true;
+    },
+  );
+  assert.deepEqual(sleeps, [500, 200]);
+  assert.deepEqual(f.calls, []);
+});
 
 for (const count of [3, 4, 7])
   test(`all ${count} old workers start draining before any is removed; recovery never repeats scale`, async () => {

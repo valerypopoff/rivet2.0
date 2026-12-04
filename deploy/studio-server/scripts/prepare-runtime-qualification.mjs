@@ -12,7 +12,8 @@ import {
   qualificationArtifactDeclarations,
 } from './lib/runtime-qualification-publication.mjs';
 import { qualificationSafetyDigest } from './lib/release-qualification-policy.mjs';
-import { toolingPublicationIdentity } from './lib/release-tooling.mjs';
+import { applicationInputDigest, toolingPublicationIdentity } from './lib/release-tooling.mjs';
+import { assertApprovedQualificationRelease } from './lib/qualification-release-binding.mjs';
 import { selectReleaseInputs } from './lib/release-inputs.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -57,13 +58,24 @@ async function main() {
     await output('run_attempt', selected.build.runAttempt);
   } else if (mode === 'prepare') {
     const candidate = await read('candidate/candidate-release-manifest.json');
-    const tooling = process.env.TOOLING_RUN_ID
-      ? toolingPublicationIdentity(
-          await read('tooling/publication.json'),
-          await read('tooling-run.json'),
-          (await read('tooling-inputs.json')).applicationInputsDigest,
-        )
-      : undefined;
+    const promoted = await read('original/promoted-release-manifest.json');
+    const build = await read('build-identity.json');
+    const separateTooling = !!process.env.TOOLING_RUN_ID;
+    const approved = process.env.RIVET_APPROVED_RELEASE_DIGEST;
+    const selectedTooling =
+      separateTooling || approved
+        ? toolingPublicationIdentity(
+            await read('tooling/publication.json'),
+            await read(separateTooling ? 'tooling-run.json' : 'build-run.json'),
+            separateTooling
+              ? (await read('tooling-inputs.json')).applicationInputsDigest
+              : applicationInputDigest(root, process.env.GITHUB_SHA),
+          )
+        : undefined;
+    if (approved)
+      assertApprovedQualificationRelease(approved, { build, candidate, promoted, tooling: selectedTooling });
+    // Existing staging declarations carry tooling metadata only for separate publications.
+    const tooling = separateTooling ? selectedTooling : undefined;
     const artifactMode = process.env.RUNTIME_QUALIFICATION_ARTIFACT ?? 'false';
     assert.ok(['true', 'false'].includes(artifactMode), 'Unknown declaration transport');
     const declarations =
@@ -86,9 +98,9 @@ async function main() {
       ...(await context()),
       ...(tooling ? { tooling } : {}),
       safetyDigest: await qualificationSafetyDigest(root, process.env.GITHUB_SHA),
-      build: await read('build-identity.json'),
+      build,
       candidate,
-      promoted: await read('original/promoted-release-manifest.json'),
+      promoted,
       ...declarations,
     });
     assertReleaseManifestMatchesCurrentChart(result.candidate, root, { requirePromoted: false });
@@ -117,6 +129,7 @@ async function main() {
   } else throw Error('Unknown publication phase');
 }
 main().catch((error) => {
+  if (error?.code === 'RIVET_QUALIFICATION_APPROVAL_MISMATCH') console.error(error.message);
   if (error?.code === 'RIVET_APPLICATION_REBUILD_REQUIRED')
     console.error(
       '[runtime-qualification] Application/runtime build inputs changed; run Build Images before selecting this tooling release.',

@@ -158,6 +158,48 @@ Live or unknown containers still require metrics, and final acceptance still
 requires every proxy settled and healthy.
 See [headroom semantics](deployment-operations.md#ordinary-seven-pod-qualification-and-headroom).
 
+While candidate execution Pods are starting, the retirement guard first checks
+their exact StatefulSet identity, observed generation and Ready replica count
+using a read-only GET. It defers the paired per-Pod exec sampling until that
+controller reports its requested capacity ready. This avoids repeatedly starting
+metrics-reader processes during cold growth. The counter is only a precheck:
+the full fresh inventory, routing, image, incarnation, CPU and admission-capacity
+proof must still pass before any withdrawal. The existing five-minute observation
+limit, physical pool bound and failure behavior remain unchanged.
+
+A candidate readiness timeout includes its last unmet condition in the existing
+private provider phase error log. The observation records the UTC time, candidate
+StatefulSet UID, generation and observed generation, and requested and Ready
+replica counts. Missing counters are null. For a Pod condition it identifies the
+Pod and whether it was absent, terminating, unready, unrouted, or lacked a
+confirmed revision. A pending paired CPU sample retains the sampler's reason;
+insufficient headroom includes the required replica count. Use the observation
+time to correlate existing autoscaler and Kubernetes events. The timeout uses
+reads already made by the guard and neither samples again nor writes on each poll.
+During initial readiness, a missing or lagging observed generation defers the Pod
+and routing reads until the StatefulSet controller has observed the target
+generation. The final verification still checks the serving floor on each observation.
+The confirmation GET after Pod checks must identify a live candidate with the
+same release owner and update strategy. A terminating controller cannot prove
+readiness even while its Pods still serve. During read-only transition waits,
+a classified transient controller, Pod or candidate EndpointSlice GET (such as a 429)
+can be reobserved within the original deadline. Access denial, malformed responses,
+identity loss and write errors still stop the transition.
+A successful observation that returns too late still fails and retains any
+preceding unmet condition in the private timeout diagnostic.
+Polling sleeps within the remaining transition deadline.
+Identity changes, stale OnDelete Pods, and loss of the serving floor still fail
+immediately with their original errors.
+
+Hosted attempt `47275287428` failed its candidate-readiness observation; the
+predecessor execution owners were retained and production was not deployed.
+Its failed settlement also overlapped a candidate's supervisor startup/readiness
+transition. These failures remain failed evidence; the observer repairs require
+fresh hosted qualification before production deployment.
+The complete local rollout-source gate and native provider contracts passed
+with the unchanged toolchain pins and timeouts. Those checks do not replace
+the pending provider qualification or production acceptance.
+
 During an ordinary protected update, external node eviction can temporarily
 reduce proxy capacity while a replacement starts. Before retiring another owner,
 the proxy guard observes recovery for at most five minutes (or its shorter
