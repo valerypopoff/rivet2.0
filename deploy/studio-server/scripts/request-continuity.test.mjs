@@ -72,6 +72,10 @@ test('only exact owned recovery can admit a temporarily raised proxy floor', () 
   const single = structuredClone(context);
   single.journal.proxyContinuity.hpa.spec.minReplicas = 1;
   assert.equal(continuityRecoveryLayout(installed, { profile }, single).autoscaling.proxy.minReplicas, 1);
+  const held = structuredClone(installed);
+  held.autoscaling.proxy.handoffFromMinReplicas = 1;
+  assert.equal(continuityRecoveryLayout(held, { profile }, single).autoscaling.proxy.minReplicas, 1);
+  assert.throws(() => continuityRecoveryLayout(held, { profile }, context), /minimum differs/);
 
   assert.equal(continuityRecoveryLayout(installed, { profile }, { ...context, resumeToken: undefined }), installed);
   for (const change of [
@@ -133,6 +137,41 @@ function render(extra = [], enabled = true) {
     execFileSync(resolveHelmBinOrThrow(root), args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }),
   ).map((d) => d.toJS());
 }
+test('a held proxy HPA preserves its ordinary zone floor throughout a compact handoff', () => {
+  const held = [
+    'replicaCount.proxy=4',
+    'autoscaling.proxy.minReplicas=4',
+    'autoscaling.proxy.scaleDownPaused=true',
+  ];
+  for (const minimum of [1, 2]) {
+    const ordinary = [
+      `availability.topologySpread.minDomains=${minimum}`,
+      `autoscaling.proxy.minReplicas=${minimum}`,
+      `replicaCount.proxy=${minimum}`,
+    ];
+    const read = (overrides) => {
+      const proxy = render([...ordinary, ...overrides]).filter(
+        (r) => r?.metadata.labels?.['app.kubernetes.io/component'] === 'proxy',
+      );
+      const hpa = proxy.find((r) => r.kind === 'HorizontalPodAutoscaler').spec;
+      const spread = proxy.find((r) => r.kind === 'Deployment').spec.template.spec.topologySpreadConstraints[0];
+      return [
+        hpa.minReplicas, hpa.maxReplicas, hpa.behavior?.scaleDown?.selectPolicy,
+        spread.minDomains, spread.whenUnsatisfiable,
+      ];
+    };
+    const handoff = [`autoscaling.proxy.handoffFromMinReplicas=${minimum}`, ...held];
+    assert.deepEqual(read(handoff), [4, 4, 'Disabled', minimum, 'DoNotSchedule']);
+    assert.deepEqual(read([]), [minimum, 4, undefined, minimum, 'DoNotSchedule']);
+    if (minimum === 2)
+      assert.throws(() => read([...handoff, 'availability.topologySpread.minDomains=1']), /minDomains=2/);
+    else {
+      assert.throws(() => read(held), /minDomains=2/);
+      for (const invalid of ['autoscaling.proxy.scaleDownPaused=false', 'autoscaling.proxy.minReplicas=3'])
+        assert.throws(() => read([...handoff, invalid]), /requires a protected proxy HPA/);
+    }
+  }
+});
 test('protected proxy lifecycle renders without extending the other serving tiers', () => {
   const resources = render([
     'images.proxy.repository=fixture.example/proxy',

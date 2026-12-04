@@ -866,6 +866,15 @@
 {{- end -}}
 {{- /* Frozen autoscaling preserves a possibly grown count, not a new edge policy. */ -}}
 {{- $proxyMinimum := ternary (int .Values.autoscaling.proxy.minReplicas) (min (int .Values.replicaCount.proxy) (int .Values.autoscaling.proxy.minReplicas)) .Values.autoscaling.proxy.enabled -}}
+{{- /* A journal-owned handoff pins the HPA at its ceiling without changing the installation's zone policy. */ -}}
+{{- $proxy := .Values.autoscaling.proxy -}}
+{{- if hasKey $proxy "handoffFromMinReplicas" -}}
+{{- $heldAtCeiling := and $proxy.enabled (eq $proxy.scaleDownPaused true) (eq (int $proxy.minReplicas) (int $proxy.maxReplicas)) -}}
+{{- if not (and .Values.requestContinuity.enabled $heldAtCeiling (regexMatch "^[12]$" (toString $proxy.handoffFromMinReplicas)) (le (int $proxy.handoffFromMinReplicas) (int $proxy.minReplicas))) -}}
+{{- fail "handoffFromMinReplicas requires a protected proxy HPA held at its ceiling and an original minimum of 1 or 2" -}}
+{{- end -}}
+{{- $proxyMinimum = int $proxy.handoffFromMinReplicas -}}
+{{- end -}}
 {{- $zoneFloor := ternary (min 2 $proxyMinimum) 3 (eq .Values.availability.gkeGatewayProfile "compact") -}}
 {{- if and .Values.workflowSchema.maintenanceValidation (eq .Values.availability.gkeGatewayProfile "compact") -}}
 {{- $zoneFloor = int .Values.availability.topologySpread.minDomains -}}

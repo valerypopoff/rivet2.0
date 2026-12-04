@@ -825,19 +825,19 @@ async function main() {
           qualificationManifest,
           autoscalerPolicyDigest(config.policy),
         );
-      if (
-        !options.has('--plan-only') &&
-        renderedResources.some(
-          (r) =>
-            r.kind === 'HorizontalPodAutoscaler' &&
-            r.metadata.labels?.['app.kubernetes.io/component'] === 'proxy' &&
-            r.spec.behavior?.scaleDown?.selectPolicy === 'Disabled',
-        )
-      )
-        throw Error(
-          'Final installation values must restore proxy scale-down; scaleDownPaused is an upgrade-only overlay.',
-        );
     }
+    if (
+      !options.has('--plan-only') &&
+      renderedResources.some(
+        (r) =>
+          r.kind === 'HorizontalPodAutoscaler' &&
+          r.metadata.labels?.['app.kubernetes.io/component'] === 'proxy' &&
+          r.spec.behavior?.scaleDown?.selectPolicy === 'Disabled',
+      )
+    )
+      throw Error(
+        'Final installation values must restore proxy scale-down; scaleDownPaused is an upgrade-only overlay.',
+      );
 
     if (dryRun) {
       console.log(

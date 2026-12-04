@@ -433,6 +433,21 @@ change templates:
    metrics from shrinking capacity just before traffic returns.
 6. Recheck ordinary settlement before completing the release journal.
 
+During step 5 the temporary Helm overlay records the original HPA minimum in
+`autoscaling.proxy.handoffFromMinReplicas`. The HPA itself remains pinned at
+its ceiling with scale-down disabled. Helm validates compact zone placement
+against the captured minimum: one zone for a normal minimum of one, two for a
+minimum of two. The regional three-zone policy and live two-zone handoff checks
+are unchanged. The operator drops the entire overlay on restoration. Do not set
+this field in installation values. On resume it must match the operation's
+captured HPA. Older journaled overlays still use the original recovery checks.
+
+Staging run 47383712913 reached the serving bridge, then Helm rejected the
+candidate before replacing owners because it interpreted the temporary four
+as a permanent two-zone requirement. The compact chart regression in
+`request-continuity.test.mjs` exercises both steady-state minimums, the held HPA,
+restoration and rejection of under-protected configurations without a cluster.
+
 During either handoff the frozen four-replica floor still applies after initial
 readiness. Each sample must show the required Deployment availability and
 current healthy endpoints for the pinned proxy image across two zones. The
