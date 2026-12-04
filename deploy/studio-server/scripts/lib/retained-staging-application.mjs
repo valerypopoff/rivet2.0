@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { namespaceAccessBindings, sharedStaging } from './shared-staging-access.mjs';
 import {
   assertStudioServerReleaseManifest,
   getStudioServerReleaseManifestDigest,
@@ -59,7 +60,7 @@ export class RetainedStagingApplication {
       operation = state.operation;
     let current = await this.read();
     const binding = { operationId: operation.operationId, inputHash: operation.inputHash, registryUid };
-    let predecessorManifest;
+    let predecessor = {};
     if (current) {
       assert.equal(
         current.record.phase,
@@ -67,7 +68,7 @@ export class RetainedStagingApplication {
         'Retained staging is busy or quarantined; recover it before another attempt',
       );
       assert.ok(current.record.namespaceUid);
-      predecessorManifest = await this.matchingPredecessor(current);
+      predecessor = await this.matchingPredecessor(current);
       await this.change((record) => {
         assert.equal(record.phase, 'idle');
         record.phase = 'owned';
@@ -109,13 +110,14 @@ export class RetainedStagingApplication {
       uid: current.object.metadata.uid,
       nonce: current.record.nonce,
       bootstrap: !current.record.namespaceUid,
-      ...(predecessorManifest ? { predecessorManifest } : {}),
+      ...(predecessor.manifest ? { predecessorManifest: predecessor.manifest } : {}),
     };
     await state.change((record) => {
       record.namespace = this.settings.namespace;
       record.namespaceUid = current.record.namespaceUid;
       record.creationNonce = current.record.nonce;
       record.retainedApplication = identity;
+      if (predecessor.namespaceAccess) record.namespaceAccess = predecessor.namespaceAccess;
     });
     return identity;
   }
@@ -127,14 +129,33 @@ export class RetainedStagingApplication {
     );
     const receipt = previous && JSON.parse(previous.data.record);
     assert.ok(receipt?.closed && receipt.cleanupVerified, 'Previous retained cleanup acknowledgement is not confirmed');
-    if (current.record.manifestDigest === operation.predecessorManifestDigest) return;
+    const message = 'Retained staging differs from installed production; explicit recovery/reseed is required';
+    assert.ok(previous.metadata.uid && !previous.metadata.deletionTimestamp, message);
+    assert.equal(receipt.operation?.operationId, current.record.lastOperationId, message);
+    assert.equal(receipt.retainedApplication?.uid, current.object.metadata.uid, message);
+    assert.equal(receipt.retainedApplication.nonce, current.record.nonce, message);
+    assert.equal(receipt.namespaceUid, current.record.namespaceUid, message);
+    assert.equal(receipt.creationNonce, current.record.nonce, message);
+    const result = {};
+    if (sharedStaging(settings)) {
+      // The namespace and its bindings outlive an attempt. Inherit only the
+      // exact CREATE acknowledgements of the verified previous owner. namespace()
+      // still checks each live UID, role and subject before admitting any work.
+      result.namespaceAccess = {};
+      for (const desired of namespaceAccessBindings(settings, current.record.namespace, current.record.namespaceUid)) {
+        const intent = receipt.namespaceAccess?.[desired.metadata.name];
+        assert.ok(
+          intent?.issued && intent.uid && intent.namespaceUid === current.record.namespaceUid,
+          'Previous retained namespace access is not confirmed',
+        );
+        result.namespaceAccess[desired.metadata.name] = structuredClone(intent);
+      }
+    }
+    if (current.record.manifestDigest === operation.predecessorManifestDigest) return result;
     // Staging tested the build candidate. Publication adds promotion/GKE
     // evidence, changing the semantic digest without changing application bits.
     // Bind that transition to the exact prior owner and original build; preserve
     // the actual staging manifest for Helm and the completed rollout journal.
-    const message = 'Retained staging differs from installed production; explicit recovery/reseed is required';
-    assert.equal(receipt.retainedApplication?.uid, current.object.metadata.uid, message);
-    assert.equal(receipt.namespaceUid, current.record.namespaceUid, message);
     assert.equal(receipt.operation?.candidateManifestDigest, current.record.manifestDigest, message);
     const tested = receipt.operation.candidate;
     assert.ok(tested && operation.previous, message);
@@ -145,7 +166,7 @@ export class RetainedStagingApplication {
       message,
     );
     assert.deepEqual(applicationIdentity(tested), applicationIdentity(operation.previous), message);
-    return tested;
+    return { ...result, manifest: tested };
   }
   async owned() {
     const current = await this.read(),
@@ -211,7 +232,7 @@ export class RetainedStagingApplication {
       return false;
     }
     // Observe an acknowledged/uncertain acquisition; never send another PUT.
-    const predecessorManifest = current.record.namespaceUid ? await this.matchingPredecessor(current) : undefined;
+    const predecessor = current.record.namespaceUid ? await this.matchingPredecessor(current) : {};
     await this.state.change((value) => {
       value.namespace = this.settings.namespace;
       value.namespaceUid = current.record.namespaceUid;
@@ -221,8 +242,9 @@ export class RetainedStagingApplication {
         uid: current.object.metadata.uid,
         nonce: current.record.nonce,
         bootstrap: !current.record.namespaceUid,
-        ...(predecessorManifest ? { predecessorManifest } : {}),
+        ...(predecessor.manifest ? { predecessorManifest: predecessor.manifest } : {}),
       };
+      if (predecessor.namespaceAccess) value.namespaceAccess = predecessor.namespaceAccess;
     });
     await this.owned();
     return true;

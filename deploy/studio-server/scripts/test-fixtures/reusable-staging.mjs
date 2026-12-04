@@ -56,7 +56,7 @@ export const operation = (expires = Date.now() + 3600000) => {
 export async function fixture(
   t,
   op = operation(),
-  { intercept, deleted, decodeBody = (bytes) => JSON.parse(bytes) } = {},
+  { intercept, deleted, decodeBody = (bytes) => JSON.parse(bytes), configuration = settings() } = {},
 ) {
   const objects = new Map(),
     requests = [];
@@ -74,28 +74,31 @@ export async function fixture(
     objects.set(url, value);
     return value;
   };
-  store('/api/v1/namespaces/kube-system', { metadata: { name: 'kube-system', uid: settings().clusterUid } });
+  store('/api/v1/namespaces/kube-system', { metadata: { name: 'kube-system', uid: configuration.clusterUid } });
   store('/api/v1/nodes/staging-node', {
     metadata: { name: 'staging-node', uid: 'node-uid' },
     status: { conditions: [{ type: 'Ready', status: 'True' }] },
   });
   store(
-    `/apis/gateway.networking.k8s.io/v1/namespaces/${settings().gatewayNamespace}/gateways/${settings().gatewayName}`,
-    { metadata: { uid: settings().gatewayUid } },
+    `/apis/gateway.networking.k8s.io/v1/namespaces/${configuration.gatewayNamespace}/gateways/${configuration.gatewayName}`,
+    { metadata: { uid: configuration.gatewayUid } },
   );
   const pod = (item) =>
     store(`/api/v1/namespaces/${item.namespace}/pods/${item.name}`, {
       metadata: { ...item, labels: { 'rivet.dev/qualification-runner': 'true' } },
       spec: { nodeName: 'staging-node' },
     });
-  pod(actor);
-  pod(owner).status = { phase: 'Running', conditions: [{ type: 'Ready', status: 'True' }] };
-  const health = `/api/v1/namespaces/${settings().controlNamespace}/configmaps/rivet-qualification-janitor-health`;
+  pod({ ...actor, namespace: configuration.runnerNamespace });
+  pod({ ...owner, namespace: configuration.controlNamespace }).status = {
+    phase: 'Running',
+    conditions: [{ type: 'Ready', status: 'True' }],
+  };
+  const health = `/api/v1/namespaces/${configuration.controlNamespace}/configmaps/rivet-qualification-janitor-health`;
   store(health, {
-    metadata: { name: 'rivet-qualification-janitor-health', namespace: settings().controlNamespace },
+    metadata: { name: 'rivet-qualification-janitor-health', namespace: configuration.controlNamespace },
     data: {
       health: JSON.stringify({
-        clusterUid: settings().clusterUid,
+        clusterUid: configuration.clusterUid,
         driverDigest: digest,
         podUid: owner.uid,
         podName: owner.name,
@@ -125,7 +128,7 @@ export async function fixture(
       if (
         pathname.endsWith('/' + 'rivet-q-123-1') ||
         /^\/api\/v1\/namespaces\/[^/]+$/.test(pathname) ||
-        /\/(pods|configmaps|deployments|statefulsets|httproutes|services|persistentvolumes|healthcheckpolicies)\/[^/]+$/.test(
+        /\/(pods|configmaps|deployments|statefulsets|httproutes|services|persistentvolumes|healthcheckpolicies|rolebindings)\/[^/]+$/.test(
           pathname,
         )
       ) {
@@ -228,7 +231,7 @@ export async function fixture(
     WebSocketClass: WebSocket,
   });
   return {
-    state: new ReusableStagingState(api, settings(), op),
+    state: new ReusableStagingState(api, configuration, op),
     origin: `http://127.0.0.1:${server.address().port}`,
     api,
     objects,
