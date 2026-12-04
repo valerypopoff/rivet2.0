@@ -54,6 +54,32 @@ export async function waitForHaObservation(
   }
 }
 
+/** A supervisor accepts withdrawal in `checking` before its participants have
+ * actually withdrawn. Observe that same operation; never repeat its command. */
+export async function waitForHaWithdrawalAcknowledgement(
+  initial,
+  readStatus,
+  { incarnation, operationId, ...options },
+) {
+  let observed = initial;
+  const acknowledged = () => {
+    assertHaRetirement(observed, incarnation, operationId);
+    if (observed.state === 'checking') return false;
+    if (!['withdrawing', 'draining', 'drained'].includes(observed.state))
+      throw Error('Routing withdrawal is not acknowledged');
+    return true;
+  };
+  if (!acknowledged())
+    await waitForHaObservation(
+      async () => {
+        observed = await readStatus();
+        return acknowledged();
+      },
+      { ...options, description: 'routing withdrawal acknowledgement' },
+    );
+  return observed;
+}
+
 export function haCandidateReady(podName, pod, image, revision) {
   if (!revision || !pod) return false;
   if (!pod.terminating && (pod.image !== image || pod.revision !== revision))
@@ -310,7 +336,7 @@ export async function runHaKubernetesRollout({
   timeoutMs = 900_000,
   artifact = async () => {},
   beforeRetirement = async () => {},
-  afterWithdrawalAcknowledged = async () => {},
+  afterWithdrawalAcknowledged,
   afterRoutingWithdrawal = async () => {},
   afterWithdrawal = async () => {},
   routingWithdrawalClock,
@@ -560,7 +586,18 @@ export async function runHaKubernetesRollout({
     );
   const withdraw = async (pod, operationId, incarnation) => {
     const result = await exec(pod, [operationId, incarnation, '--withdraw-only']);
-    await afterWithdrawalAcknowledged(pod, result);
+    if (afterWithdrawalAcknowledged) {
+      const observed = await waitForHaWithdrawalAcknowledgement(
+        result,
+        async () => {
+          const current = await observePod(pod.name);
+          if (current?.uid !== pod.uid) throw Error('HA owner changed while observing withdrawal acknowledgement');
+          return exec(pod);
+        },
+        { incarnation, operationId, timeoutMs },
+      );
+      await afterWithdrawalAcknowledged(pod, observed);
+    }
     return result;
   };
   const readSlices = async () => JSON.parse((await kube(['get', 'endpointslice', '-o', 'json'])).stdout).items;
