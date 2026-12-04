@@ -1,3 +1,4 @@
+import { observeBudget, helmBudgetMetadata, patchBudget } from './disruption-budget.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { runHaKubernetesRollout } from '../lib/ha-kubernetes-rollout.mjs';
@@ -49,6 +50,10 @@ export async function exerciseExecutionPoolRollout({
       resourceVersion: String(++version),
       generation: (prior?.metadata.generation ?? 0) + 1,
     });
+    if (object.kind === 'PodDisruptionBudget') {
+      if (input.metadata.resourceVersion) assert.equal(input.metadata.resourceVersion, prior?.metadata.resourceVersion);
+      helmBudgetMetadata(object, prior, 'rivet', 'default');
+    }
     if (object.kind === 'Service' && !object.spec.clusterIP) object.spec.clusterIP = '10.96.0.10';
     objects.set(key(object.kind, object.metadata.name), object);
     return object;
@@ -169,6 +174,7 @@ export async function exerciseExecutionPoolRollout({
     }
     if (args[0] === 'get') {
       const aliases = {
+        pdb: 'poddisruptionbudget',
         pod: 'pod',
         statefulset: 'statefulset',
         deployment: 'deployment',
@@ -196,6 +202,7 @@ export async function exerciseExecutionPoolRollout({
         });
       if (args[2] && !args[2].startsWith('-')) {
         const object = objects.get(key(kinds[0], args[2]));
+        if (object?.kind === 'PodDisruptionBudget') return response(observeBudget(object, select(['pod'])));
         return object ? response(object) : { stdout: '' };
       }
       const items = select(kinds);
@@ -283,6 +290,14 @@ export async function exerciseExecutionPoolRollout({
       return response({});
     }
     if (args[0] === 'patch') {
+      if (args[1] === 'pdb') {
+        const pdb = objects.get(key('PodDisruptionBudget', args[2])),
+          patch = JSON.parse(args.at(-1));
+        assert.equal(patch[0].value, pdb.metadata.uid);
+        assert.equal(patch[1].value, pdb.metadata.resourceVersion);
+        patchBudget(pdb, patch);
+        return response(store(pdb));
+      }
       if (args[1] === 'service') {
         const service = objects.get(key('Service', args[2])),
           patch = JSON.parse(args.at(-1));

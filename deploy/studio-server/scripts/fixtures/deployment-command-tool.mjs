@@ -1,3 +1,4 @@
+import { observeBudget, helmBudgetMetadata, patchBudget } from '../test-fixtures/disruption-budget.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -138,22 +139,6 @@ function reconcile(resource, templateChanged = false) {
   touch(resource);
 }
 
-function observeBudget(pdb) {
-  const pods = state.pods.filter((pod) =>
-    Object.entries(pdb.spec.selector.matchLabels).every(([key, value]) => pod.metadata.labels[key] === value),
-  );
-  const healthy = pods.filter((pod) =>
-    pod.status.conditions.some((c) => c.type === 'Ready' && c.status === 'True'),
-  ).length;
-  const required = pdb.spec.minAvailable ?? pods.length - pdb.spec.maxUnavailable;
-  pdb.status = {
-    observedGeneration: pdb.metadata.generation,
-    expectedPods: pods.length,
-    disruptionsAllowed: Math.max(0, healthy - required),
-  };
-  return pdb;
-}
-
 function apply(resources) {
   for (const target of resources) {
     const live = find(target.kind, target.metadata.name);
@@ -188,14 +173,7 @@ function apply(resources) {
     const templateChanged = !live || JSON.stringify(live.spec?.template) !== JSON.stringify(copy.spec?.template);
     if (live) state.resources.splice(state.resources.indexOf(live), 1);
     state.resources.push(copy);
-    if (copy.kind === 'PodDisruptionBudget') {
-      copy.metadata.annotations = {
-        ...live?.metadata.annotations,
-        ...copy.metadata.annotations,
-        'meta.helm.sh/release-name': state.release,
-        'meta.helm.sh/release-namespace': state.namespace,
-      };
-    }
+    if (copy.kind === 'PodDisruptionBudget') helmBudgetMetadata(copy, live, state.release, state.namespace);
     if (['Deployment', 'StatefulSet'].includes(copy.kind)) reconcile(copy, templateChanged);
     if (copy.kind === 'HorizontalPodAutoscaler') {
       // Ordinary GKE responses need not expose HPAGeneration. Do not let the
@@ -426,7 +404,7 @@ function kubectl() {
       return state.journal ?? '';
     }
     if (type === 'pod') return state.pods.find((p) => p.metadata.name === name) ?? '';
-    if (type === 'pdb') return observeBudget(find('PodDisruptionBudget', name));
+    if (type === 'pdb') return observeBudget(find('PodDisruptionBudget', name), state.pods);
     if (type === 'job') return find('Job', name) ?? '';
     if (type === 'node')
       return {
@@ -562,14 +540,7 @@ function kubectl() {
     if (patch[0].value !== resource.metadata.uid || patch[1].value !== resource.metadata.resourceVersion)
       fail('Conflict: fixture patch identity');
     if (resource.kind === 'PodDisruptionBudget') {
-      if (
-        patch[2].path !== '/spec/maxUnavailable' ||
-        patch[3].path !== '/metadata/annotations/rivet.io~1backend-upgrade'
-      )
-        fail('Unsupported fixture disruption budget patch');
-      resource.spec.maxUnavailable = patch[2].value;
-      if (patch[3].op === 'remove') delete resource.metadata.annotations['rivet.io/backend-upgrade'];
-      else resource.metadata.annotations['rivet.io/backend-upgrade'] = patch[3].value;
+      patchBudget(resource, patch);
       resource.metadata.generation++;
       touch(resource);
       return '';

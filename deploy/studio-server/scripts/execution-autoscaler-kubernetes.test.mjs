@@ -45,6 +45,10 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const { WebSocket, WebSocketServer } = createRequire(
   new URL('../../../packages/studio-server-api/package.json', import.meta.url),
 )('ws');
+// Preserve the same resource-version fences as the real Helm writes.
+const rolloutVersions = (guards) =>
+  Object.entries(guards.ha.rolloutResourceVersions).map(([k, v]) => 'ha.rolloutResourceVersions.' + k + '=' + v);
+
 function render(...overrides) {
   return parseAllDocuments(
     execFileSync(
@@ -426,6 +430,7 @@ for (const liveLimit of [undefined, 1])
       executionSample: () => (liveLimit === undefined ? {} : { liveLimit }),
       renderFinal: async (guards) =>
         render(
+          ...rolloutVersions(guards),
           ...protectedValues,
           immutableImage,
           ...target,
@@ -529,6 +534,7 @@ test('native Helm paired pools preserve the old selector and declare exact read/
     candidate: newResources,
     renderFinal: async (guards) =>
       render(
+        ...rolloutVersions(guards),
         ...protectedValues,
         ...executionProfile,
         'ha.executionPools.enabled=true',
@@ -572,6 +578,7 @@ test('native Helm paired pools preserve the old selector and declare exact read/
     ),
     renderFinal: async (guards) =>
       render(
+        ...rolloutVersions(guards),
         ...protectedValues,
         'ha.executionPools.enabled=true',
         'images.api.digest=sha256:' + 'c'.repeat(64),
@@ -600,6 +607,7 @@ test('native Helm paired pools preserve the old selector and declare exact read/
       ),
       renderFinal: async (guards) =>
         render(
+          ...rolloutVersions(guards),
           ...protectedValues,
           'ha.executionPools.enabled=true',
           'images.api.digest=sha256:' + 'c'.repeat(64),
@@ -657,6 +665,7 @@ test('native Helm paired pools preserve the old selector and declare exact read/
     ),
     renderFinal: async (guards) =>
       render(
+        ...rolloutVersions(guards),
         ...protectedValues,
         'ha.executionPools.enabled=true',
         'images.api.digest=sha256:' + 'b'.repeat(64),
@@ -701,6 +710,7 @@ test('native Helm paired pools preserve the old selector and declare exact read/
     allowExecutionPoolTransition: false,
     renderFinal: async (guards) =>
       render(
+        ...rolloutVersions(guards),
         ...protectedValues,
         'ha.executionPools.enabled=true',
         'images.api.digest=sha256:' + 'b'.repeat(64),
@@ -982,6 +992,7 @@ test('temporary paired surge is budgeted separately and cannot enlarge normal au
       candidate: render(...settings, 'images.api.digest=sha256:' + 'b'.repeat(64)),
       renderFinal: async (guards) =>
         render(
+          ...rolloutVersions(guards),
           ...settings,
           'images.api.digest=sha256:' + 'b'.repeat(64),
           'ha.executionPools.active=' + guards.ha.executionPools.active,
