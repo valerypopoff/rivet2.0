@@ -22,6 +22,18 @@ test('shared staging grants Secrets and exec only through namespace bindings; po
     assert.ok(!role.rules.some((r) => r.resources.includes('persistentvolumes') && r.verbs.includes('create')));
   }
   const identityRole = objects.find((o) => o.kind === 'Role' && o.metadata.namespace === 'default');
+  const inspector = objects.find((o) => o.kind === 'ClusterRole' && o.metadata.name === 'rivet-staging-inspector');
+  assert.deepEqual(
+    inspector.rules.filter((r) => r.resources.includes('storageclasses')),
+    [
+      {
+        apiGroups: ['storage.k8s.io'],
+        resources: ['storageclasses'],
+        resourceNames: [settings.storageClassName],
+        verbs: ['get'],
+      },
+    ],
+  );
   assert.deepEqual(identityRole.rules, [
     { apiGroups: [''], resources: ['services'], resourceNames: ['kubernetes'], verbs: ['get'] },
   ]);

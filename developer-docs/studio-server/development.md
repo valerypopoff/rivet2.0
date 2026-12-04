@@ -2030,6 +2030,20 @@ and the bootstrap build. The three `brace-expansion` resolutions follow its
 separate 1.x, 2.x, and 5.x compatibility lines for the respective `minimatch`
 consumers; do not replace them with one cross-major override.
 
+The editor, Server web workspace and Node-hosted web-app assets use DOMPurify
+3.5.1 or later. Keep all three consumers and the zero-install graph aligned.
+This includes the [nested-form template reparse fix](https://github.com/cure53/DOMPurify/security/advisories/GHSA-hrxw-jjj6-2g2j)
+and the subsequent 3.5.1 compatibility fixes. The sanitizer's allowlists and
+application behavior stay unchanged. Validate the app's Markdown sanitizer and
+React/hosted renderer parity tests, plus the `DOMPurify` case in
+`rivet-web-app.spec.ts` through `studio-server:ui:observe`; it reparses the sanitized
+nested-form output in Chromium and also retains shadow-root and detached-handler
+coverage. Dependency upgrades affect the served web-app asset, so publish fresh
+application images rather than reusing an earlier build as a tooling-only release.
+The December 4 security rebuild is Server 1.48.1 / editor 2.41.2. Public packages
+advance together to 2.36.2 because Node's shipped sanitizer asset changed after
+2.36.1 was already published; the CLI Docker default follows that lockstep version.
+
 The October 2026 audit fixes also require Compression 1.8.2, Proxy-addr
 2.0.8 and Source-map-js 1.2.2. Root resolutions keep these transitive fixes
 in the zero-install graph, including Express's `~2.0.7` Proxy-addr dependency.
@@ -2101,8 +2115,8 @@ compatibility aliases.
 | `yarn studio-server:verify:test-style`                                                                                                                                                                                          | Verifies test command manifests and test-suite style guardrails                                                                                                                                                          | Catch accidental focused tests, missing command entries, broad suite reintroduction, and upstream-source assertions |
 | `yarn studio-server:verify:web-pure`                                                                                                                                                                                            | Runs the pure web helper tests with `tsx --test`                                                                                                                                                                         | Catch regressions in extracted non-React dashboard/protocol helpers quickly                                         |
 | `yarn studio-server:verify:kubernetes`                                                                                                                                                                                          | Runs Kubernetes launcher/chart contract tests, including protected capacity/Evaluation runner configuration, then renders the local rehearsal values path and lint-renders the production overlay                        | Catch local/prod chart or operator-runner drift before handing the repo to operators                                |
-| `yarn workspace @valerypopoff/rivet-studio-server-api run workflow-execution:measure -- --base-url http://localhost:8080 --endpoint hello-world --kind published --runs 5 --warmups 1`                                          | Calls one published/latest workflow endpoint repeatedly and prints workflow and optional CodeRunner timing headers                                                                                                       | Measure managed execution behavior safely                                                             |
-| `yarn workspace @valerypopoff/rivet-studio-server-api run build && yarn workspace @valerypopoff/rivet-studio-server-api run recording-input:benchmark --scenario recent --recordings 250 --payload-kib 32 --read-latency-ms 25` | Compares async parent decoding and worker decoding, single/multi-window HTTP pagination, cold/warm/shared loads, and a benchmark-only tokenizer using the retained offline SQLite fixture queries                                          | Measure recording-input search changes before claiming a latency or event-loop improvement                          |
+| `yarn workspace @valerypopoff/rivet-studio-server-api run workflow-execution:measure -- --base-url http://localhost:8080 --endpoint hello-world --kind published --runs 5 --warmups 1`                                          | Calls one published/latest workflow endpoint repeatedly and prints workflow and optional CodeRunner timing headers                                                                                                       | Measure managed execution behavior safely                                                                           |
+| `yarn workspace @valerypopoff/rivet-studio-server-api run build && yarn workspace @valerypopoff/rivet-studio-server-api run recording-input:benchmark --scenario recent --recordings 250 --payload-kib 32 --read-latency-ms 25` | Compares async parent decoding and worker decoding, single/multi-window HTTP pagination, cold/warm/shared loads, and a benchmark-only tokenizer using the retained offline SQLite fixture queries                        | Measure recording-input search changes before claiming a latency or event-loop improvement                          |
 | `yarn studio-server:runtime-libraries:managed:audit`                                                                                                                                                                            | Audits managed runtime-library release/job/object state and writes a JSON snapshot                                                                                                                                       | Inspect live managed runtime-library state safely                                                                   |
 | `yarn studio-server:runtime-libraries:managed:prune`                                                                                                                                                                            | Builds a dry-run prune plan for managed runtime-library state                                                                                                                                                            | Review cleanup impact before applying it                                                                            |
 | `yarn studio-server:ui:observe:install`                                                                                                                                                                                         | Installs Playwright Chromium for observable frontend runs                                                                                                                                                                | First-time browser setup                                                                                            |
@@ -2367,12 +2381,12 @@ installation. Both use the same managed repositories and split runtime roles.
 
 ## Compatibility matrix
 
-| Installation | Persistent storage | Runtime |
-| --- | --- | --- |
-| Local development | Private PostgreSQL and MinIO | Control and execution services; editor executor with control |
-| External development | Explicit PostgreSQL and S3-compatible bucket | The same managed services |
-| Staging/production | Verified PostgreSQL and S3-compatible storage | Immutable releases with the existing admission, restore and rollout guards |
-| Legacy backup import | Old files/SQLite are read only as an explicit source | Guarded import into managed storage; no legacy serving |
+| Installation         | Persistent storage                                   | Runtime                                                                    |
+| -------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------- |
+| Local development    | Private PostgreSQL and MinIO                         | Control and execution services; editor executor with control               |
+| External development | Explicit PostgreSQL and S3-compatible bucket         | The same managed services                                                  |
+| Staging/production   | Verified PostgreSQL and S3-compatible storage        | Immutable releases with the existing admission, restore and rollout guards |
+| Legacy backup import | Old files/SQLite are read only as an explicit source | Guarded import into managed storage; no legacy serving                     |
 
 `filesystem`, SQLite settings, combined/single-host serving and automatic local
 upgrade are retired. The `local-docker` database label means PostgreSQL, not

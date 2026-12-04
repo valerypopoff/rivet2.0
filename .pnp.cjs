@@ -16728,7 +16728,7 @@ const RAW_RUNTIME_STATE =
           ["csv-parse", "npm:5.5.2"],\
           ["csv-stringify", "npm:6.4.4"],\
           ["dictionary-en", "npm:4.0.0"],\
-          ["dompurify", "npm:3.4.17"],\
+          ["dompurify", "npm:3.5.1"],\
           ["emittery", "npm:1.0.3"],\
           ["enquirer", "npm:2.4.1"],\
           ["esbuild", "npm:0.25.12"],\
@@ -16980,7 +16980,7 @@ const RAW_RUNTIME_STATE =
           ["csv-parse", "npm:5.5.2"],\
           ["csv-stringify", "npm:6.4.4"],\
           ["dictionary-en", "npm:4.0.0"],\
-          ["dompurify", "npm:3.4.17"],\
+          ["dompurify", "npm:3.5.1"],\
           ["elkjs", "npm:0.12.2"],\
           ["emittery", "npm:1.0.3"],\
           ["emittery-0-13", [\
@@ -17203,7 +17203,7 @@ const RAW_RUNTIME_STATE =
           ["@typescript-eslint/eslint-plugin", "virtual:0b3de7e004ab4ff83b29432a1b8507d62de6bdcc6652e51c320a2081fae7427a75086ac86fc6ccba73f945b34c859166424dd26ee1cdc4f8bc71aace2476e4a7#npm:8.24.0"],\
           ["@valerypopoff/rivet2-core", "workspace:packages/core"],\
           ["@valerypopoff/rivet2-node", "workspace:packages/node"],\
-          ["dompurify", "npm:3.4.17"],\
+          ["dompurify", "npm:3.5.1"],\
           ["emittery", "npm:1.0.3"],\
           ["emittery-0-13", [\
             "emittery",\
@@ -21276,11 +21276,11 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["dompurify", [\
-      ["npm:3.4.17", {\
-        "packageLocation": "./.yarn/cache/dompurify-npm-3.4.17-925de8a518-ae03c068bd.zip/node_modules/dompurify/",\
+      ["npm:3.5.1", {\
+        "packageLocation": "./.yarn/cache/dompurify-npm-3.5.1-1ea87e3298-c992394444.zip/node_modules/dompurify/",\
         "packageDependencies": [\
           ["@types/trusted-types", "npm:2.0.7"],\
-          ["dompurify", "npm:3.4.17"]\
+          ["dompurify", "npm:3.5.1"]\
         ],\
         "linkType": "HARD"\
       }]\

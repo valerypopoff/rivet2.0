@@ -8,6 +8,8 @@ import { retainedApplicationSettings } from './lib/retained-staging-application.
 import { providerProgressStep } from './lib/provider-progress.mjs';
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { fileURLToPath } from 'node:url';
+import { sharedStagingSettings } from './test-fixtures/shared-staging.mjs';
+import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
 import {
   createStudioServerReleaseManifest,
   promoteStudioServerReleaseManifest,
@@ -25,40 +27,69 @@ const previous = 'sha256:' + 'a'.repeat(64),
 
 test('quarantine maintenance fences every fixture write and preserves the failed operation', async () => {
   const id = 'rivet-q-101-1';
-  const folder = {relativePath: id, namespaceId: 'folder-id', folders: [], projects: []};
-  const failed = {operation: {operationId: id}, phase: 'cleaned', closed: true, cleanupVerified: true,
-    acceptedWorkSettled: true, workers: [{closed:true}], processes: [], retainedCleanup: {phase:'quarantined'},
-    fixtureFolder: {relativePath:id, namespaceId:folder.namespaceId}, namespace:'rivet-staging-fixture',namespaceUid:'ns'};
-  const retained = {phase:'quarantined', namespace:failed.namespace, namespaceUid:'ns', lastOperationId:id,
-    lastReceipt: {operationId:id,healthy:false,dataCleaned:false}};
-  const original = structuredClone([failed,retained]);
+  const folder = { relativePath: id, namespaceId: 'folder-id', folders: [], projects: [] };
+  const failed = {
+    operation: { operationId: id },
+    phase: 'cleaned',
+    closed: true,
+    cleanupVerified: true,
+    acceptedWorkSettled: true,
+    workers: [{ closed: true }],
+    processes: [],
+    retainedCleanup: { phase: 'quarantined' },
+    fixtureFolder: { relativePath: id, namespaceId: folder.namespaceId },
+    namespace: 'rivet-staging-fixture',
+    namespaceUid: 'ns',
+  };
+  const retained = {
+    phase: 'quarantined',
+    namespace: failed.namespace,
+    namespaceUid: 'ns',
+    lastOperationId: id,
+    lastReceipt: { operationId: id, healthy: false, dataCleaned: false },
+  };
+  const original = structuredClone([failed, retained]);
   let stored, foreign, stopOnIntent, folders, posted;
   const start = () => {
-    stored = {fixtureFolder:structuredClone(failed.fixtureFolder),fixtureProjects:[]};
-    foreign = false; stopOnIntent = false; folders = [folder]; posted = 0;
+    stored = { fixtureFolder: structuredClone(failed.fixtureFolder), fixtureProjects: [] };
+    foreign = false;
+    stopOnIntent = false;
+    folders = [folder];
+    posted = 0;
   };
-  const state = {read: async () => ({record: structuredClone(stored)}), change: async transform => transform(stored)};
-  const assertFenced = async () => { assert.ok(!(stopOnIntent && stored.fixtureFolderDelete), 'maintenance lock changed'); };
-  const gate = {config:{baseUrl:'https://staging.invalid'}, requestWorkflow: async (_base, route, options) => {
-    if (!options) return {projects: foreign ? [{id:'unowned'}] : [], folders};
-    assert.equal(route,'/api/workflows/namespace/mutate');
-    assert.deepEqual(JSON.parse(options.body).expectedSource,{id:folder.namespaceId});
-    posted++; folders = [];
-  }};
-  const clean = () => cleanQuarantinedStagingFixtures({state,gate,failed,retained,assertFenced});
-  start(); foreign = true;
+  const state = {
+    read: async () => ({ record: structuredClone(stored) }),
+    change: async (transform) => transform(stored),
+  };
+  const assertFenced = async () => {
+    assert.ok(!(stopOnIntent && stored.fixtureFolderDelete), 'maintenance lock changed');
+  };
+  const gate = {
+    config: { baseUrl: 'https://staging.invalid' },
+    requestWorkflow: async (_base, route, options) => {
+      if (!options) return { projects: foreign ? [{ id: 'unowned' }] : [], folders };
+      assert.equal(route, '/api/workflows/namespace/mutate');
+      assert.deepEqual(JSON.parse(options.body).expectedSource, { id: folder.namespaceId });
+      posted++;
+      folders = [];
+    },
+  };
+  const clean = () => cleanQuarantinedStagingFixtures({ state, gate, failed, retained, assertFenced });
+  start();
+  foreign = true;
   await assert.rejects(clean(), /outside the failed fixture/);
-  assert.equal(posted,0);
-  start(); stopOnIntent = true;
+  assert.equal(posted, 0);
+  start();
+  stopOnIntent = true;
   await assert.rejects(clean(), /maintenance lock changed/);
   assert.ok(stored.fixtureFolderDelete);
   stopOnIntent = false;
   await assert.rejects(clean(), /observe without replay/);
-  assert.equal(posted,0);
+  assert.equal(posted, 0);
   start();
   await clean();
-  assert.equal(posted,1);
-  assert.deepEqual([failed,retained],original);
+  assert.equal(posted, 1);
+  assert.deepEqual([failed, retained], original);
 });
 
 test('publication-aware retention has an explicit compatibility marker before provider setup', () => {
@@ -67,10 +98,9 @@ test('publication-aware retention has an explicit compatibility marker before pr
     assert.deepEqual(retainedApplicationSettings({ protocol, ...names }), { protocol, ...names });
   assert.throws(() => retainedApplicationSettings({ protocol: 3, ...names }), /Unsupported/);
 });
-async function retained(t, executionProfile) {
-  const f = await fixture(t);
+async function retained(t, executionProfile, shared = false) {
   const configuration = reusableStagingSettings({
-    ...settings(),
+    ...(shared ? sharedStagingSettings() : settings()),
     qualificationSuite: 'focused',
     hostname: 'retained.qualification.example.test',
     retainedApplication: {
@@ -80,10 +110,22 @@ async function retained(t, executionProfile) {
     },
     ...(executionProfile ? { executionProfile } : {}),
   });
+  const f = await fixture(t, operation(), { configuration });
+  if (shared)
+    for (const object of stagingIsolationObjects(configuration)) {
+      const resource =
+        object.kind === 'ValidatingAdmissionPolicy'
+          ? 'validatingadmissionpolicies'
+          : 'validatingadmissionpolicybindings';
+      f.store(`/apis/admissionregistration.k8s.io/v1/${resource}/${object.metadata.name}`, object);
+    }
   const make = (id, predecessor = previous, releases = {}) => {
     const { inputHash: _hash, ...original } = operation();
     const input = {
       ...original,
+      projectId: configuration.projectId,
+      projectNumber: configuration.projectNumber,
+      staging: { ...original.staging, ...(shared ? { productionExclusion: configuration.productionExclusion } : {}) },
       operationId: id,
       retainedApplication: configuration.retainedApplication,
       ...(executionProfile ? { stagingExecutionProfile: executionProfile } : {}),
@@ -95,6 +137,66 @@ async function retained(t, executionProfile) {
   };
   return { ...f, make, state: make('rivet-q-123-1') };
 }
+
+for (const interrupted of [false, true])
+  test(`shared retained staging carries exact namespace access across runs (interrupted acquisition: ${interrupted})`, async (t) => {
+    const f = await retained(t, undefined, true);
+    const runActor = { ...actor, namespace: f.state.settings.runnerNamespace };
+    await f.state.arm(runActor);
+    const namespace = await f.state.namespace({ create: true });
+    const access = (await f.state.read()).record.namespaceAccess;
+    assert.equal(Object.keys(access).length, 2);
+    await f.state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: candidate });
+    await f.state.change((r) => {
+      r.closed = true;
+      r.cleanupVerified = true;
+      r.phase = 'cleaned';
+    });
+    let next = f.make('rivet-q-124-1', candidate);
+    const json = f.api.json.bind(f.api);
+    if (interrupted)
+      f.api.json = async (method, url, body) => {
+        if (method === 'PUT' && url.endsWith('/rivet-q-124-1') && JSON.parse(body.data.record).retainedApplication)
+          throw Error('lost bookkeeping');
+        return json(method, url, body);
+      };
+    if (interrupted) {
+      await assert.rejects(next.arm(runActor), /lost bookkeeping/);
+      f.api.json = json;
+      next = new ReusableStagingState(f.api, next.settings, next.operation);
+      assert.equal(await next.application.reconcileAcquisition(), true);
+    } else await next.arm(runActor);
+    assert.equal((await next.namespace()).metadata.uid, namespace.metadata.uid);
+    assert.deepEqual((await next.read()).record.namespaceAccess, access);
+    assert.equal(f.requests.filter((r) => r.method === 'POST' && r.pathname.endsWith('/rolebindings')).length, 2);
+    const bindingPath = `/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace.metadata.name}/rolebindings/rivet-qualification-actor`;
+    const binding = f.objects.get(bindingPath);
+    binding.metadata.uid = 'replaced-binding';
+    const fresh = new ReusableStagingState(f.api, next.settings, next.operation);
+    await assert.rejects(fresh.namespace(), /Namespace access was replaced/);
+  });
+
+for (const changed of ['missing access', 'namespace', 'application', 'nonce'])
+  test(`retained acquisition rejects unverified previous ${changed}`, async (t) => {
+    const f = await retained(t, undefined, true);
+    await f.state.arm({ ...actor, namespace: f.state.settings.runnerNamespace });
+    await f.state.namespace({ create: true });
+    await f.state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: candidate });
+    await f.state.change((r) => {
+      r.closed = true;
+      r.cleanupVerified = true;
+      if (changed === 'missing access') delete r.namespaceAccess;
+      if (changed === 'namespace') r.namespaceUid = 'different-namespace';
+      if (changed === 'application') r.retainedApplication.uid = 'different-application';
+      if (changed === 'nonce') r.creationNonce = 'different-nonce';
+    });
+    const next = f.make('rivet-q-124-1', candidate);
+    await assert.rejects(
+      next.arm({ ...actor, namespace: next.settings.runnerNamespace }),
+      /not confirmed|differs from installed production/,
+    );
+    assert.equal((await f.state.application.read()).record.phase, 'idle');
+  });
 
 test('a lost finish receipt cannot skip execution-profile settlement verification', async (t) => {
   const profile = { minReplicas: 1, maxActiveRunsPerPod: 4, requests: { cpu: '500m', memory: '1Gi' } };

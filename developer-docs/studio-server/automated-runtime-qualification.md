@@ -1237,6 +1237,25 @@ Quarantine verification closes cleanup only; it never qualifies a failed release
 The failed operation also retains its shared evidence lock for explicit recovery.
 Closed workers and `cleanupVerified` alone do not make staging reusable.
 
+Shared-project retained reuse carries the previous successful operation's exact
+namespace-access CREATE acknowledgements into the new operation registry. The
+previous cleanup must be verified and bound to the same retained application UID,
+nonce and namespace UID. Both named bindings need acknowledged UIDs; matching
+names alone cannot authorize adoption. The ordinary namespace check still verifies
+each live binding's UID, namespace annotation, role and subjects before admitting
+work. Acquisition recovery carries the same proof without repeating acquisition
+or binding creation. A missing acknowledgement or replaced binding fails closed.
+The retained-application regressions exercise consecutive shared-project attempts,
+interrupted bookkeeping, missing ownership and changed application/namespace/nonce
+identities. The separate isolation regressions retain lost-CREATE-acknowledgement
+and no-replay coverage.
+
+The shared-project coordinator inspector also needs GET on the configured
+StorageClass for authoritative disk admission before an actor is started. The
+generated ClusterRole grants that named read only; it does not grant listing or
+StorageClass mutation. Existing installations must reconcile this narrow rule
+before enabling the disk admission observer.
+
 The tooling/application compatibility check excludes the exact desktop-only
 `security/rust-audit-exceptions.json` review file. Updating its dated metadata does
 not require rebuilding hosted application images. This does not exclude other

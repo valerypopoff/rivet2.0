@@ -1,6 +1,6 @@
 {
   "name": "@valerypopoff/rivet-studio-server-web",
-  "version": "1.48.0",
+  "version": "1.48.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -77,7 +77,7 @@
     "csv-parse": "^5.5.2",
     "csv-stringify": "^6.4.4",
     "dictionary-en": "^4.0.0",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "elkjs": "0.12.2",
     "emittery": "^1.0.3",
     "emittery-0-13": "npm:emittery@^0.13.1",
