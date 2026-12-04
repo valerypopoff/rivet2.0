@@ -26,6 +26,11 @@ async function resolve(environment, { packet, command }) {
   assert.equal(environment.REUSE_DEPLOY_PRODUCTION, 'true');
   assert.equal(environment.REUSE_BUILD_RUN_ID ?? '', '');
   assert.equal(environment.REUSE_TOOLING_RUN_ID ?? '', '');
+  assert.equal(
+    environment.RIVET_APPROVED_RELEASE_DIGEST ?? '',
+    '',
+    'Staging approval cannot select a production-only deployment',
+  );
   assert.equal(environment.REUSE_SIZING_REQUESTS ?? '', '');
   const runId = environment.QUALIFIED_PUBLICATION_RUN_ID;
   assert.match(runId ?? '', /^[1-9][0-9]*$/);

@@ -103,6 +103,7 @@ assert.deepEqual(Object.keys(automaticQualification.on), ['workflow_dispatch']);
 assert.deepEqual(Object.keys(automaticQualification.on.workflow_dispatch.inputs), [
   'build_run_id',
   'tooling_run_id',
+  'approved_release_digest',
   'deploy_production',
   'qualification_only',
   'sizing_requests',
@@ -113,6 +114,18 @@ assert.deepEqual(Object.keys(automaticQualification.on.workflow_dispatch.inputs)
   'staging_quota_only',
 ]);
 const quotaProbe = automaticQualification.jobs['staging-quota'];
+const approvedReleaseInput = '${{ inputs.approved_release_digest }}';
+assert.equal(automaticQualification.on.workflow_dispatch.inputs.approved_release_digest.default, '');
+assert.equal(automaticQualification.env.RIVET_APPROVED_RELEASE_DIGEST, approvedReleaseInput);
+assert.equal(automaticQualification.jobs.publish.with.approved_release_digest, approvedReleaseInput);
+assert.equal(runtimeQualification.on.workflow_call.inputs.approved_release_digest.default, '');
+assert.equal(runtimeQualification.jobs.publish.env.RIVET_APPROVED_RELEASE_DIGEST, approvedReleaseInput);
+const publicationTooling = runtimeQualification.jobs.publish.steps.find(
+  (step) => step.name === 'Download selected tooling publication',
+);
+assert.equal(publicationTooling.if, "${{ inputs.tooling_run_id != '' || inputs.approved_release_digest != '' }}");
+assert.equal(publicationTooling.with['run-id'], '${{ inputs.tooling_run_id || inputs.build_run_id }}');
+assert.match(quotaProbe.steps[0].env.VALID, /inputs\.approved_release_digest == ''/);
 assert.equal(quotaProbe.if, '${{ inputs.staging_quota_only }}');
 assert.equal(quotaProbe.environment, 'rivet-managed-staging');
 assert.deepEqual(quotaProbe.permissions, { contents: 'read', 'id-token': 'write' });
@@ -185,13 +198,21 @@ const windowCheck = qualifiedSteps.findIndex((s) =>
   s.run?.endsWith('execute-runtime-qualification.mjs validate-window'),
 );
 const googleAuth = qualifiedSteps.findIndex((s) => s.uses?.startsWith('google-github-actions/auth@'));
-const toolingCheck = qualifiedSteps.findIndex((s) =>
-  s.run?.endsWith('execute-runtime-qualification.mjs validate-tooling'),
-);
-assert.ok(
-  toolingCheck >= 0 && toolingCheck < googleAuth,
-  'Verify the exact tooling publication before cloud credentials',
-);
+for (const [job, command, auth] of [
+  [automaticQualification.jobs.built, 'execute-runtime-qualification.mjs validate-tooling', 'docker/login-action@'],
+  [
+    automaticQualification.jobs.qualified,
+    'execute-runtime-qualification.mjs validate-tooling',
+    'google-github-actions/auth@',
+  ],
+  [runtimeQualification.jobs.publish, 'prepare-runtime-qualification.mjs prepare', 'docker/login-action@'],
+]) {
+  const check = job.steps.findIndex((s) => s.run?.endsWith(command));
+  const login = job.steps.findIndex((s) => s.uses?.startsWith(auth));
+  assert.ok(check >= 0 && check < login, 'Verify the approved release before registry or cloud access: ' + command);
+  assert.equal(job.steps[check].if, undefined);
+  assert.ok(!job.steps[check]['continue-on-error']);
+}
 assert.ok(windowCheck >= 0 && windowCheck < googleAuth, 'Validate qualification window before cloud credentials');
 const prepareSetup = qualifiedSteps.findIndex((s) => s.id === 'prepare');
 const inspectSetup = qualifiedSteps.findIndex((s) => s.id === 'inspect');

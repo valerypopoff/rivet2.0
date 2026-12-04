@@ -1,0 +1,59 @@
+# Recover a partially upgraded retained staging installation
+
+Use this procedure when a focused staging upgrade failed after it created fixtures. Its original result stays failed. Reusing the installation requires a separate recovery decision. The ordinary [cleanup-only and empty-bootstrap procedures](automated-runtime-qualification.md#explicit-cleanup-only-recovery) cover different cases.
+
+## Inspect before changing anything
+
+1. Keep staging admission closed and hold the original shared qualification lock. Check both the repository and staging environment admission flags, all active staging workflow runs, production health and the installed production manifest. Recover the original actor archive, phase journals and terminal report from the private qualification evidence bucket. If cleanup could not finish, first settle accepted work and verify quarantine using the canonical provider cleanup with `qualificationPassed: false`. Do not edit the failed run's terminal report.
+2. Use the repository's pinned Node and kubectl. Select the staging kubeconfig, context and evidence bucket from the approved installation. Verify the production exclusion against the protected production coordinates and live cluster and namespace identities, as [hosted preparation](../../deploy/studio-server/scripts/prepare-hosted-release.mjs) does. Save those checked staging settings privately. Copying an exclusion solely from the failed operation would defeat this independent check.
+   Use the archived `operation.json`, original terminal `NNN-state.json` and the successful prepare worker's JSON receipt. The actor archive stores the worker receipt under `results/phase-receipts/prepare-<pid>-<start-ticks>.json`. The inspector matches it to the worker's recorded checksum. The **lock generation** comes from the coordinator's acknowledged `staging-setup.json` (`generation`). Use the last writer-closed setup receipt from the original operation. Its hash-addressed private archive is under `qualification/setup/<operation-id>/receipt.json/`. The inspector checks the operation, tooling source, driver, independently selected evidence bucket and original lock generation. Keep the original bytes, checksums and actor archive in an access-restricted directory. Never substitute a newly acquired lock or the current generation of an unrelated lock.
+3. Run the checked-in inspector with the input files from that directory and a fresh private output path. This PowerShell example assumes the variables refer to those verified inputs.
+
+   ```powershell
+   gcloud auth print-access-token | yarn node deploy/studio-server/scripts/inspect-retained-staging-quarantine.mjs --token-stdin `
+     --settings $stagingSettings --context $approvedStagingContext --kubeconfig $approvedKubeconfig `
+     --operation $archivedOperation --prepared $prepareReceipt --terminal $failedTerminal `
+     --bucket $approvedBucket --setup $originalStagingSetup --output $newInspection
+   ```
+
+   Use the approved operator identity and pipe its short-lived token directly. Do not print or save the token. On a host with an executable gcloud CLI, the inspector can obtain that credential itself when `--token-stdin` is omitted. On the Windows operator host, use the pipe because the SDK supplies a command shim.
+
+   The inspector verifies recorded settlement, ownership acknowledgements, absence of all Jobs and Pods in the dedicated staging runner namespace, and independent janitor health. Its final checks verify the live namespace against its recorded UID, the operation and application records against their original versions, and the original cloud lock. A lookup that would require repairing an acknowledgement stops the inspection. These reads describe the staging state at inspection time. The `quarantine-observed` receipt binds the failed terminal report and identifies the fixture folder. It **cannot authorize deletion**, prove current traffic is idle, or establish that a volume contains only synthetic data.
+
+   When fixtures exist and settlement is still pending, the provider requires complete Pod and controller inventories, unchanged owner membership and an explicit zero active-run gauge from every execution-capable Pod. It verifies that each sampled container is running under the same Kubernetes container ID before and after reading the gauges, and that its Pod is still live. A restart or termination discards that observation. The existing settlement deadline bounds the wait for a fresh sample. Drained workers may be unready. A split control backend alone supplies no execution sample. A partial inventory stops settlement.
+
+## Establish what a reset would destroy
+
+Use a restricted evidence directory. Give every inspection request a deadline within the approved recovery window. Take no recovery action if the original deadline has passed without a separately approved maintenance window.
+
+- **Fixture provenance.** Recover the persisted project ID and path from `ha-persisted-state.json` and the remaining project, folder, revision and recording identities from provider receipts and the actor archive. Compare with an authenticated project-tree read and a transaction against the verified staging PostgreSQL Pod. Verify the Pod UID before and after the transaction. Use `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` and an explicit short `statement_timeout`. Inspect the whole catalog, including rows outside the expected folder. Useful queries include the following.
+
+  ```sql
+  BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+  SET LOCAL statement_timeout = '5s';
+  SELECT relative_path, parent_relative_path, namespace_id, bundle_id
+    FROM workflow_folders ORDER BY relative_path;
+  SELECT workflow_id, relative_path, folder_relative_path, current_draft_revision_id
+    FROM workflows ORDER BY relative_path;
+  SELECT workflow_id, count(*) FROM workflow_revisions GROUP BY workflow_id ORDER BY workflow_id;
+  SELECT workflow_id, count(*), min(created_at), max(created_at)
+    FROM workflow_recordings GROUP BY workflow_id ORDER BY workflow_id;
+  COMMIT;
+  ```
+
+  Require exact folder namespace ID and archived project IDs and paths. Check recording ownership and time ranges, including any rows whose workflow was removed. Inspect other populated application tables and object-storage keys against the fixture archive or verified installation baseline. Counts, a path prefix, empty UI results, or a backup alone cannot establish disposable ownership. Archive permitted backup/evidence before any destructive change. Preserve the installation if any data is foreign or unclassified.
+
+- **Physical inventory.** Read the staging namespace UID and enumerate all namespaced resource kinds accessible to the operator, including route policies and custom resources. Review each immutable UID and match its owner references, expected installation and creation history. Follow each PVC through the PV claim UID, CSI handle, reclaim policy and GCP disk ID. Resolve NEG status to zonal resource IDs. Record volume attachments, route/gateway identities and any retained or shared resources. The empty transient inventory on a retained qualification is expected and does not establish this list. If discovery is incomplete, a disk is shared or retained, or any owner cannot be proved, stop.
+- **Work and writes.** Inspect the rollout journal and archived provider workers. Identify the last acknowledged rollout action and every pending intent. Verify the original actor Job and Pod are gone, all producer processes stopped, and no other tool is preparing, restoring, or deploying into staging. Account for scheduled/evaluation jobs, recordings, control-side maintenance, pending object writes, and accepted execution across all owner UIDs. Use the same admission/retirement status and accepted-work gauges as the deployment code. Reconcile unknown writes by observing their original identifiers. Timeout or silence does not prove non-execution.
+
+## Separate approval and reset
+
+Present the immutable operation/registry/application/namespace IDs, catalog evidence hashes, inventory, staging route identity, exact proposed actions, maintenance deadline and expected cleanup to the maintainer. Record separate approval for **this staging installation** and the reviewed plan. No approval for generic release spending or another failed attempt grants this authority. Keep the shared lock and both admissions closed. There is deliberately no generic `--apply` in the inspector.
+
+1. Verify no old route, retirement, deletion or lock-release intent is outstanding. Persist each operation's private intent before sending it. Withdraw only the bound staging HTTPRoute using UID and resource-version preconditions. Confirm the acknowledged response and observe routing withdrawal. Do not change the shared Gateway, production routes or DNS.
+2. Drain the identified control producers using the documented [retirement protocol](production-update-continuity.md). Check the original incarnation, status and operation ID, wait the existing routing propagation interval, then observe completed drain. Recheck stable owner membership, explicit zero accepted work and data inventories after maintenance has stopped. Earlier snapshots can differ because background housekeeping was running. An unexplained difference invalidates the approval.
+3. Verify staging/production exclusion, lock, object identities, approved catalog and physical inventory again. Only a maintainer with the narrowly approved destructive action may submit the namespace DELETE for the exact UID and current resourceVersion. Use Kubernetes `DeleteOptions.preconditions` for both and normal deletion grace. Do not use a name-only `kubectl delete namespace`, force removal, or remove finalizers. If a response is lost, inspect the bound UID, deletion timestamp and journal. Never repeat an uncertain write.
+4. Observe namespace and inventory absence by their recorded native/provider IDs within the deadline, including PVs, attachments, disks and NEGs. Shared resources must still have their expected identities. If a resource remains, preserve the lock, report its kind and ID, and stop. If the application ConfigMap must be removed to permit a fresh bootstrap, delete only the exact reviewed UID/resourceVersion after the namespace and owned resources have gone and no owner has reacquired it. Keep the failed operation registry and archive.
+5. Record the completed reset separately from qualification, recheck production health, and release only the original cloud lock with its original generation after all approved cleanup is verified. Verify lock absence. Start any future qualification from a fresh approved operation. A successful reset cannot publish images, skip staging, or authorize production.
+
+An interrupted recovery resumes by inspecting its recorded intents and their exact effects. If the necessary evidence or a preconditioned maintenance mechanism is unavailable, leave staging quarantined. Do not modify a previous attempt's script or replay its commands against a new installation.

@@ -10,6 +10,7 @@ export function selectReleaseInputs({
   applicationRunId,
   toolingRun,
   toolingRunId,
+  exec,
 }) {
   const applicationSha = toolingRunId ? applicationRun.head_sha : sourceSha;
   const build = assertRuntimeQualificationBuild(applicationRun, {
@@ -20,7 +21,7 @@ export function selectReleaseInputs({
   let compatibility;
   if (toolingRunId) {
     assertToolingRun(toolingRun, { repository, sourceSha, runId: toolingRunId });
-    compatibility = assertToolingCompatibleSource(root, applicationSha, sourceSha);
+    compatibility = assertToolingCompatibleSource(root, applicationSha, sourceSha, exec);
   }
   return {
     build: { ...build, ...(toolingRunId ? { sourceSha: applicationSha } : {}) },

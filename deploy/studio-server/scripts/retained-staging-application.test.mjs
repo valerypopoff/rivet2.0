@@ -18,6 +18,7 @@ import {
 } from './lib/studio-server-release-manifest.mjs';
 import {
   settleRetainedStaging,
+  waitForRetainedAcceptedWork,
   cleanupRetainedStaging,
   cleanQuarantinedStagingFixtures,
   verifyRetainedStagingCleanup,
@@ -419,6 +420,9 @@ for (const [profile, missing, active, startup] of [
   ['control', undefined, false, 'permission'],
   ['control', undefined, false, 'replaced-on-read'],
   ['control', undefined, false, 'deleting-on-read'],
+  ['control', undefined, false, 'restarted-after-zero'],
+  ['control', undefined, false, 'terminating-after-zero'],
+  ['control', undefined, false, 'stopped-after-zero'],
 ]) {
   test(`retained settlement follows published-execution capability (${profile}, missing ${missing}, active ${active}, startup ${startup})`, async (t) => {
     const { state, store } = await retained(t);
@@ -430,6 +434,13 @@ for (const [profile, missing, active, startup] of [
     const { record } = await state.read(),
       probes = [],
       pods = [];
+    const containerStatus = (name, started) => ({
+      name,
+      containerID: `containerd://${name}-original`,
+      state: { running: { startedAt: '2026-11-01T00:00:00Z' } },
+      started,
+      ready: false,
+    });
     for (const role of ['backend', 'execution']) {
       const name = `${record.release}-${role}`;
       const metadata = {
@@ -466,9 +477,7 @@ for (const [profile, missing, active, startup] of [
             ...(startup === 'missing-status'
               ? {}
               : {
-                  containerStatuses: [
-                    { name: role === 'backend' ? 'backend' : 'api', started: startup !== 'starting', ready: false },
-                  ],
+                  containerStatuses: [containerStatus(role === 'backend' ? 'backend' : 'api', startup !== 'starting')],
                 }),
           },
         }),
@@ -503,6 +512,13 @@ for (const [profile, missing, active, startup] of [
         throw new Error('Kubernetes exec did not report a successful exit.');
       }
       if (role === missing || (role === 'backend' && profile === 'control')) return '';
+      if (observations === 1 && role === 'execution') {
+        const pod = pods.find((item) => item.metadata.name.includes('-execution-'));
+        if (startup === 'restarted-after-zero')
+          pod.status.containerStatuses[0].containerID = 'containerd://replacement';
+        if (startup === 'terminating-after-zero') pod.metadata.deletionTimestamp = new Date().toISOString();
+        if (startup === 'stopped-after-zero') pod.status.containerStatuses[0].state = { waiting: {} };
+      }
       const running = role === 'execution' && active && executionSamples++ === 0;
       return `rivet_published_execution_active_runs{profile="${role === 'backend' ? profile : 'execution'}"} ${running ? 1 : 0}\n`;
     };
@@ -513,8 +529,7 @@ for (const [profile, missing, active, startup] of [
           if (await check()) return;
           assert.notEqual((await state.read()).record.acceptedWorkSettled, true);
           if (starting)
-            for (const pod of pods)
-              pod.status.containerStatuses = [{ name: pod.spec.containers[0].name, started: true, ready: false }];
+            for (const pod of pods) pod.status.containerStatuses = [containerStatus(pod.spec.containers[0].name, true)];
           if (startup === 'listener-starting')
             for (const pod of pods) pod.status.conditions = [{ type: 'Ready', status: 'True' }];
         }
@@ -527,6 +542,8 @@ for (const [profile, missing, active, startup] of [
       permission: /denied \(403\)/,
       'replaced-on-read': /owner changed during metrics read/,
       'deleting-on-read': /owner is being removed/,
+      'terminating-after-zero': /Accepted work did not settle/,
+      'stopped-after-zero': /Accepted work did not settle/,
     }[startup];
     if (missing || failure) {
       await assert.rejects(settle(), failure ?? /Accepted work inventory is unconfirmed/);
@@ -534,12 +551,68 @@ for (const [profile, missing, active, startup] of [
     } else {
       await settle();
       assert.equal((await state.read()).record.acceptedWorkSettled, true);
-      assert.equal(observations, active || starting || startup === 'listener-starting' ? 2 : 1);
+      assert.equal(
+        observations,
+        active || starting || ['listener-starting', 'restarted-after-zero'].includes(startup) ? 2 : 1,
+      );
+      if (startup === 'restarted-after-zero') assert.deepEqual(probes, ['execution', 'execution']);
       assert.equal(probes.includes('backend'), profile === 'combined');
       assert.ok(probes.includes('execution'));
     }
   });
 }
+
+test('retained settlement cannot prove zero with only a control Pod or a partial owner inventory', async () => {
+  const pod = (role) => ({
+    metadata: {
+      name: role,
+      uid: role,
+      labels: { 'app.kubernetes.io/component': role },
+      ownerReferences: [{ name: 'controller', uid: 'controller', controller: true }],
+    },
+    spec: {
+      containers: [
+        {
+          name: role === 'backend' ? 'backend' : 'api',
+          env: [{ name: 'RIVET_API_PROFILE', value: role === 'backend' ? 'control' : 'execution' }],
+        },
+      ],
+    },
+    status: {
+      phase: 'Running',
+      containerStatuses: [
+        { name: role === 'backend' ? 'backend' : 'api', containerID: 'containerd://original', state: { running: {} } },
+      ],
+    },
+  });
+  const observe = async (partial, onlyControl = false) => {
+    let podReads = 0,
+      observed;
+    const items = {
+      pods: [pod(onlyControl ? 'backend' : 'execution')],
+      statefulsets: [{ metadata: { name: 'controller', uid: 'controller' } }],
+      deployments: [],
+    };
+    const state = {
+      read: async () => ({ record: { namespace: 'staging', release: 'rivet', fixtureFolder: {} } }),
+      api: {
+        json: async (_method, url) => {
+          const kind = url.split('?')[0].split('/').at(-1);
+          const list = kind === 'pods' ? `pods-${++podReads}` : kind;
+          return { items: items[kind], ...(list === partial && { metadata: { continue: 'another-page' } }) };
+        },
+        exec: async () => 'rivet_published_execution_active_runs 0\n',
+      },
+    };
+    await waitForRetainedAcceptedWork(state, async (_label, check) => {
+      observed = await check();
+    });
+    return observed;
+  };
+  assert.equal(await observe(undefined, true), false);
+  for (const page of ['pods-1', 'statefulsets', 'deployments', 'pods-2'])
+    await assert.rejects(observe(page), /inventory is incomplete/);
+});
 
 test('retained cleanup and verification run through the actual provider progress wrapper', async (t) => {
   const { state, requests } = await retained(t);

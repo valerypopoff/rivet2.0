@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { assertPreparedRelease } from './qualification-packet-binding.mjs';
+import { qualificationReleaseDigest } from '../../deploy/studio-server/scripts/lib/qualification-release-binding.mjs';
 import { inspectAdmission, setAdmission, canCloseAdmission } from './qualification-admission.mjs';
 import { githubFailureDetails, isGitHubTransportFailure } from './qualification-github-api.mjs';
 import {
@@ -22,16 +24,16 @@ export function assertOperatorReleaseSources(scope, { application, tooling, disp
   assert.equal(application.sourceSha, scope.applicationSourceSha, 'Application source differs from the approval');
   assert.equal(String(application.runId), String(scope.applicationBuildRunId));
   assert.equal(application.runAttempt, scope.applicationBuildRunAttempt);
-  if (scope.applicationBuildRunId !== scope.toolingRunId || tooling) {
-    assert.ok(tooling, 'Separately published tooling requires its own identity');
+  if (scope.applicationBuildRunId === scope.toolingRunId) {
+    assert.equal(application.sourceSha, dispatchSha, 'One build cannot identify two source commits');
+    assert.equal(scope.applicationBuildRunAttempt, scope.toolingRunAttempt, 'One build cannot identify two attempts');
+  } else assert.ok(tooling, 'Separately published tooling requires its own identity');
+  if (tooling) {
     assert.equal(tooling.sourceSha, scope.sourceSha);
     assert.equal(String(tooling.runId), String(scope.toolingRunId));
     assert.equal(tooling.runAttempt, scope.toolingRunAttempt);
     assert.match(scope.applicationInputsDigest, /^sha256:[a-f0-9]{64}$/);
     assert.equal(tooling.applicationInputsDigest, scope.applicationInputsDigest);
-  } else {
-    assert.equal(application.sourceSha, dispatchSha);
-    assert.equal(scope.applicationBuildRunAttempt, scope.toolingRunAttempt);
   }
 }
 
@@ -88,7 +90,7 @@ export async function activeReleaseRuns(get) {
       results
         .flatMap((result) => result.value)
         .filter((run) => run.status !== 'completed')
-        .map((run) => [run.id, run]),
+        .map((run) => [`${run.id}:${run.run_attempt}`, run]),
     ).values(),
   ];
 }
@@ -125,6 +127,8 @@ export async function runOperator(options) {
         if (recovery.maxAttempts > 1) admission = activation.until(cutoff, 'Admission recovery');
       }
     }
+    if (!observeOnly && (Object.hasOwn(scope, 'releasePacketDigest') || options.packetDirectory !== undefined))
+      await (admission ?? activation).run(() => assertPreparedRelease(options.packetDirectory, scope));
     return await operate({ ...options, scope, policy, activation, admission, cleanup });
   } finally {
     admission?.dispose();
@@ -204,7 +208,9 @@ async function operate({
           assert.equal((await get('git/ref/heads/main')).object.sha, scope.sourceSha, 'Main changed');
           assert.ok(!(await store.exists('DISPATCH-COMMAND-INTENT.private.json')), 'Dispatch may already exist');
         }
-        assertNoOtherRun((await activeReleaseRuns(get)).filter((run) => !(!enabled && run.id === binding?.runId)));
+        assertNoOtherRun(
+          (await activeReleaseRuns(get)).filter((run) => enabled || run.id !== binding?.runId || run.run_attempt !== 1),
+        );
       },
     });
   let dispatchWindow;
@@ -316,6 +322,23 @@ async function operate({
       for (const key of ['sourceSha', 'applicationBuildRunId', 'toolingRunId'])
         assert.equal(report[key], scope[key], 'Preflight binding differs from approval: ' + key);
       if (scope.applicationSourceSha) assertOperatorReleaseSources(scope, report.releaseSources);
+      if (Object.hasOwn(scope, 'releasePacketDigest')) {
+        assert.equal(
+          report.installedManifestDigest,
+          scope.predecessorManifestDigest,
+          'Live predecessor differs from the packet',
+        );
+        assert.equal(
+          report.publicationManifestDigest,
+          scope.publicationManifestDigest,
+          'Live application publication differs from the packet',
+        );
+        assert.equal(
+          report.releaseSources.tooling?.publicationDigest,
+          scope.toolingPublicationDigest,
+          'Live tooling publication differs from the packet',
+        );
+      }
       await assertAdmissionClosed();
       assert.equal((await get('git/ref/heads/main')).object.sha, scope.sourceSha);
       info = await get(workflowPath);
@@ -347,6 +370,9 @@ async function operate({
       inputs: {
         build_run_id: String(scope.applicationBuildRunId),
         tooling_run_id: scope.toolingRunId === scope.applicationBuildRunId ? '' : String(scope.toolingRunId),
+        ...(Object.hasOwn(scope, 'releasePacketDigest') && {
+          approved_release_digest: qualificationReleaseDigest(scope),
+        }),
         deploy_production: 'false',
         production_preflight_only: 'false',
       },
@@ -436,20 +462,33 @@ async function operate({
   }
   assert.equal(binding.sourceSha, scope.sourceSha);
   assert.equal(binding.workflowId, intent.workflowId);
+  const closeAdmission = async () => {
+    if (!(await store.exists('ADMISSION-CLOSED.private.json'))) await setFlags(false);
+    assert.ok(
+      (await inspectAdmission(request, limits)).every((flag) => flag.value === 'false'),
+      'Admission reopened; inspect',
+    );
+  };
   let signature;
   for (;;) {
     assert.ok(now() < Date.parse(scope.cleanupDeadline), 'Observation/cleanup window expired');
     const run = await get('actions/runs/' + binding.runId);
     assert.equal(run.id, binding.runId);
     assertRun(run, intent);
+    // A terminal run is sufficient evidence for guarded closure, even if job details are unavailable.
+    const terminal = run.status === 'completed';
+    if (terminal) await closeAdmission();
     const jobs = [];
     for (let page = 1; ; page++) {
       assert.ok(page <= 10, 'Unexpected jobs inventory');
-      const value = await get(`actions/runs/${binding.runId}/jobs?per_page=100&page=${page}`);
+      const value = await get(
+        `actions/runs/${binding.runId}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`,
+      );
       jobs.push(...value.jobs);
       if (jobs.length >= value.total_count) break;
       assert.ok(value.jobs.length, 'Incomplete jobs inventory');
     }
+    if (!terminal && canCloseAdmission(run, jobs)) await closeAdmission();
     await store.update('OPERATOR-LATEST.private.json', {
       at: stamp(),
       runId: run.id,
@@ -457,33 +496,31 @@ async function operate({
       conclusion: run.conclusion,
       jobs,
     });
-    if (canCloseAdmission(run, jobs)) {
-      if (!(await store.exists('ADMISSION-CLOSED.private.json'))) {
-        const others = (await activeReleaseRuns(get)).filter((other) => other.id !== run.id);
-        assertNoOtherRun(others);
-        await setFlags(false);
-      }
-      assert.ok(
-        (await inspectAdmission(request, limits)).every((flag) => flag.value === 'false'),
-        'Admission reopened; inspect',
-      );
-    }
     const snapshot = {
       runId: run.id,
       status: run.status,
       conclusion: run.conclusion,
       admissionClosed: await store.exists('ADMISSION-CLOSED.private.json'),
+      ...(terminal &&
+        run.conclusion !== 'success' && {
+          nextAction:
+            'Stop. Verify settlement and cleanup, preserve the failed run, and review the cause before any new dispatch.',
+        }),
       jobs: jobs.map((job) => ({
         name: job.name,
         conclusion: job.conclusion,
-        step: job.steps?.find((step) => step.status === 'in_progress')?.name,
+        step: job.steps?.find((step) =>
+          job.conclusion
+            ? ['failure', 'cancelled', 'timed_out'].includes(step.conclusion)
+            : step.status === 'in_progress',
+        )?.name,
       })),
     };
     if (JSON.stringify(snapshot) !== signature) {
       progress(snapshot);
       signature = JSON.stringify(snapshot);
     }
-    if (run.status === 'completed') {
+    if (terminal) {
       const result = {
         runId: run.id,
         conclusion: run.conclusion,
@@ -494,7 +531,9 @@ async function operate({
       if (!(await store.exists('OPERATOR-COMPLETED.private.json')))
         await persist('OPERATOR-COMPLETED.private.json', result);
       else assert.deepEqual((({ at, ...rest }) => rest)(await store.read('OPERATOR-COMPLETED.private.json')), result);
-      return result;
+      // Keep the immutable completion receipt compatible with observation of
+      // earlier runs. Callers without a progress callback still see why to stop.
+      return snapshot.nextAction ? { ...result, nextAction: snapshot.nextAction, jobs: snapshot.jobs } : result;
     }
     await sleep(30000);
   }

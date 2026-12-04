@@ -3,31 +3,21 @@ import { isDeepStrictEqual } from 'node:util';
 import { autoscalerPolicy, autoscalerPolicyFromConfig, recommendExecutionReplicas } from './execution-autoscaler.mjs';
 import { executionAdmissionCapacity } from './execution-autoscaler-admission.mjs';
 import { readConcurrently } from './read-concurrently.mjs';
-import { kubernetesReadRetryReason } from './kubernetes-read-errors.mjs';
+import { observeKubernetesGet, PendingKubernetesObservation } from './kubernetes-read-errors.mjs';
 import {
   createExecutionAutoscalerIO,
   cpuQuantity,
   PendingExecutionCpuSample,
 } from './execution-autoscaler-kubernetes.mjs';
 
-class PendingHeadroomObservation extends Error {}
 class PendingHaCapacity extends Error {}
 
 export function createHeadroomRead({ kube, namespace }) {
   const metricsPath = `/apis/metrics.k8s.io/v1beta1/namespaces/${encodeURIComponent(namespace)}/pods`;
   return async (requestPath, args = ['get', '--raw', requestPath]) => {
-    let response;
-    try {
-      response = await kube(args);
-    } catch (cause) {
-      const reason = kubernetesReadRetryReason(cause, { allowNotFound: requestPath.split('?')[0] === metricsPath });
-      if (reason)
-        throw new PendingHeadroomObservation(
-          `Kubernetes headroom GET unavailable (${reason}); serving owners retained.`,
-          { cause },
-        );
-      throw cause;
-    }
+    const response = await observeKubernetesGet(() => kube(args), {
+      allowNotFound: requestPath.split('?')[0] === metricsPath,
+    });
     // A paired pool may have no inactive controller yet. Only kubectl's
     // explicit ignore-not-found read can represent that absence as empty.
     if (args.includes('--ignore-not-found') && !response.stdout.trim()) return null;
@@ -79,16 +69,20 @@ export async function waitForHaHeadroom(
     if (pending && now() >= deadline) throw pending;
     try {
       const result = await check();
-      if (now() >= deadline) throw new Error('HA headroom observation deadline exceeded; serving owners retained.');
+      if (now() >= deadline)
+        throw new Error(
+          'HA headroom observation deadline exceeded; serving owners retained.' +
+            (pending ? ' Last unmet observation: ' + pending.message : ''),
+        );
       return result;
     } catch (error) {
       if (
         !(
           error instanceof PendingHaCapacity ||
-          error instanceof PendingHeadroomObservation ||
+          error instanceof PendingKubernetesObservation ||
           error instanceof PendingExecutionCpuSample ||
           error?.cause instanceof PendingHaCapacity ||
-          error?.cause instanceof PendingHeadroomObservation ||
+          error?.cause instanceof PendingKubernetesObservation ||
           error?.cause instanceof PendingExecutionCpuSample
         ) ||
         now() >= deadline
@@ -459,7 +453,7 @@ export function createHaProxyHeadroomGuard({
           const sample = metrics.items.find((value) => value.metadata.name === pod.metadata.name);
           const age = now() - Date.parse(sample?.timestamp);
           if (!Number.isFinite(age) || age < -5000 || age > metricsMaxAgeSeconds * 1000)
-            throw new PendingHeadroomObservation('Proxy CPU sample is missing or stale.');
+            throw new PendingKubernetesObservation('Proxy CPU sample is missing or stale.');
           let requestCpu = 0,
             usageCpu = 0;
           for (const container of pod.spec.containers) {

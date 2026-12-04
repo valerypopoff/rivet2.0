@@ -192,6 +192,7 @@ test('dispatch rejects mixed modes and non-main use before invoking any external
     { REUSE_DEPLOY_PRODUCTION: 'false' },
     { REUSE_BUILD_RUN_ID: '12' },
     { REUSE_TOOLING_RUN_ID: '12' },
+    { RIVET_APPROVED_RELEASE_DIGEST: digest },
     { REUSE_SIZING_REQUESTS: '{}' },
     { QUALIFIED_PUBLICATION_RUN_ID: '123;echo' },
     { RECOVERED_OPERATION_URI: 'gs://private-evidence/a.json#1' },

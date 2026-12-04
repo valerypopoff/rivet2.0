@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,6 +19,8 @@ import {
   HA_COOPERATIVE_AUTOSCALING_CHECKS,
 } from './lib/ha-release-evidence.mjs';
 import { autoscalerPolicy, autoscalerPolicyDigest } from './lib/execution-autoscaler.mjs';
+import { applicationInputDigest, toolingPublicationIdentity } from './lib/release-tooling.mjs';
+import { qualificationReleaseDigest } from './lib/qualification-release-binding.mjs';
 import {
   assertRuntimeQualificationBuild,
   prepareRuntimeQualification,
@@ -36,31 +40,33 @@ const images = (prefix) =>
       { repository: `example.test/${prefix}/${role}`, digest: 'sha256:' + String(i + 1).repeat(64) },
     ]),
   );
-const create = (source, prefix, predecessorRelease = null) =>
+const create = (source, prefix, predecessorRelease = null, candidateEvidence = evidence) =>
   createStudioServerReleaseManifest({
     rootDir,
     source: { repository, ref: 'refs/heads/main', sha: source },
     images: images(prefix),
-    candidateEvidence: evidence,
+    candidateEvidence,
     predecessorRelease,
   });
-function fixture() {
+function fixture(sha = sourceSha, runAttempt = build.runAttempt) {
+  const selected = { ...build, runAttempt };
+  const selectedEvidence = { ...evidence, ...selected };
   const prior = promoteStudioServerReleaseManifest(create('b'.repeat(40), 'prior'), { promotionEvidence: evidence });
-  const candidate = create(sourceSha, 'next', prior);
+  const candidate = create(sha, 'next', prior, selectedEvidence);
   const ha = {
     protocol: 3,
     mode: 'bootstrap',
-    candidateSourceSha: sourceSha,
+    candidateSourceSha: sha,
     candidateImages: candidate.images,
     chartDigest: candidate.chart.contentDigest,
     requestSamples: 100,
     failedRequests: 0,
     checks: [...HA_REQUIRED_CHECKS],
-    browserContract: { protocol: 2, baseline: { sourceSha, image: candidate.images.web } },
+    browserContract: { protocol: 2, baseline: { sourceSha: sha, image: candidate.images.web } },
   };
   const promoted = promoteStudioServerReleaseManifest(
     { ...candidate, evidence: { ...candidate.evidence, ha } },
-    { promotionEvidence: evidence },
+    { promotionEvidence: selectedEvidence },
   );
   const common = {
     protocol: 1,
@@ -78,15 +84,15 @@ function fixture() {
   const policy = autoscalerPolicy({ maxReplicas: 7 });
   return {
     repository,
-    sourceSha,
-    build,
+    sourceSha: sha,
+    build: selected,
     candidate,
     promoted,
     control: {
       ...common,
       evidence: {
         protocol: 1,
-        candidateSourceSha: sourceSha,
+        candidateSourceSha: sha,
         candidateImages: candidate.images,
         chartDigest: candidate.chart.contentDigest,
         requestSamples: 250,
@@ -103,7 +109,7 @@ function fixture() {
       evidence: {
         protocol: 1,
         provider: 'gke',
-        candidateSourceSha: sourceSha,
+        candidateSourceSha: sha,
         candidateImages: candidate.images,
         chartDigest: candidate.chart.contentDigest,
         policyDigest: autoscalerPolicyDigest(policy),
@@ -415,8 +421,7 @@ test('provider publication cannot turn a legacy startup-only schema check into r
 
 test('an incompatible predecessor requires the maintenance route', () => {
   const f = fixture();
-  for (const manifest of [f.candidate, f.promoted])
-    manifest.lineage.predecessor.managedWorkflowSchemaVersion = 22;
+  for (const manifest of [f.candidate, f.promoted]) manifest.lineage.predecessor.managedWorkflowSchemaVersion = 22;
   assert.throws(() => prepareRuntimeQualification(f), /requires a maintenance cutover/);
 });
 
@@ -502,6 +507,132 @@ test('changed build artifacts, source, operation, evidence identities and policy
     mutate(f);
     assert.throws(() => prepareRuntimeQualification(f));
   }
+});
+
+test('both hosted CLIs reject a later successful embedded build attempt before producing outputs', async (t) => {
+  const artifacts = path.join(rootDir, 'artifacts');
+  await fs.mkdir(artifacts, { recursive: true });
+  const checkout = await fs.mkdtemp(path.join(artifacts, 'approval-cli-'));
+  t.after(() => fs.rm(checkout, { recursive: true, force: true }));
+  const deploy = path.join(checkout, 'deploy/studio-server');
+  await fs.cp(path.join(rootDir, 'deploy/studio-server/helm'), path.join(deploy, 'helm'), { recursive: true });
+  // Copy the entry points so their fixed artifact paths cannot resolve to a real operator packet.
+  const scripts = path.join(deploy, 'scripts'),
+    shipped = path.join(rootDir, 'deploy/studio-server/scripts');
+  await fs.mkdir(scripts);
+  await fs.symlink(path.join(shipped, 'lib'), path.join(scripts, 'lib'), 'junction');
+  for (const name of [
+    'execute-runtime-qualification.mjs',
+    'prepare-runtime-qualification.mjs',
+    'release-manifest-oci.mjs',
+    'kubernetes-managed-release-gate.mjs',
+  ])
+    await fs.copyFile(path.join(shipped, name), path.join(scripts, name));
+  await fs.writeFile(path.join(checkout, '.gitignore'), '/artifacts/\n/deploy/studio-server/scripts\n');
+  const git = (...args) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        'core.autocrlf=false',
+        ...args,
+      ],
+      {
+        cwd: checkout,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      },
+    ).trim();
+  git('init');
+  git('add', '--all');
+  git('commit', '-m', 'synthetic chart');
+  const sha = git('rev-parse', 'HEAD');
+  const packet = 'artifacts/automated-runtime-qualification';
+  const published = 'artifacts/runtime-qualification-publication';
+  const put = async (file, value) => {
+    const target = path.join(checkout, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, JSON.stringify(value));
+  };
+  const output = path.join(checkout, 'artifacts/github-output');
+  const inputs = applicationInputDigest(checkout, sha);
+  const prepare = async (f) => {
+    const run = { id: Number(build.runId), head_sha: sha, run_attempt: f.build.runAttempt };
+    const publication = { protocol: 1, sourceSha: sha, ...f.build };
+    for (const dir of [packet, published]) {
+      await put(dir + '/build-run.json', run);
+      await put(dir + '/build-identity.json', f.build);
+      await put(dir + '/candidate/candidate-release-manifest.json', f.candidate);
+      await put(dir + '/original/promoted-release-manifest.json', f.promoted);
+    }
+    await put('artifacts/qualification-image-publication/publication.json', publication);
+    await put(published + '/tooling/publication.json', publication);
+    return toolingPublicationIdentity(publication, run, inputs);
+  };
+  const approved = fixture(sha);
+  const original = await prepare(approved);
+  const digest = qualificationReleaseDigest({
+    sourceSha: sha,
+    applicationSourceSha: sha,
+    applicationBuildRunId: Number(build.runId),
+    applicationBuildRunAttempt: build.runAttempt,
+    toolingRunId: Number(build.runId),
+    toolingRunAttempt: build.runAttempt,
+    predecessorManifestDigest: approved.candidate.lineage.predecessor.manifestDigest,
+    publicationManifestDigest: getStudioServerReleaseManifestDigest(approved.promoted, { requirePromoted: true }),
+    applicationInputsDigest: inputs,
+    toolingPublicationDigest: original.publicationDigest,
+  });
+  const cli = (script, mode, f) =>
+    spawnSync(process.execPath, [path.join(scripts, script), mode], {
+      cwd: checkout,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: {
+        ...process.env,
+        GITHUB_REF: 'refs/heads/main',
+        GITHUB_SHA: sha,
+        GITHUB_REPOSITORY: repository,
+        GITHUB_RUN_ID: '456',
+        GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_OUTPUT: output,
+        BUILD_RUN_ID: build.runId,
+        TOOLING_RUN_ID: '',
+        RIVET_QUALIFICATION_PACKET: packet,
+        RIVET_APPROVED_RELEASE_DIGEST: digest,
+        RUNTIME_QUALIFICATION_ARTIFACT: 'false',
+        RUNTIME_CONTROL_DECLARATION: JSON.stringify(f.control),
+        RUNTIME_AUTOSCALING_DECLARATION: JSON.stringify(f.autoscaling),
+      },
+    });
+  for (const f of [fixture(sha, 2), approved]) {
+    await prepare(f);
+    for (const [script, mode] of [
+      ['execute-runtime-qualification.mjs', 'validate-tooling'],
+      ['prepare-runtime-qualification.mjs', 'prepare'],
+    ]) {
+      const result = cli(script, mode, f);
+      assert.equal(result.status, f === approved ? 0 : 1, result.error?.message ?? result.stderr);
+      if (f !== approved) assert.match(result.stderr, /differ from the approved staging inputs/);
+    }
+    if (f !== approved) {
+      for (const file of [
+        packet + '/tooling-identity.json',
+        published + '/qualified-candidate.json',
+        published + '/provider-declarations.json',
+        published + '/publication-plan.json',
+        'artifacts/github-output',
+      ])
+        await assert.rejects(fs.stat(path.join(checkout, file)), { code: 'ENOENT' });
+    }
+  }
+  assert.match(await fs.readFile(output, 'utf8'), /^promotion_base_reference=/m);
 });
 
 test('invalid publication input does not echo declaration values into CI logs', () => {

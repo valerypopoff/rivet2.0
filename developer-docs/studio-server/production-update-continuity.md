@@ -167,6 +167,30 @@ the full fresh inventory, routing, image, incarnation, CPU and admission-capacit
 proof must still pass before any withdrawal. The existing five-minute observation
 limit, physical pool bound and failure behavior remain unchanged.
 
+A candidate readiness timeout includes its last unmet condition in the existing
+private provider phase error log. The observation records the UTC time, candidate
+StatefulSet UID, generation and observed generation, and requested and Ready
+replica counts. Missing counters are null. For a Pod condition it identifies the
+Pod and whether it was absent, terminating, unready, unrouted, or lacked a
+confirmed revision. A pending paired CPU sample retains the sampler's reason;
+insufficient headroom includes the required replica count. Use the observation
+time to correlate existing autoscaler and Kubernetes events. The timeout uses
+reads already made by the guard and neither samples again nor writes on each poll.
+During initial readiness, a missing or lagging observed generation defers the Pod
+and routing reads until the StatefulSet controller has observed the target
+generation. The final verification still checks the serving floor on each observation.
+The confirmation GET after Pod checks must identify a live candidate with the
+same release owner and update strategy. A terminating controller cannot prove
+readiness even while its Pods still serve. During read-only transition waits,
+a classified transient controller, Pod or candidate EndpointSlice GET (such as a 429)
+can be reobserved within the original deadline. Access denial, malformed responses,
+identity loss and write errors still stop the transition.
+A successful observation that returns too late still fails and retains any
+preceding unmet condition in the private timeout diagnostic.
+Polling sleeps within the remaining transition deadline.
+Identity changes, stale OnDelete Pods, and loss of the serving floor still fail
+immediately with their original errors.
+
 Hosted attempt `47275287428` failed its candidate-readiness observation; the
 predecessor execution owners were retained and production was not deployed.
 Its failed settlement also overlapped a candidate's supervisor startup/readiness

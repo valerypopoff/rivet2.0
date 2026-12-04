@@ -30,31 +30,51 @@ export async function settleRetainedStaging(state, owner, wait) {
   return [];
 }
 
+// A Pod keeps its UID across container restarts. Bind the gauge to the running
+// container before and after the exec. Drained owners need not be Ready.
+function retainedWorkContainer(pod) {
+  if (pod.metadata.deletionTimestamp || pod.status?.phase !== 'Running') return null;
+  const name = pod.metadata.labels['app.kubernetes.io/component'] === 'backend' ? 'backend' : 'api';
+  const container = pod.spec.containers.find((item) => item.name === name);
+  assert.ok(container, 'Retained work container is missing');
+  const profile = container.env?.find((item) => item.name === 'RIVET_API_PROFILE');
+  // Split control does not own published executions. It still participates in membership checks.
+  if (name === 'backend' && profile?.value === 'control' && !profile.valueFrom) return { name, id: null };
+  const status = pod.status.containerStatuses?.find((item) => item.name === name);
+  if (
+    !status?.state?.running ||
+    typeof status.containerID !== 'string' ||
+    !status.containerID.trim() ||
+    status.started === false ||
+    (container.startupProbe && status.started !== true)
+  )
+    return null;
+  return { name, id: status.containerID };
+}
+
 /** Read-only accepted-work proof, also used by explicit cleanup-only recovery. */
 export async function waitForRetainedAcceptedWork(state, wait) {
   const { record } = await state.read(),
     ns = encodeURIComponent(record.namespace);
   if (record.fixtureFolder && !['idle', 'quarantined'].includes(record.retainedCleanup?.phase))
     await wait('retained staging accepted work completion', async () => {
-      const list = async () =>
-        state.api.json(
-          'GET',
-          `/api/v1/namespaces/${ns}/pods?labelSelector=${encodeURIComponent(`app.kubernetes.io/instance=${record.release}`)}`,
+      const selector = encodeURIComponent(`app.kubernetes.io/instance=${record.release}`);
+      const inventory = async (group, kind) => {
+        const list = await state.api.json('GET', `/${group}/namespaces/${ns}/${kind}?labelSelector=${selector}`);
+        assert.ok(Array.isArray(list?.items) && !list.metadata?.continue, `Retained ${kind} inventory is incomplete`);
+        return list.items;
+      };
+      const listOwners = async () =>
+        (await inventory('api/v1', 'pods')).filter((pod) =>
+          ['backend', 'execution'].includes(pod.metadata.labels?.['app.kubernetes.io/component']),
         );
-      const pods = (await list()).items.filter((pod) =>
-        ['backend', 'execution'].includes(pod.metadata.labels?.['app.kubernetes.io/component']),
-      );
+      const pods = await listOwners();
       if (!pods.length) return false;
       const controllers = (
-        await Promise.all(
-          ['statefulsets', 'deployments'].map((kind) =>
-            state.api.json(
-              'GET',
-              `/apis/apps/v1/namespaces/${ns}/${kind}?labelSelector=${encodeURIComponent(`app.kubernetes.io/instance=${record.release}`)}`,
-            ),
-          ),
-        )
-      ).flatMap((item) => item.items);
+        await Promise.all(['statefulsets', 'deployments'].map((kind) => inventory('apis/apps/v1', kind)))
+      ).flat();
+      const owners = new Map();
+      let sampledOwner = false;
       for (const pod of pods) {
         assert.ok(
           pod.metadata.ownerReferences?.some(
@@ -66,28 +86,18 @@ export async function waitForRetainedAcceptedWork(state, wait) {
           ),
           'Retained work owner is foreign',
         );
-        if (pod.metadata.deletionTimestamp || pod.status.phase !== 'Running') return false;
-        const containerName = pod.metadata.labels['app.kubernetes.io/component'] === 'backend' ? 'backend' : 'api';
-        const container = pod.spec.containers.find((item) => item.name === containerName);
-        assert.ok(container, 'Retained work container is missing');
-        const profile = container.env?.find((item) => item.name === 'RIVET_API_PROFILE');
-        // A split control backend never initializes published-execution admission
-        // or its gauge. Combined backends and every execution worker still must
-        // report an explicit zero; a missing metric is not evidence of no work.
-        if (containerName === 'backend' && profile?.value === 'control' && !profile.valueFrom) continue;
-        // Running includes API startup. Withdrawn owners may be unready after
-        // startup, so wait for started rather than requiring Ready for draining.
-        if (
-          container.startupProbe &&
-          pod.status.containerStatuses?.find((item) => item.name === containerName)?.started !== true
-        )
-          return false;
+        const container = retainedWorkContainer(pod);
+        if (!container) return false;
+        const uid = pod.metadata.uid;
+        assert.ok(typeof uid === 'string' && uid && !owners.has(uid), 'Retained work owner UID is missing or repeated');
+        owners.set(uid, container.id);
+        if (container.id === null) continue;
         let metrics;
         try {
           metrics = await state.api.exec(
             `/api/v1/namespaces/${ns}/pods/${encodeURIComponent(pod.metadata.name)}/exec`,
             executionSampleCommand(8080),
-            { container: containerName },
+            { container: container.name },
           );
         } catch (error) {
           // The supervisor's livez startup probe can pass before the API's
@@ -99,7 +109,7 @@ export async function waitForRetainedAcceptedWork(state, wait) {
             pod.status.conditions?.some((condition) => condition.type === 'Ready' && condition.status === 'True')
           )
             throw error;
-          const current = (await list()).items.find((item) => item.metadata.name === pod.metadata.name);
+          const current = (await listOwners()).find((item) => item.metadata.name === pod.metadata.name);
           assert.equal(current?.metadata.uid, pod.metadata.uid, 'Retained work owner changed during metrics read');
           assert.ok(!current.metadata.deletionTimestamp, 'Retained work owner is being removed');
           return false;
@@ -111,14 +121,15 @@ export async function waitForRetainedAcceptedWork(state, wait) {
         const active = Number(samples[0].trim().split(/\s+/).at(-1));
         assert.ok(Number.isFinite(active) && active >= 0);
         if (active > 0) return false;
+        sampledOwner = true;
       }
-      const after = (await list()).items.filter((pod) =>
-        ['backend', 'execution'].includes(pod.metadata.labels?.['app.kubernetes.io/component']),
-      );
-      return (
-        JSON.stringify(pods.map((pod) => pod.metadata.uid).sort()) ===
-        JSON.stringify(after.map((pod) => pod.metadata.uid).sort())
-      );
+      if (!sampledOwner) return false;
+      for (const pod of await listOwners()) {
+        const container = retainedWorkContainer(pod);
+        if (!container || owners.get(pod.metadata.uid) !== container.id) return false;
+        owners.delete(pod.metadata.uid);
+      }
+      return owners.size === 0;
     });
 }
 

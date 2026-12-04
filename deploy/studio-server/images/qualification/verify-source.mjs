@@ -9,13 +9,13 @@ import { execFileSync } from 'node:child_process';
 export const actorExcludedSource = 'packages/app/src-tauri';
 export const actorSparsePatterns = ['/*', `!/${actorExcludedSource}/`];
 
-export async function verifyActorSource(root, sha) {
+export async function verifyActorSource(root, sha, exec = execFileSync) {
   assert.match(sha, /^[a-f0-9]{40}$/);
   // Source admission is not a user's status display. Never execute a configured
   // filesystem-monitor hook, inspect a locally substituted commit, or let
   // status preferences hide extra source files.
   const git = (...args) =>
-    execFileSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', ...args], {
+    exec('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', ...args], {
       cwd: root,
       encoding: 'utf8',
       stdio: 'pipe',
