@@ -314,6 +314,38 @@ test('one route dispatch tolerates a Gateway status update during qualification 
   }
 });
 
+test('the proxy HPA freeze uses the post-checkpoint version only when the captured owner and config still match', async () => {
+  for (const change of ['status', 'configuration', 'ownership']) {
+    const f = fixture();
+    const checkpoint = f.operation.checkpoint.bind(f.operation);
+    let updated = false;
+    f.operation.checkpoint = async (patch) => {
+      await checkpoint(patch);
+      if (updated || !patch.proxyContinuity.hpaFreezeIntent) return;
+      updated = true;
+      const hpa = f.live.get('HorizontalPodAutoscaler/rivet-proxy');
+      hpa.metadata.resourceVersion = '2';
+      hpa.metadata.managedFields = [{ manager: 'autoscaler', subresource: 'status' }];
+      hpa.status = { currentReplicas: 2 };
+      if (change === 'configuration') hpa.spec.maxReplicas++;
+      if (change === 'ownership') hpa.metadata.ownerReferences = [{ uid: 'another-owner' }];
+    };
+    const pending = f.transition().prepare(f.operation);
+    if (change === 'status') {
+      await pending;
+      assert.equal(f.operation.record.proxyContinuity.phase, 'bridge-serving');
+      assert.equal(
+        f.events.filter(([action, kind]) => action === 'patch' && kind === 'HorizontalPodAutoscaler').length,
+        1,
+      );
+    } else {
+      await assert.rejects(pending, /Proxy HPA changed/);
+      assert.ok(!f.events.some(([action]) => action === 'patch' || action === 'create'));
+    }
+    assert.ok(updated);
+  }
+});
+
 for (const target of ['bridge', 'normal']) {
   test(`loss of ${target} capacity during the qualification checkpoint leaves the serving route untouched`, async () => {
     const f = fixture(),

@@ -37,9 +37,9 @@ const identity = (r) => {
   return { kind: r.kind, name: r.metadata.name, namespace: r.metadata.namespace, uid: r.metadata.uid };
 };
 const annotations = (r) => r.metadata.annotations ?? {};
-// A Gateway controller can publish new status while qualification requests are
-// being accepted. Only status and its API bookkeeping may change before CAS.
-function routeWriteBasis(resource) {
+// Controllers can publish status while an intent is being checkpointed.
+// Only status and its API bookkeeping may change before a guarded patch.
+function writeBasis(resource) {
   const copy = clone(resource);
   delete copy.status;
   delete copy.metadata.resourceVersion;
@@ -453,7 +453,7 @@ export function createProxyContinuityTransition({
         );
         patchSource = await io.read(identity(original));
         assert.ok(
-          equal(routeWriteBasis(current), routeWriteBasis(patchSource)),
+          equal(writeBasis(current), writeBasis(patchSource)),
           'Route changed during qualification; serving route retained',
         );
         operation.assertLease();
@@ -628,11 +628,11 @@ export function createProxyContinuityTransition({
       const initial = stateOf(operation);
       if (initial.hpa && !initial.hpaFreezeIntent) {
         await check(operation);
-        const current = await io.read(identity(initial.hpa)),
-          frozen = frozenHpaSpec(initial);
         await save(operation, { hpaFreezeIntent: true });
+        const current = await io.read(identity(initial.hpa));
+        assert.ok(equal(writeBasis(initial.hpa), writeBasis(current)), 'Proxy HPA changed before freeze');
         operation.assertLease();
-        await io.patch(current, frozen, annotations(current));
+        await io.patch(current, frozenHpaSpec(initial), annotations(current));
       }
       await check(operation);
       if (['complete', 'normal-serving', 'cleanup'].includes(stateOf(operation).phase)) return;

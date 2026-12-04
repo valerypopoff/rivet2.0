@@ -406,6 +406,11 @@ change templates:
    Refuse plaintext proxy credentials in journaled templates. Pause the existing
    proxy HPA's scale-down policy using UID/resourceVersion tests and temporarily
    raise its minimum to the approved maximum (four). Wait for that normal capacity.
+   The operator records its freeze intent, then rereads the HPA immediately before
+   patching it. A status update during the checkpoint is harmless. A changed
+   spec, owner, or other non-status metadata stops the handoff. The patch still
+   tests the exact version from the final read. A rejected or unacknowledged
+   write is never blindly replayed.
 2. Create a distinct four-proxy bridge at the same approved HPA ceiling, Service, backend policy, health policy,
    narrow probe route and PDB. Rebind peer placement selectors to bridge labels.
    Keep the captured installation settings but use the exact candidate proxy
