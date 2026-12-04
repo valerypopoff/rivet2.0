@@ -18,6 +18,7 @@ import { createDeploymentSafety } from '../lib/deployment-safety.mjs';
 import { releaseOperationJournalName } from '../lib/release-operation-journal.mjs';
 import { getStudioServerReleaseManifestDigest } from '../lib/studio-server-release-manifest.mjs';
 import { waitForGkeFrontendAvailability } from '../lib/ha-gke-availability.mjs';
+import { bootstrapProxyNeg } from '../lib/gke-proxy-health.mjs';
 import { resolveHelmBinOrThrow } from '../lib/k8s-tools.mjs';
 import { inspectStagingPrerequisites } from '../lib/reusable-staging-prerequisites.mjs';
 import { applyOverlapQualificationProfile } from '../lib/qualification-overlap-profile.mjs';
@@ -1065,7 +1066,9 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         'meta.helm.sh/release-namespace': this.config.namespace,
       },
     };
-    await this.kube(['create', '-f', '-'], { input: JSON.stringify(service) });
+    const created = JSON.parse((await this.kube(['create', '-f', '-', '-o', 'json'], { input: JSON.stringify(service) })).stdout);
+    const identity = { uid: created.metadata.uid, region: this.settings.region };
+    assert.ok(identity.uid);
     const metadata = { name: 'qualification', namespace: this.config.namespace };
     if (this.operation.requestContinuityProfile)
       await this.kube(['create', '-f', '-'], {
@@ -1119,10 +1122,11 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         },
       }),
     });
-    await until('GKE Service NEG discovery before proxy admission', async () => {
+    // A quiet cluster may have workers in only one zone. The real, hard-spread
+    // application Pods create demand for the second zone once Helm installs them.
+    return until('GKE Service NEG discovery before proxy admission', async () => {
       const current = JSON.parse((await this.kube(['get', 'service', serviceName, '-o', 'json'])).stdout);
-      const status = JSON.parse(current.metadata.annotations?.['cloud.google.com/neg-status'] ?? '{}');
-      return status.zones?.length >= 2 && Object.keys(status.network_endpoint_groups ?? {}).length > 0;
+      return bootstrapProxyNeg(current, identity, 1);
     });
   }
   async loadWorkflowKey({ webAppSession = false, waitForRoute = false } = {}) {
@@ -1220,8 +1224,8 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
       observeBackend: createComputeBackendObserver(continuity.network, { accessToken: this.accessToken }),
     }).inspect({ timeoutMs });
   }
-  async readyPublic() {
-    await waitForGkeFrontendAvailability(this);
+  async readyPublic(bootstrapNeg) {
+    await waitForGkeFrontendAvailability(this, [], bootstrapNeg);
     // Healthy load-balancer backends can precede public hostname routing.
     await this.loadWorkflowKey({ waitForRoute: true });
     await this.waitForDeveloperRoute(this.config.baseUrl);

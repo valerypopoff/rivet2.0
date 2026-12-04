@@ -1859,10 +1859,21 @@ HTTPS through the fixed Gateway; port forwarding cannot become provider evidence
 Positive NEG health, working UI-gate and workflow Bearer authentication, and the
 exact predecessor's seven ready owners precede the one-time synthetic seed.
 Bootstrap first creates the exact chart proxy Service with fresh-namespace Helm
-ownership, then its HTTPRoute/health policy, and waits for two-zone NEG discovery
-**before** installing proxy Pods. Otherwise those Pods may miss GKE's injected
-readiness gate. Helm adopts that Service without replacing it. This bootstrap
-ordering never weakens the later positive load-balancer-health check.
+ownership, then its HTTPRoute and health policy. Once GKE advertises the Service's
+port-80 NEG in one staging zone, Helm adopts that Service and installs the
+application. Waiting for this registration before creating proxy Pods lets GKE
+inject their readiness gates. By default, [GKE creates standalone NEGs in zones
+that already have cluster nodes](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg).
+Waiting for two zones at this point could stall a quiet cluster, since the
+hard-spread execution Pods that need a second zone would not yet exist.
+
+Before public sign-in or synthetic writes, the existing frontend readiness check
+requires the **same Service UID and NEG** in at least two distinct zones of the
+staging region, as well as fresh positive health for the actual proxy endpoints.
+The two advertised zones do not imply two serving proxies when the configured
+compact floor is one. Bootstrap uses the ordinary application workloads and the
+existing frontend deadline. It provisions no placeholder Pods and adds no
+separate wait or quota allowance.
 
 Fixture setup and proxy-handoff preflight share the same Deployment-availability
 and regional endpoint-health checks in `lib/gke-proxy-health.mjs`. Pod `Ready`

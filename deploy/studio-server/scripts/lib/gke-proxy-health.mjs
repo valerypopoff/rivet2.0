@@ -3,6 +3,25 @@ import { isIP } from 'node:net';
 
 const condition = 'cloud.google.com/load-balancer-neg-ready';
 export class ProxyPoolNotReady extends Error {}
+export class BootstrapProxyNegChanged extends Error {}
+
+// Registration is the admission prerequisite for GKE to inject Pod readiness
+// gates. It does not establish the health or placement of any serving Pod.
+export function bootstrapProxyNeg(service, { uid, region, name }, minimumZones) {
+  assert.ok(uid && region, 'Missing bootstrap proxy identity');
+  if (service.metadata.uid !== uid || service.metadata.deletionTimestamp)
+    throw new BootstrapProxyNegChanged('Bootstrap proxy Service identity changed');
+  const status = JSON.parse(service.metadata.annotations?.['cloud.google.com/neg-status'] ?? '{}');
+  const groups = status.network_endpoint_groups ?? {};
+  if (!Object.keys(groups).length) return;
+  assert.deepEqual(Object.keys(groups), ['80'], 'Unexpected bootstrap proxy NEG port');
+  assert.match(groups['80'], /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+  if (name && groups['80'] !== name) throw new BootstrapProxyNegChanged('Bootstrap proxy NEG changed');
+  const zones = status.zones ?? [];
+  assert.ok(Array.isArray(zones) && zones.every(z => typeof z === 'string' && z.slice(0, -2) === region && /-[a-z]$/.test(z)),
+    'Bootstrap proxy NEG advertised a zone outside the staging region');
+  if (new Set(zones).size >= minimumZones) return { uid, region, name: groups['80'] };
+}
 
 /** Pod Ready precedes Deployment Available when minReadySeconds is positive. */
 export function assertGkeProxyDeploymentAvailable(deployment, minimum = 2) {

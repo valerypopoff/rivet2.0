@@ -662,17 +662,24 @@ for (const [bootstrap, profiled] of [
       record.retainedApplication.bootstrap = bootstrap;
       record.workers.push({ id: 'prepare-worker', phase: 'prepare', closed: false });
     });
+    const neg = { uid: 'proxy-service', region: 'europe-central2', name: 'proxy-neg' };
     const reached = Error('Fixture preparation reached'),
       calls = [];
     const gate = {
       config: {},
       values: () => ({}),
+      createPublicRoute: async () => neg,
+      readyPublic: async (binding) => {
+        assert.equal(binding, bootstrap ? neg : undefined);
+        calls.push('readyPublic');
+      },
       predecessorChart: async (manifest) => {
         assert.equal(manifest, gate.currentManifest);
         calls.push('predecessorChart');
         return '/fixture/predecessor-chart';
       },
       prepareRetainedFixture: async () => {
+        assert.ok(calls.includes('readyPublic'));
         throw reached;
       },
     };
@@ -680,12 +687,10 @@ for (const [bootstrap, profiled] of [
       'verifySharedPrerequisites',
       'verifyAdmission',
       'installDependencies',
-      'createPublicRoute',
       'apply',
       'retainedSecrets',
       'verifyRetainedInstallation',
       'prepareRetainedExecutionProfile',
-      'readyPublic',
     ])
       gate[method] = async () => {
         calls.push(method);

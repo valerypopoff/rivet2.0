@@ -1260,11 +1260,12 @@ test('concrete provider Helm render retains installed production timing, real ma
   const web = structuredClone(proxies[0]);
   web.metadata.uid = 'web-0';
   web.metadata.labels['app.kubernetes.io/component'] = 'web';
+  const zones = ['a', 'b'].map((suffix) => gate.settings.region + '-' + suffix);
   const nodes = proxies.map((p, i) => ({
     metadata: {
       name: p.spec.nodeName,
       uid: `node-uid-${i}`,
-      labels: { 'kubernetes.io/hostname': p.spec.nodeName, 'topology.kubernetes.io/zone': `zone-${i}` },
+      labels: { 'kubernetes.io/hostname': p.spec.nodeName, 'topology.kubernetes.io/zone': zones[i] },
     },
   }));
   const service = {
@@ -1273,7 +1274,7 @@ test('concrete provider Helm render retains installed production timing, real ma
       namespace: gate.config.namespace,
       annotations: {
         'cloud.google.com/neg-status': JSON.stringify({
-          zones: ['zone-0', 'zone-1'],
+          zones,
           network_endpoint_groups: { 80: 'proxy-neg' },
         }),
       },
@@ -1286,8 +1287,8 @@ test('concrete provider Helm render retains installed production timing, real ma
       args.includes('deployment')
         ? {
             metadata: { name: `${gate.config.release}-proxy`, generation: 1 },
-            spec: { replicas: 2, minReadySeconds: 120 },
-            status: { observedGeneration: 1, updatedReplicas: 2, availableReplicas: 2 },
+            spec: { replicas: proxies.length, minReadySeconds: 120 },
+            status: { observedGeneration: 1, updatedReplicas: proxies.length, availableReplicas: proxies.length },
           }
         : args.includes('service')
           ? service
@@ -1297,7 +1298,7 @@ test('concrete provider Helm render retains installed production timing, real ma
   gate.observeProxyBackend = async (current) => {
     assert.equal(current.metadata.uid, service.metadata.uid);
     return {
-      healthy: true,
+      healthy: proxies.length >= 2,
       serviceUid: service.metadata.uid,
       backendService: 'regional',
       backendServiceId: '123',
@@ -1305,7 +1306,7 @@ test('concrete provider Helm render retains installed production timing, real ma
       healthyEndpoints: proxies.map((p, i) => ({
         ipAddress: p.status.podIP,
         port: 8080,
-        zone: `zone-${i}`,
+        zone: zones[i],
         neg: 'proxy-neg',
       })),
     };
@@ -1322,23 +1323,55 @@ test('concrete provider Helm render retains installed production timing, real ma
   gate.kube = async (args, options) => {
     if (args[0] === 'create') {
       edgeWrites.push(JSON.parse(options.input));
+      if (edgeWrites.at(-1).kind === 'Service') {
+        assert.ok(args.includes('json'));
+        return { stdout: JSON.stringify({ metadata: { uid: 'proxy-service' } }) };
+      }
       return { stdout: '' };
     }
     assert.deepEqual(args.slice(0, 2), ['get', 'service']);
     return {
       stdout: JSON.stringify({
         metadata: {
+          uid: 'proxy-service',
           annotations: {
             'cloud.google.com/neg-status': JSON.stringify({
-              zones: ['zone-a', 'zone-b'],
-              network_endpoint_groups: { 80: 'new-neg' },
+              zones: [zones[0]],
+              network_endpoint_groups: { 80: 'proxy-neg' },
             }),
           },
         },
       }),
     };
   };
-  await gate.createPublicRoute();
+  const binding = await gate.createPublicRoute();
+  assert.deepEqual(binding, { uid: 'proxy-service', name: 'proxy-neg', region: gate.settings.region });
+  // Even a one-proxy compact floor must discover the same NEG in two zones
+  // before sending public auth. Do this in the existing frontend deadline.
+  const annotation = 'cloud.google.com/neg-status';
+  const setNeg = (zones, groups = { 80: 'proxy-neg' }) => {
+    service.metadata.annotations[annotation] = JSON.stringify({ zones, network_endpoint_groups: groups });
+  };
+  const reached = Error('Public sign-in reached');
+  gate.loadWorkflowKey = async () => { throw reached; };
+  proxies.pop();
+  proxies[0].spec.topologySpreadConstraints[0].minDomains = 1;
+  web.spec.topologySpreadConstraints[0].minDomains = 1;
+  gate.providerValues.autoscaling.proxy.minReplicas = 1;
+  gate.providerValues.replicaCount.proxy = 1;
+  gate.config.deploymentTimeoutSeconds = 0.02;
+  for (const [mutate, reason] of [
+    [() => setNeg([zones[0], zones[0]]), /two staging zones/],
+    [() => setNeg([zones[0], 'another-region-a']), /outside the staging region/],
+    [() => setNeg(zones, { 443: 'proxy-neg' }), /NEG port/],
+    [() => setNeg(zones, { 80: 'other-neg' }), /NEG changed/],
+    [() => { setNeg(zones); service.metadata.uid = 'recreated'; }, /Service identity changed/],
+  ]) {
+    mutate();
+    await assert.rejects(gate.readyPublic(binding), reason);
+  }
+  service.metadata.uid = binding.uid;
+  await assert.rejects(gate.readyPublic(binding), (error) => error === reached);
   assert.deepEqual(
     edgeWrites.map((r) => r.kind),
     ['Service', 'HTTPRoute', 'HealthCheckPolicy'],
