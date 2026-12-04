@@ -14,11 +14,17 @@ function fixture({ timeoutMs = 5000, read = () => {} } = {}) {
       labels: { 'app.kubernetes.io/instance': 'rivet' },
     },
     spec: { replicas: 3, updateStrategy: { type: 'OnDelete' } },
-    status: { observedGeneration: 2, updateRevision: 'revision' },
+    status: { observedGeneration: 2, updateRevision: 'revision', readyReplicas: 3 },
   };
   const pending = new Set(),
     unrouted = new Set(),
     calls = [];
+  const plan = {
+    protocol: 1,
+    maxReplicas: 14,
+    previous: { name: 'execution', uid: 'previous', replicas: 2 },
+    candidate: { name: 'execution-next' },
+  };
   let verified = 0,
     candidateReads = 0;
   const operation = {
@@ -35,14 +41,23 @@ function fixture({ timeoutMs = 5000, read = () => {} } = {}) {
     },
   };
   const pool = createExecutionPoolKubernetes({
-    plan: { previous: { name: 'execution', uid: 'previous', replicas: 2 }, candidate: { name: 'execution-next' } },
-    config: { policy: { maxReplicas: 7 } },
+    plan,
+    config: {
+      release: 'rivet',
+      namespace: 'fixture',
+      workload: 'execution-next',
+      service: 'execution',
+      image,
+      poolWorkloads: ['execution', 'execution-next'],
+      policy: { maxReplicas: 7 },
+    },
     release: 'rivet',
     namespace: 'fixture',
     timeoutMs,
     kube: async (args) => {
       calls.push(args);
       assert.equal(args[0], 'get');
+      if (args[1] === '--raw') throw Error('Fresh paired capacity observation required');
       assert.equal(args[1], 'statefulset');
       const controller = args[2] === previous.metadata.name ? previous : candidate;
       if (controller === candidate) candidateReads++;
@@ -52,14 +67,16 @@ function fixture({ timeoutMs = 5000, read = () => {} } = {}) {
     observePod: async (name) =>
       name.startsWith('execution-next-')
         ? { name, uid: name, image, revision: 'revision', ready: !pending.has(name), terminating: false }
-        : null,
+        : previous.spec.replicas > Number(name.split('-').at(-1))
+          ? { name, uid: name, ready: true, terminating: false }
+          : null,
     readRoutedPeers: async () =>
       new Set(
         Array.from({ length: candidate.spec.replicas }, (_, ordinal) => `execution-next-${ordinal}`).filter(
           (name) => !unrouted.has(name),
         ),
       ),
-    status: async () => ({ state: 'serving', operationId: null }),
+    status: async () => ({ state: 'serving', operationId: null, incarnation: 'incarnation' }),
     bindCandidate: (uid) => assert.equal(uid, 'candidate', 'Candidate identity changed'),
     isCurrent: (pod, revision) => haCandidateReady(pod.name, pod, image, revision),
     verifyProxy: async () => {
@@ -68,7 +85,47 @@ function fixture({ timeoutMs = 5000, read = () => {} } = {}) {
     service: { metadata: { name: 'execution' }, spec: { selector: { role: 'execution' } } },
     candidateTemplate: { metadata: { labels: { 'rivet.dev/execution-pool': 'b' } } },
   });
-  return { pool, operation, pending, unrouted, calls, candidate, previous, verified: () => verified };
+  return { pool, operation, plan, pending, unrouted, calls, candidate, previous, verified: () => verified };
+}
+
+for (const observation of ['warming', 'generation', 'foreign', 'ready']) {
+  test(`retirement capacity precheck preserves the full proof (${observation})`, async () => {
+    const f = fixture({ timeoutMs: 30 });
+    f.previous.spec.replicas = 2;
+    f.operation.record.executionPool = {
+      protocol: 1,
+      phase: 'withdrawing',
+      plan: f.plan,
+      candidateUid: 'candidate',
+      owners: [0, 1].map((ordinal) => ({
+        name: `execution-${ordinal}`,
+        uid: `execution-${ordinal}`,
+        incarnation: 'incarnation',
+        operationId: `retirement-${ordinal}`,
+        probeDone: true,
+      })),
+    };
+    if (observation === 'warming') f.candidate.status.readyReplicas--;
+    if (observation === 'generation') delete f.candidate.status.observedGeneration;
+    if (observation === 'foreign') f.candidate.metadata.uid = 'foreign';
+    await assert.rejects(
+      f.pool.run(f.operation),
+      observation === 'ready'
+        ? /Fresh paired capacity observation required/
+        : observation === 'foreign'
+          ? /Candidate identity changed/
+          : /still becoming ready/,
+    );
+    assert.ok(f.calls.every((args) => args[0] === 'get'));
+    assert.equal(
+      f.calls.some((args) => args[1] === '--raw'),
+      observation === 'ready',
+    );
+    assert.equal(
+      f.operation.record.executionPool.owners.some((owner) => owner.withdrawIssued),
+      false,
+    );
+  });
 }
 
 test('pool completion waits for permitted candidate growth without repeating workload commands', async () => {

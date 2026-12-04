@@ -20,6 +20,7 @@ import {
   createKubernetesTransport,
   createExecutionAutoscalerIO,
   cpuQuantity,
+  KubernetesExecFailed,
 } from './lib/execution-autoscaler-kubernetes.mjs';
 import {
   autoscalerPolicy,
@@ -1922,7 +1923,11 @@ test('exec requires an explicit successful exit status and enforces its deadline
   const f = await clusterFixture(t);
   for (const failure of ['exit', 'exit-open', 'no-status', 'hang']) {
     f.outputFailure(failure);
-    await assert.rejects(f.io.snapshot(), /successful exit|deadline/);
+    await assert.rejects(f.io.snapshot(), (error) => {
+      assert.match(error.message, /successful exit|deadline/);
+      assert.equal(error instanceof KubernetesExecFailed, failure.startsWith('exit'));
+      return true;
+    });
   }
 });
 

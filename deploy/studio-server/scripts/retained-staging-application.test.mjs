@@ -10,6 +10,7 @@ import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { fileURLToPath } from 'node:url';
 import { sharedStagingSettings } from './test-fixtures/shared-staging.mjs';
 import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
+import { KubernetesExecFailed, KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
 import {
   createStudioServerReleaseManifest,
   promoteStudioServerReleaseManifest,
@@ -411,6 +412,13 @@ for (const [profile, missing, active, startup] of [
   ['control', undefined, false, 'starting'],
   ['combined', undefined, false, 'missing-status'],
   ['combined', undefined, false, 'withdrawn'],
+  ['control', undefined, false, 'listener-starting'],
+  ['control', undefined, false, 'listener-stuck'],
+  ['control', undefined, false, 'ready-exit'],
+  ['control', undefined, false, 'unknown-exec'],
+  ['control', undefined, false, 'permission'],
+  ['control', undefined, false, 'replaced-on-read'],
+  ['control', undefined, false, 'deleting-on-read'],
 ]) {
   test(`retained settlement follows published-execution capability (${profile}, missing ${missing}, active ${active}, startup ${startup})`, async (t) => {
     const { state, store } = await retained(t);
@@ -454,7 +462,7 @@ for (const [profile, missing, active, startup] of [
           },
           status: {
             phase: 'Running',
-            conditions: [{ type: 'Ready', status: 'False' }],
+            conditions: [{ type: 'Ready', status: startup === 'ready-exit' ? 'True' : 'False' }],
             ...(startup === 'missing-status'
               ? {}
               : {
@@ -474,6 +482,25 @@ for (const [profile, missing, active, startup] of [
       const role = url.includes('-backend-') ? 'backend' : 'execution';
       probes.push(role);
       assert.equal(options.container, role === 'backend' ? 'backend' : 'api');
+      if (
+        (observations === 1 &&
+          [
+            'listener-starting',
+            'ready-exit',
+            'unknown-exec',
+            'permission',
+            'replaced-on-read',
+            'deleting-on-read',
+          ].includes(startup)) ||
+        startup === 'listener-stuck'
+      ) {
+        if (startup === 'unknown-exec') throw new KubernetesExecOutcomeUnknown('Unknown read outcome');
+        if (startup === 'permission') throw Error('Kubernetes exec denied (403)');
+        const pod = pods.find((item) => item.metadata.name.includes(`-${role}-`));
+        if (startup === 'replaced-on-read') pod.metadata.uid = 'replacement';
+        if (startup === 'deleting-on-read') pod.metadata.deletionTimestamp = new Date().toISOString();
+        throw new KubernetesExecFailed('Kubernetes exec did not report a successful exit.');
+      }
       if (role === missing || (role === 'backend' && profile === 'control')) return '';
       const running = role === 'execution' && active && executionSamples++ === 0;
       return `rivet_published_execution_active_runs{profile="${role === 'backend' ? profile : 'execution'}"} ${running ? 1 : 0}\n`;
@@ -487,16 +514,26 @@ for (const [profile, missing, active, startup] of [
           if (starting)
             for (const pod of pods)
               pod.status.containerStatuses = [{ name: pod.spec.containers[0].name, started: true, ready: false }];
+          if (startup === 'listener-starting')
+            for (const pod of pods) pod.status.conditions = [{ type: 'Ready', status: 'True' }];
         }
         assert.fail('Accepted work did not settle');
       });
-    if (missing) {
-      await assert.rejects(settle(), /Accepted work inventory is unconfirmed/);
+    const failure = {
+      'listener-stuck': /Accepted work did not settle/,
+      'ready-exit': /did not report a successful exit/,
+      'unknown-exec': /Unknown read outcome/,
+      permission: /denied \(403\)/,
+      'replaced-on-read': /owner changed during metrics read/,
+      'deleting-on-read': /owner is being removed/,
+    }[startup];
+    if (missing || failure) {
+      await assert.rejects(settle(), failure ?? /Accepted work inventory is unconfirmed/);
       assert.notEqual((await state.read()).record.acceptedWorkSettled, true);
     } else {
       await settle();
       assert.equal((await state.read()).record.acceptedWorkSettled, true);
-      assert.equal(observations, active || starting ? 2 : 1);
+      assert.equal(observations, active || starting || startup === 'listener-starting' ? 2 : 1);
       assert.equal(probes.includes('backend'), profile === 'combined');
       assert.ok(probes.includes('execution'));
     }

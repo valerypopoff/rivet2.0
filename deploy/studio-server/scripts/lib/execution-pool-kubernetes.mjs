@@ -62,16 +62,20 @@ export function createExecutionPoolKubernetes({
       return (await kube(['exec', name, '-c', 'api', '--', ...command])).stdout;
     },
   };
-  const candidate = async (observation, minimumServing = 0) => {
-    const controller = observation
-      ? observation.controllers.find((owner) => owner?.metadata.name === plan.candidate.name)
-      : await read(plan.candidate.name);
+  const candidateCount = (controller) => {
     assert.ok(controller.metadata.uid && !controller.metadata.deletionTimestamp);
     assert.equal(controller.metadata.labels?.['app.kubernetes.io/instance'], release);
     assert.equal(controller.spec.updateStrategy.type, 'OnDelete');
     bindCandidate(controller.metadata.uid);
     const count = controller.spec.replicas;
     assert.ok(Number.isSafeInteger(count) && count >= plan.previous.replicas && count <= policy.maxReplicas);
+    return count;
+  };
+  const candidate = async (observation, minimumServing = 0) => {
+    const controller = observation
+      ? observation.controllers.find((owner) => owner?.metadata.name === plan.candidate.name)
+      : await read(plan.candidate.name);
+    const count = candidateCount(controller);
     let settling = controller.status?.observedGeneration < controller.metadata.generation,
       serving = 0;
     if (settling && !minimumServing) return null;
@@ -125,6 +129,17 @@ export function createExecutionPoolKubernetes({
       await verifyProxy(activeOperation);
       await waitForHaHeadroom(
         async () => {
+          // Starting Pods cannot authorize retirement. Wait using a cheap GET
+          // before starting the paired per-Pod exec observation; repeatedly
+          // launching readers during cold growth can itself drive CPU scaling.
+          const controller = await read(plan.candidate.name);
+          const count = candidateCount(controller);
+          assert.equal(controller.metadata.uid, state.candidateUid);
+          if (
+            !(controller.status?.observedGeneration >= controller.metadata.generation) ||
+            controller.status?.readyReplicas !== count
+          )
+            throw new PendingExecutionCpuSample('Candidate execution capacity is still becoming ready');
           const io = createExecutionAutoscalerIO({ transport, ...config, policy, expectedUid: state.candidateUid });
           const observation = await io.poolSnapshot();
           const { snapshot, peer } = observation;

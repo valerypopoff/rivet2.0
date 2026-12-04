@@ -30,6 +30,7 @@ export const executionPolicySampleCommand = (port) => [
 ];
 export class PendingExecutionCpuSample extends Error {}
 export class KubernetesExecOutcomeUnknown extends Error {}
+export class KubernetesExecFailed extends Error {}
 
 export function cpuQuantity(value) {
   const match = /^(\d+(?:\.\d+)?)(n|u|m)?$/.exec(String(value));
@@ -253,7 +254,7 @@ export function createKubernetesTransport({
               // A proxy can retain the socket after the process has exited.
               // Match the official JS client's status callback completion.
               if (status?.status === 'Success' && (!stderr || onStderr)) finish(null, output + decoder.end());
-              else finish(new Error('Kubernetes exec did not report a successful exit.'));
+              else finish(new KubernetesExecFailed('Kubernetes exec did not report a successful exit.'));
             } catch {
               finish(new Error('Kubernetes exec status is invalid.'));
             }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { executionSampleCommand } from './execution-autoscaler-kubernetes.mjs';
+import { executionSampleCommand, KubernetesExecFailed } from './execution-autoscaler-kubernetes.mjs';
 import { settleStagingProcesses } from './reusable-staging-cleanup.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 
@@ -82,11 +82,27 @@ export async function waitForRetainedAcceptedWork(state, wait) {
           pod.status.containerStatuses?.find((item) => item.name === containerName)?.started !== true
         )
           return false;
-        const metrics = await state.api.exec(
-          `/api/v1/namespaces/${ns}/pods/${encodeURIComponent(pod.metadata.name)}/exec`,
-          executionSampleCommand(8080),
-          { container: containerName },
-        );
+        let metrics;
+        try {
+          metrics = await state.api.exec(
+            `/api/v1/namespaces/${ns}/pods/${encodeURIComponent(pod.metadata.name)}/exec`,
+            executionSampleCommand(8080),
+            { container: containerName },
+          );
+        } catch (error) {
+          // The supervisor's livez startup probe can pass before the API's
+          // metrics listener exists. Only this failed read on an unready owner
+          // may wait again; it never proves zero work or replays a mutation.
+          if (
+            !(error instanceof KubernetesExecFailed) ||
+            pod.status.conditions?.some((condition) => condition.type === 'Ready' && condition.status === 'True')
+          )
+            throw error;
+          const current = (await list()).items.find((item) => item.metadata.name === pod.metadata.name);
+          assert.equal(current?.metadata.uid, pod.metadata.uid, 'Retained work owner changed during metrics read');
+          assert.ok(!current.metadata.deletionTimestamp, 'Retained work owner is being removed');
+          return false;
+        }
         const samples = metrics
           .split('\n')
           .filter((line) => /^rivet_published_execution_active_runs(?:\{| )/.test(line));

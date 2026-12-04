@@ -1274,6 +1274,14 @@ its absence there is expected. Owner/controller identity and stable Pod membersh
 remain checked for both roles. Missing worker/combined-backend metrics and nonzero
 accepted work still block settlement; they are never treated as zero.
 
+The supervisor's `/livez` startup probe can succeed before the API's metrics
+listener is ready. A confirmed non-successful metrics exec on an unready Pod
+therefore keeps the same bounded settlement wait pending, after rechecking that
+Pod's UID and absence of deletion. It does not mark work settled. A Ready Pod's
+failed exec, permission/transport errors, unknown command outcomes, malformed or
+missing metrics, changed owners and nonzero gauges still fail or block under
+their existing rules. No workflow, SQL command or cleanup mutation is replayed.
+
 ### Explicit cleanup-only recovery
 
 `lib/retained-qualification-recovery.mjs` supports an operator-approved recovery

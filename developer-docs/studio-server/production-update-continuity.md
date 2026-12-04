@@ -158,6 +158,24 @@ Live or unknown containers still require metrics, and final acceptance still
 requires every proxy settled and healthy.
 See [headroom semantics](deployment-operations.md#ordinary-seven-pod-qualification-and-headroom).
 
+While candidate execution Pods are starting, the retirement guard first checks
+their exact StatefulSet identity, observed generation and Ready replica count
+using a read-only GET. It defers the paired per-Pod exec sampling until that
+controller reports its requested capacity ready. This avoids repeatedly starting
+metrics-reader processes during cold growth. The counter is only a precheck:
+the full fresh inventory, routing, image, incarnation, CPU and admission-capacity
+proof must still pass before any withdrawal. The existing five-minute observation
+limit, physical pool bound and failure behavior remain unchanged.
+
+Hosted attempt `47275287428` failed its candidate-readiness observation; the
+predecessor execution owners were retained and production was not deployed.
+Its failed settlement also overlapped a candidate's supervisor startup/readiness
+transition. These failures remain failed evidence; the observer repairs require
+fresh hosted qualification before production deployment.
+The complete local rollout-source gate and native provider contracts passed
+with the unchanged toolchain pins and timeouts. Those checks do not replace
+the pending provider qualification or production acceptance.
+
 During an ordinary protected update, external node eviction can temporarily
 reduce proxy capacity while a replacement starts. Before retiring another owner,
 the proxy guard observes recovery for at most five minutes (or its shorter
