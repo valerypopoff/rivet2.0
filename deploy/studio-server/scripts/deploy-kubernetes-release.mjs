@@ -36,7 +36,11 @@ import {
   requestContinuityProfile,
   continuityRecoveryLayout,
 } from './lib/request-continuity.mjs';
-import { createKubernetesProxyContinuity, createComputeBackendObserver } from './lib/proxy-continuity-kubernetes.mjs';
+import {
+  createKubernetesProxyContinuity,
+  createComputeBackendObserver,
+  readInstalledProxyTemplate,
+} from './lib/proxy-continuity-kubernetes.mjs';
 import { createHaProofTiming } from './lib/ha-proof-timing.mjs';
 import { installedSettingsDigest } from './lib/runtime-qualification-installation.mjs';
 import { privateCloudEvidence, persistDeploymentArtifact } from './lib/private-cloud-evidence.mjs';
@@ -1057,9 +1061,16 @@ async function main() {
       await fs.writeFile(file, JSON.stringify(document), { flag: 'wx', mode: 0o600 });
       return kubeForRelease([...args, '-f', file]);
     };
+    const createReleaseProxyContinuity = (args) =>
+      createKubernetesProxyContinuity({
+        ...args,
+        allowProtectedHandoff: manifest.evidence.runtimeControl?.requestContinuity?.protectedHandoff === true,
+        readInstalledTemplate: (remainingMs) =>
+          readInstalledProxyTemplate(helmBin, selectedContext, namespace, release, args.config.proxyName, remainingMs),
+      });
     const inspectContinuity = async (stage) => {
       if (!continuityTarget) return;
-      const continuity = createKubernetesProxyContinuity({
+      const continuity = createReleaseProxyContinuity({
         kube: kubeForRelease,
         config: {
           ...continuityTarget,
@@ -1767,6 +1778,7 @@ async function main() {
             };
             return await timedRollout({
               kube,
+              createProxyContinuity: createReleaseProxyContinuity,
               ...(controlTransition && continuityTarget
                 ? { observeProxyBackend: createComputeBackendObserver(continuityTarget.network) }
                 : {}),

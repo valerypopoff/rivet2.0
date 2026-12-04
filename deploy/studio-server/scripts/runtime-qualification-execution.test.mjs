@@ -51,7 +51,7 @@ import { readDeploymentPolicy } from './lib/deployment-workflow.mjs';
 import { deployQualifiedRelease } from './lib/deploy-qualified-release.mjs';
 import { continuityProviderFacts, focusedContinuityProviderFacts } from './fixtures/continuity-provider-facts.mjs';
 import { onlineEditorAdoptionEvidence } from './fixtures/online-editor-adoption-evidence.mjs';
-import { continuityStages, assertContinuityUpgrade } from './lib/request-continuity.mjs';
+import { assertContinuityUpgrade } from './lib/request-continuity.mjs';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const sha = 'a'.repeat(40),
   repository = 'example/rivet';
@@ -1447,7 +1447,7 @@ for (const profile of [
     const poolOwners = surgePools || profile === 'parallel grown pools' ? 3 : 2;
     const singleProxy = onlineAdoption || ['single proxy', 'one proxy against two-proxy production'].includes(profile);
     const f = fixture(onlineAdoption),
-      continuity = focusedContinuityProviderFacts({ adopted: onlineAdoption });
+      continuity = focusedContinuityProviderFacts({ adopted: onlineAdoption, singleton: singleProxy });
     const continuityStart = Date.parse(continuity.upgrade.startedAt);
     const observationStart = onlineAdoption ? continuityStart - 900_000 : continuityStart;
     f.input.now = observationStart - 1000;
@@ -1502,10 +1502,8 @@ for (const profile of [
         manifestDigest: f.operation.candidateManifestDigest,
       };
     }
-    const stages = continuityStages(onlineAdoption, 'upgrade', 'focused');
     const requestContinuity = {
       ...continuity.upgrade.requestContinuity,
-      requests: continuity.upgrade.requestContinuity.requests.filter((r) => stages.includes(r.stage)),
       executionWithdrawal: {
         ...continuity.upgrade.requestContinuity.executionWithdrawal,
         podUid: f.facts.upgrade.outcomes.acceptedWork[0].uid,
@@ -1650,7 +1648,7 @@ for (const profile of [
     });
     assert.equal(packet.candidate.evidence.runtimeControl.protocol, 5);
     assert.equal(packet.candidate.evidence.runtimeAutoscaling.protocol, 4);
-    assert.equal(packet.candidate.evidence.runtimeControl.requestContinuity.completedRequests, 3 * stages.length);
+    assert.equal(packet.candidate.evidence.runtimeControl.requestContinuity.completedRequests, onlineAdoption ? 12 : 9);
     for (const key of ['startedAt', 'finishedAt', 'reportSha256'])
       assert.equal(result.control[key], result.autoscaling[key]);
     assert.ok(!d.calls.includes('autoscaling'));

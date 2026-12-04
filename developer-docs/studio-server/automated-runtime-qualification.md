@@ -1125,16 +1125,24 @@ blocks acceptance. These are read-only observations and never replay the rollout
 
 Three concurrent transport variants (fresh HTTP/1, pooled HTTP/1 and HTTP/2)
 consume full five-minute response bodies at each relevant boundary. An already
-protected update normally has two batches: actual proxy template replacement and
+protected update with a redundant proxy floor has two batches: actual proxy template replacement and
 execution-owner retirement, six requests total. An unchanged proxy template is
 observed without manufacturing a restart or proxy batch, leaving three requests.
 First adoption covers the real outbound bridge handoff, execution retirement and
 return handoff: three batches/nine requests. The normal proxies are replaced
 behind the protected bridge, so that replacement does not create another batch.
+For an already-protected proxy with a one-replica floor, a changed Pod template
+requires both bridge handoffs as well as the protected-roll and execution
+retirement batches. These four batches exercise twelve requests. Production
+requires the corresponding qualification evidence before using this path.
+The comparison includes the live template and, when needed, the installed Helm
+template so that removing a declared field counts as a change. Admission,
+regional capacity, exact endpoint matching and final settlement still apply.
 Policy adoption and late admission do not create extra five-minute batches.
 Batches remain sequential to fit the admitted worker capacity. Request time is
 at least fifteen minutes for first adoption, ten for a protected proxy update and
-five with an unchanged proxy; setup, rollout/drain waits and cleanup are additional.
+five with an unchanged proxy. A protected single-proxy replacement has twenty
+minutes of request work. Setup, rollout/drain waits and cleanup are additional.
 
 For ordinary protected singleton updates, the staging and production callers now
 defer the broad frontend Helm wait while retaining its blocking migration hook.
@@ -1886,6 +1894,13 @@ the specific unmet condition. Preflight and handoff waits also identify missing
 availability, Pod/NEG readiness, node/zone spread or backend health instead of
 reporting every failure as missing two-zone placement. Ownership and protected
 shutdown checks retain their existing fences.
+
+While a newly created bridge is coming up, its regional backend can report a
+shorter request timeout than its GCPBackendPolicy requests. Only the bridge
+readiness check waits for that setting to reach the protected request duration.
+It uses the existing deadline and leaves the public route on the original
+proxies if the policy never takes effect. A short timeout on the serving
+backend or during the final traffic-switch check still fails immediately.
 
 Regional Gateways can attach an empty additional zone while the Service NEG
 annotation lists only active zones. Backend discovery requires every advertised

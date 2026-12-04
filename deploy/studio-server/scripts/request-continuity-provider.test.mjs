@@ -396,62 +396,68 @@ for (const changed of [true, false]) {
   });
 }
 
-test('focused journal observes real bridge boundaries without policy or late-admission batches', async () => {
-  const f = fixture(),
-    probes = new ProviderRequestContinuity(f.gate),
-    stages = [];
-  f.gate.operation.qualification = { tier: 'focused' };
-  probes.prepared = true;
-  const basePods = f.gate.pods;
-  f.gate.pods = async () => [...(await basePods()), pod('old3'), pod('old4')];
-  probes.startCohort = async (stage) => {
-    stages.push(stage);
-    probes.cohorts.set(stage, {});
-  };
-  probes.proxyTemplate = structuredClone(f.deployment.spec.template);
-  probes.proxyTemplate.metadata.annotations.release = 'candidate';
-  const state = { phase: 'creating', mutations: { policy: {} }, entries: [] };
-  await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
-  assert.deepEqual(stages, []);
-  state.mutations.bridge = {};
-  await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
-  state.phase = 'bridge-serving';
-  await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
-  await probes.observeJournal({ phase: 'templates', proxyContinuity: state });
-  const owner = {
-    name: 'fixture-ha-execution-0',
-    uid: 'worker-0',
-    withdrawIssued: true,
-    incarnation: randomUUID(),
-    operationId: randomUUID(),
-  };
-  await probes.observeJournal({ phase: 'owners', owner, proxyContinuity: state });
-  probes.observeExecutionWithdrawal(owner, {
-    protocol: 1,
-    withdrawalProtocol: 1,
-    incarnation: owner.incarnation,
-    operationId: owner.operationId,
-    state: 'withdrawing',
+for (const adopted of [false, true])
+  test(`focused journal observes both bridge boundaries for ${adopted ? 'an already-protected singleton' : 'first adoption'}`, async () => {
+    const f = fixture(),
+      probes = new ProviderRequestContinuity(f.gate),
+      stages = [];
+    f.gate.operation.qualification = { tier: 'focused' };
+    if (adopted) probes.bootstrap = 'already-protected';
+    probes.prepared = true;
+    const basePods = f.gate.pods;
+    f.gate.pods = async () => [...(await basePods()), pod('old3'), pod('old4')];
+    probes.startCohort = async (stage) => {
+      stages.push(stage);
+      probes.cohorts.set(stage, {});
+    };
+    probes.proxyTemplate = structuredClone(f.deployment.spec.template);
+    // A deletion-only Helm change can match every remaining desired field.
+    if (!adopted) probes.proxyTemplate.metadata.annotations.release = 'candidate';
+    const state = { phase: 'creating', mutations: { policy: {} }, entries: [] };
+    await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
+    assert.deepEqual(stages, []);
+    state.mutations.bridge = {};
+    await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
+    state.phase = 'bridge-serving';
+    await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
+    await probes.observeJournal({ phase: 'templates', proxyContinuity: state });
+    const owner = {
+      name: 'fixture-ha-execution-0',
+      uid: 'worker-0',
+      withdrawIssued: true,
+      incarnation: randomUUID(),
+      operationId: randomUUID(),
+    };
+    await probes.observeJournal({ phase: 'owners', owner, proxyContinuity: state });
+    probes.observeExecutionWithdrawal(owner, {
+      protocol: 1,
+      withdrawalProtocol: 1,
+      incarnation: owner.incarnation,
+      operationId: owner.operationId,
+      state: 'withdrawing',
+    });
+    owner.beginIssued = true;
+    await probes.observeJournal({ phase: 'owners', owner, proxyContinuity: state });
+    state.mutations.normal = {};
+    await probes.observeJournal({ phase: 'owners', proxyContinuity: state });
+    state.phase = 'normal-serving';
+    await probes.observeJournal({ phase: 'owners', proxyContinuity: state });
+    state.phase = 'complete';
+    state.routeRestored = true;
+    await probes.observeJournal({ phase: 'complete', proxyContinuity: state });
+    assert.deepEqual(
+      stages,
+      adopted ? ['bootstrap', 'protected-roll', 'return-handoff'] : ['bootstrap', 'return-handoff'],
+    );
+    assert.equal(probes.replacement.changed, true);
+    assert.equal(probes.replacement.before.length, 4, 'The bridge handoff observes the temporary HPA floor');
+    assert.ok(probes.bootstrapHandoff.dispatchedAt && probes.bootstrapHandoff.settledAt);
+    assert.ok(probes.returnHandoff.observedAt);
+    assert.equal(probes.bridgeCleaned, true);
+    assert.equal(probes.actionCompletion, undefined);
+    assert.equal(probes.executionWithdrawal.podUid, 'worker-0');
+    assert.ok(probes.executionWithdrawal.dispatchedAt && probes.executionWithdrawal.observedAt);
   });
-  owner.beginIssued = true;
-  await probes.observeJournal({ phase: 'owners', owner, proxyContinuity: state });
-  state.mutations.normal = {};
-  await probes.observeJournal({ phase: 'owners', proxyContinuity: state });
-  state.phase = 'normal-serving';
-  await probes.observeJournal({ phase: 'owners', proxyContinuity: state });
-  state.phase = 'complete';
-  state.routeRestored = true;
-  await probes.observeJournal({ phase: 'complete', proxyContinuity: state });
-  assert.deepEqual(stages, ['bootstrap', 'return-handoff']);
-  assert.equal(probes.replacement.changed, true);
-  assert.equal(probes.replacement.before.length, 4, 'First adoption observes the temporary HPA floor');
-  assert.ok(probes.bootstrapHandoff.dispatchedAt && probes.bootstrapHandoff.settledAt);
-  assert.ok(probes.returnHandoff.observedAt);
-  assert.equal(probes.bridgeCleaned, true);
-  assert.equal(probes.actionCompletion, undefined);
-  assert.equal(probes.executionWithdrawal.podUid, 'worker-0');
-  assert.ok(probes.executionWithdrawal.dispatchedAt && probes.executionWithdrawal.observedAt);
-});
 
 test('focused withdrawal proof uses the authenticated acknowledgement before a slow capacity check, never a fence intent', async (t) => {
   const f = fixture(),

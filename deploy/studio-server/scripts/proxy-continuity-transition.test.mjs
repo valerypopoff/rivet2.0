@@ -165,8 +165,11 @@ function fixture() {
       v.metadata.resourceVersion = String(Number(v.metadata.resourceVersion) + 1);
       events.push(['patch', r.kind, clock]);
     },
-    async observe({ target }) {
-      return { healthy: true, routedTo: target, backendServiceDrainSeconds: 600 };
+    async observe({ probe }) {
+      const routedTo = probe
+        ? 'bridge'
+        : live.get('HTTPRoute/route').spec.rules[0].filters?.at(-1).responseHeaderModifier.set[0].value;
+      return { healthy: true, routedTo, backendServiceDrainSeconds: 600 };
     },
     async remove(r) {
       events.push(['remove', r.kind, clock]);
@@ -267,6 +270,70 @@ test('lost route acknowledgement is observed on recovery without a duplicate pat
   await f.transition().finish(f.operation);
   assert.ok(proxyContinuitySettled(f.operation.record));
 });
+
+test('a healthy observation that completes after the handoff deadline cannot authorize a route switch', async () => {
+  const f = fixture();
+  const observe = f.io.observe;
+  let reads = 0;
+  f.io.observe = (options) => {
+    if (options.probe && ++reads === 2) f.advance(1200000);
+    return observe(options);
+  };
+  await assert.rejects(f.transition().prepare(f.operation), /propagation\/drain was not confirmed/);
+  assert.equal(reads, 2);
+  assert.ok(!f.operation.record.proxyContinuity.mutations.bridge);
+  assert.deepEqual(f.live.get('HTTPRoute/route'), f.baseline.route);
+});
+
+test('one route dispatch tolerates a Gateway status update during qualification but rejects an ownership edit', async () => {
+  for (const foreign of [false, true]) {
+    const f = fixture();
+    const checkpoint = f.operation.checkpoint.bind(f.operation);
+    let updated = false;
+    f.operation.checkpoint = async (patch) => {
+      await checkpoint(patch);
+      if (patch.proxyContinuity.mutations?.bridge && !updated) {
+        updated = true;
+        const route = f.live.get('HTTPRoute/route');
+        route.status = { parents: [] };
+        route.metadata.resourceVersion = String(Number(route.metadata.resourceVersion) + 1);
+        route.metadata.managedFields = [{ manager: 'gateway-controller', subresource: 'status' }];
+        if (foreign) route.metadata.ownerReferences = [{ uid: 'another-owner' }];
+      }
+    };
+    const pending = f.transition().prepare(f.operation);
+    const routePatches = () => f.events.filter(([action, kind]) => action === 'patch' && kind === 'HTTPRoute').length;
+    if (foreign) {
+      await assert.rejects(pending, /Route changed during qualification/);
+      assert.equal(routePatches(), 0);
+    } else {
+      await pending;
+      assert.equal(routePatches(), 1);
+      assert.equal(f.operation.record.proxyContinuity.phase, 'bridge-serving');
+    }
+  }
+});
+
+for (const target of ['bridge', 'normal']) {
+  test(`loss of ${target} capacity during the qualification checkpoint leaves the serving route untouched`, async () => {
+    const f = fixture(),
+      transition = f.transition();
+    if (target === 'normal') await transition.prepare(f.operation);
+    const initialRoute = structuredClone(f.live.get('HTTPRoute/route'));
+    const checkpoint = f.operation.checkpoint.bind(f.operation);
+    const observe = f.io.observe;
+    f.operation.checkpoint = async (patch) => {
+      await checkpoint(patch);
+      if (patch.proxyContinuity.mutations?.[target])
+        f.io.observe = async (options) => ({ ...(await observe(options)), healthy: false });
+    };
+    await assert.rejects(
+      target === 'normal' ? transition.beforeRestoreAutoscalers(f.operation) : transition.prepare(f.operation),
+      /unhealthy|health confirmation/,
+    );
+    assert.deepEqual(f.live.get('HTTPRoute/route'), initialRoute);
+  });
+}
 
 test('equivalent HTTPRoute backend defaults survive handoff, verification and restoration', async () => {
   const f = fixture(),
@@ -425,11 +492,6 @@ test('a committed return-route write with a lost response resumes without expect
       throw Error('lost return-route response');
     }
   };
-  f.io.observe = async ({ target }) => {
-    const route = f.live.get('HTTPRoute/route'),
-      actual = route.spec.rules[0].filters?.at(-1)?.responseHeaderModifier.set[0].value;
-    return { healthy: true, backendServiceDrainSeconds: 600, routedTo: actual === target ? target : undefined };
-  };
   await assert.rejects(f.restore(), /lost return-route response/);
   await f.transition().verify(f.operation);
   await f.restore();
@@ -580,7 +642,14 @@ test('actual backend observation binds the exact regional NEG groups and checks 
   assert.equal(calls.length, 3, 'Duplicate zones are refused before provider calls');
   backend.timeoutSec = 120;
   await assert.rejects(observe(service), /timeout/);
+  await assert.rejects(observe(service, { allowPending: true }), /timeout/);
+  const bridgeRead = { allowPending: true, awaitingBridgePolicy: true };
+  await assert.rejects(observe(service, bridgeRead), {
+    message: /bridge backend.*120s.*300s/i,
+    constructor: ProxyPoolNotReady,
+  });
   backend.timeoutSec = 3600;
+  assert.equal((await observe(service, bridgeRead)).healthy, true);
   backend.backends.push({ group: 'foreign' });
   await assert.rejects(observe(service), /foreign endpoint group/);
   backend.backends = [{ group: groups[0] }];
@@ -608,6 +677,8 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     replaceOnWait = false,
     recoverCapacityOnWait = false,
     publicStatus = 200,
+    bridgePodLimit = Infinity,
+    changeServiceOnRead,
     timeoutReadDelay = 0,
     staleServiceRead = false;
   const types = {
@@ -697,6 +768,7 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
             })),
           ),
       };
+      if (instance !== 'rivet') result.items = result.items.slice(0, bridgePodLimit);
       if (instance === 'rivet') {
         if (pendingNormalReads-- > 0) result.items[0].status.conditions[0].status = 'False';
         if (drainingNormal) {
@@ -730,6 +802,12 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
         return { stdout: '' };
       }
       result = decorate(found);
+      if (
+        found.kind === 'Service' &&
+        changeServiceOnRead?.name === found.metadata.name &&
+        --changeServiceOnRead.remaining === 0
+      )
+        result.metadata.uid = 'replacement-service';
       if (found.kind === 'Service' && staleServiceRead) {
         staleServiceRead = false;
         const status = JSON.parse(result.metadata.annotations['cloud.google.com/neg-status']);
@@ -877,19 +955,59 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   assert.equal(attemptedCreates.length, 1);
   assert.ok(attemptedCreates[0].includes('--dry-run=server'));
   clampAdmissionGrace = false;
-  await adapter.prepare(f.operation);
+  let pendingPolicyReads = Infinity;
+  const waitForBridgePolicy = createKubernetesProxyContinuity({
+    ...adapterOptions,
+    observeBackend: (service, options) => {
+      if (pendingPolicyReads > 0 && service.metadata.name !== 'rivet-proxy') {
+        assert.ok(options?.awaitingBridgePolicy, 'Serving bridge request timeout is too short');
+        pendingPolicyReads--;
+        throw new ProxyPoolNotReady('Bridge backend request timeout is 30s; waiting for at least 300s');
+      }
+      return adapterOptions.observeBackend(service, options);
+    },
+  });
+  const originalRoute = structuredClone(f.live.get('HTTPRoute/route').spec);
+  await assert.rejects(waitForBridgePolicy.prepare(f.operation), /Timed out.*bridge backend request timeout is 30s/i);
+  assert.deepEqual(f.live.get('HTTPRoute/route').spec, originalRoute);
+  assert.equal(f.operation.record.proxyContinuity.mutations?.bridge, undefined);
+  pendingPolicyReads = 1;
+  await waitForBridgePolicy.prepare(f.operation);
+  assert.equal(pendingPolicyReads, 0);
+  pendingPolicyReads = 1;
+  const afterSwitch = clock;
+  await assert.rejects(waitForBridgePolicy.prepare(f.operation), /Serving bridge request timeout is too short/);
+  assert.equal(clock, afterSwitch, 'Recovery after switch intent cannot wait out a serving timeout regression');
   assert.equal(f.live.get('HorizontalPodAutoscaler/rivet-proxy').spec.behavior.scaleDown.selectPolicy, 'Disabled');
   assert.equal(f.live.get('HorizontalPodAutoscaler/rivet-proxy').spec.minReplicas, 4);
   assert.deepEqual(adapter.templateValues(f.operation), {
     autoscaling: { proxy: { minReplicas: 4, scaleDownPaused: true } },
   });
   await adapter.verify(f.operation);
+  // After the initial four-Pod handoff, two remaining healthy zones and a
+  // public 200 still do not prove four available serving proxies.
+  bridgePodLimit = 2;
+  await assert.rejects(adapter.verify(f.operation), /2\/4 required/);
+  bridgePodLimit = Infinity;
+  available = false;
+  await assert.rejects(adapter.verify(f.operation), /0\/4 required available/);
+  available = true;
+  for (const name of [f.operation.record.proxyContinuity.name, 'rivet-proxy']) {
+    // The ownership guard reads first; Compute then sees a different Service
+    // with the same name. This also exercises the original pool's drain check.
+    changeServiceOnRead = { name, remaining: 2 };
+    await assert.rejects(adapter.verify(f.operation), /Service identity changed/);
+  }
+  changeServiceOnRead = undefined;
   const beforeProfileFailure = clock;
   await assert.rejects(adapter.beforeRestoreAutoscalers(f.operation), /Proxy pod grace is too short/);
   assert.equal(clock, beforeProfileFailure, 'An invalid shutdown profile must fail without readiness retries');
   const template = f.live.get('Deployment/rivet-proxy').spec.template;
   template.spec.terminationGracePeriodSeconds = 900;
   template.spec.containers[0].lifecycle.preStop.exec.command = ['/bin/sh', '-c', 'sleep 660'];
+  await assert.rejects(adapter.beforeRestoreAutoscalers(f.operation), /pinned candidate proxy image/);
+  assert.ok(!f.operation.record.proxyContinuity.mutations.normal);
+  template.spec.containers[0].image = config.proxyImage;
   available = false;
   const routeBeforeTimeout = structuredClone(f.live.get('HTTPRoute/route').spec);
   await assert.rejects(
@@ -984,7 +1102,13 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   available = true;
   backendHealthy = true;
   pendingNormalReads = 0;
-  const one = { ...config, hpaSpec: { ...config.hpaSpec, minReplicas: 1 } };
+  const one = {
+    ...config,
+    proxyImage: f.live.get('Deployment/rivet-proxy').spec.template.spec.containers[0].image,
+    proxyTemplate: structuredClone(f.live.get('Deployment/rivet-proxy').spec.template),
+    hpaSpec: { ...config.hpaSpec, minReplicas: 1 },
+  };
+  adapterOptions.readInstalledTemplate = async () => one.proxyTemplate;
   const policyChange = createKubernetesProxyContinuity({ ...adapterOptions, config: one });
   assertContinuityAcceptance(await policyChange.inspect(), profile);
   const policyOperation = { ...f.operation, record: { token: 'policy-change', phase: 'preflight' } };
@@ -1003,6 +1127,20 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   f.live.get('Deployment/rivet-proxy').spec.replicas = 1;
   f.live.get('HorizontalPodAutoscaler/rivet-proxy').spec = structuredClone(one.hpaSpec);
   const single = createKubernetesProxyContinuity({ ...adapterOptions, config: one });
+  // A removed Helm field can be invisible in a subset comparison against a
+  // live defaulted template. Production must require proof for that handoff.
+  const previousTemplate = structuredClone(one.proxyTemplate);
+  previousTemplate.metadata.annotations = { ...previousTemplate.metadata.annotations, retired: 'true' };
+  const unqualified = createKubernetesProxyContinuity({
+    ...adapterOptions,
+    config: one,
+    readInstalledTemplate: async () => previousTemplate,
+    allowProtectedHandoff: false,
+  });
+  await assert.rejects(unqualified.inspect(), /was not qualified/);
+  const blocked = { ...f.operation, record: { token: 'unqualified', phase: 'preflight' } };
+  await assert.rejects(unqualified.prepare(blocked), /was not qualified/);
+  assert.equal(blocked.record.proxyContinuity, undefined);
   const singleReceipt = await single.inspect();
   assert.equal(singleReceipt.proxyPodUids.length, 1);
   assertContinuityAcceptance(singleReceipt, profile);
@@ -1013,6 +1151,71 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   await single.verify(singleOperation);
   available = false;
   await assert.rejects(single.verify(singleOperation), /available serving capacity/);
+});
+
+test('a singleton proxy replacement cannot apply templates before a provider-confirmed handoff', async () => {
+  const f = fixture();
+  const old = f.baseline.deployment.spec.template;
+  old.spec.terminationGracePeriodSeconds = profile.proxyTerminationGracePeriodSeconds;
+  old.spec.containers[0].lifecycle.preStop.exec.command = ['/bin/sh', '-c', 'sleep 660'];
+  f.baseline.deployment.spec.replicas = 1;
+  f.baseline.proxyPods = [old];
+  f.baseline.backendServiceDrainSeconds = profile.backendServiceDrainSeconds;
+  f.baseline.policy.spec.default.connectionDraining.drainingTimeoutSec = profile.backendServiceDrainSeconds;
+  f.baseline.hpa.spec = { ...config.hpaSpec, minReplicas: 1 };
+  for (const obj of [f.baseline.deployment, f.baseline.policy, f.baseline.hpa])
+    f.live.set(`${obj.kind}/${obj.metadata.name}`, structuredClone(obj));
+  const endpoints = regionalEndpointFixture();
+  const [original, replacement] = endpoints.pods;
+  const [oldEndpoint, newEndpoint] = endpoints.backend.healthyEndpoints;
+  endpoints.backend.healthyEndpoints = [oldEndpoint];
+  endpoints.backend.healthy = false;
+  // Kubernetes reports Ready and LoadBalancerNegWithoutHealthCheck for both Pods.
+  // Old traffic can still return 200 while Compute knows only the departing IP.
+  assert.deepEqual(
+    assertGkeProxyServingFloor([original, replacement], endpoints.service, endpoints.backend, 1).map((p) => p.podUid),
+    [original.metadata.uid],
+  );
+  f.io.ready = () =>
+    assertGkeProxyBackendHealth([replacement], endpoints.service, endpoints.backend, { minimumZones: 1 });
+  const t = createProxyContinuityTransition({
+    config: {
+      ...config,
+      hpaSpec: f.baseline.hpa.spec,
+      proxyTemplate: {
+        ...old,
+        spec: {
+          ...old.spec,
+          containers: [{ ...old.spec.containers[0], image: config.proxyImage }],
+        },
+      },
+    },
+    io: f.io,
+    timeoutMs: 1200000,
+    now: () => time,
+    wait: async () => {
+      time += 60000;
+    },
+  });
+  let time = 0;
+  await assert.rejects(t.prepare(f.operation), /healthy regional endpoint/);
+  assert.deepEqual(f.live.get('HTTPRoute/route'), f.baseline.route);
+  assert.equal(f.operation.record.proxyContinuity.phase, 'creating');
+  endpoints.backend.healthyEndpoints.push(newEndpoint);
+  endpoints.backend.healthy = true;
+  await t.prepare(f.operation);
+  assert.equal(f.operation.record.proxyContinuity.phase, 'bridge-serving');
+  const servingRoute = structuredClone(f.live.get('HTTPRoute/route'));
+  endpoints.backend.healthyEndpoints = [oldEndpoint];
+  endpoints.backend.healthy = false;
+  f.io.normalReady = f.io.ready;
+  await assert.rejects(t.beforeRestoreAutoscalers(f.operation), /healthy regional endpoint/);
+  assert.deepEqual(f.live.get('HTTPRoute/route'), servingRoute);
+  assert.equal(f.operation.record.proxyContinuity.phase, 'bridge-serving');
+  endpoints.backend.healthyEndpoints.push(newEndpoint);
+  endpoints.backend.healthy = true;
+  await t.beforeRestoreAutoscalers(f.operation);
+  assert.deepEqual(f.live.get('HTTPRoute/route').spec, f.baseline.route.spec);
 });
 
 test('already-protected pools still enforce ingress invariants under the operation lease', async () => {
@@ -1449,4 +1652,16 @@ test('one-proxy serving floor requires a fresh healthy endpoint and never accept
   assert.throws(() => assertGkeProxyServingFloor(f.pods, f.service, f.backend, 2), /2 healthy/);
   f.pods[0].status.conditions = [];
   assert.throws(() => assertGkeProxyServingFloor(f.pods, f.service, f.backend, 1), /readiness/);
+});
+
+test('a Ready standalone replacement reports the actual failed Compute match when the old proxy leaves', () => {
+  const { pods, service, backend } = regionalEndpointFixture();
+  backend.healthyEndpoints = [backend.healthyEndpoints[0]];
+  backend.healthy = false;
+  assert.throws(
+    () => assertGkeProxyServingFloor([pods[1]], service, backend, 1),
+    /proxy-1.*no (?:unique )?healthy regional endpoint/,
+  );
+  backend.observedAt -= 60001;
+  assert.throws(() => assertGkeProxyServingFloor([pods[1]], service, backend, 1), /observation is stale/);
 });

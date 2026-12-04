@@ -485,7 +485,9 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
     assertProtectedProxyTemplate(this.proxyTemplate, this.gate.operation.requestContinuityProfile);
     const { deployment, pods } = await this.readyProxyPool();
     this.replacement = {
-      changed: !matchesKubernetesTemplate(deployment.spec.template, this.proxyTemplate),
+      changed:
+        !matchesKubernetesTemplate(deployment.spec.template, this.proxyTemplate) ||
+        (this.bootstrap === 'already-protected' && this.cohorts.has('bootstrap')),
       deploymentUid: deployment.metadata.uid,
       before: pods.map((p) => p.metadata.uid),
     };
@@ -685,6 +687,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
       this.hpaOnly ? 'autoscaling' : 'upgrade',
       this.gate.operation.qualification?.tier ?? 'full',
       this.replacement?.changed,
+      this.bootstrap === 'passed' || this.cohorts.has('bootstrap'),
     ))
       await this.settleCohort(stage);
     if (!this.hpaOnly) {
@@ -716,6 +719,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
       protocol: focused ? 5 : 2,
       profile: this.gate.operation.requestContinuityProfile,
       bootstrap: this.bootstrap,
+      ...(this.bootstrap === 'already-protected' && this.cohorts.has('bootstrap') ? { protectedHandoff: true } : {}),
       bridgeCleaned: true,
       requests: this.requests,
       ...(this.action ? { action: this.action } : {}),

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { readConcurrently } from './read-concurrently.mjs';
+import { matchesKubernetesTemplate } from './kubernetes-template-match.mjs';
 export { proxyContinuitySettled } from './release-operation-state.mjs';
 import {
   assertProtectedProxyTemplate,
@@ -36,6 +37,17 @@ const identity = (r) => {
   return { kind: r.kind, name: r.metadata.name, namespace: r.metadata.namespace, uid: r.metadata.uid };
 };
 const annotations = (r) => r.metadata.annotations ?? {};
+// A Gateway controller can publish new status while qualification requests are
+// being accepted. Only status and its API bookkeeping may change before CAS.
+function routeWriteBasis(resource) {
+  const copy = clone(resource);
+  delete copy.status;
+  delete copy.metadata.resourceVersion;
+  const fields = copy.metadata.managedFields?.filter((entry) => entry.subresource !== 'status');
+  if (fields?.length) copy.metadata.managedFields = fields;
+  else delete copy.metadata.managedFields;
+  return copy;
+}
 // Compare HTTPRoute backend references by their Gateway API meaning. Keep the
 // original objects for writes and recovery; only omitted, documented defaults
 // are equivalent. Unexpected fields and non-default values still compare exactly.
@@ -129,6 +141,33 @@ export function assertProxyContinuityBaseline(baseline, config) {
       'Plaintext proxy credentials must not enter the operation journal',
     );
   }
+}
+
+// A standalone NEG gate can become Ready before Compute serves the new IP.
+// A native Deployment roll can then remove the only verified serving proxy.
+export async function requiresProxyBridge(baseline, config, protectedProxies, io, remainingMs) {
+  if (
+    !protectedProxies ||
+    !(baseline.backendServiceDrainSeconds >= config.profile.backendServiceDrainSeconds) ||
+    !(baseline.policy.spec.default?.connectionDraining?.drainingTimeoutSec >= config.profile.backendServiceDrainSeconds)
+  )
+    return true;
+  const template = baseline.deployment.spec.template;
+  if (Math.min(baseline.hpa.spec.minReplicas, config.hpaSpec.minReplicas) !== 1) return false;
+  assert.ok(config.proxyTemplate, 'Singleton handoff requires the rendered proxy template');
+  assert.equal(
+    config.proxyTemplate.spec.containers.find((c) => c.name === 'proxy')?.image,
+    config.proxyImage,
+    'Rendered proxy template must use the pinned candidate image',
+  );
+  // Live comparisons tolerate API defaults. Helm can also remove a previously
+  // declared field, which only the stored chart template can distinguish.
+  if (matchesKubernetesTemplate(template, config.proxyTemplate)) {
+    assert.ok(io.readInstalledTemplate, 'Singleton handoff requires the installed Helm proxy template');
+    if (equal(await io.readInstalledTemplate(remainingMs), config.proxyTemplate)) return false;
+  }
+  assert.notEqual(io.allowProtectedHandoff, false, 'Protected singleton handoff was not qualified for this release');
+  return true;
 }
 
 /** Only a new, separately selected ingress pool is created. No serving pod is
@@ -241,7 +280,7 @@ export function createProxyContinuityTransition({
   io,
   timeoutMs,
   now = () => performance.now(),
-  wait = () => new Promise((r) => setTimeout(r, 1000)),
+  wait = (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 1000))),
 }) {
   assertRequestContinuityProfile(config.profile);
   assert.ok(
@@ -394,7 +433,32 @@ export function createProxyContinuityTransition({
         },
       });
       operation.assertLease();
-      await io.patch(current, expected, desiredAnnotations);
+      let patchSource = current;
+      if (key === 'bridge' || key === 'normal') {
+        // Qualification can wait for accepted requests at the durable intent.
+        // Recheck the destination at dispatch. Until the return patch lands,
+        // public traffic must still reach the bridge.
+        const health = await io.observe({
+          state: stateOf(operation),
+          target: key,
+          config,
+          probe: key === 'bridge',
+          token: operation.record.token,
+        });
+        assert.ok(
+          health.healthy &&
+            health.routedTo === 'bridge' &&
+            health.backendServiceDrainSeconds >= config.profile.backendServiceDrainSeconds,
+          'Proxy route switch lacks fresh health confirmation; serving route retained',
+        );
+        patchSource = await io.read(identity(original));
+        assert.ok(
+          equal(routeWriteBasis(current), routeWriteBasis(patchSource)),
+          'Route changed during qualification; serving route retained',
+        );
+        operation.assertLease();
+      }
+      await io.patch(patchSource, expected, desiredAnnotations);
       const confirmed = await io.read(identity(original));
       assert.equal(identity(confirmed).uid, current.metadata.uid);
       assert.deepEqual(routingSpec(confirmed), routingSpec(original, expected));
@@ -403,24 +467,30 @@ export function createProxyContinuityTransition({
   };
   const quiet = async (operation, target, probe = false) => {
     const deadline = now() + timeoutMs;
+    const withinDeadline = (at = now()) =>
+      assert.ok(at < deadline, 'Ingress propagation/drain was not confirmed; no serving owners removed');
     let since;
     while (true) {
+      withinDeadline();
       await check(operation);
+      withinDeadline();
       const state = stateOf(operation);
       const observation = await io.observe({ state, config, target, probe, token: operation.record.token });
+      operation.assertLease();
+      const at = now();
+      withinDeadline(at);
       assert.equal(observation.healthy, true, 'Public ingress became unhealthy; serving owners retained');
       if (
         observation.routedTo === target &&
         observation.backendServiceDrainSeconds >= config.profile.backendServiceDrainSeconds
       )
-        since ??= now();
+        since ??= at;
       else since = undefined;
       const duration = probe
         ? config.profile.propagationSeconds * 1000
         : continuityHandoffSeconds(config.profile) * 1000;
-      if (since !== undefined && now() - since >= duration) return;
-      assert.ok(now() < deadline, 'Ingress propagation/drain was not confirmed; no serving owners removed');
-      await wait();
+      if (since !== undefined && at - since >= duration) return;
+      await wait(Math.min(5000, deadline - at));
     }
   };
   const returnTraffic = async (operation) => {
@@ -486,6 +556,7 @@ export function createProxyContinuityTransition({
         target,
         probe: false,
         token: operation.record.token,
+        settled,
         allowUpdating:
           !settled && operation.record.phase === 'owners' && state.phase === 'complete' && state.entries.length === 0,
       });
@@ -507,12 +578,9 @@ export function createProxyContinuityTransition({
             return false;
           }
         });
-        if (
-          protectedAlready &&
-          baseline.backendServiceDrainSeconds >= config.profile.backendServiceDrainSeconds &&
-          baseline.policy.spec.default?.connectionDraining?.drainingTimeoutSec >=
-            config.profile.backendServiceDrainSeconds
-        ) {
+        const bridged = await requiresProxyBridge(baseline, config, protectedAlready, io);
+        operation.assertLease();
+        if (!bridged) {
           assertProtectedProxyTemplate(baseline.deployment.spec.template, config.profile);
           await save(operation, {
             protocol: 1,

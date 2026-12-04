@@ -23,7 +23,11 @@ import { resolveHelmBinOrThrow } from '../lib/k8s-tools.mjs';
 import { inspectStagingPrerequisites } from '../lib/reusable-staging-prerequisites.mjs';
 import { applyOverlapQualificationProfile } from '../lib/qualification-overlap-profile.mjs';
 import { requestContinuityProfile, continuityTimeoutMs, continuityFromResources } from '../lib/request-continuity.mjs';
-import { createKubernetesProxyContinuity, createComputeBackendObserver } from '../lib/proxy-continuity-kubernetes.mjs';
+import {
+  createKubernetesProxyContinuity,
+  createComputeBackendObserver,
+  readInstalledProxyTemplate,
+} from '../lib/proxy-continuity-kubernetes.mjs';
 import { stagingAccessToken, stagingCloudReader } from '../lib/reusable-staging-cloud.mjs';
 import { observeStagingInventory } from '../lib/reusable-staging-cleanup.mjs';
 import { stagingHostname } from '../lib/reusable-staging-state.mjs';
@@ -572,11 +576,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         previousManifestDigest: imageDigest(this.currentManifest),
         resources,
         ...rolloutProbes,
-        createProxyContinuity: (args) =>
-          createKubernetesProxyContinuity({
-            ...args,
-            observeBackend: createComputeBackendObserver(args.config.network, { accessToken: this.accessToken }),
-          }),
+        createProxyContinuity: (args) => this.createProxyContinuity(args),
         timeoutMs: this.operation.requestContinuityProfile
           ? continuityTimeoutMs(this.operation.requestContinuityProfile)
           : 1200000,
@@ -1066,7 +1066,9 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         'meta.helm.sh/release-namespace': this.config.namespace,
       },
     };
-    const created = JSON.parse((await this.kube(['create', '-f', '-', '-o', 'json'], { input: JSON.stringify(service) })).stdout);
+    const created = JSON.parse(
+      (await this.kube(['create', '-f', '-', '-o', 'json'], { input: JSON.stringify(service) })).stdout,
+    );
     const identity = { uid: created.metadata.uid, region: this.settings.region };
     assert.ok(identity.uid);
     const metadata = { name: 'qualification', namespace: this.config.namespace };
@@ -1206,11 +1208,20 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
   async frontendAvailability() {
     return waitForGkeFrontendAvailability(this);
   }
+  createProxyContinuity(args) {
+    const { context, namespace, release } = this.config;
+    return createKubernetesProxyContinuity({
+      ...args,
+      observeBackend: createComputeBackendObserver(args.config.network, { accessToken: this.accessToken }),
+      readInstalledTemplate: (remainingMs) =>
+        readInstalledProxyTemplate(this.helmBin, context, namespace, release, args.config.proxyName, remainingMs),
+    });
+  }
   async verifyProtectedProxyAvailability({ timeoutMs } = {}) {
     const resources = await this.resources(this.values(this.config.images), 'protected-proxy-acceptance');
     const continuity = continuityFromResources(resources);
     assert.ok(continuity, 'The isolated proxy must retain its continuity profile');
-    return createKubernetesProxyContinuity({
+    return this.createProxyContinuity({
       kube: (...args) => this.kube(...args),
       config: {
         ...continuity,
@@ -1221,7 +1232,6 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         )?.spec,
       },
       timeoutMs: continuityTimeoutMs(continuity.profile),
-      observeBackend: createComputeBackendObserver(continuity.network, { accessToken: this.accessToken }),
     }).inspect({ timeoutMs });
   }
   async readyPublic(bootstrapNeg) {

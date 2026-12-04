@@ -40,20 +40,20 @@ export const FOCUSED_CONTINUITY_CHECKS = [
   'full-body-within-300-second-deadline',
   ...LEGACY_FOCUSED_ROLLOUT_CHECKS.slice(1),
 ];
-export const continuityChecks = (adopted, tier = 'full', proxyReplaced = true) =>
+export const continuityChecks = (adopted, tier = 'full', proxyReplaced = true, bridged = !adopted) =>
   tier === 'focused'
     ? [
         ...FOCUSED_CONTINUITY_CHECKS.filter((c) => proxyReplaced || c !== 'proxy-pod-and-neg-replacement'),
-        ...(!adopted ? ['bridge-return-handoff'] : []),
+        ...(bridged ? ['bridge-return-handoff'] : []),
       ]
     : [...REQUEST_CONTINUITY_CHECKS];
-export function continuityStages(adopted, kind, tier = 'full', proxyReplaced = true) {
+export function continuityStages(adopted, kind, tier = 'full', proxyReplaced = true, bridged = !adopted) {
   if (tier === 'focused') {
     return kind === 'upgrade'
       ? [
           'execution-retirement',
           ...(adopted && proxyReplaced ? ['protected-roll'] : []),
-          ...(!adopted ? ['bootstrap', 'return-handoff'] : []),
+          ...(bridged ? ['bootstrap', 'return-handoff'] : []),
         ]
       : [];
   }
@@ -64,7 +64,7 @@ export function continuityStages(adopted, kind, tier = 'full', proxyReplaced = t
         'execution-retirement',
         'protected-roll',
         ...Object.keys(CONTINUITY_DURATION_STAGES),
-        ...(!adopted ? ['policy-adoption', 'bootstrap', 'return-handoff'] : []),
+        ...(bridged ? ['policy-adoption', 'bootstrap', 'return-handoff'] : []),
       ]
     : ['hpa-removal'];
 }
@@ -137,6 +137,11 @@ export function requestContinuityProfile(values) {
     l.shutdownGraceSeconds,
   );
 }
+export function installedProxyTemplate(resources, name) {
+  const deployments = resources.filter((r) => r.kind === 'Deployment' && r.metadata.name === name);
+  assert.ok(deployments.length === 1 && deployments[0].spec?.template, 'Missing or ambiguous installed proxy template');
+  return deployments[0].spec.template;
+}
 export function continuityFromResources(resources) {
   const configs = resources.filter(
     (r) => r.kind === 'ConfigMap' && r.metadata.labels?.['app.kubernetes.io/component'] === 'request-continuity',
@@ -158,7 +163,14 @@ export function continuityFromResources(resources) {
   assertProtectedProxyTemplate(proxy.spec.template, profile);
   const proxyImage = proxy.spec.template.spec.containers.find((c) => c.name === 'proxy')?.image;
   assert.ok(proxyImage, 'Continuity proxy image missing');
-  return { profile, network, proxyName: proxy.metadata.name, proxyImage, configName: configs[0].metadata.name };
+  return {
+    profile,
+    network,
+    proxyName: proxy.metadata.name,
+    proxyImage,
+    proxyTemplate: proxy.spec.template,
+    configName: configs[0].metadata.name,
+  };
 }
 export function assertProtectedProxyTemplate(template, profile) {
   assert.ok(
@@ -206,6 +218,11 @@ export function assertRequestContinuityEvidence(proof, release, profile) {
   const boundedRequest = proof.protocol === 5;
   assert.ok(['passed', 'already-protected'].includes(proof.bootstrap));
   const adopted = proof.bootstrap === 'already-protected';
+  if (proof.protectedHandoff !== undefined) {
+    assert.equal(proof.protectedHandoff, true);
+    assert.ok(adopted && (proof.protocol === 2 || (boundedRequest && proof.proxyReplaced === true)));
+  }
+  const bridged = !adopted || proof.protectedHandoff === true;
   if (focused) {
     assert.equal(typeof proof.proxyReplaced, 'boolean');
     if (!proof.proxyReplaced) {
@@ -220,14 +237,14 @@ export function assertRequestContinuityEvidence(proof, release, profile) {
   assert.equal(
     proof.completedRequests,
     focused
-      ? continuityStages(adopted, 'upgrade', 'focused', proof.proxyReplaced).length * 3
+      ? continuityStages(adopted, 'upgrade', 'focused', proof.proxyReplaced, bridged).length * 3
       : proof.protocol === 3
         ? adopted
           ? 9
           : 18
-        : adopted
-          ? 21
-          : 30,
+        : bridged
+          ? 30
+          : 21,
   );
   assert.ok(
     Number.isSafeInteger(proof.maximumCompletedDurationMs) &&
@@ -244,7 +261,7 @@ export function assertRequestContinuityEvidence(proof, release, profile) {
             ),
             ...(!adopted ? ['bridge-return-handoff'] : []),
           ]
-        : continuityChecks(adopted, focused ? 'focused' : 'full', proof.proxyReplaced);
+        : continuityChecks(adopted, focused ? 'focused' : 'full', proof.proxyReplaced, bridged);
   assert.deepEqual([...proof.checks].sort(), checks.sort());
   assert.match(proof.reportSha256, /^[a-f0-9]{64}$/);
   return structuredClone(proof);
