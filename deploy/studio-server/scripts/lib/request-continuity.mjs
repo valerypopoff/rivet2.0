@@ -341,6 +341,13 @@ export function continuityRecoveryLayout(
   assert.equal(installed.autoscaling.proxy.minReplicas, 4);
   assert.equal(installed.autoscaling.proxy.maxReplicas, 4);
   assert.equal(installed.autoscaling.proxy.scaleDownPaused, true);
+  // Older handoff overlays stored only the raised HPA floor.
+  if (Object.hasOwn(installed.autoscaling.proxy, 'handoffFromMinReplicas'))
+    assert.equal(
+      installed.autoscaling.proxy.handoffFromMinReplicas,
+      state.hpa.spec.minReplicas,
+      'Original proxy minimum differs from the owned handoff',
+    );
   return {
     ...installed,
     autoscaling: {

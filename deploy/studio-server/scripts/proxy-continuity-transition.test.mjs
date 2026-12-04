@@ -981,7 +981,7 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   assert.equal(f.live.get('HorizontalPodAutoscaler/rivet-proxy').spec.behavior.scaleDown.selectPolicy, 'Disabled');
   assert.equal(f.live.get('HorizontalPodAutoscaler/rivet-proxy').spec.minReplicas, 4);
   assert.deepEqual(adapter.templateValues(f.operation), {
-    autoscaling: { proxy: { minReplicas: 4, scaleDownPaused: true } },
+    autoscaling: { proxy: { minReplicas: 4, scaleDownPaused: true, handoffFromMinReplicas: 2 } },
   });
   await adapter.verify(f.operation);
   // After the initial four-Pod handoff, two remaining healthy zones and a

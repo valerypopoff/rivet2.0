@@ -529,7 +529,15 @@ export function createProxyContinuityTransition({
       const state = stateOf(operation);
       assert.equal(state.configurationDigest, digest);
       return state.hpaFreezeIntent && !state.hpaRestoreIntent
-        ? { autoscaling: { proxy: { minReplicas: state.bridgeReplicas, scaleDownPaused: true } } }
+        ? {
+            autoscaling: {
+              proxy: {
+                minReplicas: state.bridgeReplicas,
+                scaleDownPaused: true,
+                handoffFromMinReplicas: state.hpa.spec.minReplicas,
+              },
+            },
+          }
         : {};
     },
     async afterRestoreAutoscalers(operation) {
