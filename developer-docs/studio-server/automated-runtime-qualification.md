@@ -1250,6 +1250,12 @@ interrupted bookkeeping, missing ownership and changed application/namespace/non
 identities. The separate isolation regressions retain lost-CREATE-acknowledgement
 and no-replay coverage.
 
+The shared-project coordinator inspector also needs GET on the configured
+StorageClass for authoritative disk admission before an actor is started. The
+generated ClusterRole grants that named read only; it does not grant listing or
+StorageClass mutation. Existing installations must reconcile this narrow rule
+before enabling the disk admission observer.
+
 The tooling/application compatibility check excludes the exact desktop-only
 `security/rust-audit-exceptions.json` review file. Updating its dated metadata does
 not require rebuilding hosted application images. This does not exclude other

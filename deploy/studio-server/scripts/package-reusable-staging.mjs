@@ -233,6 +233,12 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
         rules: [
           { apiGroups: [''], resources: ['namespaces'], verbs: ['get'] },
           {
+            apiGroups: ['storage.k8s.io'],
+            resources: ['storageclasses'],
+            resourceNames: [settings.storageClassName],
+            verbs: ['get'],
+          },
+          {
             apiGroups: ['admissionregistration.k8s.io'],
             resources: ['validatingadmissionpolicies', 'validatingadmissionpolicybindings'],
             verbs: ['get'],
