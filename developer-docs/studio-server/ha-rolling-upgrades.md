@@ -1341,3 +1341,10 @@ qualify the actual placement/health/drain configuration, not just replica counts
 and a successful Helm rollout.
 The standalone `recovery` phase can exercise these faults after a successful
 local `roll`, without calling the destructive fixture preparation path again.
+## Protecting a single backend during an HA upgrade
+
+In `singleton` and `singleton-overlap`, the rollout temporarily changes the existing backend PodDisruptionBudget from one allowed unavailable Pod to zero. This covers the period when a node drain could evict the sole backend after a successful handover but before final acceptance. It reserves no extra Pods or nodes. The replicated backend and frontend budgets are unchanged.
+
+The operator binds the budget UID to the release journal and checks the Helm owner, namespace, exact backend selector and current policy. It waits for Kubernetes to observe the new generation, permit zero disruptions and finish any previously admitted evictions. Both Helm writes carry the budget's resource version and preserve the policy. The operator still checks actual owner readiness, routing, retirement, housekeeping ownership and settlement. A disruption budget cannot prevent node failure or direct Pod deletion.
+
+After final verification, or on a confirmed failure while it still owns the operation, the operator restores the original budget. An unknown write, a changed budget, or a lost lease requires inspection. Keep the failed run and its lock. Compare the budget UID, policy and `rivet.io/backend-upgrade` annotation with the exact HA journal before resuming. Never remove a guard owned by another operation or mark a failed qualification successful.
