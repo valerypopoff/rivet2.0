@@ -366,6 +366,22 @@ test('focused first adoption proves the bridge and return handoff without autosc
   }
 });
 
+test('protected singleton replacement proves both handoffs and the actual proxy and execution retirements', () => {
+  const { operation, upgrade } = focusedContinuityProviderFacts({ adopted: true, singleton: true });
+  const proof = compileRequestContinuityEvidence(operation, upgrade);
+  const release = { ...operation.candidate, lineage: { predecessor: { manifestDigest: 'previous' } } };
+  assertRequestContinuityEvidence(proof, release, profile);
+  assert.equal(proof.completedRequests, 12);
+  assert.equal(proof.protectedHandoff, true);
+  for (const stage of ['protected-roll', 'bootstrap', 'return-handoff', 'execution-retirement']) {
+    const incomplete = structuredClone(upgrade);
+    incomplete.requestContinuity.requests = incomplete.requestContinuity.requests.filter((r) => r.stage !== stage);
+    assert.throws(() => compileRequestContinuityEvidence(operation, incomplete));
+  }
+  delete upgrade.requestContinuity.protectedHandoff;
+  assert.throws(() => compileRequestContinuityEvidence(operation, upgrade), /observed bridge/);
+});
+
 test('focused proxy evidence accepts healthy growth or shrinkage inside its approved bounds', () => {
   for (const [beforeCount, afterCount] of [
     [2, 3],

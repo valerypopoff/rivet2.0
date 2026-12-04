@@ -40,7 +40,18 @@ export function assertContinuityProviderFacts(report, operation, kind) {
   assert.deepEqual(facts.failures, []);
   if (focused)
     assert.equal(typeof facts.replacement?.changed, 'boolean', 'Actual proxy template observation is missing');
-  const stages = continuityStages(adopted, kind, focused ? 'focused' : 'full', facts.replacement?.changed);
+  const protectedHandoff =
+    adopted &&
+    kind === 'upgrade' &&
+    qualificationProxyMinimum(operation.installed) === 1 &&
+    (focused ? facts.replacement.changed : facts.returnHandoff !== undefined);
+  assert.equal(
+    facts.protectedHandoff,
+    protectedHandoff ? true : undefined,
+    'Protected singleton replacement requires observed bridge handoffs',
+  );
+  const bridged = !adopted || protectedHandoff;
+  const stages = continuityStages(adopted, kind, focused ? 'focused' : 'full', facts.replacement?.changed, bridged);
   assert.equal(facts.requests.length, stages.length * 3);
   for (const stage of stages) {
     const requests = facts.requests.filter((r) => r.stage === stage);
@@ -160,8 +171,8 @@ export function assertContinuityProviderFacts(report, operation, kind) {
         overlaps('execution-retirement', facts.executionWithdrawal.dispatchedAt, facts.executionWithdrawal.observedAt);
       }
     }
-    if (!adopted) overlaps('return-handoff', facts.returnHandoff.dispatchedAt, facts.returnHandoff.observedAt);
-    if (focused && !adopted) {
+    if (bridged) overlaps('return-handoff', facts.returnHandoff.dispatchedAt, facts.returnHandoff.observedAt);
+    if (focused && bridged) {
       const dispatched = timestamp(facts.bootstrapHandoff.dispatchedAt),
         settled = timestamp(facts.bootstrapHandoff.settledAt);
       assert.ok(dispatched < settled && settled <= timestamp(report.finishedAt));
@@ -169,7 +180,7 @@ export function assertContinuityProviderFacts(report, operation, kind) {
         timestamp(replacement.dispatchedAt) >= settled &&
           timestamp(replacement.observedAt) >= timestamp(replacement.dispatchedAt) &&
           timestamp(replacement.observedAt) < timestamp(facts.returnHandoff.dispatchedAt),
-        'First-adoption proxies must be replaced behind the protected bridge before return handoff',
+        'Normal proxies must be replaced behind the protected bridge before return handoff',
       );
       assert.ok(
         facts.requests
@@ -208,6 +219,7 @@ export function compileRequestContinuityEvidence(operation, upgrade, autoscaling
   if (!focused) assertContinuityProviderFacts(autoscaling, operation, 'autoscaling');
   const reports = [upgrade.requestContinuity, ...(!focused ? [autoscaling.requestContinuity] : [])],
     requests = reports.flatMap((r) => r.requests);
+  const { bootstrap, protectedHandoff } = upgrade.requestContinuity;
   for (const key of ['requestId', 'correlationId', 'recordingId']) unique(requests.map((r) => r[key]));
   return {
     protocol: focused ? 5 : 2,
@@ -224,11 +236,13 @@ export function compileRequestContinuityEvidence(operation, upgrade, autoscaling
     completedRequests: requests.length,
     maximumCompletedDurationMs: Math.max(...requests.map((r) => r.elapsedMs)),
     checks: continuityChecks(
-      upgrade.requestContinuity.bootstrap === 'already-protected',
+      bootstrap === 'already-protected',
       focused ? 'focused' : 'full',
       upgrade.requestContinuity.replacement?.changed,
+      bootstrap === 'passed' || protectedHandoff === true,
     ),
     reportSha256: hash(reports),
-    bootstrap: upgrade.requestContinuity.bootstrap,
+    bootstrap,
+    ...(protectedHandoff ? { protectedHandoff } : {}),
   };
 }

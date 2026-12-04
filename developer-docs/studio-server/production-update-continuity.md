@@ -28,8 +28,9 @@ bridge and return handoff, plus the ordinary rolling update, accepted work and
 complete 300-second responses. The focused test observes proxy replacement in
 that actual update, omits the developer-service shutdown/browser-recovery
 experiment and folds policy/floor evidence into the same rollout. It uses nine
-long requests for first adoption and six for an ordinary protected proxy update
-(three when the proxy template is unchanged). Full autoscaling stress and the
+long requests for first adoption, twelve for a protected proxy replacement with a
+one-replica floor, and six for a protected replacement with a redundant floor.
+An unchanged proxy template needs three. Full autoscaling stress and the
 extra duration matrix are separately configured tests; developer overlap retains its own full
 suite. See [test depth](automated-runtime-qualification.md#automatic-test-depth).
 Local regressions do not qualify a release or authorize a cloud attempt.
@@ -122,8 +123,15 @@ staging budget and one-time installation are still needed; the closed temporary
 campaign grants no new cloud authority.
 
 First activation still requires a successful focused GKE qualification and the
-observed temporary proxy bridge below. After that, ordinary updates omit the
-bridge. No manufactured second release or second campaign is required to finish
+observed temporary proxy bridge below. A later change to the proxy Pod template
+also uses that bridge when the installed or proposed HPA floor is one. With
+standalone NEGs a replacement can be Kubernetes Ready while the regional load
+balancer still reports only the departing endpoint as healthy. Before applying
+templates, the updater must establish and drain traffic onto the verified bridge.
+Before returning traffic it must verify the replacement pool. Both transitions
+retain the existing ownership checks, public route probes and drain windows.
+An HPA-only change leaves an unchanged proxy template on its normal route.
+No manufactured second release or second campaign is required to finish
 the first rollout. Requests beyond 300 seconds may be interrupted as agreed.
 
 Ordinary updates do not create image-warmup or synthetic scheduler Jobs. Actual
@@ -334,11 +342,11 @@ and route rules that each target the normal proxy Service. Proxy exporters,
 multi-backend/shared or mirrored route rules, unknown Service ports and existing response-header modifiers fail
 before mutation. They need their own reviewed transition and qualification.
 
-For an already protected pool, inspection and preparation validate the shared
-ingress ownership/routing contract without constructing a temporary bridge.
-The bridge-only HPA policy comparison and two-to-four replica ceiling apply only
-when adoption is actually needed. A qualified ordinary update may therefore
-change the HPA minimum from two to one without a preparatory live HPA patch.
+Inspection and preparation validate the same ingress ownership and routing.
+The bridge-specific HPA checks apply on first adoption and when replacing a
+protected proxy with an installed or target minimum of one. A qualified update
+with an unchanged proxy template can still change the HPA minimum from two to
+one without a preparatory live HPA patch.
 Current Pods and the Deployment template must retain their protected lifecycle,
 and both the installed backend policy and actual Compute backend must retain
 the required draining period. Routing, HPA target identity, serving capacity,
@@ -423,16 +431,34 @@ change templates:
    retain the longer backend drain, then let Helm restore the original HPA policy
    before removing only exact owned bridge UIDs. This prevents idle normal-pool
    metrics from shrinking capacity just before traffic returns.
-6. Recheck ordinary settlement before completing the release journal. Subsequent
-   updates inspect an already protected installation and omit the bridge.
+6. Recheck ordinary settlement before completing the release journal.
+
+During either handoff the frozen four-replica floor still applies after initial
+readiness. Each sample must show the required Deployment availability and
+current healthy endpoints for the pinned proxy image across two zones. The
+Service UID used for each Compute read must match the journal, including the
+original Service used to confirm draining. A late sample cannot complete a
+propagation or drain window.
+
+Saving the route-change intent can wait for staging test requests. Before
+dispatching each route patch, the operator rechecks the lease, destination
+health, drain and public route marker. On the outbound switch the marker comes
+from the bridge probe. On return, public traffic must still reach the bridge
+while the normal pool independently proves readiness. A failed check leaves
+the serving route in place and keeps the recorded intent for inspection.
+The patch uses the latest route resource version if only Gateway status and
+its bookkeeping changed during qualification. An ownership, configuration or
+other metadata change stops the switch. A dispatched patch is never retried
+on an uncertain result.
 
 The 360-second backend drain remains a configured upper bound; it is not an
 additional mandatory handoff sleep. Proxy preStop/grace remain 420/600 seconds.
 The shorter handoff is a repository change requiring the first focused regional
 qualification, not a measured routing guarantee from the failed campaign.
 
-The bridge adds four temporary proxies; raising the normal pool's minimum can add
-two more, in addition to native rollout surges and execution autoscaling. Size
+The bridge adds four temporary proxies. Raising the normal pool to four can
+add three more from a single replica or two from a two-replica baseline, in
+addition to native rollout surges and execution autoscaling. Size
 the reviewed staging/production capacity allowance for that overlap. A scheduling
 or readiness timeout retains serving owners rather than deleting capacity to
 make space. Per-stage deployment deadlines and the external staging expiry must

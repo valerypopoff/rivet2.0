@@ -97,7 +97,7 @@ export function continuityProviderFacts() {
   return { operation, upgrade, autoscaling };
 }
 
-export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced = true } = {}) {
+export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced = true, singleton = false } = {}) {
   const f = continuityProviderFacts();
   f.operation.policy = autoscalerPolicy({});
   f.operation.qualification = {
@@ -123,6 +123,9 @@ export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced 
       },
     };
   const facts = f.upgrade.requestContinuity;
+  if (singleton) f.operation.installed.baseline = { ...f.operation.installed.baseline, proxy: 1 };
+  const bridged = !adopted || (singleton && proxyReplaced);
+  if (adopted && bridged) facts.protectedHandoff = true;
   facts.protocol = 5;
   facts.bootstrap = adopted ? 'already-protected' : 'passed';
   facts.replacement.changed = proxyReplaced;
@@ -133,13 +136,14 @@ export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced 
     delete facts.replacement.dispatchedAt;
     delete facts.replacement.observedAt;
   }
-  const stages = continuityStages(adopted, 'upgrade', 'focused', proxyReplaced);
+  const stages = continuityStages(adopted, 'upgrade', 'focused', proxyReplaced, bridged);
   facts.requests = facts.requests.filter((r) => stages.includes(r.stage));
   delete facts.action;
   const order = [
-    ...(!adopted ? ['bootstrap'] : proxyReplaced ? ['protected-roll'] : []),
+    ...(bridged ? ['bootstrap'] : []),
+    ...(adopted && proxyReplaced ? ['protected-roll'] : []),
     'execution-retirement',
-    ...(!adopted ? ['return-handoff'] : []),
+    ...(bridged ? ['return-handoff'] : []),
   ];
   const start = Date.now() - order.length * 400000 - 100000;
   const date = (offset) => new Date(start + offset).toISOString();
@@ -170,10 +174,11 @@ export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced 
     },
   };
   if (proxyReplaced) {
-    facts.replacement.dispatchedAt = date(adopted ? 4000 : 365000);
-    facts.replacement.observedAt = date(adopted ? 5000 : 366000);
+    const roll = adopted ? order.indexOf('protected-roll') * 400000 : 361000;
+    facts.replacement.dispatchedAt = date(roll + 4000);
+    facts.replacement.observedAt = date(roll + 5000);
   }
-  if (!adopted) {
+  if (bridged) {
     facts.bootstrapHandoff = {
       dispatchedAt: date(4000),
       settledAt: date(362000),

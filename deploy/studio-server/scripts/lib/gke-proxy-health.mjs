@@ -18,8 +18,10 @@ export function bootstrapProxyNeg(service, { uid, region, name }, minimumZones) 
   assert.match(groups['80'], /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
   if (name && groups['80'] !== name) throw new BootstrapProxyNegChanged('Bootstrap proxy NEG changed');
   const zones = status.zones ?? [];
-  assert.ok(Array.isArray(zones) && zones.every(z => typeof z === 'string' && z.slice(0, -2) === region && /-[a-z]$/.test(z)),
-    'Bootstrap proxy NEG advertised a zone outside the staging region');
+  assert.ok(
+    Array.isArray(zones) && zones.every((z) => typeof z === 'string' && z.slice(0, -2) === region && /-[a-z]$/.test(z)),
+    'Bootstrap proxy NEG advertised a zone outside the staging region',
+  );
   if (new Set(zones).size >= minimumZones) return { uid, region, name: groups['80'] };
 }
 
@@ -44,6 +46,10 @@ export function assertGkeProxyDeploymentAvailable(deployment, minimum = 2) {
 /** Setup and handoff use the same Deployment and actual endpoint criteria. */
 export function assertGkeProxyPoolReady(pods, service, backend, { deployment, minimum = 2, ...options }) {
   assertGkeProxyDeploymentAvailable(deployment, minimum);
+  assert.ok(
+    pods.length >= minimum,
+    `Proxy Deployment ${deployment.metadata.name} has ${pods.length}/${minimum} required current Pods`,
+  );
   return assertGkeProxyBackendHealth(pods, service, backend, { minimumZones: Math.min(minimum, 2), ...options });
 }
 
@@ -92,7 +98,7 @@ export function assertGkeProxyBackendHealth(pods, service, backend, { now = Date
     typeof backend.backendService === 'string' && backend.backendService,
     'Regional backend identity is missing',
   );
-  assert.match(backend.backendServiceId ?? '', /^[1-9][0-9]*$/);
+  assert.match(backend.backendServiceId ?? '', /^[1-9][0-9]*$/, 'Invalid regional backend Service ID');
   assert.ok(Array.isArray(backend.healthyEndpoints), 'Regional endpoint health is missing');
   // The observer's aggregate flag requires two healthy zones. A one-zone pool
   // can still supply a real endpoint while a guarded recovery waits for HA.
@@ -118,7 +124,11 @@ export function assertGkeProxyBackendHealth(pods, service, backend, { now = Date
       'Proxy target port is unavailable',
     );
     const matches = backend.healthyEndpoints.filter((h) => h.ipAddress === pod.status.podIP && h.port === actualPort);
-    assert.equal(matches.length, 1, 'Current proxy has no unique healthy regional endpoint');
+    assert.equal(
+      matches.length,
+      1,
+      `Current proxy has no unique healthy regional endpoint (${matches.length} matches for ${pod.status.podIP}:${actualPort} in ${backend.backendService})`,
+    );
     const endpoint = matches[0];
     assert.ok(
       status.zones?.includes(endpoint.zone) && endpoint.neg === status.network_endpoint_groups[ports[0]],
@@ -148,9 +158,20 @@ export function isGkeProxyBackendReady(pods, service, backend, options) {
  * a real current-Pod serving floor; final acceptance still checks the full pool. */
 export function assertGkeProxyServingFloor(pods, service, backend, minimum = 2) {
   assert.ok(Number.isSafeInteger(minimum) && minimum >= 1);
-  const serving = pods.filter((pod) => isGkeProxyBackendReady([pod], service, backend, { minimumZones: 1 }));
+  const rejected = [];
+  const serving = pods.filter((pod) => {
+    try {
+      assertGkeProxyBackendHealth([pod], service, backend, { minimumZones: 1 });
+      return true;
+    } catch (error) {
+      if (error.code !== 'ERR_ASSERTION') throw error;
+      if (rejected.length < 3) rejected.push(`${pod.metadata.name}: ${error.message}`);
+      return false;
+    }
+  });
   // A recovering pool must still have a real, current healthy endpoint. Invalid
   // backend evidence and complete capacity loss remain immediate failures.
+  assert.ok(serving.length, `No verified serving proxy (${rejected.join('; ') || 'no current proxy Pods'})`);
   const matched = assertGkeProxyBackendHealth(serving, service, backend, { minimumZones: 1 });
   if (
     serving.length < minimum ||
@@ -158,7 +179,7 @@ export function assertGkeProxyServingFloor(pods, service, backend, minimum = 2) 
     new Set(matched.map((endpoint) => endpoint.zone)).size < Math.min(minimum, 2)
   )
     throw new ProxyPoolNotReady(
-      `Proxy rollout is waiting for ${minimum} healthy current-Pod endpoints across ${Math.min(minimum, 2)} zone(s) (${serving.length} serving)`,
+      `Proxy rollout is waiting for ${minimum} healthy current-Pod endpoints across ${Math.min(minimum, 2)} zone(s) (${serving.length} serving${rejected.length ? ', ' + rejected.join('; ') : ''})`,
     );
   return matched;
 }

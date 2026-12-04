@@ -3,11 +3,14 @@ import { readConcurrently } from './read-concurrently.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { performance } from 'node:perf_hooks';
-import { assertProtectedProxyTemplate } from './request-continuity.mjs';
+import { assertProtectedProxyTemplate, installedProxyTemplate } from './request-continuity.mjs';
+import { parseReleaseResources } from './deployment-readiness.mjs';
+import { runManagedGateCommand } from './managed-gate-command.mjs';
 import {
   createProxyContinuityTransition,
   assertProxyContinuityBaseline,
   buildProxyBridge,
+  requiresProxyBridge,
 } from './proxy-continuity-transition.mjs';
 import {
   hasReadyGkeNegGate,
@@ -98,7 +101,7 @@ export function createComputeBackendObserver(
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   };
-  return async (service, { allowPending = false } = {}) => {
+  return async (service, { allowPending = false, awaitingBridgePolicy = false } = {}) => {
     const observedAt = now();
     assert.ok(service.metadata.uid, 'Service identity missing');
     const status = JSON.parse(service.metadata.annotations?.['cloud.google.com/neg-status'] ?? '{}');
@@ -157,6 +160,17 @@ export function createComputeBackendObserver(
     assert.match(String(backend.id), /^[1-9][0-9]*$/);
     assert.ok(backend.healthChecks?.length, 'Regional backend health checks are not attached');
     assert.equal(backend.loadBalancingScheme, 'EXTERNAL_MANAGED');
+    // The new bridge and its policy reconcile separately. Its private readiness
+    // loop may wait for the policy; observations of serving traffic stay strict.
+    if (
+      awaitingBridgePolicy &&
+      Number.isSafeInteger(backend.timeoutSec) &&
+      backend.timeoutSec > 0 &&
+      backend.timeoutSec < minimumRequestSeconds
+    )
+      throw new ProxyPoolNotReady(
+        `Bridge backend request timeout is ${backend.timeoutSec}s; waiting for at least ${minimumRequestSeconds}s`,
+      );
     assert.ok(
       backend.timeoutSec >= minimumRequestSeconds,
       'Provider request timeout is shorter than the protected request',
@@ -188,9 +202,21 @@ export function createComputeBackendObserver(
   };
 }
 
+export async function readInstalledProxyTemplate(helmBin, context, namespace, release, name, remainingMs = 30000) {
+  assert.ok(context && namespace && release && name, 'Installed proxy observation requires an exact Helm target');
+  const { stdout } = await runManagedGateCommand(
+    helmBin,
+    ['--kube-context', context, 'get', 'manifest', release, '--namespace', namespace],
+    { capture: true, signal: AbortSignal.timeout(Math.min(30000, remainingMs)) },
+  );
+  return installedProxyTemplate(parseReleaseResources(stdout), name);
+}
+
 export function createKubernetesProxyContinuity({
   kube,
   config,
+  readInstalledTemplate,
+  allowProtectedHandoff,
   timeoutMs,
   observeBackend = createComputeBackendObserver(config.network),
   fetchImpl = fetch,
@@ -239,7 +265,7 @@ export function createKubernetesProxyContinuity({
       await wait(Math.min(5000, deadline - now()));
     }
   };
-  const publicProbe = async (state, target, probe, token) => {
+  const publicProbe = async (state, probe, token) => {
     const route = state.route ?? (await read({ kind: 'HTTPRoute', name: network.routeName }));
     assert.equal(route.spec.hostnames.length, 1);
     const url = new URL(`https://${route.spec.hostnames[0]}/readyz`);
@@ -251,9 +277,18 @@ export function createKubernetesProxyContinuity({
     });
     await response.body?.cancel();
     assert.equal(response.status, 200, 'Public ingress readiness request failed');
-    return response.headers.get('X-Rivet-Continuity-Serving') === target ? target : undefined;
+    const serving = response.headers.get('X-Rivet-Continuity-Serving');
+    return serving === 'bridge' || serving === 'normal' ? serving : undefined;
   };
-  const healthyPool = async (name, protectedPool, minimum = config.hpaSpec?.minReplicas ?? 2) => {
+  const assertCandidateProxy = (pod) => {
+    assertProtectedProxyTemplate(pod, profile);
+    assert.equal(
+      pod.spec.containers.find((c) => c.name === 'proxy')?.image,
+      config.proxyImage,
+      'Protected handoff pool is not running the pinned candidate proxy image',
+    );
+  };
+  const healthyPool = async (name, protectedPool, minimum = config.hpaSpec?.minReplicas ?? 2, backendOptions) => {
     const deployment = await read({ kind: 'Deployment', name });
     // Normal release and Deployment names differ; use its exact selector instead.
     const observed = (await pods(deployment.spec.template.metadata.labels['app.kubernetes.io/instance'])).filter((p) =>
@@ -289,9 +324,9 @@ export function createKubernetesProxyContinuity({
     );
     if (zones.some((z) => !z) || new Set(zones).size < Math.min(minimum, 2))
       throw new ProxyPoolNotReady(`Proxy Deployment ${name} is not spread across two provider zones`);
-    if (protectedPool) for (const p of selected) assertProtectedProxyTemplate(p, profile);
+    if (protectedPool) for (const p of selected) assertCandidateProxy(p);
     const service = await read({ kind: 'Service', name });
-    const backend = await observeBackend(service, { allowPending: true });
+    const backend = await observeBackend(service, { allowPending: true, ...backendOptions });
     try {
       assertGkeProxyPoolReady(selected, service, backend, { deployment, minimum });
     } catch (error) {
@@ -301,6 +336,8 @@ export function createKubernetesProxyContinuity({
     return { deployment, proxyPods: selected, service, backend };
   };
   const io = {
+    readInstalledTemplate,
+    allowProtectedHandoff,
     namespaceUid: nsUid,
     read,
     async baseline({ deadline } = {}) {
@@ -389,7 +426,9 @@ export function createKubernetesProxyContinuity({
       });
     },
     async ready(state) {
-      await until('protected bridge proxy capacity', () => healthyPool(state.name, true, state.bridgeReplicas));
+      await until('protected bridge proxy capacity', () =>
+        healthyPool(state.name, true, state.bridgeReplicas, { awaitingBridgePolicy: !state.mutations?.bridge }),
+      );
     },
     async sourceReady(state) {
       await until('normal HPA reaches the protected handoff floor', () =>
@@ -399,15 +438,29 @@ export function createKubernetesProxyContinuity({
     async normalReady(_config, state) {
       await until('protected current normal proxy capacity', () => healthyPool(proxyName, true, state.bridgeReplicas));
     },
-    async observe({ state, target, probe, token, allowUpdating = false }) {
-      const service = await read({ kind: 'Service', name: target === 'bridge' ? state.name : proxyName });
+    async observe({ state, target, probe, token, allowUpdating = false, settled = false }) {
+      // Bind the very Service passed to Compute. A preceding owner check and
+      // the subsequent health read are separate Kubernetes observations.
+      const servingService = async (pool) => {
+        const bound =
+          pool === 'bridge'
+            ? state.entries.find((e) => e.desired.kind === 'Service')
+            : state.bindings.find((b) => b.kind === 'Service' && b.name === proxyName);
+        const service = await read({ kind: 'Service', name: pool === 'bridge' ? state.name : proxyName });
+        assert.ok(
+          bound?.uid && service.metadata.uid === bound.uid && !service.metadata.deletionTimestamp,
+          'Proxy Service identity changed',
+        );
+        return service;
+      };
+      const service = await servingService(target);
       const [backend, observedPods, routedTo, sets, deployment, oldBackend] = await readConcurrently([
         () => observeBackend(service),
         () => pods(target === 'bridge' ? state.name : config.release),
-        () => publicProbe(state, target, probe, token),
+        () => publicProbe(state, probe, token),
         async () => JSON.parse((await kube(['get', 'replicasets.apps', '-o', 'json'])).stdout).items,
         () => read({ kind: 'Deployment', name: target === 'bridge' ? state.name : proxyName }),
-        ...(target === 'bridge' ? [async () => observeBackend(await read({ kind: 'Service', name: proxyName }))] : []),
+        ...(target === 'bridge' ? [async () => observeBackend(await servingService('normal'))] : []),
       ]);
       const selected = observedPods.filter((p) =>
         Object.entries(service.spec.selector).every(([key, value]) => p.metadata.labels?.[key] === value),
@@ -435,8 +488,9 @@ export function createKubernetesProxyContinuity({
         'Proxy pod is not owned by the captured Deployment',
       );
       const current = selected.filter((pod) => !pod.metadata.deletionTimestamp);
+      const frozen = state.hpaFreezeIntent && !state.hpaRestoreIntent;
+      const minimum = frozen ? state.bridgeReplicas : config.hpaSpec?.minReplicas ?? 2;
       if (allowUpdating) {
-        const minimum = config.hpaSpec?.minReplicas ?? 2;
         assert.ok(
           backend.backendServiceDrainSeconds >= profile.backendServiceDrainSeconds,
           'Adopted provider drain has regressed',
@@ -444,9 +498,14 @@ export function createKubernetesProxyContinuity({
         assertGkeProxyServingFloor(current, service, backend, minimum);
         if (!(deployment.status?.availableReplicas >= minimum))
           throw new ProxyPoolNotReady('Proxy rollout is waiting for available serving capacity');
+      } else if (frozen || settled) {
+        // Retain the frozen floor across both propagation/drain windows and owner
+        // retirement. A successful probe can come from a much smaller pool.
+        assertGkeProxyPoolReady(current, service, backend, { deployment, minimum });
+        if (frozen) current.forEach(assertCandidateProxy);
       } else
         assertGkeProxyBackendHealth(current, service, backend, {
-          minimumZones: Math.min(config.hpaSpec?.minReplicas ?? 2, 2),
+          minimumZones: Math.min(minimum, 2),
         });
       // The old backend must have received its longer drain before switching.
       const original = target === 'bridge' ? oldBackend : backend;
@@ -537,15 +596,9 @@ export function createKubernetesProxyContinuity({
       } catch {
         protectedProxies = false;
       }
-      if (
-        !(
-          protectedProxies &&
-          baseline.backendServiceDrainSeconds >= config.profile.backendServiceDrainSeconds &&
-          baseline.policy.spec.default?.connectionDraining?.drainingTimeoutSec >=
-            config.profile.backendServiceDrainSeconds
-        )
-      )
+      if (await requiresProxyBridge(baseline, config, protectedProxies, io, Math.max(0, Math.floor(deadline - now()))))
         buildProxyBridge(baseline, config, '00000000-0000-4000-8000-000000000000');
+      assert.ok(now() < deadline, 'Timed out inspecting protected proxy availability');
       return {
         protocol: 1,
         profile: config.profile,
