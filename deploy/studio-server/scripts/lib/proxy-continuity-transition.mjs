@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { performance } from 'node:perf_hooks';
+import { effectDigest, objectDigest as hash, writeBasis, writeGuarded } from './guarded-kubernetes-patch.mjs';
 import { readConcurrently } from './read-concurrently.mjs';
 import { matchesKubernetesTemplate } from './kubernetes-template-match.mjs';
 export { proxyContinuitySettled } from './release-operation-state.mjs';
@@ -14,20 +14,6 @@ import {
 
 const marker = 'rivet.dev/continuity-operation';
 const servingHeader = 'X-Rivet-Continuity-Serving';
-const canonical = (v) =>
-  Array.isArray(v)
-    ? v.map(canonical)
-    : v && typeof v === 'object'
-      ? Object.fromEntries(
-          Object.keys(v)
-            .sort()
-            .map((k) => [k, canonical(v[k])]),
-        )
-      : v;
-const hash = (v) =>
-  createHash('sha256')
-    .update(JSON.stringify(canonical(v)))
-    .digest('hex');
 const clone = structuredClone;
 const identity = (r) => {
   assert.ok(
@@ -37,17 +23,6 @@ const identity = (r) => {
   return { kind: r.kind, name: r.metadata.name, namespace: r.metadata.namespace, uid: r.metadata.uid };
 };
 const annotations = (r) => r.metadata.annotations ?? {};
-// A Gateway controller can publish new status while qualification requests are
-// being accepted. Only status and its API bookkeeping may change before CAS.
-function routeWriteBasis(resource) {
-  const copy = clone(resource);
-  delete copy.status;
-  delete copy.metadata.resourceVersion;
-  const fields = copy.metadata.managedFields?.filter((entry) => entry.subresource !== 'status');
-  if (fields?.length) copy.metadata.managedFields = fields;
-  else delete copy.metadata.managedFields;
-  return copy;
-}
 // Compare HTTPRoute backend references by their Gateway API meaning. Keep the
 // original objects for writes and recovery; only omitted, documented defaults
 // are equivalent. Unexpected fields and non-default values still compare exactly.
@@ -102,7 +77,7 @@ export function assertProxyContinuityBaseline(baseline, config) {
       baseline.policy.spec.default.timeoutSec >= profile.maxProtectedRequestSeconds,
   );
   assert.ok(
-    !annotations(baseline.route)[marker] && !annotations(baseline.policy)[marker],
+    ![baseline.route, baseline.policy, baseline.hpa].some((r) => Object.hasOwn(annotations(r), marker)),
     'Another ingress transition is present',
   );
   assert.equal(baseline.route.spec.hostnames?.length, 1, 'A single explicit HTTPS hostname is required');
@@ -298,6 +273,19 @@ export function createProxyContinuityTransition({
   const stateOf = (operation) => operation.record.proxyContinuity;
   const save = async (operation, patch) =>
     operation.checkpoint({ proxyContinuity: { ...stateOf(operation), ...patch } });
+  const hpaMatches = (live, original, spec, expectedAnnotations) =>
+    identity(live).uid === original.metadata.uid &&
+    equal(live.spec, spec) &&
+    equal(live.metadata.ownerReferences, original.metadata.ownerReferences) &&
+    equal(annotations(live), expectedAnnotations);
+  const patchHpa = async (operation, current, spec, nextAnnotations, deadline, applied) => {
+    const read = () => io.read(identity(current));
+    const active = () => {
+      operation.assertLease();
+      assert.ok(now() < deadline, 'Proxy HPA patch deadline expired');
+    };
+    await writeGuarded({ current, read, active, write: (r) => io.patch(r, spec, nextAnnotations), applied });
+  };
   const check = async (operation) => {
     operation.assertLease();
     const state = stateOf(operation);
@@ -334,11 +322,21 @@ export function createProxyContinuityTransition({
     if (state.hpa) {
       observe(identity(state.hpa), {}, (current) => {
         assert.equal(identity(current).uid, state.hpa.metadata.uid, 'Proxy HPA replaced');
-        const expected = state.hpaFreezeIntent && !state.hpaReleased ? frozenHpaSpec(state) : state.hpa.spec;
+        const original = annotations(state.hpa);
+        const owned = { ...original, [marker]: operation.record.token };
+        const frozen = state.hpaFreezeIntent && !state.hpaReleased;
         assert.ok(
-          equal(current.spec, expected) || (state.hpaRestoreIntent && equal(current.spec, state.hpa.spec)),
+          hpaMatches(current, state.hpa, frozen ? frozenHpaSpec(state) : state.hpa.spec, frozen ? owned : original) ||
+            (frozen && state.hpaRestoreIntent && hpaMatches(current, state.hpa, state.hpa.spec, owned)) ||
+            (state.hpaMarkerReleaseIntent && hpaMatches(current, state.hpa, state.hpa.spec, original)),
           'Proxy HPA changed outside the owned transition',
         );
+        if (frozen && state.phase === 'creating')
+          assert.equal(
+            effectDigest(current),
+            effectDigest(state.hpa, frozenHpaSpec(state), owned),
+            'Frozen HPA ownership or configuration changed',
+          );
       });
     }
     for (const entry of state.entries.filter((e) => e.uid && !e.absent)) {
@@ -453,7 +451,7 @@ export function createProxyContinuityTransition({
         );
         patchSource = await io.read(identity(original));
         assert.ok(
-          equal(routeWriteBasis(current), routeWriteBasis(patchSource)),
+          equal(writeBasis(current), writeBasis(patchSource)),
           'Route changed during qualification; serving route retained',
         );
         operation.assertLease();
@@ -543,11 +541,26 @@ export function createProxyContinuityTransition({
     async afterRestoreAutoscalers(operation) {
       const state = stateOf(operation);
       if (!state.hpaFreezeIntent) return;
+      const deadline = now() + timeoutMs;
       await check(operation);
-      assert.deepEqual(
-        (await io.read(identity(state.hpa))).spec,
-        state.hpa.spec,
-        'Proxy HPA restoration is unconfirmed',
+      if (state.hpaReleased) return;
+      const read = () => io.read(identity(state.hpa));
+      const original = annotations(state.hpa);
+      const owned = { ...original, [marker]: operation.record.token };
+      if (!state.hpaMarkerReleaseIntent) {
+        const before = await read();
+        assert.ok(
+          state.hpaRestoreIntent && hpaMatches(before, state.hpa, state.hpa.spec, owned),
+          'Proxy HPA restoration is unconfirmed',
+        );
+        await save(operation, { hpaMarkerReleaseIntent: true });
+        const current = await read();
+        assert.deepEqual(writeBasis(before), writeBasis(current), 'Proxy HPA changed before marker release');
+        await patchHpa(operation, current, state.hpa.spec, original, deadline);
+      }
+      assert.ok(
+        hpaMatches(await read(), state.hpa, state.hpa.spec, original),
+        'Proxy HPA marker release is unconfirmed; no write replayed',
       );
       await save(operation, { hpaReleased: true });
     },
@@ -627,12 +640,15 @@ export function createProxyContinuityTransition({
       }
       const initial = stateOf(operation);
       if (initial.hpa && !initial.hpaFreezeIntent) {
+        const deadline = now() + timeoutMs;
         await check(operation);
-        const current = await io.read(identity(initial.hpa)),
-          frozen = frozenHpaSpec(initial);
         await save(operation, { hpaFreezeIntent: true });
-        operation.assertLease();
-        await io.patch(current, frozen, annotations(current));
+        const current = await io.read(identity(initial.hpa));
+        assert.ok(equal(writeBasis(initial.hpa), writeBasis(current)), 'Proxy HPA changed before freeze');
+        const frozen = frozenHpaSpec(initial);
+        const owned = { ...annotations(current), [marker]: operation.record.token };
+        const expected = effectDigest(current, frozen, owned);
+        await patchHpa(operation, current, frozen, owned, deadline, (live) => effectDigest(live) === expected);
       }
       await check(operation);
       if (['complete', 'normal-serving', 'cleanup'].includes(stateOf(operation).phase)) return;

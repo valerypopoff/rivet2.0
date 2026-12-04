@@ -406,6 +406,15 @@ change templates:
    Refuse plaintext proxy credentials in journaled templates. Pause the existing
    proxy HPA's scale-down policy using UID/resourceVersion tests and temporarily
    raise its minimum to the approved maximum (four). Wait for that normal capacity.
+   The operator records its freeze intent and rereads the HPA. One atomic JSON
+   patch tests its UID, supplies the observed resourceVersion to Kubernetes
+   storage, and sets both the policy and the operation annotation. Only an
+   explicit stale-version conflict permits a second attempt. The new read must
+   show the same owner and configuration, with only a status/version change,
+   and the lease and deadline must still hold. A timeout or generic rejection
+   never authorizes another write. A read can confirm a lost freeze reply only
+   when the full expected configuration and this operation's annotation match.
+   An old, unmarked freeze stays quarantined for inspection.
 2. Create a distinct four-proxy bridge at the same approved HPA ceiling, Service, backend policy, health policy,
    narrow probe route and PDB. Rebind peer placement selectors to bridge labels.
    Keep the captured installation settings but use the exact candidate proxy
@@ -429,7 +438,9 @@ change templates:
    template update. Return route weights to normal and observe
    another full 360-second quiet window. Restore the original route specification,
    retain the longer backend drain, then let Helm restore the original HPA policy
-   before removing only exact owned bridge UIDs. This prevents idle normal-pool
+   before removing only exact owned bridge UIDs. After observing the original
+   HPA policy, the operator records its intent to release the marker and removes
+   only its own annotation under UID and version guards. This prevents idle normal-pool
    metrics from shrinking capacity just before traffic returns.
 6. Recheck ordinary settlement before completing the release journal.
 

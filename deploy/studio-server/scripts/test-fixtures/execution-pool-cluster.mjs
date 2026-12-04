@@ -131,7 +131,7 @@ export async function exerciseExecutionPoolRollout({
   };
   apply(previous);
   const select = (kinds) => [...objects.values()].filter((object) => kinds.includes(object.kind.toLowerCase()));
-  const response = (value) => ({ stdout: JSON.stringify(value ?? null) });
+  const response = (value) => ({ exitCode: 0, stdout: JSON.stringify(value ?? null) });
   const kube = async (args, options = {}) => {
     if (args[0] === 'get' && args[1] === '--raw') {
       const url = new URL(args[2], 'http://fixture.invalid');
