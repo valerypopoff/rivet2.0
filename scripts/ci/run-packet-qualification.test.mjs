@@ -44,6 +44,7 @@ test('installed packet entry freezes independently approved terms once, rechecks
       ],
       { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30000, stdio: 'pipe' },
     );
+  // test-style: fixture-read: Only the test-owned site receipt and the scope written by the CLI are read back.
   const fields = JSON.parse(cli('approval-inputs'));
   assert.equal(fields.approved, undefined);
   assert.equal(fields.applicationBuildRunAttempt, 2);

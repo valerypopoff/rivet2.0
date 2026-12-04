@@ -632,6 +632,7 @@ test('both hosted CLIs reject a later successful embedded build attempt before p
         await assert.rejects(fs.stat(path.join(checkout, file)), { code: 'ENOENT' });
     }
   }
+  // test-style: fixture-read: The publication CLI writes this GitHub output in the temporary synthetic checkout.
   assert.match(await fs.readFile(output, 'utf8'), /^promotion_base_reference=/m);
 });
 

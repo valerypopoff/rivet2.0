@@ -612,7 +612,7 @@ test('native Helm paired pools preserve the old selector and declare exact read/
     });
   await assert.rejects(
     rollbackCapacity(20),
-    /headroom needs permitted scaling/,
+    /"condition":"insufficient-headroom"/,
     'Larger old workers must not be retired when their accepted runs exceed candidate capacity',
   );
   const expected = render(...protectedValues, 'ha.executionPools.enabled=true');
