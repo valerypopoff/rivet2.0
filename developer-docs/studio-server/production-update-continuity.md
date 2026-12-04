@@ -566,6 +566,18 @@ an exhausted deadline still fails. Transport errors, malformed responses,
 draining, other HTTP errors and accepted requests are never replayed. Admission
 must still succeed on each exact original owner, and its correlated successful
 recording must survive retirement. Public request failures remain fatal.
+
+Focused execution-withdrawal timing uses the authenticated `--withdraw-only`
+response from the exact journaled Pod, retirement operation and process incarnation.
+The receipt requires the withdrawal protocol and a confirmed withdrawing/draining
+state. An intent, a different owner or a later `beginIssued` checkpoint cannot
+establish or move that timestamp. Capacity checks between withdrawal and fencing
+can legitimately take longer than the protected HTTP request; the HTTP cohort
+proves continuity across actual withdrawal, while the separate pinned 315-second
+background work, recording checks and normal routing/fence/drain barriers prove
+safe owner removal. All original deadlines and readiness/capacity floors remain.
+The failed December 4 staging observation remains failed and requires a fresh
+qualification with this observer; its reports are not retroactively certified.
 The local HTTP regression executes the exact serialized Pod probe against the
 real four-slot admission implementation, proving one rejection followed by one
 accepted run retaining its permit. Fast source checks also cover no-replay and

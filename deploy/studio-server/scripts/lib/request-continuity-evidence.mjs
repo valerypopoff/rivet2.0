@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { ordinaryRuntimeReplicaBounds, qualificationProxyMinimum } from './ha-release-evidence.mjs';
+import { assertHaRetirement } from './ha-rolling-upgrade.mjs';
 import {
   continuityChecks,
   requestContinuityProfile,
@@ -129,6 +130,16 @@ export function assertContinuityProviderFacts(report, operation, kind) {
         report.outcomes.acceptedWork.some((r) => r.uid === facts.executionWithdrawal?.podUid),
         'Execution withdrawal must belong to an accepted-work owner',
       );
+      const acknowledgement = assertHaRetirement(facts.executionWithdrawal.acknowledgement);
+      nonempty(acknowledgement.operationId);
+      assert.ok(['withdrawing', 'draining', 'drained'].includes(acknowledgement.state));
+      if (report.outcomes.executionPool?.owners) {
+        const owner = report.outcomes.executionPool.owners.find(
+          (owner) => owner.uid === facts.executionWithdrawal.podUid,
+        );
+        assert.ok(owner, 'Execution withdrawal acknowledgement belongs to a different pool');
+        assertHaRetirement(acknowledgement, owner.incarnation, owner.operationId);
+      }
       assert.ok(
         timestamp(report.startedAt) <= timestamp(facts.executionWithdrawal.dispatchedAt) &&
           timestamp(facts.executionWithdrawal.dispatchedAt) <= timestamp(facts.executionWithdrawal.observedAt) &&
