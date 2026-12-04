@@ -4,6 +4,7 @@ import { createExecutionPoolKubernetes } from './execution-pool-kubernetes.mjs';
 import { recoverLegacyHttpService } from './legacy-execution-http-handoff.mjs';
 import { handoverHousekeeping } from './housekeeping-handover.mjs';
 import { inspectBackendOverlap } from './backend-overlap-preflight.mjs';
+import { backendUpgradeBudget } from './backend-upgrade-budget.mjs';
 import { releaseOperationJournalName } from './release-operation-journal.mjs';
 import { readReleaseOperationJournal } from './release-operation-journal-reader.mjs';
 import { claimHaReleaseJournal } from './deployment-readiness.mjs';
@@ -541,6 +542,9 @@ export async function runHaKubernetesRollout({
       'Cooperative HA scaling requires capacity for at least three execution owners within the approved maximum.',
     );
   const deadlineWait = (check, description) => waitForHaObservation(check, { timeoutMs, description });
+  const backendBudget = ['singleton', 'singleton-overlap'].includes(controlPlaneMode)
+    ? backendUpgradeBudget({ kube, backend, namespace, release, wait: deadlineWait })
+    : undefined;
   const desiredRevision = async (workloadName) => {
     const workload = JSON.parse((await kube(['get', 'statefulset', workloadName, '-o', 'json'])).stdout);
     if (workload.metadata.uid !== ownedWorkloads.find((w) => w.name === workloadName)?.uid)
@@ -635,8 +639,8 @@ export async function runHaKubernetesRollout({
       clock: routingWithdrawalClock,
       readSlices,
     });
-  const guardedTemplateValues = async (continuityValues = {}) => {
-    const versions = {};
+  const guardedTemplateValues = async (continuityValues = {}, operation) => {
+    const versions = operation && backendBudget ? await backendBudget.templateGuard(operation) : {};
     const replicas = {};
     for (const w of workloads) {
       const current = JSON.parse((await kube(['get', 'statefulset', w.name, '-o', 'json'])).stdout);
@@ -769,6 +773,7 @@ export async function runHaKubernetesRollout({
       })
     : undefined;
   const result = await runHaRollingUpgrade({
+    backendBudget,
     identity: {
       release,
       namespace,
@@ -942,7 +947,7 @@ export async function runHaKubernetesRollout({
         return !pod;
       }, `surge removal for ${owner.name}`),
     applyTemplates: async (operation) =>
-      applyTemplates(workloads, await guardedTemplateValues(proxyContinuity?.templateValues(operation)), {
+      applyTemplates(workloads, await guardedTemplateValues(proxyContinuity?.templateValues(operation), operation), {
         waitForReady: !overlapFrontends,
       }),
     ...(overlapFrontends
@@ -1005,7 +1010,7 @@ export async function runHaKubernetesRollout({
         }
       : {}),
     restoreAutoscalers: async (operation) => {
-      const values = await guardedTemplateValues(proxyContinuity?.templateValues(operation));
+      const values = await guardedTemplateValues(proxyContinuity?.templateValues(operation), operation);
       if (paired)
         for (const resource of resources.filter(
           (r) => r.kind === 'StatefulSet' && r.metadata.labels?.['app.kubernetes.io/component'] === 'execution',

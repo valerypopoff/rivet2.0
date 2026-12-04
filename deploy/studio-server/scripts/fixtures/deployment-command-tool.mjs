@@ -1,3 +1,4 @@
+import { observeBudget, helmBudgetMetadata, patchBudget } from '../test-fixtures/disruption-budget.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -172,6 +173,7 @@ function apply(resources) {
     const templateChanged = !live || JSON.stringify(live.spec?.template) !== JSON.stringify(copy.spec?.template);
     if (live) state.resources.splice(state.resources.indexOf(live), 1);
     state.resources.push(copy);
+    if (copy.kind === 'PodDisruptionBudget') helmBudgetMetadata(copy, live, state.release, state.namespace);
     if (['Deployment', 'StatefulSet'].includes(copy.kind)) reconcile(copy, templateChanged);
     if (copy.kind === 'HorizontalPodAutoscaler') {
       // Ordinary GKE responses need not expose HPAGeneration. Do not let the
@@ -275,6 +277,7 @@ function helm() {
 
 function kubectl() {
   const kinds = {
+    pdb: 'PodDisruptionBudget',
     deployment: 'Deployment',
     statefulset: 'StatefulSet',
     service: 'Service',
@@ -401,6 +404,7 @@ function kubectl() {
       return state.journal ?? '';
     }
     if (type === 'pod') return state.pods.find((p) => p.metadata.name === name) ?? '';
+    if (type === 'pdb') return observeBudget(find('PodDisruptionBudget', name), state.pods);
     if (type === 'job') return find('Job', name) ?? '';
     if (type === 'node')
       return {
@@ -535,6 +539,12 @@ function kubectl() {
       patch = JSON.parse(args.at(-1));
     if (patch[0].value !== resource.metadata.uid || patch[1].value !== resource.metadata.resourceVersion)
       fail('Conflict: fixture patch identity');
+    if (resource.kind === 'PodDisruptionBudget') {
+      patchBudget(resource, patch);
+      resource.metadata.generation++;
+      touch(resource);
+      return '';
+    }
     if (patch.at(-1).path === '/spec/replicas') {
       if (resource.spec.replicas !== patch[2].value) fail('Conflict: fixture replicas');
       resource.spec.replicas = patch.at(-1).value;

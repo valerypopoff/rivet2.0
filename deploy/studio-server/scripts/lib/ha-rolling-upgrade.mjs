@@ -98,6 +98,7 @@ export async function runHaRollingUpgrade({
   settle,
   handoverHousekeeping,
   verifyPoolPreparationTemplates,
+  backendBudget,
   proxyContinuity,
   executionPool,
   afterRoutingReady,
@@ -228,6 +229,10 @@ export async function runHaRollingUpgrade({
     setHeartbeat,
     clearHeartbeat,
     onFailure: async (_error, operation) => {
+      if (backendBudget && operation.record.backendBudgetUid && !operation.failure) {
+        await operation.reloadOwned();
+        await backendBudget.release(operation, { allowAlreadyNormal: true });
+      }
       // Preflight has not issued a template command. Never abandon later phases.
       if (
         operation.record.phase === 'preflight' &&
@@ -339,8 +344,10 @@ export async function runHaRollingUpgrade({
       const orderedWorkloads = pairedOwner
         ? [pairedOwner, ...workloads.filter((workload) => workload !== pairedOwner)]
         : workloads;
+      if (operation.record.phase !== 'preflight') await backendBudget?.acquire(operation);
       if (operation.record.phase === 'preflight') {
         await safety.checkOwnedBaseline(operation.record, runner, now);
+        await backendBudget?.acquire(operation);
         if (pairedOwner) await prepareSurge(pairedOwner);
         await measure('handoff:bridge', () => proxyContinuity?.prepare(operation));
         await safety.checkOwnedBaseline(operation.record, runner, now);
@@ -360,6 +367,7 @@ export async function runHaRollingUpgrade({
           throw new Error('HA template acknowledgement is unknown. Verify Helm/schema state before recovery.');
       }
       await checkpoint({ phase: 'owners' });
+      await backendBudget?.verify(operation);
       if (waitForTemplatesReady) await measure('templates:prerequisites', () => waitForTemplatesReady(operation));
       assertLease();
       await proxyContinuity?.verify(operation);
@@ -545,6 +553,7 @@ export async function runHaRollingUpgrade({
       }
       await measure('handoff:return', () => proxyContinuity?.beforeRestoreAutoscalers?.(operation));
       await restoreAutoscalers(operation);
+      await backendBudget?.verify(operation);
       await measure('handoff:final-routing', () => proxyContinuity?.afterRestoreAutoscalers?.(operation));
       await verifyCompletedOwners();
       // All original workers and frontends have been replaced/withdrawn. Long
@@ -554,7 +563,9 @@ export async function runHaRollingUpgrade({
       await measure('handoff:cleanup', () => proxyContinuity?.finish(operation));
       if (proxyContinuity) safety.confirmSettlement(await measure('settlement:after-bridge', () => settle()));
       assertLease();
+      await backendBudget?.verify(operation);
       await verifyCompletedOwners();
+      await backendBudget?.release(operation);
       await operation.complete();
       return operation.record;
     },

@@ -82,8 +82,15 @@ test('overlap renders one backend, existing RWO storage and backend-only same-no
     `fullnameOverride=${stagingReleaseName}`,
     'replicaCount.backend=2',
     `ha.rolloutResourceVersions.${backend.metadata.name}=123`,
+    `ha.rolloutResourceVersions.pdb/${backend.metadata.name}=456`,
   ]);
   assert.equal(surge.status, 0, surge.stderr);
+  const budget = (items) =>
+    items.find((r) => r.kind === 'PodDisruptionBudget' && r.metadata.name === backend.metadata.name);
+  assert.deepEqual(budget(resources).spec, { maxUnavailable: 1, selector: backend.spec.selector });
+  const guarded = budget(renderedKubernetesResources(surge.stdout));
+  assert.deepEqual(guarded.spec, { maxUnavailable: 0, selector: backend.spec.selector });
+  assert.equal(guarded.metadata.resourceVersion, '456');
 });
 test('unowned surge, namespace, shared cache and insufficient connection budget fail closed', () => {
   for (const override of [

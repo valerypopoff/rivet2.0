@@ -1,11 +1,15 @@
 {{- if .Values.ha.enabled }}
+{{- $guard := index .Values.ha.rolloutResourceVersions (printf "pdb/%s" (include "rivet.backendName" .)) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ include "rivet.backendName" . }}
+  {{- with $guard }}
+  resourceVersion: {{ . | quote }}
+  {{- end }}
 spec:
   {{- if has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap") }}
-  maxUnavailable: 1
+  maxUnavailable: {{ if $guard }}0{{ else }}1{{ end }}
   {{- else }}
   minAvailable: 2
   {{- end }}

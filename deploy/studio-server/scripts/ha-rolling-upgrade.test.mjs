@@ -13,6 +13,80 @@ import {
 } from './lib/ha-rolling-upgrade.mjs';
 import { fixtureDeploymentSafety } from './fixtures/deployment-safety.mjs';
 import { createBackendRetirement } from '../images/api/backend-retirement.mjs';
+import { backendUpgradeBudget } from './lib/backend-upgrade-budget.mjs';
+
+test('singleton budget uses one owned PDB, waits for enforcement, and releases only the same UID', async () => {
+  const selector = { matchLabels: { component: 'backend' } };
+  const annotations = { 'meta.helm.sh/release-name': 'r', 'meta.helm.sh/release-namespace': 'n' };
+  const marker = 'rivet.io/backend-upgrade';
+  const podBudget = {
+    apiVersion: 'policy/v1',
+    kind: 'PodDisruptionBudget',
+    metadata: { name: 'b', namespace: 'n', uid: 'uid', resourceVersion: '2', generation: 1, annotations },
+    spec: { selector, maxUnavailable: 1 },
+    status: { observedGeneration: 1, expectedPods: 1, disruptionsAllowed: 1 },
+  };
+  const op = {
+    record: { token: 'this-roll' },
+    assertLease() {},
+    async checkpoint(data) {
+      Object.assign(this.record, data);
+    },
+  };
+  let writes = 0,
+    loseAck = false;
+  const guard = backendUpgradeBudget({
+    backend: { metadata: { name: 'b' }, spec: { selector } },
+    namespace: 'n',
+    release: 'r',
+    async kube(args) {
+      assert.deepEqual(args.slice(1, 3), ['pdb', 'b']);
+      if (args[0] === 'get') return { stdout: JSON.stringify(podBudget) };
+      assert.equal(args[0], 'patch');
+      const patch = JSON.parse(args.at(-1));
+      assert.deepEqual(patch.slice(0, 2), [
+        { op: 'test', path: '/metadata/uid', value: 'uid' },
+        { op: 'test', path: '/metadata/resourceVersion', value: podBudget.metadata.resourceVersion },
+      ]);
+      podBudget.spec.maxUnavailable = patch[2].value;
+      assert.equal(patch[3].path, '/metadata/annotations/rivet.io~1backend-upgrade');
+      if (patch[3].op === 'add') annotations[marker] = patch[3].value;
+      else delete annotations[marker];
+      writes++;
+      podBudget.metadata.generation++;
+      podBudget.metadata.resourceVersion = String(2 + writes);
+      if (loseAck) throw Error('lost acknowledgement');
+    },
+    async wait(check) {
+      assert.equal(await check(), false);
+      Object.assign(podBudget.status, {
+        observedGeneration: podBudget.metadata.generation,
+        disruptionsAllowed: 0,
+        disruptedPods: { 'old-eviction': 'pending' },
+      });
+      assert.equal(await check(), false);
+      podBudget.status.disruptedPods = {};
+      assert.equal(await check(), true);
+    },
+  });
+  await guard.acquire(op);
+  assert.deepEqual(await guard.templateGuard(op), { 'pdb/b': '3' });
+  podBudget.metadata.uid = 'replacement';
+  await assert.rejects(guard.release(op), /identity/);
+  podBudget.metadata.uid = 'uid';
+  annotations[marker] = 'different-operation';
+  await assert.rejects(guard.release(op), /foreign/);
+  assert.equal(writes, 1);
+  annotations[marker] = op.record.token;
+  await guard.release(op);
+  await assert.rejects(guard.release(op), /foreign or changed/);
+  await guard.release(op, { allowAlreadyNormal: true });
+  assert.equal(writes, 2);
+  loseAck = true;
+  await assert.rejects(guard.acquire(op), /lost acknowledgement/);
+  await assert.rejects(guard.release(op), /acknowledgement is unknown/);
+  assert.equal(writes, 3);
+});
 const runHaRollingUpgrade = (options) =>
   runRollingStrategy({
     ...options,
@@ -1217,16 +1291,34 @@ test('a demand increase before templates aborts untouched preflight and allows a
 
 test('full settlement must pass before the HA journal can become complete', async () => {
   const f = fixture();
+  let protectedDuringUpgrade = false;
+  f.options.backendBudget = {
+    async acquire(op) {
+      await op.checkpoint({ backendBudgetUid: 'fixture-budget' });
+      protectedDuringUpgrade = true;
+    },
+    async verify() {
+      assert.ok(protectedDuringUpgrade);
+    },
+    async release() {
+      protectedDuringUpgrade = false;
+    },
+  };
   f.options.settle = async () => {
+    assert.ok(protectedDuringUpgrade);
     assert.equal(f.journal.phase, 'owners');
     assert.ok(f.operations.includes('autoscalers'));
     throw Error('frontend still terminating');
   };
   await assert.rejects(runHaRollingUpgrade(f.options), /frontend still terminating/);
   assert.equal(f.journal.phase, 'owners');
-  f.options.settle = async () => {};
+  assert.equal(protectedDuringUpgrade, false);
+  f.options.settle = async () => {
+    assert.ok(protectedDuringUpgrade);
+  };
   f.advance(1);
   assert.equal((await runHaRollingUpgrade({ ...f.options, resumeToken: f.journal.token })).phase, 'complete');
+  assert.equal(protectedDuringUpgrade, false);
 });
 
 test('lease and owner health are rechecked after full settlement', async () => {
