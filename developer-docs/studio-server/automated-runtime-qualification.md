@@ -1281,6 +1281,8 @@ Pod's UID and absence of deletion. It does not mark work settled. A Ready Pod's
 failed exec, permission/transport errors, unknown command outcomes, malformed or
 missing metrics, changed owners and nonzero gauges still fail or block under
 their existing rules. No workflow, SQL command or cleanup mutation is replayed.
+The classification stays in cleanup tooling; the shipped autoscaler and its
+exec command protocol are unchanged, so the repair can reuse compatible images.
 
 ### Explicit cleanup-only recovery
 

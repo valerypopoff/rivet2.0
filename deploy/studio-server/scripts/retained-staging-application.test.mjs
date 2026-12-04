@@ -10,7 +10,7 @@ import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { fileURLToPath } from 'node:url';
 import { sharedStagingSettings } from './test-fixtures/shared-staging.mjs';
 import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
-import { KubernetesExecFailed, KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
+import { KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
 import {
   createStudioServerReleaseManifest,
   promoteStudioServerReleaseManifest,
@@ -494,12 +494,13 @@ for (const [profile, missing, active, startup] of [
           ].includes(startup)) ||
         startup === 'listener-stuck'
       ) {
-        if (startup === 'unknown-exec') throw new KubernetesExecOutcomeUnknown('Unknown read outcome');
+        if (startup === 'unknown-exec')
+          throw new KubernetesExecOutcomeUnknown('Kubernetes exec did not report a successful exit.');
         if (startup === 'permission') throw Error('Kubernetes exec denied (403)');
         const pod = pods.find((item) => item.metadata.name.includes(`-${role}-`));
         if (startup === 'replaced-on-read') pod.metadata.uid = 'replacement';
         if (startup === 'deleting-on-read') pod.metadata.deletionTimestamp = new Date().toISOString();
-        throw new KubernetesExecFailed('Kubernetes exec did not report a successful exit.');
+        throw new Error('Kubernetes exec did not report a successful exit.');
       }
       if (role === missing || (role === 'backend' && profile === 'control')) return '';
       const running = role === 'execution' && active && executionSamples++ === 0;
@@ -522,7 +523,7 @@ for (const [profile, missing, active, startup] of [
     const failure = {
       'listener-stuck': /Accepted work did not settle/,
       'ready-exit': /did not report a successful exit/,
-      'unknown-exec': /Unknown read outcome/,
+      'unknown-exec': /did not report a successful exit/,
       permission: /denied \(403\)/,
       'replaced-on-read': /owner changed during metrics read/,
       'deleting-on-read': /owner is being removed/,

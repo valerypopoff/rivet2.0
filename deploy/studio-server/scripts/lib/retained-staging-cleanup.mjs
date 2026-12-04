@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { executionSampleCommand, KubernetesExecFailed } from './execution-autoscaler-kubernetes.mjs';
+import { executionSampleCommand, KubernetesExecOutcomeUnknown } from './execution-autoscaler-kubernetes.mjs';
 import { settleStagingProcesses } from './reusable-staging-cleanup.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 
@@ -94,7 +94,8 @@ export async function waitForRetainedAcceptedWork(state, wait) {
           // metrics listener exists. Only this failed read on an unready owner
           // may wait again; it never proves zero work or replays a mutation.
           if (
-            !(error instanceof KubernetesExecFailed) ||
+            error instanceof KubernetesExecOutcomeUnknown ||
+            error?.message !== 'Kubernetes exec did not report a successful exit.' ||
             pod.status.conditions?.some((condition) => condition.type === 'Ready' && condition.status === 'True')
           )
             throw error;

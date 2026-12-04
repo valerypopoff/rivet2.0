@@ -20,7 +20,6 @@ import {
   createKubernetesTransport,
   createExecutionAutoscalerIO,
   cpuQuantity,
-  KubernetesExecFailed,
 } from './lib/execution-autoscaler-kubernetes.mjs';
 import {
   autoscalerPolicy,
@@ -1925,7 +1924,7 @@ test('exec requires an explicit successful exit status and enforces its deadline
     f.outputFailure(failure);
     await assert.rejects(f.io.snapshot(), (error) => {
       assert.match(error.message, /successful exit|deadline/);
-      assert.equal(error instanceof KubernetesExecFailed, failure.startsWith('exit'));
+      if (failure.startsWith('exit')) assert.equal(error.message, 'Kubernetes exec did not report a successful exit.');
       return true;
     });
   }
