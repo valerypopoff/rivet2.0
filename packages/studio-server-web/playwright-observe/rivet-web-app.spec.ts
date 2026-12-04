@@ -13,7 +13,7 @@ import { RIVET_WEB_APP_CLIENT_JS } from '../../node/src/generated/webAppClient.g
 
 const requireFromStudioServerWeb = createRequire(import.meta.url);
 
-test('DOMPurify neutralizes shadow templates and hook-detached handlers in a real browser', async ({ page }) => {
+test('DOMPurify neutralizes reparsed templates, shadow templates and hook-detached handlers', async ({ page }) => {
   await page.route('http://example.test/sanitizer-security', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }),
   );
@@ -21,6 +21,8 @@ test('DOMPurify neutralizes shadow templates and hook-detached handlers in a rea
   await page.addScriptTag({ content: readRivetWebAppBrowserAsset('dompurify/dist/purify.min.js') });
   const result = await page.evaluate(() => {
     const purify = (window as unknown as { DOMPurify: typeof import('dompurify').default }).DOMPurify;
+    const reparsed = document.createElement('div');
+    reparsed.innerHTML = purify.sanitize('<form><div>{</form><form>{fixture}</form>}', { SAFE_FOR_TEMPLATES: true });
     const host = document.createElement('div');
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.append('$', document.createElement('object'), '{fixture}');
@@ -43,11 +45,13 @@ test('DOMPurify neutralizes shadow templates and hook-detached handlers in a rea
       }
     }
     return {
+      reparsed: reparsed.textContent,
       shadow: shadow.textContent,
       handlers,
       ordinary: purify.sanitize('<strong>kept</strong><img onerror="fixture()">'),
     };
   });
+  expect(result.reparsed).not.toContain('{{');
   expect(result.shadow).not.toContain('${');
   expect(result.handlers).toEqual([null, null]);
   expect(result.ordinary).toContain('<strong>kept</strong>');
@@ -205,7 +209,9 @@ test('Rivet web app client turns revision mismatches into a reload modal', async
   await expect.poll(() => htmlRequestCount).toBe(2);
 });
 
-test('Rivet web app inspector groups profile attempts and retains classifier diagnostics', async ({ page }, testInfo) => {
+test('Rivet web app inspector groups profile attempts and retains classifier diagnostics', async ({
+  page,
+}, testInfo) => {
   const uiGraph = {
     id: 'classifier-inspection',
     components: [{ id: 'chat', type: 'chat', action: { type: 'runGraph' }, allowResponseInspection: true }],
@@ -362,7 +368,9 @@ test('Rivet web app inspector groups profile attempts and retains classifier dia
   await expect(inspector).toContainText('Decision AI requests2 (retained evidence only)');
   await expect(inspector).toContainText('3 additional profile-attempt rows (requests or decisions) omitted');
   await expect(inspector).toContainText('Profile fallbacks1');
-  const modelCalls = inspector.locator('details').filter({ has: page.locator('summary', { hasText: /^Model calls \(1\)$/ }) });
+  const modelCalls = inspector
+    .locator('details')
+    .filter({ has: page.locator('summary', { hasText: /^Model calls \(1\)$/ }) });
   const modelCall = modelCalls.locator('article');
   await expect(modelCall).toHaveCount(1);
   await expect(modelCall.locator(':scope > *')).toHaveText([
@@ -406,10 +414,13 @@ test('Rivet web app inspector groups profile attempts and retains classifier dia
       background: rgb(getComputedStyle(section.closest('[role="dialog"]')!).backgroundColor),
     };
   });
-  const luminance = (color: number[]) => color.map((channel) => {
-    const value = channel / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  }).reduce((total, channel, index) => total + channel * [0.2126, 0.7152, 0.0722][index]!, 0);
+  const luminance = (color: number[]) =>
+    color
+      .map((channel) => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      })
+      .reduce((total, channel, index) => total + channel * [0.2126, 0.7152, 0.0722][index]!, 0);
   const foregroundLuminance = luminance(outcomeColors.failure);
   const backgroundLuminance = luminance(outcomeColors.background);
   expect(outcomeColors.failure[0]!).toBeGreaterThan(outcomeColors.failure[1]!);
@@ -430,10 +441,15 @@ test('Rivet web app inspector groups profile attempts and retains classifier dia
   await expect(profile).toContainText('request: attempt 1, success, HTTP 200');
   await expect(profile).toContainText('reliability update: recorded success, profile available');
   await expect(profile.locator('.rivet-agent-response-inspector-outcome-success')).toHaveCount(3);
-  await expect(decisions.locator('.rivet-agent-response-inspector-outcome-failure')).toHaveText('profile suspended, skipped');
+  await expect(decisions.locator('.rivet-agent-response-inspector-outcome-failure')).toHaveText(
+    'profile suspended, skipped',
+  );
   await expect(profile.locator('code').first()).toHaveCSS('font-family', 'monospace');
   expect(
-    await profile.locator('strong').first().evaluate((element) => Number(getComputedStyle(element).fontWeight)),
+    await profile
+      .locator('strong')
+      .first()
+      .evaluate((element) => Number(getComputedStyle(element).fontWeight)),
   ).toBeGreaterThanOrEqual(600);
   await decisions.screenshot({ path: testInfo.outputPath('response-inspector-profile-attempts.png') });
   await inspector.getByRole('button', { name: 'Close response inspector' }).click();
