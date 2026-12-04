@@ -145,7 +145,7 @@ export async function executeProviderPhase({
     const reuse = state.application && !(await state.read()).record.retainedApplication.bootstrap;
     const disks = operation.staging?.dataDisks;
     const initialManifest = operation.sizingRequests ? operation.candidate : gate.currentManifest ?? operation.previous;
-    let bootstrapChart;
+    let bootstrapChart, bootstrapNeg;
     await step('admission', async () => {
       if (!reuse && disks) assert.equal(disks.creditedGiB, 0, 'Bootstrap cannot use retained staging disk credit');
       if (!reuse && disks && !operation.sizingRequests) bootstrapChart = await gate.predecessorChart(initialManifest);
@@ -161,7 +161,7 @@ export async function executeProviderPhase({
         await step('retained-execution-profile', () => gate.prepareRetainedExecutionProfile());
     } else {
       await step('dependencies', () => gate.installDependencies());
-      await step('routing', () => gate.createPublicRoute());
+      bootstrapNeg = await step('routing', () => gate.createPublicRoute());
 
       await step('installation', async () =>
         gate.apply(
@@ -174,7 +174,10 @@ export async function executeProviderPhase({
       );
     }
     await step('owners', () => waitForOrdinaryRuntime(gate, images, wait));
-    await step('frontend', () => gate.readyPublic());
+    await step('frontend', () => {
+      assert.ok(reuse || bootstrapNeg?.name, 'Missing fresh bootstrap proxy NEG identity');
+      return gate.readyPublic(bootstrapNeg);
+    });
     if (state.application) await step('owned-fixture-folder', () => gate.prepareRetainedFixture());
     // Fixture writes occur once, only after auth, LB health and installed images
     // are proven. Seeding establishes OAuth before any protected app probes,

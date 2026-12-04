@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertManagedGateActive } from './managed-gate-command.mjs';
 import { startHaWorkflowTraffic, startHaWebAppTraffic } from './ha-workflow-traffic.mjs';
-import { hasReadyGkeNegGate, assertGkeProxyDeploymentAvailable, assertGkeProxyPoolReady } from './gke-proxy-health.mjs';
+import { hasReadyGkeNegGate, assertGkeProxyDeploymentAvailable, assertGkeProxyPoolReady, bootstrapProxyNeg, BootstrapProxyNegChanged } from './gke-proxy-health.mjs';
 
 const component = (pod) => pod.metadata?.labels?.['app.kubernetes.io/component'];
 const ready = (pod) => !pod.metadata?.deletionTimestamp &&
@@ -65,10 +65,11 @@ export function assertGkeFrontendAvailability(pods, nodes, release, controlPlane
   });
 }
 
-export async function waitForGkeFrontendAvailability(gate, removed = []) {
+export async function waitForGkeFrontendAvailability(gate, removed = [], bootstrapNeg) {
   const namespace = gate.config.namespace;
   assert.match(namespace, /^rivet-staging-[a-z0-9-]+$/);
   assert.match(gate.config.release, /^[a-z0-9][a-z0-9-]*$/);
+  assert.ok(!bootstrapNeg || gate.observeProxyBackend, 'Fresh GKE bootstrap requires live regional backend health');
   assert.ok(Number.isFinite(gate.config.deploymentTimeoutSeconds) && gate.config.deploymentTimeoutSeconds > 0,
     'GKE eviction proof requires a bounded positive deadline');
   const deadline = Date.now() + gate.config.deploymentTimeoutSeconds * 1000;
@@ -87,12 +88,16 @@ export async function waitForGkeFrontendAvailability(gate, removed = []) {
       let regionalHealth;
       if (gate.observeProxyBackend) {
         const service = JSON.parse((await gate.kubectl(['-n', namespace, 'get', 'service', `${gate.config.release}-proxy`, '-o', 'json'], { capture: true })).stdout);
+        if (bootstrapNeg) assert.ok(bootstrapProxyNeg(service, bootstrapNeg, 2), 'Bootstrap proxy NEG has not been discovered in two staging zones');
         regionalHealth = { deployment, service, backend: await gate.observeProxyBackend(service, { allowPending: true }) };
       } else assertGkeProxyDeploymentAvailable(deployment, proxyMinimum);
       return assertGkeFrontendAvailability(pods, nodes, gate.config.release,
         gate.providerValues?.ha?.controlPlane?.mode ?? 'replicated',
         gate.providerValues?.availability?.gkeGatewayProfile ?? 'regional', regionalHealth, { proxyMinimum, settled: gate.operation?.qualification?.tier !== 'focused' });
-    } catch (error) { last = error; }
+    } catch (error) {
+      if (error instanceof BootstrapProxyNegChanged) throw error;
+      last = error;
+    }
     assertManagedGateActive();
     await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(1000, deadline - Date.now()))));
   } while (Date.now() < deadline);
