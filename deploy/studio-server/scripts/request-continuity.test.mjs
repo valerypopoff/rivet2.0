@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { parseAllDocuments } from 'yaml';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
 import { fileURLToPath } from 'node:url';
+import { createProxyContinuityTransition } from './lib/proxy-continuity-transition.mjs';
 import {
   requestContinuityProfile,
   continuityFromResources,
@@ -138,11 +139,10 @@ function render(extra = [], enabled = true) {
   ).map((d) => d.toJS());
 }
 test('a held proxy HPA preserves its ordinary zone floor throughout a compact handoff', () => {
-  const held = [
-    'replicaCount.proxy=4',
-    'autoscaling.proxy.minReplicas=4',
-    'autoscaling.proxy.scaleDownPaused=true',
-  ];
+  const transition = createProxyContinuityTransition({
+    config: { profile: requestContinuityProfile(values()) },
+    timeoutMs: 1200000,
+  });
   for (const minimum of [1, 2]) {
     const ordinary = [
       `availability.topologySpread.minDomains=${minimum}`,
@@ -156,17 +156,37 @@ test('a held proxy HPA preserves its ordinary zone floor throughout a compact ha
       const hpa = proxy.find((r) => r.kind === 'HorizontalPodAutoscaler').spec;
       const spread = proxy.find((r) => r.kind === 'Deployment').spec.template.spec.topologySpreadConstraints[0];
       return [
-        hpa.minReplicas, hpa.maxReplicas, hpa.behavior?.scaleDown?.selectPolicy,
-        spread.minDomains, spread.whenUnsatisfiable,
+        hpa.minReplicas,
+        hpa.maxReplicas,
+        hpa.behavior?.scaleDown?.selectPolicy,
+        spread.minDomains,
+        spread.whenUnsatisfiable,
       ];
     };
-    const handoff = [`autoscaling.proxy.handoffFromMinReplicas=${minimum}`, ...held];
+    const state = {
+      configurationDigest: transition.identity.configurationDigest,
+      bridgeReplicas: 4,
+      hpa: { spec: { minReplicas: minimum } },
+      hpaFreezeIntent: true,
+    };
+    const operation = { assertLease() {}, record: { proxyContinuity: state } };
+    const handoff = [
+      'replicaCount.proxy=4',
+      ...Object.entries(transition.templateValues(operation).autoscaling.proxy).map(
+        ([key, value]) => `autoscaling.proxy.${key}=${value}`,
+      ),
+    ];
     assert.deepEqual(read(handoff), [4, 4, 'Disabled', minimum, 'DoNotSchedule']);
+    state.hpaRestoreIntent = true;
+    assert.deepEqual(transition.templateValues(operation), {});
     assert.deepEqual(read([]), [minimum, 4, undefined, minimum, 'DoNotSchedule']);
     if (minimum === 2)
       assert.throws(() => read([...handoff, 'availability.topologySpread.minDomains=1']), /minDomains=2/);
     else {
-      assert.throws(() => read(held), /minDomains=2/);
+      assert.throws(
+        () => read(handoff.filter((value) => !value.startsWith('autoscaling.proxy.handoffFromMinReplicas='))),
+        /minDomains=2/,
+      );
       for (const invalid of ['autoscaling.proxy.scaleDownPaused=false', 'autoscaling.proxy.minReplicas=3'])
         assert.throws(() => read([...handoff, invalid]), /requires a protected proxy HPA/);
     }

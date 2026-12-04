@@ -33,7 +33,8 @@ test('singleton budget uses one owned PDB, waits for enforcement, and releases o
       Object.assign(this.record, data);
     },
   };
-  let writes = 0,
+  let dispatches = 0,
+    writes = 0,
     loseAck = false;
   const guard = backendUpgradeBudget({
     backend: { metadata: { name: 'b' }, spec: { selector } },
@@ -44,9 +45,18 @@ test('singleton budget uses one owned PDB, waits for enforcement, and releases o
       if (args[0] === 'get') return { stdout: JSON.stringify(podBudget) };
       assert.equal(args[0], 'patch');
       const patch = JSON.parse(args.at(-1));
+      if (++dispatches === 1) {
+        podBudget.metadata.resourceVersion = 'status-only';
+        podBudget.status.currentHealthy = 1;
+        return {
+          exitCode: 1,
+          stderr:
+            'Error from server (Conflict): Operation cannot be fulfilled on poddisruptionbudgets.policy "b": the object has been modified; please apply your changes to the latest version and try again\n',
+        };
+      }
       assert.deepEqual(patch.slice(0, 2), [
         { op: 'test', path: '/metadata/uid', value: 'uid' },
-        { op: 'test', path: '/metadata/resourceVersion', value: podBudget.metadata.resourceVersion },
+        { op: 'replace', path: '/metadata/resourceVersion', value: podBudget.metadata.resourceVersion },
       ]);
       podBudget.spec.maxUnavailable = patch[2].value;
       assert.equal(patch[3].path, '/metadata/annotations/rivet.io~1backend-upgrade');
@@ -56,6 +66,7 @@ test('singleton budget uses one owned PDB, waits for enforcement, and releases o
       podBudget.metadata.generation++;
       podBudget.metadata.resourceVersion = String(2 + writes);
       if (loseAck) throw Error('lost acknowledgement');
+      return { exitCode: 0 };
     },
     async wait(check) {
       assert.equal(await check(), false);
@@ -83,9 +94,52 @@ test('singleton budget uses one owned PDB, waits for enforcement, and releases o
   await guard.release(op, { allowAlreadyNormal: true });
   assert.equal(writes, 2);
   loseAck = true;
-  await assert.rejects(guard.acquire(op), /lost acknowledgement/);
-  await assert.rejects(guard.release(op), /acknowledgement is unknown/);
+  await guard.acquire(op); // The exact owned effect confirms the lost reply.
   assert.equal(writes, 3);
+  assert.equal(dispatches, 4);
+});
+
+test('an unconfirmed budget acquisition is never replayed or undone on a fresh invocation', async () => {
+  for (const foreign of [false, true]) {
+    const selector = { matchLabels: { component: 'backend' } },
+      annotations = { 'meta.helm.sh/release-name': 'r', 'meta.helm.sh/release-namespace': 'n' };
+    const pdb = {
+      kind: 'PodDisruptionBudget',
+      apiVersion: 'policy/v1',
+      metadata: { name: 'b', uid: 'uid', namespace: 'n', resourceVersion: '1', annotations },
+      spec: { selector, maxUnavailable: 1 },
+    };
+    const op = {
+      record: { token: 'owner' },
+      assertLease() {},
+      async checkpoint(p) {
+        Object.assign(this.record, p);
+      },
+    };
+    let sends = 0;
+    const guard = () =>
+      backendUpgradeBudget({
+        backend: { metadata: { name: 'b' }, spec: { selector } },
+        namespace: 'n',
+        release: 'r',
+        wait: async () => assert.fail('unconfirmed policy'),
+        kube: async (args) => {
+          if (args[0] === 'get') return { stdout: JSON.stringify(pdb) };
+          sends++;
+          // A version change does not make a generic Invalid response retryable.
+          pdb.metadata.resourceVersion = '2';
+          if (foreign) {
+            pdb.spec.maxUnavailable = 0;
+            annotations['rivet.io/backend-upgrade'] = 'foreign';
+          }
+          return { exitCode: 1, stderr: 'The request is invalid: the server rejected our request' };
+        },
+      });
+    await assert.rejects(guard().acquire(op), /request is invalid/);
+    await assert.rejects(guard().acquire(op), /unconfirmed|another backend/);
+    await assert.rejects(guard().release(op, { allowAlreadyNormal: true }), /unknown|foreign/);
+    assert.equal(sends, 1);
+  }
 });
 const runHaRollingUpgrade = (options) =>
   runRollingStrategy({

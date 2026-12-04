@@ -543,7 +543,7 @@ export async function runHaKubernetesRollout({
     );
   const deadlineWait = (check, description) => waitForHaObservation(check, { timeoutMs, description });
   const backendBudget = ['singleton', 'singleton-overlap'].includes(controlPlaneMode)
-    ? backendUpgradeBudget({ kube, backend, namespace, release, wait: deadlineWait })
+    ? backendUpgradeBudget({ kube, backend, namespace, release, wait: deadlineWait, timeoutMs })
     : undefined;
   const desiredRevision = async (workloadName) => {
     const workload = JSON.parse((await kube(['get', 'statefulset', workloadName, '-o', 'json'])).stdout);

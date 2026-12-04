@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readConcurrently } from './read-concurrently.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { sendGuardedPatch } from './guarded-kubernetes-patch.mjs';
 import { performance } from 'node:perf_hooks';
 import { assertProtectedProxyTemplate, installedProxyTemplate } from './request-continuity.mjs';
 import { parseReleaseResources } from './deployment-readiness.mjs';
@@ -516,21 +517,21 @@ export function createKubernetesProxyContinuity({
       };
     },
     async patch(current, spec, annotations) {
-      const patch = [
-        { op: 'test', path: '/metadata/uid', value: current.metadata.uid },
-        { op: 'test', path: '/metadata/resourceVersion', value: current.metadata.resourceVersion },
+      const args = ['--namespace', current.metadata.namespace, 'patch', resources[current.kind], current.metadata.name];
+      const changes = [
         { op: 'replace', path: '/spec', value: spec },
         { op: 'add', path: '/metadata/annotations', value: annotations },
       ];
+      if (current.kind === 'HorizontalPodAutoscaler') return sendGuardedPatch(kube, args, current, changes);
       await kube([
-        '--namespace',
-        current.metadata.namespace,
-        'patch',
-        resources[current.kind],
-        current.metadata.name,
+        ...args,
         '--type=json',
         '-p',
-        JSON.stringify(patch),
+        JSON.stringify([
+          { op: 'test', path: '/metadata/uid', value: current.metadata.uid },
+          { op: 'test', path: '/metadata/resourceVersion', value: current.metadata.resourceVersion },
+          ...changes,
+        ]),
       ]);
     },
     async remove(current) {

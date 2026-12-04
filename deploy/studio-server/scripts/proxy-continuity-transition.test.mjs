@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { ResourceVersionConflict } from './lib/guarded-kubernetes-patch.mjs';
 import {
   buildProxyBridge,
   createProxyContinuityTransition,
@@ -193,7 +194,8 @@ function fixture() {
     const t = transition();
     await t.beforeRestoreAutoscalers(operation);
     const current = await io.read(hpa);
-    await io.patch(current, hpa.spec, {});
+    // Helm restores its declared spec and preserves the operator's annotation.
+    await io.patch(current, hpa.spec, current.metadata.annotations);
     await t.afterRestoreAutoscalers(operation);
   };
   return {
@@ -271,6 +273,29 @@ test('lost route acknowledgement is observed on recovery without a duplicate pat
   assert.ok(proxyContinuitySettled(f.operation.record));
 });
 
+test('recovery observes HPA marker removal without ever resending an uncertain release', async () => {
+  for (const committed of [false, true]) {
+    const f = fixture(),
+      t = f.transition(),
+      patch = f.io.patch;
+    await t.prepare(f.operation);
+    let releases = 0;
+    f.io.patch = async (r, spec, annotations) => {
+      if (r.kind !== 'HorizontalPodAutoscaler' || annotations['rivet.dev/continuity-operation'])
+        return patch(r, spec, annotations);
+      releases++;
+      if (committed) await patch(r, spec, annotations);
+      throw Error('lost marker release reply');
+    };
+    await assert.rejects(f.restore(), /lost marker release reply/);
+    const observe = f.transition().afterRestoreAutoscalers(f.operation);
+    if (committed) await observe;
+    else await assert.rejects(observe, /release is unconfirmed/);
+    assert.equal(!!f.operation.record.proxyContinuity.hpaReleased, committed);
+    assert.equal(releases, 1);
+  }
+});
+
 test('a healthy observation that completes after the handoff deadline cannot authorize a route switch', async () => {
   const f = fixture();
   const observe = f.io.observe;
@@ -343,6 +368,55 @@ test('the proxy HPA freeze uses the post-checkpoint version only when the captur
       assert.ok(!f.events.some(([action]) => action === 'patch' || action === 'create'));
     }
     assert.ok(updated);
+  }
+});
+
+test('freeze dispatch reconciles only its owned effect and retries only one status conflict within the deadline', async () => {
+  for (const mode of ['status', 'again', 'changed', 'expired', 'lost', 'unknown', 'lookalike']) {
+    const f = fixture(),
+      patch = f.io.patch,
+      hpa = f.live.get('HorizontalPodAutoscaler/rivet-proxy');
+    let writes = 0;
+    f.io.patch = async (r, spec, annotations) => {
+      if (r.kind !== 'HorizontalPodAutoscaler') return patch(r, spec, annotations);
+      writes++;
+      if (mode === 'lost') {
+        await patch(r, spec, annotations);
+        throw Error('lost reply');
+      }
+      if (mode === 'unknown' || mode === 'lookalike') {
+        if (mode === 'lookalike') await patch(r, spec, { 'fixture.example/other-operation': 'true' });
+        throw Error('unknown reply');
+      }
+      if (writes === 1 || mode === 'again') {
+        hpa.metadata.resourceVersion = String(Number(hpa.metadata.resourceVersion) + 1);
+        hpa.status = { currentReplicas: writes };
+        if (mode === 'changed') hpa.metadata.ownerReferences = [{ uid: 'foreign' }];
+        if (mode === 'expired') f.advance(1200000);
+        throw new ResourceVersionConflict('stale');
+      }
+      return patch(r, spec, annotations);
+    };
+    const run = () => f.transition().prepare(f.operation);
+    if (mode === 'status' || mode === 'lost') {
+      await run();
+      assert.equal(f.operation.record.proxyContinuity.phase, 'bridge-serving');
+      assert.equal(hpa.metadata.annotations['rivet.dev/continuity-operation'], f.operation.record.token);
+    } else {
+      await assert.rejects(
+        run(),
+        {
+          again: /stale/,
+          changed: /ownership changed/,
+          expired: /deadline expired/,
+          unknown: /unknown reply/,
+          lookalike: /unknown reply/,
+        }[mode],
+      );
+      assert.ok(!f.events.some(([action]) => action === 'create'));
+      await assert.rejects(run(), /Proxy HPA changed/);
+    }
+    assert.equal(writes, ['status', 'again'].includes(mode) ? 2 : 1);
   }
 });
 
@@ -897,7 +971,7 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
       f.live.delete(key);
       result = {};
     } else throw Error(`Unexpected fixture command ${action}`);
-    return { stdout: JSON.stringify(result) };
+    return { exitCode: 0, stdout: JSON.stringify(result) };
   };
   const adapterOptions = {
     kube,

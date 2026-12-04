@@ -1,12 +1,21 @@
 import { isDeepStrictEqual } from 'node:util';
+import assert from 'node:assert/strict';
+import { effectDigest, sendGuardedPatch, writeBasis, writeGuarded } from './guarded-kubernetes-patch.mjs';
 
 const marker = 'rivet.io/backend-upgrade';
 const annotationPath = '/metadata/annotations/rivet.io~1backend-upgrade';
 
 /** Temporarily tighten the existing budget. Never create a second matching PDB. */
-export function backendUpgradeBudget({ kube, backend, namespace, release, wait }) {
+export function backendUpgradeBudget({
+  kube,
+  backend,
+  namespace,
+  release,
+  wait,
+  timeoutMs = 30000,
+  now = () => performance.now(),
+}) {
   const name = backend.metadata.name;
-  let unconfirmedWrite = false;
   const read = async (op) => {
     const pdb = JSON.parse((await kube(['get', 'pdb', name, '-o', 'json'])).stdout);
     const m = pdb.metadata;
@@ -31,23 +40,38 @@ export function backendUpgradeBudget({ kube, backend, namespace, release, wait }
   };
   const held = (pdb, op) => pdb.spec.maxUnavailable === 0 && pdb.metadata.annotations[marker] === op.record.token;
   const normal = (pdb) => pdb.spec.maxUnavailable === 1 && pdb.metadata.annotations[marker] === undefined;
-  const patch = async (op, pdb, acquire) => {
-    op.assertLease();
-    unconfirmedWrite = true;
-    await kube([
-      'patch',
-      'pdb',
-      name,
-      '--type=json',
-      '-p',
-      JSON.stringify([
-        { op: 'test', path: '/metadata/uid', value: pdb.metadata.uid },
-        { op: 'test', path: '/metadata/resourceVersion', value: pdb.metadata.resourceVersion },
-        { op: 'replace', path: '/spec/maxUnavailable', value: acquire ? 0 : 1 },
-        acquire ? { op: 'add', path: annotationPath, value: op.record.token } : { op: 'remove', path: annotationPath },
-      ]),
-    ]);
-    unconfirmedWrite = false;
+  const patch = async (op, original, acquire) => {
+    const deadline = now() + timeoutMs;
+    const active = () => {
+      op.assertLease();
+      assert.ok(now() < deadline, 'Backend budget patch deadline expired');
+    };
+    const action = acquire ? 'acquire' : 'release';
+    assert.notEqual(op.record.backendBudgetIntent, action, 'Backend budget write acknowledgement is unknown');
+    const annotations = { ...original.metadata.annotations };
+    if (acquire) annotations[marker] = op.record.token;
+    else delete annotations[marker];
+    const expected = effectDigest(original, { ...original.spec, maxUnavailable: acquire ? 0 : 1 }, annotations);
+    await op.checkpoint({
+      backendBudgetUid: original.metadata.uid,
+      backendBudgetIntent: action,
+      backendBudgetEffectDigest: expected,
+    });
+    const current = await read(op);
+    assert.deepEqual(writeBasis(current), writeBasis(original), 'Backend budget changed during checkpoint');
+    const changes = [
+      { op: 'replace', path: '/spec/maxUnavailable', value: acquire ? 0 : 1 },
+      acquire ? { op: 'add', path: annotationPath, value: op.record.token } : { op: 'remove', path: annotationPath },
+    ];
+    await writeGuarded({
+      current,
+      read: () => read(op),
+      active,
+      write: (r) => sendGuardedPatch(kube, ['patch', 'pdb', name], r, changes),
+      applied: acquire ? (r) => held(r, op) && effectDigest(r) === expected : undefined,
+    });
+    active();
+    await op.checkpoint({ backendBudgetIntent: acquire ? 'held' : 'restored' });
   };
   async function verify(op) {
     await wait(async () => {
@@ -66,13 +90,22 @@ export function backendUpgradeBudget({ kube, backend, namespace, release, wait }
   return {
     async acquire(op) {
       const pdb = await read(op);
-      if (!op.record.backendBudgetUid) {
-        if (!normal(pdb)) throw Error('Backend disruption budget is already guarded or changed.');
-        await op.checkpoint({ backendBudgetUid: pdb.metadata.uid });
-      }
+      if (!op.record.backendBudgetUid && !normal(pdb))
+        throw Error('Backend disruption budget is already guarded or changed.');
       if (!held(pdb, op)) {
         if (!normal(pdb)) throw Error('Cannot take over another backend disruption budget.');
+        if (op.record.backendBudgetUid && op.record.backendBudgetIntent !== 'restored')
+          throw Error('Backend budget acquisition is unconfirmed; no write replayed.');
         await patch(op, pdb, true);
+      } else if (op.record.backendBudgetIntent === 'release')
+        throw Error('Backend budget release acknowledgement is unknown');
+      else if (op.record.backendBudgetIntent === 'acquire') {
+        assert.equal(
+          effectDigest(pdb),
+          op.record.backendBudgetEffectDigest,
+          'Pending backend budget ownership changed',
+        );
+        await op.checkpoint({ backendBudgetIntent: 'held' });
       }
       await verify(op);
     },
@@ -83,15 +116,29 @@ export function backendUpgradeBudget({ kube, backend, namespace, release, wait }
     },
     verify,
     async release(op, { allowAlreadyNormal = false } = {}) {
-      if (unconfirmedWrite)
-        throw Error(
-          'Backend budget write acknowledgement is unknown; inspect the exact budget and journal before recovery.',
-        );
       if (!op.record.backendBudgetUid) return;
       const pdb = await read(op);
+      if (op.record.backendBudgetIntent === 'acquire' && held(pdb, op))
+        assert.equal(
+          effectDigest(pdb),
+          op.record.backendBudgetEffectDigest,
+          'Pending backend budget ownership changed',
+        );
       if (held(pdb, op)) await patch(op, pdb, false);
       else if (!allowAlreadyNormal || !normal(pdb))
         throw Error('Cannot release a foreign or changed backend disruption budget.');
+      else if (op.record.backendBudgetIntent === 'acquire')
+        throw Error('Backend budget acquisition acknowledgement is unknown; leave the journal intact.');
+      else if (op.record.backendBudgetIntent === 'held')
+        throw Error('Backend budget protection was removed outside the owned operation');
+      else if (op.record.backendBudgetIntent === 'release') {
+        assert.equal(
+          effectDigest(pdb),
+          op.record.backendBudgetEffectDigest,
+          'Backend budget restoration is unconfirmed',
+        );
+        await op.checkpoint({ backendBudgetIntent: 'restored' });
+      }
       if (!normal(await read(op))) throw Error('Normal backend disruption budget was not restored.');
     },
   };
