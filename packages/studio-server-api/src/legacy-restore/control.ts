@@ -1,4 +1,5 @@
-import { Pool, type PoolClient, type PoolConfig } from 'pg';
+import type { Pool, PoolClient, PoolConfig } from 'pg';
+import { createPostgresPool } from '../managed-postgres-pool.js';
 import { z } from 'zod';
 import {
   acquireRecordingStorageLock,
@@ -9,6 +10,16 @@ import {
   encryptManagedSettingsValue,
   decryptManagedSettingsValue,
 } from '../app-settings/managed-settings-crypto.js';
+
+// Session advisory locks disappear on disconnect. This process can no longer
+// safely write, even during a graceful shutdown. Kubernetes starts a fresh owner.
+function lostRestoreLock(): never {
+  try {
+    console.error('[legacy-restore] PostgreSQL lock connection lost. Stopping the writer.');
+  } finally {
+    process.exit(1);
+  }
+}
 
 export const RESTORE_LOCK = [8072, 24004] as const;
 const phases = [
@@ -76,7 +87,7 @@ export class LegacyRestoreControl {
     private readonly secret: string,
     private readonly maxConnections: 1 | 2 = 2,
   ) {
-    this.pool = new Pool({ ...config, max: maxConnections });
+    this.pool = createPostgresPool({ ...config, max: maxConnections });
   }
   /** Read-only ownership gate before a deployment may change application DDL. */
   async assertDeploymentIfInitialized(deployment: string): Promise<boolean> {
@@ -220,6 +231,7 @@ export class LegacyRestoreControl {
   }
   async lock(waitMs = 0): Promise<PoolClient> {
     const client = await this.pool.connect();
+    client.on('error', lostRestoreLock);
     try {
       const deadline = Date.now() + waitMs;
       while (true) {
@@ -230,6 +242,7 @@ export class LegacyRestoreControl {
       }
       return client;
     } catch (error) {
+      client.off('error', lostRestoreLock);
       client.release(true); // A failed query may leave session-level locks held; never return it to the pool.
       throw error;
     }
@@ -245,6 +258,7 @@ export class LegacyRestoreControl {
       failed = true;
       throw error;
     } finally {
+      client.off('error', lostRestoreLock);
       client.release(failed);
     }
   }
@@ -288,6 +302,9 @@ export async function acquireRestoreServingLease(
   providedClient?: PoolClient,
 ): Promise<() => Promise<void>> {
   const client = providedClient ?? (await pool.connect());
+  // The recording operator owns a supplied session and fences its own operation
+  // via AbortSignal, including already-dispatched work and cleanup.
+  if (!providedClient) client.on('error', lostRestoreLock);
   try {
     await client.query('SELECT pg_advisory_lock_shared($1,$2)', [...RESTORE_LOCK]);
     const present = (await client.query("SELECT to_regclass('rivet_restore_control.operation') AS name")).rows[0]?.name;
@@ -310,11 +327,17 @@ export async function acquireRestoreServingLease(
           failed = true;
           throw error;
         } finally {
-          if (!providedClient) client.release(failed);
+          if (!providedClient) {
+            client.off('error', lostRestoreLock);
+            client.release(failed);
+          }
         }
       })());
   } catch (error) {
-    if (!providedClient) client.release(true);
+    if (!providedClient) {
+      client.off('error', lostRestoreLock);
+      client.release(true);
+    }
     throw error;
   }
 }

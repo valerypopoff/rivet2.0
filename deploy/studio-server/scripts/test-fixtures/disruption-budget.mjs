@@ -1,14 +1,16 @@
 export function observeBudget(pdb, allPods) {
   const pods = allPods.filter((pod) =>
-    Object.entries(pdb.spec.selector.matchLabels).every(([key, value]) => pod.metadata.labels[key] === value),
+    Object.entries(pdb.spec.selector.matchLabels).every(([key, value]) => pod.metadata.labels?.[key] === value),
   );
   const healthy = pods.filter((pod) =>
-    pod.status.conditions.some((c) => c.type === 'Ready' && c.status === 'True'),
+    pod.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'),
   ).length;
   const required = pdb.spec.minAvailable ?? pods.length - pdb.spec.maxUnavailable;
   pdb.status = {
     observedGeneration: pdb.metadata.generation,
     expectedPods: pods.length,
+    currentHealthy: healthy,
+    desiredHealthy: required,
     disruptionsAllowed: Math.max(0, healthy - required),
   };
   return pdb;

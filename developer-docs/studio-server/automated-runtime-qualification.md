@@ -1085,6 +1085,21 @@ autoscaling phase or second 100-workflow/100-web traffic window.
 Both streams must collect their own 100 successful completions before observation
 ends; a faster workflow stream cannot stand in for slower web traffic.
 
+The staging provider protects its single PostgreSQL and MinIO replicas during qualification.
+After fresh store startup or retained namespace acquisition, it creates a disruption budget
+for each store and verifies the controller sees one healthy replica and allows zero
+voluntary disruptions. It checks both again before upgrade or autoscaling. A cluster
+scale-down evicted the database during run `47532420620/1`, interrupting otherwise
+healthy application processes. These guards cover voluntary evictions only. They add
+no replicas, change no reservations and do not alter the production chart.
+
+Successful retained cleanup releases both guards only after accepted work has settled
+and the application has passed its idle checks. It records the deletion intent and
+uses the observed UID and resource version for each delete. An uncertain response
+permits read-only reconciliation. A remaining or replaced guard blocks clean idle.
+Failed qualification keeps staging quarantined. Namespace teardown removes the
+temporary guards along with their stores.
+
 Focused settlement accepts healthy autoscaler-grown capacity instead of waiting
 for exactly seven Pods. Proxy capacity stays between the certified HPA minimum
 of one or two and its maximum of four. Execution stays between two and the

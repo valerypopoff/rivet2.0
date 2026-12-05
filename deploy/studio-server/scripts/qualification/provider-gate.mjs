@@ -45,6 +45,7 @@ import {
   verifiedDiskCredit,
 } from '../lib/staging-disk-claims.mjs';
 import { readRetainedClaim } from '../lib/staging-disk-observation.mjs';
+import { protectStagingStores, verifyStagingStores, releaseStagingStores } from '../lib/staging-store-budgets.mjs';
 import { qualificationExecutionBaseline } from '../lib/ha-release-evidence.mjs';
 import { applyExecutionProfile, assertExecutionProfile } from '../lib/execution-profile.mjs';
 import { transitionRetainedExecutionProfile } from '../lib/retained-execution-profile.mjs';
@@ -72,6 +73,18 @@ export async function until(label, check, timeoutMs = 1200000) {
 const imageDigest = (manifest) =>
   getStudioServerReleaseManifestDigest(manifest, { requirePromoted: manifest.state === 'promoted' });
 export class ReusableProviderGate extends RuntimeControlLocalGate {
+  protectStores() {
+    return protectStagingStores(this.state, until);
+  }
+
+  verifyStoreProtection() {
+    return verifyStagingStores(this.state, until);
+  }
+
+  releaseStoreProtection(owner) {
+    return releaseStagingStores(this.state, owner);
+  }
+
   async predecessorChart(manifest) {
     let packet;
     try {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Pool, type PoolClient } from 'pg';
+import type { PoolClient } from 'pg';
+import { createPostgresPool } from '../managed-postgres-pool.js';
 import { LegacyRestoreControl } from './control.js';
 import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
 import { readWorkflowMigrationTargetConfig } from '../scripts/migrate-workflow-storage-lib.js';
@@ -202,7 +203,7 @@ async function run() {
       if (!(await control.exclusive(lockedClient))) throw new Error('Application writers have not drained.');
       if (payload.runtimePlatform && payload.runtimePlatform !== restoreRuntimePlatform())
         throw new Error('Runtime package reinstallation failed.');
-      const pool = new Pool(getManagedDbPoolConfig(target));
+      const pool = createPostgresPool(getManagedDbPoolConfig(target));
       try {
         if (operation.phase === 'clearing') {
           if (

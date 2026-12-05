@@ -154,13 +154,14 @@ export async function executeProviderPhase({
         await gate.verifyAdmission(gate.values(images, true, gate.currentManifest), 'predecessor', bootstrapChart);
       await gate.verifyAdmission(gate.values(operation.candidate.images), 'candidate');
     });
+    if (!reuse) await step('dependencies', () => gate.installDependencies());
+    await step('store-protection', () => gate.protectStores());
     if (reuse) {
       await step('retained-dependencies', () => gate.retainedSecrets());
       await step('retained-predecessor', () => gate.verifyRetainedInstallation());
       if (operation.stagingExecutionProfile)
         await step('retained-execution-profile', () => gate.prepareRetainedExecutionProfile());
     } else {
-      await step('dependencies', () => gate.installDependencies());
       bootstrapNeg = await step('routing', () => gate.createPublicRoute());
 
       await step('installation', async () =>
@@ -195,6 +196,7 @@ export async function executeProviderPhase({
     };
   } else {
     assert.ok(['upgrade', 'autoscaling'].includes(phase));
+    await step('store-protection', () => gate.verifyStoreProtection());
     await step('authentication', () => gate.loadWorkflowKey({ webAppSession: true }));
     if (operation.sizingRequests) {
       result = await step('sizing', () => runProviderSizing(gate), Infinity);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { observeBudget } from './disruption-budget.mjs';
 
 // Discovery and server-side field validation are fixture responses, not an
 // emulation of Kubernetes admission/controllers. Native clients own all command
@@ -286,6 +287,11 @@ export function nativeKubernetes(packet) {
       });
     return saved;
   };
+  if (req.method === 'GET' && objects.get(pathname)?.kind === 'PodDisruptionBudget') {
+    const pods = [...objects.values()].filter((obj) => obj.kind === 'Pod' && obj.metadata.namespace === namespace);
+    result(observeBudget(objects.get(pathname), pods));
+    return true;
+  }
   if (req.method === 'GET' && !objects.has(pathname)) {
     const resource = pathname.split('/').at(-1);
     if (

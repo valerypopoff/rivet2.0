@@ -50,6 +50,7 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/staging-target-identity.test.mjs',
   'deploy/studio-server/scripts/staging-isolation.test.mjs',
   'deploy/studio-server/scripts/staging-disk-claims.test.mjs',
+  'deploy/studio-server/scripts/staging-store-budgets.test.mjs',
   'deploy/studio-server/scripts/execution-profile.test.mjs',
   'deploy/studio-server/scripts/prepare-hosted-release.test.mjs',
   'deploy/studio-server/scripts/reusable-staging-coordinator.test.mjs',

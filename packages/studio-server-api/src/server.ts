@@ -1,7 +1,8 @@
 import 'dotenv/config';
 import { drainWorkflowEvents, disposeWorkflowEvents } from './workflow-events/runtime.js';
 import { createServer } from 'node:http';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
+import { createPostgresPool } from './managed-postgres-pool.js';
 import { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
 import {
   abortActiveHttpExecutions,
@@ -365,7 +366,7 @@ async function initializeRestoreRole(): Promise<boolean> {
     restoreControlOnly = true;
   }
   if (!restoreControlOnly) {
-    restoreLeasePool = new Pool({ ...poolConfig, max: 1 });
+    restoreLeasePool = createPostgresPool({ ...poolConfig, max: 1 });
     releaseRestoreLease = await acquireRestoreServingLease(restoreLeasePool);
   }
   let pollBusy = false;
@@ -597,7 +598,7 @@ async function startServer(): Promise<void> {
       // PostgreSQL settings initialization seeds missing rows. An incomplete
       // migration target must fail before that first potential target write.
       if (isPostgresAppSettingsBackendEnabled()) {
-        const bootstrapPool = new Pool(getPostgresAppSettingsPoolConfigFromEnv());
+        const bootstrapPool = createPostgresPool(getPostgresAppSettingsPoolConfigFromEnv());
         try {
           await assertVmMigrationTargetMayServe(bootstrapPool);
         } finally {
@@ -614,7 +615,7 @@ async function startServer(): Promise<void> {
       }
       assertStartupActive();
       if (isManagedWorkflowStorageEnabled()) {
-        const gatePool = new Pool(getManagedDbPoolConfig(getManagedWorkflowStorageConfig()));
+        const gatePool = createPostgresPool(getManagedDbPoolConfig(getManagedWorkflowStorageConfig()));
         try {
           await assertVmMigrationTargetMayServe(gatePool);
         } finally {

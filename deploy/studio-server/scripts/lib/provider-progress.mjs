@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 export const providerSteps = Object.freeze({
   starting: 'provider worker registration',
   prerequisites: 'shared staging prerequisites',
+  'store-protection': 'verified eviction protection for PostgreSQL and MinIO',
   namespace: 'isolated fixture namespace',
   admission: 'non-persisting Kubernetes workload admission',
   dependencies: 'database and object-storage readiness',

@@ -323,6 +323,7 @@ export async function cleanupRetainedStaging(state, gate, owner, { qualification
     if (state.operation.stagingExecutionProfile) await gate.idleRetainedExecutionProfile();
     else await gate.verifyRetainedInstallation(state.operation.candidate);
     await gate.readyPublic();
+    await gate.releaseStoreProtection(owner);
     healthy = true;
   }
   const receipt = await state.application.finish({
@@ -363,6 +364,8 @@ export async function verifyRetainedStagingCleanup(state) {
   // it may be the only available receipt; use the persisted application state.
   if (current.record.phase === 'idle' && state.operation.stagingExecutionProfile)
     assert.equal(record.executionProfileTransitions?.idle?.state, 'settled', 'Idle execution profile was not verified');
+  if (current.record.phase === 'idle' && record.storeDisruptionGuards)
+    assert.equal(record.storeDisruptionGuards.phase, 'released', 'Staging stores are still protected after cleanup');
   assert.equal(current.object.metadata.uid, record.retainedApplication.uid);
   assert.equal(current.record.lastOperationId, state.operation.operationId);
   assert.ok(['idle', 'quarantined'].includes(current.record.phase) && !current.record.owner);

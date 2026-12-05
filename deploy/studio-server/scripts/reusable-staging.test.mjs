@@ -287,6 +287,7 @@ test('retained preparation preserves the installed staging manifest instead of i
       calls.push('disks');
     },
     verifyAdmission: async ({ manifest }) => calls.push(manifest),
+    protectStores: async () => calls.push('protect stores'),
     retainedSecrets: async () => calls.push('secrets'),
     verifyRetainedInstallation: async () => {
       assert.equal(gate.currentManifest, tested);
@@ -311,7 +312,7 @@ test('retained preparation preserves the installed staging manifest instead of i
     }),
     /retained predecessor verified/,
   );
-  assert.deepEqual(calls, ['disks', tested, candidate, 'secrets']);
+  assert.deepEqual(calls, ['disks', tested, candidate, 'protect stores', 'secrets']);
 });
 
 test('fresh provider preparation starts a predecessor with its own chart and leaves sizing on the candidate chart', async () => {
@@ -330,6 +331,7 @@ test('fresh provider preparation starts a predecessor with its own chart and lea
         calls.push(name);
       },
       installDependencies: async () => calls.push('dependencies'),
+      protectStores: async () => calls.push('protect stores'),
       createPublicRoute: async () => calls.push('route'),
       predecessorChart: async (manifest) => {
         assert.equal(manifest, previous);
@@ -361,6 +363,7 @@ test('fresh provider preparation starts a predecessor with its own chart and lea
       ...(mode === 'reviewed' ? ['predecessor-chart'] : []),
       ...admission,
       'dependencies',
+      'protect stores',
       'route',
       ...(mode === 'legacy' ? ['predecessor-chart'] : []),
     ]);
@@ -1353,7 +1356,9 @@ test('concrete provider Helm render retains installed production timing, real ma
     service.metadata.annotations[annotation] = JSON.stringify({ zones, network_endpoint_groups: groups });
   };
   const reached = Error('Public sign-in reached');
-  gate.loadWorkflowKey = async () => { throw reached; };
+  gate.loadWorkflowKey = async () => {
+    throw reached;
+  };
   proxies.pop();
   proxies[0].spec.topologySpreadConstraints[0].minDomains = 1;
   web.spec.topologySpreadConstraints[0].minDomains = 1;
@@ -1365,7 +1370,13 @@ test('concrete provider Helm render retains installed production timing, real ma
     [() => setNeg([zones[0], 'another-region-a']), /outside the staging region/],
     [() => setNeg(zones, { 443: 'proxy-neg' }), /NEG port/],
     [() => setNeg(zones, { 80: 'other-neg' }), /NEG changed/],
-    [() => { setNeg(zones); service.metadata.uid = 'recreated'; }, /Service identity changed/],
+    [
+      () => {
+        setNeg(zones);
+        service.metadata.uid = 'recreated';
+      },
+      /Service identity changed/,
+    ],
   ]) {
     mutate();
     await assert.rejects(gate.readyPublic(binding), reason);

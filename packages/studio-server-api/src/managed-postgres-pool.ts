@@ -11,7 +11,7 @@ type ManagedPostgresPoolEntry = {
   endPromise: Promise<void> | null;
 };
 
-function createManagedPool(config: PoolConfig): Pool {
+export function createPostgresPool(config: PoolConfig): Pool {
   const pool = new Pool(config);
   // pg removes a failed idle connection and emits an error on the pool. An
   // unobserved event would kill otherwise accepted executions during an outage.
@@ -98,7 +98,7 @@ export class ManagedPostgresPoolRegistry {
   readonly #createPool: (config: PoolConfig) => Pool;
   readonly #env: NodeJS.ProcessEnv;
 
-  constructor(createPool: (config: PoolConfig) => Pool = createManagedPool, env: NodeJS.ProcessEnv = process.env) {
+  constructor(createPool: (config: PoolConfig) => Pool = createPostgresPool, env: NodeJS.ProcessEnv = process.env) {
     this.#createPool = createPool;
     this.#env = env;
   }
