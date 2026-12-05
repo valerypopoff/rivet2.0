@@ -233,7 +233,7 @@
     "braces@npm:^3.0.3": "patch:braces@npm%3A3.0.3#~/.yarn/patches/braces-npm-3.0.3-582c14023c.patch",
     "http-cache-semantics@npm:^4.1.1": "patch:http-cache-semantics@npm%3A4.3.0#~/.yarn/patches/http-cache-semantics-npm-4.3.0-security.patch",
     "webpack-dev-middleware": "7.4.6",
-    "websocket-driver@npm:^0.7.4": "0.8.2"
+    "websocket-driver@npm:^0.7.4": "0.8.3"
   },
   "volta": {
     "node": "22.21.1",

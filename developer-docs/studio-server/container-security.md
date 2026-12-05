@@ -104,6 +104,17 @@ Fresh image scans and ordinary functional gates remain mandatory; no exception
 or scanner suppression is added. This repair requires new application images,
 but does not authorize deploying them to production.
 
+## Documentation development server WebSocket dependency (December 5, 2026)
+
+The Docusaurus development server uses SockJS through webpack-dev-server. Its
+direct driver and the copy used through faye-websocket must both resolve to
+`websocket-driver 0.8.3` or a later compatible, reviewed version. The December 5
+audit flagged 0.8.2 under [GHSA-mxfr-rg9v-vp3c](https://github.com/advisories/GHSA-mxfr-rg9v-vp3c)
+and [GHSA-pgmr-8h6h-x8vv](https://github.com/advisories/GHSA-pgmr-8h6h-x8vv).
+The patch cleared Yarn's package age requirement. Verify both paths with
+`yarn why -R websocket-driver` and run `yarn security:audit`. No audit
+exception or package age override is needed.
+
 ## JavaScript dependency refresh: December 2, 2026
 
 The fresh audit on main blocked staging-migration delivery. The scoped refresh

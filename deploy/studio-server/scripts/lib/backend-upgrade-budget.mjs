@@ -4,6 +4,47 @@ import { effectDigest, sendGuardedPatch, writeBasis, writeGuarded } from './guar
 
 const marker = 'rivet.io/backend-upgrade';
 const annotationPath = '/metadata/annotations/rivet.io~1backend-upgrade';
+const normal = (pdb) => pdb.spec.maxUnavailable === 1 && pdb.metadata.annotations[marker] === undefined;
+
+async function readBackendBudget({ kube, backend, namespace, release }, expectedUid) {
+  const name = backend.metadata.name;
+  const pdb = JSON.parse((await kube(['get', 'pdb', name, '-o', 'json'])).stdout);
+  const m = pdb.metadata;
+  if (
+    pdb.apiVersion !== 'policy/v1' ||
+    pdb.kind !== 'PodDisruptionBudget' ||
+    m.name !== name ||
+    m.namespace !== namespace ||
+    !m.uid ||
+    !m.resourceVersion ||
+    m.deletionTimestamp ||
+    m.annotations?.['meta.helm.sh/release-name'] !== release ||
+    m.annotations?.['meta.helm.sh/release-namespace'] !== namespace ||
+    !isDeepStrictEqual(pdb.spec.selector, backend.spec.selector) ||
+    pdb.spec.minAvailable !== undefined ||
+    ![0, 1].includes(pdb.spec.maxUnavailable) ||
+    (pdb.spec.unhealthyPodEvictionPolicy ?? 'IfHealthyBudget') !== 'IfHealthyBudget' ||
+    (expectedUid && m.uid !== expectedUid)
+  )
+    throw Error('Unexpected backend disruption budget identity or policy; rollout blocked.');
+  return pdb;
+}
+
+/** Read back the released budget, including on recovery where only the idle Helm revision remains. */
+export async function restoredBackendBudgetGuard(context, deployedVersions) {
+  const name = context.backend?.metadata.name;
+  assert.ok(name && context.backend.spec.selector?.matchLabels, 'Cannot identify the retained backend for the budget');
+  const heldVersion = deployedVersions?.[`pdb/${name}`];
+  const restoredVersion = deployedVersions?.[`restored-pdb/${name}`];
+  const uid = deployedVersions?.[`pdb-uid/${name}`];
+  assert.ok(
+    uid && Boolean(heldVersion) !== Boolean(restoredVersion),
+    'Missing or conflicting deployed backend budget guards',
+  );
+  const pdb = await readBackendBudget(context, uid);
+  assert.ok(normal(pdb) && pdb.metadata.resourceVersion !== heldVersion, 'Backend budget restoration is unconfirmed');
+  return { [`restored-pdb/${name}`]: pdb.metadata.resourceVersion, [`pdb-uid/${name}`]: uid };
+}
 
 /** Temporarily tighten the existing budget. Never create a second matching PDB. */
 export function backendUpgradeBudget({
@@ -16,30 +57,8 @@ export function backendUpgradeBudget({
   now = () => performance.now(),
 }) {
   const name = backend.metadata.name;
-  const read = async (op) => {
-    const pdb = JSON.parse((await kube(['get', 'pdb', name, '-o', 'json'])).stdout);
-    const m = pdb.metadata;
-    if (
-      pdb.apiVersion !== 'policy/v1' ||
-      pdb.kind !== 'PodDisruptionBudget' ||
-      m.name !== name ||
-      m.namespace !== namespace ||
-      !m.uid ||
-      !m.resourceVersion ||
-      m.deletionTimestamp ||
-      m.annotations?.['meta.helm.sh/release-name'] !== release ||
-      m.annotations?.['meta.helm.sh/release-namespace'] !== namespace ||
-      !isDeepStrictEqual(pdb.spec.selector, backend.spec.selector) ||
-      pdb.spec.minAvailable !== undefined ||
-      ![0, 1].includes(pdb.spec.maxUnavailable) ||
-      (pdb.spec.unhealthyPodEvictionPolicy ?? 'IfHealthyBudget') !== 'IfHealthyBudget' ||
-      (op.record.backendBudgetUid && m.uid !== op.record.backendBudgetUid)
-    )
-      throw Error('Unexpected backend disruption budget identity or policy; rollout blocked.');
-    return pdb;
-  };
+  const read = (op) => readBackendBudget({ kube, backend, namespace, release }, op.record.backendBudgetUid);
   const held = (pdb, op) => pdb.spec.maxUnavailable === 0 && pdb.metadata.annotations[marker] === op.record.token;
-  const normal = (pdb) => pdb.spec.maxUnavailable === 1 && pdb.metadata.annotations[marker] === undefined;
   const patch = async (op, original, acquire) => {
     const deadline = now() + timeoutMs;
     const active = () => {
@@ -112,7 +131,7 @@ export function backendUpgradeBudget({
     async templateGuard(op) {
       const pdb = await read(op);
       if (!held(pdb, op)) throw Error('Cannot apply templates without backend eviction protection.');
-      return { [`pdb/${name}`]: pdb.metadata.resourceVersion };
+      return { [`pdb/${name}`]: pdb.metadata.resourceVersion, [`pdb-uid/${name}`]: pdb.metadata.uid };
     },
     verify,
     async release(op, { allowAlreadyNormal = false } = {}) {

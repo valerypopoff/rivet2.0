@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
+import { backendUpgradeBudget, restoredBackendBudgetGuard } from './lib/backend-upgrade-budget.mjs';
 import { assertChartDiskClaims, stagingReleaseName } from './lib/staging-disk-claims.mjs';
 import { renderedKubernetesResources } from './kubernetes-runtime-control-local.mjs';
 
@@ -91,6 +92,66 @@ test('overlap renders one backend, existing RWO storage and backend-only same-no
   const guarded = budget(renderedKubernetesResources(surge.stdout));
   assert.deepEqual(guarded.spec, { maxUnavailable: 0, selector: backend.spec.selector });
   assert.equal(guarded.metadata.resourceVersion, '456');
+});
+
+test('guarded singleton upgrade to retained idle renders the released policy with the live version', async () => {
+  const overrides = [`fullnameOverride=${stagingReleaseName}`, 'ha.controlPlane.mode=singleton'];
+  const budgetFor = (versions) => {
+    const result = render([
+      ...overrides,
+      ...Object.entries(versions).map(([key, value]) => `ha.rolloutResourceVersions.${key}=${value}`),
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    return renderedKubernetesResources(result.stdout).find(
+      (r) =>
+        r.kind === 'PodDisruptionBudget' && r.spec.selector.matchLabels['app.kubernetes.io/component'] === 'backend',
+    );
+  };
+  const live = budgetFor({});
+  const name = live.metadata.name;
+  const marker = 'rivet.io/backend-upgrade';
+  const context = {
+    backend: { metadata: { name }, spec: { selector: live.spec.selector } },
+    namespace: 'fixture',
+    release: 'rivet',
+    kube: async (args) => {
+      assert.deepEqual(args, ['get', 'pdb', name, '-o', 'json']);
+      return { stdout: JSON.stringify(live) };
+    },
+  };
+  Object.assign(live.metadata, {
+    namespace: context.namespace,
+    uid: 'same-budget',
+    resourceVersion: '456',
+    annotations: {
+      'meta.helm.sh/release-name': context.release,
+      'meta.helm.sh/release-namespace': context.namespace,
+      [marker]: 'upgrade',
+    },
+  });
+  live.spec.maxUnavailable = 0;
+  const held = await backendUpgradeBudget(context).templateGuard({
+    record: { token: 'upgrade', backendBudgetUid: live.metadata.uid },
+  });
+  const previous = budgetFor(held);
+  assert.deepEqual(previous.spec, live.spec);
+  assert.equal(previous.metadata.resourceVersion, '456');
+
+  // The release operation restores this same object after its last Helm write.
+  live.spec.maxUnavailable = 1;
+  delete live.metadata.annotations[marker];
+  live.metadata.resourceVersion = '489';
+  const restored = await restoredBackendBudgetGuard(context, held);
+  const idle = budgetFor(restored);
+  assert.deepEqual(idle.spec, live.spec);
+  assert.equal(idle.metadata.resourceVersion, '489');
+  assert.equal(idle.metadata.annotations?.[marker], undefined);
+  const conflict = render([
+    ...overrides,
+    `ha.rolloutResourceVersions.pdb/${name}=456,ha.rolloutResourceVersions.restored-pdb/${name}=489`,
+  ]);
+  assert.notEqual(conflict.status, 0);
+  assert.match(conflict.stderr, /Conflicting held and restored/);
 });
 test('unowned surge, namespace, shared cache and insufficient connection budget fail closed', () => {
   for (const override of [

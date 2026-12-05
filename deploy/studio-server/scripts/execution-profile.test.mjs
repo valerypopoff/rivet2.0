@@ -86,7 +86,7 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
     publishedExecutionAdmission: { mode: 'enforce', maxActiveRunsPerPod: 4 },
     ha: {
       executionPools: { enabled: true, active: 'b', retiringReplicas: 0 },
-      rolloutResourceVersions: { stale: 'old' },
+      rolloutResourceVersions: { stale: 'old', 'pdb/backend': '17', 'pdb-uid/backend': 'original-budget' },
     },
     replicaCount: { execution: 3, proxy: 1 },
     autoscaling: { execution: { minReplicas: 2 }, executionController: { enabled: true }, proxy: { minReplicas: 1 } },
@@ -117,6 +117,21 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
   };
   delete config.policy.maxSurgeReplicas;
   const owners = {
+    pdb: {
+      apiVersion: 'policy/v1',
+      kind: 'PodDisruptionBudget',
+      metadata: {
+        name: 'backend',
+        namespace: config.namespace,
+        uid: 'original-budget',
+        resourceVersion: '23',
+        annotations: {
+          'meta.helm.sh/release-name': config.release,
+          'meta.helm.sh/release-namespace': config.namespace,
+        },
+      },
+      spec: { maxUnavailable: 1, selector: { matchLabels: { component: 'backend' } } },
+    },
     deployment: {
       metadata: { uid: 'controller-uid', resourceVersion: '1' },
       spec: {
@@ -148,6 +163,7 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
       name: 'pool-b',
       replicas,
       versions: { 'pool-b': 'fresh' },
+      backend: { metadata: { name: 'backend' }, spec: { selector: { matchLabels: { component: 'backend' } } } },
       frontends: { proxy: 2 },
       controller: {
         name: 'autoscaler',
@@ -211,11 +227,33 @@ test('retained staging grows to three before testing, then lets the controller d
   const target = idle.writes[0];
   assert.equal(target.replicaCount.execution, 3, 'Helm must not directly scale down accepted owners');
   assert.equal(target.replicaCount.proxy, 2, 'Retain live frontend capacity');
-  assert.deepEqual(target.ha.rolloutResourceVersions, { 'pool-b': 'fresh' });
+  assert.deepEqual(target.ha.rolloutResourceVersions, {
+    'pool-b': 'fresh',
+    'restored-pdb/backend': '23',
+    'pdb-uid/backend': 'original-budget',
+  });
   assert.equal(target.ha.executionPools.active, 'b');
   assert.equal(target.ha.stagingSingleExecution, true);
   assert.equal(target.autoscaling.execution.minReplicas, 1);
   assert.equal(idle.record.executionProfileTransitions.idle.state, 'settled');
+});
+
+test('idle cleanup refuses an unverified or still-protected backend budget before recording a write intent', async () => {
+  for (const change of [
+    (f) => delete f.values().ha.rolloutResourceVersions['pdb-uid/backend'],
+    (f) => (f.owners.pdb.metadata.resourceVersion = f.values().ha.rolloutResourceVersions['pdb/backend']),
+    (f) => (f.owners.pdb.metadata.uid = 'replacement'),
+    (f) => delete f.owners.pdb.metadata.resourceVersion,
+    (f) => (f.owners.pdb.spec.maxUnavailable = 0),
+    (f) => (f.owners.pdb.metadata.annotations['rivet.io/backend-upgrade'] = 'another-roll'),
+    (f) => (f.owners.pdb.spec.selector.matchLabels.component = 'other'),
+  ]) {
+    const f = fixture();
+    change(f);
+    await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), /budget/i);
+    assert.equal(f.record.executionProfileTransitions?.idle, undefined);
+    assert.equal(f.writes.length, 0);
+  }
 });
 
 test('uncertain profile writes are read back without replay, and mismatches remain blocked', async () => {
@@ -233,6 +271,12 @@ test('uncertain profile writes are read back without replay, and mismatches rema
   foreign.changeOwner();
   await assert.rejects(transitionRetainedExecutionProfile(foreign.gate, { idle: true }), /owner was replaced/);
   assert.equal(foreign.writes.length, 1);
+  const held = fixture({ lostAck: 'committed' });
+  await assert.rejects(transitionRetainedExecutionProfile(held.gate, { idle: true }), /acknowledgement lost/);
+  held.owners.pdb.spec.maxUnavailable = 0;
+  await assert.rejects(transitionRetainedExecutionProfile(held.gate, { idle: true }), /restoration is unconfirmed/);
+  assert.equal(held.writes.length, 1);
+  assert.equal(held.record.executionProfileTransitions.idle.state, 'intent');
 });
 
 test('preparation observes an uncertain controller patch and never resubmits it', async () => {

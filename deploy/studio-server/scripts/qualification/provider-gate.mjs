@@ -960,6 +960,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     return {
       uid: pool.metadata.uid,
       name: pool.metadata.name,
+      backend: workloads.find((item) => role(item) === 'backend'),
       replicas: pool.spec.replicas,
       versions,
       frontends,
