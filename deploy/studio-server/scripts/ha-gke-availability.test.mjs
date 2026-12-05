@@ -463,8 +463,18 @@ test('frontend eviction proof uses policy Eviction with exact UIDs, checks actua
 
 test('frontend proof cannot wait beyond its sampling deadline merely to collect enough successes', async t => {
   const f = await proofFixture(t);
-  f.gate.config.deploymentTimeoutSeconds = 0.001;
+  // The initial observation and replacement checks use the same configured
+  // budget. Advance time during ongoing traffic, after those checks finish.
+  let now = Date.now(), workflowSamples = 0;
+  t.mock.method(Date, 'now', () => now);
+  const request = f.gate.requestWorkflow;
+  t.mock.method(f.gate, 'requestWorkflow', (url, route) => {
+    if (route.startsWith('/workflows/') && ++workflowSamples === 2)
+      now += f.gate.config.deploymentTimeoutSeconds * 1000;
+    return request(url, route);
+  });
   await assert.rejects(verifyGkeFrontendEvictions(f.gate, 'https://staging.example.test'), /sampling deadline/);
+  assert.equal(f.writes.length, 4);
   assert.ok([...f.artifacts.values()].every(r => r.phase !== 'passed'));
   assert.equal(f.artifacts.get('provider-frontend-evictions.json').phase, 'observed');
 });

@@ -16,6 +16,8 @@ For autoscaling, group background acknowledgements by fixture project. Each orig
 
 Provider readiness, cold-proxy readiness, HA retirement observations and regional Gateway health must arrive before their respective deadlines. A healthy result arriving at the deadline cannot qualify the phase. Cancelling a wait preserves the operator's original cancellation reason.
 
+When testing an expiry late in this sequence, advance the fixture clock during the target check. Shortening the shared timeout can expire an earlier readiness check and leave the intended failure path untested.
+
 On autoscaling exit, the workflow and web-app probes stop sending traffic before waiting for continuity cleanup. All three settle. If both qualification and cleanup fail, the private error retains both causes and the original failure classification stays available to the phase summary.
 
 The [staging project migration](staging-project-migration-plan.md) moved
