@@ -81,7 +81,7 @@ test('singleton budget uses one owned PDB, waits for enforcement, and releases o
     },
   });
   await guard.acquire(op);
-  assert.deepEqual(await guard.templateGuard(op), { 'pdb/b': '3' });
+  assert.deepEqual(await guard.templateGuard(op), { 'pdb/b': '3', 'pdb-uid/b': 'uid' });
   podBudget.metadata.uid = 'replacement';
   await assert.rejects(guard.release(op), /identity/);
   podBudget.metadata.uid = 'uid';

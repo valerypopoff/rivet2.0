@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { applyExecutionProfile, assertExecutionProfile, executionProfile } from './execution-profile.mjs';
 import { autoscalerPolicyDigest, autoscalerPolicyFromConfig } from './execution-autoscaler.mjs';
+import { restoredBackendBudgetGuard } from './backend-upgrade-budget.mjs';
 import { qualificationExecutionBaseline } from './ha-release-evidence.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 
@@ -159,9 +160,16 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
   assert.notEqual(values.autoscaling.executionController.suspended, true);
   const pool = await gate.retainedExecutionPool(values);
   const minimum = profile.minReplicas;
+  const budgetContext = {
+    kube: (args) => gate.kube(args),
+    backend: pool.backend,
+    namespace: gate.config.namespace,
+    release: gate.config.release,
+  };
   if (!intent) {
     const target = applyExecutionProfile(values, profile);
-    target.ha.rolloutResourceVersions = pool.versions;
+    const budgetGuard = await restoredBackendBudgetGuard(budgetContext, values.ha.rolloutResourceVersions);
+    target.ha.rolloutResourceVersions = { ...pool.versions, ...budgetGuard };
     target.replicaCount = { ...target.replicaCount, ...pool.frontends };
     target.ha.stagingSingleExecution = minimum === 1;
     target.autoscaling.execution.minReplicas = minimum;
@@ -214,6 +222,7 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
   // write too, so an intervening operator change cannot acquire an idle receipt.
   const confirmed = await gate.verifyRetainedInstallation(operation.candidate);
   assert.equal(qualificationHash(confirmed), intent.valuesDigest, 'Retained profile values changed during settlement');
+  await restoredBackendBudgetGuard(budgetContext, confirmed.ha.rolloutResourceVersions);
   await state.change((current) => {
     current.executionProfileTransitions.idle = { ...intent, state: 'settled', policyDigest };
   });

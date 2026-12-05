@@ -1,10 +1,13 @@
 {{- if .Values.ha.enabled }}
-{{- $guard := index .Values.ha.rolloutResourceVersions (printf "pdb/%s" (include "rivet.backendName" .)) }}
+{{- $name := include "rivet.backendName" . }}
+{{- $guard := index .Values.ha.rolloutResourceVersions (printf "pdb/%s" $name) }}
+{{- $restored := index .Values.ha.rolloutResourceVersions (printf "restored-pdb/%s" $name) }}
+{{- if and $guard $restored }}{{ fail "Conflicting held and restored backend disruption budget guards" }}{{ end }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "rivet.backendName" . }}
-  {{- with $guard }}
+  name: {{ $name }}
+  {{- with or $guard $restored }}
   resourceVersion: {{ . | quote }}
   {{- end }}
 spec:

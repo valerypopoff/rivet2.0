@@ -398,7 +398,16 @@ rewriting the observed source digests. Qualification binds both profiles; the
 production-only receipt verifier checks that same binding. Staging preparation
 temporarily restores the ordinary two-worker policy and three starting workers;
 verified successful cleanup restores the idle floor through the drain-aware
-controller. Uncertain Helm writes are read back, not replayed. A cheap staging
+controller. The guarded upgrade records the backend disruption budget's UID and
+resource version in its Helm values. It restores the live budget to
+`maxUnavailable: 1` after the last protected Helm write. Before applying the
+idle floor, cleanup checks that the same Helm-owned budget still selects the
+backend, allows one disruption and has no upgrade marker. It renders that
+policy with the **current** Kubernetes resource version. Dropping the version
+from the next manifest would make Helm try to remove it during its three-way
+patch. A missing UID, replacement budget, or unconfirmed restoration blocks the
+idle write. Cleanup checks the live policy again before declaring staging idle,
+including after a lost Helm acknowledgement. Uncertain writes are never replayed. A cheap staging
 rollout proves handoff behavior, not production's 32-run throughput. See
 [execution profile configuration and activation prerequisites](resource-sizing.md#separate-execution-profiles-for-production-and-staging).
 
