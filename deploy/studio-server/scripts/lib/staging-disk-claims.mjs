@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 export const stagingReleaseName = 'rivet-qualification';
 const recoveryName = stagingReleaseName + '-legacy-restore';
-const stores = ['release-gate-postgres', 'release-gate-minio'];
+export const stagingStoreNames = Object.freeze(['release-gate-postgres', 'release-gate-minio']);
 const gib = 1024n ** 3n;
 const maxBytes = 64n * 1024n * gib; // Maximum supported zonal Persistent Disk.
 
@@ -47,7 +47,7 @@ export function assertAdmittedRecovery(receipt, installed) {
 }
 
 export function stagingStoreClaims(namespace, storageClassName) {
-  return stores.map((name) => ({
+  return stagingStoreNames.map((name) => ({
     apiVersion: 'v1',
     kind: 'PersistentVolumeClaim',
     metadata: { name, namespace },
@@ -82,10 +82,10 @@ export function reviewedClaimNames(review) {
     'Reissue the positive aggregate disk credit as a claim-level placement review',
   );
   const claims = review?.ownedClaims === undefined ? [] : review.ownedClaims;
-  assert.ok(Array.isArray(claims) && claims.length <= stores.length + 1, 'Invalid reviewed staging claims');
+  assert.ok(Array.isArray(claims) && claims.length <= stagingStoreNames.length + 1, 'Invalid reviewed staging claims');
   const names = claims.map((c) => c?.name);
   assert.ok(
-    new Set(names).size === names.length && names.every((n) => stores.includes(n) || n === recoveryName),
+    new Set(names).size === names.length && names.every((n) => stagingStoreNames.includes(n) || n === recoveryName),
     'Unknown or duplicate reviewed staging claim',
   );
   return names;

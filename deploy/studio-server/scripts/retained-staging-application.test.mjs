@@ -687,6 +687,7 @@ for (const [bootstrap, profiled] of [
       'verifySharedPrerequisites',
       'verifyAdmission',
       'installDependencies',
+      'protectStores',
       'apply',
       'retainedSecrets',
       'verifyRetainedInstallation',
@@ -812,6 +813,7 @@ for (const failure of ['none', 'web-before', 'web-after', 'endpoint-after', 'del
       loadWorkflowKey: async () => {},
       verifyProtectedProxyAvailability: async () => {},
       readyPublic: async () => {},
+      releaseStoreProtection: async (owner) => assert.equal(owner.uid, actor.uid),
       verifyRetainedInstallation: async () => {},
       requestWorkflow: async (_base, route, options = {}) => {
         if (route.endsWith('/tree'))
@@ -957,6 +959,7 @@ for (const failure of ['none', 'delete-ack', 'finish-ack'])
       },
       verifyProtectedProxyAvailability: async () => {},
       readyPublic: async () => {},
+      releaseStoreProtection: async (owner) => assert.equal(owner.uid, actor.uid),
       verifyRetainedInstallation: async (manifest) => assert.equal(manifest, state.operation.candidate),
     };
     if (failure === 'delete-ack') {

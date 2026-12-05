@@ -1,4 +1,5 @@
-import { Pool, type PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { createPostgresPool } from '../../managed-postgres-pool.js';
 
 import type { JobStatus } from '../../../../studio-server-shared/runtime-library-types.js';
 import { getManagedRuntimeLibrariesConfig, type ManagedRuntimeLibrariesConfig } from '../config.js';
@@ -351,7 +352,7 @@ export async function auditManagedRuntimeLibrariesState(
   options: { now?: Date; config?: ManagedRuntimeLibrariesConfig } = {},
 ): Promise<ManagedRuntimeLibrariesAuditSnapshot> {
   const config = options.config ?? getManagedRuntimeLibrariesConfig();
-  const pool = new Pool(getPoolConfig(config));
+  const pool = createPostgresPool(getPoolConfig(config));
 
   try {
     await ensureManagedRuntimeLibrariesSchema(pool);
@@ -379,7 +380,7 @@ async function applyManagedRuntimeLibrariesPrune(
   before: ManagedRuntimeLibrariesAuditSnapshot,
   now?: Date,
 ): Promise<ManagedRuntimeLibraryPruneApplication> {
-  const pool = new Pool(getPoolConfig(config));
+  const pool = createPostgresPool(getPoolConfig(config));
   let client: PoolClient | null = null;
   let releaseError: Error | undefined;
   let committed = false;

@@ -2337,3 +2337,7 @@ the Git-ignored `artifacts/desktop-tauri2-adjacent-review-20261130/` and
 `artifacts/helm-lint-investigation-20261130/`. On recurrence, retain the exact
 command, both output streams, Helm version and fixture inputs before cleanup;
 do not suppress lint, retry a deployment, or change safety deadlines to pass.
+
+### PostgreSQL disconnects and restore ownership
+
+Serving and restore pools discard a disconnected idle client. A later operation opens a new connection. An in-flight SQL error still reaches its caller and is never automatically replayed by this policy. A checked-out connection holding the shared serving lock or restore coordinator lock is different. PostgreSQL releases the session lock on disconnect, so its owner logs a bounded diagnostic and exits immediately. Its replacement must pass the usual startup and restore gates before writing. Disruption budgets cannot prevent database restarts or node failures. The disposable managed-migration integration test terminates each kind of connection to verify both outcomes.

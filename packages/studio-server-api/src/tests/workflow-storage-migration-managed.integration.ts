@@ -23,6 +23,7 @@ import { configureAppSettingsBackendForTests, installRestoreSettings } from '../
 import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
 import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
 import { PostgresRivetEvaluationStore } from '../evaluation-runs/managed-store.js';
+import { verifyRestoreSessionDisconnects } from './restore-session-disconnect.fixture.js';
 import { acquireRestoreServingLease, LegacyRestoreControl } from '../legacy-restore/control.js';
 import { legacyRestoreRouter } from '../legacy-restore/router.js';
 import {
@@ -146,6 +147,7 @@ fixture: try {
     }
   }
 
+  verifyRestoreSessionDisconnects(databaseUrl);
   await verifyRuntimeLibrarySchemaClaimConcurrency(pool);
 
   // Two launchers aimed at one fresh catalog must not both pass the empty-owner

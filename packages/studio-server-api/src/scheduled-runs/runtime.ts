@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { createPostgresPool } from '../managed-postgres-pool.js';
 import { getScheduledRunScope } from '../ha-control-plane.js';
 import { getServingHostedExecutionRuntime } from '../hosted-execution/serving-runtime.js';
 import { getPublishedExecutionAdmission } from '../published-execution-admission.js';
@@ -64,7 +64,7 @@ async function initializeStore() {
     deferInitialization();
     return;
   }
-  const pool = new Pool({
+  const pool = createPostgresPool({
     ...getManagedDbPoolConfig(getManagedWorkflowStorageConfig()),
     max: 2,
     connectionTimeoutMillis: 5000,

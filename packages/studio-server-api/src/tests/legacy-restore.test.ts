@@ -786,24 +786,24 @@ test('confirmation waits for the advertised validator handoff and still rechecks
 test('failed advisory-lock queries discard the connection rather than pooling an uncertain lease', async () => {
   const control = new LegacyRestoreControl({}, 'fixture');
   const releases: (boolean | undefined)[] = [];
-  const client = {
+  const client = Object.assign(new EventEmitter(), {
     query: async () => {
       throw new Error('Lost acknowledgement');
     },
     release: (destroy?: boolean) => {
       releases.push(destroy);
     },
-  };
+  });
   Object.defineProperty(control, 'pool', { value: { connect: async () => client } });
   await assert.rejects(control.lock(), /Lost acknowledgement/);
   await assert.rejects(control.unlock(client as never), /Lost acknowledgement/);
-  const servingClient = {
-    ...client,
+  const servingClient = Object.assign(new EventEmitter(), {
+    release: client.release,
     query: async (sql: string) => {
       if (sql.includes('unlock_shared')) throw new Error('Lost acknowledgement');
       return { rows: [] };
     },
-  };
+  });
   const release = await acquireRestoreServingLease({ connect: async () => servingClient } as never);
   await assert.rejects(release(), /Lost acknowledgement/);
   await assert.rejects(release(), /Lost acknowledgement/); // Coalesced release does not return the client twice.
