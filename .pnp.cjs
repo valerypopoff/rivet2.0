@@ -23634,7 +23634,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/faye-websocket-npm-0.11.4-1f0de76de9-22433c14c6.zip/node_modules/faye-websocket/",\
         "packageDependencies": [\
           ["faye-websocket", "npm:0.11.4"],\
-          ["websocket-driver", "npm:0.8.2"]\
+          ["websocket-driver", "npm:0.8.3"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -34039,7 +34039,7 @@ const RAW_RUNTIME_STATE =
           ["faye-websocket", "npm:0.11.4"],\
           ["sockjs", "npm:0.3.24"],\
           ["uuid", "npm:8.3.2"],\
-          ["websocket-driver", "npm:0.8.2"]\
+          ["websocket-driver", "npm:0.8.3"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -36517,12 +36517,12 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["websocket-driver", [\
-      ["npm:0.8.2", {\
-        "packageLocation": "./.yarn/cache/websocket-driver-npm-0.8.2-81a6512f3e-84c02ec1eb.zip/node_modules/websocket-driver/",\
+      ["npm:0.8.3", {\
+        "packageLocation": "./.yarn/cache/websocket-driver-npm-0.8.3-bdbf0a51c9-af55776826.zip/node_modules/websocket-driver/",\
         "packageDependencies": [\
           ["http-parser-js", "npm:0.5.8"],\
           ["safe-buffer", "npm:5.2.1"],\
-          ["websocket-driver", "npm:0.8.2"],\
+          ["websocket-driver", "npm:0.8.3"],\
           ["websocket-extensions", "npm:0.3.0"]\
         ],\
         "linkType": "HARD"\
