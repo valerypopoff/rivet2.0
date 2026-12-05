@@ -597,13 +597,57 @@ test('a known failed worker is not misdiagnosed as actor loss or replayed', asyn
   }
 });
 
+test('the existing failure snapshot can recover a missed diagnostic only from the original unambiguous worker', async (t) => {
+  for (const mode of ['original', 'replaced registry', 'ambiguous worker']) {
+    const f = await fixture(t);
+    f.options.actorWatchIntervalMs = 30000;
+    const actor = await f.prepare();
+    await actor.driver.armExpiry();
+    f.state.registry.closed = false;
+    f.state.durablePhase = 'prepare';
+    f.state.closePhaseSocket = true;
+    f.state.mutatePhaseReceipt = (record) => {
+      const worker = record.workers[0];
+      Object.assign(worker, {
+        failed: true,
+        failureDetectedAt: 100,
+        firstFailure: { step: 'owners', message: 'PRIVATE' },
+      });
+      if (mode === 'replaced registry') f.state.registryUid = 'replacement';
+      if (mode === 'ambiguous worker') record.workers.push({ ...worker, id: '456:789' });
+    };
+    const json = f.options.api.json.bind(f.options.api);
+    let missed = false;
+    f.options.api.json = (method, route) => {
+      if (!missed && route.includes('/configmaps/') && f.state.registry.workers[0]?.failed) {
+        missed = true;
+        throw Error('fixture monitor unavailable');
+      }
+      return json(method, route);
+    };
+    await assert.rejects(actor.driver.prepare());
+    assert.equal(missed, true);
+    const failures = f.state.progress.filter((s) => s.firstFailure).map((s) => s.firstFailure);
+    assert.deepEqual(failures, mode === 'original' ? [{ step: 'owners', at: new Date(100).toISOString() }] : []);
+    assert.equal(f.state.commands.filter((c) => c.phase === 'prepare').length, 1);
+  }
+});
+
 test('early failure remains visible across progress updates without declaring worker closure', async () => {
   const worker = { id: 'worker', phase: 'upgrade', closed: false },
     record = { workers: [worker] };
-  const state = { change: async (fn) => fn(record) };
-  await markProviderFailure(state, 'upgrade', 'worker', () => 100);
-  await markProviderFailure(state, 'upgrade', 'worker', () => 200);
-  await providerProgressStep(state, 'upgrade', 'worker', 1000, () => 250)('rollout-work', async () => {});
+  let now = 100;
+  const state = {
+    change: async (fn) => {
+      now += 50;
+      return fn(record);
+    },
+  };
+  const first = { check: 'recording-verification', reason: 'deadline', expected: 15, visible: 13 };
+  await markProviderFailure(state, 'upgrade', 'worker', { ...first, message: 'PRIVATE' }, () => now);
+  const step = providerProgressStep(state, 'upgrade', 'worker', 1000, () => now);
+  await step('rollout-work', async () => {});
+  await step('failed', async () => {}, Infinity, { check: 'serving-readiness' });
   assert.equal(worker.failureDetectedAt, 100);
   assert.equal(worker.closed, false);
   assert.equal(worker.failed, undefined);
@@ -617,10 +661,37 @@ test('early failure remains visible across progress updates without declaring wo
     });
   await observe({ record, worker });
   assert.equal(output[0].state, 'failure-detected-settling');
+  assert.deepEqual(output[0].firstFailure, { ...first, at: new Date(100).toISOString() });
   worker.closed = true;
   worker.failed = true;
   await observe({ record, worker });
   assert.equal(output.at(-1).state, 'failed');
+  assert.deepEqual(output.at(-1).firstFailure, output[0].firstFailure);
+});
+
+test('a failed phase reports the last known step only when it has no specific failed check', async () => {
+  for (const details of [undefined, { check: 'serving-readiness' }]) {
+    const worker = { id: 'worker', phase: 'upgrade', progress: { step: 'rollout-ready' } };
+    let writes = 0;
+    const step = providerProgressStep(
+      {
+        change: async (update) => {
+          writes++;
+          update({ workers: [worker] });
+        },
+      },
+      'upgrade',
+      worker.id,
+      1000,
+      () => 10,
+    );
+    await step('failed', async () => {}, Infinity, details);
+    assert.equal(writes, 1);
+    assert.deepEqual(worker.firstFailure, details ?? { step: 'rollout-ready' });
+    assert.equal(worker.progress.step, 'failed');
+    assert.equal(worker.failureDetectedAt, 10);
+    assert.ok(!worker.closed && !worker.failed);
+  }
 });
 
 test('valid receipt bytes cannot recover a result for another operation', async (t) => {

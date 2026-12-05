@@ -4,6 +4,20 @@ The hosted provider writes a per-phase result table to the Actions job summary a
 
 For a rejected run, start with the test phase and the separately reported cleanup outcome. The summary identifies the run's private evidence prefix. The [single recovery procedure](retained-staging-quarantine-recovery.md) covers inspecting, rechecking before separately authorized maintenance, and observing control-plane closure. Do not rerun a failed traffic or mutation phase to obtain a report.
 
+When the hosted worker identifies the first failed check, Actions shows its phase, the time it was detected and the check name. For recording verification it also shows the reason and the expected and visible row counts when known. If the failing check is unknown, Actions labels the last reported step as context. That step may already have succeeded. Shutdown and cleanup preserve the first observation. If the progress read misses it, the existing failure snapshot may recover it from the verified original actor, registry and single phase worker. If that evidence is unavailable, the cause remains unknown. Messages, request bodies, identifiers and credentials stay out of the public summary. These diagnostics cannot qualify or recover a release.
+
+### Recording visibility after a protected response
+
+In [staging run 47555593948](https://github.com/valerypopoff/rivet2.0/actions/runs/47555593948), the final listing's byte count matched 13 rows. The settled fixture contained 15 successful recordings with distinct correlation IDs. The provider had queried once immediately after receiving the protected responses. Published workflows return before their queued recording writes finish.
+
+Verify the full HTTP response and its original deadline first. For the dedicated continuity fixture only, observe the scoped recording list for up to 30 seconds, polling at one-second intervals and using the time remaining in the approved phase. The shared staging polling helper checks the deadline before each read and after it returns. Cancellation interrupts a pending read or the pause between reads. Only missing rows or a still-incomplete count warrant another GET. A complete, unpaginated page must account for every original correlation exactly once, with a unique recording ID and a successful status. Unexpected or duplicate records, bad outcomes, malformed pages, failed reads, cancellation and expiry fail qualification. No workflow or mutation is replayed. The separate pre-removal proof still requires the retiring owner's recording to be durable before removing that owner.
+
+For autoscaling, group background acknowledgements by fixture project. Each original correlation must have its own successful recording. Record the matches only after every project is accounted for, within the remaining staging window. The release validator independently checks uniqueness and verifies that the long-running request was accepted by the worker being retired. The separate pre-removal check still requires the recording on its first read.
+
+Provider readiness, cold-proxy readiness, HA retirement observations and regional Gateway health must arrive before their respective deadlines. A healthy result arriving at the deadline cannot qualify the phase. Cancelling a wait preserves the operator's original cancellation reason.
+
+On autoscaling exit, the workflow and web-app probes stop sending traffic before waiting for continuity cleanup. All three settle. If both qualification and cleanup fail, the private error retains both causes and the original failure classification stays available to the phase summary.
+
 The [staging project migration](staging-project-migration-plan.md) moved
 the reusable foundation into `wartime-storyteller` while keeping a dedicated
 cluster. It identifies the current same-project guard, workload-identity risks,

@@ -6,6 +6,8 @@ import http2 from 'node:http2';
 import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { performance } from 'node:perf_hooks';
+import { pollStagingReadiness } from '../lib/staging-readiness-poll.mjs';
+import { completedRecordings } from './fixture-recordings.mjs';
 import { parse, stringify } from 'yaml';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
 import { matchesKubernetesTemplate } from '../lib/kubernetes-template-match.mjs';
@@ -38,19 +40,18 @@ const bounded = async (promise, ms = 330000) => {
     clearTimeout(timer);
   }
 };
-async function waitForProxyRoll(label, check, timeoutMs) {
-  const deadline = performance.now() + timeoutMs;
-  while (true) {
-    const result = await check();
-    assert.ok(performance.now() < deadline, `Timed out waiting for ${label}`);
-    if (result) return;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
+function waitForObservation(label, check, timeoutMs, signal) {
+  return pollStagingReadiness(check, {
+    timeoutMs,
+    intervalMs: 1000,
+    timeoutMessage: `Timed out waiting for ${label}`,
+    signal,
+  });
 }
 
 /** Exercise the native RollingUpdate controller on the isolated candidate,
  * retaining images, replicas and HPA policy. Never manually remove a proxy. */
-export async function qualifyProtectedProxyRoll(gate, probes, { waitFor = waitForProxyRoll } = {}) {
+export async function qualifyProtectedProxyRoll(gate, probes, { waitFor = waitForObservation } = {}) {
   assert.notEqual(
     gate.operation?.qualification?.tier,
     'focused',
@@ -162,8 +163,9 @@ function continuityErrorFacts(error) {
       : {}),
   };
 }
+
 export class ProviderRequestContinuity {
-  constructor(gate, { hpaOnly = false, waitFor = waitForProxyRoll, onFailure } = {}) {
+  constructor(gate, { hpaOnly = false, waitFor = waitForObservation, onFailure } = {}) {
     this.hpaOnly = hpaOnly;
     this.gate = gate;
     this.waitFor = waitFor;
@@ -765,21 +767,47 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
     };
   }
   async verifyRecordings() {
-    const page = await this.gate.requestWorkflow(
-      this.gate.config.baseUrl,
-      `/api/workflows/recordings/workflows/${encodeURIComponent(this.workflowId)}/runs?page=1&pageSize=100&status=all`,
-    );
-    assert.equal(page.hasMore, false);
-    assert.equal(page.totalRuns, this.requests.length, 'Duplicate or unaccounted fixture invocations');
-    for (const receipt of this.requests) {
-      const matches = page.runs.filter(
-        (r) => r.workflowId === this.workflowId && r.executionIdentity?.correlationId === receipt.correlationId,
+    const expected = new Set(this.requests.map((r) => r.correlationId));
+    const facts = { check: 'recording-verification', reason: 'invalid-evidence', expected: this.requests.length };
+    const parentSignal = this.gate.qualificationSignal;
+    let timer;
+    try {
+      assert.equal(this.failures.length, 0, 'A failed request cannot qualify from a recording');
+      assert.ok(this.workflowId && expected.size > 0 && expected.size <= 100 && expected.size === this.requests.length);
+      assert.ok(
+        [...expected].every((id) => typeof id === 'string' && id),
+        'Missing request correlation',
       );
-      assert.equal(matches.length, 1);
-      assert.equal(matches[0].status, 'succeeded');
-      receipt.recordingId = matches[0].id;
+      const budget = Math.min(30_000, Date.parse(this.gate.operation.expiresAt) - Date.now());
+      facts.reason = 'deadline';
+      assert.ok(budget > 0, 'No staging time remaining to verify recordings');
+      timer = AbortSignal.timeout(budget);
+      const signal = parentSignal ? AbortSignal.any([timer, parentSignal]) : timer;
+      const route = `/api/workflows/recordings/workflows/${encodeURIComponent(this.workflowId)}/runs?page=1&pageSize=100&status=all`;
+      const settled = await this.waitFor(
+        'all protected request recordings',
+        async () => {
+          facts.reason = 'read-failed';
+          const page = await this.gate.requestWorkflow(this.gate.config.baseUrl, route, { signal });
+          const matches = completedRecordings(page, this.workflowId, expected, facts);
+          facts.reason = 'deadline';
+          return matches;
+        },
+        budget,
+        signal,
+      );
+      signal.throwIfAborted();
+      for (const receipt of this.requests) receipt.recordingId = settled.get(receipt.correlationId);
+    } catch (cause) {
+      if (parentSignal?.aborted) facts.reason = 'cancelled';
+      else if (timer?.aborted) facts.reason = 'deadline';
+      throw Object.assign(
+        new Error(`Protected request recording verification failed (${facts.reason}): ${cause.message}`, { cause }),
+        {
+          providerFailure: facts,
+        },
+      );
     }
-    assert.equal(this.failures.length, 0);
   }
   recordFailure(stage, error, requestId) {
     this.failures.push({

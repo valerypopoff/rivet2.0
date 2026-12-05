@@ -5,6 +5,8 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { HA_ROUTING_PROPAGATION_MS } from './ha-routing-withdrawal.mjs';
+import { pollStagingReadiness } from './staging-readiness-poll.mjs';
+import { managedGateSignal } from './managed-gate-command.mjs';
 import { submitHaBackgroundProbe } from './ha-background-probe.mjs';
 import { withHaLatestAdmission } from '../fixtures/ha-latest-controls.mjs';
 import {
@@ -12,7 +14,6 @@ import {
   createHostedEvaluationFixtureContents,
 } from '../kubernetes-hosted-evaluation-gate.mjs';
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const haRetirementProbeDelayMs = HA_ROUTING_PROPAGATION_MS + 45_000;
 export function haProofTimeoutMs({ deploymentTimeoutSeconds = 600 }) {
   assert.ok(
@@ -23,14 +24,13 @@ export function haProofTimeoutMs({ deploymentTimeoutSeconds = 600 }) {
   );
   return deploymentTimeoutSeconds * 1000;
 }
-async function until(description, check, timeout = 180_000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const value = await check();
-    if (value) return value;
-    await sleep(500);
-  }
-  throw Error(`HA proof timed out: ${description}`);
+function until(description, check, timeoutMs = 180_000) {
+  return pollStagingReadiness(check, {
+    timeoutMs,
+    intervalMs: 500,
+    timeoutMessage: `HA proof timed out: ${description}`,
+    signal: managedGateSignal(),
+  });
 }
 
 /** Disposable fixture observations, not production retirement policy. Every
@@ -356,6 +356,7 @@ export class HaReleaseProbes {
         `/api/workflows/recordings/workflows/${encodeURIComponent(background.workflowId)}/runs?page=1&pageSize=100&status=all`,
       );
       background.recordingLookup = { workflowId: page.workflowId, totalRuns: page.totalRuns, hasMore: page.hasMore };
+      assert.equal(page.workflowId, background.workflowId, 'Wrong background recording catalog');
       assert.equal(page.hasMore, false, 'background fixture recording catalog must be complete');
       const recordings = page.runs.filter(
         (r) =>
@@ -366,6 +367,7 @@ export class HaReleaseProbes {
       background.recordingLookup.matches = recordings.map(({ id, status }) => ({ id, status }));
       assert.equal(recordings.length, 1, 'one full-run recording must be durable before removing its owner');
       assert.equal(recordings[0].status, 'succeeded');
+      assert.ok(typeof recordings[0].id === 'string' && recordings[0].id, 'Missing durable recording ID');
       background.recordingId = recordings[0].id;
       background.completedAt = new Date().toISOString();
     }

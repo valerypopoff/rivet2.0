@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
-import { assertManagedGateActive } from './lib/managed-gate-command.mjs';
+import { managedGateSignal } from './lib/managed-gate-command.mjs';
+import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, parseAllDocuments } from 'yaml';
 import { HaReleaseGate } from './kubernetes-ha-release-gate.mjs';
@@ -95,16 +96,13 @@ export function publishedScheduleCompletedWithoutDevelopers(runs, absentAt) {
     );
   return run.status === 'succeeded' && run.recordingStatus === 'saved';
 }
-const until = async (name, check, timeout = 180_000) => {
-  const deadline = Date.now() + timeout;
-  while (true) {
-    assertManagedGateActive();
-    const result = await check();
-    assertManagedGateActive();
-    if (result) return;
-    if (Date.now() >= deadline) throw Error(`Local runtime control proof timed out: ${name}`);
-    await sleep(500);
-  }
+const until = async (name, check, timeoutMs = 180_000) => {
+  await pollStagingReadiness(check, {
+    timeoutMs,
+    intervalMs: 500,
+    timeoutMessage: `Local runtime control proof timed out: ${name}`,
+    signal: managedGateSignal(),
+  });
 };
 
 export function renderedKubernetesResources(yaml) {

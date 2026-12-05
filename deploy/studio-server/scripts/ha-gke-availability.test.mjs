@@ -160,7 +160,7 @@ test('a compact minimum-capacity proof cannot borrow the headroom of six healthy
   assert.throws(() => assertGkeFrontendAvailability(f.pods, f.nodes, release, 'replicated', 'compact'), /configured steady-state proxy floor/);
 });
 
-test('regional Gateway standalone gates wait for every current endpoint and preserve topology checks', async () => {
+test('regional Gateway standalone gates wait for every current endpoint and preserve topology checks', async t => {
   const f = fixture(), proxies = f.pods.filter(p => p.metadata.name.startsWith('proxy'));
   const service = { metadata: { uid: 'service-uid', namespace, annotations: {
     'cloud.google.com/neg-status': JSON.stringify({ zones: ['zone-0', 'zone-1', 'zone-2'], network_endpoint_groups: { 80: 'proxy-neg' } }),
@@ -210,6 +210,17 @@ test('regional Gateway standalone gates wait for every current endpoint and pres
   assert.equal((await waitForGkeFrontendAvailability(gate)).length, 8);
   assert.equal(reads, 3, 'Ready Pods and healthy endpoints must still wait for Deployment availability');
   assert.equal(deploymentReads, 3);
+
+  await t.test('a healthy backend observed at the deadline cannot qualify', async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const observe = gate.observeProxyBackend;
+    t.mock.method(gate, 'observeProxyBackend', service => {
+      now += gate.config.deploymentTimeoutSeconds * 1000;
+      return observe(service);
+    });
+    await assert.rejects(waitForGkeFrontendAvailability(gate), /proof deadline/);
+  });
 
   gate.config.deploymentTimeoutSeconds = 0.02;
   gate.kubectl = async args => ({ stdout: JSON.stringify(args.includes('deployment')

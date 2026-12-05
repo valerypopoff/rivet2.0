@@ -458,6 +458,7 @@ function fixture(overlap = false) {
       },
       cpu: { separateCpuGrowth: true, developerReplicasUnchanged: true, from: 2, to: 3 },
       drain: {
+        originalTailUid: 'retiring-worker',
         higherUidPreserved: 'uid',
         longCorrelation: 'correlation',
         retirementOperationId: 'retire',
@@ -475,7 +476,14 @@ function fixture(overlap = false) {
       })),
       lostAck: { sameTransitionDispatches: 1, acceptedScale: { state: 'accepted-response-suppressed' } },
       proxyHpa: { manuallyChangedReplicas: false, developerReplicasUnchanged: true, readyUids: ['a', 'b', 'c', 'd'] },
-      accepted: [{ count: 1, responses: [{ status: 200, correlationId: 'r' }], recordings: { r: 'recording' } }],
+      accepted: [
+        {
+          uid: 'retiring-worker',
+          count: 1,
+          responses: [{ status: 200, correlationId: 'correlation' }],
+          recordings: { correlation: 'recording' },
+        },
+      ],
     },
     settle: { ...bound, writersStopped: true, acceptedWorkSettled: true, inventoryComplete: true, inventory: owned },
     cleanup: bound,
@@ -845,6 +853,22 @@ test('sizing allows requested reservations independently of the baseline and ref
 test('failures, unknown writes, expiry and dishonest/missing facts cannot become qualification or trigger replay', async () => {
   const mutations = [
     (f) => {
+      f.facts.autoscaling.accepted[0].uid = 'another-worker';
+    },
+    (f) => {
+      f.facts.autoscaling.drain.longCorrelation = 'some-other-request';
+    },
+    (f) => {
+      f.facts.autoscaling.accepted.push(structuredClone(f.facts.autoscaling.accepted[0]));
+    },
+    (f) => {
+      f.facts.autoscaling.accepted.push({
+        count: 1,
+        responses: [{ status: 200, correlationId: 'another' }],
+        recordings: { another: 'recording' },
+      });
+    },
+    (f) => {
       f.facts.autoscaling.web.failures.push({ status: 502 });
     },
     (f) => {
@@ -925,7 +949,31 @@ test('failures, unknown writes, expiry and dishonest/missing facts cannot become
       last.phaseResults.verifyCleanup,
       failedPhase === 'verifyCleanup' ? 'failed' : ['settle', 'cleanup'].includes(failedPhase) ? undefined : 'passed',
     );
-    const summary = qualificationPhaseSummary(last, f.operation);
+    const summary = qualificationPhaseSummary(
+      last,
+      f.operation,
+      failedPhase === 'upgrade'
+        ? {
+            check: 'recording-verification',
+            phase: 'upgrade',
+            reason: 'deadline',
+            expected: 15,
+            visible: 13,
+            at: '2026-12-05T19:58:00.740Z',
+            message: 'PRIVATE',
+          }
+        : failedPhase === 'prepare'
+          ? { step: 'owners', phase: 'PRIVATE', message: 'PRIVATE' }
+          : { check: 'PRIVATE' },
+    );
+    assert.ok(!summary.includes('PRIVATE'));
+    assert.equal(summary.includes('last reported step: owners'), failedPhase === 'prepare');
+    assert.equal(
+      summary.includes(
+        'First observed failure in upgrade at 2026-12-05T19:58:00.740Z: recording-verification, deadline, 15 expected, 13 visible',
+      ),
+      failedPhase === 'upgrade',
+    );
     assert.match(summary, /\| failed \|/);
     assert.ok(summary.includes(`phase-${failedPhase}-diagnostic-*.json`));
     assert.equal(summary.includes('not observed'), ['prepare', 'upgrade', 'settle', 'cleanup'].includes(failedPhase));

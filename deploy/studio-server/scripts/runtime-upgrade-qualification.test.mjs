@@ -370,7 +370,7 @@ for (const scenario of [
     const requests = [],
       artifacts = new Map(),
       captures = [];
-    let failureNotifications = 0;
+    const failureNotifications = [];
     const controller = new AbortController();
     let failedRequestObserved;
     const failedRequest = new Promise((resolve) => (failedRequestObserved = resolve));
@@ -533,8 +533,8 @@ for (const scenario of [
         return { browser: true, schedule: true };
       },
       artifact: async (name, value) => artifacts.set(name, value),
-      onQualificationFailure: async () => {
-        failureNotifications++;
+      onQualificationFailure: async (details) => {
+        failureNotifications.push(details);
         if (scenario === 'focused-cohort-failure') throw Error('fixture progress write failed');
       },
       capture: async (name) => captures.push(name),
@@ -696,7 +696,12 @@ for (const scenario of [
         assert.equal(captures.filter((name) => name === 'ordinary-upgrade-first-failure').length, 1);
         const firstFailure = JSON.parse(artifacts.get('first-traffic-failure.json'));
         assert.ok(firstFailure.detectedAt);
-        assert.equal(failureNotifications, 1);
+        const expectedCheck = {
+          'focused-synthetic-stop': 'workflow-traffic',
+          'focused-truncated-web': 'web-app-traffic',
+          'focused-cohort-failure': 'request-continuity',
+        }[scenario];
+        assert.deepEqual(failureNotifications, [{ check: expectedCheck }]);
         assert.equal(report.firstFailureDiagnosticsCaptured, scenario !== 'focused-cohort-failure');
         assert.deepEqual(report.requestContinuityFailure, gate.continuityProbes.diagnostics());
         if (scenario === 'focused-cohort-failure') {
