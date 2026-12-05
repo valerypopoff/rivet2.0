@@ -120,14 +120,17 @@ test('lost native-roll acknowledgement never retries or certifies replacement', 
   assert.equal(f.probes.replacement, undefined);
 });
 
-for (const { focused, invalidBody, elapsedMs, expectedFailure } of [
+for (const { focused, invalidBody, elapsedMs, expectedFailure, stage = 'execution-retirement' } of [
   { focused: false, invalidBody: false, elapsedMs: 300000, expectedFailure: false },
   { focused: false, invalidBody: true, elapsedMs: 300000, expectedFailure: true },
   { focused: true, invalidBody: false, elapsedMs: 299999, expectedFailure: false },
   { focused: true, invalidBody: false, elapsedMs: 300001, expectedFailure: true },
-  { focused: true, invalidBody: false, elapsedMs: 294999, expectedFailure: true },
+  { focused: true, invalidBody: false, elapsedMs: 179999, expectedFailure: true },
+  { focused: true, stage: 'steady-deadline', elapsedMs: 294999, expectedFailure: true },
+  { focused: true, stage: 'steady-deadline', elapsedMs: 300000, expectedFailure: false },
+  { focused: true, stage: 'steady-deadline', elapsedMs: 300001, expectedFailure: true },
 ]) {
-  test(`protected response diagnostics: focused=${focused}, invalidBody=${invalidBody}, elapsed=${elapsedMs}`, async (t) => {
+  test(`protected response diagnostics: ${stage}, focused=${focused}, invalidBody=${invalidBody}, elapsed=${elapsedMs}`, async (t) => {
     let starts = 0,
       issued = 0;
     t.mock.method(performance, 'now', () => (starts++ < 3 ? 0 : elapsedMs));
@@ -183,14 +186,15 @@ for (const { focused, invalidBody, elapsedMs, expectedFailure } of [
       for (const receipt of probes.requests)
         Object.assign(receipt, { acceptedAt: new Date().toISOString(), executionPodUid: 'owner-' + receipt.transport });
     };
-    await probes.startCohort('execution-retirement');
+    await probes.startCohort(stage);
     const acceptance = artifacts.get('request-continuity-acceptance.json');
     assert.equal(acceptance.requests.length, 3);
     assert.ok(acceptance.requests.every((r) => r.acceptedAt && r.executionPodUid === 'owner-' + r.transport));
     if (expectedFailure) {
-      await assert.rejects(probes.settleCohort('execution-retirement'));
+      await assert.rejects(probes.settleCohort(stage));
       for (const receipt of probes.diagnostics().requests) {
         assert.equal(receipt.outcome, 'failed');
+        assert.equal(receipt.responseHeaders.status, 200, 'Headers are diagnostic even when validation fails');
         assert.equal(receipt.error.kind, 'response-validation');
         assert.equal(receipt.error.status, 200);
         assert.ok(receipt.error.bodyBytes > 0);
@@ -199,9 +203,10 @@ for (const { focused, invalidBody, elapsedMs, expectedFailure } of [
         assert.equal(receipt.executionPodUid, 'owner-' + receipt.transport);
       }
       assert.equal(probes.admissionClosed, true);
-    } else await probes.settleCohort('execution-retirement');
+    } else await probes.settleCohort(stage);
     assert.equal(issued, 3, 'Connection replacement must never replay a protected POST');
-    assert.ok(bodies.every((b) => b.delayMs === (focused ? 295000 : 300000)));
+    assert.ok(bodies.every((b) => b.delayMs === (stage === 'steady-deadline' ? 295000 : focused ? 180000 : 300000)));
+    assert.ok(bodies.every((b) => Number.isSafeInteger(b.respondAt) === (stage === 'steady-deadline')));
     if (!expectedFailure) {
       assert.equal(probes.requests.find((r) => r.transport === 'pooled-http1').reusedConnection, false);
       assert.ok(probes.requests.every((r) => r.fullBody && r.outcome === 'passed'));
@@ -418,6 +423,8 @@ for (const adopted of [false, true])
     assert.deepEqual(stages, []);
     state.mutations.bridge = {};
     await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
+    assert.equal(probes.bootstrapHandoff.observedAt, undefined);
+    probes.observePublicRoute('bridge');
     state.phase = 'bridge-serving';
     await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
     await probes.observeJournal({ phase: 'templates', proxyContinuity: state });
@@ -442,6 +449,8 @@ for (const adopted of [false, true])
     await probes.observeJournal({ phase: 'owners', proxyContinuity: state });
     state.phase = 'normal-serving';
     await probes.observeJournal({ phase: 'owners', proxyContinuity: state });
+    assert.equal(probes.returnHandoff.observedAt, undefined, 'A routing write is not a public response');
+    probes.observePublicRoute('normal');
     state.phase = 'complete';
     state.routeRestored = true;
     await probes.observeJournal({ phase: 'complete', proxyContinuity: state });
@@ -587,6 +596,11 @@ test('focused acceptance requires observed termination and fresh final proxy ide
   // validated separately by the provider-evidence regressions.
   for (const stage of continuityStages(false, 'upgrade', 'focused'))
     probes.cohorts.set(stage, { completion: Promise.resolve() });
+  probes.startCohort = async (stage) => {
+    assert.equal(stage, 'steady-deadline');
+    assert.ok(probes.replacement.observedAt && probes.bridgeCleaned);
+    probes.cohorts.set(stage, { completion: Promise.resolve() });
+  };
   probes.bridgeCleaned = true;
   probes.proxyTemplate = structuredClone(f.deployment.spec.template);
   probes.replacement = {
@@ -657,6 +671,10 @@ test('an unchanged focused proxy template accepts autoscaler membership changes 
   probes.bridgeCleaned = true;
   probes.replacement = { changed: false, deploymentUid: 'deployment', before: ['old1', 'old2'] };
   probes.cohorts.set('execution-retirement', { completion: Promise.resolve() });
+  probes.startCohort = async (stage) => {
+    assert.equal(stage, 'steady-deadline');
+    probes.cohorts.set(stage, { completion: Promise.resolve() });
+  };
   f.gate.requestWorkflow = async () => ({ hasMore: false, totalRuns: 0, runs: [] });
   const health = f.gate.verifyProtectedProxyAvailability;
   f.gate.verifyProtectedProxyAvailability = async () => ({ ...(await health()), proxyUid: 'deployment' });
@@ -806,6 +824,7 @@ test('fixture admissions are observed on execution owners and shared container m
   probes.cohorts.set('stage', { requests: [{ requestId: id }] });
   await probes.waitForAcceptance('stage');
   assert.equal(probes.cohorts.get('stage').requests[0].executionPodUid, 'worker');
+  assert.equal(probes.cohorts.get('stage').requests[0].executionStartedAt, acceptedAt);
   assert.ok(
     Date.parse(probes.cohorts.get('stage').requests[0].acceptedAt) <= Date.now(),
     'Admission boundaries use the observer clock, even when the execution node clock is ahead',
@@ -886,6 +905,21 @@ test('published fixture enforces duration/input bounds and exclusive admission m
     /Invalid/,
   );
   assert.equal(markers.size, 4);
+  const callerStart = Date.now();
+  const input = JSON.stringify({ requestId: randomUUID(), delayMs: 295000, respondAt: callerStart + 297500 });
+  const afterStartup = new Function('inputs', 'require', 'process', 'Date', code);
+  const result = afterStartup(
+    { input: { value: input } },
+    mockRequire,
+    { env: {} },
+    class extends Date {
+      static now() {
+        return callerStart + 6000;
+      }
+    },
+  );
+  assert.equal(result.delay.value, 291500, 'Six seconds before graph start are included in the caller budget');
+  assert.equal(result.output.value, input);
 });
 test('a pending cohort cannot create additional fixture demand or hide the previous failure', async () => {
   const probes = new ProviderRequestContinuity({ operation: { installed: { qualificationValues: {} } } });

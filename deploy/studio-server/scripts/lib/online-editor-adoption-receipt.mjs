@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { getHaConfigurationDigest } from './ha-kubernetes-rollout.mjs';
 import { readHelmChartIdentity } from './studio-server-release-manifest.mjs';
+import { HANDOFF_WORK_MS, NEAR_DEADLINE_MIN_MS } from './request-continuity.mjs';
 
 const sha256 = /^sha256:[a-f0-9]{64}$/;
 const digest = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
@@ -74,8 +75,9 @@ export function assertOnlineAdoptionObservations(observations, installedManifest
         request.fullBody === true &&
         typeof request.recordingId === 'string' &&
         request.recordingId &&
-        request.durationMs === 295_000 &&
-        request.elapsedMs >= 295_000 &&
+        // Existing signed adoption receipts used the longer fixed hold.
+        [HANDOFF_WORK_MS, NEAR_DEADLINE_MIN_MS].includes(request.durationMs) &&
+        request.elapsedMs >= request.durationMs &&
         request.elapsedMs <= 300_000 &&
         Date.parse(request.acceptedAt) >= earliest &&
         Date.parse(request.acceptedAt) <= started &&

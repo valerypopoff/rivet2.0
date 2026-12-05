@@ -1,5 +1,9 @@
 # Automated release qualification
 
+The hosted provider writes a per-phase result table to the Actions job summary and log. It separates expiry protection, preparation, upgrade, optional autoscaling, settlement, cleanup and cleanup verification. A passed cleanup can correctly report **quarantined** after failed traffic. Only a successful retained qualification may report a healthy, clean idle installation for promotion. The table is diagnostic. Actor exit, evidence publication, release selection and protected production preflight keep their existing checks. If the runner disappears, inspect the original cloud journal. An intent alone never proves completion or authorizes replay.
+
+For a rejected run, start with the test phase and the separately reported cleanup outcome. The summary identifies the run's private evidence prefix. The [single recovery procedure](retained-staging-quarantine-recovery.md) covers inspecting, rechecking before separately authorized maintenance, and observing control-plane closure. Do not rerun a failed traffic or mutation phase to obtain a report.
+
 The [staging project migration](staging-project-migration-plan.md) moved
 the reusable foundation into `wartime-storyteller` while keeping a dedicated
 cluster. It identifies the current same-project guard, workload-identity risks,
@@ -502,15 +506,24 @@ preserved recordings/data and verified cleanup. No extra warmup,
 resource-equality policy, feature/stress journey or paid
 preflight operation was added by this repair.
 
-Focused continuity evidence protocol 5 uses 295 seconds of graph work, leaving
-five seconds for request/response overhead. All three transports run together;
-each must return the complete expected body within 300 seconds and have its
-unique successful recording. The client and evidence validator enforce the same
-deadline. This is a near-boundary sample, not proof of exactly 300 seconds of
-graph execution. Infrastructure draining still protects the full 300-second
-request window. Historical protocols 2–4 remain readable with their original
-timing claims; they are not relabeled, and new focused observations require
-protocol 5. The optional full regression suite retains its older duration matrix.
+Focused continuity evidence protocol 6 requires two independent observations.
+At the actual handoff, fresh HTTP/1, pooled HTTP/1 and HTTP/2 requests each
+run a 180-second fixture. All three must be admitted before the change and
+deliver the full expected body to their original callers after the change is
+observed. For a bridge switch the observation comes from the public route
+during the existing guarded drain. A write intent, a response from the probe-only
+route or a request that finished before the observation cannot pass.
+
+After the candidate settles, the same three transports run one separate
+`steady-deadline` batch. The fixture schedules each reply for 297.5 seconds
+after its caller started. Startup therefore consumes part of its wait. The
+caller's monotonic clock must measure 295 to 300 seconds through receipt of the
+last byte. Clock skew can cause a failed timing check and never extends the
+deadline. Every request in both checks needs its own successful recording.
+Either failure blocks qualification. Client deadlines, infrastructure drain
+windows and protected production preflight are unchanged. Protocols 2–5
+remain readable with their original claims. The optional full stress suite
+retains its duration matrix.
 
 For a legacy predecessor, the public requests span the confirmed Service
 handoff. The old owners then remain alive for the existing 300-second drain plus

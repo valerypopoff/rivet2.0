@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PassThrough, Readable } from 'node:stream';
-import { inspectRetainedStagingQuarantine, readInspectionToken } from './inspect-retained-staging-quarantine.mjs';
+import {
+  inspectRetainedStagingQuarantine,
+  readInspectionToken,
+  verifyQuarantineControlClosure,
+} from './inspect-retained-staging-quarantine.mjs';
 import { verifyRetainedStagingCleanup } from './lib/retained-staging-cleanup.mjs';
 import { describeProviderPhaseReceipt } from './lib/provider-phase-receipt.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { actor, fixture, operation, settings } from './test-fixtures/reusable-staging.mjs';
+import { readQuarantineEvidence } from './lib/quarantine-evidence.mjs';
+import { createHash } from 'node:crypto';
 
 test('quarantine inspection verifies live identities and original receipts using reads only', async (t) => {
   const retainedApplication = { protocol: 2, namespace: 'rivet-staging-fixture', recordName: 'rivet-staging-app' };
@@ -112,6 +118,41 @@ test('quarantine inspection verifies live identities and original receipts using
     await assert.rejects(inspectRetainedStagingQuarantine({ ...args, setup: { ...setup, ...delta } }));
   }
   assert.equal(locks, 2, 'Invalid original setup cannot reach the cloud lock');
+  // Historical settlement alone must not become a fresh zero-work receipt.
+  await assert.rejects(
+    inspectRetainedStagingQuarantine({
+      ...args,
+      sampleMetrics: () => {
+        throw Error('no metric');
+      },
+    }),
+  );
+  const prior = {
+    ...result,
+    observedZeroActiveRuns: true,
+    lockGeneration: setup.generation,
+    registryHash: qualificationHash((await f.state.read()).record),
+  };
+  const closure = { ...args, prior, assertReleased: async () => {} };
+  await assert.rejects(verifyQuarantineControlClosure(closure), /namespace still exists/);
+  await assert.rejects(
+    verifyQuarantineControlClosure({ ...closure, prior: { ...prior, originalTerminalHash: 'foreign' } }),
+  );
+  const absentPaths = [
+    `/api/v1/namespaces/${result.namespace}`,
+    `/api/v1/namespaces/${configuration.controlNamespace}/configmaps/${retainedApplication.recordName}`,
+  ];
+  const afterReset = { ...closure, get: (path) => (absentPaths.includes(path) ? null : args.get(path)) };
+  assert.equal((await verifyQuarantineControlClosure(afterReset)).outcome, 'control-closure-observed');
+  await assert.rejects(
+    verifyQuarantineControlClosure({
+      ...afterReset,
+      assertReleased: async () => {
+        throw Error('lock held');
+      },
+    }),
+    /lock held/,
+  );
   const registry = f.objects.get(`/api/v1/namespaces/${configuration.controlNamespace}/configmaps/${op.operationId}`);
   const saved = registry.data.record;
   for (const edit of [
@@ -199,4 +240,72 @@ test('operator credential pipe accepts one bounded value and stops on missing, n
   for (const value of ['', 'token\nother text', 't'.repeat(8193)])
     await assert.rejects(readInspectionToken(Readable.from([value]), 1000));
   await assert.rejects(readInspectionToken(new PassThrough(), 10), /timed out/);
+});
+
+test('run-mode recovery reads only unambiguous immutable coordinator receipts at their listed generations', async () => {
+  const run = '12345/1',
+    operationId = 'rivet-q-12345-1',
+    prefix = 'qualification/' + operationId + '/',
+    bucket = 'test-staging';
+  const objects = [],
+    downloaded = [];
+  function add(file, content) {
+    const bytes = Buffer.from(JSON.stringify(content)),
+      digest = createHash('sha256').update(bytes).digest('hex');
+    objects.push({
+      name: file + '/' + digest,
+      bytes,
+      generation: String(objects.length + 1),
+      size: String(bytes.length),
+    });
+  }
+  const op = { operationId, driverBundleSha256: 'test' };
+  add(prefix + 'operation.json', { operation: op, bundleDigest: 'test' });
+  add(prefix + '000-state.json', { phase: 'upgrade' });
+  add(prefix + '001-state.json', { phase: 'terminal', outcome: 'failed', operationId });
+  add(prefix + 'prepare-receipt.json', { operationId });
+  const setup = 'qualification/setup/' + operationId + '/receipt.json';
+  add(setup, { bucket, operationId, writerClosed: false });
+  add(setup, { bucket, operationId, writerClosed: true });
+  let truncated = false;
+  const args = {
+    run,
+    bucket,
+    token: () => 'fixture',
+    signal: AbortSignal.timeout(3000),
+    fetchImpl: async (url, opts) => {
+      assert.equal(opts.redirect, 'error');
+      const u = new URL(url),
+        q = u.searchParams;
+      if (q.has('prefix')) {
+        const items = objects.filter(
+          (o) =>
+            o.name.startsWith(q.get('prefix')) &&
+            (!q.get('matchGlob').includes('???') || o.name.includes('-state.json/')),
+        );
+        return Response.json({
+          items: items.map(({ bytes, ...item }) => item),
+          ...(truncated ? { nextPageToken: 'more' } : {}),
+        });
+      }
+      const name = decodeURIComponent(u.pathname.split('/').at(-1)),
+        item = objects.find((o) => o.name === name);
+      downloaded.push(name);
+      assert.equal(q.get('generation'), item.generation);
+      return new Response(item.bytes);
+    },
+  };
+  assert.deepEqual((await readQuarantineEvidence(args)).operation, op);
+  assert.ok(!downloaded.some((n) => n.includes('actor-export')));
+  truncated = true;
+  await assert.rejects(readQuarantineEvidence(args), /incomplete/);
+  truncated = false;
+  add(prefix + '001-state.json', { phase: 'terminal', outcome: 'passed' });
+  await assert.rejects(readQuarantineEvidence(args), /incomplete state history/);
+  objects.pop();
+  add(setup, { bucket, operationId, writerClosed: true, closed: true });
+  await assert.rejects(readQuarantineEvidence(args));
+  objects.pop();
+  objects[0].bytes[1] ^= 1;
+  await assert.rejects(readQuarantineEvidence(args), /checksum/);
 });

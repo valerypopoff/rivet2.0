@@ -2,6 +2,38 @@
 
 Use this procedure when a focused staging upgrade failed after it created fixtures. Its original result stays failed. Reusing the installation requires a separate recovery decision. The ordinary [cleanup-only and empty-bootstrap procedures](automated-runtime-qualification.md#explicit-cleanup-only-recovery) cover different cases.
 
+### Use the same procedure for every failed upgrade
+
+Keep the failed run, original lock and both closed admission switches in place. Select the independently approved staging settings, kubeconfig, context and evidence bucket. Allocate a fresh access-restricted directory for the receipts. The normal entry point takes the GitHub run and attempt. It does not need a copy of the actor archive or a script edited for this installation.
+
+```powershell
+$inspect = 'deploy/studio-server/scripts/inspect-retained-staging-quarantine.mjs'
+$scope = @('--run', $runAndAttempt, '--settings', $stagingSettings, '--context', $approvedStagingContext,
+           '--kubeconfig', $approvedKubeconfig, '--bucket', $approvedBucket, '--token-stdin')
+gcloud auth print-access-token | yarn node $inspect @scope --output "$privateDir/inspection.json"
+if ($LASTEXITCODE -ne 0) { throw 'Keep staging quarantined' }
+```
+
+1. **Inspect.** The command locates the original operation, terminal state, prepare receipt and closed setup writer. It rejects ambiguous snapshots or incomplete indexes and checks the size, generation and SHA-256 of every downloaded object. It verifies the original lock and cluster, namespace, registry and retained application identities. It checks the dedicated runner namespace and samples the existing active-run gauge across stable execution containers. An active run, unavailable sample or change of owner stops the procedure. The observation has a two-minute deadline. A zero sample is a point-in-time observation.
+2. **Review and fence.** Follow **Establish what a reset would destroy** below. Record separately approved data provenance, physical inventory, preservation of shared resources, actions and maintenance deadline. Before starting approved maintenance, repeat the live check against the first receipt:
+
+   ```powershell
+   gcloud auth print-access-token | yarn node $inspect @scope --recheck "$privateDir/inspection.json" --output "$privateDir/recheck.json"
+   if ($LASTEXITCODE -ne 0) { throw 'Ownership, activity or evidence is unconfirmed' }
+   ```
+
+3. **Perform only the separately approved maintenance.** Follow **Separate approval and reset** below, including route withdrawal, writer drain, fresh data and physical checks after fencing, preconditioned deletion, verified provider-resource absence, and release of only the original lock. Keep the lock if any check is incomplete. Neither inspection command grants write permission or replaces this step. If the stores must be stopped for an offline inspection, require that separate proof before deleting them.
+4. **Verify closure independently.** After physical cleanup and lock release are separately proved, use the original receipt again:
+
+   ```powershell
+   gcloud auth print-access-token | yarn node $inspect @scope --verify-control-closure "$privateDir/inspection.json" --output "$privateDir/control-closure.json"
+   if ($LASTEXITCODE -ne 0) { throw 'Do not admit another rollout' }
+   ```
+
+   This checks the original failed terminal and unchanged closed registry, shared Gateway identity, absence of the staging namespace and application record, empty runner namespace and absence of the cloud lock. Keep the physical disk, attachment and load-balancer absence receipts alongside this control-plane receipt. It cannot certify physical cleanup, change the original failure, or authorize a new release.
+
+For previously exported evidence, the four-file inspection below remains available. It does not produce a fresh execution activity sample and cannot be used as a run-mode baseline. An empty bootstrap, failed cleanup, missing prepare receipt or uncertain operation uses its own documented recovery path. Do not manufacture a replacement receipt.
+
 ## Inspect before changing anything
 
 1. Keep staging admission closed and hold the original shared qualification lock. Check both the repository and staging environment admission flags, all active staging workflow runs, production health and the installed production manifest. Recover the original actor archive, phase journals and terminal report from the private qualification evidence bucket. If cleanup could not finish, first settle accepted work and verify quarantine using the canonical provider cleanup with `qualificationPassed: false`. Do not edit the failed run's terminal report.

@@ -15,6 +15,7 @@ import { createFaultTransport, classifyRequest } from './qualification/fault-tra
 import { createKubernetesTransport } from './lib/execution-autoscaler-kubernetes.mjs';
 import { verifyStagingTls } from './lib/reusable-staging-prerequisites.mjs';
 import { releaseOperationJournalName } from './lib/release-operation-journal.mjs';
+import { requestHttp1 } from './lib/continuity-http-transport.mjs';
 const { WebSocketServer, WebSocket } = createRequire(
   new URL('../../../packages/studio-server-api/package.json', import.meta.url),
 )('ws');
@@ -51,6 +52,55 @@ const tls = {
   key: await fs.readFile(path.join(certificates, 'key.pem')),
   cert: await fs.readFile(path.join(certificates, 'cert.pem')),
 };
+
+test(
+  'a protected POST can execute once and succeed after its client deadline; no response is fabricated or replayed',
+  { timeout: 6000 },
+  async (t) => {
+    const finished = [],
+      late = Promise.withResolvers(),
+      accepted = Promise.withResolvers(),
+      completed = Promise.withResolvers();
+    const server = https.createServer(tls, async (req, res) => {
+      req.resume();
+      await once(req, 'end');
+      if (req.url === '/delayed') {
+        accepted.resolve();
+        await late.promise;
+      }
+      finished.push(req.url);
+      res.end('done');
+      if (req.url === '/delayed') completed.resolve();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const agent = new https.Agent({ ca: tls.cert, keepAlive: false });
+    t.after(async () => {
+      late.resolve();
+      agent.destroy();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+    const url = 'https://127.0.0.1:' + server.address().port;
+    const headers = [];
+    const post = (path, timeoutMs) =>
+      requestHttp1(url + path, {
+        agent,
+        body: 'fixture',
+        timeoutMs,
+        onHeaders: (status) => headers.push([path, status]),
+      });
+    const delayed = assert.rejects(post('/delayed', 1000), { name: 'AbortError' });
+    await accepted.promise;
+    assert.equal((await post('/control', 2000)).body.toString(), 'done');
+    await delayed;
+    // Previously accepted work can complete independently of the transport.
+    late.resolve();
+    await completed.promise;
+    assert.deepEqual(finished, ['/control', '/delayed']);
+    assert.deepEqual(headers, [['/control', 200]]);
+  },
+);
 test.after(async () => {
   assert.equal(path.dirname(certificates), path.resolve(os.tmpdir()));
   assert.ok(path.basename(certificates).startsWith('rivet-private-tls-fixture-'));

@@ -16,6 +16,8 @@ import {
   requestContinuityProfile,
   assertProtectedProxyTemplate,
   CONTINUITY_DURATION_STAGES,
+  STEADY_DEADLINE_STAGE,
+  NEAR_DEADLINE_TARGET_MS,
   continuityRequestTiming,
   continuityStages,
   continuityTimeoutMs,
@@ -245,7 +247,12 @@ export class ProviderRequestContinuity {
           code: `const body=inputs.input.value,p=JSON.parse(body);
 if(!/^[a-f0-9-]{36}$/.test(p.requestId)||![60000,180000,295000,300000].includes(p.delayMs))throw Error('Invalid continuity fixture input');
 require('node:fs').writeFileSync('/tmp/rivet-continuity-'+p.requestId+'.json',JSON.stringify({requestId:p.requestId,acceptedAt:new Date().toISOString(),podName:process.env.HOSTNAME}),{flag:'wx'});
-return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}};`,
+let delay=p.delayMs;
+if(p.respondAt!==undefined){
+  if(p.delayMs!==295000||!Number.isSafeInteger(p.respondAt))throw Error('Invalid deadline probe');
+  delay=Math.max(0,Math.min(300000,p.respondAt-Date.now()));
+}
+return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
         },
         outgoingConnections: ['output->"Delay" delay/input1', 'delay->"Delay" delay/delay'],
         visualData: '175/100/300/null//',
@@ -336,23 +343,31 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
       const tasks = ['fresh-http1', 'pooled-http1', 'http2'].map((transport) => {
         const requestId = randomUUID(),
           { durationMs: delayMs, timeoutMs } = continuityRequestTiming(stage, this.gate.operation.qualification?.tier),
-          body = JSON.stringify({ requestId, delayMs, input: 'x'.repeat(16384) }),
           start = performance.now();
         const receipt = { stage, transport, requestId, durationMs: delayMs, startedAt: new Date().toISOString() };
+        // Only the separate deadline test schedules a response by caller time. A slow
+        // startup consumes part of its wait. The caller's monotonic clock decides pass/fail.
+        if (stage === STEADY_DEADLINE_STAGE)
+          receipt.respondAt = Date.parse(receipt.startedAt) + NEAR_DEADLINE_TARGET_MS;
+        const body = JSON.stringify({ requestId, delayMs, respondAt: receipt.respondAt, input: 'x'.repeat(16384) });
         let responseEvidence;
         cohort.requests.push(receipt);
         this.requests.push(receipt);
         const headers = { ...this.gate.probeHeaders, 'x-rivet-ha-probe-id': requestId };
+        const onHeaders = (status) => {
+          receipt.responseHeaders = { status, elapsedMs: Math.round(performance.now() - start) };
+        };
         // Register every completion even if a transport throws synchronously
         // (for example an HTTP/2 session that closed after warm-up).
         const response = Promise.resolve().then(() =>
           transport === 'http2'
-            ? requestHttp2(session, `/workflows/${this.endpoint}`, { body, headers, timeoutMs })
+            ? requestHttp2(session, `/workflows/${this.endpoint}`, { body, headers, timeoutMs, onHeaders })
             : requestHttp1(`${base}/workflows/${this.endpoint}`, {
                 agent: transport === 'pooled-http1' ? agent : false,
                 body,
                 headers,
                 timeoutMs,
+                onHeaders,
               }),
         );
         return response
@@ -375,7 +390,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
               bodySha256: sha(result.body),
               outcome: 'passed',
             });
-            assert.ok(elapsedMs >= delayMs, 'The provider must execute the full fixture duration');
+            assert.ok(elapsedMs >= delayMs, 'The protected response completed before its minimum observation time');
             assert.ok(elapsedMs <= timeoutMs, 'The complete response exceeded its total request deadline');
           })
           .catch((error) => {
@@ -393,7 +408,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
         .then((results) => {
           assert.ok(
             results.every((r) => r.status === 'fulfilled'),
-            'A protected request failed',
+            `A protected request failed during ${stage}`,
           );
           if (cohort.outcome !== 'failed') cohort.outcome = 'passed';
         })
@@ -509,6 +524,11 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
     )
       replacement.observedAt = new Date().toISOString();
   }
+  observePublicRoute(target) {
+    if (this.gate.operation.qualification?.tier !== 'focused') return;
+    const handoff = target === 'bridge' ? this.bootstrapHandoff : target === 'normal' ? this.returnHandoff : undefined;
+    if (handoff && !handoff.observedAt) handoff.observedAt = new Date().toISOString();
+  }
   async waitForAcceptance(stage) {
     const receipts = this.cohorts.get(stage).requests,
       deadline = performance.now() + 30000;
@@ -544,7 +564,12 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
         if (markers.length && !receipt.acceptedAt)
           // Boundary times share the observer's clock. Existence of the marker
           // proves admission already happened, without relying on node clock skew.
-          Object.assign(receipt, { acceptedAt: new Date().toISOString(), executionPodUid: markers[0].executionPodUid });
+          Object.assign(receipt, {
+            acceptedAt: new Date().toISOString(),
+            executionPodUid: markers[0].executionPodUid,
+            // Diagnostic Pod clock only. Clock skew must never decide a rollout boundary.
+            executionStartedAt: markers[0].acceptedAt,
+          });
       }
       if (receipts.every((r) => r.acceptedAt)) return;
       assert.ok(performance.now() < deadline, 'Continuity requests were not accepted before disruption');
@@ -607,7 +632,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
       await this.startCohort('return-handoff');
       this.returnHandoff = { dispatchedAt: new Date().toISOString() };
     }
-    if (state.phase === 'normal-serving' && !this.returnHandoff?.observedAt)
+    if (!focused && state.phase === 'normal-serving' && !this.returnHandoff?.observedAt)
       this.returnHandoff.observedAt = new Date().toISOString();
     if (
       !focused &&
@@ -714,9 +739,16 @@ return {output:{type:'string',value:body},delay:{type:'number',value:p.delayMs}}
       }
       assert.ok(this.bridgeCleaned, 'Temporary bridge settlement was not observed');
     }
+    let candidateSettledAt;
+    if (focused && !this.hpaOnly) {
+      candidateSettledAt = new Date().toISOString();
+      await this.startCohort(STEADY_DEADLINE_STAGE);
+      await this.settleCohort(STEADY_DEADLINE_STAGE);
+    }
     await this.verifyRecordings();
     return {
-      protocol: focused ? 5 : 2,
+      protocol: focused ? 6 : 2,
+      ...(candidateSettledAt ? { candidateSettledAt } : {}),
       profile: this.gate.operation.requestContinuityProfile,
       bootstrap: this.bootstrap,
       ...(this.bootstrap === 'already-protected' && this.cohorts.has('bootstrap') ? { protectedHandoff: true } : {}),

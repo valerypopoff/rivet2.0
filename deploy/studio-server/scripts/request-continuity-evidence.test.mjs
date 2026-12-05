@@ -159,11 +159,12 @@ function focusedFacts() {
   return focusedContinuityProviderFacts({ adopted: true });
 }
 
-test('focused continuity proves near-boundary full bodies within the total deadline across real upgrade stages', () => {
+test('focused continuity requires both real handoff overlap and a separate near-deadline response on each transport', () => {
   const f = focusedFacts();
   const proof = compileRequestContinuityEvidence(f.operation, f.upgrade, f.autoscaling);
-  assert.equal(proof.completedRequests, 6);
-  assert.equal(proof.protocol, 5);
+  assert.equal(proof.completedRequests, 9);
+  assert.equal(proof.protocol, 6);
+  assert.ok(proof.checks.includes('independent-steady-deadline'));
   assert.ok(proof.checks.includes('full-body-within-300-second-deadline'));
   assert.ok(!proof.checks.includes('proxy-hpa-removal'));
   const release = {
@@ -200,6 +201,19 @@ test('focused continuity proves near-boundary full bodies within the total deadl
   assert.equal(assertRuntimeAutoscalingEvidence(scaling, release).protocol, 4);
   assert.throws(() => assertRuntimeAutoscalingEvidence({ ...scaling, protocol: 2 }, release));
   for (const change of [
+    (x) => {
+      x.upgrade.requestContinuity.candidateSettledAt = x.upgrade.startedAt;
+    },
+    (x) => {
+      const early = x.upgrade.requestContinuity.requests.find((r) => r.stage === 'steady-deadline');
+      early.elapsedMs = 294999;
+      early.finishedAt = new Date(Date.parse(early.startedAt) + early.elapsedMs).toISOString();
+    },
+    (x) => {
+      x.upgrade.requestContinuity.requests = x.upgrade.requestContinuity.requests.filter(
+        (r) => r.stage !== 'steady-deadline',
+      );
+    },
     (x) => {
       x.upgrade.requestContinuity.requests[0].fullBody = false;
     },
@@ -266,8 +280,6 @@ test('focused pool withdrawal is bound to its acknowledged owner even when the l
       },
     ],
   };
-  const requests = f.upgrade.requestContinuity.requests.filter((r) => r.stage === 'execution-retirement');
-  f.upgrade.finishedAt = new Date(Date.parse(requests[0].startedAt) + 600000).toISOString();
   assert.doesNotThrow(() => compileRequestContinuityEvidence(f.operation, f.upgrade));
   for (const field of ['incarnation', 'operationId']) {
     const changed = structuredClone(f.upgrade);
@@ -276,7 +288,7 @@ test('focused pool withdrawal is bound to its acknowledged owner even when the l
   }
   const late = structuredClone(f.upgrade);
   late.requestContinuity.executionWithdrawal.observedAt = late.finishedAt;
-  assert.throws(() => compileRequestContinuityEvidence(f.operation, late), /Protected requests must be accepted/);
+  assert.throws(() => compileRequestContinuityEvidence(f.operation, late), /cannot overlap execution withdrawal/);
 });
 
 test('legacy first update observes bounded requests across routing, then accepted work across later owner withdrawal', () => {
@@ -327,7 +339,7 @@ test('legacy first update observes bounded requests across routing, then accepte
 test('focused first adoption proves the bridge and return handoff without autoscaling stress claims', () => {
   const f = focusedContinuityProviderFacts();
   const proof = compileRequestContinuityEvidence(f.operation, f.upgrade, f.autoscaling);
-  assert.equal(proof.completedRequests, 9);
+  assert.equal(proof.completedRequests, 12);
   assert.equal(proof.bootstrap, 'passed');
   assert.ok(proof.checks.includes('bridge-return-handoff'));
   assert.ok(!proof.checks.includes('proxy-hpa-removal'));
@@ -357,6 +369,12 @@ test('focused first adoption proves the bridge and return handoff without autosc
       x.upgrade.requestContinuity.bootstrapHandoff.dispatchedAt = x.upgrade.finishedAt;
     },
     (x) => {
+      delete x.upgrade.requestContinuity.bootstrapHandoff.observedAt;
+    },
+    (x) => {
+      x.upgrade.requestContinuity.bootstrapHandoff.observedAt = x.upgrade.requestContinuity.bootstrapHandoff.settledAt;
+    },
+    (x) => {
       x.upgrade.requestContinuity.bootstrapHandoff.settledAt = x.upgrade.startedAt;
     },
   ]) {
@@ -371,7 +389,7 @@ test('protected singleton replacement proves both handoffs and the actual proxy 
   const proof = compileRequestContinuityEvidence(operation, upgrade);
   const release = { ...operation.candidate, lineage: { predecessor: { manifestDigest: 'previous' } } };
   assertRequestContinuityEvidence(proof, release, profile);
-  assert.equal(proof.completedRequests, 12);
+  assert.equal(proof.completedRequests, 15);
   assert.equal(proof.protectedHandoff, true);
   for (const stage of ['protected-roll', 'bootstrap', 'return-handoff', 'execution-retirement']) {
     const incomplete = structuredClone(upgrade);
@@ -408,13 +426,13 @@ test('focused proxy evidence accepts healthy growth or shrinkage inside its appr
   assert.throws(() => compileRequestContinuityEvidence(full.operation, full.upgrade, full.autoscaling));
 });
 
-test('an unchanged adopted proxy template needs no manufactured replacement or extra request batch', () => {
+test('an unchanged adopted proxy template needs only the execution handoff and independent deadline batches', () => {
   const f = focusedContinuityProviderFacts({ adopted: true, proxyReplaced: false });
   const image = { repository: 'example/proxy', digest: `sha256:${'a'.repeat(64)}` };
   f.operation.candidate.images.proxy = image;
   f.operation.previous.images.proxy = structuredClone(image);
   const proof = compileRequestContinuityEvidence(f.operation, f.upgrade);
-  assert.equal(proof.completedRequests, 3);
+  assert.equal(proof.completedRequests, 6);
   assert.equal(proof.proxyReplaced, false);
   assert.ok(!proof.checks.includes('proxy-pod-and-neg-replacement'));
   const release = {
@@ -462,12 +480,21 @@ test('historical focused certificates remain readable without being relabeled as
   const previousFocused = {
     ...proof,
     protocol: 4,
+    completedRequests: 6,
     maximumCompletedDurationMs: 300000,
-    checks: proof.checks.map((c) =>
-      c === 'full-body-within-300-second-deadline' ? 'full-body-300-second-requests' : c,
-    ),
+    checks: proof.checks
+      .filter((c) => c !== 'independent-steady-deadline')
+      .map((c) => (c === 'full-body-within-300-second-deadline' ? 'full-body-300-second-requests' : c)),
   };
   assertRequestContinuityEvidence(previousFocused, release, profile);
+  const v5 = {
+    ...proof,
+    protocol: 5,
+    completedRequests: 6,
+    checks: proof.checks.filter((c) => c !== 'independent-steady-deadline'),
+  };
+  assertRequestContinuityEvidence(v5, release, profile);
+  assert.throws(() => assertRequestContinuityEvidence({ ...v5, protocol: 6 }, release, profile));
   assert.throws(() => assertRequestContinuityEvidence({ ...previousFocused, protocol: 5 }, release, profile));
   assert.throws(() =>
     assertRequestContinuityEvidence({ ...proof, maximumCompletedDurationMs: 300001 }, release, profile),

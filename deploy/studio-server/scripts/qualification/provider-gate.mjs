@@ -1214,6 +1214,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     return createKubernetesProxyContinuity({
       ...args,
       observeBackend: createComputeBackendObserver(args.config.network, { accessToken: this.accessToken }),
+      onPublicRouteObserved: (target) => this.continuityProbes?.observePublicRoute(target),
       readInstalledTemplate: (remainingMs) =>
         readInstalledProxyTemplate(this.helmBin, context, namespace, release, args.config.proxyName, remainingMs),
     });

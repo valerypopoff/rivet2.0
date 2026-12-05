@@ -30,7 +30,7 @@ export function collectContinuityResponse(stream, status, headers) {
     });
   });
 }
-export function requestHttp1(url, { agent, body, headers = {}, timeoutMs = body ? 330000 : 15000 } = {}) {
+export function requestHttp1(url, { agent, body, headers = {}, timeoutMs = body ? 330000 : 15000, onHeaders } = {}) {
   return new Promise((resolve, reject) => {
     const req = https.request(
       url,
@@ -44,6 +44,7 @@ export function requestHttp1(url, { agent, body, headers = {}, timeoutMs = body 
         signal: AbortSignal.timeout(timeoutMs),
       },
       (response) => {
+        onHeaders?.(response.statusCode);
         collectContinuityResponse(response, response.statusCode, response.headers).then(
           (value) => resolve({ ...value, reusedConnection: req.reusedSocket }),
           reject,
@@ -54,7 +55,7 @@ export function requestHttp1(url, { agent, body, headers = {}, timeoutMs = body 
     req.end(body);
   });
 }
-export function requestHttp2(session, path, { body, headers = {}, timeoutMs = body ? 330000 : 15000 } = {}) {
+export function requestHttp2(session, path, { body, headers = {}, timeoutMs = body ? 330000 : 15000, onHeaders } = {}) {
   assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
   const stream = session.request({
     ':path': path,
@@ -72,6 +73,7 @@ export function requestHttp2(session, path, { body, headers = {}, timeoutMs = bo
     });
     stream.once('response', (headers) => {
       headersReceived = true;
+      onHeaders?.(headers[':status']);
       collectContinuityResponse(stream, headers[':status'], headers).then(resolve, reject);
     });
   });

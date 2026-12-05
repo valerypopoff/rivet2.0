@@ -141,14 +141,27 @@ at the client. The latest failed receipts ended at 300,099ms and 301,079ms; even
 the successful long receipt took 300,050ms. These remain failed historical runs,
 but they must not be described as proof that a within-limit request was lost.
 
-The focused fixture and evidence validator now use 295 seconds of graph work
-within a total 300-second request deadline. Evidence protocol 5 requires complete
+The original protocol 5 fixture used 295 seconds of graph work
+within a total 300-second request deadline. That protocol required complete
 bodies and describes this as a near-boundary sample. Historical evidence keeps
 its original claims. The change retains the 300-second infrastructure draining protection,
 availability, accepted-work and recording checks. The existing standalone silent
 five-minute diagnostic is optional investigation, not the next acceptance gate.
 Use it only if a properly scoped request still fails and the experiment can
 distinguish the remaining causes. Do not relabel the previous failed runs.
+
+After the December 5 investigation, protocol 6 separates the observed update
+from the independent timing sample on the settled candidate. See the
+[qualification contract](automated-runtime-qualification.md) and
+[three-request incident trace](production-update-continuity.md#december-5-return-handoff-deadline).
+Both checks must pass before promotion. Local verification does not qualify a release.
+
+In a local HTTPS test, fresh HTTP/1, pooled HTTP/1 and HTTP/2 requests started
+on the old backend and returned their complete bodies after the route switched
+to the new backend (180.023–180.024 seconds). In the separate steady test,
+six seconds of startup delay counted toward the caller's limit. The three full
+responses arrived in 297.508–297.509 seconds. These measurements cover the
+probe and transport. A guarded staging run must still verify the Kubernetes update.
 
 The legacy predecessor has a separate ordering constraint: public requests
 start before the Service handoff, which intentionally waits six minutes before
@@ -307,9 +320,9 @@ ordinary rollout's qualification criteria.
    after those controls pass. Stop expanding the matrix once a deterministic
    failing case and a matching fix are established.
 
-   The focused fixture now requests 295,000ms of graph work within a 300-second
-   client budget. Its evidence validator enforces that same budget and retains
-   complete-body checks. Do not call a 295-second sample proof of exactly 300
+   The historical protocol 5 fixture requested 295,000ms of graph work within a
+   300-second client budget. Protocol 6 tests that budget on the settled candidate
+   and checks in-flight handoffs separately. Do not call a 295-second sample proof of exactly 300
    seconds, or excuse the historical reset retroactively. Run the optional
    isolated diagnostic only if the correctly scoped qualification still fails.
 

@@ -1,3 +1,4 @@
+import { qualificationPhaseSummary } from './lib/qualification-phase-summary.mjs';
 import assert from 'node:assert/strict';
 // test-style: fixture-read: Execute the local driver fixture and inspect only generated receipts/call logs, never production implementation text.
 import test from 'node:test';
@@ -907,16 +908,48 @@ test('failures, unknown writes, expiry and dishonest/missing facts cannot become
   for (const failedPhase of ['prepare', 'upgrade', 'autoscaling', 'settle', 'cleanup', 'verifyCleanup']) {
     const f = fixture(),
       d = driver(f, failedPhase);
-    await assert.rejects(executeRuntimeQualification(f.operation, d.api, async () => {}, { now: f.now }));
+    let last;
+    await assert.rejects(
+      executeRuntimeQualification(
+        f.operation,
+        d.api,
+        async (s) => {
+          last = s;
+        },
+        { now: f.now },
+      ),
+    );
+    assert.equal(last.phaseResults[failedPhase], 'failed');
+    assert.equal(last.cleanupFailedPhase ?? last.failedPhase, failedPhase);
+    assert.equal(
+      last.phaseResults.verifyCleanup,
+      failedPhase === 'verifyCleanup' ? 'failed' : ['settle', 'cleanup'].includes(failedPhase) ? undefined : 'passed',
+    );
+    const summary = qualificationPhaseSummary(last, f.operation);
+    assert.match(summary, /\| failed \|/);
+    assert.ok(summary.includes(`phase-${failedPhase}-diagnostic-*.json`));
+    assert.equal(summary.includes('not observed'), ['prepare', 'upgrade', 'settle', 'cleanup'].includes(failedPhase));
     if (failedPhase === 'settle') assert.ok(!d.calls.includes('cleanup'));
     assert.equal(d.calls.filter((p) => p === failedPhase).length, 1);
   }
   const f = fixture(),
     d = driver(f);
+  let expired;
   await assert.rejects(
-    executeRuntimeQualification(f.operation, d.api, async () => {}, { now: () => Date.parse(f.operation.expiresAt) }),
+    executeRuntimeQualification(
+      f.operation,
+      d.api,
+      async (state) => {
+        expired = state;
+      },
+      {
+        now: () => Date.parse(f.operation.expiresAt),
+      },
+    ),
   );
   assert.deepEqual(d.calls, ['settle', 'cleanup', 'verifyCleanup']);
+  assert.equal(expired.phaseResults.armExpiry, 'blocked before dispatch');
+  assert.equal(expired.phaseResults.verifyCleanup, 'passed');
 });
 
 test('failure notification cannot delay or interrupt verified cleanup', async (t) => {
@@ -1648,7 +1681,11 @@ for (const profile of [
     });
     assert.equal(packet.candidate.evidence.runtimeControl.protocol, 5);
     assert.equal(packet.candidate.evidence.runtimeAutoscaling.protocol, 4);
-    assert.equal(packet.candidate.evidence.runtimeControl.requestContinuity.completedRequests, onlineAdoption ? 12 : 9);
+    assert.equal(packet.candidate.evidence.runtimeControl.requestContinuity.protocol, 6);
+    assert.equal(
+      packet.candidate.evidence.runtimeControl.requestContinuity.completedRequests,
+      onlineAdoption ? 15 : 12,
+    );
     for (const key of ['startedAt', 'finishedAt', 'reportSha256'])
       assert.equal(result.control[key], result.autoscaling[key]);
     assert.ok(!d.calls.includes('autoscaling'));
