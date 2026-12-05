@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import { acquireRestoreServingLease, LegacyRestoreControl } from '../legacy-restore/control.js';
@@ -9,14 +10,20 @@ export async function runDisconnectScenario(mode: string, connectionString: stri
   assert.equal(new URL(connectionString).hostname, '127.0.0.1');
   const config = { connectionString, connectionTimeoutMillis: 3000 };
   const killer = new Pool(config);
-  const control = new LegacyRestoreControl(config, 'fixture', 1);
+  const applicationName = 'rivet-disconnect-' + randomUUID();
+  const control = new LegacyRestoreControl({ ...config, application_name: applicationName }, 'fixture', 1);
   try {
-    const client = mode === 'restore' ? await control.lock() : await control.pool.connect();
-    if (mode === 'serving') await acquireRestoreServingLease(control.pool, client);
-    const { pid } = (await client.query('SELECT pg_backend_pid() AS pid')).rows[0];
+    if (mode === 'restore') await control.lock();
+    else if (mode === 'serving') await acquireRestoreServingLease(control.pool);
+    else await control.pool.query('SELECT 1');
+    const target = await killer.query(
+      'SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user AND application_name = $1',
+      [applicationName],
+    );
+    assert.equal(target.rowCount, 1);
+    const { pid } = target.rows[0];
     // Do not add a pool error listener: that would hide a missing production handler.
     const removed = new Promise<void>((resolve) => control.pool.once('remove', () => resolve()));
-    if (mode === 'idle') client.release();
     assert.equal((await killer.query('SELECT pg_terminate_backend($1) AS killed', [pid])).rows[0].killed, true);
     if (mode !== 'idle') {
       await delay(3000);

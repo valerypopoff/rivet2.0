@@ -302,7 +302,9 @@ export async function acquireRestoreServingLease(
   providedClient?: PoolClient,
 ): Promise<() => Promise<void>> {
   const client = providedClient ?? (await pool.connect());
-  client.on('error', lostRestoreLock);
+  // The recording operator owns a supplied session and fences its own operation
+  // via AbortSignal, including already-dispatched work and cleanup.
+  if (!providedClient) client.on('error', lostRestoreLock);
   try {
     await client.query('SELECT pg_advisory_lock_shared($1,$2)', [...RESTORE_LOCK]);
     const present = (await client.query("SELECT to_regclass('rivet_restore_control.operation') AS name")).rows[0]?.name;
@@ -325,13 +327,17 @@ export async function acquireRestoreServingLease(
           failed = true;
           throw error;
         } finally {
-          client.off('error', lostRestoreLock);
-          if (!providedClient) client.release(failed);
+          if (!providedClient) {
+            client.off('error', lostRestoreLock);
+            client.release(failed);
+          }
         }
       })());
   } catch (error) {
-    client.off('error', lostRestoreLock);
-    if (!providedClient) client.release(true);
+    if (!providedClient) {
+      client.off('error', lostRestoreLock);
+      client.release(true);
+    }
     throw error;
   }
 }
