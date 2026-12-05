@@ -288,6 +288,22 @@ forced-shutdown grace and that the executor drains before the API.
 
 ## Contract and configuration
 
+### December 5 return-handoff deadline
+
+In [staging run 47514162473](https://github.com/valerypopoff/rivet2.0/actions/runs/47514162473), all three requests began at 12:06:17.596 UTC and reached the same execution Pod. The table pairs the verified actor receipt with the Pod's exclusive fixture start markers, the three recording rows for that endpoint and interval, and staging proxy access records. The two completed responses carried their matching recording correlation IDs. The remaining recording matched the third invocation by elimination.
+
+| Transport | Client start to fixture start (separate clocks) | Recorded run duration | Client result | Proxy status |
+| --- | ---: | ---: | --- | ---: |
+| Fresh HTTP/1 | 5.384 s | 300.371 s, succeeded | Aborted at 300.004 s | 499 |
+| Reused HTTP/1 | 0.196 s | 295.220 s, succeeded | Full response at 295.309 s | 200 |
+| HTTP/2 | 2.993 s | 297.979 s, succeeded | Full response at 298.093 s | 200 |
+
+The client deadline includes the time before the 295-second fixture delay begins. The failed run's duration exceeded 300 seconds even on the server clock. The proxy observed the client disconnect, and no complete response reached that client. The partial evidence does not attribute the time before the fixture started to worker startup, queueing, or any single component. A workflow completing later cannot retroactively satisfy request continuity.
+
+The staging probe now keeps the fixture Pod's timestamp as `executionStartedAt` alongside `acceptedAt`, the observer-clock time used by the existing disruption guard. It records the HTTP status and elapsed time when the client receives headers, independently of complete-body validation. No production request instrumentation, extra workload traffic, retry or deadline change is involved. Compare all three requests from the same boundary before proposing an infrastructure change.
+
+Following this incident, focused staging uses separate [handoff and five-minute checks](automated-runtime-qualification.md). The handoff passes only when the original client receives the full payload across the observed change. The deadline batch runs once on the settled candidate. An overrun in that batch is a timing failure and cannot be attributed to a simultaneous route change. The failed December 5 qualification keeps its original result.
+
 The protected envelope is a published product request completing within 300
 seconds, including its complete response body. Published web apps, accepted
 actions, schedules and recordings retain their existing runtime ownership and

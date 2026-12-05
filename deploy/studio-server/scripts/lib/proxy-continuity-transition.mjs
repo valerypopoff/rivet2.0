@@ -481,9 +481,10 @@ export function createProxyContinuityTransition({
       if (
         observation.routedTo === target &&
         observation.backendServiceDrainSeconds >= config.profile.backendServiceDrainSeconds
-      )
+      ) {
+        if (since === undefined && !probe) io.onPublicRouteObserved?.(target);
         since ??= at;
-      else since = undefined;
+      } else since = undefined;
       const duration = probe
         ? config.profile.propagationSeconds * 1000
         : continuityHandoffSeconds(config.profile) * 1000;

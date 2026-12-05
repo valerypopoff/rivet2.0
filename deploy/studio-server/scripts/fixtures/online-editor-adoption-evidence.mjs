@@ -1,6 +1,7 @@
 import { onlineAdoptionEvents } from '../lib/online-editor-adoption-receipt.mjs';
+import { HANDOFF_WORK_MS } from '../lib/request-continuity.mjs';
 
-export function onlineEditorAdoptionEvidence(installedManifestDigest, origin = 0) {
+export function onlineEditorAdoptionEvidence(installedManifestDigest, origin = 0, durationMs = HANDOFF_WORK_MS) {
   const observed = {};
   const protectedRequests = [];
   for (const [index, [, , stage]] of onlineAdoptionEvents.entries()) {
@@ -21,10 +22,10 @@ export function onlineEditorAdoptionEvidence(installedManifestDigest, origin = 0
         fullBody: true,
         outcome: 'passed',
         recordingId: `${stage}-${transport}`,
-        durationMs: 295_000,
-        elapsedMs: 296_000,
+        durationMs,
+        elapsedMs: durationMs + 1_000,
         acceptedAt: iso(1_000),
-        finishedAt: iso(297_000),
+        finishedAt: iso(durationMs + 2_000),
       });
     }
   }

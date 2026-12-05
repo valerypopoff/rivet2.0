@@ -8,6 +8,8 @@ import {
   continuityProfileDigest,
   continuityRequestTiming,
   continuityStages,
+  STEADY_DEADLINE_STAGE,
+  NEAR_DEADLINE_TARGET_MS,
 } from './request-continuity.mjs';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -33,7 +35,7 @@ export function assertContinuityProviderFacts(report, operation, kind) {
   const focused = operation.qualification?.tier === 'focused';
   if (focused) assert.equal(kind, 'upgrade', 'Focused continuity is observed in the real rollout');
   const facts = report.requestContinuity;
-  assert.equal(facts?.protocol, focused ? 5 : 2, 'Missing complete request continuity observations');
+  assert.equal(facts?.protocol, focused ? 6 : 2, 'Missing complete request continuity observations');
   assert.deepEqual(facts.profile, operation.requestContinuityProfile);
   const adopted = !!requestContinuityProfile(operation.installed.qualificationValues);
   assert.equal(facts.bootstrap, adopted ? 'already-protected' : 'passed');
@@ -52,6 +54,7 @@ export function assertContinuityProviderFacts(report, operation, kind) {
   );
   const bridged = !adopted || protectedHandoff;
   const stages = continuityStages(adopted, kind, focused ? 'focused' : 'full', facts.replacement?.changed, bridged);
+  if (focused) stages.push(STEADY_DEADLINE_STAGE);
   assert.equal(facts.requests.length, stages.length * 3);
   for (const stage of stages) {
     const requests = facts.requests.filter((r) => r.stage === stage);
@@ -63,6 +66,12 @@ export function assertContinuityProviderFacts(report, operation, kind) {
     assert.equal(r.fullBody, true);
     const { durationMs, timeoutMs } = continuityRequestTiming(r.stage, focused ? 'focused' : 'full');
     assert.equal(r.durationMs, durationMs);
+    if (focused)
+      assert.equal(
+        r.respondAt,
+        r.stage === STEADY_DEADLINE_STAGE ? timestamp(r.startedAt) + NEAR_DEADLINE_TARGET_MS : undefined,
+        'Only the independent deadline test schedules its response from caller start',
+      );
     assert.ok(Number.isSafeInteger(r.elapsedMs) && r.elapsedMs >= durationMs && r.elapsedMs <= timeoutMs);
     assert.ok(Number.isSafeInteger(r.bodyBytes) && r.bodyBytes >= 16384 && r.bodyBytes <= 131072);
     assert.match(r.bodySha256, /^[a-f0-9]{64}$/);
@@ -72,6 +81,19 @@ export function assertContinuityProviderFacts(report, operation, kind) {
     assert.ok(Math.abs(timestamp(r.finishedAt) - timestamp(r.startedAt) - r.elapsedMs) <= 2000);
   }
   for (const key of ['requestId', 'correlationId', 'recordingId']) unique(facts.requests.map((r) => r[key]));
+  if (focused) {
+    const settled = timestamp(facts.candidateSettledAt);
+    assert.ok(
+      facts.requests.every((r) =>
+        r.stage === STEADY_DEADLINE_STAGE ? timestamp(r.startedAt) >= settled : timestamp(r.finishedAt) <= settled,
+      ),
+      'The five-minute deadline must be tested separately after the update requests settle',
+    );
+    assert.ok(
+      timestamp(facts.executionWithdrawal?.observedAt) <= settled,
+      'The settled candidate deadline test cannot overlap execution withdrawal',
+    );
+  }
   if (kind === 'upgrade') {
     const ownerCount = report.outcomes.executionPool?.plan.previous.replicas ?? 2;
     assert.ok(Number.isSafeInteger(ownerCount) && ownerCount >= 2 && ownerCount <= 50);
@@ -173,6 +195,7 @@ export function assertContinuityProviderFacts(report, operation, kind) {
     }
     if (bridged) overlaps('return-handoff', facts.returnHandoff.dispatchedAt, facts.returnHandoff.observedAt);
     if (focused && bridged) {
+      overlaps('bootstrap', facts.bootstrapHandoff.dispatchedAt, facts.bootstrapHandoff.observedAt);
       const dispatched = timestamp(facts.bootstrapHandoff.dispatchedAt),
         settled = timestamp(facts.bootstrapHandoff.settledAt);
       assert.ok(dispatched < settled && settled <= timestamp(report.finishedAt));
@@ -222,7 +245,7 @@ export function compileRequestContinuityEvidence(operation, upgrade, autoscaling
   const { bootstrap, protectedHandoff } = upgrade.requestContinuity;
   for (const key of ['requestId', 'correlationId', 'recordingId']) unique(requests.map((r) => r[key]));
   return {
-    protocol: focused ? 5 : 2,
+    protocol: focused ? 6 : 2,
     ...(focused ? { proxyReplaced: upgrade.requestContinuity.replacement.changed } : {}),
     provider: 'gke',
     gatewayClass: 'gke-l7-regional-external-managed',

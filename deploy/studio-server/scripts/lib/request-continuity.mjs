@@ -17,13 +17,19 @@ export const CONTINUITY_DURATION_STAGES = {
   'duration-180': 180000,
   'duration-295': 295000,
 };
-// Leave transport/serialization headroom inside the user's total request budget.
-export const FOCUSED_CONTINUITY_WORK_MS = 295000;
+export const HANDOFF_WORK_MS = 180000;
+export const STEADY_DEADLINE_STAGE = 'steady-deadline';
+export const NEAR_DEADLINE_MIN_MS = 295000;
+export const NEAR_DEADLINE_TARGET_MS = 297500;
 export const FOCUSED_CONTINUITY_DEADLINE_MS = 300000;
 export function continuityRequestTiming(stage, tier = 'full') {
   if (['editor-source-withdrawal', 'editor-housekeeping-transfer', 'editor-standby-withdrawal'].includes(stage))
-    return { durationMs: FOCUSED_CONTINUITY_WORK_MS, timeoutMs: FOCUSED_CONTINUITY_DEADLINE_MS };
-  const durationMs = tier === 'focused' ? FOCUSED_CONTINUITY_WORK_MS : CONTINUITY_DURATION_STAGES[stage] ?? 300000;
+    return { durationMs: HANDOFF_WORK_MS, timeoutMs: FOCUSED_CONTINUITY_DEADLINE_MS };
+  if (stage === STEADY_DEADLINE_STAGE) {
+    assert.equal(tier, 'focused');
+    return { durationMs: NEAR_DEADLINE_MIN_MS, timeoutMs: FOCUSED_CONTINUITY_DEADLINE_MS };
+  }
+  const durationMs = tier === 'focused' ? HANDOFF_WORK_MS : CONTINUITY_DURATION_STAGES[stage] ?? 300000;
   return { durationMs, timeoutMs: tier === 'focused' ? FOCUSED_CONTINUITY_DEADLINE_MS : durationMs + 30000 };
 }
 const LEGACY_FOCUSED_CONTINUITY_CHECKS = REQUEST_CONTINUITY_CHECKS.filter(
@@ -40,11 +46,12 @@ export const FOCUSED_CONTINUITY_CHECKS = [
   'full-body-within-300-second-deadline',
   ...LEGACY_FOCUSED_ROLLOUT_CHECKS.slice(1),
 ];
-export const continuityChecks = (adopted, tier = 'full', proxyReplaced = true, bridged = !adopted) =>
+export const continuityChecks = (adopted, tier = 'full', proxyReplaced = true, bridged = !adopted, protocol = 6) =>
   tier === 'focused'
     ? [
         ...FOCUSED_CONTINUITY_CHECKS.filter((c) => proxyReplaced || c !== 'proxy-pod-and-neg-replacement'),
         ...(bridged ? ['bridge-return-handoff'] : []),
+        ...(protocol >= 6 ? ['independent-steady-deadline'] : []),
       ]
     : [...REQUEST_CONTINUITY_CHECKS];
 export function continuityStages(adopted, kind, tier = 'full', proxyReplaced = true, bridged = !adopted) {
@@ -202,7 +209,7 @@ export function continuityProfileDigest(profile) {
 export function assertRequestContinuityEvidence(proof, release, profile) {
   assertRequestContinuityProfile(profile);
   assert.ok(
-    proof && [2, 3, 4, 5].includes(proof.protocol),
+    proof && [2, 3, 4, 5, 6].includes(proof.protocol),
     '300-second request continuity requires complete provider evidence',
   );
   assert.equal(proof.provider, 'gke');
@@ -215,7 +222,7 @@ export function assertRequestContinuityEvidence(proof, release, profile) {
   assert.equal(proof.profileDigest, continuityProfileDigest(profile));
   assert.equal(proof.failedRequests, 0);
   const focused = proof.protocol >= 4;
-  const boundedRequest = proof.protocol === 5;
+  const boundedRequest = proof.protocol >= 5;
   assert.ok(['passed', 'already-protected'].includes(proof.bootstrap));
   const adopted = proof.bootstrap === 'already-protected';
   if (proof.protectedHandoff !== undefined) {
@@ -237,7 +244,9 @@ export function assertRequestContinuityEvidence(proof, release, profile) {
   assert.equal(
     proof.completedRequests,
     focused
-      ? continuityStages(adopted, 'upgrade', 'focused', proof.proxyReplaced, bridged).length * 3
+      ? (continuityStages(adopted, 'upgrade', 'focused', proof.proxyReplaced, bridged).length +
+          (proof.protocol === 6 ? 1 : 0)) *
+          3
       : proof.protocol === 3
         ? adopted
           ? 9
@@ -248,7 +257,7 @@ export function assertRequestContinuityEvidence(proof, release, profile) {
   );
   assert.ok(
     Number.isSafeInteger(proof.maximumCompletedDurationMs) &&
-      proof.maximumCompletedDurationMs >= (boundedRequest ? FOCUSED_CONTINUITY_WORK_MS : 300000) &&
+      proof.maximumCompletedDurationMs >= (boundedRequest ? NEAR_DEADLINE_MIN_MS : 300000) &&
       proof.maximumCompletedDurationMs <= (boundedRequest ? FOCUSED_CONTINUITY_DEADLINE_MS : 330000),
   );
   const checks =
@@ -261,7 +270,7 @@ export function assertRequestContinuityEvidence(proof, release, profile) {
             ),
             ...(!adopted ? ['bridge-return-handoff'] : []),
           ]
-        : continuityChecks(adopted, focused ? 'focused' : 'full', proof.proxyReplaced, bridged);
+        : continuityChecks(adopted, focused ? 'focused' : 'full', proof.proxyReplaced, bridged, proof.protocol);
   assert.deepEqual([...proof.checks].sort(), checks.sort());
   assert.match(proof.reportSha256, /^[a-f0-9]{64}$/);
   return structuredClone(proof);

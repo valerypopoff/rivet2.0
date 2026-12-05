@@ -18,6 +18,7 @@ import {
   assertRuntimeQualificationArtifacts,
 } from './lib/runtime-qualification-publication.mjs';
 import { qualificationDriver, verifyQualificationDriver } from './lib/runtime-qualification-driver.mjs';
+import { qualificationPhaseSummary } from './lib/qualification-phase-summary.mjs';
 import {
   inspectQualificationInstallation,
   assertQualificationInstallationMatches,
@@ -548,6 +549,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
           }),
         async (state) => {
           lastState = state;
+          if (state.phase !== 'terminal') console.log(`[staging provider] Starting ${state.phase}`);
           await write(path.join(privateDirectory, `${String(sequence++).padStart(3, '0')}-state.json`), state);
           await persist();
         },
@@ -578,9 +580,18 @@ async function executeReusableQualification({ store, operation, settings, bundle
           : `Qualified ${operation.candidate.source.sha}; cleanup verified. Production deployment was not started.`,
       );
     } finally {
-      await actor?.close({ cleanupVerified: lastState?.cleanupVerified });
-      process.removeListener('SIGTERM', stop);
-      process.removeListener('SIGINT', stop);
+      try {
+        await actor?.close({ cleanupVerified: lastState?.cleanupVerified });
+      } finally {
+        process.removeListener('SIGTERM', stop);
+        process.removeListener('SIGINT', stop);
+        const summary = qualificationPhaseSummary(lastState, operation);
+        console.log(summary);
+        if (process.env.GITHUB_STEP_SUMMARY)
+          await fs
+            .appendFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n')
+            .catch(() => console.warn('Staging phase summary is available in the job log.'));
+      }
     }
   } finally {
     await lock.close();

@@ -587,20 +587,24 @@ export async function executeRuntimeQualification(
     inputHash: operation.inputHash,
     outcome: 'running',
     phase: 'created',
+    phaseResults: {},
   };
   const facts = {};
-  let failure, continuityEvidence, executionPoolEvidence;
+  let failure, continuityEvidence, executionPoolEvidence, dispatched;
   const phase = async (name, { cleanup = false } = {}) => {
+    record.phase = name;
+    dispatched = false;
+    record.phaseResults[name] = 'in progress';
     if (!cleanup) {
       signal?.throwIfAborted();
       assert.ok(now() < time(operation.expiresAt), 'Qualification expired');
     }
-    record.phase = name;
     await persist(structuredClone(record)); // intent before every side effect
     if (!cleanup) {
       signal?.throwIfAborted();
       assert.ok(now() < time(operation.expiresAt), 'Qualification expired before phase dispatch');
     }
+    dispatched = true;
     const result = await driver[name](operation, name === 'cleanup' ? { qualificationPassed: !failure } : undefined);
     if (!cleanup) {
       signal?.throwIfAborted();
@@ -614,12 +618,14 @@ export async function executeRuntimeQualification(
   try {
     facts.guard = await phase('armExpiry');
     assertQualificationGuard(facts.guard, operation);
+    record.phaseResults.armExpiry = 'passed';
     facts.prepared = await phase('prepare');
     assert.equal(facts.prepared.inventoryComplete, true);
     assert.equal(facts.prepared.stagingClusterUid, operation.staging.clusterUid);
     inventory(facts.prepared.inventory, operation);
     assert.equal(facts.prepared.expiryIdentity, facts.guard.identity);
     if (operation.retainedApplication) nonempty(facts.prepared.retainedApplication?.namespaceUid);
+    record.phaseResults.prepare = 'passed';
     facts.upgrade = await phase('upgrade');
     if (operation.sizingRequests) {
       window(facts.upgrade, operation);
@@ -631,6 +637,7 @@ export async function executeRuntimeQualification(
         // declarations describe this same report, not a second traffic window.
         facts.autoscaling = facts.upgrade;
       } else {
+        record.phaseResults.upgrade = 'passed';
         facts.autoscaling = await phase('autoscaling');
         assertProviderAutoscalingReport(facts.autoscaling, operation);
         assert.ok(
@@ -644,9 +651,11 @@ export async function executeRuntimeQualification(
       if (operation.requestContinuityProfile)
         continuityEvidence = compileRequestContinuityEvidence(operation, facts.upgrade, facts.autoscaling);
     }
+    record.phaseResults[record.phase] = 'passed';
   } catch (error) {
     failure = error;
     record.failedPhase = record.phase;
+    record.phaseResults[record.phase] = dispatched ? 'failed' : 'blocked before dispatch';
     // Public notification contains source-owned phase names only. Neither a
     // reporting error nor slow evidence publication may skip settlement.
     try {
@@ -665,7 +674,9 @@ export async function executeRuntimeQualification(
         for (const key of ['id', 'kind', 'operationId', 'projectNumber', 'newlyCreated', 'billable'])
           assert.deepEqual(current[key], original[key], 'Cleanup inventory reclassified an owned resource');
       }
+      record.phaseResults.settle = 'passed';
       await phase('cleanup', { cleanup: true });
+      record.phaseResults.cleanup = 'passed';
       const verified = await phase('verifyCleanup', { cleanup: true });
       assert.equal(verified.inventoryComplete, true);
       assert.equal(verified.inventoryHash, qualificationHash(settled.inventory));
@@ -694,9 +705,13 @@ export async function executeRuntimeQualification(
           assert.equal(retained.manifestDigest, operation.candidateManifestDigest);
           assert.equal(retained.namespaceUid, facts.prepared.retainedApplication?.namespaceUid);
         }
+        record.retainedDisposition = retained.phase;
       }
+      record.phaseResults.verifyCleanup = 'passed';
       record.cleanupVerified = true;
     } catch (error) {
+      record.phaseResults[record.phase] = dispatched ? 'failed' : 'blocked before dispatch';
+      record.cleanupFailedPhase = record.phase;
       record.cleanupVerified = false;
       failure ??= error;
     }

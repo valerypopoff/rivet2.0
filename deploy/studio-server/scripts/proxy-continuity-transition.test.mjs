@@ -228,6 +228,12 @@ test('provider admission cannot silently shorten bridge lifetime or leave partia
 test('first transition keeps predecessors through both full drain windows and cleans only its bridge', async () => {
   const f = fixture(),
     t = f.transition();
+  const observations = [];
+  f.io.onPublicRouteObserved = (target) => {
+    const route = f.live.get('HTTPRoute/route');
+    assert.equal(route.spec.rules[0].filters.at(-1).responseHeaderModifier.set[0].value, target);
+    observations.push(target);
+  };
   await t.prepare(f.operation);
   assert.equal(f.operation.record.proxyContinuity.phase, 'bridge-serving');
   assert.equal(proxyContinuitySettled(f.operation.record), false);
@@ -238,6 +244,7 @@ test('first transition keeps predecessors through both full drain windows and cl
   await assert.rejects(t.finish(f.operation), /HPA must be restored/);
   await f.restore();
   await t.finish(f.operation);
+  assert.deepEqual(observations, ['bridge', 'normal'], 'A probe-only route or write intent is not a public handoff');
   assert.ok(proxyContinuitySettled(f.operation.record));
   assert.equal(f.live.size, 6);
   assert.deepEqual(f.live.get('HTTPRoute/route').spec, f.baseline.route.spec);

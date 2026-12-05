@@ -53,10 +53,11 @@ function retainedWorkContainer(pod) {
 }
 
 /** Read-only accepted-work proof, also used by explicit cleanup-only recovery. */
-export async function waitForRetainedAcceptedWork(state, wait) {
+export async function waitForRetainedAcceptedWork(state, wait, { inspectQuarantine = false } = {}) {
   const { record } = await state.read(),
     ns = encodeURIComponent(record.namespace);
-  if (record.fixtureFolder && !['idle', 'quarantined'].includes(record.retainedCleanup?.phase))
+  if (inspectQuarantine) assert.ok(record.fixtureFolder && record.retainedCleanup?.phase === 'quarantined');
+  if (record.fixtureFolder && (inspectQuarantine || !['idle', 'quarantined'].includes(record.retainedCleanup?.phase)))
     await wait('retained staging accepted work completion', async () => {
       const selector = encodeURIComponent(`app.kubernetes.io/instance=${record.release}`);
       const inventory = async (group, kind) => {

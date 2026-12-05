@@ -10,6 +10,111 @@ import { operationToolingSource } from './lib/release-tooling.mjs';
 import { deploymentGoogleToken, privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
 import { observeStagingJanitor } from './lib/staging-janitor-health.mjs';
 import { describeProviderPhaseReceipt } from './lib/provider-phase-receipt.mjs';
+import { readQuarantineEvidence } from './lib/quarantine-evidence.mjs';
+import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
+import { executionSampleCommand } from './lib/execution-autoscaler-kubernetes.mjs';
+
+function readOnlyState(settings, operation, get) {
+  return new ReusableStagingState(
+    {
+      json(method, resource) {
+        assert.equal(method, 'GET', 'Incomplete live ownership evidence; inspection refuses a write');
+        return get(resource);
+      },
+    },
+    settings,
+    operation,
+  );
+}
+
+async function assertNoRunners(get, settings) {
+  for (const [api, kind] of [
+    ['apis/batch/v1', 'jobs'],
+    ['api/v1', 'pods'],
+  ]) {
+    const list = await get(`/${api}/namespaces/${settings.runnerNamespace}/${kind}?limit=1`);
+    assert.ok(
+      Array.isArray(list?.items) && !list.metadata?.continue && list.items.length === 0,
+      `Could not confirm absence of ${kind} in the dedicated staging runner namespace`,
+    );
+  }
+}
+
+/** Independent observation after separately authorized maintenance. This is
+ * not the provider disk/NEG absence receipt and cannot release a lock. */
+export async function verifyQuarantineControlClosure({
+  settings,
+  operation,
+  prepared,
+  terminal,
+  setup,
+  prior,
+  get,
+  assertReleased,
+  stage = () => {},
+}) {
+  stage('original failed terminal, prepare receipt and inspection identity');
+  const { inputHash, ...input } = operation;
+  assert.equal(qualificationHash(input), inputHash);
+  assert.equal(prior.outcome, 'quarantine-observed');
+  assert.equal(prior.resetAuthorized, false);
+  assert.equal(prior.qualificationPassed, false);
+  assert.equal(prior.observedZeroActiveRuns, true);
+  assert.equal(prior.originalTerminalHash, qualificationHash(terminal));
+  assert.equal(terminal.outcome, 'failed');
+  assert.equal(terminal.phase, 'terminal');
+  for (const receipt of [terminal, prior, prepared]) {
+    assert.equal(receipt.inputHash, inputHash);
+    assert.equal(receipt.operationId, operation.operationId);
+  }
+  assert.equal(prior.lockGeneration, setup.generation);
+  assert.equal(setup.operationId, operation.operationId);
+  assert.equal(setup.writerClosed, true);
+  assert.equal(setup.sourceSha, operationToolingSource(operation));
+  assert.equal(setup.driverDigest, operation.driverBundleSha256);
+  assert.equal(prepared.expiryIdentity, prior.registryUid);
+  assert.equal(prepared.retainedApplication.namespaceUid, prior.namespaceUid);
+  stage('unchanged closed registry and shared Gateway');
+  const state = readOnlyState(settings, operation, get);
+  const { object, record } = await state.read();
+  assert.equal(object.metadata.uid, prior.registryUid);
+  assert.equal(qualificationHash(record), prior.registryHash);
+  assert.ok(
+    !object.metadata.deletionTimestamp && record.closed && record.cleanupVerified && record.acceptedWorkSettled,
+  );
+  assert.equal(record.phase, 'cleaned');
+  assert.equal(record.retainedApplication.uid, prior.applicationUid);
+  assert.equal(record.retainedCleanup.phase, 'quarantined');
+  assert.equal(record.namespaceUid, prior.namespaceUid);
+  assert.equal(record.namespace, prior.namespace);
+  assert.ok(
+    record.workers.length &&
+      record.workers.every((w) => w.closed) &&
+      record.processes.every((p) => p.state === 'settled'),
+  );
+  stage('absence of the staging namespace, retained application and runners');
+  assert.equal(await state.namespace(), null, 'Staging namespace still exists');
+  assert.equal(
+    await get(`/api/v1/namespaces/${settings.controlNamespace}/configmaps/${settings.retainedApplication.recordName}`),
+    null,
+    'Retained application record still exists',
+  );
+  await assertNoRunners(get, settings);
+  stage('final registry identity and absence of the shared lock');
+  const latest = await state.read();
+  assert.equal(latest.object.metadata.uid, prior.registryUid);
+  assert.equal(latest.object.metadata.resourceVersion, object.metadata.resourceVersion);
+  await assertReleased();
+  return {
+    outcome: 'control-closure-observed',
+    operationId: operation.operationId,
+    namespaceUid: prior.namespaceUid,
+    registryUid: prior.registryUid,
+    originalTerminalHash: prior.originalTerminalHash,
+    qualificationPassed: false,
+    resetAuthorized: false,
+  };
+}
 
 /** Read-only triage for an upgrade that failed after fixture creation. A verified
  * quarantine is neither authorization to destroy data nor a qualification receipt. */
@@ -22,6 +127,7 @@ export async function inspectRetainedStagingQuarantine({
   terminal,
   get,
   assertLock,
+  sampleMetrics,
   stage = () => {},
 }) {
   stage('archived operation and provider receipts');
@@ -46,16 +152,7 @@ export async function inspectRetainedStagingQuarantine({
 
   // namespace() normally reconciles missing namespace and access acknowledgements.
   // No reconciliation, exec or mutation is possible through this adapter.
-  const state = new ReusableStagingState(
-    {
-      json(method, resource) {
-        assert.equal(method, 'GET', 'Incomplete live ownership evidence; inspection refuses a write');
-        return get(resource);
-      },
-    },
-    settings,
-    operation,
-  );
+  const state = readOnlyState(settings, operation, get);
   const sourceSha = operationToolingSource(operation);
   assert.equal(setup.protocol, 1);
   assert.equal(setup.operationId, operation.operationId);
@@ -110,16 +207,7 @@ export async function inspectRetainedStagingQuarantine({
   assert.ok(record.actor.name && record.actor.uid);
   // A newly created actor Job may not have a Pod yet. Its runner label is on
   // the Pod template, not the Job. This dedicated namespace must be empty.
-  for (const [api, kind] of [
-    ['apis/batch/v1', 'jobs'],
-    ['api/v1', 'pods'],
-  ]) {
-    const list = await get(`/${api}/namespaces/${settings.runnerNamespace}/${kind}?limit=1`);
-    assert.ok(
-      Array.isArray(list?.items) && !list.metadata?.continue && list.items.length === 0,
-      `Could not confirm absence of ${kind} in the dedicated staging runner namespace`,
-    );
-  }
+  await assertNoRunners(get, settings);
   stage('independent janitor health');
   assert.ok(
     await observeStagingJanitor(
@@ -133,6 +221,17 @@ export async function inspectRetainedStagingQuarantine({
   const ns = await state.namespace();
   assert.equal(ns?.metadata.uid, record.namespaceUid, 'Retained staging namespace identity is unconfirmed');
   assert.ok(!ns.metadata.deletionTimestamp);
+  if (sampleMetrics) {
+    stage('fresh zero active work across stable execution owners');
+    await waitForRetainedAcceptedWork(
+      { read: () => state.read(), api: { json: (...args) => state.api.json(...args), exec: sampleMetrics } },
+      async (_label, check) => assert.equal(await check(), true, 'Active work or uncertain worker identity'),
+      { inspectQuarantine: true },
+    );
+    const again = await state.namespace();
+    assert.ok(again?.metadata.uid === ns.metadata.uid && !again.metadata.deletionTimestamp);
+    await assertNoRunners(get, settings);
+  }
   const after = await state.read();
   const current = await state.application.read();
   assert.equal(after.object.metadata.uid, object.metadata.uid);
@@ -150,13 +249,22 @@ export async function inspectRetainedStagingQuarantine({
     namespaceUid: record.namespaceUid,
     fixtureFolder: { path: record.fixtureFolder.relativePath, id: record.fixtureFolder.namespaceId },
     originalTerminalHash: qualificationHash(terminal),
+    ...(sampleMetrics
+      ? {
+          observedZeroActiveRuns: true,
+          lockGeneration: setup.generation,
+          registryHash: qualificationHash(record),
+          applicationHash: qualificationHash(application.record),
+          observedAt: new Date().toISOString(),
+        }
+      : {}),
     resetAuthorized: false,
     qualificationPassed: false,
   };
 }
 
 const help =
-  'Read-only inspection of a failed staging upgrade. Required: --settings FILE --context APPROVED_STAGING_CONTEXT --kubeconfig FILE --operation FILE --prepared FILE --terminal FILE --bucket APPROVED_BUCKET --setup ORIGINAL_STAGING_SETUP_FILE --output FRESH_PRIVATE_FILE. Use --token-stdin to pipe a short-lived operator credential from gcloud. No apply or reset mode.';
+  'Read-only staging recovery inspection. Use --run RUN/ATTEMPT or all four archived files (--operation, --prepared, --terminal, --setup). Required: --settings FILE --context APPROVED_STAGING_CONTEXT --kubeconfig FILE --bucket APPROVED_BUCKET --output FRESH_PRIVATE_FILE. --recheck FILE compares a new observation with a previous run-mode receipt. --verify-control-closure FILE observes closure after separately authorized maintenance. --token-stdin accepts a private credential pipe. No deletion or release authorization.';
 
 // A Windows SDK installation normally exposes gcloud.cmd. The host shell can
 // launch it and pipe one credential without putting it in argv, a file or a log.
@@ -181,7 +289,9 @@ export async function readInspectionToken(input, timeoutMs) {
 }
 
 async function main(stage) {
-  const keys = ['settings', 'context', 'kubeconfig', 'operation', 'prepared', 'terminal', 'bucket', 'setup', 'output'];
+  const common = ['settings', 'context', 'kubeconfig', 'bucket', 'output'];
+  const files = ['operation', 'prepared', 'terminal', 'setup'];
+  const keys = [...common, ...files, 'run', 'recheck', 'verify-control-closure'];
   const { values } = parseArgs({
     options: {
       help: { type: 'boolean' },
@@ -191,13 +301,14 @@ async function main(stage) {
   });
   if (values.help) return console.log(help);
   assert.ok(
-    keys.every((key) => values[key]),
+    common.every((key) => values[key]) &&
+      !(values.recheck && values['verify-control-closure']) &&
+      (values.run
+        ? files.every((k) => !values[k])
+        : files.every((k) => values[k]) && !values.recheck && !values['verify-control-closure']),
     help,
   );
   const read = async (key) => JSON.parse(await fs.readFile(values[key], 'utf8'));
-  const archived = await read('operation');
-  const operation = archived.operation;
-  assert.equal(archived.bundleDigest, operation.driverBundleSha256);
   // Select the target and production exclusion from separately approved settings.
   // ReusableStagingState.cluster compares both with the archived operation.
   const settings = reusableStagingSettings(await read('settings'));
@@ -211,6 +322,25 @@ async function main(stage) {
   };
   const supplied = values['token-stdin'] ? await readInspectionToken(process.stdin, remaining()) : undefined;
   const token = () => supplied ?? deploymentGoogleToken(remaining());
+  let evidence;
+  if (values.run) {
+    stage('generation-pinned staging receipts');
+    evidence = await readQuarantineEvidence({
+      run: values.run,
+      bucket: values.bucket,
+      token,
+      signal: AbortSignal.timeout(Math.ceil(deadline - performance.now())),
+    });
+  } else {
+    const archived = await read('operation');
+    assert.equal(archived.bundleDigest, archived.operation.driverBundleSha256);
+    evidence = {
+      operation: archived.operation,
+      prepared: await read('prepared'),
+      setup: await read('setup'),
+      terminal: await read('terminal'),
+    };
+  }
   const api = coordinatorKubernetes(settings, { kubeconfig: values.kubeconfig, token });
   const cloud = privateCloudEvidence({
     bucket: values.bucket,
@@ -219,22 +349,45 @@ async function main(stage) {
     fetchImpl: (url, options) =>
       fetch(url, { ...options, signal: AbortSignal.any([options.signal, AbortSignal.timeout(remaining())]) }),
   });
-  const result = await inspectRetainedStagingQuarantine({
-    settings,
-    setup: await read('setup'),
-    bucket: values.bucket,
-    operation,
-    prepared: await read('prepared'),
-    terminal: await read('terminal'),
-    get: (resource) => api.withTimeout(remaining()).json('GET', resource),
-    assertLock: (generation, owner) => cloud.assertOwner(generation, owner),
-    stage,
-  });
+  const get = (resource) => api.withTimeout(remaining()).json('GET', resource);
+  const result = values['verify-control-closure']
+    ? await verifyQuarantineControlClosure({
+        ...evidence,
+        settings,
+        prior: await read('verify-control-closure'),
+        get,
+        assertReleased: () => cloud.assertReleased(),
+        stage,
+      })
+    : await inspectRetainedStagingQuarantine({
+        settings,
+        bucket: values.bucket,
+        ...evidence,
+        ...(values.run
+          ? {
+              sampleMetrics: (resource, command, options) => {
+                assert.deepEqual(command, executionSampleCommand(8080));
+                return api.withTimeout(remaining()).exec(resource, command, options);
+              },
+            }
+          : {}),
+        get,
+        assertLock: (generation, owner) => cloud.assertOwner(generation, owner),
+        stage,
+      });
   stage('fresh private inspection receipt');
+  if (values.recheck) {
+    const { observedAt, ...prior } = await read('recheck');
+    assert.ok(Date.parse(observedAt) <= Date.parse(result.observedAt), 'Invalid original observation time');
+    const { observedAt: _fresh, ...current } = result;
+    assert.deepEqual(current, prior, 'Recovery identity or evidence changed');
+  }
   remaining();
   await fs.writeFile(values.output, JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   console.log(
-    'Verified the live quarantine identities. Data ownership and separate reset approval are still required.',
+    result.outcome === 'control-closure-observed'
+      ? 'Control closure verified. The separate physical cleanup receipt is still required. Qualification remains failed.'
+      : 'Verified the live quarantine identities. Data ownership and separate reset approval are still required.',
   );
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

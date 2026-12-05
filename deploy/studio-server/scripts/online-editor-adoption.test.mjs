@@ -345,6 +345,7 @@ test('lost restore lock and a changed process incarnation fence destructive acti
 test('qualification requires connection reuse and full protected requests across the actual handoff', () => {
   const evidence = onlineEditorAdoptionEvidence('images');
   assert.doesNotThrow(() => assertOnlineAdoptionObservations(evidence, 'images'));
+  assert.doesNotThrow(() => assertOnlineAdoptionObservations(onlineEditorAdoptionEvidence('images', 0, 295_000), 'images'));
   const window = evidence.observed['editor-source-withdrawal'];
   for (const patch of [
     { finishedAt: window.at },

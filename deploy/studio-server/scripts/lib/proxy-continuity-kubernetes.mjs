@@ -218,6 +218,7 @@ export function createKubernetesProxyContinuity({
   config,
   readInstalledTemplate,
   allowProtectedHandoff,
+  onPublicRouteObserved,
   timeoutMs,
   observeBackend = createComputeBackendObserver(config.network),
   fetchImpl = fetch,
@@ -337,6 +338,7 @@ export function createKubernetesProxyContinuity({
     return { deployment, proxyPods: selected, service, backend };
   };
   const io = {
+    onPublicRouteObserved,
     readInstalledTemplate,
     allowProtectedHandoff,
     namespaceUid: nsUid,

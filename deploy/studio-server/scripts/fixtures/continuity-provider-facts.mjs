@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { autoscalerPolicy } from '../lib/execution-autoscaler.mjs';
 import {
   CONTINUITY_DURATION_STAGES,
-  FOCUSED_CONTINUITY_WORK_MS,
+  continuityRequestTiming,
+  STEADY_DEADLINE_STAGE,
+  NEAR_DEADLINE_TARGET_MS,
   continuityStages,
 } from '../lib/request-continuity.mjs';
 
@@ -126,7 +128,7 @@ export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced 
   if (singleton) f.operation.installed.baseline = { ...f.operation.installed.baseline, proxy: 1 };
   const bridged = !adopted || (singleton && proxyReplaced);
   if (adopted && bridged) facts.protectedHandoff = true;
-  facts.protocol = 5;
+  facts.protocol = 6;
   facts.bootstrap = adopted ? 'already-protected' : 'passed';
   facts.replacement.changed = proxyReplaced;
   facts.replacement.deploymentUid = 'proxy-deployment';
@@ -138,23 +140,35 @@ export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced 
   }
   const stages = continuityStages(adopted, 'upgrade', 'focused', proxyReplaced, bridged);
   facts.requests = facts.requests.filter((r) => stages.includes(r.stage));
+  facts.requests.push(
+    ...facts.requests.slice(0, 3).map((r) => ({
+      ...r,
+      stage: STEADY_DEADLINE_STAGE,
+      requestId: randomUUID(),
+      correlationId: randomUUID(),
+      recordingId: randomUUID(),
+    })),
+  );
   delete facts.action;
   const order = [
     ...(bridged ? ['bootstrap'] : []),
     ...(adopted && proxyReplaced ? ['protected-roll'] : []),
     'execution-retirement',
     ...(bridged ? ['return-handoff'] : []),
+    STEADY_DEADLINE_STAGE,
   ];
   const start = Date.now() - order.length * 400000 - 100000;
   const date = (offset) => new Date(start + offset).toISOString();
   f.upgrade.startedAt = date(0);
   f.upgrade.finishedAt = date(order.length * 400000);
+  facts.candidateSettledAt = date(order.indexOf(STEADY_DEADLINE_STAGE) * 400000);
   for (const r of facts.requests) {
     const offset = order.indexOf(r.stage) * 400000;
     r.startedAt = date(offset + 2000);
+    if (r.stage === STEADY_DEADLINE_STAGE) r.respondAt = Date.parse(r.startedAt) + NEAR_DEADLINE_TARGET_MS;
     r.acceptedAt = date(offset + 2500);
-    r.durationMs = FOCUSED_CONTINUITY_WORK_MS;
-    r.elapsedMs = FOCUSED_CONTINUITY_WORK_MS + 1000;
+    r.durationMs = continuityRequestTiming(r.stage, 'focused').durationMs;
+    r.elapsedMs = r.durationMs + 1000;
     r.finishedAt = date(offset + 2000 + r.elapsedMs);
   }
   f.upgrade.outcomes.acceptedWork.forEach((r, i) => {
@@ -181,6 +195,7 @@ export function focusedContinuityProviderFacts({ adopted = false, proxyReplaced 
   if (bridged) {
     facts.bootstrapHandoff = {
       dispatchedAt: date(4000),
+      observedAt: date(5000),
       settledAt: date(362000),
     };
     const returning = order.indexOf('return-handoff') * 400000;
