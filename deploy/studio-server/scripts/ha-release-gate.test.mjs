@@ -334,7 +334,7 @@ test('retirement controls negotiate scoped targets without confusing concurrent 
   }
 });
 
-test('editor retirement probe carries its self-contained control module into the exact stdin actor', async () => {
+test('editor retirement probe carries its self-contained control module into the exact stdin actor', async (t) => {
   let invocation;
   const projectId = randomUUID();
   const requests = [];
@@ -369,6 +369,19 @@ test('editor retirement probe carries its self-contained control module into the
   module.assertHaLatestSession({ message: 'latest-session', data: { protocol: 1 } });
   assert.equal(typeof module.createHaLatestRunControls, 'function');
   assert.equal(probes.editors[0].receipt.phase, 'passed');
+  await t.test('a paused marker observed after the admission deadline cannot qualify', async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const kube = gate.kubectl;
+    t.mock.method(gate, 'kubectl', (args, options) => {
+      if (!args.includes('-i')) now += 90_001;
+      return kube(args, options);
+    });
+    await assert.rejects(
+      probes.startEditor({ name: 'backend-0', uid: 'owner', container: 'backend' }, 'backend-1'),
+      /HA proof timed out: accepted paused editor run/,
+    );
+  });
 });
 
 test('full release probes cover original worker identities without injecting work into temporary surge Pods', async () => {
@@ -917,7 +930,17 @@ test('background retirement finds its recording outside the newest global page w
     workflowId: 'traffic-workflow',
     executionIdentity: { ...recording.executionIdentity, correlationId: `traffic-${i}` },
   }));
-  for (const scenario of ['durable', 'missing', 'duplicate', 'failed', 'incomplete', 'wrong workflow', 'child only']) {
+  for (const scenario of [
+    'durable',
+    'missing',
+    'duplicate',
+    'failed',
+    'incomplete',
+    'wrong workflow',
+    'wrong catalog',
+    'missing ID',
+    'child only',
+  ]) {
     const calls = [];
     const gate = {
       requestWorkflow: async (_base, route) => {
@@ -928,8 +951,10 @@ test('background retirement finds its recording outside the newest global page w
         const row = structuredClone(recording);
         if (scenario === 'failed') row.status = 'failed';
         if (scenario === 'wrong workflow') row.workflowId = 'foreign';
+        if (scenario === 'missing ID') delete row.id;
         if (scenario === 'child only') row.executionIdentity.surface = 'subgraph_project';
         return {
+          workflowId: scenario === 'wrong catalog' ? 'foreign' : background.workflowId,
           runs: scenario === 'missing' ? [] : scenario === 'duplicate' ? [row, { ...row, id: 'duplicate' }] : [row],
           hasMore: scenario === 'incomplete',
         };
@@ -941,7 +966,10 @@ test('background retirement finds its recording outside the newest global page w
       await probes.afterWithdrawal(pod);
       assert.equal(probes.background[0].recordingId, recording.id);
     } else {
-      await assert.rejects(probes.afterWithdrawal(pod), /one full-run recording|succeeded|catalog must be complete/);
+      await assert.rejects(
+        probes.afterWithdrawal(pod),
+        /one full-run recording|succeeded|catalog must be complete|Wrong background recording catalog|Missing durable recording ID/,
+      );
       assert.equal(probes.background[0].recordingId, undefined, 'failed proof cannot earn a preservation receipt');
     }
     assert.equal(calls.length, 1, 'do not retry execution, scan the global history or conceal a missing recording');

@@ -160,7 +160,7 @@ test('a compact minimum-capacity proof cannot borrow the headroom of six healthy
   assert.throws(() => assertGkeFrontendAvailability(f.pods, f.nodes, release, 'replicated', 'compact'), /configured steady-state proxy floor/);
 });
 
-test('regional Gateway standalone gates wait for every current endpoint and preserve topology checks', async () => {
+test('regional Gateway standalone gates wait for every current endpoint and preserve topology checks', async t => {
   const f = fixture(), proxies = f.pods.filter(p => p.metadata.name.startsWith('proxy'));
   const service = { metadata: { uid: 'service-uid', namespace, annotations: {
     'cloud.google.com/neg-status': JSON.stringify({ zones: ['zone-0', 'zone-1', 'zone-2'], network_endpoint_groups: { 80: 'proxy-neg' } }),
@@ -210,6 +210,17 @@ test('regional Gateway standalone gates wait for every current endpoint and pres
   assert.equal((await waitForGkeFrontendAvailability(gate)).length, 8);
   assert.equal(reads, 3, 'Ready Pods and healthy endpoints must still wait for Deployment availability');
   assert.equal(deploymentReads, 3);
+
+  await t.test('a healthy backend observed at the deadline cannot qualify', async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const observe = gate.observeProxyBackend;
+    t.mock.method(gate, 'observeProxyBackend', service => {
+      now += gate.config.deploymentTimeoutSeconds * 1000;
+      return observe(service);
+    });
+    await assert.rejects(waitForGkeFrontendAvailability(gate), /proof deadline/);
+  });
 
   gate.config.deploymentTimeoutSeconds = 0.02;
   gate.kubectl = async args => ({ stdout: JSON.stringify(args.includes('deployment')
@@ -452,8 +463,18 @@ test('frontend eviction proof uses policy Eviction with exact UIDs, checks actua
 
 test('frontend proof cannot wait beyond its sampling deadline merely to collect enough successes', async t => {
   const f = await proofFixture(t);
-  f.gate.config.deploymentTimeoutSeconds = 0.001;
+  // The initial observation and replacement checks use the same configured
+  // budget. Advance time during ongoing traffic, after those checks finish.
+  let now = Date.now(), workflowSamples = 0;
+  t.mock.method(Date, 'now', () => now);
+  const request = f.gate.requestWorkflow;
+  t.mock.method(f.gate, 'requestWorkflow', (url, route) => {
+    if (route.startsWith('/workflows/') && ++workflowSamples === 2)
+      now += f.gate.config.deploymentTimeoutSeconds * 1000;
+    return request(url, route);
+  });
   await assert.rejects(verifyGkeFrontendEvictions(f.gate, 'https://staging.example.test'), /sampling deadline/);
+  assert.equal(f.writes.length, 4);
   assert.ok([...f.artifacts.values()].every(r => r.phase !== 'passed'));
   assert.equal(f.artifacts.get('provider-frontend-evictions.json').phase, 'observed');
 });

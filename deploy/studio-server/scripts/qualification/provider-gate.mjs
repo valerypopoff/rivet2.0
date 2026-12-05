@@ -36,7 +36,8 @@ import { imageReference } from '../lib/kubernetes-managed-release-gate-config.mj
 import { createHaProofTiming } from '../lib/ha-proof-timing.mjs';
 import { applySizingRequests } from '../lib/resource-sizing.mjs';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
-import { assertManagedGateActive } from '../lib/managed-gate-command.mjs';
+import { managedGateSignal } from '../lib/managed-gate-command.mjs';
+import { pollStagingReadiness } from '../lib/staging-readiness-poll.mjs';
 import {
   assertChartDiskClaims,
   assertReusableRequest,
@@ -59,16 +60,13 @@ export const role = (p) => p.metadata?.labels?.['app.kubernetes.io/component'];
 export const ready = (p) =>
   !!p && !p.metadata.deletionTimestamp && p.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True');
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-export async function until(label, check, timeoutMs = 1200000) {
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    assertManagedGateActive();
-    const result = await check();
-    assertManagedGateActive();
-    if (result) return result;
-    await sleep(1000);
-  }
-  throw Error(`Staging observation timed out: ${label}`);
+export function until(label, check, timeoutMs = 1200000) {
+  return pollStagingReadiness(check, {
+    timeoutMs,
+    intervalMs: 1000,
+    timeoutMessage: `Staging observation timed out: ${label}`,
+    signal: managedGateSignal(),
+  });
 }
 const imageDigest = (manifest) =>
   getStudioServerReleaseManifestDigest(manifest, { requirePromoted: manifest.state === 'promoted' });

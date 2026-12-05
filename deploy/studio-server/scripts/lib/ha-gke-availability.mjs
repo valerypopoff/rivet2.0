@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { assertManagedGateActive } from './managed-gate-command.mjs';
+import { managedGateSignal } from './managed-gate-command.mjs';
+import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 import { startHaWorkflowTraffic, startHaWebAppTraffic } from './ha-workflow-traffic.mjs';
 import { hasReadyGkeNegGate, assertGkeProxyDeploymentAvailable, assertGkeProxyPoolReady, bootstrapProxyNeg, BootstrapProxyNegChanged } from './gke-proxy-health.mjs';
 
@@ -72,10 +73,8 @@ export async function waitForGkeFrontendAvailability(gate, removed = [], bootstr
   assert.ok(!bootstrapNeg || gate.observeProxyBackend, 'Fresh GKE bootstrap requires live regional backend health');
   assert.ok(Number.isFinite(gate.config.deploymentTimeoutSeconds) && gate.config.deploymentTimeoutSeconds > 0,
     'GKE eviction proof requires a bounded positive deadline');
-  const deadline = Date.now() + gate.config.deploymentTimeoutSeconds * 1000;
   let last;
-  do {
-    assertManagedGateActive();
+  return pollStagingReadiness(async () => {
     await gate.assertProofContext();
     const read = async (args) => JSON.parse((await gate.kubectl(args, { capture: true })).stdout).items;
     const pods = await read(['-n', namespace, 'get', 'pods', '-l', `app.kubernetes.io/instance=${gate.config.release}`, '-o', 'json']);
@@ -98,10 +97,8 @@ export async function waitForGkeFrontendAvailability(gate, removed = [], bootstr
       if (error instanceof BootstrapProxyNegChanged) throw error;
       last = error;
     }
-    assertManagedGateActive();
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(1000, deadline - Date.now()))));
-  } while (Date.now() < deadline);
-  throw Error(`GKE frontends did not become available before the proof deadline: ${last?.message ?? 'readiness not confirmed'}`, { cause: last });
+  }, { timeoutMs: Math.ceil(gate.config.deploymentTimeoutSeconds * 1000), intervalMs: 1000, signal: managedGateSignal(),
+    timeoutError: () => Error(`GKE frontends did not become available before the proof deadline: ${last?.message ?? 'readiness not confirmed'}`, { cause: last }) });
 }
 
 /** Namespace- and UID-fenced voluntary evictions of the frontend pods on two

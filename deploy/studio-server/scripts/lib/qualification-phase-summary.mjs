@@ -1,4 +1,6 @@
-// The private journal remains authoritative. Only fixed labels enter Actions output.
+import { publicProviderFailure } from './provider-progress.mjs';
+
+// The private journal remains authoritative. Only allowlisted facts enter Actions output.
 const phases = {
   armExpiry: 'Arm expiry and cleanup safeguards',
   prepare: 'Prepare the staging installation',
@@ -9,7 +11,7 @@ const phases = {
   verifyCleanup: 'Verify cleanup and retained staging state',
 };
 
-export function qualificationPhaseSummary(state, operation) {
+export function qualificationPhaseSummary(state, operation, firstFailure) {
   const rows = Object.entries(phases).map(([key, label]) => {
     const value = state?.phaseResults?.[key];
     const result = ['passed', 'failed', 'blocked before dispatch'].includes(value)
@@ -29,12 +31,31 @@ export function qualificationPhaseSummary(state, operation) {
   });
   const retained = state?.retainedDisposition;
   const disposition = ['idle', 'quarantined', 'not-acquired'].includes(retained) ? retained : 'unconfirmed';
+  const facts = publicProviderFailure(firstFailure);
+  const phase =
+    typeof firstFailure?.phase === 'string' && Object.hasOwn(phases, firstFailure.phase)
+      ? firstFailure.phase
+      : undefined;
+  const at = Date.parse(firstFailure?.at);
   return [
     '### Staging provider phases',
     '| Phase | Result | Where to look in private hosted evidence |',
     '| --- | --- | --- |',
     ...rows,
     '',
+    ...(facts
+      ? [
+          `First observed failure${phase ? ' in ' + phase : ''}${Number.isFinite(at) ? ' at ' + new Date(at).toISOString() : ''}: ${[
+            facts.check ?? `last reported step: ${facts.step}`,
+            facts.reason,
+            facts.expected !== undefined && `${facts.expected} expected`,
+            facts.visible !== undefined && `${facts.visible} visible`,
+          ]
+            .filter(Boolean)
+            .join(', ')}.`,
+          '',
+        ]
+      : []),
     ...(operation.retainedApplication ? [`Retained staging state: **${disposition}**.`] : []),
     ...(/^rivet-q-[1-9][0-9]*-[1-9][0-9]*$/.test(operation.operationId)
       ? [`Private evidence: \`qualification/${operation.operationId}/\` (phase journals and provider diagnostics).`]

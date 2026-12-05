@@ -192,12 +192,12 @@ export async function runOrdinaryRuntimeUpgrade({
     failure,
     firstFailureDiagnostics,
     syntheticWorkStopped = false;
-  const captureFirstFailure = () => {
+  const captureFirstFailure = (details) => {
     firstFailureDiagnostics ??= Promise.resolve().then(async () => {
       // Each diagnostic is independent. A failed observation/write must not
       // suppress the other evidence or interrupt already-issued retirement.
       const results = await Promise.allSettled([
-        Promise.resolve().then(() => gate.onQualificationFailure?.()),
+        Promise.resolve().then(() => gate.onQualificationFailure?.(details)),
         Promise.resolve().then(() =>
           gate.artifact(
             'first-traffic-failure.json',
@@ -218,14 +218,14 @@ export async function runOrdinaryRuntimeUpgrade({
       return results.every((result) => result.status === 'fulfilled');
     });
   };
-  const stopSyntheticWork = () => {
+  const stopSyntheticWork = (details) => {
     syntheticWorkStopped = true;
     workflow?.stopAdmission();
     web?.stopAdmission();
     gate.continuityProbes?.stopAdmission?.();
-    captureFirstFailure();
+    captureFirstFailure(details);
   };
-  if (gate.continuityProbes) gate.continuityProbes.onFailure = stopSyntheticWork;
+  if (gate.continuityProbes) gate.continuityProbes.onFailure = () => stopSyntheticWork({ check: 'request-continuity' });
   const trafficFailed = () =>
     observationFailure ||
     workflow.report.failures.length ||
@@ -236,8 +236,18 @@ export async function runOrdinaryRuntimeUpgrade({
     if (trafficFailed()) stopSyntheticWork();
     return !syntheticWorkStopped;
   };
-  workflow = startHaWorkflowTraffic(gate, baseUrl, () => phase, stopSyntheticWork);
-  web = startHaWebAppTraffic(gate, baseUrl, () => phase, stopSyntheticWork);
+  workflow = startHaWorkflowTraffic(
+    gate,
+    baseUrl,
+    () => phase,
+    () => stopSyntheticWork({ check: 'workflow-traffic' }),
+  );
+  web = startHaWebAppTraffic(
+    gate,
+    baseUrl,
+    () => phase,
+    () => stopSyntheticWork({ check: 'web-app-traffic' }),
+  );
   const checkpoint = () => {
     signal?.throwIfAborted();
     if (trafficFailed()) {
@@ -274,7 +284,7 @@ export async function runOrdinaryRuntimeUpgrade({
     }
   })().catch((error) => {
     observationFailure = error;
-    stopSyntheticWork();
+    stopSyntheticWork({ check: 'serving-readiness' });
   });
   try {
     gate.config.images = previous.images;
@@ -384,7 +394,7 @@ export async function runOrdinaryRuntimeUpgrade({
     checkpoint();
   } catch (error) {
     failure = error;
-    stopSyntheticWork();
+    stopSyntheticWork(error?.providerFailure);
   } finally {
     try {
       await gate.continuityProbes?.close();

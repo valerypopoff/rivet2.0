@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { root, ready, role, until } from './provider-gate.mjs';
+import { completedRecordings } from './fixture-recordings.mjs';
 import { pathToFileURL } from 'node:url';
 const { rootStructuralMutation } = await import(
   pathToFileURL(path.join(root, 'deploy/studio-server/scripts/lib/structural-fixture-admission.mjs'))
@@ -124,36 +125,49 @@ export async function startOwnedBackground(gate, pod, project, count, accepted) 
   return request;
 }
 export async function settleOwnedBackground(gate, accepted, timeoutMs = 1800000) {
-  return until(
+  const groups = new Map(),
+    correlations = new Set();
+  assert.ok(accepted.length, 'No accepted background work to verify');
+  for (const request of accepted) {
+    assert.ok(typeof request.workflowId === 'string' && request.workflowId);
+    assert.ok(Array.isArray(request.responses), 'Uncertain POST admission requires reconciliation; never replay');
+    assert.ok(Number.isSafeInteger(request.count) && request.count > 0 && request.responses.length === request.count);
+    const expected = groups.get(request.workflowId) ?? new Set();
+    for (const { status, correlationId } of request.responses) {
+      assert.ok(
+        status === 200 && typeof correlationId === 'string' && correlationId,
+        'Missing successful acknowledgement',
+      );
+      assert.ok(!correlations.has(correlationId), 'Duplicate background request correlation');
+      correlations.add(correlationId);
+      expected.add(correlationId);
+    }
+    assert.ok(expected.size <= 100, 'Background fixture exceeds a single recording page');
+    groups.set(request.workflowId, expected);
+  }
+  const budget = Math.min(timeoutMs, Date.parse(gate.operation.expiresAt) - Date.now());
+  assert.ok(budget > 0, 'No staging time remaining to verify background recordings');
+  const matches = await until(
     'every accepted fixture run durably recorded',
-    async () => {
-      let pending = false;
-      for (const workflowId of new Set(accepted.map((r) => r.workflowId))) {
+    async (remaining) => {
+      const found = new Map();
+      for (const [workflowId, expected] of groups) {
         const page = await gate.requestWorkflow(
           gate.config.baseUrl,
-          `/api/workflows/recordings/workflows/${workflowId}/runs?page=1&pageSize=100&status=all`,
+          `/api/workflows/recordings/workflows/${encodeURIComponent(workflowId)}/runs?page=1&pageSize=100&status=all`,
+          { signal: gate.qualificationSignal, timeoutMs: Math.min(30000, remaining()) },
         );
-        assert.equal(page.hasMore, false, 'bounded fixture must fit a complete recording page');
-        for (const request of accepted.filter((r) => r.workflowId === workflowId)) {
-          assert.ok(
-            request.responses,
-            'uncertain POST admission requires independent reconciliation, not automatic replay',
-          );
-          for (const response of request.responses) {
-            const matches = page.runs.filter((r) => r.executionIdentity?.correlationId === response.correlationId);
-            assert.ok(matches.length <= 1, 'duplicate correlation recording');
-            if (!matches.length) {
-              pending = true;
-              continue;
-            }
-            assert.equal(matches[0].status, 'succeeded');
-            request.recordings ??= {};
-            request.recordings[response.correlationId] = matches[0].id;
-          }
-        }
+        const rows = completedRecordings(page, workflowId, expected);
+        if (rows) for (const [correlation, id] of rows) found.set(correlation, id);
       }
-      return !pending;
+      assert.equal(new Set(found.values()).size, found.size, 'Duplicate background recording ID');
+      return found.size === correlations.size && found;
     },
-    timeoutMs,
+    budget,
   );
+  for (const request of accepted)
+    request.recordings = Object.fromEntries(
+      request.responses.map(({ correlationId }) => [correlationId, matches.get(correlationId)]),
+    );
+  return true;
 }

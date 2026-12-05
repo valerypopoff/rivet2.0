@@ -532,7 +532,13 @@ export function assertProviderAutoscalingReport(report, operation) {
   assert.equal(report.cpu.developerReplicasUnchanged, true);
   assert.ok(count(report.cpu.to) > count(report.cpu.from));
   const drain = report.drain;
-  for (const key of ['higherUidPreserved', 'longCorrelation', 'retirementOperationId', 'incarnation'])
+  for (const key of [
+    'originalTailUid',
+    'higherUidPreserved',
+    'longCorrelation',
+    'retirementOperationId',
+    'incarnation',
+  ])
     nonempty(drain[key]);
   for (const key of [
     'busyEvictionRejected',
@@ -555,14 +561,24 @@ export function assertProviderAutoscalingReport(report, operation) {
   assert.equal(report.proxyHpa.readyUids.length, 4);
   assert.equal(new Set(report.proxyHpa.readyUids).size, 4);
   assert.ok(report.accepted.length > 0);
+  const acceptedCorrelations = new Set(),
+    recordingIds = new Set();
   for (const r of report.accepted) {
     assert.ok(count(r.count) > 0);
     assert.equal(r.responses.length, r.count);
     for (const response of r.responses) {
       assert.equal(response.status, 200);
-      nonempty(r.recordings[response.correlationId]);
+      const correlation = nonempty(response.correlationId);
+      if (correlation === drain.longCorrelation)
+        assert.equal(r.uid, drain.originalTailUid, 'Long request belongs to a different worker');
+      assert.ok(Object.hasOwn(r.recordings, correlation), 'Missing accepted background recording');
+      const id = nonempty(r.recordings[correlation]);
+      assert.ok(!acceptedCorrelations.has(correlation) && !recordingIds.has(id), 'Duplicate background evidence');
+      acceptedCorrelations.add(correlation);
+      recordingIds.add(id);
     }
   }
+  assert.ok(acceptedCorrelations.has(drain.longCorrelation), 'Missing recording for the long drain request');
 }
 
 function assertPublicTraffic(report) {

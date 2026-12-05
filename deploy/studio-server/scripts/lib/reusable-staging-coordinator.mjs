@@ -10,7 +10,7 @@ import { qualificationTimeouts, verifyQualificationDriver } from './runtime-qual
 import { verifyTemporaryActorExport } from './temporary-staging-actor.mjs';
 import { assertStagingRecord, stagingRecordPath } from './reusable-staging-state.mjs';
 import { describeProviderPhaseReceipt } from './provider-phase-receipt.mjs';
-import { observeProviderProgress } from './provider-progress.mjs';
+import { observeProviderProgress, providerFailureObservation } from './provider-progress.mjs';
 import { operationToolingSource } from './release-tooling.mjs';
 import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 
@@ -414,6 +414,7 @@ export async function prepareStagingActor(
       reads[0].status === 'fulfilled'
         ? { actualUid: reads[0].value?.metadata.uid, ready: !!reads[0].value && ready(reads[0].value) }
         : { read: 'unconfirmed' };
+    let snapshotFailure;
     if (registryUid) {
       try {
         assert.equal(reads[1].status, 'fulfilled');
@@ -425,13 +426,26 @@ export async function prepareStagingActor(
           uid: pod.metadata.uid,
         });
         diagnostic.registry = { phase: record.phase, closed: record.closed, testPhase: record.testPhases?.[phase] };
-        diagnostic.worker = record.workers.find((w) => w.phase === phase);
+        const workers = record.workers.filter((w) => w.phase === phase);
+        diagnostic.worker = workers.length === 1 ? workers[0] : undefined;
         diagnostic.namespaceUid = record.namespaceUid;
+        // The command or progress read may have failed before reporting this worker.
+        // Reuse this verified snapshot; no additional reads or phase replay.
+        if (
+          status.diagnostic === 'phase-failed' &&
+          diagnostic.actor.actualUid === pod.metadata.uid &&
+          diagnostic.worker?.id &&
+          (!worker || worker.id === diagnostic.worker.id) &&
+          !providerFailureObservation(worker)
+        ) {
+          snapshotFailure = providerFailureObservation(diagnostic.worker);
+        }
       } catch {
         diagnostic.registryRead = 'unconfirmed';
         record = undefined;
       }
     }
+    if (snapshotFailure) onProgress({ phase, state: 'failed', firstFailure: snapshotFailure });
     if (record?.namespaceUid) {
       // The namespace UID must still match before inspecting fixture workloads.
       // Never read Secrets or Pod environment/command contents for diagnostics.
