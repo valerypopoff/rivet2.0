@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import https from 'node:https';
 import http2 from 'node:http2';
 import { EventEmitter } from 'node:events';
@@ -9,6 +10,7 @@ import { Readable, PassThrough } from 'node:stream';
 import { performance } from 'node:perf_hooks';
 import { parse } from 'yaml';
 import { ProviderRequestContinuity, qualifyProtectedProxyRoll } from './qualification/provider-request-continuity.mjs';
+import { ManagedReleaseGate } from './kubernetes-managed-release-gate.mjs';
 import { observeHpaContinuity } from './qualification/provider-proxy-hpa.mjs';
 import { RuntimeControlLocalGate } from './kubernetes-runtime-control-local.mjs';
 import { continuityStages, continuityTimeoutMs } from './lib/request-continuity.mjs';
@@ -56,6 +58,7 @@ function fixture() {
     config: { release: 'fixture' },
     operation: {
       operationId: randomUUID(),
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
       policy: autoscalerPolicy({}),
       requestContinuityProfile: profile,
       installed: { qualificationValues: {} },
@@ -96,6 +99,140 @@ function fixture() {
   };
   return { gate, probes, waitFor, events, deployment };
 }
+function recordingFixture(pages) {
+  const { gate } = fixture();
+  const probes = new ProviderRequestContinuity(gate);
+  probes.workflowId = 'fixture';
+  const rows = Array.from({ length: 15 }, (_, i) => ({
+    id: 'recording-' + i,
+    workflowId: 'fixture',
+    executionIdentity: { correlationId: 'call-' + i },
+    status: 'succeeded',
+  }));
+  probes.requests = rows.map((r) => ({ correlationId: r.executionIdentity.correlationId }));
+  let reads = 0;
+  gate.requestWorkflow = async (_base, url, { signal }) => {
+    assert.equal(url, '/api/workflows/recordings/workflows/fixture/runs?page=1&pageSize=100&status=all');
+    assert.ok(signal instanceof AbortSignal && !signal.aborted);
+    return {
+      workflowId: 'fixture',
+      hasMore: false,
+      totalRuns: 15,
+      runs: rows,
+      ...(await pages(rows, ++reads, signal)),
+    };
+  };
+  return { probes, gate, reads: () => reads };
+}
+
+test('continuity requires a complete recording page despite asynchronous visibility and separate count and row reads', async () => {
+  const f = recordingFixture((rows, read) => {
+    assert.ok(f.probes.requests.every((r) => !r.recordingId));
+    if (read === 1) return { totalRuns: 13, runs: rows.slice(0, 13) };
+    if (read === 2) return { totalRuns: 14 };
+    return { runs: [...rows].reverse() };
+  });
+  await f.probes.verifyRecordings();
+  assert.equal(f.reads(), 3);
+  assert.ok(f.probes.requests.every((r, i) => r.recordingId === 'recording-' + i));
+});
+
+test('missing recordings expire within the original budget and even a late complete page cannot pass', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  for (const lateComplete of [false, true]) {
+    const f = recordingFixture((rows) => {
+      now += 5000;
+      return { runs: lateComplete ? rows : rows.slice(0, 13) };
+    });
+    f.gate.operation.expiresAt = new Date(Date.now() + 5000).toISOString();
+    await assert.rejects(f.probes.verifyRecordings(), {
+      providerFailure: {
+        check: 'recording-verification',
+        reason: 'deadline',
+        expected: 15,
+        visible: lateComplete ? 15 : 13,
+      },
+    });
+    assert.equal(f.reads(), 1);
+    assert.ok(f.probes.requests.every((r) => !r.recordingId));
+  }
+});
+
+test('invalid recording evidence and failed reads fail immediately even when some records are missing', async () => {
+  for (const [reason, page] of [
+    ['duplicate', ([a]) => ({ runs: [a, a] })],
+    ['duplicate', ([a, b]) => ({ runs: [a, { ...b, id: a.id }] })],
+    ['unexpected', ([a]) => ({ runs: [{ ...a, executionIdentity: { correlationId: 'foreign' } }] })],
+    ['unexpected', () => ({ totalRuns: 16 })],
+    ['unsuccessful', ([a]) => ({ runs: [{ ...a, status: 'failed' }] })],
+    ['invalid-evidence', () => ({ hasMore: true })],
+    [
+      'read-failed',
+      () => {
+        throw new Error('private provider detail');
+      },
+    ],
+  ]) {
+    const f = recordingFixture(page);
+    await assert.rejects(f.probes.verifyRecordings(), (error) => error.providerFailure?.reason === reason);
+    assert.equal(f.reads(), 1);
+  }
+});
+
+test('expired admission, failed requests and ambiguous request correlations do not query the catalog', async () => {
+  for (const [reason, change] of [
+    [
+      'deadline',
+      (f) => {
+        f.gate.operation.expiresAt = new Date(0).toISOString();
+      },
+    ],
+    ['invalid-evidence', (f) => f.probes.failures.push({ stage: 'protected-roll' })],
+    [
+      'invalid-evidence',
+      (f) => {
+        f.probes.requests[0].correlationId = f.probes.requests[1].correlationId;
+      },
+    ],
+  ]) {
+    const f = recordingFixture(() => ({}));
+    change(f);
+    await assert.rejects(f.probes.verifyRecordings(), (error) => error.providerFailure?.reason === reason);
+    assert.equal(f.reads(), 0);
+  }
+});
+
+test(
+  'staging cancellation interrupts the real recording HTTP client before the body completes',
+  { timeout: 5000 },
+  async (t) => {
+    const controller = new AbortController();
+    let reads = 0;
+    const server = http.createServer((_req, res) => {
+      reads++;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"runs":[');
+      controller.abort();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(resolve));
+    });
+    const f = recordingFixture();
+    f.gate.requestWorkflow = ManagedReleaseGate.prototype.requestWorkflow;
+    f.gate.config.baseUrl = `http://127.0.0.1:${server.address().port}`;
+    f.gate.secrets = { rivetKey: 'local-test' };
+    f.gate.qualificationSignal = controller.signal;
+    await assert.rejects(f.probes.verifyRecordings(), {
+      providerFailure: { check: 'recording-verification', reason: 'cancelled', expected: 15 },
+    });
+    assert.equal(reads, 1);
+    assert.ok(f.probes.requests.every((r) => !r.recordingId));
+  },
+);
+
 test('provider native proxy rollout admits every planned duration before one guarded mutation and observes retirement', async () => {
   const f = fixture();
   await qualifyProtectedProxyRoll(f.gate, f.probes, { waitFor: f.waitFor });
@@ -610,7 +747,7 @@ test('focused acceptance requires observed termination and fresh final proxy ide
     after: ['cached1', 'cached2'],
     dispatchedAt: new Date().toISOString(),
   };
-  f.gate.requestWorkflow = async () => ({ hasMore: false, totalRuns: 0, runs: [] });
+  probes.verifyRecordings = async () => {}; // This fixture exercises proxy settlement only.
   const health = f.gate.verifyProtectedProxyAvailability;
   f.gate.verifyProtectedProxyAvailability = async () => ({ ...(await health()), proxyUid: 'deployment' });
   f.gate.pods = async () => [pod('new1'), pod('new2')];
@@ -675,7 +812,7 @@ test('an unchanged focused proxy template accepts autoscaler membership changes 
     assert.equal(stage, 'steady-deadline');
     probes.cohorts.set(stage, { completion: Promise.resolve() });
   };
-  f.gate.requestWorkflow = async () => ({ hasMore: false, totalRuns: 0, runs: [] });
+  probes.verifyRecordings = async () => {}; // This fixture exercises proxy settlement only.
   const health = f.gate.verifyProtectedProxyAvailability;
   f.gate.verifyProtectedProxyAvailability = async () => ({ ...(await health()), proxyUid: 'deployment' });
   f.gate.pods = async () => [pod('old1'), pod('old2'), pod('scaled3')];

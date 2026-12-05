@@ -493,7 +493,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
     await fs.mkdir(privateDirectory, { mode: 0o700 }); // Existing operation is never restarted/replayed.
     await write(path.join(privateDirectory, 'operation.json'), { operation, bundleDigest });
     let sequence = 0;
-    let lastState, actor;
+    let lastState, actor, firstFailure;
     const cloud = process.env.RIVET_QUALIFICATION_EVIDENCE_BUCKET
       ? privateCloudEvidence({
           bucket: process.env.RIVET_QUALIFICATION_EVIDENCE_BUCKET,
@@ -527,6 +527,10 @@ async function executeReusableQualification({ store, operation, settings, bundle
           digest: bundleDigest,
           privateDirectory,
           persist,
+          onProgress(status) {
+            if (status.firstFailure) firstFailure ??= { ...status.firstFailure, phase: status.phase };
+            console.log(`[qualification] ${JSON.stringify(status)}`);
+          },
           ...(!operation.sizingRequests
             ? {
                 predecessorChart: await packageHaBaselineChart({
@@ -585,7 +589,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
       } finally {
         process.removeListener('SIGTERM', stop);
         process.removeListener('SIGINT', stop);
-        const summary = qualificationPhaseSummary(lastState, operation);
+        const summary = qualificationPhaseSummary(lastState, operation, firstFailure);
         console.log(summary);
         if (process.env.GITHUB_STEP_SUMMARY)
           await fs

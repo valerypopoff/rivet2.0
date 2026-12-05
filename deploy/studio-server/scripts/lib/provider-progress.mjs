@@ -40,12 +40,13 @@ export const providerSteps = Object.freeze({
 });
 
 export function providerProgressStep(state, phase, workerId, phaseDeadline, now = Date.now) {
-  return async (step, action, timeoutMs = 1200000) => {
+  return async (step, action, timeoutMs = 1200000, failureDetails) => {
     assert.ok(Object.hasOwn(providerSteps, step), 'Unknown provider progress step');
     const startedAt = now();
     await state.change((record) => {
       const worker = record.workers.find((w) => w.id === workerId && w.phase === phase);
       assert.ok(worker && !worker.closed, 'Exact active progress worker is required');
+      if (step === 'failed') recordFirstFailure(worker, startedAt, failureDetails);
       worker.progress = {
         step,
         sequence: (worker.progress?.sequence ?? 0) + 1,
@@ -57,13 +58,56 @@ export function providerProgressStep(state, phase, workerId, phaseDeadline, now 
   };
 }
 
+const failureChecks = [
+  'recording-verification',
+  'workflow-traffic',
+  'web-app-traffic',
+  'request-continuity',
+  'serving-readiness',
+];
+
+// Treat even a durable registry entry as private input. Never forward diagnostic objects or exception text.
+export function publicProviderFailure(value) {
+  const check = value?.check;
+  if (!failureChecks.includes(check)) {
+    if (typeof value?.step === 'string' && Object.hasOwn(providerSteps, value.step)) return { step: value.step };
+    return;
+  }
+  const result = { check };
+  if (check === 'recording-verification') {
+    if (
+      ['deadline', 'invalid-evidence', 'duplicate', 'unexpected', 'unsuccessful', 'read-failed', 'cancelled'].includes(
+        value.reason,
+      )
+    )
+      result.reason = value.reason;
+    for (const key of ['expected', 'visible'])
+      if (Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 100) result[key] = value[key];
+  }
+  return result;
+}
+
+function recordFirstFailure(worker, at, details) {
+  if (worker.failureDetectedAt != null) return;
+  worker.failureDetectedAt = at;
+  worker.firstFailure = publicProviderFailure(details) ?? publicProviderFailure({ step: worker.progress?.step });
+}
+
+export function providerFailureObservation(worker) {
+  const facts = publicProviderFailure(worker?.firstFailure);
+  if (!facts || !Number.isSafeInteger(worker?.failureDetectedAt) || worker.failureDetectedAt < 0) return;
+  const at = new Date(worker.failureDetectedAt);
+  if (Number.isFinite(at.getTime())) return { ...facts, at: at.toISOString() };
+}
+
 // A detected failure is not writer closure. Keep the original worker alive to
 // settle its already-issued commands, while making its failure visible now.
-export async function markProviderFailure(state, phase, workerId, now = Date.now) {
+export async function markProviderFailure(state, phase, workerId, details, now = Date.now) {
+  const at = now();
   await state.change((record) => {
     const worker = record.workers.find((w) => w.id === workerId && w.phase === phase);
     assert.ok(worker && !worker.closed, 'Exact active failure worker is required');
-    worker.failureDetectedAt ??= now();
+    recordFirstFailure(worker, at, details);
   });
 }
 
@@ -87,6 +131,7 @@ export function observeProviderProgress({
     const step =
       typeof progress?.step === 'string' && Object.hasOwn(providerSteps, progress.step) ? progress.step : 'starting';
     const failureDetected = Number.isFinite(worker?.failureDetectedAt);
+    const firstFailure = providerFailureObservation(worker);
     const identity = JSON.stringify([
       worker?.id,
       worker?.closed,
@@ -126,6 +171,7 @@ export function observeProviderProgress({
               : 'awaiting-worker',
       lastProgressAt: new Date(lastProgressAt).toISOString(),
       deadlineAt: new Date(expectedBy).toISOString(),
+      ...(firstFailure ? { firstFailure } : {}),
       ...(reason && !worker?.closed ? { diagnostic: reason } : {}),
     };
     if (reason && !worker?.closed && !captured) {

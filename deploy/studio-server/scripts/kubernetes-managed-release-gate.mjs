@@ -381,9 +381,10 @@ function getReleaseGateWorkflowValue(result) {
 }
 
 async function requestJson(baseUrl, route, options = {}) {
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
   const response = await fetch(`${baseUrl}${route}`, {
     ...options,
-    signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+    signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
     headers: {
       accept: 'application/json',
       ...(options.body == null ? {} : { 'content-type': 'application/json' }),

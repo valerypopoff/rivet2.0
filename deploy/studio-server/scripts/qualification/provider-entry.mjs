@@ -239,6 +239,7 @@ export async function executeProviderPhase({
       let subphase = 'autoscaling-preparation';
       const workflow = startHaWorkflowTraffic(gate, gate.config.baseUrl, () => subphase);
       const web = startHaWebAppTraffic(gate, gate.config.baseUrl, () => subphase);
+      let phaseError;
       try {
         if (operation.requestContinuityProfile) {
           gate.continuityProbes = new ProviderRequestContinuity(gate, { hpaOnly: true });
@@ -283,16 +284,31 @@ export async function executeProviderPhase({
           finishedAt: new Date().toISOString(),
           outcome: 'passed',
         };
-      } finally {
-        await gate.continuityProbes?.close();
-        await Promise.all([workflow.stop(), web.stop()]);
-        if (result) {
-          result.workflow = workflow.report;
-          result.web = web.report;
-        }
-        assert.deepEqual(workflow.report.failures, []);
-        assert.deepEqual(web.report.failures, []);
+      } catch (error) {
+        phaseError = error;
       }
+      // Close admission to both traffic streams immediately. Settle every
+      // observer even when continuity cleanup fails, preserving the first error.
+      const stopped = await Promise.allSettled([
+        workflow.stop(),
+        web.stop(),
+        Promise.resolve().then(() => gate.continuityProbes?.close()),
+      ]);
+      const cleanupFailures = stopped.filter((r) => r.status === 'rejected').map((r) => r.reason);
+      if (phaseError && cleanupFailures.length) {
+        throw Object.assign(
+          new AggregateError([phaseError, ...cleanupFailures], 'Autoscaling and observation cleanup failed', {
+            cause: phaseError,
+          }),
+          { providerFailure: phaseError.providerFailure },
+        );
+      }
+      if (phaseError) throw phaseError;
+      if (cleanupFailures.length) throw cleanupFailures[0];
+      assert.deepEqual(workflow.report.failures, []);
+      assert.deepEqual(web.report.failures, []);
+      result.workflow = workflow.report;
+      result.web = web.report;
     }
   }
   await state.change((r) => {
@@ -465,7 +481,8 @@ async function main() {
     phase === 'armExpiry'
       ? undefined
       : providerProgressStep(state, phase, id, Date.now() + qualificationTimeouts()(operation, phase));
-  gate.onQualificationFailure = () => markProviderFailure(state, phase, id);
+  gate.qualificationSignal = cancellation.signal;
+  gate.onQualificationFailure = (details) => markProviderFailure(state, phase, id, details);
   let result,
     commandsClosed = false,
     startupMonitor;
@@ -492,7 +509,7 @@ async function main() {
     } catch (error) {
       // Diagnostic progress only: never acknowledge failure or writer closure
       // before the existing command-shutdown path has actually completed.
-      await step?.('failed', async () => {}, Infinity).catch(() => {});
+      await step?.('failed', async () => {}, Infinity, error?.providerFailure).catch(() => {});
       throw error;
     } finally {
       cancellation.abort();

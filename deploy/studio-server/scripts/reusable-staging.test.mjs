@@ -30,6 +30,8 @@ import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { providerProgressStep } from './lib/provider-progress.mjs';
 import { ManagedReleaseGate, createReleaseGateWebAppOAuthSession } from './kubernetes-managed-release-gate.mjs';
 import { ReusableProviderGate, until } from './qualification/provider-gate.mjs';
+import { settleOwnedBackground } from './qualification/load-fixtures.mjs';
+import { waitForRuntimeControlColdProxies } from './kubernetes-runtime-control-local.mjs';
 import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
 import {
   createStudioServerReleaseManifest,
@@ -206,6 +208,127 @@ test('provider polling stops on cancellation instead of treating it as another p
     (error) => error === reason,
   );
   assert.equal(calls, 1);
+});
+
+test('provider and cold-proxy waits reject a healthy first observation that returns at the cutoff', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const wait of [
+    (check) => until('staging', check, 50),
+    (check) => waitForRuntimeControlColdProxies(check, ['old'], 50),
+  ]) {
+    let reads = 0;
+    await assert.rejects(
+      wait(async () => {
+        reads++;
+        now += 50;
+        return [];
+      }),
+      /timed out/,
+    );
+    assert.equal(reads, 1);
+  }
+});
+
+test('background settlement requires separate, project-scoped recordings for all acknowledgements', async () => {
+  const request = (workflowId, correlationId) => ({
+    workflowId,
+    count: 1,
+    responses: [{ status: 200, correlationId }],
+  });
+  for (const fault of [
+    'none',
+    'duplicate acknowledgement',
+    'wrong project',
+    'reused recording',
+    'uncertain admission',
+    'expired',
+  ]) {
+    const accepted = [request('a', 'first'), request('b', fault === 'duplicate acknowledgement' ? 'first' : 'second')];
+    if (fault === 'uncertain admission') delete accepted[1].responses;
+    const calls = [];
+    const gate = {
+      config: { baseUrl: 'fixture' },
+      operation: { expiresAt: new Date(Date.now() + (fault === 'expired' ? -1 : 4000)).toISOString() },
+      requestWorkflow: async (_base, route, options) => {
+        assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 4000);
+        const id = calls.length ? 'b' : 'a';
+        assert.ok(route.includes('/workflows/' + id + '/runs?'));
+        calls.push(id);
+        const workflowId = id === 'b' && fault === 'wrong project' ? 'other' : id;
+        return {
+          workflowId,
+          hasMore: false,
+          totalRuns: 1,
+          runs: [
+            {
+              workflowId,
+              id: fault === 'reused recording' ? 'one' : id,
+              status: 'succeeded',
+              executionIdentity: { correlationId: id === 'a' ? 'first' : 'second' },
+            },
+          ],
+        };
+      },
+    };
+    const settling = settleOwnedBackground(gate, accepted, 5000);
+    if (fault === 'none') {
+      await settling;
+      assert.deepEqual(
+        accepted.map((r) => r.recordings),
+        [{ first: 'a' }, { second: 'b' }],
+      );
+    } else {
+      await assert.rejects(settling);
+      assert.ok(accepted.every((r) => !r.recordings));
+    }
+    assert.equal(calls.length, ['duplicate acknowledgement', 'uncertain admission', 'expired'].includes(fault) ? 0 : 2);
+  }
+});
+
+test('autoscaling settles both admitted streams when the phase and continuity cleanup fail', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const failure = Object.assign(Error('autoscaling failed'), { providerFailure: { check: 'recording-verification' } });
+  const cleanup = Error('continuity cleanup failed');
+  const finish = Promise.withResolvers();
+  const settled = [],
+    record = {};
+  const gate = {
+    config: { baseUrl: 'fixture' },
+    verifyStoreProtection: async () => {},
+    loadWorkflowKey: async () => {},
+    requestWorkflow: async (_base, route) => {
+      await finish.promise;
+      settled.push(route);
+      return 'Managed release gate app';
+    },
+    continuityProbes: {
+      close: async () => {
+        finish.resolve();
+        throw cleanup;
+      },
+    },
+  };
+  await assert.rejects(
+    executeProviderPhase({
+      phase: 'autoscaling',
+      operation: { candidate: { images: {} } },
+      gate,
+      state: { admission: async () => {}, change: async (edit) => edit(record) },
+      step: async (name, action) => {
+        if (name === 'autoscaling') throw failure;
+        return action();
+      },
+    }),
+    (error) => {
+      assert.equal(error.cause, failure);
+      assert.deepEqual(error.errors, [failure, cleanup]);
+      assert.equal(error.providerFailure, failure.providerFailure);
+      return true;
+    },
+  );
+  assert.deepEqual(settled.sort(), ['/apps/release-gate-web-app', '/workflows/managed-release-workflow']);
+  assert.equal(record.testPhases.autoscaling.state, 'intent');
 });
 
 test('focused admission checks shared prerequisites without requiring an unused browser runtime', async () => {
