@@ -72,17 +72,15 @@ pushing develop and promotion to main remain pending:
   and safe artifact selection. Local source/policy/format/link checks passed;
   the subsequent real Linux diagnostic passed.
 
-Two small diagnostic-bound gaps remain in the script: its observation loop
-advertises 20 seconds but each synchronous kubectl read can wait 30 seconds;
-the Helm render has no explicit child timeout. The enclosing CI step/job
-deadlines still bound CI, so these did not create an infinite run or cause
-this failure. Tighten them without changing any rollout or production timeout.
+Before the follow-up below, two diagnostic-bound gaps remained: the observation
+loop advertised 20 seconds but each synchronous kubectl read could wait 30 seconds;
+the Helm render had no explicit child timeout. The enclosing CI step/job
+deadlines still bounded CI; these did not cause the original scheduling failure.
 
-The negative cases also return on their first unschedulable observation. That
-is weaker than checking that the test Pod stays unscheduled through its bounded
-observation: a transient Pending result can be accepted before later binding.
-This is a probe-verification gap, not a separately established production defect.
-Cover that exact transition with a controlled observer test before changing it.
+The negative cases also returned on their first unschedulable observation.
+That could accept a transient Pending result before later binding. This was a
+probe-verification gap, not a separately established production defect; the
+follow-up covers that transition with a controlled observer regression.
 
 ### Bounded probe repair implemented, awaiting final CI proof
 
@@ -95,7 +93,7 @@ covered by `ha-scheduling-fixture.test.mjs` in the existing rollout source gate.
 The extracted prior behavior failed 14 of the initial 18 tests: early negative
 success, late replies, unbound/changed identities, unrestricted seed bindings
 and report/cleanup error ordering were reproduced before their repairs. The
-final 21 focused tests pass, including normal negative-window completion and
+final 22 focused tests pass, including normal negative-window completion and
 the final polling interval with nonzero native-client startup time. Negative
 cases retain the full 20 seconds, with bounded reads and the existing 250-ms
 poll cadence; the last polling interval completes as a wait rather than
@@ -108,7 +106,7 @@ names and UIDs. Report-write failure cannot skip cleanup, and combined errors
 retain the first cause. Successful case results alone still do not establish
 successful cleanup.
 
-Local rollout source checks passed: 1,181 passes and seven platform skips,
+Local rollout source checks passed: 1,182 passes and seven platform skips,
 plus ten ordinary-observation and three shutdown checks. The initial direct-Node suite launch
 omitted Yarn's dependency loader and failed dependency imports; it was corrected
 to the repository's `yarn node` invocation. That failed launch is not a product
@@ -124,8 +122,20 @@ source did not resolve it. A bounded comparison measured kubectl startup at
 tools copied into Linux storage, with no deadline or assertion changes. Both
 failed receipts remain in the local diagnostic directory.
 
-The exact-source real scheduler diagnostic remains pending. No full
-qualification or cloud deployment has started for this follow-up.
+Focused run `47687132966` on `7d6fc0d71` passed its CI jobs and all six scheduling
+cases. The original fixture and all four Kind containers were removed. Independent
+artifact verification rejected its negative-window timing: the final timer woke
+0.006–0.77 ms early, and the loop returned without rechecking its original clock.
+Artifact `16004145910`, digest
+`sha256:f3ac93ad8ec82c335632fe9c688fe4c6840cbbfaec1f06704c2a71b7dca6c8ea`,
+is retained as diagnostic evidence, not a completed bounded-window proof.
+
+The timer issue is reproduced locally against that exact source. The repair
+rechecks the original monotonic deadline after every final wait; it does not
+change the deadline or start another read after expiry. The added early-wakeup
+test passes with the correction. A fresh exact-source scheduling diagnostic
+is required before delivery advances. No full qualification or cloud deployment
+has started for this follow-up.
 
 ## Reassessment: assumptions and corrections
 

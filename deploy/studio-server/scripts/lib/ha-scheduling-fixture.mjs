@@ -87,7 +87,12 @@ export async function observeSchedulingPod({
         // timeout. The last negative polling interval is a wait, not a new CLI
         // read that would be killed before its normal startup can finish.
         if (!current) throw Error(`${identity.name}: observation window expired`);
-        if (remaining > 0) await sleep(remaining);
+        if (remaining > 0) {
+          // Native timers can wake slightly early. Recheck the original clock
+          // instead of claiming a full window after one requested delay.
+          await sleep(Math.max(1, remaining));
+          continue;
+        }
         break;
       }
       current = await read(identity.name, Math.floor(Math.min(30_000, remaining)));

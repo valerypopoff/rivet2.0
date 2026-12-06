@@ -185,6 +185,31 @@ test('a single slow rejection cannot qualify a full negative observation', async
   assert.equal(h.reads.length, 1);
 });
 
+test('early timer wakeups cannot shorten the original negative observation window', async () => {
+  let elapsed = 0,
+    reads = 0,
+    sleeps = 0;
+  const result = await observeSchedulingPod({
+    identity,
+    owner,
+    expectedNode: null,
+    message: 'topology rejection',
+    now: () => elapsed,
+    read: async () => {
+      reads++;
+      elapsed += 39.1;
+      return pending();
+    },
+    sleep: async (ms) => {
+      sleeps++;
+      elapsed += Math.max(0.1, ms - 0.77);
+    },
+  });
+  assert.ok(result.elapsedMs >= 20_000);
+  assert.ok(result.elapsedMs < 20_001);
+  assert.ok(reads > 1 && sleeps > reads);
+});
+
 test('negative completion requires the latest valid topology rejection, not an older sample', async () => {
   const h = observer((_, ms) => (ms < 10_000 ? pending() : { ...pending(), status: { conditions: [] } }));
   await assert.rejects(observeSchedulingPod(h.options), /topology rejection/);
