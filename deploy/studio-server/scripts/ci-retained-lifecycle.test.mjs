@@ -23,6 +23,25 @@ test('the real-service maintenance probe refuses every non-Kind target before st
   );
 });
 
+test('cold fixture settling honors the real scale-down policy without changing the preparation timeout', async () => {
+  const policy = autoscalerPolicy({ minReplicas: 1, maxReplicas: 3 });
+  const waits = [];
+  const gate = {
+    config: { deploymentTimeoutSeconds: 180 },
+    currentManifest: { name: 'predecessor' },
+    retainedExecutionPool: async () => ({ uid: 'original', name: 'execution', controller: { policy } }),
+    waitRetainedExecutionProfile: async (options) => waits.push(options),
+  };
+  await CiRetainedKindGate.prototype.settleInitialIdle.call(gate, {});
+  assert.equal(waits.length, 1);
+  assert.equal(waits[0].exactMinimum, true);
+  assert.equal(waits[0].minimum, 1);
+  assert.equal(waits[0].uid, 'original');
+  assert.equal(waits[0].timeoutMs, 510000);
+  assert.equal(gate.config.deploymentTimeoutSeconds, 180);
+  assert.equal(policy.stabilizationSeconds, 300);
+});
+
 test('the real compact registry reuses its verified idle predecessor without inventing GCP access receipts', async () => {
   const { previous, candidate } = stagingReleasePair();
   const objects = new Map();

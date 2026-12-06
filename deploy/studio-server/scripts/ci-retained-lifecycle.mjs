@@ -14,7 +14,7 @@ import { renderDependencies, renderSecrets, runManagedGateCommand as run } from 
 import { RetainedStagingApplication } from './lib/retained-staging-application.mjs';
 import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { assertCiKubernetesToolchain } from './lib/ci-kubernetes-toolchain.mjs';
-import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
+import { autoscalerPolicy, autoscalerPolicyDigest } from './lib/execution-autoscaler.mjs';
 import { applyExecutionProfile } from './lib/execution-profile.mjs';
 import { assertRuntimeUpgradePair, waitForOrdinaryRuntime } from './lib/runtime-upgrade-qualification.mjs';
 import {
@@ -181,6 +181,28 @@ export class CiRetainedKindGate extends RuntimeControlLocalGate {
   }
   async waitRetainedExecutionProfile(...args) {
     return ReusableProviderGate.prototype.waitRetainedExecutionProfile.apply(this, args);
+  }
+  async settleInitialIdle(values) {
+    // Cold bootstrap can legitimately grow on CPU demand. Retained testing
+    // starts after the real stabilization/withdrawal policy settles. This
+    // setup allowance shares the original actor/job cap; it does not change
+    // the ordinary preparation or production readiness timeout.
+    const pool = await this.retainedExecutionPool(values);
+    const policy = pool.controller.policy;
+    await this.waitRetainedExecutionProfile({
+      uid: pool.uid,
+      name: pool.name,
+      idle: true,
+      exactMinimum: true,
+      minimum: 1,
+      manifest: this.currentManifest,
+      profile,
+      policyDigest: autoscalerPolicyDigest(policy),
+      after: Date.now(),
+      timeoutMs:
+        (policy.stabilizationSeconds + policy.cooldownSeconds + policy.withdrawalSeconds + 6 * policy.pollSeconds) *
+        1000,
+    });
   }
   async prepareRetainedExecutionProfile() {
     return ReusableProviderGate.prototype.prepareRetainedExecutionProfile.call(this);
@@ -390,8 +412,10 @@ async function executeCiRetainedLifecycle(
       r.cleanupVerified = true;
     });
     const state = await createCiRetainedRegistry(gate, previous, candidate, 'upgrade');
-    phase('prepare-retained-capacity');
     gate.currentManifest = previous;
+    phase('settle-initial-idle');
+    await gate.settleInitialIdle(values);
+    phase('prepare-retained-capacity');
     await state.change((r) => {
       r.testPhases = { prepare: { state: 'intent' } };
     });

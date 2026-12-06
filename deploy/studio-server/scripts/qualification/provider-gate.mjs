@@ -1003,7 +1003,9 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     after,
     exactMinimum = false,
     manifest = idle ? this.operation.candidate : this.currentManifest,
+    timeoutMs = this.config.deploymentTimeoutSeconds * 1000,
   }) {
+    assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0, 'Retained profile wait requires a finite deadline');
     await until(
       'retained execution profile settlement',
       async () => {
@@ -1070,7 +1072,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         }
         return true;
       },
-      this.config.deploymentTimeoutSeconds * 1000,
+      timeoutMs,
     );
   }
   async createPublicRoute() {

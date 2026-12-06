@@ -124,6 +124,16 @@ checkout, before any cluster or actor was created: review caught a hardcoded
 maintenance release name. The inspected release is now part of approval scope
 and is preserved by the actual journal constructor, with a regression test.
 
+Pilot `47640041879` verified the Metrics API and all workload readiness, but
+cold-start CPU demand legitimately grew execution to two replicas. The fixture
+then required exactly one within the ordinary three-minute preparation timeout,
+shorter than its unchanged five-minute scale-down stabilization policy. It now
+has an explicit initial-idle setup phase bounded by the configured stabilization,
+cooldown, withdrawal and polling allowances (510 seconds for this fixture),
+inside the original actor/job deadline. The ordinary preparation check remains
+three minutes, and production policy and request deadlines are unchanged. Actor
+settlement and physical cluster cleanup passed for the failed pilot.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits
