@@ -68,6 +68,10 @@ test('a failed install preserves bounded actionable state without credentials or
   };
   const report = ciRetainedDiagnostic(error, resources, events);
   assert.equal(report.error.category, 'deadline');
+  assert.equal(
+    ciRetainedDiagnostic(Error('execution error at validate-values.yaml:886'), resources, events).error.category,
+    'chart-validation',
+  );
   assert.equal(report.resources[0].containers[0].waiting, 'CrashLoopBackOff');
   assert.deepEqual(report.warnings[0].causes, ['insufficient-memory']);
   assert.ok(!JSON.stringify(report).includes(privateValue));

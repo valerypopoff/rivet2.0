@@ -7,13 +7,15 @@ const conditions = (value) =>
 
 export function ciRetainedDiagnostic(error, resources, events) {
   const message = String(error?.message ?? '');
-  const category = /timed out|deadline exceeded|context deadline|aborted/i.test(message)
-    ? 'deadline'
-    : /unauthorized|forbidden/i.test(message)
-      ? 'access'
-      : /assert/i.test(error?.name ?? '')
-        ? 'assertion'
-        : 'command-or-runtime';
+  const category = /validate-values\.yaml/.test(message)
+    ? 'chart-validation'
+    : /timed out|deadline exceeded|context deadline|aborted/i.test(message)
+      ? 'deadline'
+      : /unauthorized|forbidden/i.test(message)
+        ? 'access'
+        : /assert/i.test(error?.name ?? '')
+          ? 'assertion'
+          : 'command-or-runtime';
   const items = resources?.items;
   if (!Array.isArray(items) || items.length > 256 || resources.metadata?.continue)
     throw Error('Incomplete diagnostic inventory');

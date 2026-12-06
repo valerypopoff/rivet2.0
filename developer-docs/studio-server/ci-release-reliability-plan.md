@@ -50,7 +50,8 @@ Review of that failed setup found a concrete mismatch: the chart kept its hard
 zone-spread constraint while the Kind worker configuration provided no zone
 labels. The disposable workers now receive synthetic zone labels, and the
 Kind preflight checks them before installation. The fixture keeps the compact
-chart's two-domain minimum. Synthetic domains exercise scheduling rules; they
+edge's one-domain policy and execution templates' separate two-domain minimum.
+Synthetic domains exercise scheduling rules; they
 do not prove independent GKE availability zones or change production placement.
 
 The final source sweep also exposed a corruption-test race: it acknowledged a
@@ -58,6 +59,13 @@ valid phase receipt before finishing its asynchronous corruption. The observer
 could legitimately accept that original receipt. The fixture now holds registry
 observation until its injected fault is complete; production observation and
 timeouts are unchanged.
+
+Pilot `47633153712` then exposed a mistake in that fixture correction: setting
+the whole compact chart to two domains is rejected for a one-proxy edge. The
+native Helm regression now renders the actual idle and active CI values and
+checks the distinct edge/execution policies before any actor build. This is a
+fixture correction, not a relaxation of chart validation or production policy.
+Both failed pilots verified actor and physical cluster cleanup.
 
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 

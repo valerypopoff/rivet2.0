@@ -33,9 +33,52 @@ import { stagingCloudReader } from './lib/reusable-staging-cloud.mjs';
 import { waitForHaTemplateReadiness } from './lib/ha-template-readiness.mjs';
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
 import { continuityFixtureProfile } from './fixtures/continuity-provider-facts.mjs';
+import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
+import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
+import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url));
 const evidence = { workflow: 'Build Images', runId: '123', runAttempt: 1 };
+
+test('native Helm accepts the actual compact idle and active CI fixture, including separate edge and execution spread', async (t) => {
+  const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-compact-values-'));
+  t.after(() => fs.rm(artifactsDir, { recursive: true, force: true }));
+  const { previous, candidate } = stagingReleasePair();
+  const gate = new CiRetainedKindGate(
+    {
+      context: 'kind-rivet-managed-release',
+      namespace: 'rivet-staging-ci-abcdef123456',
+      release: 'rivet',
+      images: previous.images,
+      previousManifest: previous,
+      candidateManifest: candidate,
+      managedWorkflowSchema: previous.database.managedWorkflowSchema,
+      runtimeQualificationPurpose: 'ordinary-upgrade',
+      runtimeEdgeProfile: 'compact',
+      runtimeAutoscalerPolicy: autoscalerPolicy({ minReplicas: 2, maxReplicas: 3 }),
+      registry: { secretName: 'registry' },
+      imagePullPolicy: 'IfNotPresent',
+      artifactsDir,
+    },
+    process.env.RIVET_K8S_KUBECTL_BIN || 'kubectl',
+    await resolveHelmBinOrThrow(),
+  );
+  gate.namespaceUid = 'real-api-assigned-in-integration';
+  for (const [stage, values] of [
+    ['idle', gate.initialRetainedValues(previous.images)],
+    ['active', gate.values(candidate.images)],
+  ]) {
+    const resources = await gate.resources(values, stage);
+    const execution = resources.find(
+      (r) => r.kind === 'StatefulSet' && r.metadata.labels?.['app.kubernetes.io/component'] === 'execution',
+    );
+    const web = resources.find(
+      (r) => r.kind === 'Deployment' && r.metadata.labels?.['app.kubernetes.io/component'] === 'web',
+    );
+    assert.equal(execution.spec.template.spec.topologySpreadConstraints[0].minDomains, 2);
+    assert.equal(web.spec.template.spec.topologySpreadConstraints[0].minDomains, 1);
+  }
+});
 
 test(
   'native retained admission previews existing controllers and recreated hooks without changing live resources',

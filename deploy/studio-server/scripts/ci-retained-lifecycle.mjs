@@ -105,6 +105,9 @@ export class CiRetainedKindGate extends RuntimeControlLocalGate {
     values.release.production.manifestDigest = this.rollManifestDigest(images);
     // Keep the chart's singleton/compact guards. The GKE resources themselves
     // are provider-owned; this fixture opens the existing local Service edge.
+    // The one-proxy edge uses one domain; execution templates separately
+    // enforce two domains. Kind supplies both rather than weakening either.
+    values.availability.topologySpread.minDomains = 1;
     values.autoscaling.proxy = { enabled: false };
     values.postgres.maxConnections = 250;
     values.resources.backend.requests = { cpu: '250m', memory: '1Gi' };
@@ -149,6 +152,13 @@ export class CiRetainedKindGate extends RuntimeControlLocalGate {
     });
     for (const name of ['postgres', 'minio'])
       await this.kube(['rollout', 'status', `deployment/release-gate-${name}`, '--timeout=180s']);
+  }
+  initialRetainedValues(images) {
+    const values = this.values(images);
+    values.ha.stagingSingleExecution = true;
+    values.autoscaling.execution.minReplicas = 1;
+    values.replicaCount.execution = 1;
+    return values;
   }
   async prepareRetainedFixture() {
     return ReusableProviderGate.prototype.prepareRetainedFixture.call(this);
@@ -359,10 +369,7 @@ async function executeCiRetainedLifecycle(
     await gate.createRegistrySecret(); // Read-only CI package token; no ambient or cloud credentials.
     phase('start-owned-stores');
     await gate.installDependencies();
-    let values = gate.values(previous.images);
-    values.ha.stagingSingleExecution = true;
-    values.autoscaling.execution.minReplicas = 1;
-    values.replicaCount.execution = 1;
+    const values = gate.initialRetainedValues(previous.images);
     const baselineChart = await restoreHaBaselineChart({ packet: predecessorChart, manifest: previous, artifactsDir });
     phase('install-exact-predecessor');
     await gate.apply(values, 'initial-idle.json', { chartDirectory: baselineChart });
