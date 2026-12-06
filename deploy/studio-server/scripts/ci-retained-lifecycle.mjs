@@ -213,14 +213,15 @@ export class CiRetainedKindGate extends RuntimeControlLocalGate {
 }
 
 // Real Kubernetes CAS, without an optimistic retry of an uncertain write.
-function kindApi(gate) {
+export function kindApi(gate) {
+  assert.equal(gate.binding.cluster, 'rivet-managed-release');
+  assert.equal(gate.binding.context, 'kind-rivet-managed-release');
   return {
-    async json(method, resource, body) {
+    async json(method, resource, body, contentType) {
       const ns = gate.binding.namespace,
         control = gate.binding.controlNamespace;
       assert.ok(
-        resource === '/api/v1/nodes' ||
-          resource === '/api/v1/namespaces/kube-system' ||
+        (method === 'GET' && ['/api/v1/nodes', '/api/v1/namespaces/kube-system'].includes(resource)) ||
           (method === 'GET' && /^\/api\/v1\/persistentvolumes\/[a-z0-9-]+$/.test(resource)) ||
           [ns, control].some(
             (n) =>
@@ -232,6 +233,42 @@ function kindApi(gate) {
           ),
         'Foreign Kind API target',
       );
+      const controller = `/apis/apps/v1/namespaces/${ns}/deployments/${gate.config.release}-autoscaler`;
+      if (method === 'PATCH') {
+        assert.equal(resource, controller, 'Only the owned autoscaler can be stopped');
+        assert.equal(contentType, 'application/json-patch+json');
+        assert.equal(body?.length, 3);
+        assert.ok(typeof body[0].value === 'string' && body[0].value);
+        assert.ok(typeof body[1].value === 'string' && body[1].value);
+        assert.deepEqual(body, [
+          { op: 'test', path: '/metadata/uid', value: body[0].value },
+          { op: 'test', path: '/metadata/resourceVersion', value: body[1].value },
+          { op: 'replace', path: '/spec/replicas', value: 0 },
+        ]);
+        return JSON.parse(
+          (
+            await gate.kube([
+              'patch',
+              'deployment',
+              `${gate.config.release}-autoscaler`,
+              '--type=json',
+              '-p',
+              JSON.stringify(body),
+              '-o',
+              'json',
+            ])
+          ).stdout,
+        );
+      }
+      const deletable = [
+        `/api/v1/namespaces/${ns}`,
+        `/api/v1/namespaces/${control}/configmaps/${ns}`,
+        `/api/v1/namespaces/${control}/configmaps/ci-maintenance-lock`,
+      ];
+      if (method === 'DELETE') {
+        assert.ok(typeof body?.preconditions?.uid === 'string' && body.preconditions.uid);
+        assert.ok(typeof body.preconditions.resourceVersion === 'string' && body.preconditions.resourceVersion);
+      }
       const args =
         method === 'GET'
           ? ['get', '--raw', resource]
@@ -239,10 +276,10 @@ function kindApi(gate) {
             ? ['create', '--raw', resource, '-f', '-']
             : method === 'PUT'
               ? ['replace', '--raw', resource, '-f', '-']
-              : method === 'DELETE' && resource === `/api/v1/namespaces/${ns}`
+              : method === 'DELETE' && deletable.includes(resource)
                 ? ['delete', '--raw', resource, '-f', '-']
                 : null;
-      assert.ok(args, 'The lifecycle journal does not delete resources');
+      assert.ok(args, 'Unsupported Kind mutation');
       const r = await gate.kubectl(args, {
         capture: true,
         allowFailure: method === 'GET',

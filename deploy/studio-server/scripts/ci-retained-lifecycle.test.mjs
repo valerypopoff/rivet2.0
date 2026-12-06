@@ -4,7 +4,7 @@ import { stringify, parse, parseAllDocuments } from 'yaml';
 // test-style: fixture-read: Load the actual Kind configuration used by CI, not implementation source or string-match assertions.
 import { readFile } from 'node:fs/promises';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
-import { CiRetainedKindGate, createCiRetainedRegistry } from './ci-retained-lifecycle.mjs';
+import { CiRetainedKindGate, createCiRetainedRegistry, kindApi } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
@@ -12,6 +12,53 @@ import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs'
 import { ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('Kind maintenance preserves native mutation guards and rejects broader targets before invoking kubectl', async () => {
+  const calls = [];
+  const invoke = async (args, options) => {
+    calls.push({ args, options });
+    return { exitCode: 0, stdout: '{}', stderr: '' };
+  };
+  const api = kindApi({
+    binding: {
+      namespace: 'rivet-staging-ci',
+      controlNamespace: 'control',
+      cluster: 'rivet-managed-release',
+      context: 'kind-rivet-managed-release',
+    },
+    config: { release: 'rivet' },
+    kube: invoke,
+    kubectl: invoke,
+  });
+  const patch = [
+    { op: 'test', path: '/metadata/uid', value: 'original' },
+    { op: 'test', path: '/metadata/resourceVersion', value: 'version' },
+    { op: 'replace', path: '/spec/replicas', value: 0 },
+  ];
+  const controller = '/apis/apps/v1/namespaces/rivet-staging-ci/deployments/rivet-autoscaler';
+  await api.json('PATCH', controller, patch, 'application/json-patch+json');
+  assert.deepEqual(JSON.parse(calls[0].args[5]), patch);
+  const options = { kind: 'DeleteOptions', preconditions: { uid: 'original', resourceVersion: 'version' } };
+  for (const resource of [
+    '/api/v1/namespaces/rivet-staging-ci',
+    '/api/v1/namespaces/control/configmaps/rivet-staging-ci',
+    '/api/v1/namespaces/control/configmaps/ci-maintenance-lock',
+  ]) {
+    await api.json('DELETE', resource, options);
+    assert.deepEqual(calls.at(-1).args, ['delete', '--raw', resource, '-f', '-']);
+    assert.deepEqual(JSON.parse(calls.at(-1).options.input), options);
+  }
+  for (const [method, resource, body, type] of [
+    ['PATCH', controller, patch.slice(1), 'application/json-patch+json'],
+    ['PATCH', controller.replace('rivet-autoscaler', 'backend'), patch, 'application/json-patch+json'],
+    ['DELETE', '/api/v1/namespaces/rivet-staging-ci'],
+    ['DELETE', '/api/v1/namespaces/control/configmaps/unrelated', options],
+    ['POST', '/api/v1/nodes', {}],
+    ['DELETE', '/api/v1/namespaces/kube-system', options],
+  ])
+    await assert.rejects(api.json(method, resource, body, type));
+  assert.equal(calls.length, 4, 'Rejected operations never reach Kubernetes');
+});
 
 test('the real-service maintenance probe refuses every non-Kind target before starting fixtures', async () => {
   await assert.rejects(

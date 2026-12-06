@@ -185,6 +185,14 @@ plus ten observation cases and three shutdown cases. The actual headless
 single-click browser regression passed with reliable envelopes. These checks
 do not replace the connected Kubernetes result or protected GKE qualification.
 
+Pilot `47648458430` was cancelled during source preparation, before any cluster
+was created. A local audit found that the Kind adapter lacked the maintenance
+engine's guarded controller PATCH and its two control-namespace ConfigMap
+deletions. The adapter now supports only those exact operations, preserving
+UID/resource-version guards and rejecting broader targets before kubectl runs.
+The focused regression exercises the real adapter rather than a permissive
+replacement API. Production Kubernetes permissions are unchanged.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits
