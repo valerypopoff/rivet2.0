@@ -4,13 +4,64 @@ import { stringify } from 'yaml';
 import { parse } from 'yaml';
 import { readFile } from 'node:fs/promises';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
-import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
+import { CiRetainedKindGate, createCiRetainedRegistry } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
 import { ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
+
+test('the real compact registry reuses its verified idle predecessor without inventing GCP access receipts', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  const objects = new Map();
+  let sequence = 0;
+  const gate = {
+    binding: { namespace: 'rivet-staging-ci-abcdef123456', controlNamespace: 'control', clusterUid: 'cluster' },
+    config: { release: 'rivet' },
+    api: {
+      json: async (method, resource, object) => {
+        if (method === 'GET') return structuredClone(objects.get(resource) ?? null);
+        if (method === 'POST') {
+          const key = `${resource}/${object.metadata.name}`;
+          assert.ok(!objects.has(key));
+          const created = structuredClone({
+            ...object,
+            metadata: { ...object.metadata, uid: `uid-${++sequence}`, resourceVersion: '1' },
+          });
+          objects.set(key, created);
+          return structuredClone(created);
+        }
+        assert.equal(method, 'PUT');
+        const current = objects.get(resource);
+        assert.equal(current.metadata.uid, object.metadata.uid);
+        assert.equal(current.metadata.resourceVersion, object.metadata.resourceVersion);
+        const updated = structuredClone(object);
+        updated.metadata.resourceVersion = String(Number(current.metadata.resourceVersion) + 1);
+        objects.set(resource, updated);
+        return structuredClone(updated);
+      },
+    },
+  };
+  const seed = await createCiRetainedRegistry(gate, previous, previous, 'seed');
+  await seed.application.namespaceCreated('namespace-uid');
+  await seed.change((r) => {
+    r.namespaceUid = 'namespace-uid';
+  });
+  await seed.application.finish({
+    healthy: true,
+    dataCleaned: true,
+    manifestDigest: seed.operation.candidateManifestDigest,
+  });
+  await seed.change((r) => {
+    r.closed = true;
+    r.cleanupVerified = true;
+  });
+  const next = await createCiRetainedRegistry(gate, previous, candidate, 'upgrade');
+  assert.equal(next.settings.projectId, 'kind-only');
+  assert.equal((await next.read()).record.namespaceUid, 'namespace-uid');
+  assert.equal((await next.read()).record.retainedApplication.bootstrap, false);
+});
 
 test('the actual Kind fixture supplies the compact chart topology before any application is installed', async () => {
   const config = parse(await readFile(new URL('./kind-managed-release-cluster.yaml', import.meta.url), 'utf8'));

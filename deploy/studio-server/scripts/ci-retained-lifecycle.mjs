@@ -231,7 +231,7 @@ function kindApi(gate) {
   };
 }
 
-async function registry(gate, previous, candidate, suffix) {
+export async function createCiRetainedRegistry(gate, previous, candidate, suffix) {
   const operationId = `rivet-staging-ci-${gate.binding.namespace.slice(-12)}-${suffix}`;
   const operation = {
     operationId,
@@ -251,6 +251,7 @@ async function registry(gate, previous, candidate, suffix) {
     api: gate.api,
     settings: {
       clusterUid: gate.binding.clusterUid,
+      projectId: 'kind-only',
       projectNumber: 'kind-only',
       controlNamespace: gate.binding.controlNamespace,
       retainedApplication: operation.retainedApplication,
@@ -360,7 +361,7 @@ async function executeCiRetainedLifecycle(
   };
   try {
     await gate.kubectl(['create', 'namespace', binding.controlNamespace]);
-    const seed = await registry(gate, previous, previous, 'seed');
+    const seed = await createCiRetainedRegistry(gate, previous, previous, 'seed');
     await gate.createNamespace();
     await seed.application.namespaceCreated(gate.namespaceUid);
     await seed.change((r) => {
@@ -379,7 +380,7 @@ async function executeCiRetainedLifecycle(
       r.closed = true;
       r.cleanupVerified = true;
     });
-    const state = await registry(gate, previous, candidate, 'upgrade');
+    const state = await createCiRetainedRegistry(gate, previous, candidate, 'upgrade');
     phase('prepare-retained-capacity');
     gate.currentManifest = previous;
     await state.change((r) => {

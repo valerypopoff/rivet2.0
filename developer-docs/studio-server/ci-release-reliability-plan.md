@@ -75,6 +75,13 @@ alongside structured Kubernetes state, so that assertion can be identified
 without publishing raw messages or credentials. Do not infer a successful
 lifecycle or replay an unchanged pilot from the healthy subset of pods.
 
+Pilot `47635997536` identified the exact assertion: the Kind registry omitted
+`settings.projectId`. With both project identifiers absent, the shared-cluster
+predicate classified it as shared GCP staging and required GCP namespace-access
+receipts. The fixture now supplies the explicit `kind-only` project identity.
+A regression drives the actual registry from the initial verified idle state
+into the next operation. Production shared-cluster checks are unchanged.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits
