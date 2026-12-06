@@ -425,6 +425,15 @@ servers and active reschedulable non-system workloads, and removes only its exac
 fixture UIDs. Run it before application tests, not alongside an active local HA
 rehearsal: synthetic Nodes must not attract real workloads. Already node-bound,
 standalone fixtures can remain; their UIDs and node bindings are checked unchanged.
+Test Pods retain the fixture-owner Node selector; only seed Pods may bind an
+explicit owned Node. Each observation is bound to the acknowledged Pod UID.
+Negative cases observe the full 20-second window instead of accepting the
+first transient rejection. Native reads share the remaining observation time,
+and late replies cannot qualify. The report includes elapsed/sample timing;
+reporting and cleanup failures remain separate from the original test failure.
+The final Node inventory must match the original real Nodes. The cheap helper
+regressions run in the source gate, while the real scheduler diagnostic still
+owns placement and cleanup acceptance.
 The separate local mixed-image/browser and real provider rehearsals remain mandatory.
 
 The profile retains zero-unavailable/one-surge Deployment rollout, PDB
@@ -1341,6 +1350,7 @@ qualify the actual placement/health/drain configuration, not just replica counts
 and a successful Helm rollout.
 The standalone `recovery` phase can exercise these faults after a successful
 local `roll`, without calling the destructive fixture preparation path again.
+
 ## Protecting a single backend during an HA upgrade
 
 In `singleton` and `singleton-overlap`, the rollout temporarily changes the existing backend PodDisruptionBudget from one allowed unavailable Pod to zero. This covers the period when a node drain could evict the sole backend after a successful handover but before final acceptance. It reserves no extra Pods or nodes. The replicated backend and frontend budgets are unchanged.
