@@ -10,6 +10,30 @@ import {
   maintenanceFetch,
 } from './lib/retained-staging-maintenance.mjs';
 import { provenanceBytesHash, assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
+import { maintenanceJournal } from './maintain-retained-staging.mjs';
+
+test('the real maintenance journal carries the inspected release name through creation and guarded changes', async () => {
+  const f = await planned();
+  let stored;
+  const api = {
+    json: async (method, _path, object) => {
+      if (method !== 'GET')
+        stored = { ...structuredClone(object), metadata: { ...object.metadata, uid: 'journal', resourceVersion: '1' } };
+      return structuredClone(stored);
+    },
+  };
+  const journal = await maintenanceJournal(api, 'control', f.plan, { create: true });
+  assert.equal((await journal.read()).record.release, 'rivet');
+  await journal.change((r) => {
+    r.phase = 'settling';
+  });
+  assert.equal((await journal.read()).record.release, 'rivet');
+  const bad = structuredClone(f.plan);
+  delete bad.scope.release;
+  await assert.rejects(
+    maintenanceJournal({ json: () => assert.fail('must not issue a write') }, 'control', bad, { create: true }),
+  );
+});
 
 test('maintenance cloud reads keep the operation deadline through response bodies and caller cancellation', async () => {
   let remaining = 10;

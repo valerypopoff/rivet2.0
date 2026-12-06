@@ -111,7 +111,7 @@ export async function inspectRetainedReset({
   await assertOriginal();
   return {
     protocol: 1,
-    scope: retainedResetScope(inspection, settings),
+    scope: { ...retainedResetScope(inspection, settings), release: record.release },
     resources,
     provenance: { baseline: provenanceBytesHash(baseline), settled: provenanceBytesHash(settled) },
     observedAt: new Date().toISOString(),

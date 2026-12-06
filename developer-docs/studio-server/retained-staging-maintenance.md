@@ -74,6 +74,10 @@ guard. Physical disks, attachments and network children must be gone before
 the retained record and original lock are removed. No forced finalizer or
 zero-grace deletion is used.
 
+The plan binds the observed Helm release name, and the maintenance journal
+inherits that name instead of assuming `rivet-qualification`. Existing plans
+without this binding must be inspected again before execution.
+
 Optional `--baseline` and `--settled` supply the original downloaded files;
 their journal hashes must still match. Changed counts are not automatically
 accepted. Only a known namespace receipt's explicit expiry can explain its

@@ -119,6 +119,11 @@ Runtime receipts include the actual Node, Playwright and Chromium versions;
 unsupported actor versions fail before disruption. The focused headless Resume
 case passed again. The newly connected recovery path still needs its Linux run.
 
+The first completion attempt (`47639948416`) was cancelled during source
+checkout, before any cluster or actor was created: review caught a hardcoded
+maintenance release name. The inspected release is now part of approval scope
+and is preserved by the actual journal constructor, with a regression test.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

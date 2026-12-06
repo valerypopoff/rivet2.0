@@ -27,6 +27,7 @@ const help =
   'Staging-only maintenance: --mode inspect|execute|verify --run RUN/ATTEMPT --settings FILE --kubeconfig FILE --bucket BUCKET --baseline FILE --settled FILE --output NEW_FILE [--plan FILE --approval FILE --token-stdin]. Inspect is strictly read-only. Execute requires separate, exact scoped deletion approval. No rollout is started.';
 
 export async function maintenanceJournal(api, controlNamespace, plan, { create = false } = {}) {
+  assert.match(plan.scope.release, /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
   const name =
     'rivet-maintenance-' +
     qualificationHash(plan.scope)
@@ -48,7 +49,7 @@ export async function maintenanceJournal(api, controlNamespace, plan, { create =
           namespace: plan.scope.namespace,
           namespaceUid: plan.scope.namespaceUid,
           phase: 'prepared',
-          release: 'rivet-qualification',
+          release: plan.scope.release,
           closed: true,
           inventory: plan.resources,
           processes: [],
@@ -64,6 +65,7 @@ export async function maintenanceJournal(api, controlNamespace, plan, { create =
     assert.ok(!current.metadata.deletionTimestamp);
     const record = JSON.parse(current.data.record);
     assert.deepEqual(record.scope, plan.scope);
+    assert.equal(record.release, plan.scope.release);
     assert.equal(record.planDigest, qualificationHash(plan));
     return { object: current, record };
   };
@@ -236,7 +238,9 @@ async function main() {
     assert.equal(plan.scope.clusterUid, settings.clusterUid);
     assert.equal(plan.scope.inputHash, operation.inputHash);
     assert.equal(plan.scope.registryUid, prepared.expiryIdentity);
-    assert.equal(plan.scope.applicationUid, (await original.read()).record.retainedApplication.uid);
+    const originalRecord = (await original.read()).record;
+    assert.equal(plan.scope.applicationUid, originalRecord.retainedApplication.uid);
+    assert.equal(plan.scope.release, originalRecord.release);
     if (values.mode === 'execute') {
       assertResetApproval(await read(values.approval), plan);
       // A new maintenance journal is created only after the full read-only
