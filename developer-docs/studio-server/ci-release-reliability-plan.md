@@ -281,6 +281,14 @@ file-tree checks passed. **The real Linux mixed-version diagnostic
 and authoritative published-actor proof remain open until their actual runs
 finish; these implementation checks are not release qualification.**
 
+Diagnostic `47669209871` was stopped before cluster creation after the recording
+transport trace exposed a new probe mismatch: `requestWorkflow` parses JSON even
+for `text/plain`, while `ExecutionRecorder.deserializeFromString` accepts text.
+The verifier now normalizes that parsed representation before invoking the
+production decoder. A regression uses the actual gate HTTP helper and production
+serializer/decoder, with two stored terminal outputs; it passed. The stopped run
+is not qualification evidence and no cluster work or full qualification was retried.
+
 ### Focused development before another full attempt
 
 Full qualification remains stopped pending the browser investigation and

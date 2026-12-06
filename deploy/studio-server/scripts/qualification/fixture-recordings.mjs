@@ -71,7 +71,9 @@ export async function verifyBrowserRecordings(gate, baseUrl, recordings, expecte
         `/api/workflows/recordings/${encodeURIComponent(recordings[index].result.recordingId)}/recording`,
         options(),
       );
-      const events = decode(serialized);
+      // requestWorkflow parses JSON even for text/plain recording downloads.
+      // The production decoder still owns validation of the recording format.
+      const events = decode(typeof serialized === 'string' ? serialized : JSON.stringify(serialized));
       const terminals = events.filter((event) => event.type === 'done');
       assert.equal(terminals.length, 1, 'A complete browser recording needs one terminal event');
       assert.deepEqual(terminals[0].data.results, expectedOutputs[index]);
