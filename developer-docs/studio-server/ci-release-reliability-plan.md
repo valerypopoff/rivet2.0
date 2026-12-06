@@ -205,6 +205,17 @@ the real local HTTP rejection and unchanged hosted timing guards. The failed
 pilot verified actor settlement and cluster cleanup; the corrected full
 lifecycle is still a gate, not an inferred success.
 
+The same review found that the compact adapter delegated authenticated API
+calls but omitted the shared `probeHeaders` getter used by direct HTTP callers.
+It now inherits those headers explicitly, with a regression for the real gate
+instance. This changes only the disposable fixture adapter; production
+authentication is neither relaxed nor replaced.
+Pilot `47650656700` then confirmed HTTP 401 at that exact direct caller, within
+two seconds of preparation rather than after the old three-minute marker wait.
+Browser preparation and both profile transitions passed; the cold bootstrap
+needed 490 seconds to return to one worker. Actor and physical cleanup passed.
+The header correction remains subject to the next complete portable proof.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

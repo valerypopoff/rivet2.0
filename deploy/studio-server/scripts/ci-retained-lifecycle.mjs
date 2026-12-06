@@ -51,6 +51,11 @@ const wait = (name, check, timeoutMs = 180000) =>
   });
 
 export class CiRetainedKindGate extends RuntimeControlLocalGate {
+  get probeHeaders() {
+    const headers = Reflect.get(ReusableProviderGate.prototype, 'probeHeaders', this);
+    if (headers.cookie === undefined) delete headers.cookie; // The local edge may not require a UI session.
+    return headers;
+  }
   get proxyCount() {
     return 1;
   }

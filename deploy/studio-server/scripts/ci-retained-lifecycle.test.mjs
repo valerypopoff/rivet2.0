@@ -21,6 +21,17 @@ import { managedGateSignal } from './lib/managed-gate-command.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
 
+test('direct compact HTTP probes carry the same fixture authentication as retained API calls', () => {
+  const gate = new CiRetainedKindGate({}, 'kubectl', 'helm');
+  gate.secrets = { rivetKey: 'synthetic-test-key' };
+  assert.deepEqual(gate.probeHeaders, { authorization: 'Bearer synthetic-test-key' });
+  gate.uiCookie = 'synthetic-cookie';
+  assert.deepEqual(gate.probeHeaders, {
+    authorization: 'Bearer synthetic-test-key',
+    cookie: 'synthetic-cookie',
+  });
+});
+
 test('compact handoff admits its own short fixture while the hosted duration guard remains unchanged', async () => {
   const inputs = {
     input: {
