@@ -6,7 +6,12 @@ import { stringify, parse, parseAllDocuments } from 'yaml';
 // test-style: fixture-read: Load the actual Kind configuration used by CI, not implementation source or string-match assertions.
 import { readFile } from 'node:fs/promises';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
-import { CiRetainedKindGate, createCiRetainedRegistry, kindApi } from './ci-retained-lifecycle.mjs';
+import {
+  CiRetainedKindGate,
+  createCiRetainedRegistry,
+  createCiBrowserResume,
+  kindApi,
+} from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
@@ -20,6 +25,65 @@ import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { managedGateSignal } from './lib/managed-gate-command.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('a paused browser resumes after changed frontends and before owner drain, exactly once', async () => {
+  const pod = (uid, image) => ({
+    metadata: { uid, labels: { 'app.kubernetes.io/component': 'web' } },
+    spec: { containers: [{ name: 'web', image }] },
+    status: { conditions: [{ type: 'Ready', status: 'True' }] },
+  });
+  const before = [pod('original', 'old')];
+  const templates = [
+    { kind: 'Service', metadata: before[0].metadata, spec: { ports: [] } },
+    { kind: 'Deployment', metadata: before[0].metadata, spec: { template: { spec: pod('new', 'new').spec } } },
+  ];
+  let current = before,
+    resumes = 0;
+  const resume = createCiBrowserResume(
+    { pods: async () => current },
+    {
+      resumeAfterFrontendReplacement: async (_before, options) => {
+        assert.equal(current[0].metadata.uid, 'new');
+        assert.equal(options.replacedProxy, false);
+        resumes++;
+      },
+    },
+    before,
+    templates,
+    async (_label, read) => {
+      assert.equal(await read(), null, 'The original frontend does not satisfy replacement');
+      current = [pod('new', 'new')];
+      assert.ok(await read());
+    },
+    false,
+  );
+  // This is the existing rollout hook's contract: the execution owner cannot
+  // finish its drain until the browser releases the paused accepted run.
+  await Promise.all([resume(), resume()]);
+  assert.equal(resumes, 1);
+  await resume();
+  assert.equal(resumes, 1, 'The post-rollout observation never sends another Resume');
+});
+
+test('unchanged frontends do not delay Resume, and a failed click is never repeated', async () => {
+  let clicks = 0;
+  const failure = Error('uncertain click');
+  const resume = createCiBrowserResume(
+    {},
+    {
+      resumeAfterFrontendReplacement: async () => {
+        clicks++;
+        throw failure;
+      },
+    },
+    [],
+    [],
+    () => assert.fail('No frontend changed'),
+    false,
+  );
+  for (let i = 0; i < 2; i++) await assert.rejects(resume(), (error) => error === failure);
+  assert.equal(clicks, 1);
+});
 
 test('direct compact HTTP probes carry the same fixture authentication as retained API calls', () => {
   const gate = new CiRetainedKindGate({}, 'kubectl', 'helm');

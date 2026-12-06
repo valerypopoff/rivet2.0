@@ -50,6 +50,32 @@ const wait = (name, check, timeoutMs = 180000) =>
     signal: managedGateSignal(),
   });
 
+// Resume once, after any changed frontends are replaced but before retiring
+// the execution owner. Waiting for the entire rollout would deadlock a paused run.
+export function createCiBrowserResume(gate, browser, before, templates, wait, proxyChanged) {
+  const changed = templates.filter((template) => {
+    if (!['Deployment', 'StatefulSet'].includes(template.kind)) return false;
+    const role = template.metadata.labels?.['app.kubernetes.io/component'];
+    return (
+      ['web', 'proxy'].includes(role) &&
+      before.some(
+        (pod) =>
+          pod.metadata.labels?.['app.kubernetes.io/component'] === role &&
+          !matchesKubernetesTemplate(pod.spec, template.spec.template.spec),
+      )
+    );
+  });
+  let completion;
+  return () =>
+    (completion ??= (async () => {
+      if (changed.length)
+        await wait('changed frontends before browser Resume', async () =>
+          ciCompletedUpdate(before, await gate.pods(), changed),
+        );
+      await browser.resumeAfterFrontendReplacement(before, { replacedProxy: proxyChanged });
+    })());
+}
+
 export class CiRetainedKindGate extends RuntimeControlLocalGate {
   get probeHeaders() {
     const headers = Reflect.get(ReusableProviderGate.prototype, 'probeHeaders', this);
@@ -489,6 +515,7 @@ async function executeCiRetainedLifecycle(
     const proxyChanged = before
       .filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy')
       .some((p) => !matchesKubernetesTemplate(p.spec, proxyTarget.spec.template.spec));
+    const resumeBrowser = createCiBrowserResume(gate, browser, before, target, wait, proxyChanged);
     phase('prepare-held-caller');
     handoff = await startCiHandoffProbe(gate, template, wait);
     traffic = startHaWorkflowTraffic(gate, base);
@@ -513,6 +540,7 @@ async function executeCiRetainedLifecycle(
     pending.push(
       proxyRetirement,
       gate.roll(candidate.images, true, {
+        beforeRetirement: resumeBrowser,
         afterWithdrawalAcknowledged: async (pod, withdrawal) => {
           if (!proxyChanged && pod.uid === handoff.acceptingUid && !handoffProof)
             handoffProof = await handoff.releaseAfterBoundary(before, { proxyChanged, withdrawal });
@@ -531,11 +559,8 @@ async function executeCiRetainedLifecycle(
     const current = await gate.pods();
     const originalWeb = before.filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'web');
     const webReplaced = originalWeb.every((p) => !current.some((c) => c.metadata.uid === p.metadata.uid));
-    const proxyReplaced = before
-      .filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy')
-      .every((p) => !current.some((c) => c.metadata.uid === p.metadata.uid));
     phase('resume-original-browser-run');
-    await browser.resumeAfterFrontendReplacement(before, { replacedProxy: proxyReplaced });
+    await resumeBrowser();
     const browserProof = await browser.finish(before, { frontendReplacement: webReplaced });
     await browser.close();
     browser = undefined;

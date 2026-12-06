@@ -216,6 +216,15 @@ Browser preparation and both profile transitions passed; the cold bootstrap
 needed 490 seconds to return to one worker. Actor and physical cleanup passed.
 The header correction remains subject to the next complete portable proof.
 
+Pilot `47653075765` was stopped during source preparation, before cluster
+creation. Comparing the compact orchestration with the existing HA scenario
+found a paused-browser ordering gap: Resume followed the complete rollout,
+although owner drain can depend on that Resume. The compact scenario now uses
+the existing pre-retirement hook, waits for changed frontend workloads only,
+and shares one non-retrying Resume promise with post-rollout verification.
+Tests cover changed and unchanged frontends, concurrent observations and an
+uncertain click. The full portable result remains required.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits
