@@ -361,6 +361,10 @@ test('a failed install preserves bounded actionable state without credentials or
   const error = Error('context deadline exceeded: ' + privateValue);
   error.stack = `Error: ${privateValue}\n at check (file:///app/deploy/studio-server/scripts/ci-retained-lifecycle.mjs:375:11)`;
   error.haBrowserObservation = { bound: true, started: false, sentRuns: 1, sentResumes: 0, capability: privateValue };
+  error.haBrowserAction = {
+    step: 'start-post-save-run',
+    controls: { present: true, enabled: false, busy: true, projectMenu: true, outerDialogs: 1, secret: privateValue },
+  };
   const resources = {
     items: [
       {
@@ -389,6 +393,11 @@ test('a failed install preserves bounded actionable state without credentials or
     ],
   };
   const report = ciRetainedDiagnostic(error, resources, events);
+  assert.equal(report.browserAction.step, 'start-post-save-run');
+  assert.equal(report.browserAction.controls.busy, true);
+  assert.equal(report.browserAction.controls.enabled, false);
+  assert.equal(report.browserAction.controls.projectMenu, true);
+  assert.equal(report.browserAction.controls.outerDialogs, 1);
   assert.equal(report.error.category, 'deadline');
   assert.equal(report.browser.bound, true);
   assert.equal(report.browser.started, false);
@@ -402,6 +411,10 @@ test('a failed install preserves bounded actionable state without credentials or
   assert.deepEqual(ciRetainedDiagnostic(browserError, resources, events).error.sites, [
     { file: 'deploy/studio-server/scripts/lib/ha-browser-probe.mjs', line: 412, column: 18 },
   ]);
+  browserError.stack = `Error: ${privateValue}\n at focused (${new URL('./ci-retained-focused.mjs', import.meta.url)}:73:5)`;
+  const hostSites = ciRetainedDiagnostic(browserError, resources, events).error.sites;
+  assert.deepEqual(hostSites, [{ file: 'deploy/studio-server/scripts/ci-retained-focused.mjs', line: 73, column: 5 }]);
+  assert.ok(!JSON.stringify(hostSites).includes(privateValue));
   assert.equal(
     ciRetainedDiagnostic(Error('execution error at validate-values.yaml:886'), resources, events).error.category,
     'chart-validation',
@@ -506,6 +519,15 @@ test('Kind admission rejects ambient, external, executable credentials and a cha
     users: [{ name: 'owner', user: { 'client-certificate-data': 'cert', 'client-key-data': 'key' } }],
   };
   assertCiKindConfig(stringify(config), binding);
+  const host = structuredClone(config);
+  const loopbackServer = 'https://127.0.0.1:54321';
+  host.clusters[0].cluster.server = loopbackServer;
+  // Host diagnostics cannot silently broaden the published actor's admission.
+  assert.throws(() => assertCiKindConfig(stringify(host), binding));
+  assertCiKindConfig(stringify(host), binding, { loopbackServer });
+  for (const server of ['https://127.0.0.1:54322', 'https://example.test:54321'])
+    assert.throws(() => assertCiKindConfig(stringify(host), binding, { loopbackServer: server }));
+  assert.throws(() => assertCiKindConfig(stringify(host), { ...binding, ca: 'changed-ca' }, { loopbackServer }));
   for (const mutate of [
     (x) => {
       x['current-context'] = 'production';

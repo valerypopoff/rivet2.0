@@ -4,6 +4,51 @@ Reassessment and implementation plan, December 6, 2026. The reviewed source is d
 
 ## Implementation status, December 6
 
+### Focused development before another full attempt
+
+Full qualification is stopped pending focused validation. Pilot `47656413576`
+passed capacity preparation (59 seconds), the guarded upgrade and caller handoff.
+The accepted browser run resumed and completed, and its retained edit was saved.
+The later click to start a second Server run timed out. The old phase label
+incorrectly grouped that interaction under Resume. The cause of that click
+failure remains unconfirmed; passing a local browser check cannot close it.
+Actor settlement and physical cluster cleanup passed.
+
+The browser probe now labels each blocking action and attaches bounded,
+content-free control observations before teardown: presence, visibility,
+enabled/busy state, pointer obstruction, dialogs and context menu. Unknown steps
+and arbitrary DOM content are excluded from public diagnostics. Clicks are
+never automatically repeated. The focused `retained-browser-run.spec.ts` uses
+the real Node debugger, resumable sessions, reliable protocol and graph
+processor. It follows the accepted run across transport replacement, retires
+the original owner, saves the edit and requires a distinct second Server run
+on the replacement owner with the edited output and one recording per run.
+
+Idle and interrupted recovery can now run independently through the existing
+manual budget-pilot workflow's `focused_case: idle | recovery` selection. Both
+use a successful immutable application build, the same provider functions and
+an independently owned Kind cluster. Source diagnostics run on the Linux host
+with pinned tools and a strictly verified loopback Kind target. The full actor
+continues to require its internal Kind address. No actor/application image is
+built, no application upgrade is claimed, and diagnostic protocol-zero results
+cannot satisfy release publication. Accepted-work settlement must be confirmed
+before exact-ID cluster cleanup. The 45-minute job ceiling and fifteen-minute
+cleanup reserve remain intact.
+
+Local verification for this focused change passed the real Server browser
+sequence in 9.8 seconds, 1,139 source cases (seven explicit platform skips),
+ten ordinary-observation cases, three shutdown cases and 199 native-provider
+cases (two explicit Windows skips). Target admission, diagnostic redaction and
+cleanup-receipt regressions also pass. The browser case is included in the
+ordinary editor CI selection. Linux idle/recovery results remain pending;
+these local checks do not establish the cause of the original post-upgrade
+interaction failure.
+
+Focused checks must pass before another full qualification. A new unexplained
+full-run failure stops the sequence until it has a focused reproduction or an
+explicitly reviewed evidence gap. Unit checks, a diagnostic pass and successful
+cleanup never substitute for full acceptance or protected GKE preflight.
+
 The source now includes the complete connected compact lifecycle and separate
 actor-settlement step, exact publication/validation binding, mandatory actor
 readiness in main HA admission, and the supported failed-upgrade maintenance

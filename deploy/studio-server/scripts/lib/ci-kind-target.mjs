@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 
 /** Internal disposable-proof admission, never a production safety certificate. */
-export function assertCiKindConfig(contents, binding) {
+export function assertCiKindConfig(contents, binding, { loopbackServer } = {}) {
   assert.equal(binding.protocol, 1);
   assert.equal(binding.cluster, 'rivet-managed-release');
   assert.equal(binding.context, `kind-${binding.cluster}`);
@@ -22,7 +22,8 @@ export function assertCiKindConfig(contents, binding) {
   const cluster = config.clusters[0].cluster;
   assert.deepEqual(Object.keys(cluster).sort(), ['certificate-authority-data', 'server']);
   assert.deepEqual(Object.keys(config.contexts[0].context).sort(), ['cluster', 'user']);
-  assert.equal(cluster.server, `https://${binding.cluster}-control-plane:6443`);
+  if (loopbackServer) assert.match(loopbackServer, /^https:\/\/127\.0\.0\.1:[1-9][0-9]*\/?$/);
+  assert.equal(cluster.server, loopbackServer ?? `https://${binding.cluster}-control-plane:6443`);
   assert.ok(cluster['certificate-authority-data'] && !cluster['insecure-skip-tls-verify']);
   assert.equal(binding.ca, cluster['certificate-authority-data']);
   const user = config.users[0].user;

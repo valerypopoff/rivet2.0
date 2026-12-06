@@ -1,3 +1,6 @@
+import { HA_BROWSER_STEPS } from './ha-browser-actions.mjs';
+import { fileURLToPath } from 'node:url';
+const checkoutRoot = fileURLToPath(new URL('../../../../', import.meta.url)).replaceAll('\\', '/');
 // Public CI evidence contains state and reason codes only. Kubernetes messages,
 // command arguments, log bodies and environment values can contain credentials.
 const token = (value) => (typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(value) ? value : null);
@@ -23,6 +26,27 @@ export function ciRetainedDiagnostic(error, resources, events, profile) {
   if (!Array.isArray(warnings) || warnings.length > 256 || events.metadata?.continue)
     throw Error('Incomplete diagnostic events');
   const result = {
+    ...(HA_BROWSER_STEPS.includes(error?.haBrowserAction?.step)
+      ? {
+          browserAction: {
+            step: error.haBrowserAction.step,
+            controls: Object.fromEntries([
+              ...[
+                'present',
+                'visible',
+                'enabled',
+                'busy',
+                'running',
+                'receivesPointer',
+                'projectMenu',
+                'reconnecting',
+                'unavailable',
+              ].map((key) => [key, error.haBrowserAction.controls?.[key] === true]),
+              ...['outerDialogs', 'editorDialogs'].map((key) => [key, count(error.haBrowserAction.controls?.[key])]),
+            ]),
+          },
+        }
+      : {}),
     ...(profile
       ? {
           retainedProfile: {
@@ -46,9 +70,10 @@ export function ciRetainedDiagnostic(error, resources, events, profile) {
       // Only code locations from this checked-out repository; no message,
       // argument, URL query or arbitrary stack text reaches public evidence.
       sites: [
-        ...String(error?.stack ?? '').matchAll(
-          /(?:file:\/\/)?\/app\/((?:deploy|scripts)\/[a-zA-Z0-9_./-]+\.mjs):(\d+):(\d+)/g,
-        ),
+        ...String(error?.stack ?? '')
+          .replaceAll('\\', '/')
+          .replaceAll(checkoutRoot, '/app/')
+          .matchAll(/(?:file:\/\/)?\/app\/((?:deploy|scripts)\/[a-zA-Z0-9_./-]+\.mjs):(\d+):(\d+)/g),
       ]
         .slice(0, 8)
         .map(([, file, line, column]) => ({ file, line: Number(line), column: Number(column) })),

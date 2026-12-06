@@ -215,6 +215,7 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
     'retained-budget-pilot',
     'lifecycle-source',
     'retained-lifecycle-pilot',
+    'retained-focused-pilot',
   ]);
   const pilot = measurement.jobs['retained-budget-pilot'];
   assert.equal(pilot.permissions, undefined);
@@ -223,6 +224,23 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   assert.equal(pilot['timeout-minutes'], 10);
   assert.equal(pilot.steps.at(-1).if, "${{ always() && steps.cluster.outcome != 'skipped' }}");
   const localPilot = measurement.jobs['retained-lifecycle-pilot'];
+  const focused = measurement.jobs['retained-focused-pilot'];
+  assert.deepEqual(measurement.on.workflow_dispatch.inputs.focused_case.options, ['full', 'idle', 'recovery']);
+  assert.deepEqual(needs(focused), ['lifecycle-source']);
+  assert.deepEqual(focused.permissions, { contents: 'read', actions: 'read', packages: 'read' });
+  assert.equal(focused['timeout-minutes'], 45);
+  assert.equal(focused.env.RIVET_HA_MODE, 'portable');
+  assert.equal(focused.if, "${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' }}");
+  assert.match(localPilot.if, /inputs.focused_case == 'full'/);
+  assert.ok(focused.steps.some((s) => /ci-retained-focused\.mjs/.test(s.run ?? '')));
+  assert.ok(
+    focused.steps.some((s) => /prepare-focused-retained\.mjs settle/.test(s.run ?? '') && s.if.includes('always()')),
+  );
+  assert.ok(
+    !focused.steps.some((s) =>
+      /build-temporary-staging-actor|run-retained-lifecycle\.mjs|docker build/.test(s.run ?? ''),
+    ),
+  );
   assert.deepEqual(needs(localPilot), ['lifecycle-source']);
   assert.deepEqual(localPilot.permissions, { contents: 'read', actions: 'read', packages: 'read' });
   assert.equal(localPilot['timeout-minutes'], 45);

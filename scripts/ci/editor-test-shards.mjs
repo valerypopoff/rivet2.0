@@ -36,6 +36,7 @@ const weightedSpecs = [
   ['ha-latest-replay.spec.ts', 20],
   ['managed-debugger-channels.spec.ts', 265],
   ['ha-browser-contracts.spec.ts', 25],
+  ['retained-browser-run.spec.ts', 15],
   ['recording-playback-history.spec.ts', 105],
   ['graph-deletion-references.spec.ts', 90],
   ['graph-cross-project-clipboard.spec.ts', 15],

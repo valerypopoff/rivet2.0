@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { createHaBrowserRunObserver } from './ha-browser-transport.mjs';
+import { checkHaBrowserAction } from './ha-browser-actions.mjs';
 
 /** Direct probes share the prepared CI browser with the Playwright runner. */
 export async function launchHaBrowser(chromium, env = process.env) {
@@ -480,8 +481,8 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         try {
           // An external gateway may keep the API socket unchanged when only
           // web pods are replaced. Never force a healthy observer to reconnect.
-          await resume(
-            replacedProxy ?? before.some((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy'),
+          await checkHaBrowserAction(page, 'resume-accepted-run', () =>
+            resume(replacedProxy ?? before.some((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy')),
           );
         } catch (error) {
           await capture('resume-failed').catch(() => {});
@@ -495,23 +496,33 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           true,
           'a completed pre-upgrade run cannot stand in for public-edge continuity',
         );
-        await capture('after-upgrade');
-        await expect(result).toHaveClass(/success/, { timeout: 90_000 });
-        await expect.poll(() => recordings.length, { timeout: 90_000 }).toBe(1);
-        await expect(dirtyProject).toBeVisible();
-        await value.locator('.edit-button').dispatchEvent('click');
-        await expect(iframe.locator('.monaco-editor .view-lines').first()).toContainText(edited);
-        await iframe.locator('.monaco-editor textarea').first().press('Escape');
-        await saveHaBrowserProject(page, marker, expect);
-        await expect(dirtyProject).toHaveCount(0, { timeout: 30_000 });
-        const saved = await gate.requestWorkflow(baseUrl, '/api/workflows/projects/download', {
-          method: 'POST',
-          body: JSON.stringify({ relativePath, version: 'live' }),
+        await checkHaBrowserAction(page, 'verify-retained-result', async () => {
+          await capture('after-upgrade');
+          await expect(result).toHaveClass(/success/, { timeout: 90_000 });
+          await expect.poll(() => recordings.length, { timeout: 90_000 }).toBe(1);
         });
-        assert.ok(saved.includes(edited), 'the actual retained edit must be persisted by the candidate API');
-        await iframe.locator('.run-button button').first().click();
-        await expect.poll(() => recordings.length, { timeout: 90_000 }).toBe(2);
-        await expect(result).toHaveClass(/success/);
+        await checkHaBrowserAction(page, 'verify-retained-edit', async () => {
+          await expect(dirtyProject).toBeVisible();
+          await value.locator('.edit-button').dispatchEvent('click');
+          await expect(iframe.locator('.monaco-editor .view-lines').first()).toContainText(edited);
+          await iframe.locator('.monaco-editor textarea').first().press('Escape');
+        });
+        await checkHaBrowserAction(page, 'save-retained-project', async () => {
+          await saveHaBrowserProject(page, marker, expect);
+          await expect(dirtyProject).toHaveCount(0, { timeout: 30_000 });
+          const saved = await gate.requestWorkflow(baseUrl, '/api/workflows/projects/download', {
+            method: 'POST',
+            body: JSON.stringify({ relativePath, version: 'live' }),
+          });
+          assert.ok(saved.includes(edited), 'the actual retained edit must be persisted by the candidate API');
+        });
+        await checkHaBrowserAction(page, 'start-post-save-run', () =>
+          iframe.locator('.run-button button').first().click(),
+        );
+        await checkHaBrowserAction(page, 'verify-post-save-run', async () => {
+          await expect.poll(() => recordings.length, { timeout: 90_000 }).toBe(2);
+          await expect(result).toHaveClass(/success/);
+        });
         await result.locator('.node-output').hover();
         await result.locator('.expand-button').click();
         await expect(iframe.getByTestId('fullscreen-output-modal')).toContainText(edited);

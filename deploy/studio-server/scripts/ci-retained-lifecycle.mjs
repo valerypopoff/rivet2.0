@@ -26,11 +26,7 @@ import { releaseOperationJournalName } from './lib/release-operation-journal.mjs
 import { createDeploymentSafety } from './lib/deployment-safety.mjs';
 import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { managedGateSignal, withManagedGateSignal, waitForManagedGateCommands } from './lib/managed-gate-command.mjs';
-import {
-  removeOwnedFixtureFolder,
-  verifyRetainedStagingCleanup,
-  waitForRetainedAcceptedWork,
-} from './lib/retained-staging-cleanup.mjs';
+import { removeOwnedFixtureFolder, waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
 import { startHaBrowserProbe } from './lib/ha-browser-probe.mjs';
 import { startHaWorkflowTraffic, startHaWebAppTraffic } from './lib/ha-workflow-traffic.mjs';
 import { startCiHandoffProbe, ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
@@ -38,6 +34,7 @@ import { matchesKubernetesTemplate } from './lib/kubernetes-template-match.mjs';
 import { restoreHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 import { CI_RETAINED_FIXTURE, assertCiRetainedRuntime } from './lib/ci-retained-validation.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+import { finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const chart = path.join(root, 'deploy/studio-server/helm');
@@ -376,13 +373,16 @@ export async function runCiRetainedLifecycle(input) {
   return withManagedGateSignal(signal, () => executeCiRetainedLifecycle(input, cancellation));
 }
 
-async function executeCiRetainedLifecycle(
-  { binding, previous, candidate, artifactsDir, predecessorChart },
-  cancellation,
+export async function createCiRetainedGate(
+  { binding, previous, candidate, artifactsDir },
+  {
+    kubectlBin = '/usr/local/bin/kubectl',
+    helmBin = '/usr/local/bin/helm',
+    Gate = CiRetainedKindGate,
+    actorTools = true,
+  } = {},
 ) {
-  assertRuntimeUpgradePair(previous, candidate);
   assertReleaseManifestMatchesCurrentChart(candidate, root, { requirePromoted: false });
-  assertCiKindConfig(await fs.readFile(process.env.KUBECONFIG, 'utf8'), binding);
   const config = {
     context: binding.context,
     allowedContext: binding.context,
@@ -406,20 +406,61 @@ async function executeCiRetainedLifecycle(
     keepNamespace: true,
     deploymentTimeoutSeconds: 180,
   };
-  const gate = new CiRetainedKindGate(config, '/usr/local/bin/kubectl', '/usr/local/bin/helm');
+  const gate = new Gate(config, kubectlBin, helmBin);
   gate.binding = binding;
   gate.api = kindApi(gate);
   gate.journalName = releaseOperationJournalName(config.release);
+  // Validate the selected transport and live owner before any toolchain read.
+  // The actor admits only its internal address; host diagnostics additionally
+  // admit their exact loopback address through their own gate implementation.
+  await gate.assertProofContext();
   const version = JSON.parse((await gate.kubectl(['version', '-o', 'json'], { capture: true })).stdout);
   const toolchain = assertCiKubernetesToolchain({
     kind: binding.kindVersion,
     server: version.serverVersion.gitVersion,
     client: version.clientVersion.gitVersion,
     helm: (await run(gate.helmBin, ['version', '--template', '{{.Version}}'], { capture: true })).stdout.trim(),
-    actor: true,
+    actor: actorTools,
   });
   await gate.assertProofContext();
   await fs.mkdir(artifactsDir, { recursive: true });
+  return { gate, toolchain };
+}
+
+export async function installCiRetainedBaseline(gate, manifest, predecessorChart, phase = () => {}) {
+  if (!predecessorChart) assertReleaseManifestMatchesCurrentChart(manifest, root, { requirePromoted: false });
+  await installCiKindMetrics(gate, wait);
+  phase('create-retained-installation');
+  await gate.kubectl(['create', 'namespace', gate.binding.controlNamespace]);
+  const seed = await createCiRetainedRegistry(gate, manifest, manifest, 'seed');
+  await gate.createNamespace();
+  await seed.application.namespaceCreated(gate.namespaceUid);
+  await seed.change((r) => {
+    r.namespaceUid = gate.namespaceUid;
+  });
+  await gate.createRegistrySecret();
+  phase('start-owned-stores');
+  await gate.installDependencies();
+  const values = gate.initialRetainedValues(manifest.images);
+  const baselineChart = predecessorChart
+    ? await restoreHaBaselineChart({ packet: predecessorChart, manifest, artifactsDir: gate.config.artifactsDir })
+    : chart; // Focused checks install the candidate's verified current chart.
+  phase('install-exact-predecessor');
+  await gate.apply(values, 'initial-idle.json', { chartDirectory: baselineChart });
+  await gate.verifyRetainedInstallation(manifest);
+  await seed.application.finish({ healthy: true, dataCleaned: true, manifestDigest: digest(manifest) });
+  await seed.change((r) => {
+    r.closed = true;
+    r.cleanupVerified = true;
+  });
+  return values;
+}
+
+async function executeCiRetainedLifecycle(input, cancellation) {
+  const { binding, previous, candidate, artifactsDir, predecessorChart } = input;
+  assertRuntimeUpgradePair(previous, candidate);
+  assert.ok(predecessorChart, 'Connected qualification requires its verified predecessor chart');
+  const { gate, toolchain } = await createCiRetainedGate(input);
   let browser, traffic, web, handoff, report, failure, diagnostic;
   let clientsMayHaveStarted = false,
     acceptedWorkSettled = false,
@@ -435,28 +476,7 @@ async function executeCiRetainedLifecycle(
     writeFileSync(path.join(artifactsDir, 'ci-retained-progress.json'), JSON.stringify({ phase: stage }));
   };
   try {
-    await installCiKindMetrics(gate, wait);
-    phase('create-retained-installation');
-    await gate.kubectl(['create', 'namespace', binding.controlNamespace]);
-    const seed = await createCiRetainedRegistry(gate, previous, previous, 'seed');
-    await gate.createNamespace();
-    await seed.application.namespaceCreated(gate.namespaceUid);
-    await seed.change((r) => {
-      r.namespaceUid = gate.namespaceUid;
-    });
-    await gate.createRegistrySecret(); // Read-only CI package token; no ambient or cloud credentials.
-    phase('start-owned-stores');
-    await gate.installDependencies();
-    const values = gate.initialRetainedValues(previous.images);
-    const baselineChart = await restoreHaBaselineChart({ packet: predecessorChart, manifest: previous, artifactsDir });
-    phase('install-exact-predecessor');
-    await gate.apply(values, 'initial-idle.json', { chartDirectory: baselineChart });
-    await gate.verifyRetainedInstallation(previous);
-    await seed.application.finish({ healthy: true, dataCleaned: true, manifestDigest: digest(previous) });
-    await seed.change((r) => {
-      r.closed = true;
-      r.cleanupVerified = true;
-    });
+    await installCiRetainedBaseline(gate, previous, predecessorChart, phase);
     const state = await createCiRetainedRegistry(gate, previous, candidate, 'upgrade');
     gate.currentManifest = previous;
     phase('prepare-retained-capacity');
@@ -535,7 +555,7 @@ async function executeCiRetainedLifecycle(
     const current = await gate.pods();
     const originalWeb = before.filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'web');
     const webReplaced = originalWeb.every((p) => !current.some((c) => c.metadata.uid === p.metadata.uid));
-    phase('resume-original-browser-run');
+    phase('verify-retained-browser-workflow');
     await resumeBrowser();
     const browserProof = await browser.finish(before, { frontendReplacement: webReplaced });
     await browser.close();
@@ -555,18 +575,7 @@ async function executeCiRetainedLifecycle(
       r.phase = 'settled';
     });
     await removeOwnedFixtureFolder(state, gate, (await state.read()).record);
-    await gate.idleRetainedExecutionProfile();
-    const receipt = await state.application.finish({
-      healthy: true,
-      dataCleaned: true,
-      manifestDigest: digest(candidate),
-    });
-    await state.change((r) => {
-      r.retainedCleanup = receipt;
-    });
-    const idle = await verifyRetainedStagingCleanup(state);
-    assert.equal(idle.retainedApplication.phase, 'idle');
-    assert.equal(idle.retainedApplication.namespaceUid, gate.namespaceUid);
+    const idle = await finishCiRetainedIdle(gate, candidate);
     const next = new RetainedStagingApplication({
       ...state,
       operation: {

@@ -4,20 +4,25 @@ on:
   workflow_dispatch:
     inputs:
       tooling_sha:
-        description: Exact main SHA selected for standalone tooling publication
+        description: Exact tooling SHA; focused diagnostics may use a branch
         type: string
         required: true
       application_build_run_id:
         description: Optional successful main build for the full non-publishing lifecycle pilot
         type: string
         default: ''
+      focused_case:
+        description: Run one independent diagnostic, or the full connected pilot.
+        type: choice
+        default: full
+        options: [full, idle, recovery]
 
 permissions:
   contents: read
 
 jobs:
   retained-budget-pilot:
-    if: ${{ inputs.application_build_run_id == '' }}
+    if: ${{ inputs.application_build_run_id == '' && inputs.focused_case == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -67,12 +72,12 @@ jobs:
           test -z "$remaining"
 
   lifecycle-source:
-    if: ${{ inputs.application_build_run_id != '' }}
+    if: ${{ inputs.application_build_run_id != '' || inputs.focused_case != 'full' }}
     uses: ./.github/workflows/studio-server-source-contracts.yml
 
   retained-lifecycle-pilot:
     needs: lifecycle-source
-    if: ${{ inputs.application_build_run_id != '' }}
+    if: ${{ inputs.application_build_run_id != '' && inputs.focused_case == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -179,4 +184,94 @@ jobs:
             artifacts/ci-retained-lifecycle/results/ci-retained-settlement.json
             artifacts/ci-retained-lifecycle/pilot-validation.json
             artifacts/pilot-cluster.json
+          if-no-files-found: warn
+
+  retained-focused-pilot:
+    needs: lifecycle-source
+    if: ${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { contents: read, actions: read, packages: read }
+    env:
+      RIVET_HA_MODE: portable
+      RIVET_HA_PHASE: prepare
+      RIVET_HA_SCENARIO: upgrade
+      RIVET_HA_CLUSTER_RECEIPT: artifacts/focused-cluster.json
+      KUBECONFIG: ${{ github.workspace }}/artifacts/focused-kubeconfig
+    defaults:
+      run:
+        shell: node scripts/ci/ha-scenario-run.mjs {0}
+    steps:
+      - name: Start the original diagnostic window
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.tooling_sha }}
+          BUILD: ${{ inputs.application_build_run_id }}
+        run: |
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          [[ "$BUILD" =~ ^[1-9][0-9]*$ ]]
+          node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.GITHUB_ENV, `RIVET_HA_JOB_STARTED_MS=${Date.now()}\nRIVET_HA_JOB_MONOTONIC_MS=${process.hrtime.bigint()/1000000n}\n`)'
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: ./.github/actions/setup-yarn
+        with: { node-version: 24.22.1 }
+      - run: yarn install --immutable --immutable-cache --mode=skip-build
+      - name: Build only shared runtime modules
+        run: yarn workspace @valerypopoff/rivet2-core build
+      - name: Select the successful immutable application
+        id: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ inputs.application_build_run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" > "$RUNNER_TEMP/focused-application.json"
+          jq -e '.status == "completed" and .conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/studio-server-images.yml"' "$RUNNER_TEMP/focused-application.json"
+          echo "attempt=$(jq -er .run_attempt "$RUNNER_TEMP/focused-application.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: studio-server-candidate-release-manifest-${{ inputs.application_build_run_id }}-${{ steps.app.outputs.attempt }}
+          run-id: ${{ inputs.application_build_run_id }}
+          github-token: ${{ github.token }}
+          path: artifacts/application
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
+      - name: Prepare pinned native tools
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          bash scripts/ci/install-native-provider-tools.sh --github-env
+      - name: Create the independently owned cluster
+        id: kind
+        run: yarn node deploy/studio-server/scripts/ha-kind-cluster.mjs create
+      - name: Prepare diagnostic-only inputs
+        run: yarn node scripts/ci/prepare-focused-retained.mjs prepare artifacts/application/candidate-release-manifest.json
+      - name: Execute only the selected focused check
+        id: focused
+        env:
+          FOCUSED_CASE: ${{ inputs.focused_case }}
+          RIVET_HA_PHASE: candidate
+          RIVET_CI_REGISTRY_USERNAME: ${{ github.actor }}
+          RIVET_CI_REGISTRY_PASSWORD: ${{ github.token }}
+        run: yarn node deploy/studio-server/scripts/ci-retained-focused.mjs "$FOCUSED_CASE" artifacts/retained-focused/input.json
+      - name: Confirm accepted-work settlement
+        if: ${{ always() && steps.focused.outcome != '' && steps.focused.outcome != 'skipped' }}
+        timeout-minutes: 1
+        env: { RIVET_HA_PHASE: cleanup }
+        run: yarn node scripts/ci/prepare-focused-retained.mjs settle artifacts/retained-focused/input.json
+      - name: Remove only the independently owned cluster
+        if: ${{ always() && steps.kind.outcome != '' && steps.kind.outcome != 'skipped' }}
+        timeout-minutes: 3
+        env: { RIVET_HA_PHASE: cleanup }
+        run: yarn node deploy/studio-server/scripts/ha-kind-cluster.mjs cleanup
+      - name: Preserve diagnostic results
+        if: ${{ always() }}
+        timeout-minutes: 4
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: retained-focused-${{ inputs.focused_case }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/retained-focused/results/focused-result.json
+            artifacts/retained-focused/results/focused-failure.json
+            artifacts/retained-focused/results/focused-settlement.json
+            artifacts/focused-cluster.json
           if-no-files-found: warn

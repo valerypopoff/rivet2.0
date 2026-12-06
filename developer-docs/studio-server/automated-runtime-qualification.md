@@ -11,6 +11,25 @@ pilot report. It has no cloud or package-write permissions and cannot produce a
 release validation receipt. The ordinary main and standalone publication paths
 still require the exact published actor and their separate validation artifact.
 
+Set `focused_case` to `idle` or `recovery` in that existing manual workflow to
+exercise either tail of the lifecycle independently. Supply the immutable
+successful main build and exact tooling SHA. These source diagnostics use the
+existing provider and maintenance engine, pinned native tools and owned Kind
+resources, with no actor build, browser journey or application upgrade. They
+emit protocol-zero diagnostic reports only. The host-only loopback admission
+still verifies TLS CA, cluster UID and all four node UIDs; normal actor admission
+keeps its internal-address requirement. A missing settlement receipt prevents
+automatic cluster cleanup. Both checks retain the existing shared job clock,
+cleanup reserve and ownership/non-replay guards.
+
+`retained-browser-run.spec.ts` is the short Server-mode browser check for
+pause/replay/resume, save and another run after owner retirement. It uses the
+actual Node debugger/session/processor implementation. The HA probe separately
+reports save, new-run click and completion, with fixed control-state diagnostics
+captured before teardown. It never exports DOM text or retries an uncertain
+click. The currently unexplained post-upgrade click remains a full acceptance
+blocker; this local check alone does not establish its cause.
+
 Retained capacity preparation accepts a fresh healthy idle-policy observation
 with surplus workers. It does not first wait for all surplus capacity to retire.
 The preparation owner claims the existing shared release journal, changes only
