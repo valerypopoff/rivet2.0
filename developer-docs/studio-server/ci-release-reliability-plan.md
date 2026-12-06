@@ -67,6 +67,14 @@ checks the distinct edge/execution policies before any actor build. This is a
 fixture correction, not a relaxation of chart validation or production policy.
 Both failed pilots verified actor and physical cluster cleanup.
 
+Pilot `47634585120` passed the topology setup and started execution, proxy and
+web pods. It then failed an assertion during predecessor installation before
+any workflow ran; cleanup passed. The exact assertion remains unqualified.
+Failure evidence now includes only checked-out code locations from the stack,
+alongside structured Kubernetes state, so that assertion can be identified
+without publishing raw messages or credentials. Do not infer a successful
+lifecycle or replay an unchanged pilot from the healthy subset of pods.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

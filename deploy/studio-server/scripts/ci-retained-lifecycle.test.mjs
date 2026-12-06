@@ -39,6 +39,7 @@ test('the actual Kind fixture supplies the compact chart topology before any app
 test('a failed install preserves bounded actionable state without credentials or raw Kubernetes messages', async () => {
   const privateValue = 'private-token-do-not-log';
   const error = Error('context deadline exceeded: ' + privateValue);
+  error.stack = `Error: ${privateValue}\n at check (file:///app/deploy/studio-server/scripts/ci-retained-lifecycle.mjs:375:11)`;
   const resources = {
     items: [
       {
@@ -68,6 +69,9 @@ test('a failed install preserves bounded actionable state without credentials or
   };
   const report = ciRetainedDiagnostic(error, resources, events);
   assert.equal(report.error.category, 'deadline');
+  assert.deepEqual(report.error.sites, [
+    { file: 'deploy/studio-server/scripts/ci-retained-lifecycle.mjs', line: 375, column: 11 },
+  ]);
   assert.equal(
     ciRetainedDiagnostic(Error('execution error at validate-values.yaml:886'), resources, events).error.category,
     'chart-validation',

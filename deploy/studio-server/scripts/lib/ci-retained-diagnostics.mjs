@@ -23,7 +23,19 @@ export function ciRetainedDiagnostic(error, resources, events) {
   if (!Array.isArray(warnings) || warnings.length > 256 || events.metadata?.continue)
     throw Error('Incomplete diagnostic events');
   const result = {
-    error: { name: token(error?.name), category },
+    error: {
+      name: token(error?.name),
+      category,
+      // Only code locations from this checked-out repository; no message,
+      // argument, URL query or arbitrary stack text reaches public evidence.
+      sites: [
+        ...String(error?.stack ?? '').matchAll(
+          /file:\/\/\/app\/((?:deploy|scripts)\/[a-zA-Z0-9_./-]+\.mjs):(\d+):(\d+)/g,
+        ),
+      ]
+        .slice(0, 8)
+        .map(([, file, line, column]) => ({ file, line: Number(line), column: Number(column) })),
+    },
     resources: items.map((r) => ({
       kind: token(r.kind),
       name: token(r.metadata?.name),
