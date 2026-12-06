@@ -12,7 +12,7 @@ import {
 import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
 import { prepareCiIdleTransition, finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
-import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
+import { removeOwnedFixtureFolder, waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
 import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { withManagedGateSignal, managedGateSignal, waitForManagedGateCommands } from './lib/managed-gate-command.mjs';
 import { collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
@@ -81,9 +81,26 @@ export async function runCiRetainedFocused(input, scenario, tools) {
       mark('verified-idle');
       report = await finishCiRetainedIdle(gate, manifest);
     } else if (scenario === 'recovery') {
+      mark('prime-recovery-fixture');
+      await createCiRetainedRegistry(gate, manifest, manifest, 'recovery-prime');
+      await gate.state.change((r) => {
+        r.testPhases = { prepare: { state: 'intent' } };
+      });
+      await gate.prepareRetainedExecutionProfile();
       mark('open-private-test-edge');
       gate.config.baseUrl = await gate.openProxy();
       await gate.waitForDeveloperRoute(gate.config.baseUrl);
+      await gate.prepareRetainedFixture();
+      await gate.exercisePersistence(gate.config.baseUrl);
+      await waitForRetainedAcceptedWork(gate.state, wait);
+      await gate.state.change((r) => {
+        r.closed = true;
+        r.acceptedWorkSettled = true;
+        r.phase = 'settled';
+      });
+      mark('return-prime-to-idle');
+      await removeOwnedFixtureFolder(gate.state, gate, (await gate.state.read()).record);
+      await finishCiRetainedIdle(gate, manifest);
       mark('interrupted-maintenance');
       report = await qualifyCiRetainedRecovery(
         gate,

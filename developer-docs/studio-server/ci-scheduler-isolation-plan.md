@@ -54,9 +54,9 @@ retained-browser check, so it neither disproves nor qualifies that fix.
 
 ## Current implementation status
 
-The root repair was committed and pushed on `codex/ci-scheduler-isolation` at
-`1d4ca9c5e`. The local develop delivery includes that repair and this plan;
-pushing develop and promotion to main remain pending:
+The root repair was committed on `codex/ci-scheduler-isolation` at `1d4ca9c5e`.
+It and the bounded follow-up were delivered through develop and PR #341 to
+main `2b28b2165`. Their implemented behavior is:
 
 - Test Pods select the operation's unique synthetic-Node owner label. A case's
   extra spec cannot overwrite that selector. Explicit `nodeName` seed bindings
@@ -82,7 +82,7 @@ That could accept a transient Pending result before later binding. This was a
 probe-verification gap, not a separately established production defect; the
 follow-up covers that transition with a controlled observer regression.
 
-### Bounded probe repair implemented, awaiting final CI proof
+### Bounded probe repair verified
 
 The follow-up extracts only the Pod factory, observation loop, bounded native
 command call and ordered report/cleanup handling into
@@ -142,15 +142,21 @@ windows of 20001.163, 20000.511 and 20002.011 ms. The final real Node inventory
 matched the original one; separate workflow cleanup removed all four Kind
 containers. This closes the bounded scheduler repair, not release qualification.
 
-Remaining work starts with develop/main delivery and the authoritative main
-Build Images result. A read-only production check still matched predecessor
+The repair was delivered through develop and PR #341 to main `2b28b2165`.
+Both develop workflows passed all 40 jobs; the ordinary main Build passed all
+17 jobs. Authoritative main Build Images `47690757152` passed the scheduler,
+upgrade/caller/browser/idle phases, but failed the later interrupted-recovery
+check. Continue with the [focused recovery-boundary plan](ci-retained-recovery-boundary-plan.md)
+before another full qualification. This failed main build is not release eligible.
+A read-only production check still matched predecessor
 `sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`.
 Live staging remained quarantined under failed run `47573970450/1`, with its
 original registry closed and accepted work settled. It lacks the newer baseline
 provenance receipts, so the automatic reset planner correctly refused it.
 The legacy read-only quarantine inspection passed; data ownership, physical
 inventory, a concrete reset review and separate approval remain required.
-No full qualification, reset or cloud deployment has started for this follow-up.
+One full main qualification was attempted; no hosted qualification, reset or
+cloud deployment has started for this follow-up.
 
 ## Reassessment: assumptions and corrections
 

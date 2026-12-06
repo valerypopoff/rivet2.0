@@ -2,13 +2,13 @@
 
 Reassessment and implementation plan, December 6, 2026. The reviewed source is develop commit 893222b6f and its main merge 43ec168d1. The status below distinguishes implementation from qualification. This document does not record that the full plan or the next rollout has passed.
 
-Current next-work plan after main build `47679388851`:
-[repair the scheduler fixture isolation and finish its focused validation](ci-scheduler-isolation-plan.md).
-The root isolation repair at `1d4ca9c5e` passed all six real scheduler cases in
-diagnostic `47682618278`, including fixture and four-node cluster cleanup.
-The linked plan separates that completed evidence from the remaining diagnostic
-bounds, cheap regression coverage and authoritative release/GCP gates. The older
-sections below retain the investigation history.
+Current next work after main build `47690757152`:
+[diagnose the post-idle interrupted-recovery boundary](ci-retained-recovery-boundary-plan.md).
+The bounded scheduler repair passed its focused proof and the authoritative
+main scheduler step. The main actor then passed upgrade, browser, caller and
+idle checks, but failed interrupted recovery; release qualification is still
+incomplete. Continue phase 4 of the [six-phase release plan](ci-scheduler-isolation-plan.md).
+The older sections below retain the investigation history.
 
 ## Active next-work plan after the focused reassessment
 

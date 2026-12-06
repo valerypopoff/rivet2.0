@@ -255,6 +255,45 @@ test('the real-service maintenance probe refuses every non-Kind target before st
   );
 });
 
+test('recovery records the first failing boundary and does not start later fixture work', async () => {
+  const failure = Error('fixture creation failed');
+  const gate = {
+    binding: { cluster: 'rivet-managed-release', context: 'kind-rivet-managed-release' },
+    assertProofContext: async () => {},
+    prepareRetainedFixture: async () => {
+      throw failure;
+    },
+    exercisePersistence: () => assert.fail('Never continue after the failed boundary'),
+  };
+  await assert.rejects(
+    qualifyCiRetainedRecovery(gate, async () => ({ settings: { projectId: 'kind-only' } })),
+    (error) => error === failure,
+  );
+  assert.equal(gate.retainedRecoveryStep, 'create-fixtures');
+});
+
+test('serialized metadata errors report a safe reader location rather than a timeout word in command source', () => {
+  const privateValue = 'private-reader-value';
+  const error = Error(
+    `Command failed: node -e AbortSignal.timeout(90000) ${privateValue}\n` +
+      JSON.stringify({
+        rivetStagingReaderError: 1,
+        reader: 'backend',
+        name: 'AssertionError',
+        site: { line: 101, column: 9, privateValue },
+      }),
+  );
+  const report = ciRetainedDiagnostic(error, { items: [] }, { items: [] }, undefined, 'read-baseline');
+  assert.equal(report.error.category, 'metadata-read');
+  assert.deepEqual(report.error.metadataReader, {
+    reader: 'backend',
+    name: 'AssertionError',
+    site: { line: 101, column: 9 },
+  });
+  assert.equal(report.recoveryStep, 'read-baseline');
+  assert.ok(!JSON.stringify(report).includes(privateValue));
+});
+
 test('the real compact registry reuses its verified idle predecessor without inventing GCP access receipts', async () => {
   const { previous, candidate } = stagingReleasePair();
   const objects = new Map();

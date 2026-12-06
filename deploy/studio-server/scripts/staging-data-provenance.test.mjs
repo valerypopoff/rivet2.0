@@ -126,6 +126,34 @@ test('web-app ownership is derived from the exact saved app and revision without
   assert.ok(foreign.closed());
 });
 
+test('serialized metadata failures retain only the reader and source location', async () => {
+  const messages = [];
+  let exitCode;
+  await vm.runInNewContext(
+    stagingWebAssetScript(),
+    {
+      require() {
+        throw Error('private credential must not be reported');
+      },
+      process: {
+        set exitCode(value) {
+          exitCode = value;
+        },
+      },
+      console: { error: (message) => messages.push(message) },
+    },
+    { filename: '[eval]' },
+  );
+  assert.equal(exitCode, 1);
+  assert.equal(messages.length, 1);
+  const report = JSON.parse(messages[0]);
+  assert.equal(report.rivetStagingReaderError, 1);
+  assert.equal(report.reader, 'web');
+  assert.equal(report.name, 'Error');
+  assert.ok(report.site.line > 0 && report.site.column > 0);
+  assert.ok(!messages[0].includes('private credential'));
+});
+
 test('run-result ownership uses the schema root project field and new web assets need matching content identity', async () => {
   const record = {
     operation: { operationId: 'test' },

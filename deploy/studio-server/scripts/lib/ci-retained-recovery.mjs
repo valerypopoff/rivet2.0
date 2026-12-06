@@ -23,15 +23,25 @@ const paths = {
  * the owned disposable Kind installation. The local-path volume and ConfigMap
  * lock substitutions are not GKE disk, Gateway or Cloud Storage evidence. */
 export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
+  const step = (name) => {
+    gate.retainedRecoveryStep = name;
+  };
+  step('verify-target');
   assert.equal(gate.binding?.cluster, 'rivet-managed-release');
   assert.equal(gate.binding.context, 'kind-rivet-managed-release');
   await gate.assertProofContext();
+  step('create-registry');
   const state = await createRegistry();
   assert.equal(state.settings.projectId, 'kind-only');
+  step('create-fixtures');
   await gate.prepareRetainedFixture();
+  step('exercise-fixtures');
   await gate.exercisePersistence(gate.config.baseUrl);
+  step('settle-fixtures');
   await waitForRetainedAcceptedWork(state, wait);
+  step('read-baseline');
   const baseline = await readStagingDataProvenance(state);
+  step('quarantine');
   await state.change((r) => {
     r.closed = true;
     r.acceptedWorkSettled = true;
@@ -53,6 +63,7 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
   const nsPath = `/api/v1/namespaces/${state.settings.retainedApplication.namespace}`;
   const appPath = state.application.path;
   const locks = `/api/v1/namespaces/${state.settings.controlNamespace}/configmaps`;
+  step('create-lock');
   const lock = await state.api.json('POST', locks, {
     apiVersion: 'v1',
     kind: 'ConfigMap',
@@ -150,7 +161,9 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
     readResources,
     assertOriginal,
   };
+  step('inspect-reset');
   const plan = await inspectRetainedReset(options);
+  step('create-journal');
   journal = await maintenanceJournal(state.api, state.settings.controlNamespace, plan, { create: true });
   const approval = {
     kind: RETAINED_RESET,
@@ -188,17 +201,21 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
   };
   try {
     const execute = () => executeRetainedReset({ ...options, plan, approval, journal, cloud, wait });
+    step('inject-lost-delete');
     await assert.rejects(execute(), (error) => error === lostReply);
+    step('resume-reset');
     const result = await execute(); // Observe the durable intent; never send DELETE again.
     assert.equal(deleteRequests, 1);
     assert.equal(result.qualificationPassed, false);
     assert.equal((await journal.read()).record.phase, 'complete');
+    step('verify-absence');
     await gate.assertClusterContext();
     for (const resource of plan.resources)
       if (resource.kind === 'namespace' || resource.kind === 'pv')
         assert.equal(await api.json('GET', resource.apiPath), null);
     assert.equal(await state.application.read(), null);
     await cloud.assertReleased();
+    delete gate.retainedRecoveryStep;
     return { outcome: 'passed', namespaceUid: plan.scope.namespaceUid, deleteRequests, physicalAbsenceVerified: true };
   } finally {
     state.api = api;

@@ -306,8 +306,21 @@ export async function stagingWebAssetMetadata() {
   console.log(JSON.stringify([...objects.values()].sort((a, b) => a.key.localeCompare(b.key))));
 }
 
+function stagingReadScript(reader, name) {
+  return `(${reader.toString()})().catch(error => {
+    const location = /\\[eval\\]:(\\d+):(\\d+)/.exec(String(error?.stack ?? ''));
+    console.error?.(JSON.stringify({
+      rivetStagingReaderError: 1,
+      reader: ${JSON.stringify(name)},
+      name: ['Error', 'AssertionError', 'TypeError', 'RangeError', 'SyntaxError'].includes(error?.name) ? error.name : 'Error',
+      site: location ? { line: Number(location[1]), column: Number(location[2]) } : null,
+    }));
+    process.exitCode = 1;
+  })`;
+}
+
 export function stagingWebAssetScript() {
-  return `(${stagingWebAssetMetadata.toString()})().catch(() => process.exitCode = 1)`;
+  return stagingReadScript(stagingWebAssetMetadata, 'web');
 }
 
 export async function readStagingDataProvenance(state) {
@@ -347,7 +360,7 @@ export async function readStagingDataProvenance(state) {
   assert.ok(status?.state?.running && status.containerID && before.metadata.uid);
   const stdout = await state.api.exec(
     `${ns}/pods/${before.metadata.name}/exec`,
-    ['node', '-e', `(${stagingDataMetadata.toString()})().catch(()=>process.exitCode=1)`],
+    ['node', '-e', stagingReadScript(stagingDataMetadata, 'backend')],
     { container: 'backend', maxOutputBytes: 2 * 1024 * 1024 },
   );
   assert.ok(Buffer.byteLength(stdout) <= 2 * 1024 * 1024, 'Incomplete staging metadata');
