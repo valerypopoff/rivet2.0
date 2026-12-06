@@ -8,14 +8,19 @@ import {
   createCiRetainedRegistry,
   installCiRetainedBaseline,
   createCiRetainedUpgrade,
+  settleCiRetainedAcceptedWork,
 } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
 import { prepareCiIdleTransition, finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
 import { removeOwnedFixtureFolder, waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
-import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
+import { pollManagedStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { withManagedGateSignal, managedGateSignal, waitForManagedGateCommands } from './lib/managed-gate-command.mjs';
-import { collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
+import {
+  collectCiRetainedDiagnostic,
+  ciRetainedDiagnostic,
+  ciRetainedProgress,
+} from './lib/ci-retained-diagnostics.mjs';
 import { assertRuntimeUpgradePair } from './lib/runtime-upgrade-qualification.mjs';
 import { assertHaBrowserOwners } from './lib/ha-browser-actions.mjs';
 import { assertFocusedInputs } from './lib/ci-retained-evidence.mjs';
@@ -29,6 +34,126 @@ class FocusedKindGate extends CiRetainedKindGate {
     });
     await assertCiKindOwner(this.binding, (p) => this.api.json('GET', p));
   }
+}
+
+/** The recovery diagnostic must begin from the same verified idle boundary. */
+export async function primeCiRetainedRecovery(gate, manifest, wait, mark = () => {}) {
+  mark('guarded-configuration-transition');
+  await prepareCiIdleTransition(gate, wait);
+  mark('open-private-test-edge');
+  gate.config.baseUrl = await gate.openProxy();
+  await gate.waitForDeveloperRoute(gate.config.baseUrl);
+  await gate.prepareRetainedFixture();
+  await gate.exercisePersistence(gate.config.baseUrl);
+  await waitForRetainedAcceptedWork(gate.state, wait);
+  await gate.state.change((r) => {
+    r.closed = true;
+    r.acceptedWorkSettled = true;
+    r.phase = 'settled';
+  });
+  mark('return-prime-to-idle');
+  await removeOwnedFixtureFolder(gate.state, gate, (await gate.state.read()).record);
+  return finishCiRetainedIdle(gate, manifest);
+}
+
+/** One finalizer for real focused work, including failure of settlement itself. */
+export async function finishCiRetainedFocused(
+  gate,
+  { input, scenario, phase, failure, report, toolchain, upgrade, wait },
+) {
+  const { binding } = input;
+  const cleanup = [];
+  let cleanupFailure;
+  let diagnostic =
+    failure &&
+    ciRetainedDiagnostic(
+      failure,
+      { items: [] },
+      { items: [] },
+      gate.lastRetainedProfileObservation,
+      gate.retainedRecoveryStep,
+    );
+  const attempt = async (name, action) => {
+    try {
+      await action();
+      cleanup.push({ name, outcome: 'passed' });
+      return true;
+    } catch (error) {
+      cleanupFailure ??= error;
+      cleanup.push({ name, outcome: 'failed', error: ciRetainedDiagnostic(error, { items: [] }, { items: [] }).error });
+      return false;
+    }
+  };
+  let acceptedWorkSettled = false;
+  let closed = false;
+  await withManagedGateSignal(AbortSignal.timeout(300000), async () => {
+    if (failure) {
+      try {
+        diagnostic = await withManagedGateSignal(AbortSignal.timeout(15000), () =>
+          collectCiRetainedDiagnostic(gate, failure),
+        );
+      } catch {
+        diagnostic = { ...diagnostic, unavailable: true };
+      }
+    }
+    const producersClosed = await attempt('settle-producers', async () => upgrade?.settle());
+    const workSettled = await attempt('settle-accepted-work', () => settleCiRetainedAcceptedWork(gate, wait));
+    const commandsClosed = await attempt('settle-commands', waitForManagedGateCommands);
+    acceptedWorkSettled = producersClosed && workSettled && commandsClosed;
+    closed = await attempt('close-gate', () => gate.close());
+    await attempt('write-settlement', () =>
+      gate.artifact(
+        'focused-settlement.json',
+        JSON.stringify({
+          clusterUid: binding.clusterUid,
+          namespace: binding.namespace,
+          acceptedWorkSettled,
+          cleanupClosed: closed,
+        }),
+      ),
+    );
+  });
+  const result = {
+    protocol: 0,
+    releaseEligible: false,
+    evidence: input.evidence,
+    toolchain,
+    scenario,
+    outcome: 'passed',
+    clusterUid: binding.clusterUid,
+    namespaceUid: gate.namespaceUid,
+    result: report,
+  };
+  if (!failure && !cleanupFailure) {
+    await attempt('write-result', () => gate.artifact('focused-result.json', JSON.stringify(result)));
+    if (!cleanupFailure) return result;
+  }
+  diagnostic ??= ciRetainedDiagnostic(cleanupFailure, { items: [] }, { items: [] });
+  await gate
+    .artifact(
+      'focused-failure.json',
+      JSON.stringify({
+        protocol: 0,
+        releaseEligible: false,
+        qualificationPassed: false,
+        outcome: 'failed',
+        evidence: input.evidence,
+        toolchain,
+        scenario,
+        phase,
+        firstFailedCheck: failure ? phase : cleanup.find((step) => step.outcome === 'failed').name,
+        clusterUid: binding.clusterUid,
+        namespaceUid: gate.namespaceUid ?? null,
+        diagnostic,
+        progress: ciRetainedProgress(report),
+        acceptedWorkSettled,
+        cleanup: { outcome: cleanupFailure ? 'failed' : 'passed', closed, steps: cleanup },
+      }),
+    )
+    .catch(() => {});
+  if (failure && cleanupFailure)
+    throw new AggregateError([failure, cleanupFailure], 'Focused check and settlement failed');
+  throw failure ?? cleanupFailure;
 }
 
 /** Diagnostic only: the browser case uses the same actual upgrade phases;
@@ -49,7 +174,7 @@ export async function runCiRetainedFocused(input, scenario, tools) {
   );
   gate.currentManifest = previous;
   const wait = (label, check, timeoutMs = 180000) =>
-    pollStagingReadiness(check, {
+    pollManagedStagingReadiness(check, {
       timeoutMs,
       intervalMs: 500,
       timeoutMessage: `Focused ${scenario}: ${label}`,
@@ -57,9 +182,7 @@ export async function runCiRetainedFocused(input, scenario, tools) {
     });
   let phase = 'install-fixture',
     failure,
-    cleanupFailure,
-    report,
-    settled = false;
+    report;
   const mark = (next) => {
     phase = next;
     console.log(`Focused retained ${scenario}: ${phase}`);
@@ -83,30 +206,17 @@ export async function runCiRetainedFocused(input, scenario, tools) {
     } else if (scenario === 'recovery') {
       mark('prime-recovery-fixture');
       await createCiRetainedRegistry(gate, manifest, manifest, 'recovery-prime');
-      await gate.state.change((r) => {
-        r.testPhases = { prepare: { state: 'intent' } };
-      });
-      await gate.prepareRetainedExecutionProfile();
-      mark('open-private-test-edge');
-      gate.config.baseUrl = await gate.openProxy();
-      await gate.waitForDeveloperRoute(gate.config.baseUrl);
-      await gate.prepareRetainedFixture();
-      await gate.exercisePersistence(gate.config.baseUrl);
-      await waitForRetainedAcceptedWork(gate.state, wait);
-      await gate.state.change((r) => {
-        r.closed = true;
-        r.acceptedWorkSettled = true;
-        r.phase = 'settled';
-      });
-      mark('return-prime-to-idle');
-      await removeOwnedFixtureFolder(gate.state, gate, (await gate.state.read()).record);
-      await finishCiRetainedIdle(gate, manifest);
+      const prime = await primeCiRetainedRecovery(gate, manifest, wait, mark);
+      report = {
+        primeIdle: { phase: prime.retainedApplication.phase, namespaceUid: prime.retainedApplication.namespaceUid },
+      };
       mark('interrupted-maintenance');
-      report = await qualifyCiRetainedRecovery(
+      const recovery = await qualifyCiRetainedRecovery(
         gate,
         () => createCiRetainedRegistry(gate, manifest, manifest, 'recovery'),
         wait,
       );
+      report = { ...report, ...recovery };
     } else {
       const { before, handoffProof } = await upgrade.run();
       const browser = await upgrade.probes.browser.finishExecution();
@@ -121,51 +231,8 @@ export async function runCiRetainedFocused(input, scenario, tools) {
     }
   } catch (error) {
     failure = error;
-  } finally {
-    // Cancellation cannot extend scenario work; settlement has its own bounded
-    // reserve, just like the connected actor. Missing settlement fences cleanup.
-    try {
-      await withManagedGateSignal(AbortSignal.timeout(300000), async () => {
-        if (failure) {
-          const diagnostic = await withManagedGateSignal(AbortSignal.timeout(15000), () =>
-            collectCiRetainedDiagnostic(gate, failure),
-          );
-          await gate
-            .artifact('focused-failure.json', JSON.stringify({ protocol: 0, scenario, phase, diagnostic }))
-            .catch(() => {});
-        }
-        await upgrade?.settle();
-        if (gate.state) await waitForRetainedAcceptedWork(gate.state, wait);
-        await gate.close();
-        await waitForManagedGateCommands();
-        settled = true;
-        await gate.artifact(
-          'focused-settlement.json',
-          JSON.stringify({ clusterUid: binding.clusterUid, namespace: binding.namespace, acceptedWorkSettled: true }),
-        );
-      });
-    } catch (error) {
-      cleanupFailure = error;
-    }
   }
-  if (failure && cleanupFailure)
-    throw new AggregateError([failure, cleanupFailure], 'Focused check and settlement failed');
-  if (cleanupFailure) throw cleanupFailure;
-  if (failure) throw failure;
-  assert.ok(settled);
-  const result = {
-    protocol: 0,
-    releaseEligible: false,
-    evidence: input.evidence,
-    toolchain,
-    scenario,
-    outcome: 'passed',
-    clusterUid: binding.clusterUid,
-    namespaceUid: gate.namespaceUid,
-    result: report,
-  };
-  await gate.artifact('focused-result.json', JSON.stringify(result));
-  return result;
+  return finishCiRetainedFocused(gate, { input, scenario, phase, failure, report, toolchain, upgrade, wait });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

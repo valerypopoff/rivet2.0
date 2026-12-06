@@ -132,6 +132,18 @@ export function assertRetainedAdmission(measurement, publisher) {
   for (const name of ['Build an unpublished exact-source actor', 'Create the owned pilot cluster'])
     assert.ok(full.steps.indexOf(gate) < full.steps.indexOf(find(full, name)), 'Admit before expensive work');
   const freeze = find(focused, 'Freeze and verify available diagnostic inputs');
+  const selection = find(focused, 'Select the immutable diagnostic application');
+  assert.equal(selection.if, undefined);
+  assert.equal(selection['continue-on-error'], undefined);
+  assert.match(
+    selection.run,
+    /if \[\[ "\$FOCUSED_CASE" == recovery \]\]; then\s+yarn node scripts\/ci\/verify-retained-prerequisite\.mjs recovery-application/,
+  );
+  assert.match(
+    selection.run,
+    /else\s+yarn node scripts\/ci\/verify-retained-prerequisite\.mjs application[^\n]+\n\s*fi/,
+  );
+  assert.ok(focused.steps.indexOf(selection) < focused.steps.indexOf(freeze));
   assert.equal(freeze.if, undefined);
   assert.equal(freeze['continue-on-error'], undefined);
   assert.ok(

@@ -121,7 +121,15 @@ test('web-app ownership is derived from the exact saved app and revision without
   assert.ok(!f.output().includes('private-person'));
   tables.web_app_action_runs[0].owner_scope = 'oauth:private-person:published:other:managed:revision';
   const foreign = await collect({ tables });
-  await assert.rejects(foreign.run, /Unowned web-app action/);
+  await assert.rejects(foreign.run, (error) => {
+    assert.match(error.message, /Unowned web-app action/);
+    assert.deepEqual(
+      { ...error.rivetStagingContext },
+      { stage: 'action-ownership', table: 'web_app_action_runs', rows: 1, totalRows: 3, objects: 0 },
+    );
+    assert.ok(!JSON.stringify(error.rivetStagingContext).includes('private-person'));
+    return true;
+  });
   assert.equal(foreign.output(), undefined);
   assert.ok(foreign.closed());
 });

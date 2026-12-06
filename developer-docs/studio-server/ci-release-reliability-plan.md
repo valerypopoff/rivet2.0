@@ -1,21 +1,40 @@
 # A reliable CI and staging release path
 
-Reassessment and implementation plan, December 6, 2026. The reviewed source is develop commit 893222b6f and its main merge 43ec168d1. The status below distinguishes implementation from qualification. This document does not record that the full plan or the next rollout has passed.
+Investigation history, with current-status pointers updated December 7, 2026.
+The original baseline was develop `893222b6f` and main `43ec168d1`; those are
+historical sources, not the current release selection. This document does not
+record that the full plan or the next rollout has passed.
 
-Current next work after main build `47690757152`:
-[diagnose the post-idle interrupted-recovery boundary](ci-retained-recovery-boundary-plan.md).
-The bounded scheduler repair passed its focused proof and the authoritative
-main scheduler step. The main actor then passed upgrade, browser, caller and
-idle checks, but failed interrupted recovery; release qualification is still
-incomplete. Continue phase 4 of the [six-phase release plan](ci-scheduler-isolation-plan.md).
-The older sections below retain the investigation history.
+Current next work after main build `47690757152` and diagnostic `47695090328`:
+[the six-phase release plan](ci-scheduler-isolation-plan.md) is authoritative;
+[the two-failure analysis](ci-retained-recovery-boundary-plan.md) records the evidence.
+Phases 1–3 are complete. Phase 4 remains blocked: main passed upgrade,
+browser/caller and idle checks but failed interrupted recovery; the diagnostic
+then failed earlier because its setup omitted the backend budget guard needed
+to reach idle. It did not reproduce the original failure. Repair and locally
+test that setup before another focused experiment. The reassessment also
+requires the exact failed candidate for diagnosis, primary error evidence
+that survives failed collection, and explicit treatment of the focused
+case's data-history limits. The existing packet operator requires staging
+qualification/publication followed by production-only continuation; it does
+not support a combined deployment. Follow phase 4's ordered gates before
+another main run, and phases 5–6 before hosted recovery or deployment.
+The adjacent audit added locally reproduced gaps in partial registry
+acquisition, native output limits and per-observation cancellation, plus
+incomplete focused failure receipts. These belong in the same phase 4 setup
+and evidence gate; they do not reopen the completed scheduler phases.
+The working-tree repair and its registered regressions now pass local source,
+pinned native, style and security gates. Final source binding and the corrected
+real recovery diagnostic remain required; the main failure is not yet explained.
+All remaining sections retain historical findings and superseded execution
+plans. Their older "next" steps do not compete with the six-phase plan.
 
-## Active next-work plan after the focused reassessment
+## Historical work plan after the browser reassessment
 
-Reassessed against `030981e1d`, December 6. This is the next implementation
-sequence; it supersedes the older delivery order below. Historical results
-remain evidence, not instructions to repeat completed work. This plan does not
-authorize a qualification dispatch, reset or deployment.
+Reassessed against `030981e1d`, December 6. This sequence has itself been
+superseded by the six-phase plan linked above. Historical results remain
+evidence, not instructions to repeat completed work. It does not authorize
+a qualification dispatch, reset or deployment.
 
 **Objective:** resolve or properly investigate the post-save Server Run failure,
 enforce useful prerequisites, then obtain one authoritative connected proof.

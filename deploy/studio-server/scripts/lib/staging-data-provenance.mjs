@@ -51,17 +51,25 @@ export async function stagingDataMetadata() {
     deadline = AbortSignal.timeout(90000);
   const actions = [];
   let count = 0;
+  let stage = 'database-connect',
+    table = null,
+    rowsRead = 0;
   const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   try {
     await db.connect();
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await db.query("SET LOCAL statement_timeout='5s'");
+    stage = 'table-inventory';
     const names = (await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows;
     a.ok(names.length > 0 && names.length <= 128);
     for (const { tablename } of names) {
       deadline.throwIfAborted();
       a.match(tablename, /^[a-z][a-z0-9_]*$/);
+      stage = 'table-rows';
+      table = tablename;
+      rowsRead = 0;
       const rows = (await db.query(`SELECT to_jsonb(t) AS row FROM public."${tablename}" t LIMIT 10001`)).rows;
+      rowsRead = rows.length;
       count += rows.length;
       a.ok(rows.length <= 10000 && count <= 50000, 'Incomplete staging database inventory');
       result.tables[tablename] = rows
@@ -93,6 +101,9 @@ export async function stagingDataMetadata() {
     }
     // Socket ownership includes a private principal; return only its verified
     // project relation, never the principal or raw owner scope.
+    stage = 'action-ownership';
+    table = 'web_app_action_runs';
+    rowsRead = actions.length;
     const revisions = new Map((result.tables.workflow_revisions ?? []).map((r) => [r.revision_id, r.workflow_id]));
     const apps = new Map((result.tables.workflow_web_apps ?? []).map((r) => [r.slug, r.workflow_id]));
     for (const { metadata, scope } of actions) {
@@ -101,8 +112,11 @@ export async function stagingDataMetadata() {
       a.ok(project && revisions.get(match[2]) === project, 'Unowned web-app action');
       metadata.workflow_id = project;
     }
+    stage = 'database-close';
+    table = null;
     await db.query('ROLLBACK');
     const options = { abortSignal: deadline };
+    stage = 'bucket-inventory';
     const buckets = (await s3.send(new ListBucketsCommand({}), options)).Buckets ?? [];
     a.ok(
       buckets.every((b) => b.Name === 'rivet-release-gate'),
@@ -110,6 +124,7 @@ export async function stagingDataMetadata() {
     );
     let token;
     const seen = new Set();
+    stage = 'object-inventory';
     do {
       const page = await s3.send(
         new ListObjectsV2Command({ Bucket: 'rivet-release-gate', MaxKeys: 1000, ContinuationToken: token }),
@@ -132,6 +147,10 @@ export async function stagingDataMetadata() {
     a.equal(new Set(result.objects.map((o) => o.key)).size, result.objects.length);
     a.ok(Buffer.byteLength(JSON.stringify(result)) <= 2 * 1024 * 1024, 'Staging inventory byte bound exceeded');
     console.log(JSON.stringify(result));
+  } catch (error) {
+    if (error && typeof error === 'object')
+      error.rivetStagingContext = { stage, table, rows: rowsRead, totalRows: count, objects: result.objects.length };
+    throw error;
   } finally {
     await db.end();
     s3.destroy();
@@ -309,11 +328,18 @@ export async function stagingWebAssetMetadata() {
 function stagingReadScript(reader, name) {
   return `(${reader.toString()})().catch(error => {
     const location = /\\[eval\\]:(\\d+):(\\d+)/.exec(String(error?.stack ?? ''));
+    const context = error?.rivetStagingContext;
+    const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 1000000 ? value : null;
     console.error?.(JSON.stringify({
       rivetStagingReaderError: 1,
       reader: ${JSON.stringify(name)},
       name: ['Error', 'AssertionError', 'TypeError', 'RangeError', 'SyntaxError'].includes(error?.name) ? error.name : 'Error',
       site: location ? { line: Number(location[1]), column: Number(location[2]) } : null,
+      ...(['database-connect', 'table-inventory', 'table-rows', 'action-ownership', 'database-close', 'bucket-inventory', 'object-inventory'].includes(context?.stage) ? { context: {
+        stage: context.stage,
+        table: /^[a-z][a-z0-9_]{0,62}$/.test(context.table ?? '') ? context.table : null,
+        rows: count(context.rows), totalRows: count(context.totalRows), objects: count(context.objects),
+      } } : {}),
     }));
     process.exitCode = 1;
   })`;

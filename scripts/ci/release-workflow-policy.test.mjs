@@ -105,6 +105,10 @@ test('full manual work cannot bypass same-source browser evidence or compile bef
         true;
     },
     (m) => {
+      step(m.jobs['retained-focused-pilot'], 'Select the immutable diagnostic application').run =
+        'yarn node scripts/ci/verify-retained-prerequisite.mjs recovery-application "$BUILD" candidate.json';
+    },
+    (m) => {
       const job = m.jobs['retained-lifecycle-pilot'];
       const gate = step(job, 'Verify the mixed-version browser prerequisite');
       job.steps.splice(job.steps.indexOf(gate), 1);

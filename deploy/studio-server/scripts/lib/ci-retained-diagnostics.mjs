@@ -8,6 +8,36 @@ const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : nu
 const conditions = (value) =>
   (value ?? []).map((c) => ({ type: token(c.type), status: token(c.status), reason: token(c.reason) }));
 
+/** Only counts and already completed milestones survive a failed journey. */
+export function ciRetainedProgress(report) {
+  if (!report) return undefined;
+  return {
+    traffic: Object.fromEntries(
+      ['http', 'apps']
+        .filter((key) => report[key])
+        .map((key) => [
+          key,
+          {
+            samples: count(report[key].samples),
+            failures: Array.isArray(report[key].failures) ? count(report[key].failures.length) : null,
+          },
+        ]),
+    ),
+    ...(report.handoff
+      ? {
+          handoff: {
+            responseEnded: report.handoff.responseEnded === true,
+            responseBytes: count(report.handoff.responseBytes),
+            recordingObserved: typeof report.handoff.recordingId === 'string' && report.handoff.recordingId.length > 0,
+          },
+        }
+      : {}),
+    idleObserved: report.idle?.retainedApplication?.phase === 'idle',
+    primeIdleObserved: report.primeIdle?.phase === 'idle',
+    reuseObserved: report.reuse?.previousReceiptVerified === true,
+  };
+}
+
 export function ciRetainedDiagnostic(error, resources, events, profile, recoveryStep) {
   const message = String(error?.message ?? '');
   let metadataReader;
@@ -31,22 +61,44 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
           reader: value.reader,
           name: value.name,
           site: value.site && { line: value.site.line, column: value.site.column },
+          ...([
+            'database-connect',
+            'table-inventory',
+            'table-rows',
+            'action-ownership',
+            'database-close',
+            'bucket-inventory',
+            'object-inventory',
+          ].includes(value.context?.stage)
+            ? {
+                context: {
+                  stage: value.context.stage,
+                  table: /^[a-z][a-z0-9_]{0,62}$/.test(value.context.table ?? '') ? value.context.table : null,
+                  ...Object.fromEntries(
+                    ['rows', 'totalRows', 'objects'].map((key) => [key, count(value.context[key])]),
+                  ),
+                },
+              }
+            : {}),
         };
     } catch {
       /* A malformed diagnostic cannot replace the original failure. */
     }
   }
-  const category = metadataReader
-    ? 'metadata-read'
-    : /validate-values\.yaml/.test(message)
-      ? 'chart-validation'
-      : /timed out|timeout|deadline exceeded|context deadline|aborted/i.test(message)
-        ? 'deadline'
-        : /unauthorized|forbidden/i.test(message)
-          ? 'access'
-          : /assert/i.test(error?.name ?? '')
-            ? 'assertion'
-            : 'command-or-runtime';
+  const category =
+    error?.code === 'RIVET_COMMAND_OUTPUT_LIMIT'
+      ? 'output-limit'
+      : metadataReader
+        ? 'metadata-read'
+        : /validate-values\.yaml/.test(message)
+          ? 'chart-validation'
+          : /timed out|timeout|deadline exceeded|context deadline|aborted/i.test(message)
+            ? 'deadline'
+            : /unauthorized|forbidden/i.test(message)
+              ? 'access'
+              : /assert/i.test(error?.name ?? '')
+                ? 'assertion'
+                : 'command-or-runtime';
   const items = resources?.items;
   if (!Array.isArray(items) || items.length > 256 || resources.metadata?.continue)
     throw Error('Incomplete diagnostic inventory');
@@ -175,6 +227,13 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
 }
 
 export async function collectCiRetainedDiagnostic(gate, error) {
+  const primary = ciRetainedDiagnostic(
+    error,
+    { items: [] },
+    { items: [] },
+    gate.lastRetainedProfileObservation,
+    gate.retainedRecoveryStep,
+  );
   try {
     const [resources, events] = await Promise.all([
       gate.kube([
@@ -188,14 +247,15 @@ export async function collectCiRetainedDiagnostic(gate, error) {
       ]),
       gate.kube(['get', 'events', '--field-selector=type=Warning', '-o', 'json', '--request-timeout=10s']),
     ]);
-    return ciRetainedDiagnostic(
+    const observed = ciRetainedDiagnostic(
       error,
       JSON.parse(resources.stdout),
       JSON.parse(events.stdout),
       gate.lastRetainedProfileObservation,
       gate.retainedRecoveryStep,
     );
+    return { ...primary, resources: observed.resources, warnings: observed.warnings };
   } catch {
-    return { unavailable: true }; // Never replace the first failure or authorize cleanup.
+    return { ...primary, unavailable: true }; // Optional collection cannot erase the first failure.
   }
 }

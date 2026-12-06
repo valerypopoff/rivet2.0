@@ -1,9 +1,11 @@
 # Repairing the scheduler qualification failure
 
-Reviewed and reassessed against `81554d711` on December 6, 2026, after main build `47679388851`. This is a focused
-implementation and delivery plan, not a record that release qualification or
-production deployment passed. No new qualification or deployment is authorized
-by this document.
+Originally reassessed against `81554d711` on December 6, 2026. Updated on
+December 7 after main qualification `47690757152` and focused diagnostic
+`47695090328` both failed, then rechecked against the setup, input-admission,
+failure-reporting and production-continuation code. This remains the governing six-phase plan. The
+scheduler work is complete; release qualification and production deployment
+are not. This document does not authorize a new run, reset or deployment.
 
 ## Findings and evidence
 
@@ -49,10 +51,63 @@ step confirmed physical removal.
 
 This is a different cause from the earlier idle-editor discovery defect.
 The client fix, the user's narrowly approved legacy save/reload policy and
-their completed tests remain valid. The failed main job did not reach the
-retained-browser check, so it neither disproves nor qualifies that fix.
+their completed tests remain valid. Run `47679388851` did not reach the
+retained-browser check. The later run `47690757152` passed that check but failed
+the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
+
+| Phase                                         | Current status                   | Evidence or remaining gate                                                                                                                                                              |
+| --------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                         | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                           |
+| 2. Shared-fixture consumer review             | Complete                         | Existing consumers reviewed; no production placement change required.                                                                                                                   |
+| 3. Focused scheduler proof                    | Complete                         | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                          |
+| 4. Develop/main delivery and authoritative CI | In progress, advancement blocked | Develop passed 40 jobs; main source is `2b28b2165`. Its ordinary Build passed 17 jobs, but release qualification failed. The follow-up diagnostic also failed before reaching recovery. |
+| 5. Hosted staging disposition/recovery        | Pending                          | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                            |
+| 6. Hosted qualification and production        | Pending                          | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                |
+
+Current refs: main `2b28b2165`, develop `faf0ff269`, diagnostic branch
+`codex/ci-retained-recovery-boundary` at `5856fa547`. The latter contains
+diagnostic changes, not a demonstrated repair of the main recovery failure.
+Both recent runs have finished and their owned cluster cleanup is verified.
+Implementation of the reassessed plan has resumed. The working tree now
+contains the local repairs below; no new focused CI run has been dispatched.
+
+### Phase 4 local implementation checkpoint
+
+The recovery prime now calls `prepareCiIdleTransition`; its regression uses
+the real budget producer, guarded patching, idle profile consumer and cleanup
+verifier. Missing/conflicting/replaced guards and a failed guarded apply remain
+failures. The test reproduced the original missing-guard error before repair.
+
+The pending registry is retained before acquisition, and both lifecycle
+finalizers reconcile that exact attempt before crediting accepted-work
+settlement. A failed checkpoint remains fenced. Focused failure receipts now
+include frozen input identity, safe primary diagnostics, separate cleanup
+outcomes and bounded progress counts, including the verified prime-to-idle
+milestone. Optional reads and failed artifact writes cannot skip closure.
+
+The Kind exec adapter forwards output bounds and cancellation. The existing
+native helper enforces the combined stdout/stderr cap while streaming and
+settles its owned child tree. Retained readiness/profile reads inherit the
+original observation deadline without changing outer or cleanup budgets.
+
+Recovery-only input admission verifies a completed main producer, its complete
+successful source/image/scan/smoke job inventory and exact candidate artifact.
+The artifact identity is frozen in the diagnostic evidence. Full/browser
+prerequisites and release selectors still require a successful build.
+
+Thirteen new source-gated regressions cover these gaps. The source suite passed
+1,198 tests with seven platform skips, plus all ten ordinary-observation and
+three shutdown checks. Formatting, repository style and fresh JavaScript/Rust
+security policy checks passed. The pinned native suite passed 200 cases with
+one platform skip using Node 24.22.1, kubectl 1.36.6 and Helm 3.22.1. Both
+owned local containers were independently confirmed absent. A final source
+pass includes the explicit prime-to-idle receipt before delivery. The first
+local native container stopped before tests because
+its image lacked `xz`; the replacement cached image was checked for that tool
+before another local attempt. Neither local success nor this setup failure
+changes the unresolved main recovery diagnosis or release qualification.
 
 The root repair was committed on `codex/ci-scheduler-isolation` at `1d4ca9c5e`.
 It and the bounded follow-up were delivered through develop and PR #341 to
@@ -146,43 +201,88 @@ The repair was delivered through develop and PR #341 to main `2b28b2165`.
 Both develop workflows passed all 40 jobs; the ordinary main Build passed all
 17 jobs. Authoritative main Build Images `47690757152` passed the scheduler,
 upgrade/caller/browser/idle phases, but failed the later interrupted-recovery
-check. Continue with the [focused recovery-boundary plan](ci-retained-recovery-boundary-plan.md)
-before another full qualification. This failed main build is not release eligible.
-A read-only production check still matched predecessor
+check. Diagnostic `47695090328` then failed in `return-prime-to-idle`, before
+entering interrupted recovery. Its setup omitted the guarded Helm/PDB state
+required by idle restoration. It is not a reproduction of the main failure.
+The [two-failure analysis](ci-retained-recovery-boundary-plan.md) records the
+evidence; phase 4 below owns the next-work sequence. Neither failed run is
+release eligible.
+A prior read-only production check matched predecessor
 `sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`.
-Live staging remained quarantined under failed run `47573970450/1`, with its
+At that inspection, staging remained quarantined under failed run `47573970450/1`, with its
 original registry closed and accepted work settled. It lacks the newer baseline
 provenance receipts, so the automatic reset planner correctly refused it.
-The legacy read-only quarantine inspection passed; data ownership, physical
-inventory, a concrete reset review and separate approval remain required.
+The legacy read-only quarantine inspection passed. A bounded manual catalog
+read and an inventory of all 80 listable namespaced resource kinds were also
+collected; data ownership, current physical ownership, a concrete reset review
+and separate approval still remain required.
 One full main qualification was attempted; no hosted qualification, reset or
 cloud deployment has started for this follow-up.
 
 ## Reassessment: assumptions and corrections
 
-The working checkout is `F:\Programming\Rivet2.0`, clean at `81554d711` when
-reviewed. Local develop is two commits ahead of its recorded remote. Refresh
-remote refs before delivery; do not use the stale local main as the promotion target.
-This reassessment changes the plan only. It starts no CI or cloud work.
+The working checkout is `F:\Programming\Rivet2.0`. Refresh remote refs before
+future delivery. Main needed a normal merge, not a fast-forward; the actual
+merged tree was verified identical to the tested develop tree.
 
-| Assumption checked                                                 | Result and consequence                                                                                                                                                                                                                         |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An owner selector isolates the scheduling experiment               | Correct for scheduler-selected Pods and spread calculations while `nodeAffinityPolicy` is omitted/`Honor`. `nodeName` bypasses that selection: seed Pods must bind only owned synthetic Nodes, and the six Pods under test must start unbound. |
-| The final six-case diagnostic will take about 20 seconds           | Unproved. Three full negative windows alone require 60 seconds. Setup, positive observations, reporting and fixture cleanup consume additional time. Measure the final script inside the existing two-minute focused step.                     |
-| Both callers impose that same two-minute limit and tool selection  | Incorrect. The focused workflow has a two-minute step; the normal HA scheduler step has no separate two-minute setting and inherits the HA shell/job bounds. Both use the same Kind configuration/image, but select native tools differently.  |
-| A `finally` block guarantees cleanup and preserves the first error | Incorrect. The current report write can prevent cleanup, a cleanup throw can mask the first failure, and process cancellation can bypass local completion. Keep independent workflow cleanup and separate failure reporting.                   |
-| Focused CI can run before publishing the repair source             | Incorrect. Commit and push a reviewed topic-branch SHA first; dispatch that branch with the exact SHA as `tooling_sha`. It does not require develop/main promotion or an application build.                                                    |
-| The next main push necessarily starts Build Images                 | Incorrect for the proposed probe/helper/test/doc paths. The image workflow excludes deployment scripts. Check the final diff and existing runs, then manually dispatch main once if needed.                                                    |
-| Latest published predecessor equals installed production           | Unproved. Verify the intended installed predecessor before selecting the authoritative main build's lineage, and recheck it before hosted qualification/deployment.                                                                            |
-| Staging is currently reusable                                      | Unknown. No live staging inspection was performed for this plan. CI cleanup and historical recovery do not answer this question.                                                                                                               |
+| Assumption checked                                                       | Current finding and consequence                                                                                                                                                                               |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An owner selector isolates the scheduling experiment                     | Correct with spread affinity policy omitted/`Honor`; seed `nodeName` bindings still need their own ownership check. Verified in focused and main scheduling.                                                  |
+| The final scheduler proof takes about 20 seconds                         | Incorrect. Three complete negative windows require 60 seconds. The authoritative main scheduler step took about 84 seconds and passed. Keep the original bounds.                                              |
+| Both scheduler callers have identical outer limits                       | Incorrect. Keep the focused two-minute step and the normal HA job's existing bounds; do not manufacture timing parity.                                                                                        |
+| A local `finally` proves cleanup                                         | Incorrect. Require separate actor settlement and exact physical-cluster receipts. Both recent failed runs have those receipts; their qualifications still failed.                                             |
+| A push necessarily starts Build Images                                   | Incorrect for these tooling paths. Inspect exact-source runs before dispatching once.                                                                                                                         |
+| Published and installed production releases match                        | They differed in the verified read: published `1ac6b15a…`, installed `551c7693…`. Retain the explicit installed-predecessor selection and recheck before subsequent qualification.                            |
+| Staging is reusable because CI cleanup passed                            | Incorrect. Hosted staging was last observed quarantined under `47573970450/1`; refresh that state and retain separate ownership and recovery gates.                                                           |
+| Capacity preparation is sufficient to create a post-upgrade idle fixture | Incorrect. It does not produce the backend PDB/Helm guard state that idle restoration consumes. This caused diagnostic `47695090328`.                                                                         |
+| A failed focused run reproduces the main failure                         | Only if it reaches the intended boundary with valid setup. The diagnostic failed earlier and has not explained the main failure.                                                                              |
+| A diagnostic category of `deadline` proves timeout exhaustion            | Incorrect. The classifier also saw serialized command source containing timeout words. Capture the actual failing operation and safe reader error location before changing any limit.                         |
+| Local helper tests prove the assembled diagnostic setup                  | Incorrect. The 32 targeted tests and source/native gates passed while the producer-to-idle guard handoff was untested. Add that connected regression before another CI diagnostic.                            |
+| Matching backend source makes historical images equivalent               | Insufficient. The failed candidate and historical build have different web assets, and recovery inventories those assets. Use the failed candidate's exact immutable images for attribution.                  |
+| The focused runner already admits that failed candidate                  | Incorrect. Its application reader requires a successful main run. Add a narrowly scoped recovery-diagnostic input path; keep successful-build admission unchanged for release and full/browser prerequisites. |
+| Recovery-step instrumentation always survives diagnostic failure         | Incorrect. The current collector reads Kubernetes resources before serializing the primary error; failed collection can reduce it to `unavailable`. Preserve safe primary error/step evidence first.          |
+| A green short recovery case explains the long main journey               | Incorrect. It may omit persistent data and traffic history. State those differences, test a supported hypothesis, and never label an unexplained pass a root-cause repair.                                    |
+| Verified idle means exactly one observed worker                          | Incorrect. Use the existing settled profile, health, ownership and cleanup contract. A sampled replica count alone neither proves nor disproves idle.                                                         |
+| The installed packet operator can perform a combined staging/deploy run  | Incorrect. It requires `deployProduction=false`. Use staging qualification/publication followed by the existing protected production-only continuation.                                                       |
 
 Keep the existing operator, evidence formats and release gates. No additional
 full pilot, generic retry registry, new approval service, global timeout system
 or standalone browser campaign is needed for this probe repair.
 
+### Adjacent boundary audit, December 7
+
+The confirmed setup defect suggested checking partial ownership transfers,
+failure reporting, and options lost between callers and native adapters.
+Three small local probes against `5856fa547` reproduced additional gaps;
+they used an in-memory Kubernetes API and bounded local Node children, with
+no cluster or cloud access. The four existing focused test files still passed
+all 40 cases. These findings identify missing coverage and required tightening;
+none establishes the original main recovery failure's cause.
+
+| Boundary checked                                | Confirmed finding                                                                                                                                                                                                                                                              | Required work in phase 4                                                                                                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Registry acquisition → failure settlement       | `createCiRetainedRegistry` assigns `gate.state` only after acquisition finishes. An injected final registry-checkpoint failure left the application owned by the new registry while the gate still referenced its predecessor.                                                 | Retain the pending registry identity for diagnostics/settlement, distinguish pending from proven acquisition, and test partial/uncertain acknowledgement without replay.                |
+| Failed work or cleanup → public failure receipt | Focused failure output is written only when work fails, before cleanup. A cleanup-only failure produces no `focused-failure.json`; an ordinary failure receipt omits the frozen input binding and final cleanup outcome. The frozen experiment is not in the upload allowlist. | Produce one bounded final failure receipt for either failure, carrying safe input identity and separate work/settlement status. Preserve the original error and always attempt cleanup. |
+| Metadata reader → Kind command transport        | `kindApi.exec` drops `maxOutputBytes`, and `runManagedGateCommand` does not implement it. A 128-byte requested cap accepted 129 bytes in both probes. The hosted native exec implementation already enforces its output cap.                                                   | Enforce the supplied cap while streaming in the existing command helper and forward it through Kind. Test overflow and normal results without publishing captured content.              |
+| Readiness deadline → child-command lifetime     | Retained polling callbacks can ignore their remaining budget. A real local child ran to completion before a 20-ms poll rejected at about 259 ms. Outer scenario limits still apply, and the late result is rejected, but the local wait does not bound that child.             | Propagate the original remaining deadline to the touched retained reads/execs, settle cancelled child processes, and preserve the independent cleanup reserve.                          |
+
+The local reproducer is retained at
+`.data/ci-scheduler-repair/adjacent-plan-audit/probe.mjs`. It is diagnostic
+evidence that asserts the current bad behavior, not a passing repair test or
+a substitute for committed regressions and real Kind acceptance.
+Tests already cover foreign/changed ownership rejection, lost namespace/lock
+responses without replay, expired approval and residual-resource blocking.
+Keep those mechanisms. The maintenance engine already drains writers before
+its final data check, and finalized namespace absence accounts for namespaced
+children; neither requires another cleanup framework or a blanket resource
+inventory rewrite for this repair.
+
 ## Ordered implementation plan
 
 ### 1. Finish the bounded probe repair with cheap regressions
+
+**Status: complete.** Retain the following contract; do not repeat this work
+unless a subsequent change affects it.
 
 Owners: [verify-ha-scheduling.mjs](../../deploy/studio-server/scripts/verify-ha-scheduling.mjs),
 one small `lib/ha-scheduling-fixture.mjs` helper and
@@ -239,6 +339,9 @@ and new tests are selected by the normal source gate.
 
 ### 2. Close the shared-fixture review without expanding the repair
 
+**Status: complete.** The scheduler assumption was isolated without changing
+production scheduling or cluster capacity.
+
 The actual references identify these consumers and roles:
 
 | Consumer                                                                                                                             | Review boundary                                                                                                                      |
@@ -267,6 +370,9 @@ main run must still prove its own execution path.
 no unexplained shared-fixture assumption remains in the proposed diff.
 
 ### 3. Validate, publish the source branch, then run one focused diagnostic
+
+**Status: complete for the scheduler repair.** This is not the outstanding
+post-idle recovery diagnostic described in phase 4.
 
 Run the focused test file during development. For the final code diff, run the
 existing rollout source gate and pinned native-provider gate:
@@ -315,11 +421,143 @@ do not justify repeating this cluster experiment.
 
 ### 4. Deliver through develop/main and obtain the authoritative CI result
 
-After the focused exit, deliver the reviewed commits through develop and main
-using current remote refs and the normal repository process. Require the
-applicable develop checks; desktop-only failures retain their authorized
-non-blocking status. Do not trigger an extra full manual pilot or re-open the
-already diagnosed browser experiment to prepare this merge.
+**Status: incomplete.** The scheduler repair passed develop, but the complete
+main release path has not passed. Keep the two failures and their verified
+receipts distinct; the [failure analysis](ci-retained-recovery-boundary-plan.md)
+owns that evidence. Follow these four gates in order. Gates 1–2 are implemented
+locally; final validation is still required before gate 3's focused CI run.
+
+1. **Correct the setup and make its failure evidence dependable.** In
+   `ci-retained-focused.mjs`, replace the capacity-only preparation with the
+   existing `prepareCiIdleTransition` sequence from `lib/ci-retained-idle.mjs`.
+   That sequence acquires the real backend budget, writes its UID/version
+   guards through Helm, then releases the budget. Do not add a second
+   preparation path, fabricate guards, weaken `restoredBackendBudgetGuard`,
+   skip idle verification or add capacity.
+
+   Add a local regression through the callable setup actually used by the
+   entrypoint, using the existing budget/profile helpers. The old
+   capacity-only setup must fail; the corrected producer-to-idle transition
+   must preserve the actual PDB UID, mutually exclusive held/restored versions,
+   restored normal budget and verified idle receipt. Retain rejection of
+   missing/conflicting guards and replacement UIDs. Check that a setup failure
+   prevents recovery work and still enters the existing cleanup path. Do not
+   duplicate the entrypoint as a test-only implementation.
+
+   Close the partial-acquisition gap in `createCiRetainedRegistry`: retain the
+   new registry/operation identity once it exists, even if the application
+   owner write or final registry checkpoint fails. Cleanup must first
+   distinguish an unacquired, acquired or uncertain owner from that identity;
+   it must not use the previous registry as proof that the new attempt is
+   settled. Extend the actual registry fixture with failures before and after
+   owner acknowledgement and at the final checkpoint. Preserve the failed-CAS
+   fence and use the existing acquisition reconciliation; never replay an
+   uncertain CREATE/PUT or manufacture a successful settlement.
+
+   Keep the safe recovery-step/reader diagnostics in `5856fa547`. Serialize the
+   allowlisted primary error and recovery step before optional resource/event
+   collection, so a failed diagnostic read cannot erase them. Extend the
+   existing failure receipt with bounded completed-phase/traffic counts and,
+   where available, the failing reader's table/count/ownership category.
+   The current main code assembles a partial report before recovery but drops
+   it on failure. Preserve only a reviewed summary, never the full report,
+   arbitrary errors, row values, credentials or response bodies. Test failed
+   collection, redaction and `qualificationPassed=false`; writing partial
+   evidence must not create a successful lifecycle certificate. Keep the
+   original command, actor and cleanup limits.
+
+   Finalize the focused failure receipt after the cleanup attempt, including
+   cleanup-only failure. Retain a safe primary error snapshot before cleanup,
+   then add a separate cleanup outcome/error, `input.evidence`, available
+   toolchain/cluster identities and explicit non-release status. Cover work
+   failure, cleanup-only failure, both failures, and failed receipt writing.
+   A failed diagnostic or artifact write cannot skip cleanup or replace the
+   original cause. Reuse `focused-failure.json`; do not upload the private
+   experiment, credentials or full captured command output.
+
+   Tighten only the touched retained command boundaries. `kindApi.exec` must
+   forward the requested output limit and cancellation signal; the existing
+   native command helper must validate and enforce that limit while bytes
+   arrive, including stderr, then confirm owned-child closure on overflow.
+   Checking length only after buffering is insufficient. Propagate the
+   original polling deadline to retained readiness and budget-observation
+   calls so a late or stuck read cannot consume a fresh full command window.
+   Add a real short-lived child regression for overflow, a stalled read,
+   late success and parent cancellation, alongside normal bounded success.
+   Preserve the separate settlement scope, all outer deadlines and the
+   distinction between a cancelled client and an unknown remote write.
+   Reuse the existing signal/command ownership machinery; do not introduce a
+   global supervisor, blanket timeout changes or an automatic retry policy.
+
+2. **Admit and freeze an equivalent diagnostic input before allocating Kind.**
+   Use candidate artifact `16005156693` from `47690757152/1`, source
+   `2b28b2165f5502ac13954be0e4f072a5bdc3be35`, with its recorded archive digest
+   and immutable image/chart identities. Historical build `47545042375/1`
+   can inform local setup work, but its differing web assets make it
+   insufficient for attributing the original metadata/recovery failure.
+
+   The existing application reader rejects a failed build. Add only an
+   explicit recovery-diagnostic reader mode in the existing focused workflow
+   and `scripts/ci/verify-retained-prerequisite.mjs`, reusing the bounded
+   authenticated artifact reader and `prepare-focused-retained.mjs` freeze.
+   Before accepting this candidate, verify repository/main/workflow,
+   completed run/attempt/source, the complete successful image-build,
+   security-scan and candidate-manifest producer job inventory, candidate artifact
+   binding/digest, current chart compatibility and availability of every
+   immutable image. Reject partial job inventories or changed inputs.
+   Bind `releaseEligible=false`; test that this mode cannot satisfy full
+   pilot/browser prerequisites, publication or production selection. Leave
+   the normal successful-build reader strict. This adds neither a new
+   workflow nor a way to approve the failed build as a release.
+
+   Freeze the exact tooling SHA and retain `focused_case=recovery`, real
+   PostgreSQL/MinIO, the existing four-node configuration, pinned tools,
+   15-minute scenario deadline and outer cleanup reserves. The stage order is
+   guarded preparation → fixture use → accepted-work settlement → fixture
+   cleanup → verified idle → new recovery owner → interrupted recovery.
+   Record each stage before crossing it. Use the existing idle contract,
+   rather than inventing an exact observed replica-count requirement. Review
+   residual metadata after fixture deletion, including predecessor assets and
+   revisions, and state how the short prime differs from main's longer
+   traffic history. Run the affected regressions,
+   existing source/native gates and workflow-policy/documentation checks
+   before dispatch; retain meaningful prior results for unchanged code.
+
+3. **Run one bounded focused recovery experiment and act on its first failure.**
+   Reconcile its original dispatch identity if the response is uncertain.
+   Read the frozen input, result/failure, accepted-work settlement and exact
+   four-node removal receipts independently. A job name or green aggregate
+   does not replace those checks. The main actor's whole-run deadline had
+   time left; its generic `deadline` label does not establish timeout cause.
+
+   | Observed outcome                                                                          | Required next action                                                                                                                                                                                                                                                                          |
+   | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Setup/idle fails before recovery                                                          | Repair and locally regress that demonstrated setup boundary. Do not call it a reproduction of main.                                                                                                                                                                                           |
+   | The recovery failure is identified                                                        | Reproduce the specific condition with the real dependency where it matters, add a failing regression, fix only that defect, then require the affected focused case and both cleanup layers to pass.                                                                                           |
+   | Focused recovery passes but differs in a material input or data history                   | Resolve or explicitly bound that difference with a targeted check; the pass does not explain main. No identical full retry.                                                                                                                                                                   |
+   | Focused recovery passes and only the connected journey can expose the remaining condition | Record the unresolved original cause, the concrete history/ordering question and the new bounded evidence that will answer it. After the local/focused gates pass, use the required main qualification in gate 4 as the one instrumented connected observation, not an additional full pilot. |
+
+   A passing non-reproduction is not a root-cause fix. The final row avoids an
+   impossible demand to prove a connected-only condition in a shorter fixture;
+   it is permitted only with an explained coverage limit and useful new
+   observations, never merely because the last error was unexplained.
+   Preserve ownership/provenance rejection, original accepted executions,
+   request/recording requirements and the single-DELETE recovery assertion.
+   Do not ignore residual rows, replay work, shorten observation or increase
+   timeouts to obtain a pass.
+
+4. **Deliver the reviewed final source and obtain one authoritative main result.**
+   Record separately the confirmed setup repair, any demonstrated main-root
+   repair and any remaining uncertainty. Review the whole diff and relevant
+   recurrence notes, then deliver through develop/main after applicable
+   exact-source gates pass. Verify the resulting main tree and source-bound
+   images/chart/actor. A substantive merge change must pass the affected
+   gates; an identical tree needs no invented reimplementation check.
+   Desktop-only failures retain their existing non-blocking status. Do not
+   repeat the unchanged scheduler diagnostic or add a separate full
+   pilot/browser campaign. Any new main failure stops advancement and returns
+   to its first failed boundary; a second unexplained full attempt is not
+   authorized by this plan.
 
 Before selecting the main build's predecessor, make the bounded read-only
 comparison of installed production identity with the published manifest head.
@@ -328,15 +566,17 @@ keep publication freshness and installed lineage distinct. If that comparison
 cannot establish a supported pair, resolve it before an expensive qualification.
 This read is not permission to alter production or reset staging.
 
-Inspect the final diff and automatic runs. The planned scheduler/helper/test/doc
-changes do not themselves select Build Images under its current path filter.
+Inspect the final diff and automatic runs. Check the final changed paths
+against the current Build Images filter; do not assume that a tooling,
+diagnostic or documentation push schedules it.
 When no suitable exact-main run exists, dispatch one normal main Build Images
 run. Freeze its actual source/run/attempt, predecessor chart/images and actor
 publication. Do not start another run while an admitted one is active merely
 because observation is slow or the dispatch reply was uncertain.
 
-Failed build `47679388851` is not an application selection. The existing
-successful-build reader remains authoritative. Allow validated component/cache
+Failed builds `47679388851` and `47690757152` are not release selections.
+The scoped diagnostic use above does not change that. The existing
+successful-build reader remains authoritative for qualification/publication. Allow validated component/cache
 reuse; do not retag failed artifacts, copy certificates, or relabel the focused
 diagnostic as an application/actor proof.
 
@@ -348,6 +588,9 @@ recordings, playback/statistics, clean idle, reuse and interrupted recovery.
 This is CI qualification; hosted staging and production remain separate gates.
 
 ### 5. Establish staging disposition and perform only required recovery
+
+**Status: pending; do not advance until phase 4 passes.** Refresh earlier
+read-only staging observations before relying on them for recovery.
 
 After CI qualification, inspect live staging, its original operation/lock,
 accepted-work settlement and data provenance. Recheck the installed production
@@ -371,20 +614,39 @@ ownership, write, physical resource or lock blocks the next start.
 
 ### 6. Qualify staging once and deploy the same release through protected preflight
 
-Prepare and validate the existing release packet for the successful main build
-within its actual start/cost window. Explicitly set the normal Release Rivet
-inputs; `deploy_production` defaults to true. A staged handoff may use
-`deploy_production=false` with `qualification_only=false` to qualify and publish
-once, then reuse that publication for production. `qualification_only=true`
-does not publish a deployable release and would require another qualification.
-Choose the existing authorized route once, without adding a rehearsal.
+**Status: pending; require phases 4 and 5.** No hosted qualification or
+production deployment has begun for this repair.
 
-Require hosted qualification and verified clean idle, completed evidence
-publication and lock/actor closure. The protected deployment path already owns
-production preflight. Use it before mutation; a separate preflight-only run is
-needed only if the operator explicitly selects that existing review step.
-Any production-only continuation must select the exact qualified publication,
-preserving its image/chart identity without rebuilding or rerunning staging.
+Use the existing two-stage route supported by the packet operator:
+
+1. Prepare the release packet for the successful main build and exact tooling
+   source. Refresh the installed reader/adoption against that source and
+   validate its live read-only admission; old adoption, approval and capacity
+   snapshots are not current authority. Complete packet review before
+   requesting the required build-specific start/cost approval. Run the
+   packet-backed operator with `deployProduction=false`; its workflow dispatch
+   uses `deploy_production=false` and the normal `qualification_only=false`.
+   This qualifies and publishes once. `qualification_only=true` would omit
+   publication and require another qualification, so it is not this route.
+2. Require the original hosted responses/recordings, verified clean idle,
+   successful publication, accepted-work settlement and lock/actor closure.
+   Independently verify the exact qualified manifest and original operation
+   receipt. Then use the existing Release Rivet production-only continuation
+   on main with `qualified_publication_run_id=<that successful publication>`,
+   `deploy_production=true`, `qualification_only=false` and
+   `production_preflight_only=false`. Leave `build_run_id`, `tooling_run_id`,
+   `approved_release_digest`, `sizing_requests` and recovered-operation inputs
+   empty for this normal path. `prepare-qualified-deployment.mjs` resolves the
+   publication and checks out its exact qualified source; do not replace that
+   identity with the latest main source or rebuild images.
+
+The continuation uses the protected `rivet-production` environment and its
+existing live production preflight before mutation. A failed preflight stops
+deployment; it does not trigger another staging run or a baseline rewrite.
+Use a separate preflight-only run only if an explicit operator review calls
+for it. Preserve the required production approval. Staging approval is not
+production approval, and the installed staging operator cannot dispatch a
+combined production rollout.
 
 Retain the separation between a caller surviving the update and the existing
 five-minute request-limit proof. The continuity fixture needs startup/admission

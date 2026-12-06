@@ -13,7 +13,12 @@ still require the exact published actor and their separate validation artifact.
 
 Set `focused_case` to `idle` or `recovery` in that existing manual workflow to
 exercise either tail of the lifecycle independently. Supply the immutable
-successful main build and exact tooling SHA. These source diagnostics use the
+successful main build and exact tooling SHA for `idle`. Recovery diagnostics
+also admit a candidate from a completed failed main build only after checking
+the full successful source/image/scan/smoke job inventory and the authenticated
+candidate artifact. That recovery-only source identity is frozen with
+`releaseEligible=false`; full/browser prerequisites and release publication
+still require a successful build. These source diagnostics use the
 existing provider and maintenance engine, pinned native tools and owned Kind
 resources, with no actor build, browser journey or application upgrade. They
 emit protocol-zero diagnostic reports only. The host-only loopback admission
@@ -21,6 +26,14 @@ still verifies TLS CA, cluster UID and all four node UIDs; normal actor admissio
 keeps its internal-address requirement. A missing settlement receipt prevents
 automatic cluster cleanup. Both checks retain the existing shared job clock,
 cleanup reserve and ownership/non-replay guards.
+
+The recovery prime establishes the real backend PDB/Helm guard, uses and
+settles its fixture, then verifies idle before starting the recovery owner.
+Failures preserve that milestone and the original input binding, primary
+error and independent cleanup outcome. Pending acquisition is reconciled
+under its own registry, and command output/readiness limits reach the native
+client without consuming cleanup reserves. These local regression checks do
+not replace the real focused run or the published-actor main qualification.
 
 On December 6, independent idle run `47662847416` and recovery run
 `47662849654` passed for tooling `2fa5d01e8`, using frozen application build

@@ -12,6 +12,7 @@ import {
   createCiBrowserResume,
   createCiRetainedUpgrade,
   kindApi,
+  settleCiRetainedAcceptedWork,
 } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
@@ -26,6 +27,88 @@ import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { managedGateSignal } from './lib/managed-gate-command.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('the Kind exec transport forwards its output bound and cancellation to the owned command', async () => {
+  const signal = new AbortController().signal;
+  let received;
+  const api = kindApi({
+    binding: {
+      cluster: 'rivet-managed-release',
+      context: 'kind-rivet-managed-release',
+      namespace: 'rivet-staging-ci-test',
+    },
+    config: { release: 'rivet' },
+    kube: async (_args, options) => {
+      received = options;
+      return { stdout: 'bounded' };
+    },
+  });
+  assert.equal(
+    await api.exec('/api/v1/namespaces/rivet-staging-ci-test/pods/backend/exec', ['node', '-e', '0'], {
+      container: 'backend',
+      maxOutputBytes: 128,
+      signal,
+    }),
+    'bounded',
+  );
+  assert.equal(received.maxOutputBytes, 128);
+  assert.equal(received.signal, signal);
+});
+
+test('failed registry acquisition retains the attempted owner instead of the previous registry', async () => {
+  const { candidate } = stagingReleasePair();
+  for (const point of ['before-owner', 'after-owner', 'final-checkpoint']) {
+    const objects = new Map();
+    const prior = { previous: true };
+    const failure = Error(`injected ${point}`);
+    let sequence = 0;
+    const gate = {
+      binding: { namespace: 'rivet-staging-ci-abcdef123456', controlNamespace: 'control', clusterUid: 'cluster' },
+      config: { release: 'rivet' },
+      state: prior,
+      api: {
+        async json(method, resource, object) {
+          if (method === 'GET') return structuredClone(objects.get(resource) ?? null);
+          if (method === 'POST') {
+            const app = object.metadata.name === gate.binding.namespace;
+            if (app && point === 'before-owner') throw failure;
+            const value = structuredClone({
+              ...object,
+              metadata: { ...object.metadata, uid: `uid-${++sequence}`, resourceVersion: '1' },
+            });
+            objects.set(`${resource}/${object.metadata.name}`, value);
+            if (app && point === 'after-owner') throw failure;
+            return structuredClone(value);
+          }
+          assert.equal(method, 'PUT');
+          if (point === 'final-checkpoint' && JSON.parse(object.data.record).retainedApplication) throw failure;
+          const value = structuredClone(object);
+          value.metadata.resourceVersion = String(Number(value.metadata.resourceVersion) + 1);
+          objects.set(resource, value);
+          return structuredClone(value);
+        },
+      },
+    };
+    await assert.rejects(createCiRetainedRegistry(gate, candidate, candidate, 'pending'), (error) => error === failure);
+    assert.notEqual(gate.state, prior);
+    assert.equal(gate.state.operation.operationId.endsWith('-pending'), true);
+    assert.equal(gate.operation, gate.state.operation);
+    assert.equal((await gate.state.read()).record.acceptedWorkSettled, undefined);
+    const writes = objects.size;
+    if (point === 'final-checkpoint') {
+      await assert.rejects(
+        gate.state.change(() => {}),
+        (error) => error === failure,
+      );
+      await assert.rejects(settleCiRetainedAcceptedWork(gate), (error) => error === failure);
+      assert.equal(gate.state.acquisitionPending, true);
+    } else {
+      await settleCiRetainedAcceptedWork(gate);
+      assert.equal(gate.state.acquisitionPending, false);
+    }
+    assert.equal(objects.size, writes, 'A failed acquisition never retries the owner write');
+  }
+});
 
 test('shared upgrade settlement closes every producer even when one close fails synchronously', async () => {
   const upgrade = createCiRetainedUpgrade({}, {}, {});
@@ -281,6 +364,14 @@ test('serialized metadata errors report a safe reader location rather than a tim
         reader: 'backend',
         name: 'AssertionError',
         site: { line: 101, column: 9, privateValue },
+        context: {
+          stage: 'action-ownership',
+          table: 'web_app_action_runs',
+          rows: 2,
+          totalRows: 9,
+          objects: 0,
+          privateValue,
+        },
       }),
   );
   const report = ciRetainedDiagnostic(error, { items: [] }, { items: [] }, undefined, 'read-baseline');
@@ -289,9 +380,27 @@ test('serialized metadata errors report a safe reader location rather than a tim
     reader: 'backend',
     name: 'AssertionError',
     site: { line: 101, column: 9 },
+    context: { stage: 'action-ownership', table: 'web_app_action_runs', rows: 2, totalRows: 9, objects: 0 },
   });
   assert.equal(report.recoveryStep, 'read-baseline');
   assert.ok(!JSON.stringify(report).includes(privateValue));
+});
+
+test('failed optional diagnostic reads retain the original safe error and recovery boundary', async () => {
+  const failure = Object.assign(Error('private-output'), { code: 'RIVET_COMMAND_OUTPUT_LIMIT' });
+  const gate = {
+    config: { release: 'rivet' },
+    retainedRecoveryStep: 'read-baseline',
+    kube: async () => {
+      gate.retainedRecoveryStep = 'later-state';
+      throw Error('private-read-error');
+    },
+  };
+  const report = await collectCiRetainedDiagnostic(gate, failure);
+  assert.equal(report.unavailable, true);
+  assert.equal(report.recoveryStep, 'read-baseline');
+  assert.equal(report.error.category, 'output-limit');
+  assert.ok(!JSON.stringify(report).includes('private'));
 });
 
 test('the real compact registry reuses its verified idle predecessor without inventing GCP access receipts', async () => {
@@ -517,18 +626,17 @@ test('a failed install preserves bounded actionable state without credentials or
   );
   assert.deepEqual(collected, report);
   assert.ok(calls.every((args) => args[0] === 'get' && args.includes('--request-timeout=10s')));
-  assert.deepEqual(
-    await collectCiRetainedDiagnostic(
-      {
-        config: { release: 'rivet' },
-        kube: async () => {
-          throw Error(privateValue);
-        },
+  const unavailable = await collectCiRetainedDiagnostic(
+    {
+      config: { release: 'rivet' },
+      kube: async () => {
+        throw Error(privateValue);
       },
-      error,
-    ),
-    { unavailable: true },
+    },
+    error,
   );
+  assert.equal(unavailable.unavailable, true);
+  assert.deepEqual(unavailable.error, report.error);
 });
 
 test('compact disposable fixture renders the real retained policy and tools without a GKE target', async () => {

@@ -11,6 +11,7 @@ export function runManagedGateCommand(
     killAfterMs?: number;
     settleTree?: boolean;
     retainOnFailure?: boolean;
+    maxOutputBytes?: number;
   },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 export function withManagedGateSignal<T>(signal: AbortSignal, action: () => Promise<T>): Promise<T>;

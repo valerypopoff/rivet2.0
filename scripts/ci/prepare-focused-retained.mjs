@@ -25,9 +25,10 @@ export async function prepareFocusedRetained(
   if (mode === 'freeze') {
     assert.ok(focusedScenarios.includes(scenario));
     const manifest = await read(file);
+    const recoveryInput = scenario === 'recovery' ? await read(`${file}.recovery.json`) : undefined;
     const previous = scenario === 'browser' ? await read(env.PREVIOUS_RELEASE_MANIFEST) : undefined;
     assertReleaseManifestMatchesCurrentChart(manifest, process.cwd(), { requirePromoted: false });
-    const evidence = focusedInputBinding({ manifest, previous, scenario }, env);
+    const evidence = focusedInputBinding({ manifest, previous, scenario, recoveryInput }, env);
     await fs.mkdir(output); // Never inherit a previous experiment or passing report.
     const predecessorChart = previous
       ? await packageChart({ rootDir: process.cwd(), artifactsDir: output, manifest: previous })
@@ -42,7 +43,7 @@ export async function prepareFocusedRetained(
       await command('docker', ['manifest', 'inspect', image], { capture: true, signal: AbortSignal.timeout(30000) });
     await fs.writeFile(
       path.join(output, 'experiment.json'),
-      JSON.stringify({ manifest, previous, predecessorChart, evidence }),
+      JSON.stringify({ manifest, previous, predecessorChart, evidence, recoveryInput }),
       { flag: 'wx', mode: 0o600 },
     );
     return;
@@ -56,9 +57,10 @@ export async function prepareFocusedRetained(
   if (mode === 'prepare') {
     const experiment = await read(path.join(output, 'experiment.json'));
     const manifest = await read(file);
+    const recoveryInput = scenario === 'recovery' ? await read(`${file}.recovery.json`) : undefined;
     assert.deepEqual(
       experiment.evidence,
-      focusedInputBinding({ ...experiment, manifest, scenario }, env),
+      focusedInputBinding({ ...experiment, manifest, scenario, recoveryInput }, env),
       'Frozen diagnostic inputs changed',
     );
     const cfg = parse(await fs.readFile(cluster.kubeconfig, 'utf8'));
