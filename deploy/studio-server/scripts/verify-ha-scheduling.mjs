@@ -83,15 +83,21 @@ const setTaints = (node, taints) => {
 const pod = (name, spec = {}) => ({ apiVersion: 'v1', kind: 'Pod', metadata: {
   name, namespace, labels: { ...podLabels, 'pod-template-hash': name.startsWith('seed') ? 'old' : 'new' },
 }, spec: { terminationGracePeriodSeconds: 0,
+  // The real Kind workers now also have zones. Keep this synthetic scheduler
+  // experiment on its owned Nodes, including topology-spread eligibility.
   containers: [{ name: 'fixture', image: 'registry.k8s.io/pause:3.10' }],
   topologySpreadConstraints: structuredClone(placement.topologySpreadConstraints),
-  affinity: structuredClone(placement.affinity), ...spec } });
+  affinity: structuredClone(placement.affinity), ...spec, nodeSelector: labels } });
 const observe = async (name, expectedNode, message) => {
   const deadline = Date.now() + 20_000;
   let current;
   do {
     current = read(['-n', namespace, 'get', 'pod', name, '-o', 'json']);
     const condition = current.status?.conditions?.find(c => c.type === 'PodScheduled');
+    if (current.spec.nodeName && current.spec.nodeName !== expectedNode) {
+      report.failedPlacement = { name, expectedNode: expectedNode ?? null, actualNode: current.spec.nodeName };
+      throw Error(`${name}: assigned to unexpected node ${current.spec.nodeName}; expected ${expectedNode ?? 'Pending'}`);
+    }
     if (expectedNode ? current.spec.nodeName === expectedNode :
       !current.spec.nodeName && condition?.status === 'False' && /topology spread/i.test(condition.message)) {
       report.cases.push({ name, node: current.spec.nodeName ?? null, reason: condition?.reason ?? 'Scheduled', message });

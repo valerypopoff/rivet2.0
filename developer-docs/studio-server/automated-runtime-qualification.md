@@ -1667,6 +1667,17 @@ preflight; staging cannot prove that production stayed unchanged while it ran.
 
 ## Hosted CI installation
 
+For a scheduler-fixture repair, the existing budget-pilot workflow offers
+`focused_case=scheduling` with an exact `tooling_sha` and empty application-build
+input. After source/native checks pass, it creates the same zoned four-node Kind
+fixture, runs all six real scheduler placement cases and removes the cluster.
+The job remains capped at ten minutes and the probe at two. Only the scheduling
+and fixture-cleanup JSON files are uploaded; this is not release qualification.
+It may run from the selected branch. The original full budget lane stays
+main-only, and the full release/actor/browser admission contracts are unchanged.
+Synthetic scheduling Pods select their owned Nodes explicitly, so real zoned
+Kind workers cannot contaminate topology-spread counts or receive these Pods.
+
 Before a full **manual** retained pilot or standalone tooling publication,
 run the budget-pilot workflow with `focused_case=browser`, the exact tooling
 SHA and a successful immutable application build ID. It uses the selected

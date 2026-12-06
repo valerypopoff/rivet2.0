@@ -375,6 +375,32 @@ client build, session regressions, file-tree and documentation checks passed.
 These are implementation gates, not the still-pending packaged Linux release
 proof, staging qualification or production deployment.
 
+### Scheduling-fixture isolation before another qualification
+
+Main build `47679388851` at `2c057ace3` passed ordinary verification, image
+builds/scans and candidate smoke. Its upgrade job failed before application
+qualification in `verify-ha-scheduling.mjs`: `honor-surge` became Scheduled and
+Ready instead of selecting the intended synthetic Node. The shared Kind fixture
+now labels its real workers with zones too. The probe had no Node selector, so
+those real workers were eligible for the supposedly synthetic experiment.
+
+Fixture Pods now select the unique owner label of the synthetic Nodes. The
+production chart, taint policy, spread rules and resource sizes are unchanged.
+An immutable assignment to the wrong Node fails immediately and records both
+expected and observed names. The six actual scheduler cases remain mandatory.
+The failed job removed its browser and all four owned Kind containers; its
+failure is not qualification evidence and production/staging were untouched.
+
+The existing budget-pilot workflow now has a `scheduling` diagnostic choice.
+It requires successful source/native checks, uses the same four-node zoned Kind
+configuration and pinned tools, and runs just the scheduler regression. It has
+the existing ten-minute job limit, a two-minute probe cutoff, always-run cluster
+cleanup and a two-file public evidence allowlist. It accepts an exact branch SHA
+for this read-only diagnostic; the original full budget lane stays main-only.
+It has no application selection, actor/image build or release authority.
+Cancelled or failed prerequisites cannot start it. Verify this focused case
+before another full qualification; do not rerun the failed release unchanged.
+
 ### Focused development before another full attempt
 
 Full qualification remains stopped pending the browser investigation and
