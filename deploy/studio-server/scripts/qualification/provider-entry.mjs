@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { ReusableProviderGate, root, until } from './provider-gate.mjs';
 import { FixtureJournal } from './fixture-journal.mjs';
+import { captureStagingDataProvenance } from '../lib/staging-data-provenance.mjs';
 import { runProviderAutoscaling } from './provider-autoscaling.mjs';
 import { runProviderProxyHpa, processStartTicks } from './provider-proxy-hpa.mjs';
 import { createKubernetesTransport } from '../lib/execution-autoscaler-kubernetes.mjs';
@@ -97,6 +98,7 @@ export async function executeProviderPhase({
     const inventory = await step('settlement', () =>
       state.application ? settleRetainedStaging(state, actor, wait) : settleStaging(state, cloud, actor, wait),
     );
+    if (state.application) await captureStagingDataProvenance(state, privateDirectory, 'settled');
     return bind({ writersStopped: true, acceptedWorkSettled: true, inventoryComplete: true, inventory });
   }
   if (phase === 'cleanup') {
@@ -185,6 +187,7 @@ export async function executeProviderPhase({
     // including when OAuth settings survived a retained run. A lost response is
     // retained as an uncertain phase, not retried.
     const seed = await step('persistence', () => gate.exercisePersistence(gate.config.baseUrl));
+    if (state.application) await captureStagingDataProvenance(state, privateDirectory, 'baseline');
     await gate.artifact('ha-persisted-state.json', JSON.stringify(seed));
     const { object } = await state.read();
     result = {

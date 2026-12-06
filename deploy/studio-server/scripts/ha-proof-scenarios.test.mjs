@@ -615,7 +615,9 @@ test('Kind cleanup is bound to exact recorded containers and never deletes unkno
   let ids = [];
   const removed = [];
   const command = async (bin, args) => {
+    if (bin === 'docker' && args[0] === 'info') return { stdout: 'linux 2' };
     if (bin === 'kind') {
+      assert.match(args[args.indexOf('--image') + 1], /^kindest\/node:v1\.36\.4@sha256:[a-f0-9]{64}$/);
       ids = ['a', 'b', 'c', 'd'];
       return { stdout: '' };
     }
@@ -632,6 +634,18 @@ test('Kind cleanup is bound to exact recorded containers and never deletes unkno
     return { stdout: '' };
   };
   const options = { receipt: path.join(dir, 'receipt.json'), kubeconfig: path.join(dir, 'kubeconfig'), owner, command };
+  await assert.rejects(
+    manageHaKindCluster('create', {
+      ...options,
+      command: async (bin, args) => {
+        assert.equal(bin, 'docker');
+        assert.equal(args[0], 'info');
+        return { stdout: 'linux 1' };
+      },
+    }),
+    /cgroup v2/,
+  );
+  assert.deepEqual(await fs.readdir(dir), [], 'Unsupported host must fail before writing creation intent');
   await manageHaKindCluster('create', options);
   await assert.rejects(
     manageHaKindCluster('cleanup', { ...options, owner: { ...owner, runAttempt: 2 } }),

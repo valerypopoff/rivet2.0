@@ -36,6 +36,7 @@ jobs:
       PW_TEST_CONNECT_EXPOSE_NETWORK: <loopback>
       IMAGE_NAMESPACE: ghcr.io/valerypopoff/rivet2.0-studio-server
       RIVET_HA_MODE: ${{ inputs.mode }}
+      RIVET_HA_RETAINED_PROOF: ${{ github.ref == 'refs/heads/main' && inputs.scenario == 'upgrade' }}
       RIVET_HA_PHASE: prepare
       RIVET_HA_DEFERRED: "false"
       RIVET_HA_CONTEXT: ${{ inputs.scenario == 'upgrade' && 'kind-rivet-managed-release' || inputs.scenario ==
@@ -50,6 +51,7 @@ jobs:
             *) echo 'Invalid HA scenario/mode'; exit 1 ;;
           esac
           echo "RIVET_HA_PREP_DEADLINE_MS=$(( $(date +%s%3N) + 600000 ))" >> "$GITHUB_ENV"
+          node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.GITHUB_ENV, `RIVET_HA_JOB_STARTED_MS=${Date.now()}\nRIVET_HA_JOB_MONOTONIC_MS=${process.hrtime.bigint()/1000000n}\n`)'
       - name: Check Out Repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
@@ -74,38 +76,19 @@ jobs:
       - name: Prepare browser runtime
         if: ${{ env.RIVET_HA_DEFERRED != 'true' && (inputs.scenario == 'upgrade') }}
         id: browser-runtime
+        env:
+          EXPECTED_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-ha-${{ inputs.scenario }}
         timeout-minutes: 4
         run: |
           node scripts/ci/pull-docker-image.mjs "$RIVET_CI_BROWSER_IMAGE"
-          container_id=$(docker create --pull=never --init --ipc=host --publish 127.0.0.1:3100:3100 \
-            --label "rivet.ci.browser=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ha-${{ inputs.scenario }}" \
-            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
-            --workdir /workspace --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
-            "$RIVET_CI_BROWSER_IMAGE" node .yarn/releases/yarn-4.17.1.cjs \
-            workspace @valerypopoff/rivet-studio-server-web exec playwright run-server \
-            --host 0.0.0.0 --port 3100)
-          [[ "$container_id" =~ ^[a-f0-9]{64}$ ]]
-          echo "container_id=$container_id" >> "$GITHUB_OUTPUT"
-          docker start "$container_id"
-          ready=false
-          for attempt in {1..30}; do
-            if docker logs "$container_id" 2>&1 | grep -Fq 'Listening on ws://0.0.0.0:3100/'; then
-              ready=true
-              break
-            fi
-            test "$(docker inspect --format '{{.State.Running}}' "$container_id")" = true
-            sleep 1
-          done
-          docker logs "$container_id"
-          test "$ready" = true
-          yarn node scripts/ci/verify-browser-environment.mjs
+          yarn node scripts/ci/verify-browser-environment.mjs start
       - name: Set Up Kubernetes Tools
         run: yarn studio-server:setup:k8s-tools
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
       - name: Install Kind
         run: |
           set -euo pipefail
-          go install sigs.k8s.io/kind@v0.27.0
+          go install sigs.k8s.io/kind@v0.33.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
       - name: Create Disposable Kind Cluster
@@ -128,6 +111,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RIVET_HA_PHASE: admission
         run: node scripts/ci/ha-candidate-admission.mjs wait
+      - name: Check retained budget through idle upgrade
+        id: idle-budget
+        if: ${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' }}
+        timeout-minutes: 2
+        env:
+          RIVET_HA_PHASE: candidate
+        run: |
+          set -euo pipefail
+          bash scripts/ci/install-native-provider-tools.sh
+          export RIVET_K8S_HELM_BIN="$RUNNER_TEMP/rivet-provider-tools/helm"
+          export RIVET_K8S_KUBECTL_BIN="$RUNNER_TEMP/rivet-provider-tools/kubectl"
+          yarn node deploy/studio-server/scripts/kind-retained-budget.mjs "$RIVET_HA_CONTEXT"
       - name: Log In to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
@@ -203,6 +198,34 @@ jobs:
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
         env:
           RIVET_HA_PHASE: candidate
+      - name: Download exact-run tooling publication
+        if: ${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' && github.ref == 'refs/heads/main' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: qualification-image-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/qualification-image-publication
+      - name: Prove compact retained lifecycle with the published actor
+        id: retained-lifecycle
+        if: ${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' && github.ref == 'refs/heads/main' }}
+        env:
+          RIVET_HA_PHASE: candidate
+          RIVET_CI_REGISTRY_USERNAME: ${{ github.actor }}
+          RIVET_CI_REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          digest="$(jq -er '.lineage.predecessor.manifestDigest' "$CANDIDATE_RELEASE_MANIFEST")"
+          node deploy/studio-server/scripts/release-manifest-oci.mjs pull \
+            --reference "${IMAGE_NAMESPACE}/release-manifest:manifest-${digest#sha256:}" \
+            --output artifacts/studio-server-release-manifest/compact-predecessor.json
+          yarn node scripts/ci/run-retained-lifecycle.mjs run \
+            artifacts/qualification-image-publication/publication.json "$CANDIDATE_RELEASE_MANIFEST" \
+            artifacts/studio-server-release-manifest/compact-predecessor.json
+      - name: Settle the compact proof actor
+        id: retained-settle
+        if: ${{ always() && steps.retained-lifecycle.outcome != 'skipped' && steps.retained-lifecycle.outcome != '' }}
+        timeout-minutes: 6
+        env:
+          RIVET_HA_PHASE: cleanup
+        run: yarn node scripts/ci/run-retained-lifecycle.mjs settle artifacts/qualification-image-publication/publication.json "$CANDIDATE_RELEASE_MANIFEST"
       - name: Run Managed Kubernetes Gate
         if: ${{ env.RIVET_HA_DEFERRED != 'true' && (inputs.scenario == 'lostAcknowledgement') }}
         env:
@@ -243,18 +266,6 @@ jobs:
           yarn node deploy/studio-server/scripts/kubernetes-ha-release-gate.mjs scenario "$RIVET_HA_SCENARIO"
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
         id: ha-test
-      - name: Check retained budget through idle upgrade
-        id: idle-budget
-        if: ${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' }}
-        timeout-minutes: 2
-        env:
-          RIVET_HA_PHASE: candidate
-        run: |
-          set -euo pipefail
-          bash scripts/ci/install-native-provider-tools.sh
-          export RIVET_K8S_HELM_BIN="$RUNNER_TEMP/rivet-provider-tools/helm"
-          export RIVET_K8S_KUBECTL_BIN="$RUNNER_TEMP/rivet-provider-tools/kubectl"
-          yarn node deploy/studio-server/scripts/kind-retained-budget.mjs "$RIVET_HA_CONTEXT"
       - name: Upload HA Scenario Observations
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
@@ -271,13 +282,7 @@ jobs:
           CONTAINER_ID: ${{ steps.browser-runtime.outputs.container_id }}
           EXPECTED_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-ha-${{ inputs.scenario }}
           RIVET_HA_PHASE: cleanup
-        run: >
-          [[ "$CONTAINER_ID" =~ ^[a-f0-9]{64}$ ]]
-
-          test "$(docker inspect --format '{{ index .Config.Labels "rivet.ci.browser" }}' "$CONTAINER_ID")" =
-          "$EXPECTED_OWNER"
-
-          docker rm -f "$CONTAINER_ID"
+        run: yarn node scripts/ci/verify-browser-environment.mjs stop
         timeout-minutes: 5
       - name: Delete Disposable Kind Cluster
         if: ${{ always() && steps.kind-cluster.outcome != 'skipped' }}
@@ -295,17 +300,36 @@ jobs:
             artifacts/kubernetes-ha-release-gate
             artifacts/ha-scheduling
             artifacts/ha-cluster-receipt.json
+            artifacts/ci-retained-lifecycle/results/ci-retained-lifecycle.json
+            artifacts/ci-retained-lifecycle/results/ci-retained-failure.json
+            artifacts/ci-retained-lifecycle/results/ci-retained-settlement.json
+            artifacts/ci-retained-lifecycle/actor.json
           if-no-files-found: warn
           retention-days: 14
         env:
           RIVET_HA_PHASE: cleanup
         timeout-minutes: 5
+      - name: Finalize compact lifecycle after physical cleanup
+        if: ${{ success() && env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' && github.ref == 'refs/heads/main' }}
+        env:
+          RIVET_HA_PHASE: cleanup
+        timeout-minutes: 1
+        run: yarn node scripts/ci/run-retained-lifecycle.mjs finalize artifacts/qualification-image-publication/publication.json "$CANDIDATE_RELEASE_MANIFEST"
+      - name: Retain tooling lifecycle validation
+        if: ${{ success() && env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        timeout-minutes: 1
+        with:
+          name: qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/ci-retained-lifecycle/validation.json
+          if-no-files-found: error
       - name: Report completed HA path
         id: result
         shell: bash
         env:
           HA_TEST_OUTCOME: ${{ steps.ha-test.outcome }}
           BUDGET_OUTCOME: ${{ steps.idle-budget.outcome }}
+          RETAINED_OUTCOME: ${{ steps.retained-lifecycle.outcome }}
         run: |-
           set -euo pipefail
           if [[ "$RIVET_HA_DEFERRED" == true ]]; then
@@ -314,6 +338,7 @@ jobs:
             echo 'outcome=deferred' >> "$GITHUB_OUTPUT"
           else
             test "$HA_TEST_OUTCOME" = success
+            if [[ "$GITHUB_REF:$RIVET_HA_SCENARIO" == refs/heads/main:upgrade ]]; then test "$RETAINED_OUTCOME" = success; fi
             if [[ "$RIVET_HA_SCENARIO" == upgrade ]]; then test "$BUDGET_OUTCOME" = success; fi
             echo 'outcome=proved' >> "$GITHUB_OUTPUT"
           fi

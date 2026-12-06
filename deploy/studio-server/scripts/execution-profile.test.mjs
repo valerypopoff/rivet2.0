@@ -4,7 +4,14 @@ import { executionProfile, applyExecutionProfile, assertExecutionProfile } from 
 import { transitionRetainedExecutionProfile } from './lib/retained-execution-profile.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { qualificationConfigurationDigest } from './lib/release-qualification-policy.mjs';
-import { autoscalerPolicy, autoscalerPolicyFromConfig } from './lib/execution-autoscaler.mjs';
+import {
+  autoscalerPolicy,
+  autoscalerPolicyDigest,
+  autoscalerPolicyFromConfig,
+  reconcileExecutionAutoscaling,
+} from './lib/execution-autoscaler.mjs';
+import { reserveRetainedPreparation } from './lib/retained-preparation-reservation.mjs';
+import { releaseOperationJournalName } from './lib/release-operation-journal.mjs';
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
 import {
   createStudioServerReleaseManifest,
@@ -74,7 +81,14 @@ test('qualification binds both production and staging profiles without changing 
   assert.notEqual(previous, digest(undefined, undefined, staging));
 });
 
-function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {}) {
+function fixture({
+  replicas = 3,
+  idleMinimum = replicas === 1 ? 1 : 2,
+  lostAck,
+  changed = false,
+  losePatch = 1,
+  journalFailure,
+} = {}) {
   let values = {
     images: { api: { repository: 'registry.test/api', digest: 'sha256:' + 'a'.repeat(64) } },
     release: { production: { manifestDigest: 'sha256:' + 'b'.repeat(64) } },
@@ -99,7 +113,7 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
     acceptedWorkSettled: true,
     testPhases: { prepare: { state: 'intent' } },
   };
-  if (replicas === 1) {
+  if (idleMinimum === 1) {
     values.ha.stagingSingleExecution = true;
     values.autoscaling.execution.minReplicas = 1;
   }
@@ -110,14 +124,38 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
     namespace: 'rivet-staging-persistent',
     release: 'rivet-qualification',
     workload: 'pool-b',
-    policy: { ...policy, minReplicas: 1 },
-    stagingSingleExecution: true,
+    policy: { ...policy, minReplicas: values.autoscaling.execution.minReplicas },
+    ...(idleMinimum === 1 ? { stagingSingleExecution: true } : {}),
     maxSurgeReplicas: 7,
     image: `${values.images.api.repository}@${values.images.api.digest}`,
     manifestDigest: values.release.production.manifestDigest,
   };
   delete config.policy.maxSurgeReplicas;
   const owners = {
+    configmap: {
+      apiVersion: 'v1',
+      kind: 'ConfigMap',
+      metadata: {
+        name: releaseOperationJournalName(config.release),
+        namespace: config.namespace,
+        uid: 'journal',
+        resourceVersion: '1',
+      },
+      data: {
+        record: JSON.stringify({
+          autoscalingProtocol: 1,
+          phase: 'complete',
+          release: config.release,
+          namespace: config.namespace,
+          manifestDigest: config.manifestDigest,
+          policyDigest: autoscalerPolicyDigest(autoscalerPolicyFromConfig(config)),
+          token: 'autoscaler',
+          runner: 'autoscaler',
+          leaseExpiresAt: 0,
+          lastSampleAt: Date.now(),
+        }),
+      },
+    },
     pdb: {
       apiVersion: 'policy/v1',
       kind: 'PodDisruptionBudget',
@@ -147,9 +185,12 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
     },
     statefulset: { metadata: { uid: 'pool-b', resourceVersion: '1' }, spec: { replicas } },
   };
+  const journalWrites = [];
+  const controllerWaits = [];
   const gate = {
-    config: { namespace: config.namespace, release: config.release },
+    config: { namespace: config.namespace, release: config.release, deploymentTimeoutSeconds: 180 },
     operation: {
+      operationId: 'prepare-operation',
       stagingExecutionProfile: staging,
       policy,
       candidate: {},
@@ -172,10 +213,30 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
         policy: autoscalerPolicyFromConfig(JSON.parse(owners.deployment.spec.template.spec.containers[0].env[0].value)),
       },
     }),
-    kube: async (args) => {
+    kube: async (args, options) => {
+      if (args[0] === 'rollout') {
+        assert.equal(args[2], 'deployment/autoscaler');
+        assert.match(args[3], /^--timeout=\d+s$/);
+        assert.equal(JSON.parse(owners.configmap.data.record).phase, 'preflight');
+        controllerWaits.push(args);
+        return {};
+      }
+      if (args[0] === 'replace') {
+        const target = JSON.parse(options.input);
+        assert.equal(target.metadata.uid, owners.configmap.metadata.uid);
+        assert.equal(target.metadata.resourceVersion, owners.configmap.metadata.resourceVersion);
+        journalWrites.push(target);
+        if (journalFailure !== `uncommitted-${journalWrites.length}`) {
+          target.metadata.resourceVersion = String(Number(target.metadata.resourceVersion) + 1);
+          owners.configmap = target;
+        }
+        if (journalFailure?.endsWith(`-${journalWrites.length}`)) throw Error('Journal acknowledgement lost');
+        return { stdout: JSON.stringify(target) };
+      }
       const object = owners[args[1]];
       if (args[0] === 'get') return { stdout: JSON.stringify(object) };
       assert.equal(args[0], 'patch');
+      assert.equal(JSON.parse(owners.configmap.data.record).phase, 'preflight');
       const patch = JSON.parse(args.at(-1));
       assert.equal(patch[0].value, object.metadata.uid);
       assert.equal(patch[1].value, object.metadata.resourceVersion);
@@ -195,10 +256,10 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
       if (lostAck !== 'uncommitted') values = structuredClone(target);
       if (lostAck) throw Error('Helm acknowledgement lost');
     },
-    waitRetainedExecutionProfile: async ({ idle, minimum, profile }) => {
+    waitRetainedExecutionProfile: async ({ idle, minimum, profile, exactMinimum }) => {
       assert.deepEqual(profile, staging);
-      assert.equal(minimum, idle ? 1 : 2);
-      if (idle) replicas = minimum;
+      assert.equal(minimum, idle ? values.autoscaling.execution.minReplicas : 2);
+      assert.equal(exactMinimum, undefined, 'Healthy surplus workers do not delay preparation');
     },
   };
   return {
@@ -207,6 +268,8 @@ function fixture({ replicas = 3, lostAck, changed = false, losePatch = 1 } = {})
     writes,
     patches,
     owners,
+    journalWrites,
+    controllerWaits,
     values: () => values,
     changeOwner: () => {
       changed = true;
@@ -323,6 +386,132 @@ test('preparation observes an uncertain worker increase without issuing a second
     } else await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: false }), /do not replay/);
     assert.equal(f.patches.length, 2);
     assert.equal(f.writes.length, 0);
+  }
+});
+
+test('preparation reserves healthy surplus capacity and waits for the new controller before releasing it', async () => {
+  const f = fixture({ replicas: 3, idleMinimum: 1 });
+  const kube = f.gate.kube;
+  f.gate.kube = async (args, options) => {
+    if (args[0] === 'rollout') {
+      // Both the old and new controller must respect the shared reservation.
+      await assert.rejects(
+        reconcileExecutionAutoscaling({
+          io: {
+            readJournal: async () => ({
+              ...JSON.parse(f.owners.configmap.data.record),
+              resourceVersion: f.owners.configmap.metadata.resourceVersion,
+            }),
+          },
+          release: f.gate.config.release,
+          namespace: f.gate.config.namespace,
+          manifestDigest: f.values().release.production.manifestDigest,
+          policy: { ...f.gate.operation.policy, minReplicas: 1 },
+          runner: 'old-controller',
+        }),
+        /ha operation owns/,
+      );
+    }
+    return kube(args, options);
+  };
+  await transitionRetainedExecutionProfile(f.gate, { idle: false });
+  assert.equal(f.owners.statefulset.spec.replicas, 3);
+  assert.equal(f.patches.length, 1, 'Only the controller policy changes; no shrink then growth');
+  assert.equal(f.controllerWaits.length, 1);
+  assert.equal(f.journalWrites.length, 2);
+  const released = JSON.parse(f.owners.configmap.data.record);
+  assert.equal(released.autoscalingProtocol, 1);
+  assert.equal(released.phase, 'complete');
+  assert.equal(released.policyDigest, autoscalerPolicyDigest(f.gate.operation.policy));
+  assert.equal(released.lastSampleAt, null, 'The new controller must supply a fresh observation');
+  await transitionRetainedExecutionProfile(f.gate, { idle: false });
+  assert.equal(f.journalWrites.length, 2, 'Settled preparation is observed without replay');
+  assert.equal(f.patches.length, 1);
+});
+
+test('preparation never takes ownership of unfinished retirement or malformed completed work', async () => {
+  for (const changes of [{ phase: 'withdrawing' }, { scale: { to: 1 } }]) {
+    const f = fixture({ replicas: 3, idleMinimum: 1 });
+    f.owners.configmap.data.record = JSON.stringify({ ...JSON.parse(f.owners.configmap.data.record), ...changes });
+    await assert.rejects(
+      transitionRetainedExecutionProfile(f.gate, { idle: false }),
+      /owns this release|unfinished work/,
+    );
+    assert.equal(f.journalWrites.length, 0);
+    assert.equal(f.patches.length, 0);
+  }
+});
+
+test('lost preparation claim and release acknowledgements are observed without another write', async () => {
+  for (const index of [1, 2])
+    for (const committed of [false, true]) {
+      const f = fixture({ replicas: 1, journalFailure: `${committed ? 'committed' : 'uncommitted'}-${index}` });
+      await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: false }), /Journal acknowledgement lost/);
+      if (committed) {
+        await transitionRetainedExecutionProfile(f.gate, { idle: false });
+        assert.equal(f.record.executionProfileTransitions.prepare.state, 'settled');
+        assert.equal(f.journalWrites.length, 2);
+      } else {
+        await assert.rejects(
+          transitionRetainedExecutionProfile(f.gate, { idle: false }),
+          /ownership changed|cannot be replayed/,
+        );
+        assert.equal(f.journalWrites.length, index);
+      }
+      assert.equal(f.patches.length, index === 1 && !committed ? 0 : 2);
+    }
+});
+
+test('controller readiness failure preserves the reservation and the original bounded timeout', async () => {
+  const f = fixture({ replicas: 1 });
+  const kube = f.gate.kube;
+  f.gate.kube = async (args, options) => {
+    if (args[0] === 'rollout') {
+      const seconds = Number(args[3].match(/^--timeout=(\d+)s$/)?.[1]);
+      assert.ok(seconds > 0 && seconds <= f.gate.config.deploymentTimeoutSeconds);
+      throw Error('Controller readiness deadline');
+    }
+    return kube(args, options);
+  };
+  await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: false }), /Controller readiness deadline/);
+  assert.equal(f.journalWrites.length, 1);
+  assert.equal(JSON.parse(f.owners.configmap.data.record).phase, 'preflight');
+  assert.equal(f.record.executionProfileTransitions.prepare.state, 'intent');
+});
+
+test('preparation refuses expired reservations, changed ownership and cancelled proof context', async () => {
+  for (const change of [
+    (f) => {
+      f.owners.configmap.metadata.uid = 'replacement';
+    },
+    (f) => {
+      const r = JSON.parse(f.owners.configmap.data.record);
+      r.token = 'foreign';
+      f.owners.configmap.data.record = JSON.stringify(r);
+    },
+    (f) => {
+      const r = JSON.parse(f.owners.configmap.data.record);
+      r.leaseExpiresAt = 0;
+      f.owners.configmap.data.record = JSON.stringify(r);
+    },
+    (f) => {
+      f.gate.assertProofContext = async () => {
+        throw Error('Operation cancelled');
+      };
+    },
+  ]) {
+    const f = fixture({ replicas: 1 });
+    f.record.executionProfileTransitions = { prepare: {} };
+    const reservation = await reserveRetainedPreparation(f.gate, {
+      manifestDigest: f.values().release.production.manifestDigest,
+      idlePolicyDigest: JSON.parse(f.owners.configmap.data.record).policyDigest,
+      policyDigest: autoscalerPolicyDigest(f.gate.operation.policy),
+    });
+    change(f);
+    await assert.rejects(reservation.guard);
+    await assert.rejects(reservation.release);
+    assert.equal(f.journalWrites.length, 1);
+    assert.equal(f.patches.length, 0);
   }
 });
 

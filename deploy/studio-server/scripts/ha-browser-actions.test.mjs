@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { assertHaBrowserOwners, checkHaBrowserAction, bindHaBrowserDeadline } from './lib/ha-browser-actions.mjs';
+import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
+import {
+  needsLegacyHaBrowserReload,
+  assertHaBrowserContinuity,
+  LEGACY_IDLE_OWNER_MANIFEST,
+} from './lib/ha-browser-compatibility.mjs';
+import { assertCiBrowserExecution } from './lib/ci-retained-validation.mjs';
+import { focusedBrowserFixture, legacyReloadBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
+
+test('only the approved predecessor can reload once after its original run, stored recording and edit settle', () => {
+  const web = 'sha256:' + 'a'.repeat(64),
+    replacement = 'sha256:' + 'b'.repeat(64);
+  assert.equal(needsLegacyHaBrowserReload(LEGACY_IDLE_OWNER_MANIFEST, web, replacement), true);
+  for (const args of [
+    [undefined, web, replacement],
+    [replacement, web, replacement],
+    [LEGACY_IDLE_OWNER_MANIFEST, web, web],
+    [LEGACY_IDLE_OWNER_MANIFEST, web, replacement, 'pinned-oldest-build'],
+    [LEGACY_IDLE_OWNER_MANIFEST, web, undefined],
+  ])
+    assert.equal(needsLegacyHaBrowserReload(...args), false);
+  const { records } = focusedBrowserFixture();
+  assertHaBrowserContinuity(records.result.result.browser, LEGACY_IDLE_OWNER_MANIFEST);
+  const browser = legacyReloadBrowserFixture(records.result.result.browser);
+  assertHaBrowserContinuity(browser, LEGACY_IDLE_OWNER_MANIFEST);
+  assertCiBrowserExecution(browser, LEGACY_IDLE_OWNER_MANIFEST);
+  assert.throws(() => assertHaBrowserContinuity(browser));
+  assert.throws(() => assertHaBrowserContinuity(browser, replacement));
+  for (const corrupt of [
+    (b) => {
+      delete b.compatibility;
+    },
+    (b) => {
+      b.compatibility.policy = 'caller-bypass';
+    },
+    (b) => {
+      b.compatibility.predecessorManifestDigest = replacement;
+    },
+    (b) => {
+      b.compatibility.beforeReloads = 1;
+    },
+    (b) => {
+      b.compatibility.beforeIframeReloads = 1;
+    },
+    (b) => {
+      b.reloads = 2;
+    },
+    (b) => {
+      b.iframeReloads = 0;
+    },
+    (b) => {
+      b.compatibility.recordingVerifiedAt = 8;
+    },
+    (b) => {
+      b.compatibility.savedAt = 8;
+    },
+    (b) => {
+      delete b.compatibility.recordingVerifiedAt;
+    },
+    (b) => {
+      b.compatibility.originalRecordingId = 'unread-recording';
+    },
+    (b) => {
+      b.compatibility.refreshedBuild = b.originalBuild;
+    },
+    (b) => {
+      b.candidateBuild = 'c'.repeat(64);
+    },
+    (b) => {
+      b.acceptedRun.sentRuns = 2;
+    },
+    (b) => {
+      b.acceptedRun.sentResumes = 0;
+    },
+    (b) => {
+      b.postSaveRun.requestId = b.acceptedRun.requestId;
+      b.postSaveRun.session = b.acceptedRun.session;
+    },
+    (b) => {
+      b.compatibility.readyAt = 12;
+    },
+    (b) => {
+      b.recordingIds.pop();
+    },
+  ]) {
+    const invalid = structuredClone(browser);
+    corrupt(invalid);
+    assert.throws(() => assertCiBrowserExecution(invalid, LEGACY_IDLE_OWNER_MANIFEST));
+  }
+});
+
+test('the original browser deadline prevents new actions, closes uncertain pending actions, and awaits closure', async () => {
+  const expired = AbortSignal.abort(Error('original work cutoff'));
+  await assert.rejects(
+    withManagedGateSignal(expired, () =>
+      checkHaBrowserAction({}, 'start-post-save-run', () => assert.fail('Expired work must not dispatch')),
+    ),
+    /original work cutoff/,
+  );
+  const controller = new AbortController();
+  let closed = 0,
+    sent = 0,
+    finish;
+  const detach = bindHaBrowserDeadline(
+    {
+      close: async () => {
+        closed++;
+        finish();
+      },
+    },
+    controller.signal,
+  );
+  const pending = withManagedGateSignal(controller.signal, () =>
+    checkHaBrowserAction({}, 'start-post-save-run', () => {
+      sent++;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    }),
+  );
+  controller.abort(Error('original work cutoff'));
+  await assert.rejects(pending, /original work cutoff/);
+  await detach();
+  assert.equal(sent, 1, 'An uncertain action cannot be replayed');
+  assert.equal(closed, 1);
+  const unconfirmed = bindHaBrowserDeadline(
+    {
+      close: async () => {
+        throw Error('close unconfirmed');
+      },
+    },
+    expired,
+  );
+  await assert.rejects(unconfirmed(), /close unconfirmed/);
+});
+
+test('an uncertain browser action is diagnosed once without replay or replacing its original error', async () => {
+  let attempts = 0,
+    reads = 0;
+  const original = Error('click reply lost');
+  const page = {
+    locator: () => ({
+      evaluate: async () => {
+        reads++;
+        return { enabled: false, busy: true };
+      },
+    }),
+  };
+  await assert.rejects(
+    checkHaBrowserAction(page, 'start-post-save-run', () => {
+      attempts++;
+      throw original;
+    }),
+    (error) => error === original,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(reads, 1);
+  assert.deepEqual(original.haBrowserAction, { step: 'start-post-save-run', controls: { enabled: false, busy: true } });
+  const unavailable = Error('read failed');
+  await assert.rejects(
+    checkHaBrowserAction(
+      {
+        locator() {
+          throw Error('page closed');
+        },
+      },
+      'save-retained-project',
+      () => {
+        throw unavailable;
+      },
+    ),
+    (error) => error === unavailable,
+  );
+  assert.equal(unavailable.haBrowserAction.controls.unavailable, true);
+  await assert.rejects(checkHaBrowserAction(page, 'unknown', () => assert.fail('unknown step must not run')));
+});
+
+test('browser execution owners resolve pod UIDs and process incarnations rather than reusing a StatefulSet name', () => {
+  const pod = (uid) => ({
+    metadata: { name: 'backend-0', uid, labels: { 'app.kubernetes.io/component': 'backend' } },
+    status: { conditions: [{ type: 'Ready', status: 'True' }] },
+  });
+  const first = { owner: 'backend-0', incarnation: '11111111-1111-4111-8111-111111111111' };
+  const next = { owner: 'backend-0', incarnation: '22222222-2222-4222-8222-222222222222' };
+  assert.deepEqual(assertHaBrowserOwners([pod('old')], [pod('new')], first, next), {
+    originalPodUid: 'old',
+    nextPodUid: 'new',
+  });
+  assertHaBrowserOwners([pod('old')], [pod('old')], first, first); // A web-only update need not replace the backend.
+  assert.throws(() => assertHaBrowserOwners([pod('old')], [pod('new')], first, first), /old process route/);
+  for (const change of [
+    (p) => {
+      p.metadata.name = 'foreign';
+    },
+    (p) => {
+      p.metadata.labels['app.kubernetes.io/component'] = 'web';
+    },
+    (p) => {
+      p.metadata.deletionTimestamp = '2026-12-06T00:00:00Z';
+    },
+    (p) => {
+      p.status.conditions[0].status = 'False';
+    },
+  ]) {
+    const invalid = pod('new');
+    change(invalid);
+    assert.throws(() => assertHaBrowserOwners([pod('old')], [invalid], first, next));
+  }
+});

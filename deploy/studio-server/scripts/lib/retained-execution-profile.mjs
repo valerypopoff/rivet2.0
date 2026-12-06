@@ -5,6 +5,7 @@ import { restoredBackendBudgetGuard } from './backend-upgrade-budget.mjs';
 import { qualificationExecutionBaseline } from './ha-release-evidence.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { objectDigest } from './guarded-kubernetes-patch.mjs';
+import { reserveRetainedPreparation } from './retained-preparation-reservation.mjs';
 
 // Helm serializes maps in its own key order. Existing journals retain their
 // exact legacy digest contract and can never authorize a second write.
@@ -30,9 +31,9 @@ async function prepareRetainedTestCapacity(gate, profile) {
     'Retained controller policy changed beyond its idle floor',
   );
   if (!record.executionProfileTransitions?.prepare) {
-    // Idle cleanup can release the application while the controller is still
-    // stabilizing. Never change policy or replicas in the middle of that drain.
-    // At its idle floor there is no further scale-in to race with preparation.
+    // Wait for a completed observation, then reserve the shared journal below.
+    // Spare workers during stabilization are healthy capacity, not a reason to
+    // wait for an entire scale-down before immediately growing again.
     const minimum = values.autoscaling.execution.minReplicas;
     assert.ok([1, 2].includes(minimum));
     assert.equal(pool.controller.policy.minReplicas, minimum, 'Retained idle policy differs from its saved values');
@@ -40,7 +41,6 @@ async function prepareRetainedTestCapacity(gate, profile) {
       uid: pool.uid,
       name: pool.name,
       idle: true,
-      exactMinimum: true,
       minimum,
       manifest: gate.currentManifest,
       profile,
@@ -64,6 +64,11 @@ async function prepareRetainedTestCapacity(gate, profile) {
   const receipt = (await state.read()).record.executionProfileTransitions.prepare;
   assert.equal(receipt.uid, pool.uid, 'Retained execution owner was replaced');
   assert.equal(receipt.name, pool.name);
+  const reservation = await reserveRetainedPreparation(gate, {
+    manifestDigest: values.release.production.manifestDigest,
+    idlePolicyDigest: autoscalerPolicyDigest(pool.controller.policy),
+    policyDigest: autoscalerPolicyDigest(operation.policy),
+  });
   for (const [key, kind, name, uid] of [
     ['controller', 'deployment', pool.controller.name, pool.controller.uid],
     ['workers', 'statefulset', pool.name, pool.uid],
@@ -115,7 +120,8 @@ async function prepareRetainedTestCapacity(gate, profile) {
           state: before === target ? 'observed' : 'intent',
         };
       });
-      if (before !== target)
+      if (before !== target) {
+        await reservation.guard();
         await gate.kube([
           'patch',
           kind,
@@ -129,11 +135,14 @@ async function prepareRetainedTestCapacity(gate, profile) {
             { op: 'replace', path: field, value: target },
           ]),
         ]);
+      }
     }
     await state.change((current) => {
       current.executionProfileTransitions.prepare.steps[key].state = 'acknowledged';
     });
   }
+  if (reservation.held) await reservation.waitForController(pool.controller.name);
+  await reservation.release();
   const policyDigest = autoscalerPolicyDigest(operation.policy);
   await gate.waitRetainedExecutionProfile({
     uid: pool.uid,

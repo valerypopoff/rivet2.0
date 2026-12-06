@@ -15,6 +15,7 @@ import {
   assertParallelMigrationVerification,
   assertPinnedProviderHelm,
   assertEarlyHaPolicy,
+  assertRetainedAdmission,
   readWorkflowConfiguration,
   selectsPushPath,
 } from './release-workflow-policy.mjs';
@@ -42,6 +43,35 @@ const step = (job, name) => {
 };
 const removeStep = (job, name) => job.steps.splice(job.steps.indexOf(step(job, name)), 1);
 const checkout = (job) => job.steps.find((s) => s.uses?.startsWith('actions/checkout@'));
+
+test('full manual work cannot bypass same-source browser evidence or compile before admission', () => {
+  const measurement = readWorkflowConfiguration(
+    new URL('../../.github/workflows/studio-server-retained-budget-pilot.yml', import.meta.url),
+  ).workflow;
+  assertRetainedAdmission(measurement, workflows.publisher);
+  for (const change of [
+    (m) => {
+      step(m.jobs['retained-lifecycle-pilot'], 'Verify the mixed-version browser prerequisite').if = 'false';
+    },
+    (m) => {
+      step(m.jobs['retained-focused-pilot'], 'Freeze and verify available diagnostic inputs')['continue-on-error'] =
+        true;
+    },
+    (m) => {
+      const job = m.jobs['retained-lifecycle-pilot'];
+      const gate = step(job, 'Verify the mixed-version browser prerequisite');
+      job.steps.splice(job.steps.indexOf(gate), 1);
+      job.steps.push(gate);
+    },
+  ]) {
+    const altered = structuredClone(measurement);
+    change(altered);
+    assert.throws(() => assertRetainedAdmission(altered, workflows.publisher));
+  }
+  const publication = structuredClone(workflows.publisher);
+  publication.jobs.publish.needs = ['source-contracts'];
+  assert.throws(() => assertRetainedAdmission(measurement, publication));
+});
 
 test('CI covers every standalone Kubernetes suite once and keeps partially checked files in full', () => {
   const file = (name) => 'deploy/studio-server/scripts/' + name + '.test.mjs';
@@ -156,6 +186,14 @@ test('the actual early HA DAG retains native fallback, complete proof and explic
     },
     (w, r) => {
       r.jobs.scenario.defaults.run.shell = 'bash';
+    },
+    (w, r) => {
+      const steps = r.jobs.scenario.steps;
+      const [budget] = steps.splice(
+        steps.findIndex((s) => s.name === 'Check retained budget through idle upgrade'),
+        1,
+      );
+      steps.push(budget);
     },
     (w, r) => {
       r.jobs.scenario.steps.find((s) => s.name === 'Admit exact-run candidate').if = 'true';

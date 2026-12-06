@@ -246,7 +246,7 @@ async function cleanupFixtureProjects(state, gate, folder) {
   }
 }
 
-async function removeOwnedFixtureFolder(state, gate, record) {
+export async function removeOwnedFixtureFolder(state, gate, record) {
   const tree = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
   assert.ok(Array.isArray(tree.folders));
   const folder = tree.folders.find((item) => item.relativePath === record.fixtureFolder.relativePath);

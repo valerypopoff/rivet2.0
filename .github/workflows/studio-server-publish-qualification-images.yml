@@ -4,14 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       application_build_run_id:
-        description: Optional existing successful main application build; reject incompatible runtime changes before building tooling.
+        description: Successful main application build to qualify the exact tooling against.
         type: string
-        default: ''
+        required: true
+      browser_diagnostic_run_id:
+        description: Successful same-source mixed-version browser diagnostic for this application pair.
+        type: string
+        required: true
   workflow_call:
     inputs:
       application_build_run_id:
         type: string
-        default: ''
+        required: true
+      browser_diagnostic_run_id:
+        type: string
+        required: true
 
 permissions:
   actions: read
@@ -27,8 +34,41 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/studio-server-source-contracts.yml
 
-  publish:
+  admission:
     needs: source-contracts
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: { contents: read, actions: read, packages: read }
+    env:
+      APPLICATION_BUILD_RUN_ID: ${{ inputs.application_build_run_id }}
+      BROWSER_RUN: ${{ inputs.browser_diagnostic_run_id }}
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_RELEASE_MANIFEST: artifacts/application/candidate-release-manifest.json
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-yarn
+        with: { node-version: 24.22.1 }
+      - run: yarn install --immutable --immutable-cache --mode=skip-build
+      - run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$APPLICATION_BUILD_RUN_ID" "$CANDIDATE_RELEASE_MANIFEST"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
+      - name: Verify the diagnostic against the actual predecessor
+        run: |
+          digest="$(jq -er '.lineage.predecessor.manifestDigest' "$CANDIDATE_RELEASE_MANIFEST")"
+          yarn node deploy/studio-server/scripts/release-manifest-oci.mjs pull --reference "ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest:manifest-${digest#sha256:}" --output artifacts/application/predecessor.json
+          yarn node scripts/ci/verify-retained-prerequisite.mjs browser "$BROWSER_RUN" "$CANDIDATE_RELEASE_MANIFEST" artifacts/application/predecessor.json
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/application/candidate-release-manifest.json
+            artifacts/application/predecessor.json
+          if-no-files-found: error
+
+  publish:
+    needs: [source-contracts, admission]
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -40,3 +80,97 @@ jobs:
         with:
           cache-mode: ${{ vars.RIVET_QUALIFICATION_CACHE || 'gha' }}
           application_build_run_id: ${{ inputs.application_build_run_id }}
+
+  validate:
+    needs: [publish, admission]
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      RIVET_HA_MODE: portable
+      RIVET_HA_PHASE: prepare
+      RIVET_HA_SCENARIO: upgrade
+      RIVET_HA_CLUSTER_RECEIPT: artifacts/tooling-kind-cluster.json
+      KUBECONFIG: ${{ github.workspace }}/artifacts/tooling-kind-kubeconfig
+      CANDIDATE_RELEASE_MANIFEST: artifacts/application/candidate-release-manifest.json
+    steps:
+      - name: Start the original portable qualification window
+        shell: bash
+        run: node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.GITHUB_ENV, `RIVET_HA_JOB_STARTED_MS=${Date.now()}\nRIVET_HA_JOB_MONOTONIC_MS=${process.hrtime.bigint()/1000000n}\n`)'
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: corepack enable && yarn install --immutable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: qualification-image-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/qualification-image-publication
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/application
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          bash scripts/ci/install-native-provider-tools.sh
+          echo "$RUNNER_TEMP/rivet-provider-tools" >> "$GITHUB_PATH"
+      - name: Create the owned disposable cluster
+        id: kind
+        run: yarn node deploy/studio-server/scripts/ha-kind-cluster.mjs create
+      - name: Execute the published actor lifecycle
+        id: lifecycle
+        env:
+          RIVET_HA_PHASE: candidate
+          RIVET_CI_REGISTRY_USERNAME: ${{ github.actor }}
+          RIVET_CI_REGISTRY_PASSWORD: ${{ github.token }}
+        run: yarn node scripts/ci/run-retained-lifecycle.mjs run artifacts/qualification-image-publication/publication.json "$CANDIDATE_RELEASE_MANIFEST" artifacts/application/predecessor.json
+      - name: Settle the exact proof actor
+        if: ${{ always() && steps.lifecycle.outcome != 'skipped' && steps.lifecycle.outcome != '' }}
+        timeout-minutes: 6
+        env:
+          RIVET_HA_PHASE: cleanup
+        run: yarn node scripts/ci/run-retained-lifecycle.mjs settle artifacts/qualification-image-publication/publication.json "$CANDIDATE_RELEASE_MANIFEST"
+      - name: Remove the exact owned cluster
+        env:
+          RIVET_HA_PHASE: cleanup
+        if: ${{ always() && steps.kind.outcome != 'skipped' }}
+        timeout-minutes: 3
+        run: yarn node deploy/studio-server/scripts/ha-kind-cluster.mjs cleanup
+      - name: Finalize only after physical cleanup
+        env:
+          RIVET_HA_PHASE: cleanup
+        timeout-minutes: 1
+        run: yarn node scripts/ci/run-retained-lifecycle.mjs finalize artifacts/qualification-image-publication/publication.json "$CANDIDATE_RELEASE_MANIFEST"
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        timeout-minutes: 1
+        with:
+          name: qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/ci-retained-lifecycle/validation.json
+          if-no-files-found: error
+      - name: Retain bounded failure evidence
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        timeout-minutes: 4
+        with:
+          name: qualification-tooling-validation-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/ci-retained-lifecycle/results/ci-retained-lifecycle.json
+            artifacts/ci-retained-lifecycle/results/ci-retained-failure.json
+            artifacts/ci-retained-lifecycle/results/ci-retained-settlement.json
+            artifacts/tooling-kind-cluster.json
+          if-no-files-found: warn
+    defaults:
+      run:
+        shell: node scripts/ci/ha-scenario-run.mjs {0}

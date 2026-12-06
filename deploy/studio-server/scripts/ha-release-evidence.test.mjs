@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { autoscalerPolicyDigest } from './lib/execution-autoscaler.mjs';
+import { LEGACY_IDLE_OWNER_MANIFEST } from './lib/ha-browser-compatibility.mjs';
+import { focusedBrowserFixture, legacyReloadBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
 import {
   assertHaReleaseEvidence,
   assertHaUpgradeEvidence,
@@ -449,6 +451,20 @@ test('certificate production requires actual workload receipts, readiness and ex
   };
   report.workloads.oldestBrowser = { ...report.workloads.browser, image: f.evidence.browserContract.baseline.image };
   assert.equal(createHaReleaseEvidence(report, f.release, 'mixed').mode, 'mixed');
+  const approvedRelease = structuredClone(f.release);
+  approvedRelease.lineage.predecessor.manifestDigest = LEGACY_IDLE_OWNER_MANIFEST;
+  const approvedReport = structuredClone(report);
+  Object.assign(
+    approvedReport.workloads.browser,
+    legacyReloadBrowserFixture(focusedBrowserFixture().records.result.result.browser),
+  );
+  assert.equal(createHaReleaseEvidence(approvedReport, approvedRelease, 'mixed').mode, 'mixed');
+  assert.throws(() => createHaReleaseEvidence(approvedReport, f.release, 'mixed'), /no certificate/);
+  approvedReport.workloads.oldestBrowser = {
+    ...approvedReport.workloads.browser,
+    image: report.workloads.oldestBrowser.image,
+  };
+  assert.throws(() => createHaReleaseEvidence(approvedReport, approvedRelease, 'mixed'), /no certificate/);
   const monotonic = structuredClone(report);
   monotonic.workloads.editors[0].receipt.heldMs = Math.floor(25_085.306396);
   assert.equal(

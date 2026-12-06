@@ -29,13 +29,15 @@ import {
   assertContinuityAcceptance,
 } from '../lib/request-continuity.mjs';
 
-export const continuityAdmissionCode = `const body=inputs.input.value,p=JSON.parse(body);
+export function createContinuityAdmissionCode(handoffWorkMs = HANDOFF_WORK_MS) {
+  assert.ok([60000, HANDOFF_WORK_MS].includes(handoffWorkMs));
+  return `const body=inputs.input.value,p=JSON.parse(body);
 if(!/^[a-f0-9-]{36}$/.test(p.requestId)||![60000,180000,295000,300000].includes(p.delayMs))throw Error('Invalid continuity fixture input');
 const fs=require('node:fs'), marker='/tmp/rivet-continuity-'+p.requestId;
 fs.writeFileSync(marker+'.json',JSON.stringify({requestId:p.requestId,acceptedAt:new Date().toISOString(),podName:process.env.HOSTNAME}),{flag:'wx'});
 let delay=p.delayMs;
 if(p.waitForProxyRetirement===true){
-  if(delay!==${HANDOFF_WORK_MS}||p.respondAt!==undefined)throw Error('Invalid handoff probe');
+  if(delay!==${handoffWorkMs}||p.respondAt!==undefined)throw Error('Invalid handoff probe');
   const {performance}=require('node:perf_hooks'), sleep=require('node:timers/promises').setTimeout, start=performance.now();
   return (async()=>{
     while(!fs.existsSync(marker+'.retired')){
@@ -50,6 +52,8 @@ if(p.respondAt!==undefined){
   delay=Math.max(0,Math.min(300000,p.respondAt-Date.now()));
 }
 return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`;
+}
+export const continuityAdmissionCode = createContinuityAdmissionCode();
 
 const sha = (v) => createHash('sha256').update(v).digest('hex');
 const bounded = async (promise, ms = 330000) => {

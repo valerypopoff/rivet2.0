@@ -10,14 +10,21 @@ installExecutorSessionTestHooks();
 test('a new HA session enables commands and notifies connect only after its ready acknowledgement', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let connects = 0;
-  runtime.subscribeLifecycle('connect', () => { connects++; });
+  runtime.subscribeLifecycle('connect', () => {
+    connects++;
+  });
   const url = 'wss://rivet.example/ws/executor/owner/initial-owner';
   await runtime.connectInternalHostedExecutor(url);
   const socket = FakeWebSocket.instances.at(-1)!;
   socket.open();
   assert.equal(runtime.isReady(), false);
   assert.equal(runtime.getRuntimeState().capabilities.canSendRun, false);
-  assert.equal(runtime.recordSocketEvents(() => { assert.fail('handshake cannot start a recording'); }), undefined);
+  assert.equal(
+    runtime.recordSocketEvents(() => {
+      assert.fail('handshake cannot start a recording');
+    }),
+    undefined,
+  );
   assert.equal(connects, 0);
   socket.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'n'.repeat(43) } });
   await runtime.connectInternalHostedExecutor(url);
@@ -37,13 +44,18 @@ test('a new HA session enables commands and notifies connect only after its read
   assert.equal(connects, 1, 'replay completion is not a second logical connection');
   t.mock.timers.tick(60_000);
   assert.equal(runtime.isReady(), true, 'successful negotiation clears its deadline');
-  assert.deepEqual(FakeWebSocket.instances.flatMap(connection => connection.sent), []);
+  assert.deepEqual(
+    FakeWebSocket.instances.flatMap((connection) => connection.sent),
+    [],
+  );
 });
 
 test('first HA ready notification survives losing the transport after identity acknowledgement', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let connects = 0;
-  runtime.subscribeLifecycle('connect', () => { connects++; });
+  runtime.subscribeLifecycle('connect', () => {
+    connects++;
+  });
   await runtime.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/initial-owner');
   const first = FakeWebSocket.instances.at(-1)!;
   first.open();
@@ -63,11 +75,14 @@ for (const stalledAt of ['identity', 'ready', 'reconnect'] as const) {
   test(`initial HA negotiation expires when stalled at ${stalledAt}, without replaying work`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let connects = 0;
-    runtime.subscribeLifecycle('connect', () => { connects++; });
+    runtime.subscribeLifecycle('connect', () => {
+      connects++;
+    });
     await runtime.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/stalled-owner');
     const socket = FakeWebSocket.instances.at(-1)!;
     socket.open();
-    if (stalledAt !== 'identity') socket.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 't'.repeat(43) } });
+    if (stalledAt !== 'identity')
+      socket.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 't'.repeat(43) } });
     const pending = runtime.createPendingGraphExecution();
     const rejected = assert.rejects(pending.promise, /outcome is unknown.*not resubmitted/);
     t.mock.timers.tick(30_000);
@@ -85,7 +100,10 @@ for (const stalledAt of ['identity', 'ready', 'reconnect'] as const) {
     const count = FakeWebSocket.instances.length;
     t.mock.timers.tick(60_000);
     assert.equal(FakeWebSocket.instances.length, count, 'expired negotiation cannot keep reconnecting');
-    assert.deepEqual(FakeWebSocket.instances.flatMap(connection => connection.sent), []);
+    assert.deepEqual(
+      FakeWebSocket.instances.flatMap((connection) => connection.sent),
+      [],
+    );
   });
 }
 
@@ -110,7 +128,13 @@ for (const ending of ['disconnect', 'replacement'] as const) {
   });
 }
 
-for (const acknowledgement of ['different capability', 'malformed capability', 'array capability', 'wrong protocol', 'missing acknowledgement'] as const) {
+for (const acknowledgement of [
+  'different capability',
+  'malformed capability',
+  'array capability',
+  'wrong protocol',
+  'missing acknowledgement',
+] as const) {
   test(`resume rejects ${acknowledgement} before delivering retained dataset results`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     runtime.setDatasetProvider({ getDatasetData: async () => ({ private: 'original-session' }) } as never);
@@ -121,18 +145,31 @@ for (const acknowledgement of ['different capability', 'malformed capability', '
     original.emitMessage({ message: 'executor-session', data: { protocol: 1, capability } });
     const pending = runtime.createPendingGraphExecution();
     const rejected = assert.rejects(pending.promise, /outcome is unknown.*not resubmitted/);
-    original.emitMessage({ message: 'datasets:get-data', data: { requestId: 'private-read', payload: { id: 'dataset' } }, rivetSequence: 1 });
+    original.emitMessage({
+      message: 'datasets:get-data',
+      data: { requestId: 'private-read', payload: { id: 'dataset' } },
+      rivetSequence: 1,
+    });
     original.emitClose();
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     t.mock.timers.tick(200);
     const resumed = FakeWebSocket.instances.at(-1)!;
     resumed.open();
-    if (acknowledgement !== 'missing acknowledgement') resumed.emitMessage({ message: 'executor-session', data: {
-      protocol: acknowledgement === 'wrong protocol' ? 2 : 1,
-      capability: acknowledgement === 'different capability' ? 'b'.repeat(43)
-        : acknowledgement === 'array capability' ? [capability]
-        : acknowledgement === 'malformed capability' ? 'invalid' : capability,
-    } });
+    if (acknowledgement !== 'missing acknowledgement')
+      resumed.emitMessage({
+        message: 'executor-session',
+        data: {
+          protocol: acknowledgement === 'wrong protocol' ? 2 : 1,
+          capability:
+            acknowledgement === 'different capability'
+              ? 'b'.repeat(43)
+              : acknowledgement === 'array capability'
+                ? [capability]
+                : acknowledgement === 'malformed capability'
+                  ? 'invalid'
+                  : capability,
+        },
+      });
     resumed.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
     assert.deepEqual(resumed.sent, [], 'a mismatched session must never receive the original result');
     await rejected;
@@ -145,7 +182,11 @@ for (const acknowledgement of ['different capability', 'malformed capability', '
 test('a resumed socket cannot dispatch dataset work before acknowledging the original session', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let writes = 0;
-  runtime.setDatasetProvider({ putDatasetRow: async () => { writes++; } } as never);
+  runtime.setDatasetProvider({
+    putDatasetRow: async () => {
+      writes++;
+    },
+  } as never);
   await runtime.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/identity-owner');
   const original = FakeWebSocket.instances.at(-1)!;
   original.open();
@@ -156,8 +197,11 @@ test('a resumed socket cannot dispatch dataset work before acknowledging the ori
   t.mock.timers.tick(200);
   const resumed = FakeWebSocket.instances.at(-1)!;
   resumed.open();
-  resumed.emitMessage({ message: 'datasets:put-row', rivetSequence: 1,
-    data: { requestId: 'unacknowledged-write', payload: { id: 'dataset', row: { id: 'row', data: [] } } } });
+  resumed.emitMessage({
+    message: 'datasets:put-row',
+    rivetSequence: 1,
+    data: { requestId: 'unacknowledged-write', payload: { id: 'dataset', row: { id: 'row', data: [] } } },
+  });
   assert.equal(writes, 0);
   await rejected;
   assert.equal(runtime.getRuntimeState().status, 'idle');
@@ -195,10 +239,14 @@ for (const completion of ['before resume', 'after resume'] as const) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let completeWrite!: () => void;
     let writes = 0;
-    runtime.setDatasetProvider({ putDatasetRow: async () => {
-      writes++;
-      await new Promise<void>(resolve => { completeWrite = resolve; });
-    } } as never);
+    runtime.setDatasetProvider({
+      putDatasetRow: async () => {
+        writes++;
+        await new Promise<void>((resolve) => {
+          completeWrite = resolve;
+        });
+      },
+    } as never);
     const url = 'wss://rivet.example/ws/executor/owner/dataset-owner';
     await runtime.connectInternalHostedExecutor(url);
     const original = FakeWebSocket.instances.at(-1)!;
@@ -206,13 +254,16 @@ for (const completion of ['before resume', 'after resume'] as const) {
     const capability = 'd'.repeat(43);
     original.emitMessage({ message: 'executor-session', data: { protocol: 1, capability } });
     original.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
-    const request = { message: 'datasets:put-row', rivetSequence: 1,
-      data: { requestId: 'accepted-write', payload: { id: 'dataset', row: { id: 'row', data: ['value'] } } } };
+    const request = {
+      message: 'datasets:put-row',
+      rivetSequence: 1,
+      data: { requestId: 'accepted-write', payload: { id: 'dataset', row: { id: 'row', data: ['value'] } } },
+    };
     original.emitMessage(request);
     original.emitClose();
     if (completion === 'before resume') {
       completeWrite();
-      await new Promise(resolve => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
     }
     t.mock.timers.tick(200);
     const resumed = FakeWebSocket.instances.at(-1)!;
@@ -222,7 +273,7 @@ for (const completion of ['before resume', 'after resume'] as const) {
     resumed.emitMessage({ message: 'executor-session-ready', data: { protocol: 1, resumed: true } });
     if (completion === 'after resume') {
       completeWrite();
-      await new Promise(resolve => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
     }
     assert.equal(writes, 1);
     assert.deepEqual(original.sent, []);
@@ -236,23 +287,35 @@ for (const ending of ['disconnect', 'replacement', 'expiry'] as const) {
   test(`dataset completion after ${ending} cannot leak into another logical session`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let completeRead!: (data: unknown) => void;
-    runtime.setDatasetProvider({ getDatasetData: () => new Promise(resolve => { completeRead = resolve; }) } as never);
+    runtime.setDatasetProvider({
+      getDatasetData: () =>
+        new Promise((resolve) => {
+          completeRead = resolve;
+        }),
+    } as never);
     const url = 'wss://rivet.example/ws/executor/owner/dataset-owner';
     await runtime.connectInternalHostedExecutor(url);
     const old = FakeWebSocket.instances.at(-1)!;
     old.open();
     old.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'e'.repeat(43) } });
-    old.emitMessage({ message: 'datasets:get-data', data: { requestId: 'old-request', payload: { id: 'dataset' } }, rivetSequence: 1 });
+    old.emitMessage({
+      message: 'datasets:get-data',
+      data: { requestId: 'old-request', payload: { id: 'dataset' } },
+      rivetSequence: 1,
+    });
     if (ending === 'disconnect') runtime.disconnect();
     if (ending === 'replacement') await runtime.connectExternalDebugger('wss://custom.example/selected');
-    if (ending === 'expiry') { old.emitClose(); t.mock.timers.tick(60_000); }
+    if (ending === 'expiry') {
+      old.emitClose();
+      t.mock.timers.tick(60_000);
+    }
     await runtime.connectInternalHostedExecutor(url);
     const fresh = FakeWebSocket.instances.at(-1)!;
     fresh.open();
     fresh.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'f'.repeat(43) } });
     fresh.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
     completeRead({ rows: ['private-old-result'] });
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(fresh.sent, []);
     assert.equal(runtime.isReady(), true);
   });
@@ -262,10 +325,12 @@ for (const budget of ['count', 'bytes'] as const) {
   test(`disconnected dataset response ${budget} overflow stops recovery without repeating work`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let reads = 0;
-    runtime.setDatasetProvider({ getDatasetData: async () => {
-      reads++;
-      return budget === 'bytes' ? 'x'.repeat(8 * 1024 * 1024) : {};
-    } } as never);
+    runtime.setDatasetProvider({
+      getDatasetData: async () => {
+        reads++;
+        return budget === 'bytes' ? 'x'.repeat(8 * 1024 * 1024) : {};
+      },
+    } as never);
     await runtime.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/bounded-owner');
     const socket = FakeWebSocket.instances.at(-1)!;
     socket.open();
@@ -273,9 +338,12 @@ for (const budget of ['count', 'bytes'] as const) {
     const pending = runtime.createPendingGraphExecution();
     const rejected = assert.rejects(pending.promise, /outcome is unknown.*not resubmitted/);
     const count = budget === 'count' ? 65 : 1;
-    for (let i = 0; i < count; i++) socket.emitMessage({
-      message: 'datasets:get-data', data: { requestId: `dataset-${i}`, payload: { id: 'dataset' } }, rivetSequence: i + 1,
-    });
+    for (let i = 0; i < count; i++)
+      socket.emitMessage({
+        message: 'datasets:get-data',
+        data: { requestId: `dataset-${i}`, payload: { id: 'dataset' } },
+        rivetSequence: i + 1,
+      });
     socket.emitClose();
     await rejected;
     assert.equal(reads, count);
@@ -292,8 +360,12 @@ test('connected dataset responses preserve the existing large-payload behavior',
   socket.open();
   socket.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'l'.repeat(43) } });
   socket.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
-  socket.emitMessage({ message: 'datasets:get-data', data: { requestId: 'large', payload: { id: 'dataset' } }, rivetSequence: 1 });
-  await new Promise(resolve => setImmediate(resolve));
+  socket.emitMessage({
+    message: 'datasets:get-data',
+    data: { requestId: 'large', payload: { id: 'dataset' } },
+    rivetSequence: 1,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(JSON.parse(socket.sent[0]!).data.payload.length, payload.length);
   assert.equal(runtime.isReady(), true);
 });
@@ -308,13 +380,16 @@ test('a real recording survives socket replacement and captures replayed events 
   first.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
   const recorder = new ExecutionRecorder();
   let finalized = 0;
-  const recording = runtime.recordSocketEvents(channel => recorder.recordSocket(channel, { requestId: 'owned-run' }))!
-    .then(() => { finalized++; });
+  const recording = runtime
+    .recordSocketEvents((channel) => recorder.recordSocket(channel, { requestId: 'owned-run' }))!
+    .then(() => {
+      finalized++;
+    });
   first.emitMessage({ message: 'graphStart', data: graphStart, requestId: 'owned-run', rivetSequence: 1 });
   first.emitClose();
   await Promise.resolve();
   assert.equal(finalized, 0, 'physical disconnect is not logical recording completion');
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await new Promise((resolve) => setTimeout(resolve, 200));
   const second = FakeWebSocket.instances.at(-1)!;
   second.open();
   second.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'r'.repeat(43), resumed: true } });
@@ -322,11 +397,19 @@ test('a real recording survives socket replacement and captures replayed events 
   second.emitMessage({ message: 'executor-session-ready', data: { protocol: 1, resumed: true } });
   second.emitMessage({ message: 'done', data: { results: {} }, requestId: 'another-run', rivetSequence: 2 });
   assert.equal(finalized, 0);
-  second.emitMessage({ message: 'done', data: { results: { result: { type: 'string', value: 'recorded' } } }, requestId: 'owned-run', rivetSequence: 3 });
+  second.emitMessage({
+    message: 'done',
+    data: { results: { result: { type: 'string', value: 'recorded' } } },
+    requestId: 'owned-run',
+    rivetSequence: 3,
+  });
   await recording;
   second.emitMessage({ message: 'done', data: { results: {} }, requestId: 'owned-run', rivetSequence: 3 });
   assert.equal(finalized, 1);
-  assert.deepEqual(recorder.events.map(event => event.type), ['graphStart', 'done']);
+  assert.deepEqual(
+    recorder.events.map((event) => event.type),
+    ['graphStart', 'done'],
+  );
   assert.deepEqual(second.sent, [], 'reconnect must not replay execution');
 });
 
@@ -339,41 +422,56 @@ for (const ending of ['manual disconnect', 'session replacement', 'cursor gap', 
     first.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 's'.repeat(43) } });
     first.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
     const recorder = new ExecutionRecorder();
-    const recording = runtime.recordSocketEvents(channel => recorder.recordSocket(channel, { requestId: 'owned-run' }))!;
+    const recording = runtime.recordSocketEvents((channel) =>
+      recorder.recordSocket(channel, { requestId: 'owned-run' }),
+    )!;
     first.emitMessage({ message: 'graphStart', data: graphStart, requestId: 'owned-run', rivetSequence: 1 });
     if (ending === 'manual disconnect') runtime.disconnect();
-    else if (ending === 'session replacement') await runtime.connectExternalDebugger('wss://debugger.example/replacement');
-    else if (ending === 'cursor gap') first.emitMessage({ message: 'done', data: { results: {} }, requestId: 'owned-run', rivetSequence: 3 });
+    else if (ending === 'session replacement')
+      await runtime.connectExternalDebugger('wss://debugger.example/replacement');
+    else if (ending === 'cursor gap')
+      first.emitMessage({ message: 'done', data: { results: {} }, requestId: 'owned-run', rivetSequence: 3 });
     else {
       first.emitClose();
       t.mock.timers.tick(60_000);
     }
     await recording;
     first.emitMessage({ message: 'done', data: { results: {} }, requestId: 'owned-run', rivetSequence: 2 });
-    assert.deepEqual(recorder.events.map(event => event.type), ['graphStart']);
-    assert.equal(FakeWebSocket.instances.flatMap(socket => socket.sent).length, 0);
+    assert.deepEqual(
+      recorder.events.map((event) => event.type),
+      ['graphStart'],
+    );
+    assert.equal(FakeWebSocket.instances.flatMap((socket) => socket.sent).length, 0);
   });
 }
 test('only positively idle retired owners discover a new executor, without replaying run commands', async () => {
   let discoveries = 0;
-  const session = createExecutorSessionRuntime({ onStateChange: () => {}, resolveInternalHostedExecutorUrl: async () => {
-    discoveries++; return 'wss://rivet.example/ws/executor/owner/new-owner';
-  } });
+  const session = createExecutorSessionRuntime({
+    onStateChange: () => {},
+    resolveInternalHostedExecutorUrl: async () => {
+      discoveries++;
+      return 'wss://rivet.example/ws/executor/owner/new-owner';
+    },
+  });
   await session.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/old-owner');
-  const old = FakeWebSocket.instances.at(-1)!; old.open();
+  const old = FakeWebSocket.instances.at(-1)!;
+  old.open();
   old.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'i'.repeat(43) } });
   old.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
   const pending = session.createPendingGraphExecution();
   old.emitMessage({ message: 'executor-owner-retiring', data: { protocol: 1 }, rivetSequence: 1 });
-  await Promise.resolve(); assert.equal(discoveries, 0);
-  session.resolvePendingGraphExecution(pending.requestId, {}); await pending.promise;
+  await Promise.resolve();
+  assert.equal(discoveries, 0);
+  session.resolvePendingGraphExecution(pending.requestId, {});
+  await pending.promise;
   old.emitMessage({ message: 'executor-owner-retiring', data: { protocol: 1 }, rivetSequence: 2 });
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(discoveries, 1);
   const fresh = FakeWebSocket.instances.at(-1)!;
   assert.equal(fresh.url, 'wss://rivet.example/ws/executor/owner/new-owner?rootRunCompletion=1');
   assert.deepEqual(fresh.protocols, ['rivet-session-v2', 'rivet-session-v1']);
-  assert.deepEqual(fresh.sent, []); fresh.open();
+  assert.deepEqual(fresh.sent, []);
+  fresh.open();
   fresh.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'j'.repeat(43) } });
   fresh.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
   await session.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/old-owner');
@@ -381,12 +479,60 @@ test('only positively idle retired owners discover a new executor, without repla
   session.disconnect();
 });
 
+test('an idle retiring owner keeps discovering after its socket closes during a temporary config failure', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let lookups = 0,
+    rejectLookup!: (error: Error) => void;
+  const session = createExecutorSessionRuntime({
+    onStateChange: () => {},
+    resolveInternalHostedExecutorUrl: () => {
+      lookups++;
+      return lookups === 1
+        ? new Promise((_resolve, reject) => {
+            rejectLookup = reject;
+          })
+        : Promise.resolve('wss://rivet.example/ws/executor/owner/new-owner');
+    },
+  });
+  t.after(() => session.disconnect());
+  await session.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/old-owner');
+  const old = FakeWebSocket.instances.at(-1)!;
+  old.open();
+  old.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'x'.repeat(43) } });
+  old.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
+  old.emitMessage({ message: 'executor-owner-retiring', data: { protocol: 1 }, rivetSequence: 1 });
+  old.emitClose();
+  rejectLookup(Error('temporary config 503'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(2000);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(lookups, 2, 'A closed idle owner must not strand discovery or reconnect to the retired route');
+  const fresh = FakeWebSocket.instances.at(-1)!;
+  assert.equal(fresh.url, 'wss://rivet.example/ws/executor/owner/new-owner?rootRunCompletion=1');
+  fresh.open();
+  fresh.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'y'.repeat(43) } });
+  fresh.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
+  assert.equal(session.isReady(), true);
+  assert.deepEqual(
+    FakeWebSocket.instances.flatMap((socket) => socket.sent),
+    [],
+    'Discovery must never replay a Run',
+  );
+});
+
 for (const change of ['disconnect', 'replacement', 'pending run', 'active run', 'expired lookup'] as const) {
   test(`a delayed retired-owner lookup cannot override ${change}`, async (t) => {
     let completeLookup!: (url: string) => void;
     const session = createExecutorSessionRuntime({
       onStateChange: () => {},
-      resolveInternalHostedExecutorUrl: () => new Promise(resolve => { completeLookup = resolve; }),
+      resolveInternalHostedExecutorUrl: () =>
+        new Promise((resolve) => {
+          completeLookup = resolve;
+        }),
     });
     t.after(() => session.disconnect());
     const ownerUrl = 'wss://rivet.example/ws/executor/owner/old-owner';
@@ -409,7 +555,7 @@ for (const change of ['disconnect', 'replacement', 'pending run', 'active run', 
     if (change === 'expired lookup') t.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
     const expected = session.getRuntimeState();
     completeLookup('wss://rivet.example/ws/executor/owner/discovered-owner');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     assert.equal(FakeWebSocket.instances.length, change === 'replacement' ? 2 : 1);
     assert.equal(session.getRuntimeState().target, expected.target);
@@ -419,25 +565,37 @@ for (const change of ['disconnect', 'replacement', 'pending run', 'active run', 
       session.resolvePendingGraphExecution(pending.requestId, {});
       assert.deepEqual(await pending.promise, {});
     }
-    assert.deepEqual(FakeWebSocket.instances.flatMap(socket => socket.sent), []);
+    assert.deepEqual(
+      FakeWebSocket.instances.flatMap((socket) => socket.sent),
+      [],
+    );
   });
 }
 test('HA latest reconnect preserves observations and never duplicates lifecycle or replayed events', async () => {
-  let connects = 0; const messages: string[] = [];
-  runtime.subscribeLifecycle('connect', () => { connects++; });
-  runtime.subscribeMessages(message => { messages.push(message); });
+  let connects = 0;
+  const messages: string[] = [];
+  runtime.subscribeLifecycle('connect', () => {
+    connects++;
+  });
+  runtime.subscribeMessages((message) => {
+    messages.push(message);
+  });
   await runtime.connectExternalDebugger('wss://rivet.example/ws/latest-debugger');
-  const first = FakeWebSocket.instances.at(-1)!; first.open();
+  const first = FakeWebSocket.instances.at(-1)!;
+  first.open();
   first.emitMessage({ message: 'latest-session', data: { protocol: 1 } });
   first.emitMessage({ message: 'start', data: {}, rivetEventId: 'backend-0:owner:1' });
   first.emitClose();
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const resumed = FakeWebSocket.instances.at(-1)!; resumed.open();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const resumed = FakeWebSocket.instances.at(-1)!;
+  resumed.open();
   assert.equal(runtime.isReady(), false);
   resumed.emitMessage({ message: 'latest-session', data: { protocol: 1 } });
   resumed.emitMessage({ message: 'start', data: {}, rivetEventId: 'backend-0:owner:1' });
   resumed.emitMessage({ message: 'done', data: {}, rivetEventId: 'backend-0:owner:2' });
-  assert.equal(connects, 1); assert.deepEqual(messages, ['start', 'done']); assert.deepEqual(resumed.sent, []);
+  assert.equal(connects, 1);
+  assert.deepEqual(messages, ['start', 'done']);
+  assert.deepEqual(resumed.sent, []);
 });
 
 for (const [code, text, toastCount] of [
@@ -496,13 +654,21 @@ for (const [code, text, toastCount] of [
   }
 }
 
-test('a local debugger without the HA handshake retains ordinary graph error handling', async t => {
+test('a local debugger without the HA handshake retains ordinary graph error handling', async (t) => {
   const warn = t.mock.method(toast, 'warn', () => 'notice');
   const messages: string[] = [];
-  runtime.subscribeMessages(message => { messages.push(message); });
+  runtime.subscribeMessages((message) => {
+    messages.push(message);
+  });
   await runtime.connectExternalDebugger('ws://localhost:21889');
-  const socket = FakeWebSocket.instances.at(-1)!; socket.open();
-  socket.emitMessage({ message: 'error', data: { error: 'Latest debugger history has a gap. Earlier diagnostics may be unavailable; executions were not replayed.' } });
+  const socket = FakeWebSocket.instances.at(-1)!;
+  socket.open();
+  socket.emitMessage({
+    message: 'error',
+    data: {
+      error: 'Latest debugger history has a gap. Earlier diagnostics may be unavailable; executions were not replayed.',
+    },
+  });
   assert.deepEqual(messages, ['error']);
   assert.equal(warn.mock.calls.length, 0);
 });
@@ -510,15 +676,18 @@ test('a local debugger without the HA handshake retains ordinary graph error han
 for (const kind of ['hosted', 'latest'] as const) {
   test(`reusing an open ${kind} socket cannot declare replay complete`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const url = kind === 'hosted'
-      ? 'wss://rivet.example/ws/executor/owner/replay-owner'
-      : 'wss://rivet.example/ws/latest-debugger';
-    const connect = () => kind === 'hosted' ? runtime.connectInternalHostedExecutor(url) : runtime.connectExternalDebugger(url);
+    const url =
+      kind === 'hosted'
+        ? 'wss://rivet.example/ws/executor/owner/replay-owner'
+        : 'wss://rivet.example/ws/latest-debugger';
+    const connect = () =>
+      kind === 'hosted' ? runtime.connectInternalHostedExecutor(url) : runtime.connectExternalDebugger(url);
     const ready = kind === 'hosted' ? 'executor-session-ready' : 'latest-session';
     await connect();
     const first = FakeWebSocket.instances.at(-1)!;
     first.open();
-    if (kind === 'hosted') first.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'p'.repeat(43) } });
+    if (kind === 'hosted')
+      first.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'p'.repeat(43) } });
     first.emitMessage({ message: ready, data: { protocol: 1 } });
     first.emitClose();
     t.mock.timers.tick(200);
@@ -530,7 +699,8 @@ for (const kind of ['hosted', 'latest'] as const) {
     assert.equal(FakeWebSocket.instances.at(-1), resumed);
     assert.equal(runtime.isReady(), false, 'an open transport is not an acknowledged replay');
     assert.equal(runtime.getRuntimeState().capabilities.canSendRun, false);
-    if (kind === 'hosted') resumed.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'p'.repeat(43) } });
+    if (kind === 'hosted')
+      resumed.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'p'.repeat(43) } });
     resumed.emitMessage({ message: ready, data: { protocol: 1 } });
     assert.equal(runtime.isReady(), true);
     assert.deepEqual(resumed.sent, []);
@@ -543,7 +713,10 @@ for (const replacement of ['disconnect', 'direct replacement', 'transport reconn
     const lookups: Array<(url: string) => void> = [];
     const session = createExecutorSessionRuntime({
       onStateChange: () => {},
-      resolveInternalHostedExecutorUrl: () => new Promise(resolve => { lookups.push(resolve); }),
+      resolveInternalHostedExecutorUrl: () =>
+        new Promise((resolve) => {
+          lookups.push(resolve);
+        }),
     });
     t.after(() => session.disconnect());
     const handshake = (socket: FakeWebSocket) => {
@@ -556,16 +729,21 @@ for (const replacement of ['disconnect', 'direct replacement', 'transport reconn
       await session.connectInternalHostedExecutor(`wss://rivet.example/ws/executor/owner/${name}`);
       return handshake(FakeWebSocket.instances.at(-1)!);
     };
-    const retire = (socket: FakeWebSocket, sequence: number) => socket.emitMessage({
-      message: 'executor-owner-retiring', data: { protocol: 1 }, rivetSequence: sequence,
-    });
+    const retire = (socket: FakeWebSocket, sequence: number) =>
+      socket.emitMessage({
+        message: 'executor-owner-retiring',
+        data: { protocol: 1 },
+        rivetSequence: sequence,
+      });
     const old = await open('abandoned-owner');
     retire(old, 1);
     assert.equal(lookups.length, 1);
     let current: FakeWebSocket;
     if (replacement === 'transport reconnect') {
       old.emitClose();
-      t.mock.timers.tick(200);
+      // Explicit reconnect still replaces a discovery generation. Automatic
+      // idle retirement recovery now discovers instead of retrying a dead route.
+      await session.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/abandoned-owner');
       current = handshake(FakeWebSocket.instances.at(-1)!);
       assert.notEqual(current, old);
     } else {
@@ -576,16 +754,19 @@ for (const replacement of ['disconnect', 'direct replacement', 'transport reconn
     retire(current, replacement === 'transport reconnect' ? 2 : 1);
     assert.equal(lookups.length, 2, 'old discovery must not own a replacement session');
     lookups[0]!('wss://rivet.example/ws/executor/owner/stale-answer');
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     retire(current, replacement === 'transport reconnect' ? 3 : 2);
     assert.equal(lookups.length, 2, 'old completion must not clear the replacement handoff');
     lookups[1]!('wss://rivet.example/ws/executor/owner/fresh-owner');
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(
       FakeWebSocket.instances.at(-1)!.url,
       'wss://rivet.example/ws/executor/owner/fresh-owner?rootRunCompletion=1',
     );
-    assert.deepEqual(FakeWebSocket.instances.flatMap(socket => socket.sent), []);
+    assert.deepEqual(
+      FakeWebSocket.instances.flatMap((socket) => socket.sent),
+      [],
+    );
   });
 }
 test('hosted resume keeps pending results, replays diagnostics once and never sends run again', async () => {
@@ -621,6 +802,54 @@ test('hosted resume keeps pending results, replays diagnostics once and never se
   runtime.resolvePendingGraphExecution(pending.requestId, {});
   assert.deepEqual(await result, {});
 });
+
+for (const retry of ['timer', 'socket reuse'] as const) {
+  test(`expired idle discovery retries only metadata through ${retry} and disconnect cancels its next attempt`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let wall = 1,
+      lookups = 0,
+      resolveFirst!: (url: string) => void;
+    t.mock.method(Date, 'now', () => wall);
+    const session = createExecutorSessionRuntime({
+      onStateChange: () => {},
+      resolveInternalHostedExecutorUrl: () => {
+        lookups++;
+        return lookups === 1
+          ? new Promise((resolve) => {
+              resolveFirst = resolve;
+            })
+          : Promise.resolve('wss://rivet.example/ws/executor/owner/new-owner');
+      },
+    });
+    t.after(() => session.disconnect());
+    await session.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/old-owner');
+    const old = FakeWebSocket.instances.at(-1)!;
+    old.open();
+    old.emitMessage({ message: 'executor-session', data: { protocol: 1, capability: 'k'.repeat(43) } });
+    old.emitMessage({ message: 'executor-session-ready', data: { protocol: 1 } });
+    old.emitMessage({ message: 'executor-owner-retiring', data: { protocol: 1 }, rivetSequence: 1 });
+    wall += 60001;
+    resolveFirst('wss://rivet.example/ws/executor/owner/late-owner');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(FakeWebSocket.instances.length, 1, 'An expired answer cannot change the owner');
+    if (retry === 'socket reuse')
+      await session.connectInternalHostedExecutor('wss://rivet.example/ws/executor/owner/old-owner');
+    else t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(lookups, 2);
+    assert.equal(
+      FakeWebSocket.instances.at(-1)!.url,
+      'wss://rivet.example/ws/executor/owner/new-owner?rootRunCompletion=1',
+    );
+    assert.deepEqual(
+      FakeWebSocket.instances.flatMap((socket) => socket.sent),
+      [],
+    );
+    session.disconnect();
+    t.mock.timers.tick(120000);
+    assert.equal(lookups, 2);
+  });
+}
 
 test('a missing owner or diagnostic gap settles as unknown without replaying a run', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

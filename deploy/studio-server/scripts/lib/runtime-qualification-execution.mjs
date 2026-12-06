@@ -23,6 +23,7 @@ import { executionProfile } from './execution-profile.mjs';
 import { compileExecutionPoolEvidence } from './execution-pool-evidence.mjs';
 import { assertOnlineAdoptionObservations } from './online-editor-adoption-receipt.mjs';
 import { assertStagingTarget } from './staging-target-identity.mjs';
+import { assertHaBrowserContinuity } from './ha-browser-compatibility.mjs';
 
 // The hosted workflow reserves another hour for cleanup and 30 minutes for setup.
 export const ACTIONS_QUALIFICATION_MAX_SECONDS = 4 * 60 * 60;
@@ -464,8 +465,7 @@ export function assertOrdinaryProviderReport(report, operation, observeCheck) {
     }
     for (const field of ['passed', 'unsavedEdit', 'savedByCandidate', 'newRun', 'outputs', 'recordingOpened'])
       assert.equal(observed.browser[field], true);
-    assert.equal(observed.browser.reloads, 0);
-    assert.equal(observed.browser.iframeReloads, 0);
+    assertHaBrowserContinuity(observed.browser, operation.predecessorManifestDigest);
     assert.ok(observed.developerTraffic.samples >= 100);
     assert.deepEqual(observed.developerTraffic.failures, []);
   }

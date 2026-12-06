@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CI_RETAINED_CONTRACT } from '../deploy/studio-server/scripts/lib/ci-retained-validation.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const inputRoot = '/srv/rivet-private/image-publication';
@@ -177,6 +178,7 @@ export async function publishQualificationImages(env = process.env, { directory 
   };
   const receipt = {
     protocol: 1,
+    validationContract: CI_RETAINED_CONTRACT,
     sourceSha: input.sourceSha,
     publishedAt: new Date().toISOString(),
     runId: env.GITHUB_RUN_ID,

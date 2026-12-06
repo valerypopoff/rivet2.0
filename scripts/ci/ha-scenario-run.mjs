@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { haJobRemaining } from './ha-job-budget.mjs';
 import {
   runManagedGateCommand,
   waitForManagedGateCommands,
@@ -14,6 +15,7 @@ export async function runHaScript(
   {
     env = process.env,
     now = Date.now,
+    monotonic = () => Number(process.hrtime.bigint() / 1_000_000n),
     command = runManagedGateCommand,
     settle = waitForManagedGateCommands,
     signal,
@@ -23,8 +25,13 @@ export async function runHaScript(
 ) {
   const phase = env.RIVET_HA_PHASE ?? 'prepare';
   assert.ok(['prepare', 'admission', 'candidate', 'cleanup'].includes(phase), 'Invalid HA phase');
-  assert.ok(['early', 'after-gates'].includes(env.RIVET_HA_MODE), 'Invalid HA mode');
+  assert.ok(['early', 'after-gates', 'portable'].includes(env.RIVET_HA_MODE), 'Invalid HA mode');
   assert.ok(phase !== 'admission' || env.RIVET_HA_MODE === 'early', 'Only early HA needs admission polling');
+  const remaining = haJobRemaining(env, phase, { now, monotonic });
+  if (remaining !== undefined) {
+    const bounded = timeout(remaining);
+    signal = signal ? AbortSignal.any([signal, bounded]) : bounded;
+  }
   if (phase !== 'cleanup' && env.RIVET_HA_MODE === 'early') {
     const deadline = Number(env[phase === 'candidate' ? 'RIVET_HA_ADMITTED_DEADLINE_MS' : 'RIVET_HA_PREP_DEADLINE_MS']);
     assert.ok(Number.isFinite(deadline) && deadline > 0, 'Missing HA phase deadline');

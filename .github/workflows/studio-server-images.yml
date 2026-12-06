@@ -638,11 +638,13 @@ jobs:
       - release-manifest
       - scan-images
       - managed-kubernetes-early-upgrade
+      - qualification-actor
     if: >-
       ${{ !cancelled() &&
       needs.build-and-push.result == 'success' &&
       needs.release-manifest.result == 'success' &&
       needs.scan-images.result == 'success' &&
+      (github.ref != 'refs/heads/main' || needs.qualification-actor.result == 'success') &&
       ((!(github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true) && needs.managed-kubernetes-early-upgrade.result == 'skipped') ||
        (github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true && needs.managed-kubernetes-early-upgrade.result == 'success' && needs.managed-kubernetes-early-upgrade.outputs.outcome == 'deferred')) }}
     uses: ./.github/workflows/studio-server-ha-scenario.yml

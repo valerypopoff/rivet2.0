@@ -199,6 +199,9 @@ async function main(mode) {
         tooling: identity,
       });
     }
+    const validation = await read(path.join(root, 'artifacts/qualification-image-publication/validation.json'));
+    const { assertCiRetainedValidation } = await import('./lib/ci-retained-validation.mjs');
+    assertCiRetainedValidation(validation, publication, (await readArtifacts()).candidate);
     try {
       assert.deepEqual(await read(path.join(packet, 'tooling-identity.json')), identity);
     } catch (error) {

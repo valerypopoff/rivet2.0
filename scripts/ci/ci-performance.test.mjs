@@ -589,7 +589,7 @@ test('observer uses the remote browser without installing a host Chromium and pr
 });
 
 test('balanced editor shards cover every selected spec exactly once and reject invalid selection', () => {
-  assert.equal(editorCiSpecs.length, 52);
+  assert.equal(editorCiSpecs.length, 53);
   assert.ok(editorCiSpecs.includes('graph-cross-project-clipboard.spec.ts'));
   assert.ok(editorCiSpecs.includes('node-library-references.spec.ts'));
   assert.ok(editorCiSpecs.includes('storage-retirement.spec.ts'));
@@ -621,6 +621,7 @@ test('balanced editor shards cover every selected spec exactly once and reject i
   assert.ok(editorCiSpecs.includes('data-bus-order.spec.ts'));
   assert.ok(editorCiSpecs.includes('passthrough-port-labels.spec.ts'));
   assert.ok(editorCiSpecs.includes('ha-browser-contracts.spec.ts'));
+  assert.ok(editorCiSpecs.includes('retained-browser-run.spec.ts'));
   assert.equal(new Set(editorCiSpecs).size, editorCiSpecs.length);
   assert.deepEqual(selectEditorCiShard(), { specs: editorCiSpecs, workers: 2 });
   const selected = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].flatMap((name) => selectEditorCiShard(name).specs);

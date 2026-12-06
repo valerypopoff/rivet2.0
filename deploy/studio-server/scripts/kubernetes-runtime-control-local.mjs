@@ -335,13 +335,13 @@ export class RuntimeControlLocalGate extends HaReleaseGate {
     const values = this.values(images, singleton),
       resources = await this.resources(values, `roll-${singleton}`);
     return runHaKubernetesRollout({
-      safety: this.deploymentSafety('rolling', images.api.digest),
+      safety: this.deploymentSafety('rolling', this.rollManifestDigest(images)),
       kube: (...args) => this.kube(...args),
       release: this.config.release,
       namespace: this.config.namespace,
-      manifestDigest: images.api.digest,
+      manifestDigest: this.rollManifestDigest(images),
       ...(this.purpose === 'ordinary-upgrade'
-        ? { previousManifestDigest: this.config.previousManifest.images.api.digest }
+        ? { previousManifestDigest: this.rollManifestDigest(this.config.previousManifest.images) }
         : {}),
       resources,
       ...probes,
@@ -357,6 +357,9 @@ export class RuntimeControlLocalGate extends HaReleaseGate {
           'roll-final.json',
         ),
     });
+  }
+  rollManifestDigest(images) {
+    return images.api.digest;
   }
   async assertAutoscalerActive(after) {
     const expectedPolicy = autoscalerPolicyDigest(autoscalerPolicy(this.config.runtimeAutoscalerPolicy ?? {}));
@@ -382,7 +385,7 @@ export class RuntimeControlLocalGate extends HaReleaseGate {
         )
           return false;
         assert.equal(record.policyDigest, expectedPolicy);
-        assert.equal(record.manifestDigest, this.config.images.api.digest);
+        assert.equal(record.manifestDigest, this.rollManifestDigest(this.config.images));
         observed = { policyDigest: record.policyDigest, sampleAt: record.lastSampleAt };
         return true;
       },

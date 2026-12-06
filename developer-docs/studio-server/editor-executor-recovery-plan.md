@@ -3,6 +3,47 @@
 Status: implemented and validated locally, 2026-11-13. Staging qualification and
 production deployment remain separate release steps through the normal pipeline.
 
+### Idle owner discovery during an upgrade (December 6, 2026)
+
+The focused Linux diagnostic reproduced an idle editor stuck with Run disabled
+after its accepted run completed and its edit saved. Replacement-owner discovery
+had failed during backend replacement, and the old executor socket disappeared.
+The client abandoned that discovery and kept retrying the retired route. An
+expired idle discovery could also leave `reconnecting` without another attempt.
+
+`executorSession.ts` now owns one read-only idle-owner handoff across that socket
+closure. It retains the existing 60-second discovery-attempt window, the hosted
+provider's 10-second HTTP timeout and a two-second retry delay after an expired
+attempt. These are idle connection retries, not queued or replayed workflows.
+The background connection desire lasts only while that same project/session
+remains positively idle. Pending/accepted work, disconnect or replacement
+invalidates its ownership. Socket reuse cannot cancel the only scheduled retry.
+Accepted or uncertain runs retain their original owner and original recovery
+deadline; foreign owner origins, observer fencing and transfer errors still fail
+closed. No endpoint execution path or resource policy changes.
+
+Regression checks cover close during a failed discovery, expired/late responses,
+socket reuse, replacement/disconnect, accepted/pending work and absence of any
+replayed Run. The browser reproducer uses the real debugger/session/processor,
+removes the old owner only after its accepted work settles, and releases a
+controlled failing config read after closure. It fails on the pre-fix client
+with the same disabled/busy Run button and passes on the rebuilt client with
+distinct original/edited results and the replacement owner. It does not reload
+the tab, force the click or send a hidden execution request.
+
+Already-loaded older JavaScript cannot receive this fix. Do not relabel the
+failed historical-image diagnostic as a passing mixed-version release proof.
+A fresh application build is required before authoritative qualification. On
+December 6 the user approved one normal save/reload for the exact affected
+predecessor manifest, after its original run, full output, durable recording and
+saved edit are verified. The replacement client must use a different build and
+complete a distinct post-save run; other predecessors and pinned oldest clients
+retain the zero-reload check. The automatic reconnection browser regression
+still runs without reload. This is a first-rollout compatibility limitation,
+not accepted-run replay or a general reconnect workaround. The rollout gate
+stays open until actual qualification passes. See the
+[current reliability plan](ci-release-reliability-plan.md).
+
 ## Implementation decisions and validation
 
 `ExecutorSessionProtocol` owns the shared, exhaustive delivery policy and bounded

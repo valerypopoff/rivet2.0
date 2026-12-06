@@ -14,6 +14,7 @@ import { observeProviderProgress, providerFailureObservation } from './provider-
 import { operationToolingSource } from './release-tooling.mjs';
 import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 import { inspectQuarantineResources } from './staging-recovery-report.mjs';
+import { preserveStagingProvenance } from './staging-data-provenance.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 class ProviderPhaseFailed extends Error {
@@ -660,6 +661,15 @@ export async function prepareStagingActor(
             flag: 'wx',
             mode: 0o600,
           });
+          if (registryUid) {
+            const object = await api.json('GET', stagingRecordPath(settings, operation.operationId));
+            assert.equal(object?.metadata.uid, registryUid);
+            await preserveStagingProvenance(
+              exported,
+              assertStagingRecord(object, operation, settings),
+              privateDirectory,
+            );
+          }
           await persist();
         } catch (error) {
           failure = error;
