@@ -12,7 +12,7 @@ import { RuntimeControlLocalGate } from './kubernetes-runtime-control-local.mjs'
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
 import { renderDependencies, renderSecrets, runManagedGateCommand as run } from './kubernetes-managed-release-gate.mjs';
 import { RetainedStagingApplication } from './lib/retained-staging-application.mjs';
-import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
+import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { assertCiKubernetesToolchain } from './lib/ci-kubernetes-toolchain.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { applyExecutionProfile } from './lib/execution-profile.mjs';
@@ -36,7 +36,8 @@ import { startHaWorkflowTraffic, startHaWebAppTraffic } from './lib/ha-workflow-
 import { startCiHandoffProbe, ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
 import { matchesKubernetesTemplate } from './lib/kubernetes-template-match.mjs';
 import { restoreHaBaselineChart } from './lib/ha-baseline-chart.mjs';
-import { CI_RETAINED_FIXTURE } from './lib/ci-retained-validation.mjs';
+import { CI_RETAINED_FIXTURE, assertCiRetainedRuntime } from './lib/ci-retained-validation.mjs';
+import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const chart = path.join(root, 'deploy/studio-server/helm');
@@ -57,9 +58,12 @@ export class CiRetainedKindGate extends RuntimeControlLocalGate {
     return this.assertProofContext();
   }
   async assertProofContext() {
+    await this.assertClusterContext();
+    if (this.namespaceUid) assert.equal((await this.state.namespace())?.metadata.uid, this.namespaceUid);
+  }
+  async assertClusterContext() {
     assertCiKindConfig(await fs.readFile(process.env.KUBECONFIG, 'utf8'), this.binding);
     await assertCiKindOwner(this.binding, (p) => this.api.json('GET', p));
-    if (this.namespaceUid) assert.equal((await this.state.namespace())?.metadata.uid, this.namespaceUid);
   }
   async deleteOwnedNamespace() {
     await this.assertProofContext();
@@ -195,11 +199,14 @@ function kindApi(gate) {
       assert.ok(
         resource === '/api/v1/nodes' ||
           resource === '/api/v1/namespaces/kube-system' ||
+          (method === 'GET' && /^\/api\/v1\/persistentvolumes\/[a-z0-9-]+$/.test(resource)) ||
           [ns, control].some(
             (n) =>
               resource === `/api/v1/namespaces/${n}` ||
               resource.startsWith(`/api/v1/namespaces/${n}/`) ||
-              resource.startsWith(`/apis/apps/v1/namespaces/${n}/`),
+              ['apps/v1', 'batch/v1', 'rbac.authorization.k8s.io/v1'].some((group) =>
+                resource.startsWith(`/apis/${group}/namespaces/${n}/`),
+              ),
           ),
         'Foreign Kind API target',
       );
@@ -225,7 +232,7 @@ function kindApi(gate) {
     },
     async exec(resource, command, { container }) {
       const match = new RegExp(`^/api/v1/namespaces/${gate.binding.namespace}/pods/([a-z0-9-]+)/exec$`).exec(resource);
-      assert.ok(match && ['api', 'backend'].includes(container));
+      assert.ok(match && ['api', 'backend', 'web'].includes(container));
       return (await gate.kube(['exec', match[1], '-c', container, '--', ...command])).stdout;
     },
   };
@@ -350,7 +357,7 @@ async function executeCiRetainedLifecycle(
     acceptedWorkSettled = false,
     cleanupFailure;
   const pending = [];
-  let stage = 'create-retained-installation';
+  let stage = 'prepare-cluster-metrics';
   const phases = [];
   let stageStart = performance.now();
   const phase = (name) => {
@@ -360,6 +367,8 @@ async function executeCiRetainedLifecycle(
     writeFileSync(path.join(artifactsDir, 'ci-retained-progress.json'), JSON.stringify({ phase: stage }));
   };
   try {
+    await installCiKindMetrics(gate, wait);
+    phase('create-retained-installation');
     await gate.kubectl(['create', 'namespace', binding.controlNamespace]);
     const seed = await createCiRetainedRegistry(gate, previous, previous, 'seed');
     await gate.createNamespace();
@@ -400,6 +409,7 @@ async function executeCiRetainedLifecycle(
       body: JSON.stringify({ relativePath: persisted.relativePath, version: 'live' }),
     });
     browser = await startHaBrowserProbe(gate, base, root, { template });
+    assertCiRetainedRuntime(browser.runtime);
     const before = await gate.pods();
     const target = await gate.resources(gate.values(candidate.images), 'compact-target');
     const proxyTarget = target.find(
@@ -508,6 +518,7 @@ async function executeCiRetainedLifecycle(
       candidateManifestDigest: digest(candidate),
       toolchain,
       browser: browserProof,
+      runtime: browserProof.runtime,
       handoff: handoffProof,
       http,
       apps,
@@ -520,6 +531,12 @@ async function executeCiRetainedLifecycle(
       ],
       hostedQualification: false,
     };
+    phase('verify-interrupted-maintenance');
+    report.recovery = await qualifyCiRetainedRecovery(
+      gate,
+      () => createCiRetainedRegistry(gate, candidate, candidate, 'recovery'),
+      wait,
+    );
     phase('cleanup-owned-fixture');
   } catch (error) {
     failure = error;
@@ -542,7 +559,7 @@ async function executeCiRetainedLifecycle(
           'ci-retained-settlement.json',
           JSON.stringify({ clusterUid: binding.clusterUid, namespace: binding.namespace, acceptedWorkSettled }),
         );
-        if (!failure && report) gate.config.keepNamespace = false;
+        if (!failure && report && !report.recovery?.physicalAbsenceVerified) gate.config.keepNamespace = false;
         await gate.close(); // The host owns exact-ID cluster cleanup separately.
       });
     } catch (error) {

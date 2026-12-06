@@ -13,7 +13,21 @@ import {
   stagingWebAssetScript,
   assertStagingDataProvenance,
   readStagingDataProvenance,
+  captureStagingDataProvenance,
 } from './lib/staging-data-provenance.mjs';
+
+test('unavailable recovery metadata cannot fail a rollout or issue a fallback journal write', async () => {
+  const state = {
+    read: async () => {
+      throw Error('cancelled or unavailable journal');
+    },
+    change: async () => assert.fail('Optional diagnostics must not issue a fallback mutation'),
+  };
+  assert.deepEqual(await captureStagingDataProvenance(state, 'unused', 'settled'), {
+    outcome: 'unavailable',
+    phase: 'settled',
+  });
+});
 
 async function collect({
   extraPage = false,

@@ -36,6 +36,8 @@ export function ciValidationFixture(publication, candidate) {
         savedByCandidate: true,
         acceptedRun: { sentRuns: 1, sentResumes: 1, resumeClick: { at: 1 }, resumedAt: 2, completedAt: 3 },
       },
+      runtime: { node: 'v24.22.1', playwright: '1.62.1', chromium: '1.2.3.4' },
+      recovery: { outcome: 'passed', namespaceUid: 'unit-namespace', deleteRequests: 1, physicalAbsenceVerified: true },
       handoff: { responseEnded: true, recordingId: 'unit-recording', responseBytes: 17000 },
       idle: { retainedApplication: { phase: 'idle', namespaceUid: 'unit-namespace' } },
       reuse: { namespaceUid: 'unit-namespace', previousReceiptVerified: true },

@@ -1,13 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   inspectRetainedReset,
   executeRetainedReset,
   RETAINED_RESET,
   verifyResetData,
   assertResetApproval,
+  maintenanceFetch,
 } from './lib/retained-staging-maintenance.mjs';
 import { provenanceBytesHash, assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
+
+test('maintenance cloud reads keep the operation deadline through response bodies and caller cancellation', async () => {
+  let remaining = 10;
+  let calls = 0;
+  const bounded = maintenanceFetch(
+    () => remaining,
+    async (_url, { signal }) => {
+      calls++;
+      return { json: () => delay(10000, {}, { signal }) };
+    },
+  );
+  const response = await bounded('https://example.invalid');
+  await assert.rejects(response.json(), { name: 'AbortError' });
+  remaining = 10000;
+  const abort = new AbortController();
+  const cancelled = await bounded('https://example.invalid', { signal: abort.signal });
+  abort.abort();
+  await assert.rejects(cancelled.json(), { name: 'AbortError' });
+  remaining = 0;
+  assert.throws(() => bounded('https://example.invalid'), /deadline expired/);
+  assert.equal(calls, 2, 'Expired maintenance must not start another cloud read');
+});
 
 function fixture() {
   const snapshot = {

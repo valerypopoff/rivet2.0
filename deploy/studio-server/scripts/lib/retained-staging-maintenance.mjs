@@ -4,6 +4,20 @@ import { assertStagingDataProvenance, provenanceBytesHash } from './staging-data
 import { drainRetainedReset, removeStagingExact, verifyStagingCleanup } from './reusable-staging-cleanup.mjs';
 
 export const RETAINED_RESET = 'retained-failed-upgrade-reset-v1';
+
+// The operation's remaining budget also bounds cloud response bodies. A fresh
+// per-request timeout must never extend the original maintenance deadline.
+export function maintenanceFetch(remaining, fetchImpl = fetch) {
+  return (url, options = {}) => {
+    const ms = remaining();
+    assert.ok(Number.isSafeInteger(ms) && ms > 0, 'Maintenance observation deadline expired');
+    return fetchImpl(url, {
+      ...options,
+      signal: AbortSignal.any([options.signal, AbortSignal.timeout(ms)].filter(Boolean)),
+    });
+  };
+}
+
 const actions = [
   'withdraw-staging-routes',
   'drain-staging-writers',

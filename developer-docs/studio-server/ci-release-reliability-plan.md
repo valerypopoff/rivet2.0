@@ -82,6 +82,43 @@ receipts. The fixture now supplies the explicit `kind-only` project identity.
 A regression drives the actual registry from the initial verified idle state
 into the next operation. Production shared-cluster checks are unchanged.
 
+Pilot `47637549617` passed installation but timed out before increasing retained
+execution capacity. The Kind fixture enabled the real autoscaler without a
+Metrics API, so no fresh complete idle sample could be recorded. It now installs
+the checked-in, digest-pinned Metrics Server v0.9.1 and requires fresh samples
+from all four owned nodes before installing the application. The upstream
+self-signed kubelet certificate exception is confined to this disposable Kind
+manifest; production TLS, metrics freshness and readiness checks are unchanged.
+The pilot's actor and cluster cleanup passed. This correction is covered by
+source regression tests; the full Linux lifecycle remains unqualified.
+
+The subsequent review also corrected two recovery failure paths: Compute API
+reads now share the original maintenance deadline through response-body reads,
+and failed optional provenance capture no longer sends a fallback journal write.
+Missing provenance still blocks this maintenance procedure. Neither correction
+changes production endpoint execution or authorizes a reset.
+
+Review validation: the source gate passed 1,121 tests (seven explicit platform
+skips), ten ordinary-observation cases and three shutdown cases. The native
+provider contract suite passed all eleven cases, including actual compact idle
+and active Helm rendering. File-tree, documentation-link, test-style and
+formatting checks passed. This supersedes no hosted receipt: the Metrics Server
+fixture correction still needs the bounded connected Linux pilot before either
+publication entry point can claim the lifecycle gate passed.
+
+The completion audit also connects the missing real-service maintenance check
+after verified idle. It creates new synthetic fixture data in the same owned
+Kind installation, uses the existing inspection, journal and reset engine,
+simulates losing the namespace DELETE acknowledgement, resumes by observing the
+original intent, and requires one DELETE plus independently confirmed namespace,
+volume, retained-record and lock absence. The failed qualification remains
+failed. Kind local-path volumes and a Kubernetes ConfigMap lock stand in for
+GKE CSI and the Cloud Storage lock; those provider-specific facts remain hosted
+gates. Both pilot and public consumers now validate the same scenario contract.
+Runtime receipts include the actual Node, Playwright and Chromium versions;
+unsupported actor versions fail before disruption. The focused headless Resume
+case passed again. The newly connected recovery path still needs its Linux run.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

@@ -1,16 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stringify } from 'yaml';
-import { parse } from 'yaml';
+import { stringify, parse, parseAllDocuments } from 'yaml';
+// test-style: fixture-read: Load the actual Kind configuration used by CI, not implementation source or string-match assertions.
 import { readFile } from 'node:fs/promises';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { CiRetainedKindGate, createCiRetainedRegistry } from './ci-retained-lifecycle.mjs';
-import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
+import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
 import { ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
+import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('the real-service maintenance probe refuses every non-Kind target before starting fixtures', async () => {
+  await assert.rejects(
+    qualifyCiRetainedRecovery(
+      { binding: { cluster: 'production' } },
+      () => assert.fail(),
+      () => assert.fail(),
+    ),
+  );
+});
 
 test('the real compact registry reuses its verified idle predecessor without inventing GCP access receipts', async () => {
   const { previous, candidate } = stagingReleasePair();
@@ -85,6 +96,63 @@ test('the actual Kind fixture supplies the compact chart topology before any app
   await assertCiKindOwner(binding, get);
   delete items[1].metadata.labels['topology.kubernetes.io/zone'];
   await assert.rejects(assertCiKindOwner(binding, get), /topology domains/);
+});
+
+test('the compact fixture installs pinned real metrics and waits for every owned node before the autoscaler', async () => {
+  const nodes = ['control-plane', 'worker', 'worker2', 'worker3'].map((name, i) => ({
+    metadata: { name: `rivet-managed-release-${name}`, uid: String(i) },
+  }));
+  const fresh = nodes.map((n) => ({
+    metadata: { name: n.metadata.name },
+    timestamp: new Date().toISOString(),
+    usage: { cpu: '1n', memory: '1Ki' },
+  }));
+  let metrics = [];
+  const commands = [];
+  const gate = {
+    binding: { nodeUids: nodes.map((n) => n.metadata.uid) },
+    assertProofContext: async () => commands.push('verified-owner'),
+    kubectl: async (args, options) => {
+      assert.equal(commands[0], 'verified-owner');
+      commands.push(args);
+      if (args[0] === 'create') {
+        const objects = parseAllDocuments(options.input).map((d) => d.toJS());
+        assert.equal(objects.length, 9);
+        const container = objects.find((o) => o.kind === 'Deployment').spec.template.spec.containers[0];
+        assert.equal(
+          container.image,
+          'registry.k8s.io/metrics-server/metrics-server:v0.9.1@sha256:9b0ba1926e1d3089673f45461c3c1416109dea33b3ba3434048defd380df329b',
+        );
+        assert.ok(container.args.includes('--kubelet-insecure-tls'));
+      }
+      return {
+        stdout: JSON.stringify(
+          args.includes('/apis/metrics.k8s.io/v1beta1/nodes')
+            ? { kind: 'NodeMetricsList', items: metrics }
+            : { kind: 'NodeList', items: nodes },
+        ),
+      };
+    },
+  };
+  await installCiKindMetrics(gate, async (_label, check) => {
+    for (const incomplete of [[], fresh.slice(1), fresh.map((m) => ({ ...m, timestamp: '2000-01-01' }))]) {
+      metrics = incomplete;
+      assert.equal(await check(), false);
+    }
+    metrics = fresh;
+    assert.ok(await check());
+    metrics = [...fresh, { ...fresh[0], metadata: { name: 'foreign' } }];
+    await assert.rejects(check(), /foreign Kind node/);
+  });
+  commands.length = 0;
+  gate.assertProofContext = async () => {
+    throw Error('foreign owner');
+  };
+  await assert.rejects(
+    installCiKindMetrics(gate, () => assert.fail('must not wait')),
+    /foreign owner/,
+  );
+  assert.deepEqual(commands, []);
 });
 
 test('a failed install preserves bounded actionable state without credentials or raw Kubernetes messages', async () => {
@@ -290,6 +358,18 @@ test('a tooling proof cannot be borrowed from another publication, image pair or
     },
     (r) => {
       r.actorExitCode = 137;
+    },
+    (r) => {
+      r.scenario.runtime.playwright = '1.53.0';
+    },
+    (r) => {
+      r.scenario.runtime.node = 'v22.0.0';
+    },
+    (r) => {
+      r.scenario.recovery.deleteRequests = 2;
+    },
+    (r) => {
+      r.scenario.recovery.physicalAbsenceVerified = false;
     },
   ]) {
     const altered = structuredClone(valid);

@@ -458,10 +458,9 @@ export async function captureStagingDataProvenance(state, directory, phase) {
     });
     return { outcome: 'captured', phase };
   } catch {
-    await state.change((r) => {
-      r.dataProvenance ??= {};
-      r.dataProvenance[phase] = { outcome: 'unavailable' };
-    });
+    // A missing receipt already means unavailable. Do not send another write
+    // after a failed/uncertain diagnostic write or fail the rollout merely to
+    // record that its optional recovery metadata could not be collected.
     return { outcome: 'unavailable', phase };
   }
 }

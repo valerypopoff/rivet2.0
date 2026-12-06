@@ -22,6 +22,8 @@ the exact owned web image. A matching key prefix alone is not ownership proof.
 Each snapshot is bounded by 2 MiB, 50,000 total rows, 10,000 rows per table,
 20,000 objects and 90 seconds. Incomplete/repeated pages fail closed. Missing
 provenance disables this maintenance procedure, not an otherwise good rollout.
+Capture failure returns unavailable without another journal mutation; absence
+of a complete receipt cannot grant cleanup authority.
 Unknown nonempty tables, foreign projects, unacknowledged fixture writes,
 changed configuration and unaccounted objects also stop maintenance.
 
@@ -80,7 +82,8 @@ count: unexplained data changes require inspection.
 
 ## Interruptions and qualification
 
-Waits share bounded deadlines. A restarted execute command reads the same
+Waits, cloud inventory requests and their response bodies share the original
+bounded deadline; per-request timeouts do not extend it. A restarted execute command reads the same
 journal, immutable scope and approval. It can observe a committed namespace
 deletion or lock release whose reply was lost. An intent without an observable
 effect stays unconfirmed. Owner changes, incomplete inventories, residual
@@ -90,3 +93,10 @@ Regression tests: `retained-staging-maintenance.test.mjs` and
 `staging-data-provenance.test.mjs`, plus existing retained-state and cleanup
 tests. The real Linux lifecycle and first supported hosted maintenance run
 remain qualification gates. Unit receipts are not deployment evidence.
+
+The connected disposable Kind lifecycle also exercises this maintenance engine
+against real API objects, PostgreSQL and MinIO, including an interrupted
+namespace deletion and independent local-volume absence. Its ConfigMap lock
+and local-path volumes are explicit substitutes, not proof of Cloud Storage
+lock or GKE CSI cleanup. The published and unpublished proof validators both
+require that recovery result before accepting the scenario.

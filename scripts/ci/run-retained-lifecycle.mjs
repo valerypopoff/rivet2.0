@@ -7,6 +7,7 @@ import { parse } from 'yaml';
 import {
   ciRetainedBinding,
   assertCiRetainedValidation,
+  assertCiRetainedScenario,
 } from '../../deploy/studio-server/scripts/lib/ci-retained-validation.mjs';
 import { CI_KIND_VERSION } from '../../deploy/studio-server/scripts/lib/ci-kubernetes-toolchain.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
@@ -96,9 +97,10 @@ if (mode === 'settle') {
   const draft = await read(path.join(output, 'draft.json'));
   if (pilot) {
     assert.equal(draft.protocol, 0);
-    assert.equal(draft.scenario.outcome, 'passed');
+    assertCiRetainedScenario(draft.scenario, candidate);
     assert.equal(draft.actorExitCode, 0);
     assert.equal(cluster.retainedLifecycle?.settled, true);
+    assert.equal(cluster.retainedLifecycle.clusterUid, draft.scenario.clusterUid);
     await write(path.join(output, 'pilot-validation.json'), { ...draft, cleanup: cluster, releaseEligible: false });
   } else {
     const receipt = assertCiRetainedValidation({ ...draft, cleanup: cluster }, publication, candidate);

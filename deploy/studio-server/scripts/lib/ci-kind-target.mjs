@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 
 /** Internal disposable-proof admission, never a production safety certificate. */
@@ -45,4 +46,39 @@ export async function assertCiKindOwner(binding, get) {
     domains.every((value) => /^rivet-ci-zone-[abc]$/.test(value ?? '')) && new Set(domains).size >= 2,
     'The compact fixture requires labeled topology domains before installing the chart',
   );
+}
+
+/** Install real resource metrics only inside the independently owned Kind
+ * fixture. Kind's self-signed kubelet certificate exception is in this local
+ * manifest, never in the application chart or a hosted-cluster operation. */
+export async function installCiKindMetrics(gate, wait) {
+  await gate.assertProofContext();
+  const nodes = JSON.parse((await gate.kubectl(['get', 'nodes', '-o', 'json'], { capture: true })).stdout);
+  assert.deepEqual(nodes.items.map((n) => n.metadata.uid).sort(), [...gate.binding.nodeUids].sort());
+  const names = new Set(nodes.items.map((n) => n.metadata.name));
+  await gate.kubectl(['create', '-f', '-'], {
+    capture: true,
+    input: await readFile(new URL('../kind-metrics-server.yaml', import.meta.url), 'utf8'),
+  });
+  await gate.kubectl(['-n', 'kube-system', 'rollout', 'status', 'deployment/metrics-server', '--timeout=180s']);
+  await gate.kubectl(['wait', '--for=condition=Available', 'apiservice/v1beta1.metrics.k8s.io', '--timeout=60s']);
+  await wait('fresh metrics from every owned Kind node', async () => {
+    const metrics = JSON.parse(
+      (await gate.kubectl(['get', '--raw', '/apis/metrics.k8s.io/v1beta1/nodes'], { capture: true })).stdout,
+    );
+    assert.equal(metrics.kind, 'NodeMetricsList');
+    assert.ok(Array.isArray(metrics.items) && !metrics.metadata?.continue);
+    assert.ok(
+      metrics.items.every((m) => names.has(m.metadata?.name)),
+      'Metrics contain a foreign Kind node',
+    );
+    const now = Date.now();
+    return (
+      new Set(metrics.items.map((m) => m.metadata.name)).size === names.size &&
+      metrics.items.every((m) => {
+        const at = Date.parse(m.timestamp);
+        return at <= now + 5000 && now - at <= 60000 && m.usage?.cpu && m.usage?.memory;
+      })
+    );
+  });
 }

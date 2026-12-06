@@ -15,6 +15,7 @@ import {
   inspectRetainedReset,
   assertResetApproval,
   executeRetainedReset,
+  maintenanceFetch,
   RETAINED_RESET,
 } from './lib/retained-staging-maintenance.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
@@ -149,12 +150,12 @@ async function main() {
   assert.equal(terminal.phase, 'terminal');
   assert.equal(setup.writerClosed, true);
   assert.equal(setup.operationId, operation.operationId);
+  const fetchImpl = maintenanceFetch(remaining);
   const evidence = privateCloudEvidence({
     bucket: values.bucket,
     prefix: 'qualification',
     token,
-    fetchImpl: (url, options) =>
-      fetch(url, { ...options, signal: AbortSignal.any([options.signal, AbortSignal.timeout(remaining())]) }),
+    fetchImpl,
   });
   const original = new ReusableStagingState(api, settings, operation);
   const owner = Buffer.from(
@@ -162,7 +163,7 @@ async function main() {
   );
   const baseline = values.baseline ? await read(values.baseline) : archived.baseline,
     settled = values.settled ? await read(values.settled) : archived.settled;
-  const cloud = { ...stagingCloudReader(settings, { token }), ...evidence };
+  const cloud = { ...stagingCloudReader(settings, { token, fetchImpl }), ...evidence };
   let plan, journal;
   const assertOriginal = async () => {
     remaining();

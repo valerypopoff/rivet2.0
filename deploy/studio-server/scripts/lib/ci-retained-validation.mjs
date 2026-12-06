@@ -13,6 +13,12 @@ export const CI_RETAINED_FIXTURE = Object.freeze({
   executionTest: 2,
   maxActiveRunsPerPod: 4,
 });
+export function assertCiRetainedRuntime(runtime) {
+  assert.equal(runtime.node, 'v24.22.1');
+  assert.equal(runtime.playwright, '1.62.1');
+  assert.match(runtime.chromium, /^\d+\.\d+\.\d+\.\d+$/);
+  return runtime;
+}
 export function ciRetainedBinding(publication, candidate) {
   assert.equal(publication.protocol, 1);
   assert.equal(publication.validationContract, CI_RETAINED_CONTRACT);
@@ -49,27 +55,7 @@ export function assertCiRetainedValidation(receipt, publication, candidate) {
   assert.equal(receipt.protocol, 1);
   assert.deepEqual(receipt.binding, ciRetainedBinding(publication, candidate));
   assert.equal(receipt.outcome, 'passed');
-  const r = receipt.scenario;
-  assert.equal(r.contract, CI_RETAINED_CONTRACT);
-  assert.equal(r.outcome, 'passed');
-  assert.equal(r.hostedQualification, false);
-  assert.equal(r.candidateManifestDigest, receipt.binding.applicationManifestDigest);
-  assert.equal(r.predecessorManifestDigest, receipt.binding.predecessor.manifestDigest);
-  assert.deepEqual(r.fixture, CI_RETAINED_FIXTURE);
-  assert.ok(r.namespaceUid && r.clusterUid && r.browser?.outputs && r.browser?.savedByCandidate);
-  assert.ok(r.handoff?.responseEnded && r.handoff.recordingId && r.handoff.responseBytes > 16384);
-  assert.equal(r.idle.retainedApplication.phase, 'idle');
-  assert.equal(r.idle.retainedApplication.namespaceUid, r.namespaceUid);
-  assert.equal(r.http.failures.length, 0);
-  assert.equal(r.apps.failures.length, 0);
-  assert.ok(r.http.samples > 0 && r.apps.samples > 0);
-  assert.deepEqual(r.toolchain, assertCiKubernetesToolchain({ ...r.toolchain, actor: true }));
-  assert.equal(r.reuse.namespaceUid, r.namespaceUid);
-  assert.equal(r.reuse.previousReceiptVerified, true);
-  assert.equal(r.browser.acceptedRun.sentRuns, 1);
-  assert.equal(r.browser.acceptedRun.sentResumes, 1);
-  assert.ok(r.browser.acceptedRun.resumedAt >= r.browser.acceptedRun.resumeClick.at);
-  assert.ok(r.browser.acceptedRun.completedAt >= r.browser.acceptedRun.resumedAt && !r.browser.acceptedRun.error);
+  const r = assertCiRetainedScenario(receipt.scenario, candidate);
   assert.equal(receipt.cleanup.cluster, 'rivet-managed-release');
   assert.equal(receipt.cleanup.state, 'removed');
   assert.equal(receipt.cleanup.ids.length, 4);
@@ -85,4 +71,35 @@ export function assertCiRetainedValidation(receipt, publication, candidate) {
   });
   assert.equal(receipt.actorExitCode, 0);
   return receipt;
+}
+
+// The unpublished pilot enforces the same behavioral proof; only publication
+// authority differs. It must not accept a producer's bare outcome string.
+export function assertCiRetainedScenario(r, candidate) {
+  assert.equal(r.contract, CI_RETAINED_CONTRACT);
+  assert.equal(r.outcome, 'passed');
+  assert.equal(r.hostedQualification, false);
+  assert.equal(r.candidateManifestDigest, getStudioServerReleaseManifestDigest(candidate));
+  assert.equal(r.predecessorManifestDigest, candidate.lineage.predecessor.manifestDigest);
+  assert.deepEqual(r.fixture, CI_RETAINED_FIXTURE);
+  assert.ok(r.namespaceUid && r.clusterUid && r.browser?.outputs && r.browser?.savedByCandidate);
+  assert.ok(r.handoff?.responseEnded && r.handoff.recordingId && r.handoff.responseBytes > 16384);
+  assert.equal(r.idle.retainedApplication.phase, 'idle');
+  assert.equal(r.idle.retainedApplication.namespaceUid, r.namespaceUid);
+  assert.equal(r.http.failures.length, 0);
+  assert.equal(r.apps.failures.length, 0);
+  assert.ok(r.http.samples > 0 && r.apps.samples > 0);
+  assert.deepEqual(r.toolchain, assertCiKubernetesToolchain({ ...r.toolchain, actor: true }));
+  assertCiRetainedRuntime(r.runtime);
+  assert.equal(r.recovery.outcome, 'passed');
+  assert.equal(r.recovery.namespaceUid, r.namespaceUid);
+  assert.equal(r.recovery.deleteRequests, 1);
+  assert.equal(r.recovery.physicalAbsenceVerified, true);
+  assert.equal(r.reuse.namespaceUid, r.namespaceUid);
+  assert.equal(r.reuse.previousReceiptVerified, true);
+  assert.equal(r.browser.acceptedRun.sentRuns, 1);
+  assert.equal(r.browser.acceptedRun.sentResumes, 1);
+  assert.ok(r.browser.acceptedRun.resumedAt >= r.browser.acceptedRun.resumeClick.at);
+  assert.ok(r.browser.acceptedRun.completedAt >= r.browser.acceptedRun.resumedAt && !r.browser.acceptedRun.error);
+  return r;
 }

@@ -179,10 +179,14 @@ export async function publishHaBrowserBaseline(gate, image) {
 /** Actual production dashboard retained across the same release operation as
  * the execution probes. Only disposable fixture browsers are controlled. */
 export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label = 'predecessor', template } = {}) {
-  const { chromium, expect } = createRequire(path.join(rootDir, 'packages/studio-server-web/package.json'))(
-    '@playwright/test',
-  );
+  const require = createRequire(path.join(rootDir, 'packages/studio-server-web/package.json'));
+  const { chromium, expect } = require('@playwright/test');
   const browser = await launchHaBrowser(chromium);
+  const runtime = {
+    node: process.version,
+    playwright: require('@playwright/test/package.json').version,
+    chromium: browser.version(),
+  };
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
   await context.addInitScript(() =>
     localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: true })),
@@ -446,6 +450,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       transport.assertResumed();
     };
     return {
+      runtime,
       capture,
       async resumeAfterFrontendReplacement(before, { replacedProxy } = {}) {
         assert.equal(resumedAfterFrontend, false);
@@ -553,6 +558,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         assert.deepEqual(errors, []);
         await page.screenshot({ path: path.join(gate.config.artifactsDir, `ha-browser-${label}.png`) });
         return {
+          runtime,
           passed: true,
           originalBuild,
           candidateBuild,
