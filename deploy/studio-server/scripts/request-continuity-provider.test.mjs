@@ -1,3 +1,4 @@
+import { serveProtectedRequests } from './test-fixtures/protected-requests.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -261,6 +262,7 @@ for (const { focused, invalidBody, elapsedMs, expectedFailure, stage = 'executio
   { focused: false, invalidBody: false, elapsedMs: 300000, expectedFailure: false },
   { focused: false, invalidBody: true, elapsedMs: 300000, expectedFailure: true },
   { focused: true, invalidBody: false, elapsedMs: 299999, expectedFailure: false },
+  { focused: true, stage: 'protected-roll', invalidBody: false, elapsedMs: 243000, expectedFailure: false },
   { focused: true, invalidBody: false, elapsedMs: 300001, expectedFailure: true },
   { focused: true, invalidBody: false, elapsedMs: 179999, expectedFailure: true },
   { focused: true, stage: 'steady-deadline', elapsedMs: 294999, expectedFailure: true },
@@ -273,49 +275,19 @@ for (const { focused, invalidBody, elapsedMs, expectedFailure, stage = 'executio
     t.mock.method(performance, 'now', () => (starts++ < 3 ? 0 : elapsedMs));
     const bodies = [];
     const payload = (body) => (body ? (invalidBody ? '{' : JSON.stringify({ output: { value: body } })) : 'ready');
-    t.mock.method(https, 'request', (_url, _options, callback) => {
-      const req = new EventEmitter();
-      req.reusedSocket = false;
-      req.end = (body) => {
-        if (body) {
-          issued++;
-          bodies.push(JSON.parse(body));
-        }
-        queueMicrotask(() => {
-          const response = Readable.from([Buffer.from(payload(body))]);
-          response.statusCode = 200;
-          response.headers = { 'x-rivet-correlation-id': randomUUID() };
-          callback(response);
-        });
-      };
-      return req;
-    });
-    t.mock.method(http2, 'connect', () => {
-      const session = new EventEmitter();
-      session.socket = { alpnProtocol: 'h2' };
-      session.destroy = () => {};
-      session.request = () => {
-        const stream = new PassThrough(),
-          end = stream.end.bind(stream);
-        stream.end = (body) => {
-          if (body) {
-            issued++;
-            bodies.push(JSON.parse(body));
-          }
-          queueMicrotask(() => {
-            stream.emit('response', { ':status': 200, 'x-rivet-correlation-id': randomUUID() });
-            end(payload(body));
-          });
-        };
-        return stream;
-      };
-      return session;
+    serveProtectedRequests(t, (body) => {
+      if (body) {
+        issued++;
+        bodies.push(JSON.parse(body));
+      }
+      return payload(body);
     });
     const f = fixture(),
       probes = new ProviderRequestContinuity(f.gate, { waitFor: f.waitFor });
     if (focused) f.gate.operation.qualification = { tier: 'focused' };
     f.gate.config.baseUrl = 'https://continuity.invalid';
     probes.prepared = true;
+    if (stage === 'protected-roll') probes.replacement = { observedAt: new Date().toISOString() };
     probes.endpoint = 'fixture';
     const artifacts = new Map();
     f.gate.artifact = async (name, value) => artifacts.set(name, JSON.parse(value));
@@ -325,6 +297,8 @@ for (const { focused, invalidBody, elapsedMs, expectedFailure, stage = 'executio
     };
     await probes.startCohort(stage);
     const acceptance = artifacts.get('request-continuity-acceptance.json');
+    for (const body of bodies)
+      assert.equal(body.waitForProxyRetirement, (focused && stage === 'protected-roll') || undefined);
     assert.equal(acceptance.requests.length, 3);
     assert.ok(acceptance.requests.every((r) => r.acceptedAt && r.executionPodUid === 'owner-' + r.transport));
     if (expectedFailure) {
@@ -522,6 +496,8 @@ for (const changed of [true, false]) {
     await probes.beforeProxyTemplates();
     assert.equal(probes.replacement.changed, changed);
     assert.deepEqual(probes.replacement.before, ['old1', 'old2']);
+    assert.equal(probes.replacement.dispatchedAt, undefined, 'Guard reads and the write have not happened yet');
+    probes.dispatchProxyTemplates();
     if (changed) {
       f.events.push('real-template-apply');
       probes.observeProxyPods([pod('new1'), pod('new2')]);
@@ -565,6 +541,8 @@ for (const adopted of [false, true])
     state.phase = 'bridge-serving';
     await probes.observeJournal({ phase: 'preflight', proxyContinuity: state });
     await probes.observeJournal({ phase: 'templates', proxyContinuity: state });
+    assert.equal(probes.replacement.dispatchedAt, undefined, 'A journal intent is not a template write');
+    probes.dispatchProxyTemplates();
     const owner = {
       name: 'fixture-ha-execution-0',
       uid: 'worker-0',
@@ -704,6 +682,7 @@ test('focused admission accepts a healthy pool with draining predecessors withou
     );
     probes.observeProxyPods([...active, ...draining]);
     assert.equal(probes.replacement.observedAt, undefined, 'Earlier HPA retirement is not this update');
+    probes.dispatchProxyTemplates();
     probes.observeProxyPods([pod('active-0', true), ...active.slice(1), ...draining]);
     assert.ok(probes.replacement.observedAt);
     assert.ok(!f.events.includes('patch'));
@@ -758,6 +737,12 @@ test('focused acceptance requires observed termination and fresh final proxy ide
   f.gate.pods = async () => [pod('final1'), pod('final2')];
   const receipt = await probes.finish();
   assert.deepEqual(receipt.replacement.after, ['final1', 'final2']);
+  const verifyRecordings = probes.verifyRecordings;
+  probes.verifyRecordings = async () => {
+    throw Object.assign(Error('not visible'), { providerFailure: { check: 'recording-verification' } });
+  };
+  await assert.rejects(probes.finish(), (error) => error.providerFailure?.transportChecksPassed === true);
+  probes.verifyRecordings = verifyRecordings;
   for (const count of [3, 4]) {
     const final = Array.from({ length: count }, (_, i) => pod(`grown-${i}`));
     f.gate.pods = async () => final;
@@ -944,6 +929,37 @@ test('HPA probe is admitted late in stabilization before removal and never relab
     /raced protected request/,
   );
 });
+test('a slow retirement acknowledgement never blocks readiness sampling or replays the signal, and cleanup waits for it', async () => {
+  const ack = Promise.withResolvers();
+  let commands = 0;
+  const checks = [];
+  const probes = new ProviderRequestContinuity(
+    {
+      operation: { installed: { qualificationValues: {} } },
+      kube: () => {
+        commands++;
+        return ack.promise;
+      },
+    },
+    { onFailure: (facts) => checks.push(facts.check) },
+  );
+  probes.replacement = { changed: true, dispatchedAt: new Date().toISOString(), before: ['original'] };
+  probes.retirementWaiters.set('worker:api', { name: 'worker', uid: 'worker', container: 'api', ids: [randomUUID()] });
+  const pods = [pod('original', true), { metadata: { uid: 'worker', name: 'worker' } }];
+  assert.equal(probes.observeProxyPods(pods), undefined);
+  probes.observeProxyPods(pods);
+  let settled = false;
+  const closing = probes.close().then(() => {
+    settled = true;
+  });
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  ack.reject(Error('Lost signal acknowledgement'));
+  await closing;
+  assert.equal(commands, 1);
+  assert.deepEqual(checks, ['proxy-retirement-overlap']);
+  assert.equal(probes.failures.length, 1);
+});
 test('fixture admissions are observed on execution owners and shared container markers count once', async () => {
   const id = randomUUID(),
     acceptedAt = new Date(Date.now() + 60000).toISOString();
@@ -955,7 +971,7 @@ test('fixture admissions are observed on execution owners and shared container m
         spec: { containers: [{ name: 'backend' }, { name: 'api' }, { name: 'executor' }] },
       },
     ],
-    kube: async () => ({ stdout: JSON.stringify([{ requestId: id, acceptedAt }]) }),
+    kube: async () => ({ stdout: JSON.stringify([{ requestId: id, acceptedAt, podName: 'worker' }]) }),
   };
   const probes = new ProviderRequestContinuity(gate);
   probes.cohorts.set('stage', { requests: [{ requestId: id }] });
@@ -972,6 +988,56 @@ test('fixture admissions are observed on execution owners and shared container m
     { ...(await original())[0], metadata: { ...(await original())[0].metadata, uid: 'duplicate' } },
   ];
   await assert.rejects(probes.waitForAcceptance('stage'), /Duplicate synchronous/);
+});
+test('late admission evidence cannot open the guarded template write', async (t) => {
+  const requestId = randomUUID(),
+    acceptedAt = new Date().toISOString();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const probes = new ProviderRequestContinuity({
+    operation: { installed: { qualificationValues: {} } },
+    pods: async () => [
+      {
+        metadata: { name: 'worker', uid: 'original', labels: { 'app.kubernetes.io/component': 'execution' } },
+        spec: { containers: [{ name: 'api' }] },
+      },
+    ],
+    kube: async () => {
+      now = 30000;
+      return { stdout: JSON.stringify([{ requestId, acceptedAt, podName: 'worker' }]) };
+    },
+  });
+  const request = { requestId };
+  probes.cohorts.set('stage', { requests: [request] });
+  await assert.rejects(probes.waitForAcceptance('stage'), /before disruption/);
+  assert.equal(request.acceptedAt, undefined);
+});
+
+test('admission from a replacement execution owner cannot complete a partial observation', async () => {
+  const ids = [randomUUID(), randomUUID()],
+    acceptedAt = new Date().toISOString();
+  let scans = 0;
+  const probes = new ProviderRequestContinuity({
+    operation: { installed: { qualificationValues: {} } },
+    pods: async () => [
+      {
+        metadata: {
+          name: 'worker',
+          uid: ++scans === 1 ? 'original' : 'replacement',
+          labels: { 'app.kubernetes.io/component': 'execution' },
+        },
+        spec: { containers: [{ name: 'api' }] },
+      },
+    ],
+    kube: async () => ({
+      stdout: JSON.stringify(
+        ids.slice(0, scans === 1 ? 1 : 2).map((requestId) => ({ requestId, acceptedAt, podName: 'worker' })),
+      ),
+    }),
+  });
+  probes.cohorts.set('stage', { requests: ids.map((requestId) => ({ requestId })) });
+  await assert.rejects(probes.waitForAcceptance('stage'), /Duplicate synchronous/);
+  assert.equal(scans, 2);
 });
 test('published fixture enforces duration/input bounds and exclusive admission markers', async (t) => {
   let uploaded,
@@ -1057,6 +1123,39 @@ test('published fixture enforces duration/input bounds and exclusive admission m
   );
   assert.equal(result.delay.value, 291500, 'Six seconds before graph start are included in the caller budget');
   assert.equal(result.output.value, input);
+  // Run the serialized Code node with a virtual monotonic clock. The old
+  // fixed 180-second delay completed a minute before the original Pod left.
+  for (const observedAfter of [60000, 243000, Infinity]) {
+    const requestId = randomUUID(),
+      body = JSON.stringify({ requestId, delayMs: 180000, waitForProxyRetirement: true });
+    let elapsed = 0;
+    const loaded = (name) => {
+      if (name === 'node:perf_hooks') return { performance: { now: () => elapsed } };
+      if (name === 'node:timers/promises')
+        return {
+          setTimeout: async (ms) => {
+            elapsed += ms;
+          },
+        };
+      assert.equal(name, 'node:fs');
+      return {
+        ...mockRequire(),
+        existsSync: (file) => {
+          assert.equal(file, '/tmp/rivet-continuity-' + requestId + '.retired');
+          return elapsed >= observedAfter;
+        },
+      };
+    };
+    const output = execute({ input: { value: body } }, loaded, { env: { HOSTNAME: 'worker' } });
+    if (observedAfter === Infinity) {
+      await assert.rejects(output, /retirement was not observed/);
+      assert.equal(elapsed, 300000);
+    } else {
+      const response = await output;
+      assert.equal(response.output.value, body);
+      assert.equal(elapsed + response.delay.value, Math.max(180000, observedAfter));
+    }
+  }
 });
 test('a pending cohort cannot create additional fixture demand or hide the previous failure', async () => {
   const probes = new ProviderRequestContinuity({ operation: { installed: { qualificationValues: {} } } });

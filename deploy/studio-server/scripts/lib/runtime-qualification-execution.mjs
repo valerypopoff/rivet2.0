@@ -355,8 +355,8 @@ function inventory(items, operation) {
   return ids;
 }
 
-export function assertOrdinaryProviderReport(report, operation) {
-  assertContinuityProviderFacts(report, operation, 'upgrade');
+export function assertOrdinaryProviderReport(report, operation, observeCheck) {
+  assertContinuityProviderFacts(report, operation, 'upgrade', observeCheck);
   window(report, operation);
   assert.equal(report.qualification, 'isolated-provider');
   assert.equal(report.purpose, 'ordinary-upgrade');
@@ -602,6 +602,7 @@ export async function executeRuntimeQualification(
     operationId: operation.operationId,
     inputHash: operation.inputHash,
     outcome: 'running',
+    startedAt: new Date(now()).toISOString(),
     phase: 'created',
     phaseResults: {},
   };
@@ -647,7 +648,17 @@ export async function executeRuntimeQualification(
       window(facts.upgrade, operation);
       assertSizingReport(facts.upgrade, operation.sizingRequests, qualificationProxyMinimum(operation.installed));
     } else {
-      executionPoolEvidence = assertOrdinaryProviderReport(facts.upgrade, operation);
+      executionPoolEvidence = assertOrdinaryProviderReport(
+        facts.upgrade,
+        operation,
+        operation.qualification?.tier === 'focused'
+          ? (check, result) => {
+              (record.continuityChecks ??= {})[check] = result;
+              if (result === 'failed')
+                record.firstFailure ??= { phase: record.phase, check, at: new Date(now()).toISOString() };
+            }
+          : undefined,
+      );
       if (operation.qualification?.tier === 'focused') {
         // The policy/floor observations already span the actual update. Both
         // declarations describe this same report, not a second traffic window.
@@ -670,12 +681,15 @@ export async function executeRuntimeQualification(
     record.phaseResults[record.phase] = 'passed';
   } catch (error) {
     failure = error;
+    record.failureDetectedAt = new Date(now()).toISOString();
     record.failedPhase = record.phase;
     record.phaseResults[record.phase] = dispatched ? 'failed' : 'blocked before dispatch';
     // Public notification contains source-owned phase names only. Neither a
     // reporting error nor slow evidence publication may skip settlement.
     try {
-      Promise.resolve(onFailure({ phase: record.phase })).catch(() => {});
+      Promise.resolve(
+        onFailure({ phase: record.phase, ...(record.firstFailure && { firstFailure: record.firstFailure }) }),
+      ).catch(() => {});
     } catch {}
   } finally {
     try {
@@ -728,6 +742,7 @@ export async function executeRuntimeQualification(
     } catch (error) {
       record.phaseResults[record.phase] = dispatched ? 'failed' : 'blocked before dispatch';
       record.cleanupFailedPhase = record.phase;
+      record.failureDetectedAt ??= new Date(now()).toISOString();
       record.cleanupVerified = false;
       failure ??= error;
     }

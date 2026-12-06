@@ -225,7 +225,8 @@ export async function runOrdinaryRuntimeUpgrade({
     gate.continuityProbes?.stopAdmission?.();
     captureFirstFailure(details);
   };
-  if (gate.continuityProbes) gate.continuityProbes.onFailure = () => stopSyntheticWork({ check: 'request-continuity' });
+  if (gate.continuityProbes)
+    gate.continuityProbes.onFailure = (details) => stopSyntheticWork(details ?? { check: 'request-continuity' });
   const trafficFailed = () =>
     observationFailure ||
     workflow.report.failures.length ||
@@ -263,7 +264,13 @@ export async function runOrdinaryRuntimeUpgrade({
   const observe = (async () => {
     while (observing) {
       const pods = await gate.pods();
-      gate.continuityProbes?.observeProxyPods?.(pods);
+      try {
+        gate.continuityProbes?.observeProxyPods?.(pods);
+      } catch (cause) {
+        throw Object.assign(new Error('Cannot verify the original proxy retirement', { cause }), {
+          providerFailure: { check: 'proxy-retirement-overlap' },
+        });
+      }
       // Singleton developer availability is intentionally not promised.
       for (const role of ['execution', 'proxy']) {
         const count = pods.filter(
@@ -284,7 +291,7 @@ export async function runOrdinaryRuntimeUpgrade({
     }
   })().catch((error) => {
     observationFailure = error;
-    stopSyntheticWork({ check: 'serving-readiness' });
+    stopSyntheticWork(error?.providerFailure ?? { check: 'serving-readiness' });
   });
   try {
     gate.config.images = previous.images;

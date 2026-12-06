@@ -19,6 +19,7 @@ import {
 } from './lib/runtime-qualification-publication.mjs';
 import { qualificationDriver, verifyQualificationDriver } from './lib/runtime-qualification-driver.mjs';
 import { qualificationPhaseSummary } from './lib/qualification-phase-summary.mjs';
+import { saveStagingFailureReport } from './lib/staging-recovery-report.mjs';
 import {
   inspectQualificationInstallation,
   assertQualificationInstallationMatches,
@@ -479,7 +480,7 @@ async function prepareExecution() {
 
 async function executeReusableQualification({ store, operation, settings, bundle, bundleDigest }) {
   const lock = await fs.open(path.join(store, 'active.lock'), 'wx', 0o600);
-  let succeeded = false;
+  let closingLock = false;
   try {
     await lock.writeFile(
       JSON.stringify({
@@ -493,7 +494,8 @@ async function executeReusableQualification({ store, operation, settings, bundle
     await fs.mkdir(privateDirectory, { mode: 0o700 }); // Existing operation is never restarted/replayed.
     await write(path.join(privateDirectory, 'operation.json'), { operation, bundleDigest });
     let sequence = 0;
-    let lastState, actor, firstFailure;
+    let lastState, actor, firstFailure, failureReceipt;
+    let step = 'actor preparation';
     const cloud = process.env.RIVET_QUALIFICATION_EVIDENCE_BUCKET
       ? privateCloudEvidence({
           bucket: process.env.RIVET_QUALIFICATION_EVIDENCE_BUCKET,
@@ -542,6 +544,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
             : {}),
         });
       }
+      step = 'qualification';
       const result = await executeRuntimeQualification(
         operation,
         actor?.driver ??
@@ -559,15 +562,18 @@ async function executeReusableQualification({ store, operation, settings, bundle
         },
         {
           signal: signal.signal,
-          onFailure: ({ phase }) => {
+          onFailure: ({ phase, firstFailure: checkFailure }) => {
+            firstFailure ??= checkFailure;
             console.error(
               `::error title=Staging qualification failed::Phase ${phase} failed. Settlement and verified cleanup are running; no release was qualified.`,
             );
           },
         },
       );
+      step = 'actor close';
       await actor?.close({ cleanupVerified: lastState?.cleanupVerified });
       actor = undefined;
+      step = 'result publication';
       await write(path.join(packet, 'qualification-result.json'), result);
       // No project data, credentials, raw Helm settings, provider logs or prompts.
       await write(path.join(packet, 'operation-public.json'), publicQualificationOperation(operation));
@@ -575,21 +581,55 @@ async function executeReusableQualification({ store, operation, settings, bundle
         await emit('control', result.control);
         await emit('autoscaling', result.autoscaling);
       }
+      step = 'evidence publication';
       await persist();
+      step = 'lock release';
       if (cloud) await cloud.release(cloudGeneration);
-      succeeded = true;
+      // Only success removes the local admission lock, after the cloud release.
+      step = 'local lock release';
+      closingLock = true;
+      await lock.close();
+      await fs.unlink(path.join(store, 'active.lock'));
       console.log(
         operation.sizingRequests
           ? `Sizing observations completed for ${operation.candidate.source.sha}; cleanup verified. No release was qualified.`
           : `Qualified ${operation.candidate.source.sha}; cleanup verified. Production deployment was not started.`,
       );
+    } catch (error) {
+      if (operation.retainedApplication) {
+        failureReceipt = { step, local: false, archived: false };
+        try {
+          const name = 'recovery-report.json';
+          failureReceipt = await saveStagingFailureReport({
+            operation,
+            state: lastState,
+            step,
+            detectedAt: new Date().toISOString(),
+            reportedFailure: firstFailure,
+            observe: actor && (() => actor.observeRecovery()),
+            save: (bytes) => fs.writeFile(path.join(privateDirectory, name), bytes, { flag: 'wx', mode: 0o600 }),
+            publish: journal && ((bytes) => journal.put(name, bytes)),
+          });
+        } catch {
+          console.warn('Recovery diagnostics incomplete. Keep staging closed and inspect the original receipts.');
+        }
+      }
+      throw error;
     } finally {
       try {
-        await actor?.close({ cleanupVerified: lastState?.cleanupVerified });
+        // A failed close was already attempted. Preserve the original failure if
+        // collecting the actor export during failure handling also goes wrong.
+        if (actor && step === 'qualification') {
+          try {
+            await actor.close({ cleanupVerified: lastState?.cleanupVerified });
+          } catch {
+            console.warn('Staging actor closure is unconfirmed. Inspect its private evidence before reuse.');
+          }
+        }
       } finally {
         process.removeListener('SIGTERM', stop);
         process.removeListener('SIGINT', stop);
-        const summary = qualificationPhaseSummary(lastState, operation, firstFailure);
+        const summary = qualificationPhaseSummary(lastState, operation, firstFailure, failureReceipt);
         console.log(summary);
         if (process.env.GITHUB_STEP_SUMMARY)
           await fs
@@ -598,10 +638,8 @@ async function executeReusableQualification({ store, operation, settings, bundle
       }
     }
   } finally {
-    await lock.close();
-    // A failed/uncertain operation keeps the installation lock for exact recovery.
-    // A stale PID is never authority to remove it or admit a new paid test.
-    if (succeeded) await fs.unlink(path.join(store, 'active.lock'));
+    // Closing the descriptor on failure preserves the lock file for exact recovery.
+    if (!closingLock) await lock.close();
   }
 }
 main(process.argv[2]).catch((error) => {

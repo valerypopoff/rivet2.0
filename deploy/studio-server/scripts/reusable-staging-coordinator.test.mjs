@@ -510,6 +510,46 @@ test('lost final exec status uses the exact durable cleanup receipt without repl
   }
 });
 
+test('failure inspection reads only the original registry and namespace within one time budget', async (t) => {
+  const f = await fixture(t);
+  const actor = await f.prepare();
+  assert.deepEqual(await actor.observeRecovery(), {});
+  await actor.driver.armExpiry();
+  const registry = f.state.registry;
+  registry.namespaceUid = 'owned-ns';
+  registry.fixtureCreations = [];
+  const ns = '/api/v1/namespaces/' + registry.namespace;
+  const requests = [];
+  let replaced = false;
+  f.options.api.withTimeout = (ms) => {
+    assert.ok(ms > 0 && ms <= 5000);
+    return {
+      json: async (method, resource) => {
+        assert.equal(method, 'GET');
+        requests.push(resource);
+        if (resource === ns) return { metadata: { uid: replaced ? 'another-installation' : registry.namespaceUid } };
+        const kind = {
+          persistentvolumeclaims: 'PersistentVolumeClaim',
+          httproutes: 'HTTPRoute',
+          deployments: 'Deployment',
+          statefulsets: 'StatefulSet',
+        }[resource.split('/').pop().split('?')[0]];
+        if (kind) return { kind: kind + 'List', items: [] };
+        return f.options.api.json(method, resource);
+      },
+    };
+  };
+  assert.deepEqual((await actor.observeRecovery()).resources, []);
+  replaced = true;
+  requests.length = 0;
+  const unknown = await actor.observeRecovery();
+  assert.equal(unknown.resources, undefined);
+  assert.deepEqual(unknown.record.fixtureCreations, []);
+  assert.equal(requests.length, 2, 'Never list resources in a replacement namespace');
+  f.state.registryUid = 'another-registry';
+  await assert.rejects(actor.observeRecovery());
+});
+
 test('each long phase recovers its immutable result after lost status without replaying a command', async (t) => {
   for (const phase of ['prepare', 'upgrade', 'autoscaling', 'settle', 'cleanup']) {
     for (const delayed of [false, true]) {

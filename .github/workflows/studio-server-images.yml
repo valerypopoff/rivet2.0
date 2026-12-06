@@ -12,6 +12,7 @@ on:
       - '.github/workflows/studio-server-images.yml'
       - '.github/workflows/studio-server-ha-scenario.yml'
       - 'scripts/ci/ha-*.mjs'
+      - 'scripts/ci/install-native-provider-tools.sh'
       - '.pnp.cjs'
       - '.pnp.loader.mjs'
       - '.yarn/**'
@@ -35,6 +36,7 @@ on:
       # Rollout/test-tool repairs publish through Publish qualification images.
       # The embedded autoscaler closure is application runtime and remains here.
       - '!deploy/studio-server/scripts/**'
+      - 'deploy/studio-server/scripts/kind-retained-budget.mjs'
       - '!deploy/studio-server/images/qualification/**'
       - '!deploy/studio-server/images/janitor/Dockerfile'
       - '!packages/studio-server-api/src/tests/**'

@@ -27,12 +27,24 @@ const nonempty = (value) => {
 
 /** An explicitly selected operation needs real full-body, transport, recording
  * and lifecycle observations. Existing short-request certificates cannot pass. */
-export function assertContinuityProviderFacts(report, operation, kind) {
+export function assertContinuityProviderFacts(report, operation, kind, observeCheck) {
   if (!operation.requestContinuityProfile) {
     assert.equal(report.requestContinuity, undefined);
     return;
   }
   const focused = operation.qualification?.tier === 'focused';
+  let firstCheckError;
+  const verify = (name, fn) => {
+    try {
+      fn();
+    } catch (error) {
+      observeCheck?.(name, 'failed');
+      if (!observeCheck) throw error;
+      firstCheckError ??= error;
+      return;
+    }
+    observeCheck?.(name, 'passed');
+  };
   if (focused) assert.equal(kind, 'upgrade', 'Focused continuity is observed in the real rollout');
   const facts = report.requestContinuity;
   assert.equal(facts?.protocol, focused ? 6 : 2, 'Missing complete request continuity observations');
@@ -60,10 +72,20 @@ export function assertContinuityProviderFacts(report, operation, kind) {
     const requests = facts.requests.filter((r) => r.stage === stage);
     assert.deepEqual(requests.map((r) => r.transport).sort(), ['fresh-http1', 'http2', 'pooled-http1']);
   }
-  for (const r of facts.requests) {
-    for (const key of ['requestId', 'correlationId', 'recordingId', 'executionPodUid']) nonempty(r[key]);
-    assert.equal(r.outcome, 'passed');
-    assert.equal(r.fullBody, true);
+  verify('caller-response', () => {
+    for (const r of facts.requests) {
+      for (const key of ['requestId', 'correlationId', 'executionPodUid']) nonempty(r[key]);
+      assert.equal(r.outcome, 'passed');
+      assert.equal(r.fullBody, true);
+      assert.ok(Number.isSafeInteger(r.bodyBytes) && r.bodyBytes >= 16384 && r.bodyBytes <= 131072);
+      assert.match(r.bodySha256, /^[a-f0-9]{64}$/);
+      assert.ok(timestamp(r.startedAt) >= timestamp(report.startedAt));
+      assert.ok(timestamp(r.finishedAt) <= timestamp(report.finishedAt));
+      assert.ok(timestamp(r.acceptedAt) >= timestamp(r.startedAt) && timestamp(r.acceptedAt) < timestamp(r.finishedAt));
+    }
+    for (const key of ['requestId', 'correlationId']) unique(facts.requests.map((r) => r[key]));
+  });
+  const verifyRequestTiming = (r) => {
     const { durationMs, timeoutMs } = continuityRequestTiming(r.stage, focused ? 'focused' : 'full');
     assert.equal(r.durationMs, durationMs);
     if (focused)
@@ -73,27 +95,27 @@ export function assertContinuityProviderFacts(report, operation, kind) {
         'Only the independent deadline test schedules its response from caller start',
       );
     assert.ok(Number.isSafeInteger(r.elapsedMs) && r.elapsedMs >= durationMs && r.elapsedMs <= timeoutMs);
-    assert.ok(Number.isSafeInteger(r.bodyBytes) && r.bodyBytes >= 16384 && r.bodyBytes <= 131072);
-    assert.match(r.bodySha256, /^[a-f0-9]{64}$/);
-    assert.ok(timestamp(r.startedAt) >= timestamp(report.startedAt));
-    assert.ok(timestamp(r.finishedAt) <= timestamp(report.finishedAt));
-    assert.ok(timestamp(r.acceptedAt) >= timestamp(r.startedAt) && timestamp(r.acceptedAt) < timestamp(r.finishedAt));
     assert.ok(Math.abs(timestamp(r.finishedAt) - timestamp(r.startedAt) - r.elapsedMs) <= 2000);
-  }
-  for (const key of ['requestId', 'correlationId', 'recordingId']) unique(facts.requests.map((r) => r[key]));
-  if (focused) {
-    const settled = timestamp(facts.candidateSettledAt);
-    assert.ok(
-      facts.requests.every((r) =>
-        r.stage === STEADY_DEADLINE_STAGE ? timestamp(r.startedAt) >= settled : timestamp(r.finishedAt) <= settled,
-      ),
-      'The five-minute deadline must be tested separately after the update requests settle',
-    );
-    assert.ok(
-      timestamp(facts.executionWithdrawal?.observedAt) <= settled,
-      'The settled candidate deadline test cannot overlap execution withdrawal',
-    );
-  }
+  };
+  verify('request-timing', () =>
+    facts.requests.filter((r) => !focused || r.stage !== STEADY_DEADLINE_STAGE).forEach(verifyRequestTiming),
+  );
+  if (focused)
+    verify('five-minute-deadline', () => {
+      facts.requests.filter((r) => r.stage === STEADY_DEADLINE_STAGE).forEach(verifyRequestTiming);
+      const settled = timestamp(facts.candidateSettledAt);
+      assert.ok(
+        facts.requests.every((r) =>
+          r.stage === STEADY_DEADLINE_STAGE ? timestamp(r.startedAt) >= settled : timestamp(r.finishedAt) <= settled,
+        ),
+        'The five-minute deadline must be tested separately after the update requests settle',
+      );
+      assert.ok(
+        timestamp(facts.executionWithdrawal?.observedAt) <= settled,
+        'The settled candidate deadline test cannot overlap execution withdrawal',
+      );
+    });
+  verify('recording-verification', () => unique(facts.requests.map((r) => nonempty(r.recordingId))));
   if (kind === 'upgrade') {
     const ownerCount = report.outcomes.executionPool?.plan.previous.replicas ?? 2;
     assert.ok(Number.isSafeInteger(ownerCount) && ownerCount >= 2 && ownerCount <= 50);
@@ -150,12 +172,17 @@ export function assertContinuityProviderFacts(report, operation, kind) {
     };
     if (!focused || replacement.changed) {
       unique([...replacement.before, ...replacement.after]);
-      if (!focused || adopted) overlaps('protected-roll', replacement.dispatchedAt, replacement.observedAt);
+      if (!focused || adopted)
+        verify('proxy-retirement-overlap', () =>
+          overlaps('protected-roll', replacement.dispatchedAt, replacement.observedAt),
+        );
+      else observeCheck?.('proxy-retirement-overlap', 'not required');
     } else {
       assert.ok(adopted, 'First adoption cannot omit proxy replacement');
       assert.deepEqual(operation.previous.images.proxy, operation.candidate.images.proxy);
       assert.equal(replacement.dispatchedAt, undefined);
       assert.equal(replacement.observedAt, undefined);
+      observeCheck?.('proxy-retirement-overlap', 'not required');
     }
     if (focused) {
       nonempty(facts.executionWithdrawal?.podUid);
@@ -233,6 +260,7 @@ export function assertContinuityProviderFacts(report, operation, kind) {
       'Protected requests must span actual HPA removal',
     );
   }
+  if (firstCheckError) throw firstCheckError;
 }
 
 export function compileRequestContinuityEvidence(operation, upgrade, autoscaling) {

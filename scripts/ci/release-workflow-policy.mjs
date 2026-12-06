@@ -206,6 +206,18 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   }
 
   assert.equal(publisher.jobs['source-contracts'].if, mainOnly);
+  const measurement = readWorkflowConfiguration(
+    new URL('../../.github/workflows/studio-server-retained-budget-pilot.yml', import.meta.url),
+  ).workflow;
+  assert.deepEqual(Object.keys(measurement.on), ['workflow_dispatch']);
+  assert.deepEqual(measurement.permissions, { contents: 'read' });
+  assert.deepEqual(Object.keys(measurement.jobs), ['retained-budget-pilot']);
+  const pilot = measurement.jobs['retained-budget-pilot'];
+  assert.equal(pilot.permissions, undefined);
+  assert.equal(pilot.steps[0].env.EXPECTED_SHA, '${{ inputs.tooling_sha }}');
+  assert.match(pilot.steps[0].run, /test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
+  assert.equal(pilot['timeout-minutes'], 10);
+  assert.equal(pilot.steps.at(-1).if, "${{ always() && steps.cluster.outcome != 'skipped' }}");
   assert.deepEqual(imageJobs['qualification-actor'].concurrency, publisher.concurrency);
   assert.equal(publisher.jobs.publish.concurrency, undefined);
   assert.equal(publishAction.runs.using, 'composite');
@@ -365,8 +377,12 @@ export function assertFastReleasePolicy(configuration) {
   assert.equal(nativeTools?.['timeout-minutes'], 2);
   assert.equal(nativeTools.env.KUBECTL_VERSION, 'v1.36.6');
   assert.equal(nativeTools.env.HELM_VERSION, 'v3.22.1');
-  assert.match(nativeTools.run, /sha256sum -c -/);
-  assert.match(nativeTools.run, /RIVET_K8S_HELM_BIN=.*\$GITHUB_ENV/);
+  assert.equal(nativeTools.run.trim(), 'bash scripts/ci/install-native-provider-tools.sh --github-env');
+  const installer = fs.readFileSync(new URL('./install-native-provider-tools.sh', import.meta.url), 'utf8');
+  assert.equal((installer.match(/sha256sum -c -/g) ?? []).length, 2);
+  for (const [tool, version] of Object.entries(nativeTools.env))
+    assert.ok(installer.includes('${' + tool + ':-' + version + '}'));
+  assert.match(installer, /RIVET_K8S_HELM_BIN=.*\$GITHUB_ENV/);
   assert.equal(nativeTools.if, undefined);
   assert.equal(nativeTools['continue-on-error'], undefined);
   const native = requiredCommand(
@@ -472,6 +488,7 @@ export function assertEarlyHaPolicy(images, reusable) {
     'Resolve Candidate Image Digests',
     'Run Managed Kubernetes Gate',
     'Run HA Kubernetes Gate',
+    'Check retained budget through idle upgrade',
     'Upload HA Scenario Observations',
   ]) {
     assert.match(step(name).if, /env\.RIVET_HA_DEFERRED != 'true'/);
@@ -479,6 +496,12 @@ export function assertEarlyHaPolicy(images, reusable) {
   }
   assert.match(step('Run Managed Kubernetes Gate').if, /inputs.scenario == 'lostAcknowledgement'/);
   assert.match(step('Run Managed Kubernetes Gate').run, /inputs.run_managed_disruption/);
+  const budget = step('Check retained budget through idle upgrade');
+  assert.equal(budget.if, "${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' }}");
+  assert.equal(budget['timeout-minutes'], 2);
+  assert.match(budget.run, /kind-retained-budget\.mjs "\$RIVET_HA_CONTEXT"/);
+  assert.match(step('Report completed HA path').run, /test "\$BUDGET_OUTCOME" = success/);
+  assert.equal(step('Report completed HA path').env.BUDGET_OUTCOME, '${{ steps.idle-budget.outcome }}');
   for (const name of [
     'Stop owned browser runtime',
     'Delete Disposable Kind Cluster',

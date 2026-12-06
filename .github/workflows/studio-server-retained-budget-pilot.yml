@@ -1,0 +1,60 @@
+name: Measure standalone tooling budget check
+
+on:
+  workflow_dispatch:
+    inputs:
+      tooling_sha:
+        description: Exact main SHA selected for standalone tooling publication
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  retained-budget-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLUSTER: rivet-budget-${{ github.run_id }}-${{ github.run_attempt }}
+      KUBECONFIG: ${{ github.workspace }}/artifacts/budget-pilot-kubeconfig
+    steps:
+      - name: Verify the selected tooling revision
+        env:
+          EXPECTED_SHA: ${{ inputs.tooling_sha }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        timeout-minutes: 1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-yarn
+        timeout-minutes: 1
+        with:
+          node-version: 24.22.1
+      - name: Prepare pinned tools
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          yarn install --immutable --immutable-cache --mode=skip-build
+          bash scripts/ci/install-native-provider-tools.sh --github-env
+          go install sigs.k8s.io/kind@v0.27.0
+      - name: Create disposable cluster
+        id: cluster
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$KUBECONFIG")"
+          "$(go env GOPATH)/bin/kind" create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 90s
+      - name: Check retained budget through idle upgrade
+        timeout-minutes: 2
+        run: yarn node deploy/studio-server/scripts/kind-retained-budget.mjs "kind-$CLUSTER"
+      - name: Verify disposable cluster cleanup
+        if: ${{ always() && steps.cluster.outcome != 'skipped' }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          "$(go env GOPATH)/bin/kind" delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
+          remaining=$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")
+          test -z "$remaining"

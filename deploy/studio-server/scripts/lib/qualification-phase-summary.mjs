@@ -11,7 +11,45 @@ const phases = {
   verifyCleanup: 'Verify cleanup and retained staging state',
 };
 
-export function qualificationPhaseSummary(state, operation, firstFailure) {
+const continuityLabels = {
+  'caller-response': 'Complete caller responses',
+  'request-timing': 'Handoff request timing',
+  'five-minute-deadline': 'Separate five-minute deadline',
+  'recording-verification': 'Durable recordings',
+  'proxy-retirement-overlap': 'Requests span the original proxy retirement',
+  'clean-idle': 'Clean return to idle',
+};
+
+export function blockingObservationResults(state, firstFailure, operation) {
+  const facts = publicProviderFailure(firstFailure);
+  return Object.fromEntries(
+    Object.keys(continuityLabels).map((check) => {
+      if (check === 'clean-idle') {
+        if (!operation.retainedApplication) return [check, 'not required'];
+        if (['cleanup', 'verifyCleanup'].includes(state?.cleanupFailedPhase)) return [check, 'failed'];
+        if (state?.phaseResults?.verifyCleanup === 'passed' && state?.retainedDisposition === 'idle')
+          return [check, 'passed'];
+        return [check, state?.retainedDisposition === 'quarantined' ? 'quarantined' : 'unconfirmed'];
+      }
+      const result =
+        state?.continuityChecks?.[check] ??
+        (facts?.transportChecksPassed && ['caller-response', 'request-timing', 'five-minute-deadline'].includes(check)
+          ? 'passed'
+          : undefined);
+      return [
+        check,
+        facts?.check === check
+          ? 'failed'
+          : ['passed', 'failed', 'not required'].includes(result)
+            ? result
+            : 'unconfirmed',
+      ];
+    }),
+  );
+}
+
+export function qualificationPhaseSummary(state, operation, firstFailure, failureReceipt) {
+  firstFailure ??= state?.firstFailure;
   const rows = Object.entries(phases).map(([key, label]) => {
     const value = state?.phaseResults?.[key];
     const result = ['passed', 'failed', 'blocked before dispatch'].includes(value)
@@ -37,12 +75,26 @@ export function qualificationPhaseSummary(state, operation, firstFailure) {
       ? firstFailure.phase
       : undefined;
   const at = Date.parse(firstFailure?.at);
+  const durationMs = Date.parse(state?.finishedAt) - Date.parse(state?.startedAt);
   return [
     '### Staging provider phases',
+    ...(Number.isFinite(durationMs) && durationMs >= 0
+      ? [`Staging qualification elapsed: ${Math.round(durationMs / 1000)} s.`, '']
+      : []),
     '| Phase | Result | Where to look in private hosted evidence |',
     '| --- | --- | --- |',
     ...rows,
     '',
+    ...(operation.qualification?.tier === 'focused' && operation.requestContinuityProfile
+      ? [
+          '| Blocking observation | Result |',
+          '| --- | --- |',
+          ...Object.entries(blockingObservationResults(state, firstFailure, operation)).map(
+            ([check, result]) => `| ${continuityLabels[check]} | ${result} |`,
+          ),
+          '',
+        ]
+      : []),
     ...(facts
       ? [
           `First observed failure${phase ? ' in ' + phase : ''}${Number.isFinite(at) ? ' at ' + new Date(at).toISOString() : ''}: ${[
@@ -59,6 +111,17 @@ export function qualificationPhaseSummary(state, operation, firstFailure) {
     ...(operation.retainedApplication ? [`Retained staging state: **${disposition}**.`] : []),
     ...(/^rivet-q-[1-9][0-9]*-[1-9][0-9]*$/.test(operation.operationId)
       ? [`Private evidence: \`qualification/${operation.operationId}/\` (phase journals and provider diagnostics).`]
+      : []),
+    ...(failureReceipt
+      ? [
+          `Coordinator failed during **${failureReceipt.step}**. Publication is blocked.`,
+          failureReceipt.archived
+            ? 'Private failure report: `recovery-report.json` in the original evidence prefix.'
+            : failureReceipt.local
+              ? 'Private failure report: saved on the runner. Archival is unconfirmed.'
+              : 'No failure report was confirmed. Inspect the original private journal.',
+          '',
+        ]
       : []),
     'Quarantine preserves failed evidence. Only a successful qualification and verified cleanup permit publication.',
     '',

@@ -8,6 +8,8 @@ const applicationBuildChecks = new Set([
   'scripts/ci/verify-container-scan.mjs',
   'scripts/ci/ha-candidate-admission.mjs',
   'scripts/ci/ha-scenario-run.mjs',
+  'scripts/ci/install-native-provider-tools.sh',
+  'deploy/studio-server/scripts/kind-retained-budget.mjs',
 ]);
 
 // Preserve the application tree fingerprint used in existing certificates. It
@@ -31,6 +33,7 @@ function isApplicationInput(file) {
       '.github/workflows/studio-server-qualify-release.yml',
       '.github/workflows/studio-server-runtime-qualification.yml',
       '.github/workflows/studio-server-publish-qualification-images.yml',
+      '.github/workflows/studio-server-retained-budget-pilot.yml',
       '.github/workflows/studio-server-source-contracts.yml',
       '.github/workflows/studio-server-verify.yml',
       '.github/workflows/studio-server-verification-jobs.yml',

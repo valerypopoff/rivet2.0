@@ -59,6 +59,10 @@ export function providerProgressStep(state, phase, workerId, phaseDeadline, now 
 }
 
 const failureChecks = [
+  'caller-response',
+  'request-timing',
+  'five-minute-deadline',
+  'proxy-retirement-overlap',
   'recording-verification',
   'workflow-traffic',
   'web-app-traffic',
@@ -75,6 +79,7 @@ export function publicProviderFailure(value) {
   }
   const result = { check };
   if (check === 'recording-verification') {
+    if (value.transportChecksPassed === true) result.transportChecksPassed = true;
     if (
       ['deadline', 'invalid-evidence', 'duplicate', 'unexpected', 'unsuccessful', 'read-failed', 'cancelled'].includes(
         value.reason,

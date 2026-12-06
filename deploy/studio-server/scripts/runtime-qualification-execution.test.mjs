@@ -1691,6 +1691,11 @@ for (const profile of [
       throw error.cause ?? error;
     });
     assert.equal(persisted.at(-1).cleanupVerified, true);
+    assert.ok(
+      qualificationPhaseSummary(persisted.at(-1), f.operation).includes(
+        `| Clean return to idle | ${retained ? 'passed' : 'not required'} |`,
+      ),
+    );
     if (serialPools) {
       assert.equal(result.control.evidence.executionPools, true);
       assert.equal(

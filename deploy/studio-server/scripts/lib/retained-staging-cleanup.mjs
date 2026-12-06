@@ -134,11 +134,34 @@ export async function waitForRetainedAcceptedWork(state, wait, { inspectQuaranti
     });
 }
 
+function assertFixtureOrigins(creations, owned) {
+  if (creations) {
+    assert.ok(
+      creations.every((i) => i.receipt),
+      'Unacknowledged fixture write requires inspection',
+    );
+    const origins = new Map(
+      creations.filter((i) => i.kind === 'project').map((i) => [i.receipt.id, i.receipt.relativePath]),
+    );
+    for (const project of owned) {
+      assert.ok(
+        origins.has(project.id) && origins.get(project.id) === project.relativePath,
+        'Unexpected project in the owned staging fixture folder',
+      );
+      origins.delete(project.id);
+    }
+    assert.equal(origins.size, 0, 'Original fixture inventory is incomplete');
+  }
+}
+
 async function cleanupFixtureProjects(state, gate, folder) {
   assert.ok(Array.isArray(folder.projects) && Array.isArray(folder.folders));
   assert.equal(folder.folders.length, 0, 'Unexpected nested fixture folder');
   const owned = folder.projects;
   let { record } = await state.read();
+  // Once deletion starts, compare origins with the original frozen inventory.
+  // The checks below reconcile missing live projects against their individual write intents.
+  assertFixtureOrigins(record.fixtureCreations, record.fixtureProjects ?? owned);
   if (!record.fixtureProjects) {
     const projects = owned.map(({ id, relativePath, revisionId }) => {
       assert.ok(id && revisionId && path.posix.dirname(relativePath) === folder.relativePath);
@@ -274,6 +297,7 @@ export async function cleanQuarantinedStagingFixtures({ state, gate, failed, ret
   const { record } = await state.read();
   assert.deepEqual(record.fixtureFolder, failed.fixtureFolder);
   assert.ok(Array.isArray(record.fixtureProjects), 'Maintenance requires the archived project inventory');
+  assertFixtureOrigins(failed.fixtureCreations, record.fixtureProjects);
   const tree = await gate.requestWorkflow(gate.config.baseUrl, '/api/workflows/tree');
   assert.ok(
     Array.isArray(tree.projects) &&

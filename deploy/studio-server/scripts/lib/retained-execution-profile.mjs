@@ -4,6 +4,14 @@ import { autoscalerPolicyDigest, autoscalerPolicyFromConfig } from './execution-
 import { restoredBackendBudgetGuard } from './backend-upgrade-budget.mjs';
 import { qualificationExecutionBaseline } from './ha-release-evidence.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
+import { objectDigest } from './guarded-kubernetes-patch.mjs';
+
+// Helm serializes maps in its own key order. Existing journals retain their
+// exact legacy digest contract and can never authorize a second write.
+const idleValuesDigest = (values, intent) =>
+  intent.valuesDigest.startsWith('canonical-sha256:')
+    ? 'canonical-sha256:' + objectDigest(values)
+    : qualificationHash(values);
 
 /** Before observation, touch only the controller policy and upward replica
  * count. Reapplying the candidate chart here could prematurely update the old
@@ -178,7 +186,7 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
     intent = {
       uid: pool.uid,
       name: pool.name,
-      valuesDigest: qualificationHash(target),
+      valuesDigest: 'canonical-sha256:' + objectDigest(target),
       minimum,
       startedAt: Date.now(),
       state: 'intent',
@@ -197,7 +205,7 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
     assert.equal(pool.uid, intent.uid, 'Retained execution owner was replaced');
     assert.equal(pool.name, intent.name);
     assert.equal(
-      qualificationHash(values),
+      idleValuesDigest(values, intent),
       intent.valuesDigest,
       'Uncertain retained profile write is not confirmed; do not replay',
     );
@@ -207,7 +215,7 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
   // became the current deployed Helm revision. Check before waiting on a
   // controller that may otherwise still be running the previous policy.
   const deployed = await gate.verifyRetainedInstallation(operation.candidate);
-  assert.equal(qualificationHash(deployed), intent.valuesDigest, 'Retained profile write is not confirmed');
+  assert.equal(idleValuesDigest(deployed, intent), intent.valuesDigest, 'Retained profile write is not confirmed');
   const policyDigest = autoscalerPolicyDigest({ ...operation.policy, minReplicas: minimum });
   await gate.waitRetainedExecutionProfile({
     uid: intent.uid,
@@ -221,7 +229,11 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
   // Controller scaling does not edit Helm's values. Read back an acknowledged
   // write too, so an intervening operator change cannot acquire an idle receipt.
   const confirmed = await gate.verifyRetainedInstallation(operation.candidate);
-  assert.equal(qualificationHash(confirmed), intent.valuesDigest, 'Retained profile values changed during settlement');
+  assert.equal(
+    idleValuesDigest(confirmed, intent),
+    intent.valuesDigest,
+    'Retained profile values changed during settlement',
+  );
   await restoredBackendBudgetGuard(budgetContext, confirmed.ha.rolloutResourceVersions);
   await state.change((current) => {
     current.executionProfileTransitions.idle = { ...intent, state: 'settled', policyDigest };
