@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
+import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
 
 // Runs only in the isolated staging backend. No values, credentials or event
 // bodies are returned. A future table is not automatically deletion-owned.
@@ -173,7 +174,9 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
   const creations = record.fixtureCreations ?? [];
   assert.ok(creations.length && creations.every((c) => c.receipt), 'Missing fixture creation acknowledgement');
   const projects = new Set(creations.filter((c) => c.kind === 'project').map((c) => c.receipt.id));
-  const requests = new Set([record.fixtureFolderIntent, ...creations.map((c) => c.requestId)]);
+  const requestIds = fixtureNamespaceReceiptIds(record);
+  assert.ok(requestIds, 'Incomplete namespace receipt history');
+  const requests = new Set(requestIds);
   const releases = new Set((snapshot.tables.workflow_endpoint_releases ?? []).map((r) => r.release_id));
   const actionRuns = new Set((snapshot.tables.web_app_action_runs ?? []).map((r) => r.run_id));
   const objects = new Set(baseline?.objects.map((o) => o.key) ?? []);
@@ -453,6 +456,7 @@ export async function captureStagingDataProvenance(state, directory, phase) {
     await fs.writeFile(path.join(directory, file), JSON.stringify(snapshot), { flag: 'wx', mode: 0o600 });
     await state.change((r) => {
       r.dataProvenanceOrigin = origin;
+      r.fixtureNamespaceReceiptIds = (snapshot.tables.workflow_namespace_receipts ?? []).map((row) => row.operation_id);
       r.dataProvenance ??= {};
       r.dataProvenance[phase] = { file, sha256: provenanceBytesHash(snapshot), observedAt: snapshot.observedAt };
     });

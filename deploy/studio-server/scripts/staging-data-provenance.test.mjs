@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describeBuild } from '../../../packages/studio-server-web/production/assets.mjs';
+import { fixtureNamespaceReceiptIds } from './lib/fixture-namespace-receipts.mjs';
 import {
   stagingDataMetadata,
   stagingWebAssetScript,
@@ -149,6 +150,38 @@ test('run-result ownership uses the schema root project field and new web assets
   current.objects = [];
   current.tables.workflow_event_run_results[0].root_project_id = 'foreign';
   assert.throws(() => assertStagingDataProvenance(current, record, baseline), /Foreign workflow_event_run_results/);
+});
+
+test('reused staging accepts verified prior receipts and cleanup writes but rejects unknown receipts', () => {
+  const record = {
+    operation: { operationId: 'current' },
+    namespaceUid: 'namespace',
+    inheritedNamespaceReceiptIds: ['prior-create', 'prior-delete'],
+    fixtureFolderIntent: 'current-folder',
+    fixtureCreations: [{ kind: 'project', requestId: 'current-project', receipt: { id: 'fixture' } }],
+  };
+  const row = (fields) => ({ hash: 'a'.repeat(64), objects: [], ...fields });
+  const snapshot = {
+    protocol: 1,
+    operationId: 'current',
+    namespaceUid: 'namespace',
+    objects: [],
+    tables: {
+      workflows: [row({ workflow_id: 'fixture' })],
+      workflow_namespace_receipts: ['prior-create', 'prior-delete', 'current-folder', 'current-project'].map(
+        (operation_id) => row({ operation_id }),
+      ),
+    },
+  };
+  assert.doesNotThrow(() => assertStagingDataProvenance(snapshot, record, snapshot));
+  snapshot.tables.workflow_namespace_receipts.push(row({ operation_id: 'foreign' }));
+  assert.throws(() => assertStagingDataProvenance(snapshot, record, snapshot));
+  assert.equal(fixtureNamespaceReceiptIds({ inheritedNamespaceReceiptIds: 'not-an-array' }), null);
+  assert.equal(fixtureNamespaceReceiptIds({ inheritedNamespaceReceiptIds: Array(10001).fill(null) }), null);
+  assert.equal(
+    fixtureNamespaceReceiptIds({ inheritedNamespaceReceiptIds: Array.from({ length: 10001 }, (_, n) => String(n)) }),
+    null,
+  );
 });
 
 // test-style: fixture-write: Build two temporary public web assets to compare the publisher with the private inspector.

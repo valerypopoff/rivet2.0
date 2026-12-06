@@ -160,6 +160,15 @@ Profile waits now retain their exact last decision (journal phase, policy and
 sample checks, controller/replica readiness) as sanitized failure evidence.
 This gate remains open until the rejected condition is identified and fixed.
 
+The completion audit also found a retained-recovery ownership gap: successful
+fixture deletion preserves namespace mutation receipts for safe retry recovery.
+Later attempts now inherit only known receipt IDs from the independently
+verified clean predecessor, including its delete intents, and prune the bounded
+history when private metadata is captured. Unknown IDs still reject reset.
+The local source gate passed 1,125 cases with seven explicit platform skips,
+plus the existing ten observation and three shutdown cases. The real Linux
+recovery scenario remains a separate gate.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

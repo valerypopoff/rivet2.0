@@ -27,6 +27,14 @@ of a complete receipt cannot grant cleanup authority.
 Unknown nonempty tables, foreign projects, unacknowledged fixture writes,
 changed configuration and unaccounted objects also stop maintenance.
 
+Namespace mutation receipts outlive deleted fixtures so lost responses can be
+recovered safely. Retained acquisition carries their known request IDs only
+from the verified, clean predecessor, including its project/folder deletions.
+Each complete metadata snapshot prunes that history to the receipts still in
+the database. Unknown IDs still stop maintenance; malformed history or more
+than 10,000 IDs disables optional recovery metadata rather than blocking a
+release. This does not delete or shorten the database's receipt retention.
+
 The coordinator preserves the two files separately in the existing private
 evidence store. The journal records their hashes. Inspection fetches only the
 four original receipts and these two files, without scanning the mixed actor
