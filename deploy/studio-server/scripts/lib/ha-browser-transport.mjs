@@ -8,6 +8,7 @@ export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox
   let nextSocket = 0;
   let run;
   let observingRun = true;
+  let previousRun;
   const alias = (capability) => createHmac('sha256', secret).update(capability).digest('hex').slice(0, 24);
   const matches = (socket, requestId) => run && socket.session === run.session && requestId === run.requestId;
   const snapshot = () =>
@@ -17,6 +18,8 @@ export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox
           requestId: run.requestId,
           protocol: run.protocol,
           originalSocket: run.original.id,
+          ...(run.original.owner && { owner: run.original.owner }),
+          ...(run.original.incarnation && { incarnation: run.original.incarnation }),
           sentRuns: run.sentRuns,
           acceptedAt: run.acceptedAt,
           pausedAt: run.pausedAt,
@@ -63,7 +66,10 @@ export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox
       if (message.message === 'start') run.acceptedAt ??= now();
       if (message.message === 'pause') run.pausedAt ??= now();
       if (message.message === 'resume' && run.resumeClick) run.resumedAt ??= now();
-      if (message.message === 'done') run.completedAt ??= now();
+      if (message.message === 'done') {
+        run.completedAt ??= now();
+        run.outputs = message.data?.results;
+      }
       if (message.message === 'error') run.error = true;
     },
     sent(socket, message) {
@@ -132,6 +138,21 @@ export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox
       assert.ok(run.completedAt !== undefined && !run.error, 'The accepted run did not complete');
       run.inbox?.clear();
       observingRun = false; // Later deliberate runs in finish() are separate proofs.
+    },
+    assertOutput(expected) {
+      assert.ok(run?.acceptedAt !== undefined && run.completedAt !== undefined && !run.error);
+      assert.equal(run.sentRuns, 1, 'Exactly one dispatch must produce the observed terminal result');
+      assert.deepEqual(run.outputs, expected, 'The actual run returned an unexpected snapshot');
+      if (previousRun) assert.notEqual(run.requestId, previousRun.requestId, 'A new run requires a distinct identity');
+      return snapshot();
+    },
+    nextRun() {
+      assert.ok(run?.completedAt !== undefined && !run.error && !observingRun);
+      assert.equal(previousRun, undefined, 'Only one deliberate post-save run is part of this proof');
+      previousRun = snapshot();
+      run = undefined;
+      observingRun = true;
+      return previousRun;
     },
     clear() {
       run?.inbox?.clear();

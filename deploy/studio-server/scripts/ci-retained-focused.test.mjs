@@ -96,3 +96,70 @@ test('focused cleanup credits only the original run, cluster and confirmed accep
     retainedLifecycle: { ...binding, settled: true },
   });
 });
+
+test('diagnostic inputs are frozen once and unavailable images or changed inputs fail before cluster commands', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-diagnostic-freeze-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const { previous, candidate } = stagingReleasePair();
+  const manifestFile = path.join(directory, 'candidate.json'),
+    previousFile = path.join(directory, 'previous.json');
+  await fs.writeFile(manifestFile, JSON.stringify(candidate));
+  await fs.writeFile(previousFile, JSON.stringify(previous));
+  const env = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_REPOSITORY: 'valerypopoff/rivet2.0',
+    GITHUB_SHA: 'c'.repeat(40),
+    GITHUB_RUN_ID: '456',
+    GITHUB_RUN_ATTEMPT: '1',
+    APPLICATION_BUILD_RUN_ID: '123',
+    FOCUSED_CASE: 'browser',
+    PREVIOUS_RELEASE_MANIFEST: previousFile,
+  };
+  const output = path.join(directory, 'frozen');
+  const commands = [];
+  const dependencies = {
+    output,
+    packageChart: async () => ({ originalChart: true }),
+    command: async (bin, args) => {
+      assert.equal(bin, 'docker');
+      assert.deepEqual(args.slice(0, 2), ['manifest', 'inspect']);
+      commands.push(args.at(-1));
+      return { stdout: '{}' };
+    },
+  };
+  await prepareFocusedRetained('freeze', manifestFile, env, dependencies);
+  assert.equal(commands.length, 8);
+  await assert.rejects(prepareFocusedRetained('freeze', manifestFile, env, dependencies), /EEXIST/);
+  const receipt = path.join(directory, 'cluster.json'),
+    kubeconfig = path.join(directory, 'config');
+  await fs.writeFile(
+    receipt,
+    JSON.stringify({
+      state: 'owned',
+      cluster: 'rivet-managed-release',
+      kubeconfig,
+      owner: { repository: env.GITHUB_REPOSITORY, runId: env.GITHUB_RUN_ID, runAttempt: 1, scenario: 'upgrade' },
+    }),
+  );
+  await assert.rejects(
+    prepareFocusedRetained(
+      'prepare',
+      manifestFile,
+      { ...env, GITHUB_SHA: 'd'.repeat(40), KUBECONFIG: kubeconfig, RIVET_HA_CLUSTER_RECEIPT: receipt },
+      dependencies,
+    ),
+    /Frozen diagnostic inputs changed/,
+  );
+  const failedOutput = path.join(directory, 'unavailable');
+  await assert.rejects(
+    prepareFocusedRetained('freeze', manifestFile, env, {
+      ...dependencies,
+      output: failedOutput,
+      command: async () => {
+        throw Error('image unavailable');
+      },
+    }),
+    /image unavailable/,
+  );
+  await assert.rejects(fs.access(path.join(failedOutput, 'experiment.json')), /ENOENT/);
+});

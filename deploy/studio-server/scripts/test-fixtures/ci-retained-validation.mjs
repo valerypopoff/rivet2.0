@@ -1,5 +1,7 @@
 import { ciRetainedBinding } from '../lib/ci-retained-validation.mjs';
 import { assertCiKubernetesToolchain, CI_KIND_VERSION } from '../lib/ci-kubernetes-toolchain.mjs';
+import { focusedInputBinding } from '../lib/ci-retained-evidence.mjs';
+import { stagingReleasePair } from './release-pair.mjs';
 
 // Synthetic unit evidence only. The real producer reads these facts from the
 // actor, Kubernetes and exact-ID Docker cleanup, never from this fixture.
@@ -32,9 +34,24 @@ export function ciValidationFixture(publication, candidate) {
       namespaceUid: 'unit-namespace',
       clusterUid: 'unit-cluster',
       browser: {
+        passed: true,
+        runtime: { node: 'v24.22.1', playwright: '1.62.1', chromium: '1.2.3.4' },
+        reloads: 0,
+        iframeReloads: 0,
         outputs: true,
         savedByCandidate: true,
-        acceptedRun: { sentRuns: 1, sentResumes: 1, resumeClick: { at: 1 }, resumedAt: 2, completedAt: 3 },
+        newRun: true,
+        recordingIds: ['first-recording', 'second-recording'],
+        acceptedRun: {
+          requestId: 'first-run',
+          acceptedAt: 0,
+          sentRuns: 1,
+          sentResumes: 1,
+          resumeClick: { at: 1 },
+          resumedAt: 2,
+          completedAt: 3,
+        },
+        postSaveRun: { requestId: 'next-run', acceptedAt: 4, sentRuns: 1, completedAt: 5 },
       },
       runtime: { node: 'v24.22.1', playwright: '1.62.1', chromium: '1.2.3.4' },
       recovery: { outcome: 'passed', namespaceUid: 'unit-namespace', deleteRequests: 1, physicalAbsenceVerified: true },
@@ -52,4 +69,41 @@ export function ciValidationFixture(publication, candidate) {
       }),
     },
   };
+}
+
+export function focusedBrowserFixture() {
+  const { previous, candidate: manifest } = stagingReleasePair();
+  const env = {
+    GITHUB_REPOSITORY: 'valerypopoff/rivet2.0',
+    GITHUB_SHA: 'c'.repeat(40),
+    GITHUB_RUN_ID: '456',
+    GITHUB_RUN_ATTEMPT: '1',
+    APPLICATION_BUILD_RUN_ID: '123',
+  };
+  const publication = {
+    protocol: 1,
+    validationContract: 'retained-lifecycle-v1',
+    sourceSha: env.GITHUB_SHA,
+    runId: '456',
+    runAttempt: 1,
+    actor: { image: 'ghcr.io/valerypopoff/rivet2.0-studio-server/qualification@sha256:' + 'c'.repeat(64) },
+  };
+  const fixture = ciValidationFixture(publication, manifest);
+  const evidence = focusedInputBinding({ manifest, previous, scenario: 'browser' }, env);
+  const input = { manifest, previous, evidence };
+  const result = {
+    protocol: 0,
+    releaseEligible: false,
+    scenario: 'browser',
+    outcome: 'passed',
+    evidence,
+    clusterUid: 'unit-cluster',
+    namespaceUid: 'unit-namespace',
+    toolchain: { ...fixture.scenario.toolchain, actor: false, helm: 'v3.22.1', client: 'v1.36.6' },
+    result: { ...fixture.scenario, executionOwners: { originalPodUid: 'old', nextPodUid: 'new' } },
+  };
+  const settlement = { clusterUid: result.clusterUid, namespace: 'test-namespace', acceptedWorkSettled: true };
+  const cleanup = fixture.cleanup;
+  cleanup.retainedLifecycle.namespace = settlement.namespace;
+  return { input, env, records: { result, settlement, cleanup } };
 }

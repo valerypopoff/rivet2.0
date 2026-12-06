@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 // Fixed, content-free observations. Never export DOM text, URLs, capabilities
 // or Playwright's raw call log from a potentially authenticated browser.
 export const HA_BROWSER_STEPS = Object.freeze([
@@ -56,4 +58,25 @@ export async function checkHaBrowserAction(page, step, action) {
       error.haBrowserAction ??= { step, controls: await observeHaBrowserControls(page) };
     throw error; // An uncertain click is never repeated.
   }
+}
+
+export function assertHaBrowserOwners(before, current, accepted, next) {
+  const owner = (pods, run) => {
+    assert.match(run.incarnation, /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
+    const matches = pods.filter(
+      (pod) => pod.metadata.name === run.owner && pod.metadata.labels?.['app.kubernetes.io/component'] === 'backend',
+    );
+    assert.equal(matches.length, 1, 'The browser owner must be the observed backend');
+    assert.ok(matches[0].metadata.uid);
+    return matches[0];
+  };
+  const original = owner(before, accepted),
+    replacement = owner(current, next);
+  assert.ok(
+    !replacement.metadata.deletionTimestamp &&
+      replacement.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'),
+  );
+  if (original.metadata.uid !== replacement.metadata.uid)
+    assert.notEqual(accepted.incarnation, next.incarnation, 'A replaced backend cannot reuse the old process route');
+  return { originalPodUid: original.metadata.uid, nextPodUid: replacement.metadata.uid };
 }

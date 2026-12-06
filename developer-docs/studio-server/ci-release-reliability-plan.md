@@ -2,11 +2,289 @@
 
 Reassessment and implementation plan, December 6, 2026. The reviewed source is develop commit 893222b6f and its main merge 43ec168d1. The status below distinguishes implementation from qualification. This document does not record that the full plan or the next rollout has passed.
 
+## Active next-work plan after the focused reassessment
+
+Reassessed against `030981e1d`, December 6. This is the next implementation
+sequence; it supersedes the older delivery order below. Historical results
+remain evidence, not instructions to repeat completed work. This plan does not
+authorize a qualification dispatch, reset or deployment.
+
+**Objective:** resolve or properly investigate the post-save Server Run failure,
+enforce useful prerequisites, then obtain one authoritative connected proof.
+Keep the existing operator and qualification engine. No global failure registry,
+new approval service, general benchmark campaign or blanket extra Kind runs.
+
+The independent idle/recovery checks passed with one frozen application release.
+The fast browser case uses real debugger/session/processor code but substitutes
+save, discovery and recording APIs; both labeled owners use the same runtime.
+These passes cover specific boundaries, not an actual version upgrade or the
+unexplained historical click. No application fix for that click is demonstrated.
+
+### 1. Prepare one attributable experiment
+
+**Owners:** `scripts/ci/prepare-focused-retained.mjs`,
+`deploy/studio-server/scripts/ci-retained-focused.mjs` and its
+`lib/ha-browser-probe.mjs`, `lib/ha-browser-actions.mjs`,
+`lib/ha-browser-transport.mjs`, `lib/ci-retained-diagnostics.mjs` helpers.
+
+- Treat application build `47545042375/1` as an investigation candidate, not an
+  assumed next production release. Before creating resources, verify its
+  successful source/attempt, retained artifact hashes, available immutable
+  images, actual predecessor chart, tooling compatibility and valid upgrade
+  pair. The later hosted preflight must independently match live production.
+- Freeze the selected images, tooling SHA, chart/configuration and runtime/tool
+  versions. Reuse application images for a tooling-only fix. A confirmed
+  application defect requires the normal application build. If the selected SHA
+  changes through a fix or merge, respect the existing evidence binding; similar
+  code does not authorize relabeling an old proof or retagging an actor.
+- Keep results in CI artifacts and the existing handoff. A documentation update
+  need not select a new tooling release when an already qualified publication
+  remains usable. Do not promise reuse when the actual source/run contract changed.
+- Keep the historical cause unknown. Its source location identifies the later
+  Run click despite the old Resume phase label. Add only missing bounded
+  observations: save/read-back, owner discovery and session readiness, button
+  visibility/enabled/pointer state, outgoing Run, server acceptance and terminal
+  result. Distinguish these failures before assigning a cause.
+- Capture evidence before teardown. Public reports contain fixed states, counts,
+  timings and safe source locations. Reuse existing private correlations without
+  publishing capabilities, credentials, bodies or arbitrary DOM/log contents.
+  An observation failure must not replace the original failure.
+
+**Exit:** immutable inputs are available and verified; one focused experiment
+has a concrete question and captures the observations needed to answer it.
+
+### 2. Exercise the real browser boundary and fix only demonstrated defects
+
+**Owners:** `ci-retained-focused.mjs`, `ci-retained-lifecycle.mjs` and
+`lib/ha-browser-probe.mjs` under `deploy/studio-server/scripts/`, plus
+`.github/workflows/studio-server-retained-budget-pilot.yml`.
+Fast regressions stay in existing `ha-browser-*.test.mjs` suites,
+`packages/node/test/fixtures/retainedExecutor.ts` and
+`packages/studio-server-web/playwright-observe/retained-browser-run.spec.ts`.
+
+1. Add an explicit browser diagnostic case to the existing runner/workflow.
+   Reuse baseline installation, the real guarded upgrade, browser probe and
+   cleanup. Extract the post-save portion for reuse by diagnostic and full paths;
+   the full path must still execute its remaining acceptance checks. Do not copy
+   the upgrade or introduce a flag that makes release checks optional.
+2. Retain the actual predecessor dashboard/editor and authenticated context
+   across the predecessor-to-candidate upgrade. Verify both browser build IDs
+   and actual execution-owner identities. Use real save/discovery APIs and
+   storage. The harness must not refresh or reauthenticate to repair a failure,
+   force a click or use a hidden run API. Observe the retained client's normal
+   reconnect/session behavior without disabling it.
+3. Require one original accepted run, one Resume, its original snapshot output, then UI
+   save with server read-back and one distinct post-save run on the replacement
+   owner. Correlate both request identities, server acceptance and terminal
+   outputs; a green node left from the first run is insufficient. Use the existing
+   recording verifier and bounded read-back to confirm two complete stored
+   recordings. Delayed visibility permits reads, not another execution.
+   The edit happens after the Text node succeeded and the first run paused;
+   expecting that accepted run to return the later edit would be a fixture bug.
+4. End this diagnostic after execution proof and settlement. Playback, statistics
+   and broader acceptance stay in full qualification. Record differences from
+   the failed run and preserve relevant concurrent work. If changing traffic
+   changes the result, investigate that difference with controlled schedules.
+5. Inventory existing tests before adding variants. Cover only missing orders
+   involving stale/delayed discovery, disconnect around readiness, save/handoff
+   overlap, incidental sessions and uncertain sends. Use explicit barriers or
+   bounded completion observations, not fixed sleeps or repeated trial runs.
+6. Classify evidence: fix an editor/session defect in its owning code, a probe
+   defect in the probe, or a fixture defect in the adapter. Add a regression that
+   distinguishes the confirmed failure from success where the historical version
+   can be exercised. Correct a proven expectation/order error within the original
+   deadline; do not enlarge a timeout to conceal an unknown cause.
+
+**Exit:** the faithful mixed-version case passes with confirmed settlement and
+cleanup, and the failure has an evidence-based explanation. A host pass records
+its toolchain substitutions and does not qualify packaged actor bytes.
+
+If the faithful case and relevant controlled orders pass but old evidence cannot
+establish a cause, stop repeating the diagnostic. Record the remaining uncertainty
+and the specific new observation available only in the packaged connected run.
+The existing review/handoff may permit **one** bounded connected observation.
+Bind that decision to this investigation, failed attempt and frozen inputs, and
+consume it in the existing durable dispatch intent before sending. A new
+folder/run ID does not renew it. An uncertain send is observed under its original
+identity. A repeated unexplained symptom stops the sequence again. This path
+changes neither acceptance criteria nor deployment authorization.
+
+### 3. Put admission at the correct boundary without multiplying work
+
+**Owners:** the existing retained-budget pilot, HA-scenario and standalone
+qualification-publication workflows; `scripts/ci/release-workflow-policy.mjs`,
+`editor-test-shards.mjs`, `rollout-test-suites.mjs`, packet preparation and
+`qualification-operator.mjs`. Use one admission validator with path-appropriate
+inputs rather than separate rules in each caller.
+
+Keep two stages of evidence separate: CI investigation uses its selected
+diagnostic inputs and original GitHub run/artifact references. It cannot require
+the prepared hosted-release packet, whose preparation already requires qualified
+tooling. Only the later hosted attempt uses that approved packet. Share identity/
+validation helpers without creating a dependency on future qualification.
+
+| Work being started                     | Required evidence before execution                                                                                                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Focused diagnostic                     | Applicable source/native checks, verified target/inputs, original work/cleanup budget. It must not require its own future success or an already qualified actor.                                  |
+| Full manual pilot                      | Verified prerequisite/investigation reference, targeted browser success, resolved failure or the one-use reviewed evidence gap, and normal full-run inputs. Default `full` alone cannot start it. |
+| Normal application/tooling publication | Existing source and verification DAG plus applicable incident evidence. Full published-actor, scan, lineage and cleanup contracts remain authoritative.                                           |
+| Hosted release                         | Existing approved packet, staging disposition, capacity checks, exact qualification and protected preflight. Diagnostic reports cannot replace them.                                              |
+
+- Keep source/probe checks before actor compilation and cheap metadata admission
+  before expensive setup. Keep actor/image builds parallel after their existing
+  prerequisites. Await the short browser result before cluster/disruption work,
+  not the entire editor shard before compiling every image. Do not insert a web
+  build into the eight-minute source-contract job.
+- Normal verification already selects the fast browser regression: reuse its
+  existing dependency when applicable. Manual/standalone paths need only the
+  targeted check with correctly bound prebuilt assets, or the minimum required
+  asset build with its cost measured. Do not run duplicate browser/source copies
+  in one path or create a second changed-file classifier.
+- Validate exact producer repository, source/run/attempt, allowlisted workflow/job,
+  artifact integrity, tested input binding, purpose, success and settlement/
+  cleanup. Missing, skipped, cancelled or wrong-scope evidence fails before its
+  consumer starts. A caller-written JSON or green workflow name is insufficient.
+  Single-release idle/recovery cannot certify mixed-version browser behavior.
+- Bind retry/investigation state to the selected existing packet/handoff; do not
+  scan unrelated GitHub failures or build a repository-wide failure latch. Full
+  manual dispatch requires the verified reference, so omitting an optional
+  `previous_failure` field is not a bypass. Normal first-time work must not be
+  blocked by a different candidate's failed experiment. The reviewed one-use
+  exception must use the existing guarded dispatch intent and original operation
+  identity; it is not a caller-set boolean on an automatic publication workflow.
+  A path lacking that durable binding cannot offer the exception. Required
+  validation remains blocking even for explicitly reviewed experiments.
+- Evidence supplies no authority: preserve the approved packet's release fields,
+  spending/start window and production setting. Apply new admission only to new
+  starts. Legacy observe/settle/guarded cleanup remains usable under its original
+  contract; missing new evidence cannot prevent safe closure of old work.
+- Keep protocol-zero diagnostics ineligible for release. Earlier unbound reports
+  remain historical observations unless original trusted evidence establishes
+  the required facts; do not manufacture fields retrospectively. Reuse idle/
+  recovery results only under their actual input contract. Do not add a new
+  transitive-content cache or blanket extra clusters before routine releases.
+
+**Tests/exit:** reject wrong source/image/purpose/attempt, altered or expired
+artifacts, failed/skipped/cancelled prerequisites, omitted admission, stale or
+consumed evidence-gap decisions and uncertain dispatch replay. Prove the allowed
+command starts exactly once. Preserve unrelated first-time work and legacy
+closure. Workflow-policy tests must reject both missing gates and accidental
+serialization behind the full editor suite. The admission paths must have no
+cycle through their own future artifact or publication.
+
+### 4. Validate within existing budgets, then obtain the authoritative proof
+
+- Keep the 45-minute portable ceiling, shared original work cutoff, 15-minute
+  cleanup reserve and existing focused work/settlement limits. Use the earlier
+  applicable deadline; diagnostic collection does not start a new clock. Account
+  for browser/producer settlement, child exit, cluster removal and upload before
+  admission. The real browser diagnostic's runtime is unmeasured and may be much
+  longer than the ten-second local case. Do not silently increase its budget.
+- Reuse independent always-run settlement/cleanup, command-tree termination and
+  original ownership receipts. Cancellation may bypass `finally`. Test cancellation
+  before acceptance, after a Run send and during cleanup; missing settlement or
+  unknown ownership must reject success and prevent unsafe deletion. Confirm
+  producer/process closure separately from logical cleanup and physical absence.
+- Run only applicable changed source, workflow/native and browser gates using
+  `yarn node scripts/ci/verify-rollout-source.mjs`, its pinned `--native-provider`
+  mode, workflow policy/actionlint, `check:file-tree`, formatting and doc links.
+  Use the repo `yarn studio-server:ui:observe` with `PLAYWRIGHT_HEADLESS=1` and
+  `PLAYWRIGHT_SLOW_MO=0` for changed browser behavior. No unrelated reruns merely
+  to accumulate green results.
+- After stages 1–3 pass, freeze the actual inputs and use one existing
+  authoritative publication path. The current runner binds publication source,
+  actor and run/attempt to this workflow and `GITHUB_SHA`; an unpublished pilot
+  or earlier workflow's actor proof cannot be relabeled as that receipt. Do not
+  add a redundant unpublished full rehearsal before the authoritative run.
+- Require actual old/new compatibility, original full responses, the separate
+  five-minute observation, durable recordings, verified idle/reuse and recovery.
+  A component pass waives none of the connected checks. Packaged-actor and
+  GKE-specific evidence remain distinct. Only afterward use the existing guarded
+  staging and protected production path with applicable approval/cost/time bounds
+  and a fresh installed-predecessor check. Desktop-only failures retain their
+  authorized non-blocking status; server checks remain required.
+- On failure, settle, preserve evidence and establish disposition before another
+  action. Return to the first failed boundary. No automatic reset, uncertain
+  replay or identical full retry. Unknown activity/ownership retains quarantine.
+
+Implementation order: stage 1 and diagnostic input/cleanup admission first;
+stage 2 and the remaining stage 3 gates next; stage 4 only after their exits or
+the explicitly reviewed evidence-gap decision. Check adjacent auth, reliable
+frames, recording visibility and budget/cleanup coverage only for demonstrated
+remaining defects. Keep resource requests, quota, scaling/storage policy, request
+limits, deadlines, non-replay and production safeguards. Tooling diagnostics stay
+out of endpoint execution; no new benchmark campaign for tooling-only changes.
+
+Completion means enforceable admission, one authoritative connected proof and a
+usable guarded release/recovery path, with historical uncertainty still labeled
+honestly. Observe the next five **routine** candidates for first-attempt success,
+diagnosis/reuse time, total rollout time and runner/staging cost; do not schedule
+five extra rehearsals. One green attempt does not prove long-term reliability.
+
 ## Implementation status, December 6
+
+### Mixed-version diagnostic and admission implementation
+
+The existing `focused_case` selector now includes `browser`. This uses the
+**same** retained-upgrade function as full qualification: actual predecessor
+chart/images and retained authenticated UI, guarded capacity preparation,
+in-flight caller/traffic, frontend replacement, Resume, UI save/read-back and
+one distinct post-save execution. The diagnostic stops after complete stored
+recording read-back and settlement. Full qualification still unconditionally
+continues through playback, statistics, retained/fresh assets, verified idle,
+reuse and interrupted recovery. There is no reduced-acceptance flag.
+
+`prepare-focused-retained.mjs freeze` runs before cluster creation. It freezes
+the selected manifest pair, verified predecessor chart, source/producer IDs and
+fixture, and checks immutable image availability. Application selection verifies
+GitHub run provenance and archive SHA-256 before reading the manifest. Preparation
+rechecks the binding; failures cannot inherit an earlier passing experiment.
+The browser uses the same pinned Docker runtime/owned cleanup command as HA.
+
+The browser observer verifies actual terminal results, including the fixture's
+zero cost, for the original and edited snapshots. It requires two distinct
+request IDs and production-decoded, complete stored recordings under one bounded
+read-back wait. Backend names are resolved against observed Pod UIDs; a replaced
+Pod must have a new process incarnation. No route signature is exported.
+Failure evidence includes fixed control, save/discovery and session/run counts;
+private screenshots/DOM/URLs remain outside public uploads. Diagnostic collection
+precedes teardown and cannot replace the original error. An unconfirmed producer
+close cannot yield a successful settlement receipt.
+
+`verify-retained-prerequisite.mjs` is the common read-only admission owner for
+full manual pilots and standalone tooling publication. It verifies successful
+same-source diagnostic/source jobs, exact run/attempt, purpose and manifest pair,
+the trusted artifact digest, actual toolchain and physical owned cleanup. A bare
+`full` selection or caller-written result is insufficient. The standalone
+publisher performs this small check before compiling its actor; validation uses
+the frozen admitted application/predecessor files. Normal image builds retain
+their existing parallel source/build/verification DAG and existing editor case.
+No future published-tooling packet is required to run a diagnostic.
+
+This evidence is a prerequisite, not approval or a finding that an unknown
+historical cause is resolved. The manual pilot/publisher offers no caller-set
+exception for that uncertainty. A reviewed connected observation still needs
+the existing separately scoped durable dispatch intent and stopping rule; a new
+folder or run ID supplies no authority. No such observation, full qualification,
+staging reset or deployment has been started for this change. Older publication
+receipts and legacy observation/settlement retain their original contracts.
+
+The focused headless Server Run case passed locally in 8.8 seconds after its
+expected output was corrected to include the runtime's `cost` field. Unit checks
+cover post-save identity/output, durable recording visibility and corruption,
+producer closure, owned browser startup/removal, frozen inputs, archive integrity
+and fail-closed workflow admission. The source gate passed 1,159 cases (seven
+explicit platform skips), ten ordinary-observation cases and three shutdown
+cases. Pinned native-provider checks passed 201 cases (two explicit Windows
+skips). Final focused checks, workflow policy/actionlint, formatting, links and
+file-tree checks passed. **The real Linux mixed-version diagnostic
+and authoritative published-actor proof remain open until their actual runs
+finish; these implementation checks are not release qualification.**
 
 ### Focused development before another full attempt
 
-Full qualification is stopped pending focused validation. Pilot `47656413576`
+Full qualification remains stopped pending the browser investigation and
+admission work in the active plan above. Pilot `47656413576`
 passed capacity preparation (59 seconds), the guarded upgrade and caller handoff.
 The accepted browser run resumed and completed, and its retained edit was saved.
 The later click to start a second Server run timed out. The old phase label
@@ -80,7 +358,7 @@ yet a qualified release.
 | Browser observation        | Accepted logical session, replay readiness, exactly one run/Resume and positive completion evidence. Local unit and actual headless click checks pass.                                                                           | Observe the corrected probe in hosted HA; the historical failure's exact cause is not inferred from a local fixture. |
 | Compact lifecycle          | Real actor/Helm/API fixture: initial retained idle, one valid upgrade, caller handoff, browser resume, recordings, cleanup and verified idle. Cancellation has an independent exact-ID actor settlement before cluster deletion. | Real Linux execution with the pinned tools and measured cost; GKE-specific behavior remains a hosted gate.           |
 | Publication contract       | Main explicitly waits for actor publication. Standalone publication requires an application build and uses a fresh validation runner. Public consumers require the exact validation artifact, including physical cleanup.        | End-to-end execution on both entry points before adoption.                                                           |
-| Failed-upgrade maintenance | Bounded private metadata capture; separate read-only inspection, scoped approval, journaled reset and independent physical closure. Lost responses are observed without replay. Legacy/incomplete evidence fails closed.         | A supported synthetic real-service recovery and subsequent hosted validation.                                        |
+| Failed-upgrade maintenance | Bounded private metadata capture; separate read-only inspection, scoped approval, journaled reset and independent physical closure. Independent real-service Kind recovery passed, including lost-response reconciliation.       | Connected qualification and provider-specific hosted validation.                                                     |
 | Operator and summary       | Existing bounded operator and immutable input rules remain. Failure reports now include provenance availability.                                                                                                                 | Final checks against the selected release and actual installation.                                                   |
 
 The old prototype is retained only as historical development material under the
@@ -182,7 +460,8 @@ GKE CSI and the Cloud Storage lock; those provider-specific facts remain hosted
 gates. Both pilot and public consumers now validate the same scenario contract.
 Runtime receipts include the actual Node, Playwright and Chromium versions;
 unsupported actor versions fail before disruption. The focused headless Resume
-case passed again. The newly connected recovery path still needs its Linux run.
+case passed again. At that point the newly connected recovery path still needed
+its Linux run; the subsequent independent result is recorded above.
 
 The first completion attempt (`47639948416`) was cancelled during source
 checkout, before any cluster or actor was created: review caught a hardcoded

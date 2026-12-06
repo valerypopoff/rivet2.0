@@ -456,16 +456,132 @@ export async function installCiRetainedBaseline(gate, manifest, predecessorChart
   return values;
 }
 
+/** Shared accepted-work and guarded-upgrade phases. The full caller owns all
+ * remaining acceptance; a diagnostic can stop at the execution boundary. */
+export function createCiRetainedUpgrade(gate, previous, candidate, { phase = () => {}, wait: until = wait } = {}) {
+  const probes = { pending: [], clientsMayHaveStarted: false };
+  let started = false;
+  return {
+    probes,
+    async run() {
+      assert.equal(started, false, 'An uncertain upgrade must not be replayed');
+      started = true;
+      const state = await createCiRetainedRegistry(gate, previous, candidate, 'upgrade');
+      gate.currentManifest = previous;
+      phase('prepare-retained-capacity');
+      await state.change((r) => {
+        r.testPhases = { prepare: { state: 'intent' } };
+      });
+      await gate.prepareRetainedExecutionProfile();
+      await waitForOrdinaryRuntime(gate, previous.images, until);
+      const base = await gate.openProxy();
+      gate.config.baseUrl = base;
+      await gate.waitForDeveloperRoute(base);
+      phase('prepare-fixtures-and-accepted-callers');
+      await gate.prepareRetainedFixture();
+      probes.clientsMayHaveStarted = true;
+      phase('exercise-persisted-workflows');
+      const persisted = await gate.exercisePersistence(base);
+      const template = await gate.requestWorkflow(base, '/api/workflows/projects/download', {
+        method: 'POST',
+        body: JSON.stringify({ relativePath: persisted.relativePath, version: 'live' }),
+      });
+      phase('prepare-browser-caller');
+      probes.browser = await startHaBrowserProbe(gate, base, root, { template });
+      assertCiRetainedRuntime(probes.browser.runtime);
+      const before = await gate.pods();
+      const target = await gate.resources(gate.values(candidate.images), 'compact-target');
+      const proxyTarget = target.find(
+        (o) =>
+          o.metadata.labels?.['app.kubernetes.io/component'] === 'proxy' &&
+          ['Deployment', 'StatefulSet'].includes(o.kind),
+      );
+      assert.ok(proxyTarget);
+      const proxyChanged = before
+        .filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy')
+        .some((p) => !matchesKubernetesTemplate(p.spec, proxyTarget.spec.template.spec));
+      const resumeBrowser = createCiBrowserResume(gate, probes.browser, before, target, until, proxyChanged);
+      phase('prepare-held-caller');
+      probes.handoff = await startCiHandoffProbe(gate, template, until);
+      probes.traffic = startHaWorkflowTraffic(gate, base);
+      probes.web = startHaWebAppTraffic(gate, base);
+      let handoffProof;
+      const proxyRetirement = proxyChanged
+        ? (async () => {
+            const retirement = await until('original proxy retirement and ready candidate', async () =>
+              ciProxyRetirement(before, await gate.pods(), proxyTarget.spec.template),
+            );
+            handoffProof = await probes.handoff.releaseAfterBoundary(before, {
+              proxyChanged,
+              retirement,
+              candidateTemplate: proxyTarget.spec.template,
+            });
+          })()
+        : Promise.resolve();
+      proxyRetirement.catch(() => {});
+      phase('guarded-upgrade-and-caller-handoff');
+      probes.pending.push(
+        proxyRetirement,
+        gate.roll(candidate.images, true, {
+          beforeRetirement: resumeBrowser,
+          afterWithdrawalAcknowledged: async (pod, withdrawal) => {
+            if (!proxyChanged && pod.uid === probes.handoff.acceptingUid && !handoffProof)
+              handoffProof = await probes.handoff.releaseAfterBoundary(before, { proxyChanged, withdrawal });
+          },
+        }),
+      );
+      await Promise.all(probes.pending);
+      if (!proxyChanged && !handoffProof) {
+        const completedUpdate = ciCompletedUpdate(before, await gate.pods(), target);
+        assert.ok(completedUpdate, 'No changed workload was proved across the held caller');
+        handoffProof = await probes.handoff.releaseAfterBoundary(before, {
+          proxyChanged,
+          completedUpdate,
+          templates: target,
+        });
+      }
+      assert.ok(handoffProof, 'The original caller did not prove the selected handoff');
+      gate.config.images = candidate.images;
+      gate.currentManifest = candidate;
+      const current = await gate.pods();
+      const webReplaced = before
+        .filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'web')
+        .every((p) => !current.some((c) => c.metadata.uid === p.metadata.uid));
+      phase('verify-retained-browser-workflow');
+      await resumeBrowser();
+      return { before, current, webReplaced, handoffProof };
+    },
+    async stopTraffic() {
+      const [http, apps] = await Promise.all([probes.traffic.stop(), probes.web.stop()]);
+      probes.traffic = probes.web = undefined;
+      assert.equal(http.failures.length, 0);
+      assert.equal(apps.failures.length, 0);
+      return { http, apps };
+    },
+    async settle() {
+      await Promise.allSettled(probes.pending);
+      const results = await Promise.allSettled(
+        [
+          () => probes.browser?.close(),
+          () => probes.traffic?.stop(),
+          () => probes.web?.stop(),
+          () => probes.handoff?.settle(),
+        ].map((close) => Promise.resolve().then(close)),
+      );
+      const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
+      if (errors.length) throw new AggregateError(errors, 'Compact proof producer settlement is unconfirmed');
+    },
+  };
+}
+
 async function executeCiRetainedLifecycle(input, cancellation) {
   const { binding, previous, candidate, artifactsDir, predecessorChart } = input;
   assertRuntimeUpgradePair(previous, candidate);
   assert.ok(predecessorChart, 'Connected qualification requires its verified predecessor chart');
   const { gate, toolchain } = await createCiRetainedGate(input);
-  let browser, traffic, web, handoff, report, failure, diagnostic;
-  let clientsMayHaveStarted = false,
-    acceptedWorkSettled = false,
+  let report, failure, diagnostic;
+  let acceptedWorkSettled = false,
     cleanupFailure;
-  const pending = [];
   let stage = 'prepare-cluster-metrics';
   const phases = [];
   let stageStart = performance.now();
@@ -475,95 +591,15 @@ async function executeCiRetainedLifecycle(input, cancellation) {
     stageStart = performance.now();
     writeFileSync(path.join(artifactsDir, 'ci-retained-progress.json'), JSON.stringify({ phase: stage }));
   };
+  const upgrade = createCiRetainedUpgrade(gate, previous, candidate, { phase });
   try {
     await installCiRetainedBaseline(gate, previous, predecessorChart, phase);
-    const state = await createCiRetainedRegistry(gate, previous, candidate, 'upgrade');
-    gate.currentManifest = previous;
-    phase('prepare-retained-capacity');
-    await state.change((r) => {
-      r.testPhases = { prepare: { state: 'intent' } };
-    });
-    await gate.prepareRetainedExecutionProfile();
-    await waitForOrdinaryRuntime(gate, previous.images, wait);
-    const base = await gate.openProxy();
-    gate.config.baseUrl = base;
-    await gate.waitForDeveloperRoute(base);
-    phase('prepare-fixtures-and-accepted-callers');
-    await gate.prepareRetainedFixture();
-    clientsMayHaveStarted = true;
-    phase('exercise-persisted-workflows');
-    const persisted = await gate.exercisePersistence(base);
-    const template = await gate.requestWorkflow(base, '/api/workflows/projects/download', {
-      method: 'POST',
-      body: JSON.stringify({ relativePath: persisted.relativePath, version: 'live' }),
-    });
-    phase('prepare-browser-caller');
-    browser = await startHaBrowserProbe(gate, base, root, { template });
-    assertCiRetainedRuntime(browser.runtime);
-    const before = await gate.pods();
-    const target = await gate.resources(gate.values(candidate.images), 'compact-target');
-    const proxyTarget = target.find(
-      (o) =>
-        o.metadata.labels?.['app.kubernetes.io/component'] === 'proxy' &&
-        ['Deployment', 'StatefulSet'].includes(o.kind),
-    );
-    assert.ok(proxyTarget);
-    const proxyChanged = before
-      .filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy')
-      .some((p) => !matchesKubernetesTemplate(p.spec, proxyTarget.spec.template.spec));
-    const resumeBrowser = createCiBrowserResume(gate, browser, before, target, wait, proxyChanged);
-    phase('prepare-held-caller');
-    handoff = await startCiHandoffProbe(gate, template, wait);
-    traffic = startHaWorkflowTraffic(gate, base);
-    web = startHaWebAppTraffic(gate, base);
-    let handoffProof;
-    // Observe concurrently with Helm: waiting for physical removal before the
-    // response would deadlock a correctly draining proxy with this held caller.
-    const proxyRetirement = proxyChanged
-      ? (async () => {
-          const retirement = await wait('original proxy retirement and ready candidate', async () =>
-            ciProxyRetirement(before, await gate.pods(), proxyTarget.spec.template),
-          );
-          handoffProof = await handoff.releaseAfterBoundary(before, {
-            proxyChanged,
-            retirement,
-            candidateTemplate: proxyTarget.spec.template,
-          });
-        })()
-      : Promise.resolve();
-    proxyRetirement.catch(() => {});
-    phase('guarded-upgrade-and-caller-handoff');
-    pending.push(
-      proxyRetirement,
-      gate.roll(candidate.images, true, {
-        beforeRetirement: resumeBrowser,
-        afterWithdrawalAcknowledged: async (pod, withdrawal) => {
-          if (!proxyChanged && pod.uid === handoff.acceptingUid && !handoffProof)
-            handoffProof = await handoff.releaseAfterBoundary(before, { proxyChanged, withdrawal });
-        },
-      }),
-    );
-    await Promise.all(pending);
-    if (!proxyChanged && !handoffProof) {
-      const completedUpdate = ciCompletedUpdate(before, await gate.pods(), target);
-      assert.ok(completedUpdate, 'No changed workload was proved across the held caller');
-      handoffProof = await handoff.releaseAfterBoundary(before, { proxyChanged, completedUpdate, templates: target });
-    }
-    assert.ok(handoffProof, 'The original caller did not prove the selected handoff');
-    gate.config.images = candidate.images;
-    gate.currentManifest = candidate;
-    const current = await gate.pods();
-    const originalWeb = before.filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'web');
-    const webReplaced = originalWeb.every((p) => !current.some((c) => c.metadata.uid === p.metadata.uid));
-    phase('verify-retained-browser-workflow');
-    await resumeBrowser();
-    const browserProof = await browser.finish(before, { frontendReplacement: webReplaced });
-    await browser.close();
-    browser = undefined;
-    const [http, apps] = await Promise.all([traffic.stop(), web.stop()]);
-    traffic = web = undefined;
-    assert.equal(http.failures.length, 0);
-    assert.equal(apps.failures.length, 0);
+    const { before, webReplaced, handoffProof } = await upgrade.run();
+    const state = gate.state;
+    const browserProof = await upgrade.probes.browser.finish(before, { frontendReplacement: webReplaced });
+    await upgrade.probes.browser.close();
+    upgrade.probes.browser = undefined;
+    const { http, apps } = await upgrade.stopTraffic();
     await waitForOrdinaryRuntime(gate, candidate.images, wait);
     await gate.verifyRetainedInstallation(candidate);
     phase('settle-fixtures-and-return-to-idle');
@@ -623,16 +659,13 @@ async function executeCiRetainedLifecycle(input, cancellation) {
   } finally {
     try {
       await withManagedGateSignal(AbortSignal.timeout(300000), async () => {
-        await Promise.allSettled(pending);
-        const settled = await Promise.allSettled([browser?.close(), traffic?.stop(), web?.stop(), handoff?.settle()]);
-        if (settled.some((r) => r.status === 'rejected'))
-          failure ??= Error('Compact proof producer failed during settlement');
-        await waitForManagedGateCommands();
         if (failure)
           diagnostic = await withManagedGateSignal(AbortSignal.timeout(15000), () =>
             collectCiRetainedDiagnostic(gate, failure),
           );
-        if (clientsMayHaveStarted) await waitForRetainedAcceptedWork(gate.state, wait);
+        await upgrade.settle();
+        await waitForManagedGateCommands();
+        if (upgrade.probes.clientsMayHaveStarted) await waitForRetainedAcceptedWork(gate.state, wait);
         acceptedWorkSettled = true;
         await gate.artifact(
           'ci-retained-settlement.json',

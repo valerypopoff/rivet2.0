@@ -7,9 +7,16 @@ on:
         description: Successful main application build to qualify the exact tooling against.
         type: string
         required: true
+      browser_diagnostic_run_id:
+        description: Successful same-source mixed-version browser diagnostic for this application pair.
+        type: string
+        required: true
   workflow_call:
     inputs:
       application_build_run_id:
+        type: string
+        required: true
+      browser_diagnostic_run_id:
         type: string
         required: true
 
@@ -27,8 +34,41 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/studio-server-source-contracts.yml
 
-  publish:
+  admission:
     needs: source-contracts
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: { contents: read, actions: read, packages: read }
+    env:
+      APPLICATION_BUILD_RUN_ID: ${{ inputs.application_build_run_id }}
+      BROWSER_RUN: ${{ inputs.browser_diagnostic_run_id }}
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_RELEASE_MANIFEST: artifacts/application/candidate-release-manifest.json
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-yarn
+        with: { node-version: 24.22.1 }
+      - run: yarn install --immutable --immutable-cache --mode=skip-build
+      - run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$APPLICATION_BUILD_RUN_ID" "$CANDIDATE_RELEASE_MANIFEST"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
+      - name: Verify the diagnostic against the actual predecessor
+        run: |
+          digest="$(jq -er '.lineage.predecessor.manifestDigest' "$CANDIDATE_RELEASE_MANIFEST")"
+          yarn node deploy/studio-server/scripts/release-manifest-oci.mjs pull --reference "ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest:manifest-${digest#sha256:}" --output artifacts/application/predecessor.json
+          yarn node scripts/ci/verify-retained-prerequisite.mjs browser "$BROWSER_RUN" "$CANDIDATE_RELEASE_MANIFEST" artifacts/application/predecessor.json
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/application/candidate-release-manifest.json
+            artifacts/application/predecessor.json
+          if-no-files-found: error
+
+  publish:
+    needs: [source-contracts, admission]
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -42,7 +82,7 @@ jobs:
           application_build_run_id: ${{ inputs.application_build_run_id }}
 
   validate:
-    needs: publish
+    needs: [publish, admission]
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -72,31 +112,15 @@ jobs:
         with:
           name: qualification-image-publication-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/qualification-image-publication
-      - name: Select the completed application attempt
-        id: application
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_RUN_ID: ${{ inputs.application_build_run_id }}
-        run: |
-          [[ "$BUILD_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" > "$RUNNER_TEMP/application-run.json"
-          jq -e '.status == "completed" and .conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/studio-server-images.yml"' "$RUNNER_TEMP/application-run.json"
-          echo "attempt=$(jq -er .run_attempt "$RUNNER_TEMP/application-run.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: studio-server-candidate-release-manifest-${{ inputs.application_build_run_id }}-${{ steps.application.outputs.attempt }}
-          run-id: ${{ inputs.application_build_run_id }}
-          github-token: ${{ github.token }}
+          name: retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/application
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Select the exact promoted predecessor
-        run: |
-          digest="$(jq -er '.lineage.predecessor.manifestDigest' "$CANDIDATE_RELEASE_MANIFEST")"
-          yarn node deploy/studio-server/scripts/release-manifest-oci.mjs pull --reference "ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest:manifest-${digest#sha256:}" --output artifacts/application/predecessor.json
       - run: |
           go install sigs.k8s.io/kind@v0.33.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

@@ -142,17 +142,18 @@ test('retained Server run resumes, saves and runs again after its original owner
     const run = editor.locator('.run-button button').first();
     await expect(run).toBeEnabled();
     const value = editor.locator('.node[data-nodeid="value"]');
+    await run.click();
+    await expect.poll(() => executor.runs.length).toBe(1);
+    await expect(value).toHaveClass(/success/);
+    await editor.locator('.pause-button button').click();
+    await expect(editor.locator('.pause-button')).toHaveClass(/paused/);
+    await expect.poll(() => observer.accepted()).toBe(true);
     await value.locator('.edit-button').dispatchEvent('click');
     const text = editor.locator('.monaco-editor textarea').first();
     await text.press('ControlOrMeta+A');
     await page.keyboard.insertText('Edited retained value');
     await text.press('Escape');
     await expect(editor.locator('.projects-container .project.active.has-unsaved-changes')).toBeVisible();
-    await run.click();
-    await expect.poll(() => executor.runs.length).toBe(1);
-    await editor.locator('.pause-button button').click();
-    await expect(editor.locator('.pause-button')).toHaveClass(/paused/);
-    await expect.poll(() => observer.accepted()).toBe(true);
     executor.original.disconnect();
     await expect.poll(() => observer.ready(sockets, { replacedProxy: true })).toBe(true);
     await expect(editor.locator('.pause-button button')).toBeEnabled();
@@ -163,6 +164,10 @@ test('retained Server run resumes, saves and runs again after its original owner
     await checkHaBrowserAction(page, 'resume-accepted-run', () => editor.locator('.pause-button button').click());
     await expect.poll(() => recordings.length).toBe(1);
     observer.assertResumed();
+    observer.assertOutput({
+      result: { type: 'string', value: 'Original retained value' },
+      cost: { type: 'number', value: 0 },
+    });
     await expect(run).not.toContainText('Abort');
     await checkHaBrowserAction(page, 'verify-retained-edit', async () => {
       await value.locator('.edit-button').dispatchEvent('click');
@@ -172,11 +177,17 @@ test('retained Server run resumes, saves and runs again after its original owner
     await checkHaBrowserAction(page, 'save-retained-project', () => saveHaBrowserProject(page, name, expect));
     await expect.poll(() => revision).toBe(1);
     expect(contents).toContain('Edited retained value');
+    const accepted = observer.nextRun();
     await checkHaBrowserAction(page, 'start-post-save-run', () => run.click({ timeout: 10000 }));
     await expect.poll(() => recordings.length).toBe(2);
+    const next = observer.assertOutput({
+      result: { type: 'string', value: 'Edited retained value' },
+      cost: { type: 'number', value: 0 },
+    });
+    expect(next.requestId).not.toBe(accepted.requestId);
     expect(executor.runs.map((r) => r.owner)).toEqual(['original', 'replacement']);
     expect(executor.runs.map((r) => r.output?.result)).toEqual([
-      { type: 'string', value: 'Edited retained value' },
+      { type: 'string', value: 'Original retained value' },
       { type: 'string', value: 'Edited retained value' },
     ]);
     expect(executor.controls.filter((c) => c === 'resume')).toHaveLength(1);

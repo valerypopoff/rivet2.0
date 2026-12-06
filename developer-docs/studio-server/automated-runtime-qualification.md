@@ -1667,6 +1667,30 @@ preflight; staging cannot prove that production stayed unchanged while it ran.
 
 ## Hosted CI installation
 
+Before a full **manual** retained pilot or standalone tooling publication,
+run the budget-pilot workflow with `focused_case=browser`, the exact tooling
+SHA and a successful immutable application build ID. It uses the selected
+application's actual predecessor and real save/discovery/recording APIs; its
+protocol-zero result cannot qualify a release. The original accepted browser
+run must return its original snapshot, and a distinct post-save run must return
+the edited snapshot. Both stored recordings are read back within a bounded wait.
+
+Supply that successful run as `browser_diagnostic_run_id` to the full manual
+pilot or standalone publisher. `scripts/ci/verify-retained-prerequisite.mjs`
+checks producer repository/workflow, same tooling SHA, run/attempt, successful
+source and targeted jobs, application/predecessor/fixture binding, artifact
+SHA-256, settlement and exact owned cluster removal. It reads only named public
+receipts from one bounded archive; it cannot accept a local JSON as authority.
+The standalone publisher freezes those admitted application inputs before actor
+compilation. The normal application build retains its existing source, editor,
+scan and published-actor qualification DAG without an additional full rehearsal.
+
+Diagnostic success does not resolve an unexplained historical failure by itself
+or approve another full run. Preserve the investigation/stopping rule in the
+[reliability plan](ci-release-reliability-plan.md). No bypass boolean is offered
+on these manual paths. Existing operation approvals, original deadlines,
+non-replay, protected staging/production preflights and legacy closure remain.
+
 The normal workflow uses `ubuntu-latest` for orchestration and production deploy.
 `studio-server-publish-qualification-images.yml` is a reusable, main-only workflow:
 it builds an actor from the exact committed source and the small janitor image,

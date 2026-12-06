@@ -406,6 +406,10 @@ test('artifact reader verifies archive bytes before reading the fixed member and
     },
   });
   assert.deepEqual((await reader.artifact('12', 'selected', 'fixed.json')).value, { verified: true });
+  assert.deepEqual((await reader.artifact('12', 'selected', ['fixed.json', 'other.json'])).value, {
+    'fixed.json': { verified: true },
+    'other.json': { verified: true },
+  });
   await assert.rejects(reader.artifact('12', 'selected', 'missing.json'));
   digest = 'sha256:' + '0'.repeat(64);
   await assert.rejects(reader.artifact('12', 'selected', 'fixed.json'), /Downloaded archive digest differs/);

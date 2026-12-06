@@ -15,7 +15,11 @@ on:
         description: Run one independent diagnostic, or the full connected pilot.
         type: choice
         default: full
-        options: [full, idle, recovery]
+        options: [full, idle, recovery, browser]
+      browser_diagnostic_run_id:
+        description: Required for a full lifecycle pilot; successful same-source mixed-version browser diagnostic.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -91,6 +95,7 @@ jobs:
       RIVET_HA_CLUSTER_RECEIPT: artifacts/pilot-cluster.json
       KUBECONFIG: ${{ github.workspace }}/artifacts/pilot-kubeconfig
       CANDIDATE_RELEASE_MANIFEST: artifacts/application/candidate-release-manifest.json
+      APPLICATION_BUILD_RUN_ID: ${{ inputs.application_build_run_id }}
     defaults:
       run:
         shell: node scripts/ci/ha-scenario-run.mjs {0}
@@ -99,8 +104,10 @@ jobs:
         shell: bash
         env:
           EXPECTED_SHA: ${{ inputs.tooling_sha }}
+          BROWSER_RUN: ${{ inputs.browser_diagnostic_run_id }}
         run: |
           test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          [[ "$BROWSER_RUN" =~ ^[1-9][0-9]*$ ]]
           node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.GITHUB_ENV, `RIVET_HA_JOB_STARTED_MS=${Date.now()}\nRIVET_HA_JOB_MONOTONIC_MS=${process.hrtime.bigint()/1000000n}\n`)'
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         timeout-minutes: 2
@@ -113,32 +120,16 @@ jobs:
           node-version: 24.22.1
       - run: yarn install --immutable --immutable-cache --mode=skip-build
       - name: Select the successful main application
-        id: app
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.application_build_run_id }}
-        run: |
-          [[ "$BUILD" =~ ^[1-9][0-9]*$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" > "$RUNNER_TEMP/pilot-application.json"
-          jq -e '.status == "completed" and .conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/studio-server-images.yml"' "$RUNNER_TEMP/pilot-application.json"
-          echo "attempt=$(jq -er .run_attempt "$RUNNER_TEMP/pilot-application.json")" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        timeout-minutes: 2
-        with:
-          name: studio-server-candidate-release-manifest-${{ inputs.application_build_run_id }}-${{ steps.app.outputs.attempt }}
-          run-id: ${{ inputs.application_build_run_id }}
-          github-token: ${{ github.token }}
-          path: artifacts/application
+        run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" "$CANDIDATE_RELEASE_MANIFEST"
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         timeout-minutes: 2
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Build an unpublished exact-source actor
-        run: |
-          yarn node deploy/studio-server/scripts/build-temporary-staging-actor.mjs "$GITHUB_SHA" "rivet-ci-actor:$GITHUB_SHA"
-          yarn node scripts/ci/describe-pilot-actor.mjs
       - name: Prepare the real cluster inputs
         run: |
           go install sigs.k8s.io/kind@v0.33.0
@@ -146,6 +137,15 @@ jobs:
           bash scripts/ci/install-native-provider-tools.sh --github-env
           digest="$(jq -er '.lineage.predecessor.manifestDigest' "$CANDIDATE_RELEASE_MANIFEST")"
           yarn node deploy/studio-server/scripts/release-manifest-oci.mjs pull --reference "ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest:manifest-${digest#sha256:}" --output artifacts/application/predecessor.json
+      - name: Verify the mixed-version browser prerequisite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BROWSER_RUN: ${{ inputs.browser_diagnostic_run_id }}
+        run: yarn node scripts/ci/verify-retained-prerequisite.mjs browser "$BROWSER_RUN" "$CANDIDATE_RELEASE_MANIFEST" artifacts/application/predecessor.json
+      - name: Build an unpublished exact-source actor
+        run: |
+          yarn node deploy/studio-server/scripts/build-temporary-staging-actor.mjs "$GITHUB_SHA" "rivet-ci-actor:$GITHUB_SHA"
+          yarn node scripts/ci/describe-pilot-actor.mjs
       - name: Create the owned pilot cluster
         id: kind
         run: yarn node deploy/studio-server/scripts/ha-kind-cluster.mjs create
@@ -188,11 +188,19 @@ jobs:
 
   retained-focused-pilot:
     needs: lifecycle-source
-    if: ${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' }}
+    if: ${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' || inputs.focused_case == 'browser' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions: { contents: read, actions: read, packages: read }
     env:
+      FOCUSED_CASE: ${{ inputs.focused_case }}
+      APPLICATION_BUILD_RUN_ID: ${{ inputs.application_build_run_id }}
+      PREVIOUS_RELEASE_MANIFEST: artifacts/application/predecessor.json
+      RIVET_CI_BROWSER_IMAGE: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
+      RIVET_CI_PLAYWRIGHT_VERSION: 1.62.1
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PW_TEST_CONNECT_WS_ENDPOINT: ws://127.0.0.1:3100/
+      PW_TEST_CONNECT_EXPOSE_NETWORK: <loopback>
       RIVET_HA_MODE: portable
       RIVET_HA_PHASE: prepare
       RIVET_HA_SCENARIO: upgrade
@@ -219,20 +227,10 @@ jobs:
       - name: Build only shared runtime modules
         run: yarn workspace @valerypopoff/rivet2-core build
       - name: Select the successful immutable application
-        id: app
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.application_build_run_id }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" > "$RUNNER_TEMP/focused-application.json"
-          jq -e '.status == "completed" and .conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/studio-server-images.yml"' "$RUNNER_TEMP/focused-application.json"
-          echo "attempt=$(jq -er .run_attempt "$RUNNER_TEMP/focused-application.json")" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: studio-server-candidate-release-manifest-${{ inputs.application_build_run_id }}-${{ steps.app.outputs.attempt }}
-          run-id: ${{ inputs.application_build_run_id }}
-          github-token: ${{ github.token }}
-          path: artifacts/application
+        run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" artifacts/application/candidate-release-manifest.json
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
       - name: Prepare pinned native tools
@@ -240,6 +238,22 @@ jobs:
           go install sigs.k8s.io/kind@v0.33.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           bash scripts/ci/install-native-provider-tools.sh --github-env
+      - name: Read the actual predecessor manifest
+        if: ${{ inputs.focused_case == 'browser' }}
+        run: |
+          digest="$(jq -er '.lineage.predecessor.manifestDigest' artifacts/application/candidate-release-manifest.json)"
+          yarn node deploy/studio-server/scripts/release-manifest-oci.mjs pull --reference "ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest:manifest-${digest#sha256:}" --output "$PREVIOUS_RELEASE_MANIFEST"
+      - name: Freeze and verify available diagnostic inputs
+        run: yarn node scripts/ci/prepare-focused-retained.mjs freeze artifacts/application/candidate-release-manifest.json
+      - name: Prepare the pinned diagnostic browser
+        id: browser
+        if: ${{ inputs.focused_case == 'browser' }}
+        timeout-minutes: 4
+        env:
+          EXPECTED_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-focused-browser
+        run: |
+          node scripts/ci/pull-docker-image.mjs "$RIVET_CI_BROWSER_IMAGE"
+          yarn node scripts/ci/verify-browser-environment.mjs start
       - name: Create the independently owned cluster
         id: kind
         run: yarn node deploy/studio-server/scripts/ha-kind-cluster.mjs create
@@ -258,6 +272,14 @@ jobs:
         timeout-minutes: 1
         env: { RIVET_HA_PHASE: cleanup }
         run: yarn node scripts/ci/prepare-focused-retained.mjs settle artifacts/retained-focused/input.json
+      - name: Stop the owned diagnostic browser
+        if: ${{ always() && steps.browser.outputs.container_id != '' }}
+        timeout-minutes: 5
+        env:
+          CONTAINER_ID: ${{ steps.browser.outputs.container_id }}
+          EXPECTED_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-focused-browser
+          RIVET_HA_PHASE: cleanup
+        run: yarn node scripts/ci/verify-browser-environment.mjs stop
       - name: Remove only the independently owned cluster
         if: ${{ always() && steps.kind.outcome != '' && steps.kind.outcome != 'skipped' }}
         timeout-minutes: 3

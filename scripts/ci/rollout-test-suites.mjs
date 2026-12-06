@@ -2,6 +2,10 @@
 // only full-file runs, never the name-filtered checks in verify-rollout-source.
 export const rolloutSourceTests = [
   'deploy/studio-server/scripts/ci-retained-focused.test.mjs',
+  'deploy/studio-server/scripts/ci-retained-evidence.test.mjs',
+  'deploy/studio-server/scripts/browser-recordings.test.mjs',
+  'scripts/ci/verify-retained-prerequisite.test.mjs',
+  'scripts/ci/browser-runtime.test.mjs',
   'deploy/studio-server/scripts/ha-browser-actions.test.mjs',
   'deploy/studio-server/scripts/ci-retained-lifecycle.test.mjs',
   'deploy/studio-server/scripts/ci-actor-lifecycle.test.mjs',

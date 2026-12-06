@@ -5,7 +5,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { createHaBrowserRunObserver } from './ha-browser-transport.mjs';
-import { checkHaBrowserAction } from './ha-browser-actions.mjs';
+import { checkHaBrowserAction, assertHaBrowserOwners } from './ha-browser-actions.mjs';
+import { verifyBrowserRecordings } from '../qualification/fixture-recordings.mjs';
+import { pollStagingReadiness } from './staging-readiness-poll.mjs';
+import { managedGateSignal } from './managed-gate-command.mjs';
 
 /** Direct probes share the prepared CI browser with the Playwright runner. */
 export async function launchHaBrowser(chromium, env = process.env) {
@@ -193,7 +196,7 @@ export async function publishHaBrowserBaseline(gate, image) {
 export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label = 'predecessor', template } = {}) {
   const require = createRequire(path.join(rootDir, 'packages/studio-server-web/package.json'));
   const { chromium, expect } = require('@playwright/test');
-  const { ExecutorReliableInbox } = require('@valerypopoff/rivet2-core');
+  const { ExecutorReliableInbox, ExecutionRecorder } = require('@valerypopoff/rivet2-core');
   const browser = await launchHaBrowser(chromium);
   const runtime = {
     node: process.version,
@@ -226,6 +229,8 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
     owners.push(parts[4]);
     if (owners.length > 100) owners.shift();
     const state = transport.open();
+    state.owner = parts[4];
+    state.incarnation = parts[5]; // The trailing signed routing capability is never retained.
     sockets.set(socket, state);
     record({ direction: 'connected', owner: parts[4] });
     socket.on('close', () => {
@@ -295,17 +300,36 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
   let cleanupPausedRun = async () => {};
   let resumeAttempted = false;
   const close = async () => {
+    const failures = [];
     try {
       await cleanupPausedRun();
     } catch (error) {
+      failures.push(error);
       await gate.artifact(`ha-browser-${label}-cleanup.json`, JSON.stringify({ error: String(error) })).catch(() => {});
     } finally {
       transport.clear();
-      await browser.close();
+      try {
+        await browser.close();
+      } catch (error) {
+        failures.push(error);
+      }
     }
+    if (failures.length) throw new AggregateError(failures, 'Browser caller settlement is unconfirmed');
   };
+  const apiObservations = { saveResponses: 0, saveFailures: 0, ownerDiscoveryResponses: 0, ownerDiscoveryFailures: 0 };
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('response', (response) => {
+    const route = new URL(response.url()).pathname;
+    if (['/api/config', '/api/projects/save'].includes(route)) {
+      const operation = route === '/api/config' ? 'ownerDiscovery' : 'save';
+      apiObservations[`${operation}Responses`]++;
+      if (response.status() >= 400) apiObservations[`${operation}Failures`]++;
+      record({
+        direction: 'api-response',
+        operation: route === '/api/config' ? 'owner-discovery' : 'save',
+        status: response.status(),
+      });
+    }
     if (response.url().includes('/__rivet_web/') && response.status() >= 400)
       failedAssets.push(`${response.status()} ${new URL(response.url()).pathname}`);
   });
@@ -472,6 +496,96 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       await expect(result).toHaveClass(/success/);
       transport.assertResumed();
     };
+    let execution;
+    const finishExecution = () =>
+      (execution ??= (async () => {
+        assert.equal(resumedAfterFrontend, true, 'The original accepted run must survive the transition');
+        const originalOutputs = { result: { type: 'string', value: marker }, cost: { type: 'number', value: 0 } };
+        const editedOutputs = { result: { type: 'string', value: edited }, cost: { type: 'number', value: 0 } };
+        await checkHaBrowserAction(page, 'verify-retained-result', async () => {
+          await capture('after-upgrade');
+          await expect(result).toHaveClass(/success/, { timeout: 90000 });
+          await expect.poll(() => recordings.length, { timeout: 90000 }).toBe(1);
+          transport.assertOutput(originalOutputs);
+        });
+        await checkHaBrowserAction(page, 'verify-retained-edit', async () => {
+          await expect(dirtyProject).toBeVisible();
+          await value.locator('.edit-button').dispatchEvent('click');
+          await expect(iframe.locator('.monaco-editor .view-lines').first()).toContainText(edited);
+          await iframe.locator('.monaco-editor textarea').first().press('Escape');
+        });
+        await checkHaBrowserAction(page, 'save-retained-project', async () => {
+          await saveHaBrowserProject(page, marker, expect);
+          await expect(dirtyProject).toHaveCount(0, { timeout: 30000 });
+          const saved = await gate.requestWorkflow(baseUrl, '/api/workflows/projects/download', {
+            method: 'POST',
+            body: JSON.stringify({ relativePath, version: 'live' }),
+          });
+          assert.ok(saved.includes(edited), 'The actual edit must be persisted by the candidate API');
+          record({ direction: 'saved-edit-read-back' });
+        });
+        const acceptedRun = transport.nextRun();
+        await checkHaBrowserAction(page, 'start-post-save-run', () =>
+          iframe.locator('.run-button button').first().click(),
+        );
+        let postSaveRun;
+        await checkHaBrowserAction(page, 'verify-post-save-run', async () => {
+          await expect
+            .poll(() => bound(() => transport.snapshot()?.completedAt !== undefined), { timeout: 90000 })
+            .toBe(true);
+          postSaveRun = transport.assertOutput(editedOutputs);
+          await expect.poll(() => recordings.length, { timeout: 90000 }).toBe(2);
+          await expect(result).toHaveClass(/success/);
+        });
+        const ids = await verifyBrowserRecordings(
+          gate,
+          baseUrl,
+          recordings,
+          [originalOutputs, editedOutputs],
+          (serialized) => ExecutionRecorder.deserializeFromString(serialized).events,
+          (label, check) =>
+            pollStagingReadiness(check, {
+              timeoutMs: 90000,
+              intervalMs: 500,
+              timeoutMessage: label,
+              signal: managedGateSignal(),
+            }),
+        );
+        assert.equal(await page.evaluate(() => window.__haBrowserContinuity), token);
+        assert.equal(reloads, 0, 'The retained dashboard must not reload');
+        assert.equal(iframeReloads, 0, 'The retained editor must not reload');
+        assert.deepEqual(errors, []);
+        return {
+          runtime,
+          passed: true,
+          originalBuild,
+          reloads,
+          iframeReloads,
+          savedByCandidate: true,
+          outputs: true,
+          newRun: true,
+          recordingIds: ids,
+          acceptedRun,
+          postSaveRun,
+        };
+      })().catch(async (error) => {
+        const observed = transport.snapshot();
+        if (error && typeof error === 'object' && Object.isExtensible(error))
+          error.haBrowserObservation = {
+            ...apiObservations,
+            bound: !!observed,
+            started: observed?.acceptedAt !== undefined,
+            paused: observed?.pausedAt !== undefined,
+            completed: observed?.completedAt !== undefined,
+            invalidBinding: bindingFailure,
+            sentRuns: observed?.sentRuns ?? 0,
+            sentResumes: observed?.sentResumes ?? 0,
+            readySockets: [...sockets.values()].filter((s) => !s.closed && s.ready).length,
+            recordings: recordings.length,
+          };
+        await capture('execution-failed').catch(() => {});
+        throw error;
+      }));
     return {
       runtime,
       capture,
@@ -490,53 +604,16 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         }
         resumedAfterFrontend = true;
       },
+      finishExecution,
       async finish(before, { frontendReplacement = true } = {}) {
-        assert.equal(
-          resumedAfterFrontend,
-          true,
-          'a completed pre-upgrade run cannot stand in for public-edge continuity',
+        const execution = await finishExecution();
+        const ids = execution.recordingIds;
+        const executionOwners = assertHaBrowserOwners(
+          before,
+          await gate.pods(),
+          execution.acceptedRun,
+          execution.postSaveRun,
         );
-        await checkHaBrowserAction(page, 'verify-retained-result', async () => {
-          await capture('after-upgrade');
-          await expect(result).toHaveClass(/success/, { timeout: 90_000 });
-          await expect.poll(() => recordings.length, { timeout: 90_000 }).toBe(1);
-        });
-        await checkHaBrowserAction(page, 'verify-retained-edit', async () => {
-          await expect(dirtyProject).toBeVisible();
-          await value.locator('.edit-button').dispatchEvent('click');
-          await expect(iframe.locator('.monaco-editor .view-lines').first()).toContainText(edited);
-          await iframe.locator('.monaco-editor textarea').first().press('Escape');
-        });
-        await checkHaBrowserAction(page, 'save-retained-project', async () => {
-          await saveHaBrowserProject(page, marker, expect);
-          await expect(dirtyProject).toHaveCount(0, { timeout: 30_000 });
-          const saved = await gate.requestWorkflow(baseUrl, '/api/workflows/projects/download', {
-            method: 'POST',
-            body: JSON.stringify({ relativePath, version: 'live' }),
-          });
-          assert.ok(saved.includes(edited), 'the actual retained edit must be persisted by the candidate API');
-        });
-        await checkHaBrowserAction(page, 'start-post-save-run', () =>
-          iframe.locator('.run-button button').first().click(),
-        );
-        await checkHaBrowserAction(page, 'verify-post-save-run', async () => {
-          await expect.poll(() => recordings.length, { timeout: 90_000 }).toBe(2);
-          await expect(result).toHaveClass(/success/);
-        });
-        await result.locator('.node-output').hover();
-        await result.locator('.expand-button').click();
-        await expect(iframe.getByTestId('fullscreen-output-modal')).toContainText(edited);
-        await iframe.locator('body').press('Escape');
-        assert.deepEqual(
-          recordings.map((r) => r.status),
-          [201, 201],
-        );
-        assert.deepEqual(
-          recordings.map((r) => r.body.status),
-          ['succeeded', 'succeeded'],
-        );
-        const ids = recordings.map((r) => r.result.recordingId);
-        assert.equal(new Set(ids).size, 2, 'exactly one recording per original/new run');
         await page.getByRole('button', { name: 'Run recordings', exact: true }).click();
         const modal = page.getByTestId('run-recordings-modal');
         await expect(modal).toBeVisible();
@@ -604,7 +681,9 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           savedByCandidate: true,
           newRun: true,
           outputs: true,
-          acceptedRun: transport.snapshot(),
+          acceptedRun: execution.acceptedRun,
+          postSaveRun: execution.postSaveRun,
+          executionOwners,
           recordingOpened: true,
           recordingIds: ids,
           pausedAcrossFrontendReplacement: frontendReplacement,
@@ -624,7 +703,11 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         sentRuns: observed?.sentRuns ?? 0,
         sentResumes: observed?.sentResumes ?? 0,
       };
-    await close();
+    try {
+      await close();
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], 'Browser setup and settlement failed');
+    }
     throw error;
   }
 }

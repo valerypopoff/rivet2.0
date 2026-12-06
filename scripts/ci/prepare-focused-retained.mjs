@@ -7,25 +7,63 @@ import { parse } from 'yaml';
 import { runManagedGateCommand as run } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
 import { haProofRunIdentity } from '../../deploy/studio-server/scripts/lib/ha-scenario-evidence.mjs';
 import { CI_KIND_VERSION } from '../../deploy/studio-server/scripts/lib/ci-kubernetes-toolchain.mjs';
+import { focusedInputBinding, focusedScenarios } from '../../deploy/studio-server/scripts/lib/ci-retained-evidence.mjs';
+import { packageHaBaselineChart } from '../../deploy/studio-server/scripts/lib/ha-baseline-chart.mjs';
+import { assertReleaseManifestMatchesCurrentChart } from '../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs';
 import { assertCiKindConfig, assertCiKindOwner } from '../../deploy/studio-server/scripts/lib/ci-kind-target.mjs';
 
 const read = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
-export async function prepareFocusedRetained(mode, file, env = process.env) {
-  assert.ok(['prepare', 'settle'].includes(mode));
+export async function prepareFocusedRetained(
+  mode,
+  file,
+  env = process.env,
+  { output = path.resolve('artifacts/retained-focused'), command = run, packageChart = packageHaBaselineChart } = {},
+) {
+  assert.ok(['freeze', 'prepare', 'settle'].includes(mode));
   assert.equal(env.GITHUB_ACTIONS, 'true');
+  const scenario = env.FOCUSED_CASE;
+  if (mode === 'freeze') {
+    assert.ok(focusedScenarios.includes(scenario));
+    const manifest = await read(file);
+    const previous = scenario === 'browser' ? await read(env.PREVIOUS_RELEASE_MANIFEST) : undefined;
+    assertReleaseManifestMatchesCurrentChart(manifest, process.cwd(), { requirePromoted: false });
+    const evidence = focusedInputBinding({ manifest, previous, scenario }, env);
+    await fs.mkdir(output); // Never inherit a previous experiment or passing report.
+    const predecessorChart = previous
+      ? await packageChart({ rootDir: process.cwd(), artifactsDir: output, manifest: previous })
+      : undefined;
+    // Read-only registry availability checks, before allocating a cluster.
+    const images = new Set(
+      [manifest, previous]
+        .filter(Boolean)
+        .flatMap((m) => Object.values(m.images).map((i) => `${i.repository}@${i.digest}`)),
+    );
+    for (const image of images)
+      await command('docker', ['manifest', 'inspect', image], { capture: true, signal: AbortSignal.timeout(30000) });
+    await fs.writeFile(
+      path.join(output, 'experiment.json'),
+      JSON.stringify({ manifest, previous, predecessorChart, evidence }),
+      { flag: 'wx', mode: 0o600 },
+    );
+    return;
+  }
   const receipt = env.RIVET_HA_CLUSTER_RECEIPT;
   const cluster = await read(receipt);
   assert.equal(cluster.state, 'owned');
   assert.equal(cluster.cluster, 'rivet-managed-release');
   assert.deepEqual(cluster.owner, { ...haProofRunIdentity(env), scenario: 'upgrade' });
   assert.equal(path.resolve(cluster.kubeconfig), path.resolve(env.KUBECONFIG));
-  const output = path.resolve('artifacts/retained-focused');
   if (mode === 'prepare') {
-    await fs.mkdir(output); // No inherited inputs or passing report.
+    const experiment = await read(path.join(output, 'experiment.json'));
     const manifest = await read(file);
+    assert.deepEqual(
+      experiment.evidence,
+      focusedInputBinding({ ...experiment, manifest, scenario }, env),
+      'Frozen diagnostic inputs changed',
+    );
     const cfg = parse(await fs.readFile(cluster.kubeconfig, 'utf8'));
     const k = (args) =>
-      run(
+      command(
         env.RIVET_K8S_KUBECTL_BIN || 'kubectl',
         ['--kubeconfig', cluster.kubeconfig, '--context', 'kind-rivet-managed-release', ...args],
         { capture: true, signal: AbortSignal.timeout(15000) },
@@ -50,7 +88,7 @@ export async function prepareFocusedRetained(mode, file, env = process.env) {
     });
     await assertCiKindOwner(binding, async (resource) => JSON.parse((await k(['get', '--raw', resource])).stdout));
     const artifactsDir = path.join(output, 'results');
-    await fs.writeFile(path.join(output, 'input.json'), JSON.stringify({ binding, manifest, artifactsDir }), {
+    await fs.writeFile(path.join(output, 'input.json'), JSON.stringify({ ...experiment, binding, artifactsDir }), {
       flag: 'wx',
       mode: 0o600,
     });

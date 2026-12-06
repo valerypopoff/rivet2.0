@@ -87,8 +87,18 @@ export function ciRetainedDiagnostic(error, resources, events, profile) {
                 error.haBrowserObservation[key] === true,
               ]),
             ),
-            sentRuns: count(error.haBrowserObservation.sentRuns),
-            sentResumes: count(error.haBrowserObservation.sentResumes),
+            ...Object.fromEntries(
+              [
+                'sentRuns',
+                'sentResumes',
+                'saveResponses',
+                'saveFailures',
+                'ownerDiscoveryResponses',
+                'ownerDiscoveryFailures',
+                'readySockets',
+                'recordings',
+              ].map((key) => [key, count(error.haBrowserObservation[key])]),
+            ),
           },
         }
       : {}),

@@ -29,8 +29,8 @@ function fixture(protocol = 2) {
   handshake(original);
   ready(original);
   observer.sent(original, { type: 'run', data: { requestId: 'run-1' } });
-  const receive = (socket, message, requestId = 'run-1') => {
-    const envelope = { message, requestId, data: { fixture: 'multi-chunk'.repeat(2000) } };
+  const receive = (socket, message, requestId = 'run-1', data = { fixture: 'multi-chunk'.repeat(2000) }) => {
+    const envelope = { message, requestId, data };
     if (protocol === 1) return observer.receive(socket, envelope);
     outbox.add(JSON.stringify(envelope));
     for (let chunk = outbox.next(); chunk; chunk = outbox.next())
@@ -39,6 +39,39 @@ function fixture(protocol = 2) {
   receive(original, 'start');
   receive(original, 'pause');
   return { observer, original, handshake, ready, receive, outbox };
+}
+
+for (const protocol of [1, 2]) {
+  test(`protocol ${protocol} distinguishes the accepted snapshot from a distinct post-save run`, () => {
+    const f = fixture(protocol);
+    f.original.owner = 'original-owner';
+    f.observer.click([f.original]);
+    f.observer.sent(f.original, { type: 'resume', data: { requestId: 'run-1' } });
+    f.receive(f.original, 'resume');
+    const original = { result: { type: 'string', value: 'original' } };
+    const edited = { result: { type: 'string', value: 'edited' } };
+    f.receive(f.original, 'done', 'run-1', { results: original });
+    f.observer.assertResumed();
+    f.observer.assertOutput(original);
+    assert.throws(() => f.observer.assertOutput(edited), /unexpected snapshot/);
+    const accepted = f.observer.nextRun();
+    const next = f.observer.open();
+    next.owner = 'replacement-owner';
+    f.handshake(next, 'b'.repeat(43));
+    assert.throws(() => f.observer.sent(next, { type: 'run', data: { requestId: 'run-2' } }), /assert/);
+    f.ready(next);
+    f.observer.sent(next, { type: 'run', data: { requestId: 'run-2' } });
+    f.receive(next, 'start', 'run-2');
+    assert.throws(() => f.observer.assertOutput(edited));
+    f.receive(next, 'done', 'run-2', { results: edited });
+    const postSave = f.observer.assertOutput(edited);
+    assert.equal(accepted.owner, 'original-owner');
+    assert.equal(postSave.owner, 'replacement-owner');
+    assert.notEqual(accepted.requestId, postSave.requestId);
+    f.observer.sent(next, { type: 'run', data: { requestId: 'run-2' } });
+    assert.throws(() => f.observer.assertOutput(edited), /Exactly one dispatch/);
+    assert.throws(() => f.observer.nextRun());
+  });
 }
 
 test('an interrupted reliable transfer resumes on the same session without another control or run', () => {

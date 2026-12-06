@@ -10,6 +10,7 @@ import {
   CiRetainedKindGate,
   createCiRetainedRegistry,
   createCiBrowserResume,
+  createCiRetainedUpgrade,
   kindApi,
 } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
@@ -25,6 +26,36 @@ import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { managedGateSignal } from './lib/managed-gate-command.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('shared upgrade settlement closes every producer even when one close fails synchronously', async () => {
+  const upgrade = createCiRetainedUpgrade({}, {}, {});
+  const closed = [];
+  upgrade.probes.browser = {
+    close() {
+      closed.push('browser');
+      throw Error('uncertain browser close');
+    },
+  };
+  upgrade.probes.traffic = {
+    stop: async () => {
+      closed.push('traffic');
+    },
+  };
+  upgrade.probes.web = {
+    stop: async () => {
+      closed.push('apps');
+    },
+  };
+  upgrade.probes.handoff = {
+    settle: async () => {
+      closed.push('handoff');
+    },
+  };
+  await assert.rejects(upgrade.settle(), /producer settlement is unconfirmed/);
+  assert.deepEqual(closed.sort(), ['apps', 'browser', 'handoff', 'traffic']);
+  await assert.rejects(upgrade.run());
+  await assert.rejects(upgrade.run(), /must not be replayed/);
+});
 
 test('a paused browser resumes after changed frontends and before owner drain, exactly once', async () => {
   const pod = (uid, image) => ({
@@ -584,6 +615,9 @@ test('a tooling proof cannot be borrowed from another publication, image pair or
   assert.throws(() => ciRetainedBinding({ ...publication, protocol: 'ci-local-actor-pilot-v1' }, candidate));
   const valid = ciValidationFixture(publication, candidate);
   assertCiRetainedValidation(valid, publication, candidate);
+  const legacy = structuredClone(valid);
+  delete legacy.scenario.browser.postSaveRun;
+  assertCiRetainedValidation(legacy, publication, candidate);
   for (const change of [
     (r) => {
       r.cleanup.retainedLifecycle.settled = false;
@@ -593,6 +627,9 @@ test('a tooling proof cannot be borrowed from another publication, image pair or
     },
     (r) => {
       r.scenario.browser.acceptedRun.sentRuns = 2;
+    },
+    (r) => {
+      r.scenario.browser.postSaveRun.requestId = r.scenario.browser.acceptedRun.requestId;
     },
     (r) => {
       r.scenario.toolchain.server = 'v1.32.2';

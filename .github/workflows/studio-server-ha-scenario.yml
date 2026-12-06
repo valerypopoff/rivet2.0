@@ -76,31 +76,12 @@ jobs:
       - name: Prepare browser runtime
         if: ${{ env.RIVET_HA_DEFERRED != 'true' && (inputs.scenario == 'upgrade') }}
         id: browser-runtime
+        env:
+          EXPECTED_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-ha-${{ inputs.scenario }}
         timeout-minutes: 4
         run: |
           node scripts/ci/pull-docker-image.mjs "$RIVET_CI_BROWSER_IMAGE"
-          container_id=$(docker create --pull=never --init --ipc=host --publish 127.0.0.1:3100:3100 \
-            --label "rivet.ci.browser=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ha-${{ inputs.scenario }}" \
-            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
-            --workdir /workspace --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
-            "$RIVET_CI_BROWSER_IMAGE" node .yarn/releases/yarn-4.17.1.cjs \
-            workspace @valerypopoff/rivet-studio-server-web exec playwright run-server \
-            --host 0.0.0.0 --port 3100)
-          [[ "$container_id" =~ ^[a-f0-9]{64}$ ]]
-          echo "container_id=$container_id" >> "$GITHUB_OUTPUT"
-          docker start "$container_id"
-          ready=false
-          for attempt in {1..30}; do
-            if docker logs "$container_id" 2>&1 | grep -Fq 'Listening on ws://0.0.0.0:3100/'; then
-              ready=true
-              break
-            fi
-            test "$(docker inspect --format '{{.State.Running}}' "$container_id")" = true
-            sleep 1
-          done
-          docker logs "$container_id"
-          test "$ready" = true
-          yarn node scripts/ci/verify-browser-environment.mjs
+          yarn node scripts/ci/verify-browser-environment.mjs start
       - name: Set Up Kubernetes Tools
         run: yarn studio-server:setup:k8s-tools
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
@@ -301,13 +282,7 @@ jobs:
           CONTAINER_ID: ${{ steps.browser-runtime.outputs.container_id }}
           EXPECTED_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-ha-${{ inputs.scenario }}
           RIVET_HA_PHASE: cleanup
-        run: >
-          [[ "$CONTAINER_ID" =~ ^[a-f0-9]{64}$ ]]
-
-          test "$(docker inspect --format '{{ index .Config.Labels "rivet.ci.browser" }}' "$CONTAINER_ID")" =
-          "$EXPECTED_OWNER"
-
-          docker rm -f "$CONTAINER_ID"
+        run: yarn node scripts/ci/verify-browser-environment.mjs stop
         timeout-minutes: 5
       - name: Delete Disposable Kind Cluster
         if: ${{ always() && steps.kind-cluster.outcome != 'skipped' }}

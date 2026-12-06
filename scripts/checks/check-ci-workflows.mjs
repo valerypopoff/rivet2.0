@@ -1027,16 +1027,17 @@ for (const [id, before] of [['managed-kubernetes-release-gate', 'Create Disposab
   assert.equal(setup.id, 'browser-runtime');
   assert.equal(setup['timeout-minutes'], 4);
   assert.ok(job.steps.indexOf(setup) < job.steps.indexOf(findStep(job, before, id)));
-  checkBrowserImageSetup(setup);
-  assert.match(setup.run, /target=\/workspace,readonly/);
-  assert.match(setup.run, /--host 0\.0\.0\.0 --port 3100/);
-  assert.match(setup.run, /yarn node scripts\/ci\/verify-browser-environment\.mjs/);
-  assert.ok(setup.run.indexOf('container_id=$container_id') < setup.run.indexOf('docker start'));
+  assert.equal(
+    setup.run.trim(),
+    'node scripts/ci/pull-docker-image.mjs "$RIVET_CI_BROWSER_IMAGE"\nyarn node scripts/ci/verify-browser-environment.mjs start',
+  );
+  assert.equal(setup.env.EXPECTED_OWNER, '${{ github.run_id }}-${{ github.run_attempt }}-ha-${{ inputs.scenario }}');
   assert.doesNotMatch(job.steps.map((step) => step.run ?? '').join('\n'), /playwright install|apt-get|\bnpx\b/);
   const cleanup = findStep(job, 'Stop owned browser runtime', id);
   assert.equal(cleanup.if, "${{ always() && steps.browser-runtime.outputs.container_id != '' }}");
-  assert.match(cleanup.run, /docker inspect --format.*rivet\.ci\.browser/);
-  assert.match(cleanup.run, /docker rm -f "\$CONTAINER_ID"/);
+  assert.equal(cleanup.run, 'yarn node scripts/ci/verify-browser-environment.mjs stop');
+  assert.equal(cleanup.env.EXPECTED_OWNER, setup.env.EXPECTED_OWNER);
+  assert.equal(cleanup.env.CONTAINER_ID, '${{ steps.browser-runtime.outputs.container_id }}');
 }
 const proxyReuse = findStep(imageJobs['build-and-push'], 'Resolve unchanged proxy image', 'Component reuse');
 assert.equal(

@@ -153,7 +153,10 @@ async function readArchiveMember(bytes, member, run, signal) {
     restrictWindowsDirectory(directory, run);
     await fs.writeFile(archive, bytes, { mode: 0o600, flag: 'wx', signal });
     const option = archiveTool === 'unzip' ? '-p' : '-xOf';
-    return JSON.parse(run(archiveTool, [option, archive, member]));
+    const extract = (name) => JSON.parse(run(archiveTool, [option, archive, name]));
+    // One verified bounded archive can supply several safe, explicitly named
+    // receipts. Never unpack its private siblings into the checkout.
+    return Array.isArray(member) ? Object.fromEntries(member.map((name) => [name, extract(name)])) : extract(member);
   } finally {
     await fs.rm(archive, { force: true });
     await fs.rmdir(directory);

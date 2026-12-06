@@ -7,6 +7,7 @@ import {
   createCiRetainedGate,
   createCiRetainedRegistry,
   installCiRetainedBaseline,
+  createCiRetainedUpgrade,
 } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
 import { prepareCiIdleTransition, finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
@@ -15,6 +16,9 @@ import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs'
 import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { withManagedGateSignal, managedGateSignal, waitForManagedGateCommands } from './lib/managed-gate-command.mjs';
 import { collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
+import { assertRuntimeUpgradePair } from './lib/runtime-upgrade-qualification.mjs';
+import { assertHaBrowserOwners } from './lib/ha-browser-actions.mjs';
+import { assertFocusedInputs } from './lib/ci-retained-evidence.mjs';
 
 // Source diagnostics run on the owned Linux runner, rather than rebuilding the
 // actor. Normal actor admission still requires its internal Kind-only address.
@@ -27,17 +31,23 @@ class FocusedKindGate extends CiRetainedKindGate {
   }
 }
 
-/** Diagnostic only: no upgrade, browser, actor build or publication. Both cases
- * use the same provider/maintenance functions as the full connected journey. */
+/** Diagnostic only: the browser case uses the same actual upgrade phases;
+ * idle/recovery remain independent. None can publish release qualification. */
 export async function runCiRetainedFocused(input, scenario, tools) {
-  assert.ok(['idle', 'recovery'].includes(scenario), 'Unknown focused retained check');
+  assert.ok(['idle', 'recovery', 'browser'].includes(scenario), 'Unknown focused retained check');
+  assertFocusedInputs(input, scenario, process.env);
   const { manifest, binding, artifactsDir, predecessorChart } = input;
+  const previous = scenario === 'browser' ? input.previous : manifest;
+  if (scenario === 'browser') {
+    assertRuntimeUpgradePair(previous, manifest);
+    assert.ok(predecessorChart, 'The actual predecessor chart is required');
+  }
   assert.match(binding.loopbackServer, /^https:\/\/127\.0\.0\.1:[1-9][0-9]*\/?$/);
-  const { gate } = await createCiRetainedGate(
-    { binding, previous: manifest, candidate: manifest, artifactsDir },
+  const { gate, toolchain } = await createCiRetainedGate(
+    { binding, previous, candidate: manifest, artifactsDir },
     { ...tools, Gate: FocusedKindGate, actorTools: false },
   );
-  gate.currentManifest = manifest;
+  gate.currentManifest = previous;
   const wait = (label, check, timeoutMs = 180000) =>
     pollStagingReadiness(check, {
       timeoutMs,
@@ -54,8 +64,10 @@ export async function runCiRetainedFocused(input, scenario, tools) {
     phase = next;
     console.log(`Focused retained ${scenario}: ${phase}`);
   };
+  const upgrade =
+    scenario === 'browser' ? createCiRetainedUpgrade(gate, previous, manifest, { phase: mark, wait }) : undefined;
   try {
-    await installCiRetainedBaseline(gate, manifest, predecessorChart, mark);
+    await installCiRetainedBaseline(gate, previous, predecessorChart, mark);
     if (scenario === 'idle') {
       await createCiRetainedRegistry(gate, manifest, manifest, 'focused-idle');
       mark('guarded-configuration-transition');
@@ -68,7 +80,7 @@ export async function runCiRetainedFocused(input, scenario, tools) {
       });
       mark('verified-idle');
       report = await finishCiRetainedIdle(gate, manifest);
-    } else {
+    } else if (scenario === 'recovery') {
       mark('open-private-test-edge');
       gate.config.baseUrl = await gate.openProxy();
       await gate.waitForDeveloperRoute(gate.config.baseUrl);
@@ -78,20 +90,34 @@ export async function runCiRetainedFocused(input, scenario, tools) {
         () => createCiRetainedRegistry(gate, manifest, manifest, 'recovery'),
         wait,
       );
+    } else {
+      const { before, handoffProof } = await upgrade.run();
+      const browser = await upgrade.probes.browser.finishExecution();
+      const executionOwners = assertHaBrowserOwners(
+        before,
+        await gate.pods(),
+        browser.acceptedRun,
+        browser.postSaveRun,
+      );
+      const { http, apps } = await upgrade.stopTraffic();
+      report = { browser, executionOwners, handoff: handoffProof, http, apps };
     }
   } catch (error) {
     failure = error;
-    await gate
-      .artifact(
-        'focused-failure.json',
-        JSON.stringify({ protocol: 0, scenario, phase, diagnostic: await collectCiRetainedDiagnostic(gate, error) }),
-      )
-      .catch(() => {});
   } finally {
     // Cancellation cannot extend scenario work; settlement has its own bounded
     // reserve, just like the connected actor. Missing settlement fences cleanup.
     try {
       await withManagedGateSignal(AbortSignal.timeout(300000), async () => {
+        if (failure) {
+          const diagnostic = await withManagedGateSignal(AbortSignal.timeout(15000), () =>
+            collectCiRetainedDiagnostic(gate, failure),
+          );
+          await gate
+            .artifact('focused-failure.json', JSON.stringify({ protocol: 0, scenario, phase, diagnostic }))
+            .catch(() => {});
+        }
+        await upgrade?.settle();
         if (gate.state) await waitForRetainedAcceptedWork(gate.state, wait);
         await gate.close();
         await waitForManagedGateCommands();
@@ -113,6 +139,8 @@ export async function runCiRetainedFocused(input, scenario, tools) {
   const result = {
     protocol: 0,
     releaseEligible: false,
+    evidence: input.evidence,
+    toolchain,
     scenario,
     outcome: 'passed',
     clusterUid: binding.clusterUid,

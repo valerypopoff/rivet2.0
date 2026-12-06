@@ -81,6 +81,54 @@ const publishActionPath = './deploy/studio-server/scripts/actions/publish-qualif
 const mainOnly = "${{ github.ref == 'refs/heads/main' }}";
 const earlyHaRequested = "github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true";
 
+export function assertRetainedAdmission(measurement, publisher) {
+  const full = measurement.jobs['retained-lifecycle-pilot'];
+  const focused = measurement.jobs['retained-focused-pilot'];
+  const find = (job, name) => {
+    const found = job.steps.filter((s) => s.name === name);
+    assert.equal(found.length, 1, 'Missing or duplicated ' + name);
+    return found[0];
+  };
+  const gate = find(full, 'Verify the mixed-version browser prerequisite');
+  assert.equal(gate.env.BROWSER_RUN, '${{ inputs.browser_diagnostic_run_id }}');
+  assert.equal(gate.if, undefined);
+  assert.equal(gate['continue-on-error'], undefined);
+  assert.match(gate.run, /verify-retained-prerequisite\.mjs browser/);
+  for (const name of ['Build an unpublished exact-source actor', 'Create the owned pilot cluster'])
+    assert.ok(full.steps.indexOf(gate) < full.steps.indexOf(find(full, name)), 'Admit before expensive work');
+  const freeze = find(focused, 'Freeze and verify available diagnostic inputs');
+  assert.equal(freeze.if, undefined);
+  assert.equal(freeze['continue-on-error'], undefined);
+  assert.ok(
+    focused.steps.indexOf(freeze) < focused.steps.indexOf(find(focused, 'Create the independently owned cluster')),
+  );
+  assert.equal(find(focused, 'Prepare the pinned diagnostic browser').if, "${{ inputs.focused_case == 'browser' }}");
+  assert.equal(
+    find(focused, 'Stop the owned diagnostic browser').if,
+    "${{ always() && steps.browser.outputs.container_id != '' }}",
+  );
+  const admission = publisher.jobs.admission;
+  assert.deepEqual(needs(admission), ['source-contracts']);
+  assert.equal(admission.if, mainOnly);
+  assert.equal(admission['timeout-minutes'], 8);
+  assert.deepEqual(admission.permissions, { contents: 'read', actions: 'read', packages: 'read' });
+  assert.doesNotMatch(
+    JSON.stringify(admission),
+    /workspace.*build|build-temporary-staging-actor|ha-kind-cluster|qualified-release/,
+  );
+  const check = find(admission, 'Verify the diagnostic against the actual predecessor');
+  assert.equal(check.if, undefined);
+  assert.equal(check['continue-on-error'], undefined);
+  assert.match(check.run, /verify-retained-prerequisite\.mjs browser/);
+  for (const trigger of ['workflow_dispatch', 'workflow_call'])
+    assert.equal(publisher.on[trigger].inputs.browser_diagnostic_run_id.required, true);
+  assert.deepEqual(needs(publisher.jobs.publish), ['source-contracts', 'admission']);
+  assert.deepEqual(needs(publisher.jobs.validate), ['publish', 'admission']);
+  const frozen = 'retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}';
+  assert.equal(admission.steps.at(-1).with.name, frozen);
+  assert.ok(publisher.jobs.validate.steps.some((s) => s.with?.name === frozen));
+}
+
 // GitHub also accepts owner/repo/path@ref. Resolve it for discovery, then
 // require the local spelling so the gate and its consumer use the same commit.
 function repositoryUse(uses) {
@@ -225,12 +273,21 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   assert.equal(pilot.steps.at(-1).if, "${{ always() && steps.cluster.outcome != 'skipped' }}");
   const localPilot = measurement.jobs['retained-lifecycle-pilot'];
   const focused = measurement.jobs['retained-focused-pilot'];
-  assert.deepEqual(measurement.on.workflow_dispatch.inputs.focused_case.options, ['full', 'idle', 'recovery']);
+  assertRetainedAdmission(measurement, publisher);
+  assert.deepEqual(measurement.on.workflow_dispatch.inputs.focused_case.options, [
+    'full',
+    'idle',
+    'recovery',
+    'browser',
+  ]);
   assert.deepEqual(needs(focused), ['lifecycle-source']);
   assert.deepEqual(focused.permissions, { contents: 'read', actions: 'read', packages: 'read' });
   assert.equal(focused['timeout-minutes'], 45);
   assert.equal(focused.env.RIVET_HA_MODE, 'portable');
-  assert.equal(focused.if, "${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' }}");
+  assert.equal(
+    focused.if,
+    "${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' || inputs.focused_case == 'browser' }}",
+  );
   assert.match(localPilot.if, /inputs.focused_case == 'full'/);
   assert.ok(focused.steps.some((s) => /ci-retained-focused\.mjs/.test(s.run ?? '')));
   assert.ok(
@@ -258,7 +315,10 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   assert.equal(publishAction.runs.using, 'composite');
   for (const job of [publisher.jobs.publish, imageJobs['qualification-actor']]) {
     assert.equal(job.if, mainOnly);
-    assert.deepEqual(needs(job), ['source-contracts']);
+    assert.deepEqual(
+      needs(job),
+      job === publisher.jobs.publish ? ['source-contracts', 'admission'] : ['source-contracts'],
+    );
     assert.equal(job['runs-on'], 'ubuntu-latest');
     assert.equal(job['timeout-minutes'], 75);
     assert.equal(job['continue-on-error'], undefined);
@@ -276,7 +336,7 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   assert.equal(publisher.jobs.publish.steps[1].with.application_build_run_id, '${{ inputs.application_build_run_id }}');
   assert.equal(imageJobs['qualification-actor'].steps[1].with.application_build_run_id, undefined);
   const validation = publisher.jobs.validate;
-  assert.deepEqual(needs(validation), ['publish']);
+  assert.deepEqual(needs(validation), ['publish', 'admission']);
   assert.deepEqual(validation.permissions, { contents: 'read', actions: 'read', packages: 'read' });
   assert.equal(validation['timeout-minutes'], 45);
   assert.equal(publisher.on.workflow_dispatch.inputs.application_build_run_id.required, true);

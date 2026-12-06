@@ -19,6 +19,34 @@ export function assertCiRetainedRuntime(runtime) {
   assert.match(runtime.chromium, /^\d+\.\d+\.\d+\.\d+$/);
   return runtime;
 }
+
+export function assertCiBrowserExecution(browser) {
+  assert.equal(browser.passed, true);
+  for (const flag of ['savedByCandidate', 'outputs', 'newRun']) assert.equal(browser[flag], true);
+  assert.equal(browser.reloads, 0);
+  assert.equal(browser.iframeReloads, 0);
+  assertCiRetainedRuntime(browser.runtime);
+  const first = browser.acceptedRun,
+    next = browser.postSaveRun;
+  for (const run of [first, next]) {
+    assert.ok(typeof run.requestId === 'string' && run.requestId);
+    assert.equal(run.sentRuns, 1);
+    assert.ok(
+      Number.isFinite(run.acceptedAt) &&
+        Number.isFinite(run.completedAt) &&
+        run.completedAt >= run.acceptedAt &&
+        !run.error,
+    );
+  }
+  assert.equal(first.sentResumes, 1);
+  assert.ok(Number.isFinite(first.resumeClick?.at) && Number.isFinite(first.resumedAt));
+  assert.ok(first.resumedAt >= first.resumeClick.at && first.completedAt >= first.resumedAt);
+  assert.notEqual(first.requestId, next.requestId);
+  assert.equal(browser.recordingIds.length, 2);
+  assert.ok(browser.recordingIds.every((id) => typeof id === 'string' && id));
+  assert.equal(new Set(browser.recordingIds).size, 2);
+  return browser;
+}
 export function ciRetainedBinding(publication, candidate) {
   assert.equal(publication.protocol, 1);
   assert.equal(publication.validationContract, CI_RETAINED_CONTRACT);
@@ -101,5 +129,9 @@ export function assertCiRetainedScenario(r, candidate) {
   assert.equal(r.browser.acceptedRun.sentResumes, 1);
   assert.ok(r.browser.acceptedRun.resumedAt >= r.browser.acceptedRun.resumeClick.at);
   assert.ok(r.browser.acceptedRun.completedAt >= r.browser.acceptedRun.resumedAt && !r.browser.acceptedRun.error);
+  // Existing publications retain their original v1 contract. New producers
+  // unconditionally execute and emit the stronger second-run proof; checking
+  // it must not make observation/closure of an older publication impossible.
+  if (r.browser.postSaveRun !== undefined) assertCiBrowserExecution(r.browser);
   return r;
 }
