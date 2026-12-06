@@ -130,12 +130,27 @@ Artifact `16004145910`, digest
 `sha256:f3ac93ad8ec82c335632fe9c688fe4c6840cbbfaec1f06704c2a71b7dca6c8ea`,
 is retained as diagnostic evidence, not a completed bounded-window proof.
 
-The timer issue is reproduced locally against that exact source. The repair
-rechecks the original monotonic deadline after every final wait; it does not
-change the deadline or start another read after expiry. The added early-wakeup
-test passes with the correction. A fresh exact-source scheduling diagnostic
-is required before delivery advances. No full qualification or cloud deployment
-has started for this follow-up.
+The timer issue was reproduced locally against that exact source. The repair
+at `7f5938ea6` rechecks the original monotonic deadline after every final wait;
+it does not change the deadline or start another read after expiry.
+[Focused run 47687890621](https://github.com/valerypopoff/rivet2.0/actions/runs/47687890621)
+passed its source/native gates, all six cases and both cleanup layers. Independent
+verification of artifact `16003928298`, digest
+`sha256:61f502b38c5da377657223e563bf31e7cdbd6214bc9879049f980862efbd5f6f`,
+confirmed original Pod/Node identities, 67 samples per negative case and elapsed
+windows of 20001.163, 20000.511 and 20002.011 ms. The final real Node inventory
+matched the original one; separate workflow cleanup removed all four Kind
+containers. This closes the bounded scheduler repair, not release qualification.
+
+Remaining work starts with develop/main delivery and the authoritative main
+Build Images result. A read-only production check still matched predecessor
+`sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`.
+Live staging remained quarantined under failed run `47573970450/1`, with its
+original registry closed and accepted work settled. It lacks the newer baseline
+provenance receipts, so the automatic reset planner correctly refused it.
+The legacy read-only quarantine inspection passed; data ownership, physical
+inventory, a concrete reset review and separate approval remain required.
+No full qualification, reset or cloud deployment has started for this follow-up.
 
 ## Reassessment: assumptions and corrections
 
