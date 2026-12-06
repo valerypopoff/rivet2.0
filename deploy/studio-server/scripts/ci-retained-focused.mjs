@@ -24,7 +24,7 @@ import {
 import { assertRuntimeUpgradePair } from './lib/runtime-upgrade-qualification.mjs';
 import { assertHaBrowserOwners } from './lib/ha-browser-actions.mjs';
 import { assertFocusedInputs } from './lib/ci-retained-evidence.mjs';
-import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-node';
+import { parseDocument } from 'yaml';
 import { createHash } from 'node:crypto';
 import { readStagingDataProvenance, assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
 import { checkedRetainedDataHistory } from './lib/retained-data-history.mjs';
@@ -59,13 +59,15 @@ export async function createCiRetiredObjectWitness(
     method: 'POST',
     body: JSON.stringify({ path }),
   });
-  const [project, attached] = deserializeProject(loaded.contents);
-  assert.equal(project.metadata.id, receipt.id);
+  const project = parseDocument(loaded.contents);
+  assert.equal(project.errors.length, 0);
+  assert.equal(project.get('version'), 4, 'The retirement witness requires the v4 fixture format');
+  assert.equal(project.getIn(['data', 'metadata', 'id']), receipt.id);
   assert.match(loaded.revisionId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
-  project.metadata.description = 'CI retired-object baseline';
+  project.setIn(['data', 'metadata', 'description'], 'CI retired-object baseline');
   const body = {
     path,
-    contents: serializeProject(project, attached),
+    contents: project.toString(),
     datasetsContents: loaded.datasetsContents,
     projectId: receipt.id,
     saveIntent: 'in-place',
@@ -79,13 +81,13 @@ export async function createCiRetiredObjectWitness(
   assert.equal(saved.project?.id, receipt.id, 'The successful save must still own the same project');
   assert.equal(saved.path, path, 'The successful save must keep the same managed path');
   assert.notEqual(saved.revisionId, loaded.revisionId);
-  project.metadata.description = 'CI rejected stale-save object';
+  project.setIn(['data', 'metadata', 'description'], 'CI rejected stale-save object');
   const response = await fetchImpl(gate.config.baseUrl + '/api/projects/save', {
     method: 'POST',
     redirect: 'manual',
     headers: { ...gate.probeHeaders, 'content-type': 'application/json' },
     signal: AbortSignal.any([managedGateSignal(), AbortSignal.timeout(15000)].filter(Boolean)),
-    body: JSON.stringify({ ...body, contents: serializeProject(project, attached) }),
+    body: JSON.stringify({ ...body, contents: project.toString() }),
   });
   assert.equal(response.status, 409, 'The stale save must reject, not become another execution');
   assert.match((await response.json()).error, /Project has changed since it was opened/);
@@ -94,9 +96,11 @@ export async function createCiRetiredObjectWitness(
     body: JSON.stringify({ path }),
   });
   assert.equal(current.revisionId, saved.revisionId, 'The rejected save must not change the draft');
-  const [currentProject] = deserializeProject(current.contents);
-  assert.equal(currentProject.metadata.id, receipt.id);
-  assert.equal(currentProject.metadata.description, 'CI retired-object baseline');
+  const currentProject = parseDocument(current.contents);
+  assert.equal(currentProject.errors.length, 0);
+  assert.equal(currentProject.get('version'), 4);
+  assert.equal(currentProject.getIn(['data', 'metadata', 'id']), receipt.id);
+  assert.equal(currentProject.getIn(['data', 'metadata', 'description']), 'CI retired-object baseline');
   const after = await readData(gate.state);
   const references = new Set(
     Object.entries(after.tables)

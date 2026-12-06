@@ -61,6 +61,9 @@ prime verifies an actual rejected-save object before the first history capture.
 Non-artifact tables cannot contribute object references to that projection.
 The focused witness also verifies the saved project identity and unchanged
 draft after rejection; an error status alone is insufficient evidence.
+It edits only metadata in the known v4 YAML fixture and requires no compiled
+workspace export at source-test import time. The source gate must remain
+usable before any workspace build; its focused entry has a cold-import regression.
 History is trusted only with its matching acknowledged seal, which is copied
 unchanged during normal and reconciled acquisition. Unsealed history and
 orphaned seals cannot authorize cleanup. Trusting inherited history does not

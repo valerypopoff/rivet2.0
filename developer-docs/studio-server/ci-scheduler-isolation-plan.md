@@ -397,8 +397,10 @@ Evidence is retained under `.data/ci-scheduler-repair/outbox-ownership/`, notabl
 `real-store-generation-final.log`, `source-generation-final.log`,
 `native-generation-final.log` and `style-generation-final.log`. Independent
 checks found no remaining owned local verification containers or networks.
-The next gate is the single source-bound focused recovery diagnostic from
-step 5 above. No new CI, hosted recovery or deployment has begun.
+These checks preceded the focused dispatch recorded below. Its source
+failure and required cold-checkout correction do not erase the real-store
+ownership evidence, but they prevent progression to recovery or develop.
+No hosted recovery or deployment has begun.
 
 ### Execution after the ownership refactor
 
@@ -443,6 +445,44 @@ before a replacement attempt. Do not reopen passed local work merely to grow
 the audit, or repeat unchanged checks without a relevant change. Legacy
 unacknowledged history, unknown ownership and exhausted history bounds remain
 reasons to stop and inspect; they do not authorize broader cleanup.
+
+### Focused source prerequisite: remove a warm-checkout dependency
+
+Focused recovery run `47715872927/1`, source `3d72b888e`, stopped in
+`lifecycle-source / source` before native tests or Kind allocation. The only
+failing file was `ci-retained-focused.test.mjs`: its new static import (and
+the production entry's import) of `@valerypopoff/rivet2-node` required
+`packages/node/dist/esm/index.js`. The source job intentionally installs
+dependencies with builds disabled. Existing local build output masked this
+dependency; the outbox recovery boundary was not exercised in this run.
+
+The bounded repair edits only the known v4 fixture's metadata description
+through the already available YAML library, as adjacent CI fixtures do.
+There is no workspace compilation added to the source gate and no duplicate
+project serializer. Regressions require every other project field to remain
+unchanged, reject invalid/unknown-format input before saving, and import the
+real focused entry with built workspace modules unavailable.
+
+Before a replacement diagnostic: reproduce the import failure locally, run
+the fixed focused suite, then run the complete source and pinned native gates
+in a fresh Linux copy without workspace `dist` output. Keep real-store history
+evidence separate from this import/fixture-format repair. Update the exact
+source-compatibility evidence and preserve this failed run; do not retry the
+same source. Develop/main delivery remains blocked on the focused result.
+
+The import regression failed locally before repair and all 11 focused tests
+then passed, including invalid YAML/version refusal and preservation of the
+remaining fixture data. The clean Linux source run passed 1,224 tests (six
+existing platform skips), ten observation and three shutdown checks; the
+pinned native run passed 200 tests (one existing platform skip). Neither Core
+nor Node workspace `dist` existed before or after those gates. The first local
+copy omitted the Git index needed by the final workflow scanner; correcting
+that isolated setup completed the policy checks without another code change.
+Final repository style also passed. Freeze the corrected commit and recheck
+its exact source compatibility before the replacement diagnostic. The failed
+attempt's intent, job log and terminal status remain under
+`.data/ci-scheduler-repair/outbox-focused/`; the replacement has a separate
+evidence directory and dispatch intent.
 
 ### Phase 4 local implementation checkpoint
 

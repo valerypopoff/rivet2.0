@@ -12,9 +12,10 @@ at the deletion-outbox ownership assertion. Phase 4, gate 3 is reopened; the
 [governing plan's main follow-up](ci-scheduler-isolation-plan.md#main-follow-up-deletion-outbox-ownership-before-history-capture)
 contains the local repair, regressions and safe diagnostics. This
 document's earlier completed checkpoints remain historical evidence. The new
-repair has passed its local gates, including the three-owner real-store case;
-no replacement CI run
-or hosted operation has started.
+repair passed its initial local gates, including the three-owner real-store
+case. Focused run `47715872927/1` then stopped before recovery because its
+source entry required a built Node workspace package. The governing plan's
+cold-source follow-up owns that bounded correction; no hosted operation has started.
 
 The subsequent holistic review found two ways an apparently local fix could
 still miss the release path: admitting an outbox key without carrying it into

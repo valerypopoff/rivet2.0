@@ -18,8 +18,11 @@ ownership projection feed the history handoff. In the adjacent seal audit,
 inherited proof remains trusted, while the
 successor must capture its own additions before deleting live references.
 The three-owner real-store regression caught and verified this distinction.
-Final local gates passed; the source-bound focused recovery diagnostic is next.
-No new CI run or hosted operation has started. The
+The initial local gates passed, but focused run `47715872927/1` then failed
+at source import before recovery: a new built-workspace dependency was hidden
+by the warm local checkout. The bounded fix and cold-source/native gates are
+recorded in the same plan. Recovery and develop/main delivery remain pending;
+no hosted operation has started. The
 [holistic assessment and specialist research](ci-retained-recovery-boundary-plan.md#holistic-assessment-and-specialist-guidance)
 separate the actual release blockers from broader audit findings.
 
