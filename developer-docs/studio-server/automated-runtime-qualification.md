@@ -22,6 +22,16 @@ keeps its internal-address requirement. A missing settlement receipt prevents
 automatic cluster cleanup. Both checks retain the existing shared job clock,
 cleanup reserve and ownership/non-replay guards.
 
+On December 6, independent idle run `47662847416` and recovery run
+`47662849654` passed for tooling `2fa5d01e8`, using frozen application build
+`47545042375/1`. Their diagnostic steps took 150.7 and 200.5 seconds;
+setup/source CI is additional. Settlement and exact-ID cluster removal passed
+for both. Recovery verified one namespace DELETE despite losing its response.
+These protocol-zero results close the independent Kind checks, not the full
+connected lifecycle or protected GKE gates. The owning
+[reliability plan](ci-release-reliability-plan.md) records the artifact identities
+and remaining post-upgrade browser investigation.
+
 `retained-browser-run.spec.ts` is the short Server-mode browser check for
 pause/replay/resume, save and another run after owner retirement. It uses the
 actual Node debugger/session/processor implementation. The HA probe separately

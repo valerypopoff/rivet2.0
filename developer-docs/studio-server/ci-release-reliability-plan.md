@@ -40,9 +40,29 @@ sequence in 9.8 seconds, 1,139 source cases (seven explicit platform skips),
 ten ordinary-observation cases, three shutdown cases and 199 native-provider
 cases (two explicit Windows skips). Target admission, diagnostic redaction and
 cleanup-receipt regressions also pass. The browser case is included in the
-ordinary editor CI selection. Linux idle/recovery results remain pending;
-these local checks do not establish the cause of the original post-upgrade
-interaction failure.
+ordinary editor CI selection. These local checks do not establish the cause
+of the original post-upgrade interaction failure.
+
+The independent Linux checks passed against tooling `2fa5d01e8` and frozen
+application build `47545042375/1`:
+
+- [Idle run 47662847416](https://github.com/valerypopoff/rivet2.0/actions/runs/47662847416):
+  guarded configuration transition and verified idle passed in 150.7 seconds
+  for the diagnostic step. Artifact `15994175054` has archive SHA-256
+  `c326b6db2075ad80eb28ea24cd2794940053d1486fbb4c88469cf75fe89af88d`.
+- [Recovery run 47662849654](https://github.com/valerypopoff/rivet2.0/actions/runs/47662849654):
+  real-service maintenance, a lost namespace-DELETE response, read-only
+  reconciliation and physical absence passed in 200.5 seconds for the
+  diagnostic step. Exactly one DELETE was sent. Artifact `15993587990` has
+  archive SHA-256 `b979bb01b59856d52118faa583072f9026098533a11068b3e1e51eb0ce9c41ea`.
+
+Both source/native CI gates passed. Both diagnostic artifacts independently
+confirm accepted-work settlement, the original cluster identity and removal
+of all four owned node containers. The reports explicitly remain protocol zero
+and ineligible for release. These are separate diagnostic timings, excluding
+source CI and setup, not a full-lifecycle runtime estimate. No full pilot,
+GCP change or deployment followed these checks. The post-upgrade click remains
+an open investigation; do not treat a passing local sequence as its fix.
 
 Focused checks must pass before another full qualification. A new unexplained
 full-run failure stops the sequence until it has a focused reproduction or an
