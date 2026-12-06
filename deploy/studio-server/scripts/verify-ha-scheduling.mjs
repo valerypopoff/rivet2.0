@@ -1,22 +1,20 @@
 // Real kube-scheduler placement regression, not a GKE autoscaler simulation.
 // Synthetic Nodes have no kubelets: only PodScheduled is asserted, not execution.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseAllDocuments } from 'yaml';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
+import { createSchedulingPodFactory, observeSchedulingPod, runSchedulingCommand, runSchedulingFixture } from './lib/ha-scheduling-fixture.mjs';
 
 const root = process.cwd();
 const context = process.env.RIVET_HA_SCHEDULING_CONTEXT;
 assert.match(context ?? '', /^(kind-rivet-[a-z0-9-]+|rivet-ha-proof)$/,
   'Set RIVET_HA_SCHEDULING_CONTEXT to a disposable local Rivet test cluster');
 const kubectl = process.env.RIVET_K8S_KUBECTL_BIN || 'kubectl';
-const run = (args, input) => execFileSync(kubectl, ['--context', context, ...args], {
-  encoding: 'utf8', input: input && JSON.stringify(input), stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,
-});
-const read = args => JSON.parse(run(args));
+const run = (args, input, timeoutMs) => runSchedulingCommand(kubectl, ['--context', context, ...args], { input, timeoutMs });
+const read = (args, timeoutMs) => JSON.parse(run(args, undefined, timeoutMs));
 const configuration = read(['config', 'view', '--minify', '-o', 'json']);
 assert.equal(configuration.contexts[0].name, context);
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(new URL(configuration.clusters[0].cluster.server).hostname),
@@ -39,19 +37,28 @@ const owner = randomUUID();
 const namespace = `rivet-ha-scheduling-${owner.slice(0, 8)}`;
 const artifacts = path.resolve(process.env.RIVET_HA_SCHEDULING_ARTIFACTS || 'artifacts/ha-scheduling');
 const labels = { 'rivet.test/owner': owner };
-const report = { context, owner, namespace, cases: [], createdNodes: [], preservedPods, namespaceUid: null, passed: false };
+const report = { context, owner, namespace, cases: [], createdNodes: [], createdPods: [], preservedPods, namespaceUid: null, passed: false };
+const podIdentities = new Map();
 await fs.mkdir(artifacts, { recursive: true });
-const rendered = execFileSync(resolveHelmBinOrThrow(root), ['template', 'scheduling', 'deploy/studio-server/helm',
+const rendered = runSchedulingCommand(resolveHelmBinOrThrow(root), ['template', 'scheduling', 'deploy/studio-server/helm',
   '-f', 'deploy/studio-server/helm/overlays/local-kubernetes.yaml',
   '-f', 'deploy/studio-server/helm/overlays/gke-ha.yaml',
-  '--set', 'objectStorage.bucket=fixture', '--set', 'postgres.maxConnections=250'], { encoding: 'utf8', stdio: 'pipe' });
+  '--set', 'objectStorage.bucket=fixture', '--set', 'postgres.maxConnections=250']);
 const proxy = parseAllDocuments(rendered).map(d => d.toJS()).find(r => r.kind === 'Deployment' &&
   r.metadata.labels['app.kubernetes.io/component'] === 'proxy');
 const placement = proxy.spec.template.spec;
 assert.equal(placement.topologySpreadConstraints[0].nodeTaintsPolicy, 'Honor');
 const podLabels = { ...proxy.spec.template.metadata.labels, ...labels };
 const taint = { key: 'rivet.test/draining', value: owner, effect: 'NoSchedule' };
-const createResource = value => JSON.parse(run(['create', '-f', '-', '-o', 'json'], value));
+const createResource = value => {
+  const created = JSON.parse(run(['create', '-f', '-', '-o', 'json'], value));
+  if (value.kind === 'Pod') {
+    const identity = { name: created.metadata.name, uid: created.metadata.uid };
+    podIdentities.set(identity.name, identity);
+    report.createdPods.push(identity);
+  }
+  return created;
+};
 const assertOwned = (resource, identity) => {
   assert.equal(resource.metadata.uid, identity.uid);
   assert.equal(resource.metadata.labels['rivet.test/owner'], owner);
@@ -80,29 +87,15 @@ const setTaints = (node, taints) => {
     { op: 'test', path: '/metadata/uid', value: node.uid }, { op: 'add', path: '/spec/taints', value: taints },
   ])]);
 };
-const pod = (name, spec = {}) => ({ apiVersion: 'v1', kind: 'Pod', metadata: {
-  name, namespace, labels: { ...podLabels, 'pod-template-hash': name.startsWith('seed') ? 'old' : 'new' },
-}, spec: { terminationGracePeriodSeconds: 0,
-  containers: [{ name: 'fixture', image: 'registry.k8s.io/pause:3.10' }],
-  topologySpreadConstraints: structuredClone(placement.topologySpreadConstraints),
-  affinity: structuredClone(placement.affinity), ...spec } });
+const pod = createSchedulingPodFactory({ namespace, owner, labels: podLabels, placement, ownedNodes: report.createdNodes });
 const observe = async (name, expectedNode, message) => {
-  const deadline = Date.now() + 20_000;
-  let current;
-  do {
-    current = read(['-n', namespace, 'get', 'pod', name, '-o', 'json']);
-    const condition = current.status?.conditions?.find(c => c.type === 'PodScheduled');
-    if (expectedNode ? current.spec.nodeName === expectedNode :
-      !current.spec.nodeName && condition?.status === 'False' && /topology spread/i.test(condition.message)) {
-      report.cases.push({ name, node: current.spec.nodeName ?? null, reason: condition?.reason ?? 'Scheduled', message });
-      return { name, uid: current.metadata.uid };
-    }
-    await new Promise(resolve => setTimeout(resolve, 250));
-  } while (Date.now() < deadline);
-  throw Error(`${name}: expected ${message}; last scheduling condition: ${JSON.stringify(current?.status?.conditions)}`);
+  const identity = podIdentities.get(name);
+  report.cases.push(await observeSchedulingPod({ identity, owner, expectedNode, message,
+    read: (podName, timeoutMs) => read(['-n', namespace, 'get', 'pod', podName, '-o', 'json'], timeoutMs) }));
+  return identity;
 };
 
-try {
+await runSchedulingFixture({ execute: async () => {
   const ns = createResource({ apiVersion: 'v1', kind: 'Namespace', metadata: { name: namespace, labels } });
   report.namespaceUid = ns.metadata.uid;
   for (const [index, zone] of ['a', 'a', 'b', 'b', 'c', 'c', 'a', 'd'].entries()) {
@@ -158,28 +151,37 @@ try {
   refresh();
   createResource(pod('honor-draining'));
   deleteOwned('pod', await observe('honor-draining', report.createdNodes[6].name, 'Honor admits surge using eligible three-zone counts'));
+  assert.deepEqual(report.cases.map(c => c.name), ['ignore-surge', 'honor-surge', 'lost-zone', 'tolerated-zone', 'ignore-draining', 'honor-draining']);
   report.passed = true;
-} finally {
+}, writeReport: async failure => {
   // Record identities before cleanup; never infer deletion authority by prefix.
+  if (failure) report.failure = { observation: failure.scheduling ?? null };
+  if (failure?.scheduling) report.failedPlacement = failure.scheduling;
   await fs.writeFile(path.join(artifacts, 'scheduling.json'), JSON.stringify(report, null, 2));
+}, cleanup: async () => {
   if (report.namespaceUid) {
     // There are intentionally no kubelets on synthetic Nodes to acknowledge
     // graceful termination. These fixture pods never ran; delete exact UIDs.
     const pods = read(['-n', namespace, 'get', 'pods', '-o', 'json']).items;
+    // Validate the complete inventory before deleting anything; a new UID is
+    // not adopted merely because it has the same name or owner label.
     for (const current of pods) {
-      assert.equal(current.metadata.labels['rivet.test/owner'], owner);
-      deleteOwned('pod', { name: current.metadata.name, uid: current.metadata.uid });
+      const identity = podIdentities.get(current.metadata.name);
+      assert.ok(identity, 'Unacknowledged Pod creation; fixture cleanup refused');
+      assertOwned(current, identity);
     }
+    for (const current of pods) deleteOwned('pod', podIdentities.get(current.metadata.name));
     deleteOwned('namespace', { name: namespace, uid: report.namespaceUid });
     run(['wait', '--for=delete', `namespace/${namespace}`, '--timeout=20s']);
   }
   for (const node of report.createdNodes) deleteOwned('node', node);
-  for (const node of report.createdNodes)
-    assert.equal(run(['get', 'node', node.name, '--ignore-not-found', '-o', 'json']).trim(), '');
+  const finalNodes = read(['get', 'nodes', '-o', 'json']).items;
+  assert.deepEqual(finalNodes.map(n => [n.metadata.name, n.metadata.uid]).sort(),
+    originalNodes.map(n => [n.metadata.name, n.metadata.uid]).sort(), 'Original Node inventory changed or synthetic Nodes remain');
   const remaining = read(['get', 'pods', '-A', '-o', 'json']).items;
   for (const p of preservedPods) assert.ok(remaining.some(current => current.metadata.uid === p.uid &&
     current.metadata.namespace === p.namespace && current.metadata.name === p.name && current.spec.nodeName === p.node),
     'A pre-existing fixed standalone pod changed during the scheduling test');
   await fs.writeFile(path.join(artifacts, 'cleanup.json'), JSON.stringify({ owner, namespace, absent: true, nodesAbsent: true }));
-}
+} });
 console.log(`Real scheduler: ${report.cases.length} placement cases passed; exact fixture resources removed.`);

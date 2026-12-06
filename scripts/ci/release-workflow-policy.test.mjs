@@ -16,6 +16,7 @@ import {
   assertPinnedProviderHelm,
   assertEarlyHaPolicy,
   assertRetainedAdmission,
+  assertSchedulingDiagnostic,
   readWorkflowConfiguration,
   selectsPushPath,
 } from './release-workflow-policy.mjs';
@@ -43,6 +44,52 @@ const step = (job, name) => {
 };
 const removeStep = (job, name) => job.steps.splice(job.steps.indexOf(step(job, name)), 1);
 const checkout = (job) => job.steps.find((s) => s.uses?.startsWith('actions/checkout@'));
+
+test('the isolated scheduling diagnostic requires source success, stops on cancellation, and preserves the legacy budget lane', () => {
+  const measurement = readWorkflowConfiguration(
+    new URL('../../.github/workflows/studio-server-retained-budget-pilot.yml', import.meta.url),
+  ).workflow;
+  assertSchedulingDiagnostic(measurement);
+  const expression = measurement.jobs['retained-budget-pilot'].if
+    .slice(3, -2)
+    .replaceAll('needs.lifecycle-source', 'needs["lifecycle-source"]');
+  for (const mode of ['full', 'scheduling', 'browser'])
+    for (const build of ['', '123'])
+      for (const result of ['success', 'skipped', 'failure', 'cancelled'])
+        for (const cancelled of [false, true]) {
+          const allowed = new Script(expression).runInNewContext({
+            inputs: { focused_case: mode, application_build_run_id: build },
+            needs: { 'lifecycle-source': { result } },
+            cancelled: () => cancelled,
+          });
+          assert.equal(
+            allowed,
+            !cancelled &&
+              ((mode === 'full' && !build && result === 'skipped') || (mode === 'scheduling' && result === 'success')),
+          );
+        }
+  for (const corrupt of [
+    (p) => {
+      p.if = '${{ always() }}';
+    },
+    (p) => {
+      step(p, 'Create disposable cluster').run = 'kind create cluster';
+    },
+    (p) => {
+      step(p, 'Verify isolated hard-spread scheduling')['continue-on-error'] = true;
+    },
+    (p) => {
+      step(p, 'Verify disposable cluster cleanup').if = 'success()';
+    },
+    (p) => {
+      p.steps.at(-1).with.path = 'artifacts/**';
+    },
+  ]) {
+    const invalid = structuredClone(measurement);
+    corrupt(invalid.jobs['retained-budget-pilot']);
+    assert.throws(() => assertSchedulingDiagnostic(invalid));
+  }
+});
 
 test('full manual work cannot bypass same-source browser evidence or compile before admission', () => {
   const measurement = readWorkflowConfiguration(

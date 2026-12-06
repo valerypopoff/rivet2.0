@@ -81,6 +81,41 @@ const publishActionPath = './deploy/studio-server/scripts/actions/publish-qualif
 const mainOnly = "${{ github.ref == 'refs/heads/main' }}";
 const earlyHaRequested = "github.event_name == 'workflow_dispatch' && inputs.early_ha_preparation == true";
 
+export function assertSchedulingDiagnostic(measurement) {
+  const pilot = measurement.jobs['retained-budget-pilot'];
+  assert.deepEqual(needs(pilot), ['lifecycle-source']);
+  assert.equal(
+    pilot.if,
+    "${{ !cancelled() && ((inputs.application_build_run_id == '' && inputs.focused_case == 'full' && needs.lifecycle-source.result == 'skipped') || (inputs.focused_case == 'scheduling' && needs.lifecycle-source.result == 'success')) }}",
+  );
+  assert.equal(pilot['timeout-minutes'], 10);
+  assert.match(
+    pilot.steps[0].run,
+    /if \[\[ "\$FOCUSED_CASE" == full \]\]; then\s+test "\$GITHUB_REF" = refs\/heads\/main/,
+  );
+  assert.match(pilot.steps[0].run, /test -z "\$APPLICATION_BUILD_RUN_ID"/);
+  const scheduling = pilot.steps.find((s) => s.name === 'Verify isolated hard-spread scheduling');
+  assert.equal(scheduling.if, "${{ inputs.focused_case == 'scheduling' }}");
+  assert.equal(scheduling['timeout-minutes'], 2);
+  assert.equal(scheduling['continue-on-error'], undefined);
+  assert.match(scheduling.run, /verify-ha-scheduling\.mjs/);
+  assert.equal(
+    pilot.steps.find((s) => s.name === 'Check retained budget through idle upgrade').if,
+    "${{ inputs.focused_case == 'full' }}",
+  );
+  const create = pilot.steps.find((s) => s.name === 'Create disposable cluster');
+  assert.match(create.run, /--config deploy\/studio-server\/scripts\/kind-managed-release-cluster.yaml/);
+  assert.equal(create['timeout-minutes'], 2);
+  assert.equal(
+    pilot.steps.find((s) => s.name === 'Verify disposable cluster cleanup').if,
+    "${{ always() && steps.cluster.outcome != 'skipped' }}",
+  );
+  assert.equal(
+    pilot.steps.at(-1).with.path.trim(),
+    'artifacts/ha-scheduling/scheduling.json\nartifacts/ha-scheduling/cleanup.json',
+  );
+}
+
 export function assertRetainedAdmission(measurement, publisher) {
   const full = measurement.jobs['retained-lifecycle-pilot'];
   const focused = measurement.jobs['retained-focused-pilot'];
@@ -269,8 +304,7 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   assert.equal(pilot.permissions, undefined);
   assert.equal(pilot.steps[0].env.EXPECTED_SHA, '${{ inputs.tooling_sha }}');
   assert.match(pilot.steps[0].run, /test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
-  assert.equal(pilot['timeout-minutes'], 10);
-  assert.equal(pilot.steps.at(-1).if, "${{ always() && steps.cluster.outcome != 'skipped' }}");
+  assertSchedulingDiagnostic(measurement);
   const localPilot = measurement.jobs['retained-lifecycle-pilot'];
   const focused = measurement.jobs['retained-focused-pilot'];
   assertRetainedAdmission(measurement, publisher);
@@ -279,6 +313,7 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
     'idle',
     'recovery',
     'browser',
+    'scheduling',
   ]);
   assert.deepEqual(needs(focused), ['lifecycle-source']);
   assert.deepEqual(focused.permissions, { contents: 'read', actions: 'read', packages: 'read' });
