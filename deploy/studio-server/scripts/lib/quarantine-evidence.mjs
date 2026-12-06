@@ -3,7 +3,14 @@ import { createHash } from 'node:crypto';
 
 // Fetch only the coordinator's four JSON inputs. The much larger actor archive
 // can contain credentials and is not needed to authenticate the prepare receipt.
-export async function readQuarantineEvidence({ run, bucket, token, signal, fetchImpl = fetch }) {
+export async function readQuarantineEvidence({
+  run,
+  bucket,
+  token,
+  signal,
+  fetchImpl = fetch,
+  withProvenance = false,
+}) {
   assert.match(run, /^[1-9][0-9]{0,19}\/[1-9][0-9]{0,5}$/);
   assert.match(bucket, /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/);
   const operationId = 'rivet-q-' + run.replace('/', '-');
@@ -50,10 +57,10 @@ export async function readQuarantineEvidence({ run, bucket, token, signal, fetch
     assert.equal(createHash('sha256').update(bytes).digest('hex'), digest, 'Archived evidence checksum changed');
     return JSON.parse(bytes);
   }
-  async function unique(file) {
+  async function unique(file, limit) {
     const entries = await list(file + '/', file + '/*');
     assert.equal(entries.length, 1, 'Ambiguous immutable receipt');
-    return object(entries[0], file);
+    return object(entries[0], file, limit);
   }
   const archived = await unique(prefix + 'operation.json');
   assert.equal(archived.operation?.operationId, operationId);
@@ -79,5 +86,11 @@ export async function readQuarantineEvidence({ run, bucket, token, signal, fetch
   const closed = snapshots.filter((s) => s.writerClosed === true);
   assert.equal(closed.length, 1, 'Setup writer closure is ambiguous');
   const prepared = await unique(prefix + 'prepare-receipt.json');
-  return { operation: archived.operation, prepared, terminal, setup: closed[0] };
+  const provenance = withProvenance
+    ? {
+        baseline: await unique(prefix + 'staging-data-baseline.json', 2 * 1024 * 1024),
+        settled: await unique(prefix + 'staging-data-settled.json', 2 * 1024 * 1024),
+      }
+    : {};
+  return { operation: archived.operation, prepared, terminal, setup: closed[0], ...provenance };
 }

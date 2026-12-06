@@ -2,6 +2,23 @@
 
 The [December staging incident review and reliability plan](release-reliability-plan-2026-12-06.md) explains which failures belong in source CI, which need a real Kubernetes controller, and which still require guarded GKE qualification.
 
+The [failed retained-staging maintenance procedure](retained-staging-maintenance.md) owns the new bounded provenance capture, read-only plan, separately approved reset and independent closure check. Missing provenance never authorizes deletion.
+
+The manual retained-budget pilot also accepts `application_build_run_id` for a
+45-minute connected Linux pilot. It builds an exact-source local actor, uses the
+same lifecycle runner and exact-ID cleanup, and publishes only a protocol-zero
+pilot report. It has no cloud or package-write permissions and cannot produce a
+release validation receipt. The ordinary main and standalone publication paths
+still require the exact published actor and their separate validation artifact.
+
+Read-only compatibility check on December 6, 2026: both current GKE staging and
+production reported `v1.36.4-gke.2377003`; the selected native client was
+`v1.36.6`. This verifies the version skew, not the full hosted lifecycle.
+
+The [holistic CI and release reliability plan](ci-release-reliability-plan.md) records implementation status separately from the remaining connected lifecycle, tooling qualification and supported recovery work. The active browser probe follows the accepted logical executor session across reconnects, waits for its replay and requires one Resume frame, its acknowledgement and run completion. Incidental sockets do not satisfy or block that run's readiness. Click-time evidence is retained separately from the bounded diagnostic tail, using per-probe session aliases instead of capabilities. A completed run cannot authorize disruption, and malformed binding failures follow the probe's normal error/cleanup path. Local unit and headless browser checks passed; the historical hosted failure is not yet conclusively diagnosed.
+
+The disposable HA job pins Kind 0.33.0 and the published Kubernetes 1.36.4 node-image digest. Its real budget regression checks server/client/Helm versions before touching its test namespace and runs before the long HA scenario, after early admission. Creation requires a Linux Docker engine with cgroup v2 and refuses an unsupported host before creating resources. The common HA shell carries the original job's wall and elapsed cutoffs across steps, retaining fifteen minutes inside the existing 75/95-minute job ceilings for browser closure, exact-ID Kind cleanup and diagnostic upload. The toolchain and shared-budget helpers are mandatory application-build checks; changing them cannot reuse an older application's verification as a tooling-only repair. The new pinned real-API check still needs a successful Linux run: the Windows host's local bootstrap failed before Rivet ran. Do not count that failure, the source tests or the preserved compact draft as a real lifecycle acceptance pass. The existing release and recovery operating rules below remain in force.
+
 The hosted provider writes a per-phase result table to the Actions job summary and log. It separates expiry protection, preparation, upgrade, optional autoscaling, settlement, cleanup and cleanup verification. A passed cleanup can correctly report **quarantined** after failed traffic. Only a successful retained qualification may report a healthy, clean idle installation for promotion. The table is diagnostic. Actor exit, evidence publication, release selection and protected production preflight keep their existing checks. If the runner disappears, inspect the original cloud journal. An intent alone never proves completion or authorizes replay.
 
 For a rejected run, start with the test phase and the separately reported cleanup outcome. The summary identifies the run's private evidence prefix. The [single recovery procedure](retained-staging-quarantine-recovery.md) covers inspecting, rechecking before separately authorized maintenance, and observing control-plane closure. Do not rerun a failed traffic or mutation phase to obtain a report.

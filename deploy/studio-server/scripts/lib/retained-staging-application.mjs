@@ -118,6 +118,7 @@ export class RetainedStagingApplication {
       record.creationNonce = current.record.nonce;
       record.retainedApplication = identity;
       if (predecessor.namespaceAccess) record.namespaceAccess = predecessor.namespaceAccess;
+      if (predecessor.dataProvenanceOrigin) record.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
     });
     return identity;
   }
@@ -137,6 +138,8 @@ export class RetainedStagingApplication {
     assert.equal(receipt.namespaceUid, current.record.namespaceUid, message);
     assert.equal(receipt.creationNonce, current.record.nonce, message);
     const result = {};
+    if (receipt.dataProvenanceOrigin?.namespaceUid === current.record.namespaceUid)
+      result.dataProvenanceOrigin = receipt.dataProvenanceOrigin;
     if (sharedStaging(settings)) {
       // The namespace and its bindings outlive an attempt. Inherit only the
       // exact CREATE acknowledgements of the verified previous owner. namespace()
@@ -245,6 +248,7 @@ export class RetainedStagingApplication {
         ...(predecessor.manifest ? { predecessorManifest: predecessor.manifest } : {}),
       };
       if (predecessor.namespaceAccess) value.namespaceAccess = predecessor.namespaceAccess;
+      if (predecessor.dataProvenanceOrigin) value.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
     });
     await this.owned();
     return true;

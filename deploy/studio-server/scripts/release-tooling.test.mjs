@@ -42,6 +42,8 @@ test('application reuse rejects runtime/container/chart/dependency changes inclu
     'deploy/studio-server/images/proxy/nginx.conf',
     'deploy/studio-server/images/api/retire-backend.mjs',
     'deploy/studio-server/images/lib/prepare-autoscaler-runtime.mjs',
+    'scripts/ci/ha-job-budget.mjs',
+    'deploy/studio-server/scripts/lib/ci-kubernetes-toolchain.mjs',
     'security/dependency-audit-exceptions.json',
     'security/other-policy.json',
     'packages/app/src-tauri/Cargo.lock',

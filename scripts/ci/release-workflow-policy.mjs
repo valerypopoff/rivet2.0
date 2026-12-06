@@ -211,13 +211,30 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   ).workflow;
   assert.deepEqual(Object.keys(measurement.on), ['workflow_dispatch']);
   assert.deepEqual(measurement.permissions, { contents: 'read' });
-  assert.deepEqual(Object.keys(measurement.jobs), ['retained-budget-pilot']);
+  assert.deepEqual(Object.keys(measurement.jobs), [
+    'retained-budget-pilot',
+    'lifecycle-source',
+    'retained-lifecycle-pilot',
+  ]);
   const pilot = measurement.jobs['retained-budget-pilot'];
   assert.equal(pilot.permissions, undefined);
   assert.equal(pilot.steps[0].env.EXPECTED_SHA, '${{ inputs.tooling_sha }}');
   assert.match(pilot.steps[0].run, /test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
   assert.equal(pilot['timeout-minutes'], 10);
   assert.equal(pilot.steps.at(-1).if, "${{ always() && steps.cluster.outcome != 'skipped' }}");
+  const localPilot = measurement.jobs['retained-lifecycle-pilot'];
+  assert.deepEqual(needs(localPilot), ['lifecycle-source']);
+  assert.deepEqual(localPilot.permissions, { contents: 'read', actions: 'read', packages: 'read' });
+  assert.equal(localPilot['timeout-minutes'], 45);
+  assert.equal(localPilot.env.RIVET_HA_MODE, 'portable');
+  assert.ok(localPilot.steps.some((s) => /run-retained-lifecycle\.mjs pilot-run/.test(s.run ?? '')));
+  assert.ok(
+    localPilot.steps.some(
+      (s) => /run-retained-lifecycle\.mjs pilot-settle/.test(s.run ?? '') && s.if.includes('always()'),
+    ),
+  );
+  assert.ok(!JSON.stringify(localPilot).includes('qualification-tooling-validation-'));
+  assert.ok(!localPilot.steps.some((s) => s.uses === publishActionPath));
   assert.deepEqual(imageJobs['qualification-actor'].concurrency, publisher.concurrency);
   assert.equal(publisher.jobs.publish.concurrency, undefined);
   assert.equal(publishAction.runs.using, 'composite');
@@ -240,6 +257,25 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   }
   assert.equal(publisher.jobs.publish.steps[1].with.application_build_run_id, '${{ inputs.application_build_run_id }}');
   assert.equal(imageJobs['qualification-actor'].steps[1].with.application_build_run_id, undefined);
+  const validation = publisher.jobs.validate;
+  assert.deepEqual(needs(validation), ['publish']);
+  assert.deepEqual(validation.permissions, { contents: 'read', actions: 'read', packages: 'read' });
+  assert.equal(validation['timeout-minutes'], 45);
+  assert.equal(publisher.on.workflow_dispatch.inputs.application_build_run_id.required, true);
+  assert.equal(publisher.on.workflow_call.inputs.application_build_run_id.required, true);
+  const validationNames = validation.steps.map((s) => s.name);
+  assert.ok(
+    validationNames.indexOf('Execute the published actor lifecycle') <
+      validationNames.indexOf('Settle the exact proof actor'),
+  );
+  assert.ok(
+    validationNames.indexOf('Settle the exact proof actor') < validationNames.indexOf('Remove the exact owned cluster'),
+  );
+  assert.ok(
+    validationNames.indexOf('Remove the exact owned cluster') <
+      validationNames.indexOf('Finalize only after physical cleanup'),
+  );
+  for (const s of validation.steps) assert.equal(s['continue-on-error'], undefined);
 
   const required = [
     'source-contracts',
@@ -408,10 +444,10 @@ export function assertEarlyHaPolicy(images, reusable) {
     'max-parallel': 2,
     matrix: { scenario: ['lostAcknowledgement', 'leaseLoss'] },
   });
-  assert.deepEqual(needs(late), [...native, 'managed-kubernetes-early-upgrade']);
+  assert.deepEqual(needs(late), [...native, 'managed-kubernetes-early-upgrade', 'qualification-actor']);
   assert.equal(
     late.if.replace(/\s+/g, ' '),
-    "${{ !cancelled() && needs.build-and-push.result == 'success' && needs.release-manifest.result == 'success' && needs.scan-images.result == 'success' && " +
+    "${{ !cancelled() && needs.build-and-push.result == 'success' && needs.release-manifest.result == 'success' && needs.scan-images.result == 'success' && (github.ref != 'refs/heads/main' || needs.qualification-actor.result == 'success') && " +
       '((!(' +
       earlyHaRequested +
       ") && needs.managed-kubernetes-early-upgrade.result == 'skipped') || (" +
@@ -475,10 +511,22 @@ export function assertEarlyHaPolicy(images, reusable) {
   assert.equal(step('Validate candidate before use').if, "${{ env.RIVET_HA_DEFERRED != 'true' }}");
   assert.equal(step('Validate candidate before use').env.RIVET_HA_PHASE, 'candidate');
   const names = job.steps.map((s) => s.name);
+  assert.ok(
+    names.indexOf('Prove compact retained lifecycle with the published actor') <
+      names.indexOf('Settle the compact proof actor'),
+  );
+  assert.ok(names.indexOf('Settle the compact proof actor') < names.indexOf('Run HA Kubernetes Gate'));
+  assert.ok(
+    names.indexOf('Delete Disposable Kind Cluster') <
+      names.indexOf('Finalize compact lifecycle after physical cleanup'),
+  );
+  assert.equal(step('Settle the compact proof actor').env.RIVET_HA_PHASE, 'cleanup');
   for (const [a, b] of [
     ['Create Disposable Kind Cluster', 'Admit exact-run candidate'],
     ['Verify hard-spread scheduling with tainted nodes', 'Admit exact-run candidate'],
     ['Admit exact-run candidate', 'Validate candidate before use'],
+    ['Admit exact-run candidate', 'Check retained budget through idle upgrade'],
+    ['Check retained budget through idle upgrade', 'Run HA Kubernetes Gate'],
     ['Validate candidate before use', 'Resolve Candidate Image Digests'],
     ['Resolve Candidate Image Digests', 'Run HA Kubernetes Gate'],
   ])

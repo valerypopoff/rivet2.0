@@ -3,6 +3,7 @@ import { mockHostedEditorBootstrap } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 import { ExecutionRecorder, ExecutorReliableOutbox } from '@valerypopoff/rivet2-core';
 import { encodeDebuggerDiagnostic } from '../../node/src/debuggerSessionProjection';
+import { createHaBrowserRunObserver } from '../../../deploy/studio-server/scripts/lib/ha-browser-transport.mjs';
 
 test('resumable node diagnostics show fitting values and explain omitted values without inventing expression inputs', async ({
   page,
@@ -775,6 +776,118 @@ test('HA reconnect settles an IndexedDB dataset write and records once without r
   expect(uploads[0]!.status).toBe('succeeded');
   const recorder = ExecutionRecorder.deserializeFromString(uploads[0]!.recordingSerialized);
   expect(recorder.events.map((event) => event.type)).toEqual(['start', 'done']);
+  await page.goto('about:blank');
+});
+
+test('retained HA run waits for its own replay and sends Resume once while an incidental observer is unavailable', async ({
+  page,
+}) => {
+  const projectId = 'ha-control-project';
+  const graph = { metadata: { id: 'ha-control-graph', name: 'Main Graph' }, nodes: [], connections: [] };
+  const project = {
+    metadata: { id: projectId, title: 'HA control' },
+    graphs: { [graph.metadata.id]: graph },
+    plugins: [],
+    references: [],
+  };
+  await seedHostedEditorProject(page, {
+    projectId,
+    graphId: graph.metadata.id,
+    title: 'HA control',
+    loaded: true,
+    projectPath: '/workflows/ha-control.rivet-project',
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: true })),
+  );
+  await page.route(
+    (url) => url.pathname.startsWith('/api/'),
+    (route) => route.fulfill({ status: 503, json: { error: 'No ambient API allowed' } }),
+  );
+  await mockHostedEditorBootstrap(page);
+  await page.route('**/api/config', (route) =>
+    route.fulfill({
+      json: {
+        executorWsUrl: 'ws://rivet-internal/ws/executor/owner/control-owner',
+        executorWsUrlIsOverride: false,
+        remoteDebuggerDefaultWs: '',
+      },
+    }),
+  );
+  const uploads: unknown[] = [];
+  await page.route('**/api/workflows/local-editor-recordings**', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { supported: true } });
+    uploads.push(route.request().postDataJSON());
+    return route.fulfill({
+      status: 201,
+      json: { availability: 'available', recordingId: 'retained-control-recording' },
+    });
+  });
+  const observer = createHaBrowserRunObserver();
+  const live = new Set<ReturnType<typeof observer.open>>();
+  let connections = 0,
+    requestId: string | undefined;
+  let disconnect!: () => void, finishReplay!: () => void;
+  await page.routeWebSocket('**/ws/executor/owner/**', (socket) => {
+    const state = observer.open();
+    live.add(state);
+    if (socket.url().endsWith('/incidental')) return;
+    connections++;
+    const send = (message: Record<string, unknown>) => {
+      observer.receive(state, message);
+      socket.send(JSON.stringify(message));
+    };
+    send({ message: 'executor-session', data: { protocol: 2, capability: 'r'.repeat(43), resumed: connections > 1 } });
+    const ready = () => send({ message: 'executor-session-ready', data: { protocol: 2 } });
+    if (connections === 1) ready();
+    else finishReplay = ready;
+    disconnect = () => {
+      state.closed = true;
+      live.delete(state);
+      socket.close({ code: 1012, reason: 'proxy replacement' });
+    };
+    socket.onMessage((raw) => {
+      if (typeof raw !== 'string' || !raw.startsWith('{')) return;
+      const message = JSON.parse(raw);
+      observer.sent(state, message);
+      if (message.type === 'run') {
+        requestId = message.data.requestId;
+        send({
+          message: 'start',
+          requestId,
+          rivetSequence: 1,
+          data: { project, startGraph: graph, contextValues: {}, inputs: {} },
+        });
+      }
+      if (message.type === 'pause') send({ message: 'pause', requestId, rivetSequence: 2 });
+      if (message.type === 'resume') {
+        send({ message: 'resume', requestId, rivetSequence: 3 });
+        send({ message: 'done', requestId, rivetSequence: 4, data: { results: {} } });
+      }
+    });
+  });
+  await page.goto('/?editor', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('.run-button button').first()).toBeEnabled();
+  await page.locator('.run-button button').first().click();
+  await expect(page.locator('.pause-button button')).toBeVisible();
+  await page.locator('.pause-button button').click();
+  await expect(page.locator('.pause-button')).toHaveClass(/paused/);
+  await expect.poll(() => observer.accepted()).toBe(true);
+  await page.evaluate(() => {
+    (window as any).__incidentalHaObserver = new WebSocket('ws://rivet-internal/ws/executor/owner/incidental');
+  });
+  disconnect();
+  await expect.poll(() => connections).toBe(2);
+  expect(observer.ready(live, { replacedProxy: true })).toBe(false);
+  finishReplay();
+  await expect.poll(() => observer.ready(live, { replacedProxy: true })).toBe(true);
+  observer.click(live, { replacedProxy: true });
+  await page.locator('.pause-button button').click();
+  await expect(page.locator('.pause-button.paused')).toHaveCount(0);
+  await expect.poll(() => uploads.length).toBe(1);
+  observer.assertResumed();
+  expect(observer.snapshot()?.sentRuns).toBe(1);
+  expect(observer.snapshot()?.sentResumes).toBe(1);
   await page.goto('about:blank');
 });
 

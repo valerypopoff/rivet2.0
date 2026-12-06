@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { qualificationHash } from './runtime-qualification-execution.mjs';
+import { getStudioServerReleaseManifestDigest } from './studio-server-release-manifest.mjs';
+import { assertCiKubernetesToolchain } from './ci-kubernetes-toolchain.mjs';
+
+export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v1';
+export const CI_RETAINED_FIXTURE = Object.freeze({
+  name: 'compact-retained-v1',
+  executionRequests: { cpu: '500m', memory: '1Gi' },
+  backendReplicas: 1,
+  proxyReplicas: 1,
+  executionIdle: 1,
+  executionTest: 2,
+  maxActiveRunsPerPod: 4,
+});
+export function ciRetainedBinding(publication, candidate) {
+  assert.equal(publication.protocol, 1);
+  assert.equal(publication.validationContract, CI_RETAINED_CONTRACT);
+  assert.match(publication.sourceSha, /^[a-f0-9]{40}$/);
+  assert.match(publication.runId, /^[1-9][0-9]*$/);
+  assert.ok(Number.isSafeInteger(publication.runAttempt) && publication.runAttempt > 0);
+  assert.match(
+    publication.actor.image,
+    /^ghcr\.io\/valerypopoff\/rivet2\.0-studio-server\/qualification@sha256:[a-f0-9]{64}$/,
+  );
+  assert.ok(candidate.lineage.predecessor, 'Compact lifecycle requires an actual promoted predecessor');
+  assert.notDeepEqual(
+    candidate.images,
+    candidate.lineage.predecessor.images,
+    'A same-image upgrade cannot prove the compact lifecycle',
+  );
+  return {
+    contract: CI_RETAINED_CONTRACT,
+    fixture: CI_RETAINED_FIXTURE,
+    toolingSource: publication.sourceSha,
+    toolingRunId: publication.runId,
+    toolingRunAttempt: publication.runAttempt,
+    publicationDigest: qualificationHash(publication),
+    actorImage: publication.actor.image,
+    applicationManifestDigest: getStudioServerReleaseManifestDigest(candidate),
+    applicationSource: candidate.source.sha,
+    images: candidate.images,
+    chartDigest: candidate.chart.contentDigest,
+    predecessor: candidate.lineage.predecessor,
+  };
+}
+
+export function assertCiRetainedValidation(receipt, publication, candidate) {
+  assert.equal(receipt.protocol, 1);
+  assert.deepEqual(receipt.binding, ciRetainedBinding(publication, candidate));
+  assert.equal(receipt.outcome, 'passed');
+  const r = receipt.scenario;
+  assert.equal(r.contract, CI_RETAINED_CONTRACT);
+  assert.equal(r.outcome, 'passed');
+  assert.equal(r.hostedQualification, false);
+  assert.equal(r.candidateManifestDigest, receipt.binding.applicationManifestDigest);
+  assert.equal(r.predecessorManifestDigest, receipt.binding.predecessor.manifestDigest);
+  assert.deepEqual(r.fixture, CI_RETAINED_FIXTURE);
+  assert.ok(r.namespaceUid && r.clusterUid && r.browser?.outputs && r.browser?.savedByCandidate);
+  assert.ok(r.handoff?.responseEnded && r.handoff.recordingId && r.handoff.responseBytes > 16384);
+  assert.equal(r.idle.retainedApplication.phase, 'idle');
+  assert.equal(r.idle.retainedApplication.namespaceUid, r.namespaceUid);
+  assert.equal(r.http.failures.length, 0);
+  assert.equal(r.apps.failures.length, 0);
+  assert.ok(r.http.samples > 0 && r.apps.samples > 0);
+  assert.deepEqual(r.toolchain, assertCiKubernetesToolchain({ ...r.toolchain, actor: true }));
+  assert.equal(r.reuse.namespaceUid, r.namespaceUid);
+  assert.equal(r.reuse.previousReceiptVerified, true);
+  assert.equal(r.browser.acceptedRun.sentRuns, 1);
+  assert.equal(r.browser.acceptedRun.sentResumes, 1);
+  assert.ok(r.browser.acceptedRun.resumedAt >= r.browser.acceptedRun.resumeClick.at);
+  assert.ok(r.browser.acceptedRun.completedAt >= r.browser.acceptedRun.resumedAt && !r.browser.acceptedRun.error);
+  assert.equal(receipt.cleanup.cluster, 'rivet-managed-release');
+  assert.equal(receipt.cleanup.state, 'removed');
+  assert.equal(receipt.cleanup.ids.length, 4);
+  assert.equal(new Set(receipt.cleanup.ids).size, 4);
+  assert.equal(receipt.cleanup.retainedLifecycle.clusterUid, r.clusterUid);
+  assert.equal(receipt.cleanup.retainedLifecycle.settled, true);
+  assert.ok(receipt.cleanup.ids.every((id) => /^[a-f0-9]{64}$/.test(id)));
+  assert.deepEqual(receipt.cleanup.owner, {
+    repository: 'valerypopoff/rivet2.0',
+    runId: publication.runId,
+    runAttempt: publication.runAttempt,
+    scenario: 'upgrade',
+  });
+  assert.equal(receipt.actorExitCode, 0);
+  return receipt;
+}

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { ciValidationFixture } from '../../deploy/studio-server/scripts/test-fixtures/ci-retained-validation.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -145,7 +147,14 @@ test('fresh release packet binds compatible separate main runs, artifacts, prede
       images: Object.fromEntries(
         ['api', 'web', 'proxy', 'executor'].map((role, i) => [
           role,
-          { repository: 'example.test/' + role, digest: 'sha256:' + String(i + 1).repeat(64) },
+          {
+            repository: 'example.test/' + role,
+            digest:
+              'sha256:' +
+              createHash('sha256')
+                .update(sha + role)
+                .digest('hex'),
+          },
         ]),
       ),
     });
@@ -179,9 +188,18 @@ test('fresh release packet binds compatible separate main runs, artifacts, prede
     ['12/studio-server-release-manifest-12-2/promoted-release-manifest.json', promoted],
     [
       '34/qualification-image-publication-34-1/publication.json',
-      { protocol: 1, sourceSha, runId: '34', runAttempt: 1, ...publishedImages },
+      {
+        protocol: 1,
+        validationContract: 'retained-lifecycle-v1',
+        sourceSha,
+        runId: '34',
+        runAttempt: 1,
+        ...publishedImages,
+      },
     ],
   ]);
+  const publication = receipts.get('34/qualification-image-publication-34-1/publication.json');
+  receipts.set('34/qualification-tooling-validation-34-1/validation.json', ciValidationFixture(publication, candidate));
   const io = {
     get: async (resource) =>
       ({ 'git/ref/heads/main': { object: { sha: sourceSha } }, 'actions/runs/12': app, 'actions/runs/34': tooling })[
@@ -324,6 +342,14 @@ test('fresh release packet binds compatible separate main runs, artifacts, prede
     );
   }
   git('checkout', '--detach', applicationSha);
+  const embeddedPublication = {
+    protocol: 1,
+    validationContract: 'retained-lifecycle-v1',
+    sourceSha: applicationSha,
+    runId: '12',
+    runAttempt: 2,
+    ...publishedImages,
+  };
   const embedded = await buildReleasePacket({
     ...request,
     toolingId: undefined,
@@ -334,9 +360,11 @@ test('fresh release packet binds compatible separate main runs, artifacts, prede
           ? {
               id: 3,
               digest: 'sha256:' + '3'.repeat(64),
-              value: { protocol: 1, sourceSha: applicationSha, runId: '12', runAttempt: 2, ...publishedImages },
+              value: embeddedPublication,
             }
-          : io.artifact(...args),
+          : args[1] === 'qualification-tooling-validation-12-2'
+            ? { id: 4, digest: 'sha256:' + '4'.repeat(64), value: ciValidationFixture(embeddedPublication, candidate) }
+            : io.artifact(...args),
     },
   });
   assert.equal(embedded.release.applicationSourceSha, embedded.release.sourceSha);

@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { stringify } from 'yaml';
+import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
+import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
+import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
+import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
+import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
+import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
+import { ciProxyRetirement } from './lib/ci-handoff-probe.mjs';
+
+test('compact disposable fixture renders the real retained policy and tools without a GKE target', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  const gate = new CiRetainedKindGate(
+    {
+      context: 'kind-rivet-managed-release',
+      namespace: 'rivet-staging-ci-abcdef123456',
+      release: 'rivet',
+      images: previous.images,
+      previousManifest: previous,
+      candidateManifest: candidate,
+      managedWorkflowSchema: previous.database.managedWorkflowSchema,
+      runtimeQualificationPurpose: 'ordinary-upgrade',
+      runtimeEdgeProfile: 'compact',
+      runtimeAutoscalerPolicy: autoscalerPolicy({ minReplicas: 2, maxReplicas: 3 }),
+      registry: { secretName: 'registry' },
+      imagePullPolicy: 'IfNotPresent',
+      artifactsDir: 'artifacts/ci-retained-test',
+    },
+    'kubectl',
+    'helm',
+  );
+  gate.namespaceUid = 'real-api-assigned-in-integration';
+  const values = gate.values();
+  assert.equal(values.replicaCount.proxy, 1);
+  assert.equal(values.ha.controlPlane.mode, 'singleton');
+  assert.equal(values.resources.execution.requests.memory, '1Gi');
+  assert.equal(values.publishedExecutionAdmission.maxActiveRunsPerPod, 4);
+  assert.equal(values.autoscaling.executionController.enabled, true);
+  assert.equal(values.availability.gkeGateway, true);
+  assert.notEqual(values.release.production.manifestDigest, previous.images.api.digest);
+});
+
+test('Kind admission rejects ambient, external, executable credentials and a changed API owner', async () => {
+  const binding = {
+    protocol: 1,
+    cluster: 'rivet-managed-release',
+    context: 'kind-rivet-managed-release',
+    clusterUid: 'original',
+    namespace: 'rivet-staging-ci-abcdef123456',
+    controlNamespace: 'rivet-staging-ci-abcdef123456-owner',
+    nodeUids: ['1', '2', '3', '4'],
+    ca: 'owned-ca',
+  };
+  const config = {
+    'current-context': binding.context,
+    clusters: [
+      {
+        name: binding.context,
+        cluster: {
+          server: 'https://rivet-managed-release-control-plane:6443',
+          'certificate-authority-data': 'owned-ca',
+        },
+      },
+    ],
+    contexts: [{ name: binding.context, context: { cluster: binding.context, user: 'owner' } }],
+    users: [{ name: 'owner', user: { 'client-certificate-data': 'cert', 'client-key-data': 'key' } }],
+  };
+  assertCiKindConfig(stringify(config), binding);
+  for (const mutate of [
+    (x) => {
+      x['current-context'] = 'production';
+    },
+    (x) => {
+      x.clusters[0].cluster.server = 'https://example.test';
+    },
+    (x) => {
+      x.clusters[0].cluster['insecure-skip-tls-verify'] = true;
+    },
+    (x) => {
+      x.users[0].user.exec = { command: 'gcloud' };
+    },
+    (x) => {
+      x.clusters.push(x.clusters[0]);
+    },
+  ]) {
+    const x = structuredClone(config);
+    mutate(x);
+    assert.throws(() => assertCiKindConfig(stringify(x), binding));
+  }
+  const get = async (p) =>
+    p.endsWith('kube-system')
+      ? { metadata: { uid: 'original' } }
+      : {
+          kind: 'NodeList',
+          items: binding.nodeUids.map((uid) => ({ metadata: { uid, name: 'rivet-managed-release-' + uid } })),
+        };
+  await assertCiKindOwner(binding, get);
+  await assert.rejects(assertCiKindOwner({ ...binding, clusterUid: 'replacement' }, get));
+  await assert.rejects(assertCiKindOwner({ ...binding, nodeUids: ['1', '2', '3', 'other'] }, get));
+});
+
+test('a tooling proof cannot be borrowed from another publication, image pair or incomplete cleanup', () => {
+  const { candidate } = stagingReleasePair();
+  const publication = {
+    protocol: 1,
+    validationContract: CI_RETAINED_CONTRACT,
+    sourceSha: 'b'.repeat(40),
+    runId: '123',
+    runAttempt: 1,
+    actor: { image: 'ghcr.io/valerypopoff/rivet2.0-studio-server/qualification@sha256:' + 'c'.repeat(64) },
+  };
+  const binding = ciRetainedBinding(publication, candidate);
+  assert.throws(() => ciRetainedBinding({ ...publication, protocol: 'ci-local-actor-pilot-v1' }, candidate));
+  const valid = ciValidationFixture(publication, candidate);
+  assertCiRetainedValidation(valid, publication, candidate);
+  for (const change of [
+    (r) => {
+      r.cleanup.retainedLifecycle.settled = false;
+    },
+    (r) => {
+      r.scenario.browser.acceptedRun.sentResumes = 0;
+    },
+    (r) => {
+      r.scenario.browser.acceptedRun.sentRuns = 2;
+    },
+    (r) => {
+      r.scenario.toolchain.server = 'v1.32.2';
+    },
+    (r) => {
+      r.scenario.fixture.executionTest = 1;
+    },
+    (r) => {
+      r.actorExitCode = 137;
+    },
+  ]) {
+    const altered = structuredClone(valid);
+    change(altered);
+    assert.throws(() => assertCiRetainedValidation(altered, publication, candidate));
+  }
+  assert.throws(() =>
+    assertCiRetainedValidation(
+      {
+        protocol: 1,
+        binding,
+        outcome: 'passed',
+        scenario: {
+          contract: CI_RETAINED_CONTRACT,
+          outcome: 'passed',
+          hostedQualification: false,
+          candidateManifestDigest: binding.applicationManifestDigest,
+        },
+      },
+      publication,
+      candidate,
+    ),
+  );
+  for (const mutate of [
+    (p) => p.runAttempt++,
+    (p) => {
+      p.sourceSha = 'a'.repeat(40);
+    },
+    (p) => {
+      p.actor.image = p.actor.image.replace(/c/g, 'a');
+    },
+  ]) {
+    const changed = structuredClone(publication);
+    mutate(changed);
+    assert.throws(() => assertCiRetainedValidation({ protocol: 1, binding }, changed, candidate));
+  }
+  assert.throws(() => ciRetainedBinding({ ...publication, validationContract: undefined }, candidate));
+});
+
+test('caller handoff waits for a ready candidate and observed retirement, not completion of the old proxy', () => {
+  const old = { metadata: { uid: 'old', labels: { 'app.kubernetes.io/component': 'proxy' } } };
+  const template = { spec: { containers: [{ name: 'proxy', image: 'new' }] } };
+  const next = {
+    metadata: { uid: 'new', labels: old.metadata.labels },
+    spec: template.spec,
+    status: { conditions: [{ type: 'Ready', status: 'True' }] },
+  };
+  assert.equal(ciProxyRetirement([old], [old, next], template), null);
+  const retiring = structuredClone(old);
+  retiring.metadata.deletionTimestamp = '2026-12-06T00:00:00Z';
+  assert.deepEqual(ciProxyRetirement([old], [retiring, next], template), { retiringUid: 'old', replacementUid: 'new' });
+  next.status.conditions[0].status = 'False';
+  assert.equal(ciProxyRetirement([old], [retiring, next], template), null);
+});

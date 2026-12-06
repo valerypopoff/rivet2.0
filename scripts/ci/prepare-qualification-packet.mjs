@@ -252,6 +252,15 @@ export async function buildReleasePacket({ checkout, applicationId, toolingId, i
     'qualification-image-publication-' + toolSuffix,
     'publication.json',
   );
+  const validation = await io.artifact(
+    selected.toolingRunId,
+    'qualification-tooling-validation-' + toolSuffix,
+    'validation.json',
+  );
+  const { assertCiRetainedValidation } = await import(
+    '../../deploy/studio-server/scripts/lib/ci-retained-validation.mjs'
+  );
+  assertCiRetainedValidation(validation.value, publication.value, candidate.value);
   const applicationSourceSha = applicationRun.head_sha;
   assertRuntimeQualificationArtifacts({
     candidate: candidate.value,
@@ -295,7 +304,10 @@ export async function buildReleasePacket({ checkout, applicationId, toolingId, i
     release,
     tools,
     artifacts: Object.fromEntries(
-      Object.entries({ candidate, promoted, publication }).map(([key, { id, digest }]) => [key, { id, digest }]),
+      Object.entries({ candidate, promoted, publication, validation }).map(([key, { id, digest }]) => [
+        key,
+        { id, digest },
+      ]),
     ),
   };
 }

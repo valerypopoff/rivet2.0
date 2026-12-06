@@ -158,6 +158,14 @@ test('the actual early HA DAG retains native fallback, complete proof and explic
       r.jobs.scenario.defaults.run.shell = 'bash';
     },
     (w, r) => {
+      const steps = r.jobs.scenario.steps;
+      const [budget] = steps.splice(
+        steps.findIndex((s) => s.name === 'Check retained budget through idle upgrade'),
+        1,
+      );
+      steps.push(budget);
+    },
+    (w, r) => {
       r.jobs.scenario.steps.find((s) => s.name === 'Admit exact-run candidate').if = 'true';
     },
     (w, r) => {

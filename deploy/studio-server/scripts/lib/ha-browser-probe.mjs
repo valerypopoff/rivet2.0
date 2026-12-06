@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
+import { createHaBrowserRunObserver } from './ha-browser-transport.mjs';
 
 /** Direct probes share the prepared CI browser with the Playwright runner. */
 export async function launchHaBrowser(chromium, env = process.env) {
@@ -64,26 +65,6 @@ export async function saveHaBrowserProject(page, projectName, expect) {
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
   }
-}
-
-// Protocol 2's replay-ready frame does not repeat the handshake's resume identity.
-export function observeHaBrowserSessionMessage(state, message) {
-  if (message.message === 'executor-session') {
-    state.ready = false;
-    state.resumed = message.data?.resumed === true;
-  } else if (message.message === 'executor-session-ready') state.ready = true;
-}
-
-// Pod removal is not proof that a browser has observed its socket closing.
-// Wait for every original observer to leave and for ordered session replay on
-// its replacements before sending a control once. Never retry an uncertain send.
-export function hasHaBrowserReadyTransport(sockets, originals = []) {
-  const live = [...sockets].filter((socket) => !socket.closed);
-  return (
-    originals.every((socket) => socket.closed) &&
-    live.length > 0 &&
-    live.every((socket) => socket.ready && (!originals.length || socket.resumed))
-  );
 }
 
 /** Backend-only proofs must not claim web-pod replacement (or accept an
@@ -210,6 +191,12 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
   const owners = [],
     events = [];
   const sockets = new Map();
+  const transport = createHaBrowserRunObserver();
+  let bindingFailure = false;
+  const bound = (check) => {
+    assert.equal(bindingFailure, false, 'Browser run was sent without a ready, identified executor session');
+    return check();
+  };
   const record = (event) => {
     events.push({ at: Date.now(), ...event });
     if (events.length > 100) events.shift();
@@ -219,7 +206,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
     if (parts.slice(0, 4).join('/') !== '/ws/executor/owner') return;
     owners.push(parts[4]);
     if (owners.length > 100) owners.shift();
-    const state = { closed: false, ready: false, resumed: false };
+    const state = transport.open();
     sockets.set(socket, state);
     record({ direction: 'connected', owner: parts[4] });
     socket.on('close', () => {
@@ -228,18 +215,28 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       record({ direction: 'closed', owner: parts[4] });
     });
     socket.on('framesent', (frame) => {
+      let message;
       try {
-        const message = JSON.parse(String(frame.payload));
-        if (['run', 'pause', 'resume', 'abort'].includes(message.type))
-          record({ direction: 'sent', message: message.type, requestId: message.data?.requestId });
+        message = JSON.parse(String(frame.payload));
       } catch {
-        /* Static-data frames are not control diagnostics. */
+        return; // Static-data frames are not control diagnostics.
       }
+      if (!message || typeof message !== 'object') return;
+      try {
+        transport.sent(state, message);
+      } catch {
+        // Event-listener errors must reach the owning probe's normal failure
+        // and cleanup path, not become an uncaught asynchronous exception.
+        bindingFailure = true;
+        record({ direction: 'invalid-run-binding', socket: state.id });
+      }
+      if (['run', 'pause', 'resume', 'abort'].includes(message.type))
+        record({ direction: 'sent', socket: state.id, message: message.type, requestId: message.data?.requestId });
     });
     socket.on('framereceived', (frame) => {
       try {
         const message = JSON.parse(String(frame.payload));
-        observeHaBrowserSessionMessage(state, message);
+        transport.receive(state, message);
         if (
           [
             'start',
@@ -254,6 +251,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         ) {
           record({
             direction: 'received',
+            socket: state.id,
             message: message.message,
             requestId: message.requestId,
             projectId: message.data?.project?.metadata?.id,
@@ -376,14 +374,16 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
     await expect(value).toHaveClass(/success/, { timeout: 30_000 });
     cleanupPausedRun = async () => {
       if (!resumeAttempted && (await iframe.locator('.pause-button.paused').isVisible())) {
-        await expect.poll(() => hasHaBrowserReadyTransport(sockets.values()), { timeout: 60_000 }).toBe(true);
+        await expect.poll(() => transport.ready(sockets.values()), { timeout: 60_000 }).toBe(true);
         resumeAttempted = true;
+        transport.click(sockets.values());
         await iframe.locator('.pause-button button').click();
         await expect(iframe.locator('.pause-button.paused')).toHaveCount(0, { timeout: 30_000 });
       }
     };
     await iframe.locator('.pause-button button').click();
     await expect(iframe.locator('.pause-button')).toHaveClass(/paused/, { timeout: 30_000 });
+    await expect.poll(() => bound(() => transport.accepted()), { timeout: 30_000 }).toBe(true);
     await value.locator('.edit-button').dispatchEvent('click');
     const input = iframe.locator('.monaco-editor textarea').first();
     await input.focus();
@@ -404,6 +404,8 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         events,
         sockets: [...sockets.values()],
         originalSockets,
+        acceptedRun: transport.snapshot(),
+        bindingFailure,
         reloads,
         iframeReloads,
         nodeStates: await result.evaluate((node) => node.ownerDocument.defaultView.__haNodeStates),
@@ -424,10 +426,10 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
     let resumedAfterFrontend = false;
     const resume = async (replacedProxy) => {
       await expect
-        .poll(() => hasHaBrowserReadyTransport(sockets.values(), replacedProxy ? originalSockets : []), {
+        .poll(() => bound(() => transport.ready(sockets.values(), { replacedProxy })), {
           timeout: 60_000,
           message: replacedProxy
-            ? 'Original browser sockets must close and their retained sessions must finish replay before Resume'
+            ? 'The accepted run socket must close and its retained session must finish replay before Resume'
             : 'Retained API session must be ready before Resume',
         })
         .toBe(true);
@@ -435,20 +437,25 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       await expect(iframe.locator('.pause-button')).toHaveClass(/paused/);
       assert.equal(recordings.length, 0, 'the initial browser run must still be accepted and paused');
       resumeAttempted = true;
+      transport.click(sockets.values(), { replacedProxy });
       await iframe.locator('.pause-button button').click();
+      record({ direction: 'resume-click-completed' });
       await expect(iframe.locator('.pause-button.paused')).toHaveCount(0, { timeout: 30_000 });
       await expect.poll(() => recordings.length, { timeout: 90_000 }).toBe(1);
       await expect(result).toHaveClass(/success/);
+      transport.assertResumed();
     };
     return {
       capture,
-      async resumeAfterFrontendReplacement(before) {
+      async resumeAfterFrontendReplacement(before, { replacedProxy } = {}) {
         assert.equal(resumedAfterFrontend, false);
         assert.ok(Array.isArray(before), 'frontend replacement requires the original workload inventory');
         try {
           // An external gateway may keep the API socket unchanged when only
           // web pods are replaced. Never force a healthy observer to reconnect.
-          await resume(before.some((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy'));
+          await resume(
+            replacedProxy ?? before.some((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy'),
+          );
         } catch (error) {
           await capture('resume-failed').catch(() => {});
           throw error;
@@ -558,6 +565,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           savedByCandidate: true,
           newRun: true,
           outputs: true,
+          acceptedRun: transport.snapshot(),
           recordingOpened: true,
           recordingIds: ids,
           pausedAcrossFrontendReplacement: frontendReplacement,

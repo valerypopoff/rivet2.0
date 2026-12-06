@@ -2,6 +2,8 @@
 
 Implementation record, December 6, 2026. This review covers the release tooling at `15df6683d` and the working-tree changes on top of it. No cloud release, reset, spending or production policy change is part of this work.
 
+The later [holistic CI and release reliability plan](ci-release-reliability-plan.md) reassesses what this work still leaves unproved and defines the remaining lifecycle, probe and recovery changes. This document retains the original incident evidence and implementation record. Its two improvements do not establish completion of that broader plan.
+
 ## What has been verified
 
 - A disposable local Kind cluster using Helm 3.22.1 and kubectl 1.36.6 rejected the historical idle write specifically because the restored disruption budget's version was missing. The corrected path kept the original UID, selector and restored policy through Helm revision three. In the final local run the historical case took 3.9 seconds and the corrected case 4.6 seconds on an already running cluster. The cluster was removed. These times exclude cluster setup and do not establish hosted runner cost.

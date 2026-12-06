@@ -1523,6 +1523,10 @@ assert.deepEqual(
     'artifacts/kubernetes-ha-release-gate',
     'artifacts/ha-scheduling',
     'artifacts/ha-cluster-receipt.json',
+    'artifacts/ci-retained-lifecycle/results/ci-retained-lifecycle.json',
+    'artifacts/ci-retained-lifecycle/results/ci-retained-failure.json',
+    'artifacts/ci-retained-lifecycle/results/ci-retained-settlement.json',
+    'artifacts/ci-retained-lifecycle/actor.json',
   ],
   'Private kubeconfigs and broad artifact roots must never be uploaded.',
 );

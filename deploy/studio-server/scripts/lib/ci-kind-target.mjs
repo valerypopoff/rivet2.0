@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { parse } from 'yaml';
+
+/** Internal disposable-proof admission, never a production safety certificate. */
+export function assertCiKindConfig(contents, binding) {
+  assert.equal(binding.protocol, 1);
+  assert.equal(binding.cluster, 'rivet-managed-release');
+  assert.equal(binding.context, `kind-${binding.cluster}`);
+  assert.ok(binding.clusterUid && binding.namespace && binding.controlNamespace);
+  assert.match(binding.namespace, /^rivet-staging-ci-[a-f0-9]{12}$/);
+  assert.equal(binding.controlNamespace, `${binding.namespace}-owner`);
+  assert.equal(binding.nodeUids.length, 4);
+  assert.equal(new Set(binding.nodeUids).size, 4);
+  assert.ok(binding.nodeUids.every((uid) => typeof uid === 'string' && uid));
+  const config = parse(contents);
+  assert.equal(config['current-context'], binding.context);
+  for (const key of ['clusters', 'contexts', 'users']) assert.equal(config[key]?.length, 1);
+  assert.equal(config.contexts[0].name, binding.context);
+  assert.equal(config.contexts[0].context.cluster, config.clusters[0].name);
+  assert.equal(config.contexts[0].context.user, config.users[0].name);
+  const cluster = config.clusters[0].cluster;
+  assert.deepEqual(Object.keys(cluster).sort(), ['certificate-authority-data', 'server']);
+  assert.deepEqual(Object.keys(config.contexts[0].context).sort(), ['cluster', 'user']);
+  assert.equal(cluster.server, `https://${binding.cluster}-control-plane:6443`);
+  assert.ok(cluster['certificate-authority-data'] && !cluster['insecure-skip-tls-verify']);
+  assert.equal(binding.ca, cluster['certificate-authority-data']);
+  const user = config.users[0].user;
+  assert.deepEqual(Object.keys(user).sort(), ['client-certificate-data', 'client-key-data']);
+  assert.ok(user['client-certificate-data'] && user['client-key-data']);
+  return config;
+}
+
+export async function assertCiKindOwner(binding, get) {
+  assert.equal((await get('/api/v1/namespaces/kube-system'))?.metadata.uid, binding.clusterUid);
+  const nodes = await get('/api/v1/nodes');
+  assert.equal(nodes?.kind, 'NodeList');
+  assert.ok(!nodes.metadata?.continue);
+  assert.equal(nodes.items.length, 4);
+  assert.deepEqual(nodes.items.map((n) => n.metadata.uid).sort(), [...binding.nodeUids].sort());
+  assert.ok(nodes.items.every((n) => n.metadata.name.startsWith(`${binding.cluster}-`)));
+}

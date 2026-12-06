@@ -18,6 +18,7 @@ const { createGitHubActionsHandler } = createRequire(import.meta.url)(
 const requiredJobs = [
   'Create candidate release manifest',
   ...['proxy', 'web', 'api', 'executor'].map((service) => `Scan runtime image (${service})`),
+  'Build and scan the exact-source qualification actor / publish',
 ];
 
 function fixture(change = () => {}) {
