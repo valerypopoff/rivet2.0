@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
+import { assertDistinctHaBrowserRuns } from './ha-browser-compatibility.mjs';
 
 /** One browser fixture's accepted run. Capabilities never enter the public
  * state. A per-probe secret makes diagnostic session aliases unlinkable. */
@@ -70,7 +71,10 @@ export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox
         run.completedAt ??= now();
         run.outputs = message.data?.results;
       }
-      if (message.message === 'error') run.error = true;
+      if (message.message === 'error') {
+        run.error = true;
+        run.failedAt ??= now();
+      }
     },
     sent(socket, message) {
       if (!observingRun) return;
@@ -125,6 +129,10 @@ export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox
         !run.error
       );
     },
+    settled() {
+      // A decoder error or lost acknowledgement is not a terminal server event.
+      return !run || (run.sentRuns === 1 && (run.completedAt !== undefined || run.failedAt !== undefined));
+    },
     click(sockets, options) {
       assert.equal(run?.resumeClick, undefined, 'Cannot repeat an uncertain Resume click');
       assert.ok(this.ready(sockets, options), 'The accepted run session is not ready for Resume');
@@ -143,7 +151,7 @@ export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox
       assert.ok(run?.acceptedAt !== undefined && run.completedAt !== undefined && !run.error);
       assert.equal(run.sentRuns, 1, 'Exactly one dispatch must produce the observed terminal result');
       assert.deepEqual(run.outputs, expected, 'The actual run returned an unexpected snapshot');
-      if (previousRun) assert.notEqual(run.requestId, previousRun.requestId, 'A new run requires a distinct identity');
+      if (previousRun) assertDistinctHaBrowserRuns(previousRun, run);
       return snapshot();
     },
     nextRun() {

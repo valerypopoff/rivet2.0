@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { getStudioServerReleaseManifestDigest } from './studio-server-release-manifest.mjs';
 import { assertCiKubernetesToolchain } from './ci-kubernetes-toolchain.mjs';
+import { assertHaBrowserContinuity, assertDistinctHaBrowserRuns } from './ha-browser-compatibility.mjs';
 
 export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v1';
 export const CI_RETAINED_FIXTURE = Object.freeze({
@@ -20,11 +21,10 @@ export function assertCiRetainedRuntime(runtime) {
   return runtime;
 }
 
-export function assertCiBrowserExecution(browser) {
+export function assertCiBrowserExecution(browser, predecessorManifestDigest) {
   assert.equal(browser.passed, true);
   for (const flag of ['savedByCandidate', 'outputs', 'newRun']) assert.equal(browser[flag], true);
-  assert.equal(browser.reloads, 0);
-  assert.equal(browser.iframeReloads, 0);
+  assertHaBrowserContinuity(browser, predecessorManifestDigest);
   assertCiRetainedRuntime(browser.runtime);
   const first = browser.acceptedRun,
     next = browser.postSaveRun;
@@ -41,7 +41,7 @@ export function assertCiBrowserExecution(browser) {
   assert.equal(first.sentResumes, 1);
   assert.ok(Number.isFinite(first.resumeClick?.at) && Number.isFinite(first.resumedAt));
   assert.ok(first.resumedAt >= first.resumeClick.at && first.completedAt >= first.resumedAt);
-  assert.notEqual(first.requestId, next.requestId);
+  assertDistinctHaBrowserRuns(first, next);
   assert.equal(browser.recordingIds.length, 2);
   assert.ok(browser.recordingIds.every((id) => typeof id === 'string' && id));
   assert.equal(new Set(browser.recordingIds).size, 2);
@@ -132,6 +132,7 @@ export function assertCiRetainedScenario(r, candidate) {
   // Existing publications retain their original v1 contract. New producers
   // unconditionally execute and emit the stronger second-run proof; checking
   // it must not make observation/closure of an older publication impossible.
-  if (r.browser.postSaveRun !== undefined) assertCiBrowserExecution(r.browser);
+  if (r.browser.postSaveRun !== undefined || r.browser.compatibility !== undefined)
+    assertCiBrowserExecution(r.browser, r.predecessorManifestDigest);
   return r;
 }

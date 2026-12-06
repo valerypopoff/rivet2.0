@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createDeadline } from './qualification-capacity-wait.mjs';
 import { preparationExec, releaseArtifactReader } from './prepare-qualification-packet.mjs';
+import { assertToolingCompatibleSource } from '../../deploy/studio-server/scripts/lib/release-tooling.mjs';
 import {
   focusedInputBinding,
   assertFocusedBrowserPrerequisite,
@@ -47,8 +48,17 @@ export async function readRetainedApplication(io, id) {
 
 /** Read-only admission. A protocol-zero diagnostic never substitutes for the
  * later exact-source published actor proof, protected staging or approval. */
-export async function verifyRetainedPrerequisite(io, id, input, env) {
+export async function verifyRetainedPrerequisite(
+  io,
+  id,
+  input,
+  env,
+  { verifySource = assertToolingCompatibleSource } = {},
+) {
   assert.match(id, /^[1-9][0-9]*$/);
+  // A historical image pair can answer a diagnostic question without being
+  // eligible for publication under the current source/verification contracts.
+  verifySource(process.cwd(), input.manifest.source.sha, env.GITHUB_SHA);
   const run = await io.get(`actions/runs/${id}`);
   assertRun(run, id, workflow);
   assert.equal(run.event, 'workflow_dispatch');
@@ -106,7 +116,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           JSON.parse(await fs.readFile(name, { encoding: 'utf8', signal: deadline.signal })),
         ),
       );
-      const receipt = await deadline.run(() => verifyRetainedPrerequisite(io, id, { manifest, previous }, process.env));
+      const receipt = await deadline.run(() =>
+        verifyRetainedPrerequisite(io, id, { manifest, previous }, process.env, {
+          verifySource: (root, application, tooling) =>
+            assertToolingCompatibleSource(root, application, tooling, preparationExec(deadline)),
+        }),
+      );
       console.log(JSON.stringify(receipt)); // Fixed identities/digests only, no capability, approval or request data.
     }
   } finally {

@@ -8,6 +8,7 @@ import { assertExecutionPoolEvidence } from './execution-pool-evidence.mjs';
 import { assertQualificationPlan } from './release-qualification-policy.mjs';
 import { assertContinuityUpgrade, assertRequestContinuityEvidence } from './request-continuity.mjs';
 import { assertSchemaCompatibilityEvidence } from './schema-compatibility-probe.mjs';
+import { assertHaBrowserContinuity } from './ha-browser-compatibility.mjs';
 import {
   overlapQualificationProfile,
   overlapProfileDigest,
@@ -307,26 +308,32 @@ export function selectHaBrowserContract(candidate, previous) {
     return structuredClone(assertBrowserContract(prior.browserContract));
   return { protocol: HA_BROWSER_CONTRACT, baseline: { sourceSha: candidate.source.sha, image: candidate.images.web } };
 }
-const browserWorkflowPassed = (value) =>
-  value?.passed === true &&
-  value.reloads === 0 &&
-  value.iframeReloads === 0 &&
-  [
-    'lazyScreen',
-    'pinnedEditor',
-    'oldWebPodsRemoved',
-    'unsavedEdit',
-    'savedByCandidate',
-    'newRun',
-    'outputs',
-    'recordingOpened',
-  ].every((k) => value[k] === true) &&
-  /^[a-f0-9]{64}$/.test(value.originalBuild ?? '') &&
-  /^[a-f0-9]{64}$/.test(value.candidateBuild ?? '') &&
-  Array.isArray(value.recordingIds) &&
-  value.recordingIds.length === 2 &&
-  value.recordingIds.every((id) => typeof id === 'string' && id.length > 0) &&
-  new Set(value.recordingIds).size === 2;
+const browserWorkflowPassed = (value, predecessorManifestDigest) => {
+  try {
+    assertHaBrowserContinuity(value, predecessorManifestDigest);
+  } catch {
+    return false;
+  }
+  return (
+    value?.passed === true &&
+    [
+      'lazyScreen',
+      'pinnedEditor',
+      'oldWebPodsRemoved',
+      'unsavedEdit',
+      'savedByCandidate',
+      'newRun',
+      'outputs',
+      'recordingOpened',
+    ].every((k) => value[k] === true) &&
+    /^[a-f0-9]{64}$/.test(value.originalBuild ?? '') &&
+    /^[a-f0-9]{64}$/.test(value.candidateBuild ?? '') &&
+    Array.isArray(value.recordingIds) &&
+    value.recordingIds.length === 2 &&
+    value.recordingIds.every((id) => typeof id === 'string' && id.length > 0) &&
+    new Set(value.recordingIds).size === 2
+  );
+};
 const stable = (value) =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(
@@ -366,7 +373,7 @@ export function createHaReleaseEvidence(report, release, mode) {
   };
   const work = report?.workloads;
   if (
-    !browserWorkflowPassed(work?.browser) ||
+    !browserWorkflowPassed(work?.browser, release.lineage?.predecessor?.manifestDigest) ||
     !browserWorkflowPassed(work?.oldestBrowser) ||
     !equal(work.oldestBrowser.image, report.browserContract?.baseline?.image)
   )

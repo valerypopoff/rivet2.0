@@ -28,8 +28,8 @@ export function completedRecordings(page, workflowId, expected, facts = {}) {
 /** Read the actual editor artifacts, not just the browser's POST acknowledgement.
  * The caller supplies the production recording decoder and its original wait. */
 export async function verifyBrowserRecordings(gate, baseUrl, recordings, expectedOutputs, decode, wait) {
-  assert.equal(recordings.length, 2);
-  assert.equal(expectedOutputs.length, 2);
+  assert.ok(recordings.length === 1 || recordings.length === 2);
+  assert.equal(expectedOutputs.length, recordings.length);
   const workflowId = recordings[0].body.projectId;
   assert.ok(typeof workflowId === 'string' && workflowId);
   const expected = new Map();
@@ -45,7 +45,7 @@ export async function verifyBrowserRecordings(gate, baseUrl, recordings, expecte
     assert.ok(correlation && recording.result.recordingId && !expected.has(correlation));
     expected.set(correlation, recording.result.recordingId);
   }
-  assert.equal(new Set(expected.values()).size, 2);
+  assert.equal(new Set(expected.values()).size, recordings.length);
   await wait('complete stored browser recordings', async (remaining) => {
     const options = () => ({ timeoutMs: Math.min(30000, remaining()) });
     const page = await gate.requestWorkflow(

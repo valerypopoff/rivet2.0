@@ -1,6 +1,141 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertHaBrowserOwners, checkHaBrowserAction } from './lib/ha-browser-actions.mjs';
+import { assertHaBrowserOwners, checkHaBrowserAction, bindHaBrowserDeadline } from './lib/ha-browser-actions.mjs';
+import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
+import {
+  needsLegacyHaBrowserReload,
+  assertHaBrowserContinuity,
+  LEGACY_IDLE_OWNER_MANIFEST,
+} from './lib/ha-browser-compatibility.mjs';
+import { assertCiBrowserExecution } from './lib/ci-retained-validation.mjs';
+import { focusedBrowserFixture, legacyReloadBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
+
+test('only the approved predecessor can reload once after its original run, stored recording and edit settle', () => {
+  const web = 'sha256:' + 'a'.repeat(64),
+    replacement = 'sha256:' + 'b'.repeat(64);
+  assert.equal(needsLegacyHaBrowserReload(LEGACY_IDLE_OWNER_MANIFEST, web, replacement), true);
+  for (const args of [
+    [undefined, web, replacement],
+    [replacement, web, replacement],
+    [LEGACY_IDLE_OWNER_MANIFEST, web, web],
+    [LEGACY_IDLE_OWNER_MANIFEST, web, replacement, 'pinned-oldest-build'],
+    [LEGACY_IDLE_OWNER_MANIFEST, web, undefined],
+  ])
+    assert.equal(needsLegacyHaBrowserReload(...args), false);
+  const { records } = focusedBrowserFixture();
+  assertHaBrowserContinuity(records.result.result.browser, LEGACY_IDLE_OWNER_MANIFEST);
+  const browser = legacyReloadBrowserFixture(records.result.result.browser);
+  assertHaBrowserContinuity(browser, LEGACY_IDLE_OWNER_MANIFEST);
+  assertCiBrowserExecution(browser, LEGACY_IDLE_OWNER_MANIFEST);
+  assert.throws(() => assertHaBrowserContinuity(browser));
+  assert.throws(() => assertHaBrowserContinuity(browser, replacement));
+  for (const corrupt of [
+    (b) => {
+      delete b.compatibility;
+    },
+    (b) => {
+      b.compatibility.policy = 'caller-bypass';
+    },
+    (b) => {
+      b.compatibility.predecessorManifestDigest = replacement;
+    },
+    (b) => {
+      b.compatibility.beforeReloads = 1;
+    },
+    (b) => {
+      b.compatibility.beforeIframeReloads = 1;
+    },
+    (b) => {
+      b.reloads = 2;
+    },
+    (b) => {
+      b.iframeReloads = 0;
+    },
+    (b) => {
+      b.compatibility.recordingVerifiedAt = 8;
+    },
+    (b) => {
+      b.compatibility.savedAt = 8;
+    },
+    (b) => {
+      delete b.compatibility.recordingVerifiedAt;
+    },
+    (b) => {
+      b.compatibility.originalRecordingId = 'unread-recording';
+    },
+    (b) => {
+      b.compatibility.refreshedBuild = b.originalBuild;
+    },
+    (b) => {
+      b.candidateBuild = 'c'.repeat(64);
+    },
+    (b) => {
+      b.acceptedRun.sentRuns = 2;
+    },
+    (b) => {
+      b.acceptedRun.sentResumes = 0;
+    },
+    (b) => {
+      b.postSaveRun.requestId = b.acceptedRun.requestId;
+      b.postSaveRun.session = b.acceptedRun.session;
+    },
+    (b) => {
+      b.compatibility.readyAt = 12;
+    },
+    (b) => {
+      b.recordingIds.pop();
+    },
+  ]) {
+    const invalid = structuredClone(browser);
+    corrupt(invalid);
+    assert.throws(() => assertCiBrowserExecution(invalid, LEGACY_IDLE_OWNER_MANIFEST));
+  }
+});
+
+test('the original browser deadline prevents new actions, closes uncertain pending actions, and awaits closure', async () => {
+  const expired = AbortSignal.abort(Error('original work cutoff'));
+  await assert.rejects(
+    withManagedGateSignal(expired, () =>
+      checkHaBrowserAction({}, 'start-post-save-run', () => assert.fail('Expired work must not dispatch')),
+    ),
+    /original work cutoff/,
+  );
+  const controller = new AbortController();
+  let closed = 0,
+    sent = 0,
+    finish;
+  const detach = bindHaBrowserDeadline(
+    {
+      close: async () => {
+        closed++;
+        finish();
+      },
+    },
+    controller.signal,
+  );
+  const pending = withManagedGateSignal(controller.signal, () =>
+    checkHaBrowserAction({}, 'start-post-save-run', () => {
+      sent++;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    }),
+  );
+  controller.abort(Error('original work cutoff'));
+  await assert.rejects(pending, /original work cutoff/);
+  await detach();
+  assert.equal(sent, 1, 'An uncertain action cannot be replayed');
+  assert.equal(closed, 1);
+  const unconfirmed = bindHaBrowserDeadline(
+    {
+      close: async () => {
+        throw Error('close unconfirmed');
+      },
+    },
+    expired,
+  );
+  await assert.rejects(unconfirmed(), /close unconfirmed/);
+});
 
 test('an uncertain browser action is diagnosed once without replay or replacing its original error', async () => {
   let attempts = 0,

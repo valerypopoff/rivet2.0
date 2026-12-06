@@ -38,6 +38,13 @@ function fixture() {
     run,
     jobs,
     archive,
+    source: {
+      verifySource(root, application, tooling) {
+        assert.equal(root, process.cwd());
+        assert.equal(application, input.manifest.source.sha);
+        assert.equal(tooling, env.GITHUB_SHA);
+      },
+    },
     io: {
       async get(resource) {
         assert.ok(resource === 'actions/runs/456' || resource === 'actions/runs/456/attempts/1/jobs?per_page=100');
@@ -57,7 +64,25 @@ function fixture() {
 
 test('manual admission verifies the trusted producer, exact attempt, source, purpose and owned settlement before granting a prerequisite', async () => {
   const valid = fixture();
-  assert.equal((await verifyRetainedPrerequisite(valid.io, '456', valid.input, valid.env)).releaseEligible, false);
+  assert.equal(
+    (await verifyRetainedPrerequisite(valid.io, '456', valid.input, valid.env, valid.source)).releaseEligible,
+    false,
+  );
+  const incompatible = Error('Existing application verification requires a fresh build');
+  await assert.rejects(
+    verifyRetainedPrerequisite(
+      { get: () => assert.fail('Reject before downloading more evidence') },
+      '456',
+      valid.input,
+      valid.env,
+      {
+        verifySource: () => {
+          throw incompatible;
+        },
+      },
+    ),
+    (error) => error === incompatible,
+  );
   for (const change of [
     (f) => {
       f.run.repository.full_name = 'foreign/rivet';
@@ -89,9 +114,9 @@ test('manual admission verifies the trusted producer, exact attempt, source, pur
   ]) {
     const invalid = fixture();
     change(invalid);
-    await assert.rejects(verifyRetainedPrerequisite(invalid.io, '456', invalid.input, invalid.env));
+    await assert.rejects(verifyRetainedPrerequisite(invalid.io, '456', invalid.input, invalid.env, invalid.source));
   }
-  await assert.rejects(verifyRetainedPrerequisite(valid.io, '', valid.input, valid.env));
+  await assert.rejects(verifyRetainedPrerequisite(valid.io, '', valid.input, valid.env, valid.source));
 });
 
 test('frozen application selection rejects wrong attempt and provenance before using a downloaded manifest', async () => {

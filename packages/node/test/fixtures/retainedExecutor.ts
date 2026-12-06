@@ -17,7 +17,8 @@ export async function retainedExecutor() {
   const owners = new Map<string, ReturnType<typeof owner>>();
   function owner(name: string) {
     const sessions = new DebuggerSessions();
-    let accepting = true;
+    let accepting = true,
+      reachable = true;
     const server = new WebSocketServer({
       noServer: true,
       handleProtocols: (_protocols, req) => sessions.selectProtocol(req),
@@ -68,12 +69,18 @@ export async function retainedExecutor() {
       sessions,
       server,
       accepting: () => accepting,
+      reachable: () => reachable,
       retire() {
         accepting = false;
         sessions.beginRetirement();
       },
       disconnect() {
         for (const socket of server.clients) socket.close(1012, 'controlled transport replacement');
+      },
+      removeAfterSettlement() {
+        if (active.size) throw Error('The fixture must settle accepted work before removing its owner');
+        reachable = false;
+        for (const socket of server.clients) socket.close(1012, 'settled owner removed');
       },
     };
     owners.set(name, result);
@@ -84,7 +91,7 @@ export async function retainedExecutor() {
   http.on('upgrade', (request, socket, head) => {
     const name = new URL(request.url!, 'http://localhost').pathname.split('/').at(-1)!;
     const target = owners.get(name);
-    if (!target?.sessions.canAccept(request, target.accepting())) {
+    if (!target?.reachable() || !target.sessions.canAccept(request, target.accepting())) {
       socket.destroy();
       return;
     }

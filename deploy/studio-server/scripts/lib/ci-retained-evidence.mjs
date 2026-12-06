@@ -55,7 +55,7 @@ export function assertFocusedBrowserPrerequisite({ result, settlement, cleanup }
   assert.equal(cleanup.ids.length, 4);
   assert.equal(new Set(cleanup.ids).size, 4);
   assert.ok(cleanup.ids.every((id) => /^[a-f0-9]{64}$/.test(id)));
-  assertCiBrowserExecution(result.result.browser);
+  assertCiBrowserExecution(result.result.browser, expected.predecessorManifestDigest);
   assert.ok(result.result.executionOwners?.originalPodUid && result.result.executionOwners.nextPodUid);
   assert.ok(
     result.result.handoff?.responseEnded &&

@@ -5,10 +5,17 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { createHaBrowserRunObserver } from './ha-browser-transport.mjs';
-import { checkHaBrowserAction, assertHaBrowserOwners } from './ha-browser-actions.mjs';
+import { checkHaBrowserAction, assertHaBrowserOwners, bindHaBrowserDeadline } from './ha-browser-actions.mjs';
 import { verifyBrowserRecordings } from '../qualification/fixture-recordings.mjs';
 import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 import { managedGateSignal } from './managed-gate-command.mjs';
+import { getStudioServerReleaseManifestDigest } from './studio-server-release-manifest.mjs';
+import {
+  needsLegacyHaBrowserReload,
+  assertHaBrowserContinuity,
+  LEGACY_IDLE_OWNER_MANIFEST,
+  LEGACY_IDLE_OWNER_POLICY,
+} from './ha-browser-compatibility.mjs';
 
 /** Direct probes share the prepared CI browser with the Playwright runner. */
 export async function launchHaBrowser(chromium, env = process.env) {
@@ -80,6 +87,22 @@ export async function saveHaBrowserProject(page, projectName, expect) {
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
   }
+}
+
+/** One deliberate reload after the old run, durable recording and edit save
+ * have been verified. Reopen through the normal UI, never a hidden Run API. */
+export async function reloadSavedHaBrowserProject(page, projectName, expect, folder) {
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+  await ensureHaBrowserActionsVisible(page);
+  const refreshedBuild = await page.locator('meta[name="rivet-web-build"]').getAttribute('content', { timeout: 30000 });
+  assert.match(refreshedBuild ?? '', /^[a-f0-9]{64}$/);
+  const iframe = page.frameLocator('iframe');
+  await iframe
+    .locator(`meta[name="rivet-web-build"][content="${refreshedBuild}"]`)
+    .waitFor({ state: 'attached', timeout: 30000 });
+  await revealHaFixtureFolder(page, folder, expect);
+  await page.locator('.project-row').filter({ hasText: projectName }).dblclick();
+  return refreshedBuild;
 }
 
 /** Backend-only proofs must not claim web-pod replacement (or accept an
@@ -194,10 +217,15 @@ export async function publishHaBrowserBaseline(gate, image) {
 /** Actual production dashboard retained across the same release operation as
  * the execution probes. Only disposable fixture browsers are controlled. */
 export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label = 'predecessor', template } = {}) {
+  const workSignal = managedGateSignal();
+  workSignal?.throwIfAborted();
+  const previous = gate.config.previousManifest;
+  const predecessorManifestDigest = previous && getStudioServerReleaseManifestDigest(previous);
   const require = createRequire(path.join(rootDir, 'packages/studio-server-web/package.json'));
   const { chromium, expect } = require('@playwright/test');
   const { ExecutorReliableInbox, ExecutionRecorder } = require('@valerypopoff/rivet2-core');
   const browser = await launchHaBrowser(chromium);
+  const settleDeadline = bindHaBrowserDeadline(browser, workSignal);
   const runtime = {
     node: process.version,
     playwright: require('@playwright/test/package.json').version,
@@ -302,7 +330,9 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
   const close = async () => {
     const failures = [];
     try {
-      await cleanupPausedRun();
+      if (!workSignal?.aborted) await cleanupPausedRun();
+      assert.equal(bindingFailure, false, 'A possibly unbound Run cannot establish settlement');
+      await expect.poll(() => transport.settled(), { timeout: 60000 }).toBe(true);
     } catch (error) {
       failures.push(error);
       await gate.artifact(`ha-browser-${label}-cleanup.json`, JSON.stringify({ error: String(error) })).catch(() => {});
@@ -310,6 +340,11 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       transport.clear();
       try {
         await browser.close();
+      } catch (error) {
+        failures.push(error);
+      }
+      try {
+        await settleDeadline();
       } catch (error) {
         failures.push(error);
       }
@@ -391,7 +426,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
     const originalBuild = await page.locator('meta[name="rivet-web-build"]').getAttribute('content');
     assert.match(originalBuild ?? '', /^[a-f0-9]{64}$/);
     if (build) assert.equal(originalBuild, build, 'the oldest UI must not silently resolve to the current build');
-    const token = randomUUID();
+    let token = randomUUID();
     await page.evaluate((token) => {
       window.__haBrowserContinuity = token;
     }, token);
@@ -404,7 +439,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       iframeReloads = 0;
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame()) reloads++;
-      else if (frame.parentFrame() === page.mainFrame()) iframeReloads++;
+      else if (frame.parentFrame() === page.mainFrame() && frame.url() !== 'about:blank') iframeReloads++;
     });
     await revealHaFixtureFolder(page, gate.fixtureFolder, expect);
     await page.locator('.project-row').filter({ hasText: marker }).dblclick();
@@ -502,6 +537,26 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         assert.equal(resumedAfterFrontend, true, 'The original accepted run must survive the transition');
         const originalOutputs = { result: { type: 'string', value: marker }, cost: { type: 'number', value: 0 } };
         const editedOutputs = { result: { type: 'string', value: edited }, cost: { type: 'number', value: 0 } };
+        let recordingDeadline;
+        const readRecordings = (outputs) => {
+          recordingDeadline ??= Date.now() + 90000;
+          const timeoutMs = recordingDeadline - Date.now();
+          assert.ok(timeoutMs > 0, 'The original recording read-back budget expired');
+          return verifyBrowserRecordings(
+            gate,
+            baseUrl,
+            recordings,
+            outputs,
+            (serialized) => ExecutionRecorder.deserializeFromString(serialized).events,
+            (label, check) =>
+              pollStagingReadiness(check, {
+                timeoutMs,
+                intervalMs: 500,
+                timeoutMessage: label,
+                signal: workSignal,
+              }),
+          );
+        };
         await checkHaBrowserAction(page, 'verify-retained-result', async () => {
           await capture('after-upgrade');
           await expect(result).toHaveClass(/success/, { timeout: 90000 });
@@ -514,6 +569,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           await expect(iframe.locator('.monaco-editor .view-lines').first()).toContainText(edited);
           await iframe.locator('.monaco-editor textarea').first().press('Escape');
         });
+        let savedAt;
         await checkHaBrowserAction(page, 'save-retained-project', async () => {
           await saveHaBrowserProject(page, marker, expect);
           await expect(dirtyProject).toHaveCount(0, { timeout: 30000 });
@@ -522,8 +578,47 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
             body: JSON.stringify({ relativePath, version: 'live' }),
           });
           assert.ok(saved.includes(edited), 'The actual edit must be persisted by the candidate API');
+          savedAt = Date.now();
           record({ direction: 'saved-edit-read-back' });
         });
+        let compatibility;
+        if (
+          needsLegacyHaBrowserReload(
+            predecessorManifestDigest,
+            previous?.images.web.digest,
+            gate.currentManifest?.images.web.digest,
+            build,
+          )
+        ) {
+          await checkHaBrowserAction(page, 'reload-saved-legacy-project', async () => {
+            assert.equal(await page.evaluate(() => window.__haBrowserContinuity), token);
+            assert.equal(reloads, 0);
+            assert.equal(iframeReloads, 0);
+            const [originalRecordingId] = await readRecordings([originalOutputs]);
+            compatibility = {
+              policy: LEGACY_IDLE_OWNER_POLICY,
+              predecessorManifestDigest: LEGACY_IDLE_OWNER_MANIFEST,
+              beforeReloads: reloads,
+              beforeIframeReloads: iframeReloads,
+              originalRecordingId,
+              recordingVerifiedAt: Date.now(),
+              savedAt,
+              reloadedAt: Date.now(),
+            };
+            compatibility.refreshedBuild = await reloadSavedHaBrowserProject(page, marker, expect, gate.fixtureFolder);
+            assert.notEqual(compatibility.refreshedBuild, originalBuild, 'Reload must obtain the fixed new client');
+            await expect(value).toBeVisible();
+            await value.locator('.edit-button').dispatchEvent('click');
+            await expect(iframe.locator('.monaco-editor .view-lines').first()).toContainText(edited);
+            await iframe.locator('.monaco-editor textarea').first().press('Escape');
+            compatibility.readyAt = Date.now();
+            token = randomUUID();
+            await page.evaluate((token) => {
+              window.__haBrowserContinuity = token;
+            }, token);
+            record({ direction: 'approved-legacy-save-reload' });
+          });
+        }
         const acceptedRun = transport.nextRun();
         await checkHaBrowserAction(page, 'start-post-save-run', () =>
           iframe.locator('.run-button button').first().click(),
@@ -537,25 +632,10 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           await expect.poll(() => recordings.length, { timeout: 90000 }).toBe(2);
           await expect(result).toHaveClass(/success/);
         });
-        const ids = await verifyBrowserRecordings(
-          gate,
-          baseUrl,
-          recordings,
-          [originalOutputs, editedOutputs],
-          (serialized) => ExecutionRecorder.deserializeFromString(serialized).events,
-          (label, check) =>
-            pollStagingReadiness(check, {
-              timeoutMs: 90000,
-              intervalMs: 500,
-              timeoutMessage: label,
-              signal: managedGateSignal(),
-            }),
-        );
+        const ids = await readRecordings([originalOutputs, editedOutputs]);
         assert.equal(await page.evaluate(() => window.__haBrowserContinuity), token);
-        assert.equal(reloads, 0, 'The retained dashboard must not reload');
-        assert.equal(iframeReloads, 0, 'The retained editor must not reload');
         assert.deepEqual(errors, []);
-        return {
+        const proof = {
           runtime,
           passed: true,
           originalBuild,
@@ -567,7 +647,10 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           recordingIds: ids,
           acceptedRun,
           postSaveRun,
+          ...(compatibility ? { compatibility } : {}),
         };
+        assertHaBrowserContinuity(proof, predecessorManifestDigest);
+        return proof;
       })().catch(async (error) => {
         const observed = transport.snapshot();
         if (error && typeof error === 'object' && Object.isExtensible(error))
@@ -635,8 +718,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
         await page.getByRole('dialog', { name: 'Run statistics', exact: true }).waitFor({ timeout: 90_000 });
         assert.equal(await page.evaluate(() => window.__haBrowserContinuity), token);
-        assert.equal(reloads, 0, 'upgrades must not reload the open dashboard');
-        assert.equal(iframeReloads, 0, 'upgrades must not reload the retained editor');
+        assertHaBrowserContinuity({ ...execution, reloads, iframeReloads }, predecessorManifestDigest);
         const pinned = await context.newPage();
         await pinned.goto(`${baseUrl}/?editor&webBuild=${originalBuild}`, { waitUntil: 'domcontentloaded' });
         assert.equal(await pinned.locator('meta[name="rivet-web-build"]').getAttribute('content'), originalBuild);
@@ -646,6 +728,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         await ensureHaBrowserActionsVisible(fresh);
         const candidateBuild = await fresh.locator('meta[name="rivet-web-build"]').getAttribute('content');
         assert.match(candidateBuild ?? '', /^[a-f0-9]{64}$/);
+        if (execution.compatibility) assert.equal(candidateBuild, execution.compatibility.refreshedBuild);
         const pods = JSON.parse(
           (
             await gate.kubectl(
@@ -687,6 +770,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           recordingOpened: true,
           recordingIds: ids,
           pausedAcrossFrontendReplacement: frontendReplacement,
+          ...(execution.compatibility ? { compatibility: execution.compatibility } : {}),
         };
       },
       close,

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { createHaBrowserRunObserver } from './lib/ha-browser-transport.mjs';
+import { assertDistinctHaBrowserRuns } from './lib/ha-browser-compatibility.mjs';
 
 const compiled = await build({
   entryPoints: [fileURLToPath(new URL('../../../packages/core/src/model/ExecutorSessionProtocol.ts', import.meta.url))],
@@ -42,36 +43,57 @@ function fixture(protocol = 2) {
 }
 
 for (const protocol of [1, 2]) {
-  test(`protocol ${protocol} distinguishes the accepted snapshot from a distinct post-save run`, () => {
+  test(`protocol ${protocol} requires a real terminal acknowledgement before cancellation can claim settlement`, () => {
     const f = fixture(protocol);
-    f.original.owner = 'original-owner';
-    f.observer.click([f.original]);
-    f.observer.sent(f.original, { type: 'resume', data: { requestId: 'run-1' } });
-    f.receive(f.original, 'resume');
-    const original = { result: { type: 'string', value: 'original' } };
-    const edited = { result: { type: 'string', value: 'edited' } };
-    f.receive(f.original, 'done', 'run-1', { results: original });
-    f.observer.assertResumed();
-    f.observer.assertOutput(original);
-    assert.throws(() => f.observer.assertOutput(edited), /unexpected snapshot/);
-    const accepted = f.observer.nextRun();
-    const next = f.observer.open();
-    next.owner = 'replacement-owner';
-    f.handshake(next, 'b'.repeat(43));
-    assert.throws(() => f.observer.sent(next, { type: 'run', data: { requestId: 'run-2' } }), /assert/);
-    f.ready(next);
-    f.observer.sent(next, { type: 'run', data: { requestId: 'run-2' } });
-    f.receive(next, 'start', 'run-2');
-    assert.throws(() => f.observer.assertOutput(edited));
-    f.receive(next, 'done', 'run-2', { results: edited });
-    const postSave = f.observer.assertOutput(edited);
-    assert.equal(accepted.owner, 'original-owner');
-    assert.equal(postSave.owner, 'replacement-owner');
-    assert.notEqual(accepted.requestId, postSave.requestId);
-    f.observer.sent(next, { type: 'run', data: { requestId: 'run-2' } });
-    assert.throws(() => f.observer.assertOutput(edited), /Exactly one dispatch/);
-    assert.throws(() => f.observer.nextRun());
+    f.observer.close(f.original);
+    assert.equal(f.observer.settled(), false, 'Transport closure does not settle accepted work');
+    const resumed = f.observer.open();
+    f.handshake(resumed, 'a'.repeat(43), true, protocol);
+    f.ready(resumed, protocol);
+    f.receive(resumed, 'error', 'unrelated');
+    assert.equal(f.observer.settled(), false);
+    f.receive(resumed, 'error');
+    assert.equal(f.observer.settled(), true);
+    assert.throws(() => f.observer.assertOutput({}), 'A settled failure cannot qualify a successful run');
   });
+  for (const requestId of ['run-2', 'run-1']) {
+    test(`protocol ${protocol} distinguishes the accepted snapshot from a post-save session/request ${requestId}`, () => {
+      const f = fixture(protocol);
+      assert.equal(f.observer.settled(), false);
+      f.original.owner = 'original-owner';
+      f.observer.click([f.original]);
+      f.observer.sent(f.original, { type: 'resume', data: { requestId: 'run-1' } });
+      f.receive(f.original, 'resume');
+      const original = { result: { type: 'string', value: 'original' } };
+      const edited = { result: { type: 'string', value: 'edited' } };
+      f.receive(f.original, 'done', 'run-1', { results: original });
+      assert.equal(f.observer.settled(), true);
+      f.observer.assertResumed();
+      f.observer.assertOutput(original);
+      assert.throws(() => f.observer.assertOutput(edited), /unexpected snapshot/);
+      const accepted = f.observer.nextRun();
+      assert.equal(f.observer.settled(), true);
+      const next = f.observer.open();
+      next.owner = 'replacement-owner';
+      f.handshake(next, 'b'.repeat(43));
+      assert.throws(() => f.observer.sent(next, { type: 'run', data: { requestId } }), /assert/);
+      f.ready(next);
+      f.observer.sent(next, { type: 'run', data: { requestId } });
+      f.receive(next, 'start', requestId);
+      assert.equal(f.observer.settled(), false);
+      assert.throws(() => f.observer.assertOutput(edited));
+      f.receive(next, 'done', requestId, { results: edited });
+      const postSave = f.observer.assertOutput(edited);
+      assert.equal(accepted.owner, 'original-owner');
+      assert.equal(postSave.owner, 'replacement-owner');
+      assertDistinctHaBrowserRuns(accepted, postSave);
+      assert.notEqual(accepted.session, postSave.session);
+      f.observer.sent(next, { type: 'run', data: { requestId } });
+      assert.equal(f.observer.settled(), false, 'A duplicate uncertain send prevents settlement');
+      assert.throws(() => f.observer.assertOutput(edited), /Exactly one dispatch/);
+      assert.throws(() => f.observer.nextRun());
+    });
+  }
 }
 
 test('an interrupted reliable transfer resumes on the same session without another control or run', () => {

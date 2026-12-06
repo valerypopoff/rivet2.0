@@ -1675,12 +1675,34 @@ protocol-zero result cannot qualify a release. The original accepted browser
 run must return its original snapshot, and a distinct post-save run must return
 the edited snapshot. Both stored recordings are read back within a bounded wait.
 
+The approved December 6 legacy-client exception is owned by
+`deploy/studio-server/scripts/lib/ha-browser-compatibility.mjs`. Only predecessor
+`sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`
+may receive one normal reload after the original accepted run/output, complete
+stored recording and saved edit are verified. It requires an actually changed
+web image, a different refreshed client build, reopening the saved project and
+one distinct post-save Server run. Evidence binds that ordered transition to
+the independently verified predecessor at each consumer; extra reloads and
+missing original evidence fail. The first and final recording reads share one
+90-second read-back budget inside the original work deadline. Pinned oldest
+clients and unchanged-image adoption keep the zero-reload contract. Source
+compatibility still requires a fresh normal application build, and the fixed
+client must separately pass automatic reconnection without reload. Full
+playback/statistics/assets, idle/recovery, staging and protected production
+preflight gates are unchanged.
+Request IDs are scoped to the observed executor session: a normal reload may
+restart the counter but must establish a different session. Both explicit sends,
+terminal values and distinct durable recordings remain required.
+
 Supply that successful run as `browser_diagnostic_run_id` to the full manual
 pilot or standalone publisher. `scripts/ci/verify-retained-prerequisite.mjs`
 checks producer repository/workflow, same tooling SHA, run/attempt, successful
 source and targeted jobs, application/predecessor/fixture binding, artifact
 SHA-256, settlement and exact owned cluster removal. It reads only named public
 receipts from one bounded archive; it cannot accept a local JSON as authority.
+Full admission also runs the existing tooling/application source-compatibility
+check first. A historical diagnostic may pass while that old application build
+still requires a fresh normal build before publication; these are different gates.
 The standalone publisher freezes those admitted application inputs before actor
 compilation. The normal application build retains its existing source, editor,
 scan and published-actor qualification DAG without an additional full rehearsal.

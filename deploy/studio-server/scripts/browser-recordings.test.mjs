@@ -105,6 +105,7 @@ test('actual gate HTTP parsing and production recording decoding preserve both s
     return recorder.serialize();
   });
   let artifactReads = 0;
+  let visibleRecordings = recordings;
   const server = createServer((req, res) => {
     assert.equal(req.method, 'GET');
     assert.equal(req.headers.authorization, 'Bearer fixture-key');
@@ -113,9 +114,9 @@ test('actual gate HTTP parsing and production recording decoding preserve both s
       res.end(
         JSON.stringify({
           workflowId: 'project',
-          totalRuns: 2,
+          totalRuns: visibleRecordings.length,
           hasMore: false,
-          runs: recordings.map((r) => ({
+          runs: visibleRecordings.map((r) => ({
             workflowId: 'project',
             status: 'succeeded',
             id: r.result.recordingId,
@@ -143,6 +144,20 @@ test('actual gate HTTP parsing and production recording decoding preserve both s
   const base = `http://127.0.0.1:${server.address().port}`;
   const gate = new CiRetainedKindGate({ baseUrl: base }, 'unused-kubectl', 'unused-helm');
   gate.secrets = { rivetKey: 'fixture-key' };
+  visibleRecordings = recordings.slice(0, 1);
+  assert.deepEqual(
+    await verifyBrowserRecordings(
+      gate,
+      base,
+      visibleRecordings,
+      outputs.slice(0, 1),
+      (text) => ExecutionRecorder.deserializeFromString(text).events,
+      async (_label, check) => assert.equal(await check(() => 1000), true),
+    ),
+    ['recording-0'],
+  );
+  assert.equal(artifactReads, 1, 'The original stored recording must be fully read before reload');
+  visibleRecordings = recordings;
   assert.deepEqual(
     await verifyBrowserRecordings(
       gate,
@@ -154,5 +169,5 @@ test('actual gate HTTP parsing and production recording decoding preserve both s
     ),
     ['recording-0', 'recording-1'],
   );
-  assert.equal(artifactReads, 2);
+  assert.equal(artifactReads, 3);
 });

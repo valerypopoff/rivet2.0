@@ -15,10 +15,12 @@ Keep the existing operator and qualification engine. No global failure registry,
 new approval service, general benchmark campaign or blanket extra Kind runs.
 
 The independent idle/recovery checks passed with one frozen application release.
-The fast browser case uses real debugger/session/processor code but substitutes
-save, discovery and recording APIs; both labeled owners use the same runtime.
-These passes cover specific boundaries, not an actual version upgrade or the
-unexplained historical click. No application fix for that click is demonstrated.
+The initial fast browser case used real debugger/session/processor code but
+substituted save, discovery and recording APIs; both labeled owners used the
+same runtime. The later faithful Linux diagnostic reproduced the disabled Run
+button and led to a failing local unit/browser regression and a client fix.
+The current implementation/evidence section below records that result and the
+approved one-time predecessor limitation and still-open authoritative qualification gate.
 
 ### 1. Prepare one attributable experiment
 
@@ -40,7 +42,9 @@ unexplained historical click. No application fix for that click is demonstrated.
 - Keep results in CI artifacts and the existing handoff. A documentation update
   need not select a new tooling release when an already qualified publication
   remains usable. Do not promise reuse when the actual source/run contract changed.
-- Keep the historical cause unknown. Its source location identifies the later
+- Keep unobserved historical details unknown. The current reproduction identifies
+  an idle-discovery defect; it does not establish every earlier failure's cause.
+  The historical source location identifies the later
   Run click despite the old Resume phase label. Add only missing bounded
   observations: save/read-back, owner discovery and session readiness, button
   visibility/enabled/pointer state, outgoing Run, server acceptance and terminal
@@ -70,12 +74,15 @@ Fast regressions stay in existing `ha-browser-*.test.mjs` suites,
 2. Retain the actual predecessor dashboard/editor and authenticated context
    across the predecessor-to-candidate upgrade. Verify both browser build IDs
    and actual execution-owner identities. Use real save/discovery APIs and
-   storage. The harness must not refresh or reauthenticate to repair a failure,
-   force a click or use a hidden run API. Observe the retained client's normal
-   reconnect/session behavior without disabling it.
+   storage. Observe normal reconnect/session behavior without disabling it,
+   forcing a click, reauthenticating or using a hidden run API. The sole approved
+   exception is the exact legacy predecessor described below: its completed run,
+   original durable recording and saved edit must be verified before one normal
+   reload into the new build. Other predecessors and the pinned oldest-client
+   proof retain the zero-reload contract.
 3. Require one original accepted run, one Resume, its original snapshot output, then UI
    save with server read-back and one distinct post-save run on the replacement
-   owner. Correlate both request identities, server acceptance and terminal
+   owner. Correlate both session/request identities, server acceptance and terminal
    outputs; a green node left from the first run is insufficient. Use the existing
    recording verifier and bounded read-back to confirm two complete stored
    recordings. Delayed visibility permits reads, not another execution.
@@ -243,7 +250,7 @@ The browser uses the same pinned Docker runtime/owned cleanup command as HA.
 
 The browser observer verifies actual terminal results, including the fixture's
 zero cost, for the original and edited snapshots. It requires two distinct
-request IDs and production-decoded, complete stored recordings under one bounded
+session/request identities and production-decoded, complete stored recordings under one bounded
 read-back wait. Backend names are resolved against observed Pod UIDs; a replaced
 Pod must have a new process incarnation. No route signature is exported.
 Failure evidence includes fixed control, save/discovery and session/run counts;
@@ -288,6 +295,85 @@ The verifier now normalizes that parsed representation before invoking the
 production decoder. A regression uses the actual gate HTTP helper and production
 serializer/decoder, with two stored terminal outputs; it passed. The stopped run
 is not qualification evidence and no cluster work or full qualification was retried.
+
+The frozen `47545042375/1` build is an **investigation** input. The existing
+`assertToolingCompatibleSource` check rejects publishing it with this current
+tooling: application verification/HA inputs have changed since that build.
+Full admission now performs that same check before further artifact reads or
+actor compilation, rather than discovering it only in the later publisher.
+Do not relax the source/fingerprint rule or treat a diagnostic pass as release
+eligibility. A subsequent authoritative release needs its normal fresh
+application build and its actual predecessor; the current diagnostic does not
+build or publish new application images.
+
+### Demonstrated browser defect, not an unexplained qualification retry
+
+[Focused run 47669776953](https://github.com/valerypopoff/rivet2.0/actions/runs/47669776953)
+at `453b06293` reproduced the post-save failure with real old/new application
+images. The original run resumed/completed and its edit saved. The later Run
+button was visible, unobstructed and disabled/busy, with zero new Run sends,
+zero ready owner sockets, one recording and nine failed discovery responses.
+The active profile and all workloads were Ready. Accepted-work settlement,
+browser removal and physical removal of all four owned Kind containers passed.
+Artifact `15996807185` was independently read and verified against archive digest
+`sha256:f6b6191f5bbf6d909e759cc03d416a70792e432ec4e24e875e100da31118a446`.
+
+The next checks stayed local and focused. A failing executor-session regression
+showed the idle owner-discovery/transport-close race. Another proved that socket
+reuse could cancel an expired discovery's scheduled retry. The client fix keeps
+read-only discovery alive for the same positively idle session, invalidates it
+as soon as work/replacement/disconnect wins, and retains accepted-run recovery,
+fencing and origin guards. A controlled browser schedule reproduced the same
+disabled Run button with pre-fix assets and passed after rebuilding the client.
+See [editor recovery ownership](editor-executor-recovery-plan.md).
+
+The probe also now binds pending browser actions to its original work cutoff.
+Closing the browser is not settlement: it must observe the exact run's actual
+terminal event (including a terminal failure), and duplicate/unbound sends or
+lost acknowledgement cannot yield a successful settlement receipt. Unconfirmed
+closure still fences cleanup. These changes do not extend a rollout deadline.
+
+The formerly unknown-cause exception is not needed to diagnose this failure.
+The frozen old client cannot receive a code fix in an already-open tab. On
+December 6 the user approved a one-time **save, then reload** limitation for
+predecessor manifest
+`sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`.
+`lib/ha-browser-compatibility.mjs` owns that fixed policy; there is no caller-set
+bypass. It applies only after the actual web image changes and never to a pinned
+oldest-client proof or an adoption step still serving the old image.
+
+Before that one deliberate normal reload, the probe verifies the original run's
+full output, one Resume, complete stored recording, retained edit and real UI
+save/read-back. It reopens the saved project through the normal UI, verifies a
+different client build, and starts exactly one distinct second Server run.
+Evidence records the ordered save/recording/reload times and both recording IDs.
+Request counters restart on reload; identity is the observed session alias plus
+request ID. A reused counter in a new session is allowed, but a second send of
+one run or reuse of its complete identity still fails. The aliases are private
+HMAC-derived observations, not exported session capabilities.
+Every consumer binds the exception to its own verified predecessor. Extra or
+undeclared reloads, the same old build, replayed work or incomplete original
+evidence fail. Playback, statistics, retained/fresh assets, clean idle, reuse,
+recovery and protected production preflight remain mandatory. The new-client
+automatic reconnection regression remains separate and must pass without reload.
+
+**The full mixed-version/published-actor gate remains open.** The next release
+needs its normal fresh application build containing the client fix. Do not
+repeat the frozen old images or relabel their failed diagnostic. The scoped
+compatibility decision does not authorize a staging reset or waive any remaining
+release gate. This finding does not prove every earlier failure had this cause.
+
+Final local validation of the client repair and approved compatibility policy:
+the rebuilt client passed both headless retained-browser paths (9.3 seconds
+without reload, 10.3 seconds with the deliberate saved-project reload). Both
+preserved the original snapshot and edit, sent one Resume and completed exactly
+two runs. The source gate passed 1,164 cases (seven platform skips), ten ordinary
+observation cases and three shutdown cases. The final focused transport,
+recording and evidence suites passed 52 cases; additional certificate checks
+covered a restarted request counter in a genuinely new session. App typecheck,
+client build, session regressions, file-tree and documentation checks passed.
+These are implementation gates, not the still-pending packaged Linux release
+proof, staging qualification or production deployment.
 
 ### Focused development before another full attempt
 

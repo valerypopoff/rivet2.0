@@ -2,6 +2,31 @@ import { ciRetainedBinding } from '../lib/ci-retained-validation.mjs';
 import { assertCiKubernetesToolchain, CI_KIND_VERSION } from '../lib/ci-kubernetes-toolchain.mjs';
 import { focusedInputBinding } from '../lib/ci-retained-evidence.mjs';
 import { stagingReleasePair } from './release-pair.mjs';
+import { LEGACY_IDLE_OWNER_MANIFEST, LEGACY_IDLE_OWNER_POLICY } from '../lib/ha-browser-compatibility.mjs';
+
+export function legacyReloadBrowserFixture(browser) {
+  const result = structuredClone(browser);
+  result.originalBuild = 'a'.repeat(64);
+  result.reloads = result.iframeReloads = 1;
+  result.acceptedRun.session = 'a'.repeat(24);
+  result.postSaveRun.session = 'b'.repeat(24);
+  result.postSaveRun.requestId = result.acceptedRun.requestId; // A reloaded client's counter restarts.
+  result.postSaveRun.acceptedAt = 10;
+  result.postSaveRun.completedAt = 11;
+  result.compatibility = {
+    policy: LEGACY_IDLE_OWNER_POLICY,
+    predecessorManifestDigest: LEGACY_IDLE_OWNER_MANIFEST,
+    beforeReloads: 0,
+    beforeIframeReloads: 0,
+    originalRecordingId: result.recordingIds[0],
+    recordingVerifiedAt: 4,
+    savedAt: 5,
+    reloadedAt: 6,
+    readyAt: 7,
+    refreshedBuild: 'b'.repeat(64),
+  };
+  return result;
+}
 
 // Synthetic unit evidence only. The real producer reads these facts from the
 // actor, Kubernetes and exact-ID Docker cleanup, never from this fixture.

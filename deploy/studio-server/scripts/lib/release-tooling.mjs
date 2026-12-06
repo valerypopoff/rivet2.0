@@ -14,6 +14,7 @@ const applicationBuildChecks = new Set([
   'deploy/studio-server/scripts/lib/ci-kind-target.mjs',
   'deploy/studio-server/scripts/kind-metrics-server.yaml',
   'deploy/studio-server/scripts/lib/ci-retained-validation.mjs',
+  'deploy/studio-server/scripts/lib/ha-browser-compatibility.mjs',
   'deploy/studio-server/scripts/lib/ci-retained-recovery.mjs',
   'deploy/studio-server/scripts/lib/ci-actor-lifecycle.mjs',
   'deploy/studio-server/scripts/lib/ci-handoff-probe.mjs',

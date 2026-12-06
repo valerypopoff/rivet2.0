@@ -1,4 +1,21 @@
 import assert from 'node:assert/strict';
+import { managedGateSignal } from './managed-gate-command.mjs';
+
+/** Stop pending UI commands at the original work cutoff. A closed observer is
+ * not proof that remote work settled; the caller still checks its terminal. */
+export function bindHaBrowserDeadline(browser, signal = managedGateSignal()) {
+  let closing;
+  const abort = () => {
+    closing ??= Promise.resolve().then(() => browser.close());
+    closing.catch(() => {});
+  };
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  return async () => {
+    signal?.removeEventListener('abort', abort);
+    await closing;
+  };
+}
 
 // Fixed, content-free observations. Never export DOM text, URLs, capabilities
 // or Playwright's raw call log from a potentially authenticated browser.
@@ -7,6 +24,7 @@ export const HA_BROWSER_STEPS = Object.freeze([
   'verify-retained-result',
   'verify-retained-edit',
   'save-retained-project',
+  'reload-saved-legacy-project',
   'start-post-save-run',
   'verify-post-save-run',
 ]);
@@ -51,8 +69,12 @@ export async function observeHaBrowserControls(page) {
 
 export async function checkHaBrowserAction(page, step, action) {
   if (!HA_BROWSER_STEPS.includes(step)) throw Error('Unknown HA browser step');
+  const signal = managedGateSignal();
   try {
-    return await action();
+    signal?.throwIfAborted();
+    const result = await action();
+    signal?.throwIfAborted();
+    return result;
   } catch (error) {
     if (error && typeof error === 'object' && Object.isExtensible(error))
       error.haBrowserAction ??= { step, controls: await observeHaBrowserControls(page) };
