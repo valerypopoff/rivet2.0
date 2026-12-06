@@ -40,6 +40,9 @@ export function ciRetainedDiagnostic(error, resources, events, profile) {
     error: {
       name: token(error?.name),
       category,
+      ...(Number.isInteger(error?.haHandoffStatus) && error.haHandoffStatus >= 100 && error.haHandoffStatus <= 599
+        ? { httpStatus: error.haHandoffStatus }
+        : {}),
       browserOperation: /^(page|locator|browserType)\.[a-zA-Z]+(?=:)/.exec(message)?.[0] ?? null,
       // Only code locations from this checked-out repository; no message,
       // argument, URL query or arbitrary stack text reaches public evidence.

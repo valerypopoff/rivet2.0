@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { stringify, parse, parseAllDocuments } from 'yaml';
 // test-style: fixture-read: Load the actual Kind configuration used by CI, not implementation source or string-match assertions.
 import { readFile } from 'node:fs/promises';
@@ -9,9 +11,86 @@ import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './l
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
-import { ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
+import { ciProxyRetirement, ciCompletedUpdate, startCiHandoffProbe } from './lib/ci-handoff-probe.mjs';
+import {
+  createContinuityAdmissionCode,
+  continuityAdmissionCode,
+} from './qualification/provider-request-continuity.mjs';
+import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
+import { managedGateSignal } from './lib/managed-gate-command.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('compact handoff admits its own short fixture while the hosted duration guard remains unchanged', async () => {
+  const inputs = {
+    input: {
+      value: JSON.stringify({
+        requestId: '12345678-1234-1234-1234-123456789012',
+        delayMs: 60000,
+        waitForProxyRetirement: true,
+      }),
+    },
+  };
+  const load = (name) => {
+    if (name === 'node:fs') return { writeFileSync() {}, existsSync: () => true };
+    if (name === 'node:perf_hooks') return { performance: { now: () => 0 } };
+    if (name === 'node:timers/promises')
+      return { setTimeout: () => assert.fail('Already released fixture must not wait') };
+    assert.fail(name);
+  };
+  const execute = (code) =>
+    new Function('inputs', 'require', 'process', code)(inputs, load, { env: { HOSTNAME: 'worker' } });
+  assert.throws(() => execute(continuityAdmissionCode), /Invalid handoff probe/);
+  const result = await execute(createContinuityAdmissionCode(60000));
+  assert.equal(result.output.value, inputs.input.value);
+  assert.equal(result.delay.value, 60000);
+});
+
+test(
+  'an early HTTP rejection cancels handoff observation and never replays the request',
+  { timeout: 5000 },
+  async (t) => {
+    let requests = 0,
+      reads = 0;
+    const server = createServer((request, response) => {
+      requests++;
+      request.resume();
+      response.writeHead(403).end('denied');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+    const gate = {
+      config: { baseUrl: `http://127.0.0.1:${server.address().port}` },
+      probeHeaders: {},
+      requestWorkflow: async (_base, route) =>
+        route.endsWith('/upload')
+          ? { project: { relativePath: 'fixture', id: 'fixture' } }
+          : { projectId: 'fixture', draftRevisionId: 'revision', publicationVersion: 'version' },
+      pods: async () => [{ metadata: { name: 'worker', labels: { 'app.kubernetes.io/component': 'execution' } } }],
+      kube: async () => {
+        reads++;
+        return { stdout: 'null' };
+      },
+    };
+    const wait = (_name, check) =>
+      pollStagingReadiness(check, {
+        timeoutMs: 30000,
+        intervalMs: 1000,
+        signal: AbortSignal.any([managedGateSignal(), t.signal]),
+        timeoutMessage: 'Marker must not hide an already rejected request',
+      });
+    const template = stringify({ data: { metadata: { mainGraphId: 'graph' }, graphs: { graph: {} } } });
+    await assert.rejects(startCiHandoffProbe(gate, template, wait), (error) => error.haHandoffStatus === 403);
+    const settledReads = reads;
+    await new Promise(setImmediate);
+    assert.equal(reads, settledReads, 'Read polling must stop with the rejected caller');
+    assert.equal(requests, 1);
+  },
+);
 
 test('Kind maintenance preserves native mutation guards and rejects broader targets before invoking kubectl', async () => {
   const calls = [];

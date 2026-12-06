@@ -193,6 +193,18 @@ UID/resource-version guards and rejecting broader targets before kubectl runs.
 The focused regression exercises the real adapter rather than a permissive
 replacement API. Production Kubernetes permissions are unchanged.
 
+Pilot `47648638803` passed real browser preparation, but its held HTTP caller
+was not observed before the acceptance deadline. Local reproduction found a
+fixture mismatch: the compact request selected 60 seconds while the shared
+admission code required the hosted 180-second profile. The shared code now
+accepts an explicit compact duration without changing the hosted default or
+the five-minute retirement deadline. An early HTTP failure now cancels marker
+observation immediately and reports its status without retaining the body or
+replaying the request. The focused 62-case continuity suite passed, including
+the real local HTTP rejection and unchanged hosted timing guards. The failed
+pilot verified actor settlement and cluster cleanup; the corrected full
+lifecycle is still a gate, not an inferred success.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

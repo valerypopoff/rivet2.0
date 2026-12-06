@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
-import { continuityAdmissionCode } from '../qualification/provider-request-continuity.mjs';
+import { createContinuityAdmissionCode } from '../qualification/provider-request-continuity.mjs';
 import { collectContinuityResponse } from './continuity-http-transport.mjs';
 import { rootStructuralMutation } from './structural-fixture-admission.mjs';
 import { completedRecordings } from '../qualification/fixture-recordings.mjs';
-import { managedGateSignal } from './managed-gate-command.mjs';
+import { managedGateSignal, withManagedGateSignal } from './managed-gate-command.mjs';
 import { matchesKubernetesTemplate } from './kubernetes-template-match.mjs';
 
 export function ciProxyRetirement(before, pods, candidateTemplate) {
@@ -72,7 +72,7 @@ export async function startCiHandoffProbe(gate, template, wait) {
       visualData: '0/0/300/null//',
     },
     '[admission]:code "Admission"': {
-      data: { inputNames: ['input'], outputNames: ['output', 'delay'], code: continuityAdmissionCode },
+      data: { inputNames: ['input'], outputNames: ['output', 'delay'], code: createContinuityAdmissionCode(60000) },
       outgoingConnections: ['output->"Delay" delay/input1', 'delay->"Delay" delay/delay'],
       visualData: '200/0/300/null//',
     },
@@ -113,6 +113,7 @@ export async function startCiHandoffProbe(gate, template, wait) {
   const body = JSON.stringify({ requestId, delayMs: 60000, waitForProxyRetirement: true, input: 'x'.repeat(16384) });
   const cancellation = new AbortController();
   let releasedAt;
+  let responseFailure;
   const response = new Promise((resolve, reject) => {
     const req = http.request(
       `${gate.config.baseUrl}/workflows/${endpoint}`,
@@ -133,38 +134,56 @@ export async function startCiHandoffProbe(gate, template, wait) {
     req.once('error', reject);
     req.end(body);
   }).then((r) => {
-    assert.ok(releasedAt, 'Original caller completed before old proxy retirement');
+    if (!releasedAt)
+      throw Object.assign(Error('Original caller completed before old proxy retirement'), {
+        haHandoffStatus: r.status,
+      });
     assert.equal(r.status, 200);
     assert.equal(JSON.parse(r.body).output.value, body, 'Full original caller response changed');
     assert.ok(r.headers['x-rivet-correlation-id']);
     return r;
   });
-  response.catch(() => {}); // Failure is joined; it must never trigger execution replay.
+  response.catch((error) => {
+    responseFailure = error;
+  }); // Failure is joined; it must never trigger execution replay.
   let accepting;
-  try {
-    await wait('original handoff request acceptance', async () => {
-      const found = [];
-      for (const pod of (await gate.pods()).filter(
-        (p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'execution',
-      )) {
-        const source = `const fs=require('node:fs'),p='/tmp/rivet-continuity-'+process.argv[1]+'.json';console.log(fs.existsSync(p)?fs.readFileSync(p,'utf8'):'null');`;
-        const marker = JSON.parse(
-          (await gate.kube(['exec', pod.metadata.name, '-c', 'api', '--', 'node', '-e', source, requestId])).stdout,
-        );
-        if (marker) {
-          assert.equal(marker.requestId, requestId);
-          assert.equal(marker.podName, pod.metadata.name);
-          found.push({ name: pod.metadata.name, uid: pod.metadata.uid, marker });
+  const observation = new AbortController();
+  const observed = withManagedGateSignal(
+    AbortSignal.any([managedGateSignal(), observation.signal].filter(Boolean)),
+    () =>
+      wait('original handoff request acceptance', async () => {
+        managedGateSignal()?.throwIfAborted();
+        const found = [];
+        for (const pod of (await gate.pods()).filter(
+          (p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'execution',
+        )) {
+          const source = `const fs=require('node:fs'),p='/tmp/rivet-continuity-'+process.argv[1]+'.json';console.log(fs.existsSync(p)?fs.readFileSync(p,'utf8'):'null');`;
+          const marker = JSON.parse(
+            (await gate.kube(['exec', pod.metadata.name, '-c', 'api', '--', 'node', '-e', source, requestId])).stdout,
+          );
+          if (marker) {
+            assert.equal(marker.requestId, requestId);
+            assert.equal(marker.podName, pod.metadata.name);
+            found.push({ name: pod.metadata.name, uid: pod.metadata.uid, marker });
+          }
         }
-      }
-      assert.ok(found.length <= 1, 'Duplicate accepted request');
-      accepting = found[0];
-      return accepting;
-    });
+        assert.ok(found.length <= 1, 'Duplicate accepted request');
+        accepting = found[0];
+        return accepting;
+      }),
+  );
+  try {
+    // The original request may already have failed. Do not hide that response
+    // behind a later marker timeout, and never send a replacement execution.
+    await Promise.race([observed, response]);
+    if (responseFailure) throw responseFailure;
   } catch (error) {
+    observation.abort(error);
     cancellation.abort(error);
-    await response.catch(() => {});
+    await Promise.allSettled([observed, response]);
     throw error;
+  } finally {
+    observation.abort();
   }
   return {
     acceptingUid: accepting.uid,
