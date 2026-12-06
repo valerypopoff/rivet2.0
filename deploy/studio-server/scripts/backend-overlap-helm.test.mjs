@@ -12,6 +12,7 @@ import { assertContinuityProviderFacts, compileRequestContinuityEvidence } from 
 import { continuityAdmissionCode, ProviderRequestContinuity } from './qualification/provider-request-continuity.mjs';
 import { assertProtectedProxyTemplate } from './lib/request-continuity.mjs';
 import { qualificationExecutionBaseline } from './lib/ha-release-evidence.mjs';
+import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
@@ -430,6 +431,19 @@ test('retained compact staging carries traffic proof and its guarded policy from
       assert.equal(minimum, 1);
       assert.equal(uid, 'pool-uid');
     },
+  });
+  // This Helm/traffic fixture resumes after the independently tested history
+  // preservation boundary; it has no real database or object store.
+  await next.change((record) => {
+    record.retainedDataHistory = {
+      protocol: 1,
+      namespaceUid: record.namespaceUid,
+      applicationUid: record.retainedApplication.uid,
+      applicationNonce: record.creationNonce,
+      rows: {},
+      objects: [],
+    };
+    record.retainedDataHistorySeal = qualificationHash(record.retainedDataHistory);
   });
   await cleanupRetainedStaging(next, gate, actor, { qualificationPassed: true });
   assert.equal((await next.read()).record.executionProfileTransitions.idle.state, 'settled');

@@ -11,6 +11,7 @@ import { prepareFocusedRetained } from '../../../scripts/ci/prepare-focused-reta
 import { createCiRetainedGate } from './ci-retained-lifecycle.mjs';
 import { focusedInputBinding, assertFocusedInputs } from './lib/ci-retained-evidence.mjs';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
+import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 
 // test-style: fixture-read: Read only this test's generated cleanup receipts, never implementation source.
 
@@ -32,6 +33,7 @@ function recoveryPrimeFixture(fault) {
     namespaceUid: 'namespace',
     release: 'rivet',
     retainedApplication: { uid: 'application' },
+    creationNonce: 'nonce',
     fixtureCreations: [],
   };
   const operation = {
@@ -41,6 +43,16 @@ function recoveryPrimeFixture(fault) {
     policy: autoscalerPolicy({ minReplicas: 2, maxReplicas: 3 }),
   };
   const application = { phase: 'owned', owner: 'prime' };
+  record.operation = operation;
+  record.retainedDataHistory = {
+    protocol: 1,
+    namespaceUid: 'namespace',
+    applicationUid: 'application',
+    applicationNonce: 'nonce',
+    rows: {},
+    objects: [],
+  };
+  record.retainedDataHistorySeal = qualificationHash(record.retainedDataHistory);
   const backend = { metadata: { name: 'backend' }, spec: { selector: { matchLabels: { component: 'backend' } } } };
   const pdb = {
     apiVersion: 'policy/v1',
@@ -75,6 +87,10 @@ function recoveryPrimeFixture(fault) {
     change: async (fn) => fn(record),
     namespace: async () => ({ metadata: { uid: 'namespace' } }),
     application: {
+      owned: async () => {
+        assert.equal(application.phase, 'owned');
+        return { record: application };
+      },
       read: async () => ({ object: { metadata: { uid: 'application' } }, record: application }),
       finish: async (receipt) => {
         Object.assign(application, { phase: 'idle', lastOperationId: operation.operationId, lastReceipt: receipt });

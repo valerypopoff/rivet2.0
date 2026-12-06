@@ -1,0 +1,455 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { Pool } from 'pg';
+import { CreateBucketCommand, GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-node';
+import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
+import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
+import { createPostgresRivetWebAppRunStore } from '../web-app-action-run-store.js';
+import { startManagedHistoryStorage } from './helpers/managed-history-storage.js';
+import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
+import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
+
+// Real persistence and normal publication/deletion; the separate reader process
+// uses exactly the isolation names required by the qualification inspector.
+const { stagingDataMetadata, assertStagingDataProvenance } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-data-provenance.mjs')).href
+);
+const { checkedRetainedDataHistory } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-data-history.mjs')).href
+);
+const { removeOwnedFixtureFolder } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-cleanup.mjs')).href
+);
+const { retained } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/retained-staging.mjs')).href
+);
+const { actor } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs')).href
+);
+const token = randomUUID();
+const network = `rivet-provenance-${token}`;
+const readerName = `rivet-provenance-reader-${token}`;
+const readerImage =
+  process.env.RIVET_PROVENANCE_NODE_IMAGE ||
+  'node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53';
+const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-provenance-'));
+const docker = (...args: string[]) =>
+  execFileSync('docker', args, {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 120_000,
+    maxBuffer: 3 * 1024 * 1024,
+  }).trim();
+const testEnv = {
+  RIVET_APP_DATA_ROOT: directory,
+  RIVET_MANAGED_MAINTENANCE_ENABLED: 'false',
+  RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
+};
+const previousEnv = Object.fromEntries(Object.keys(testEnv).map((key) => [key, process.env[key]]));
+Object.assign(process.env, testEnv);
+let storage: Awaited<ReturnType<typeof startManagedHistoryStorage>> | undefined;
+const backends: ManagedWorkflowBackend[] = [];
+let pool: Pool | undefined;
+let s3: S3Client | undefined;
+let networkCreated = false;
+const fixtureCleanup: Array<() => unknown> = [];
+try {
+  storage = await startManagedHistoryStorage();
+  docker('network', 'create', '--label', `rivet.provenance.operation=${token}`, network);
+  networkCreated = true;
+  assert.equal(storage.containerIds.length, 2);
+  for (const [index, alias] of ['release-gate-postgres', 'release-gate-minio'].entries())
+    docker('network', 'connect', '--alias', alias, network, storage.containerIds[index]!);
+  const admin = new Pool({ connectionString: storage.databaseUrl });
+  try {
+    await admin.query('CREATE DATABASE rivet');
+  } finally {
+    await admin.end();
+  }
+  const databaseUrl = storage.databaseUrl.replace(/\/rivet_history$/, '/rivet');
+  pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 1000 });
+  await migrateManagedWorkflowSchema(pool);
+  s3 = new S3Client({
+    endpoint: storage.objectStorageUrl,
+    region: 'us-east-1',
+    forcePathStyle: true,
+    credentials: { accessKeyId: 'rivet-history', secretAccessKey: 'local-verification-only' },
+  });
+  await s3.send(new CreateBucketCommand({ Bucket: 'rivet-release-gate' }));
+  const config: ManagedWorkflowStorageConfig = {
+    databaseMode: 'managed',
+    databaseUrl,
+    databaseSslMode: 'disable',
+    objectStorageBucket: 'rivet-release-gate',
+    objectStorageEndpoint: storage.objectStorageUrl,
+    objectStorageRegion: 'us-east-1',
+    objectStorageForcePathStyle: true,
+    objectStoragePrefix: 'workflows/',
+    objectStorageAccessKeyId: 'rivet-history',
+    objectStorageSecretAccessKey: 'local-verification-only',
+  };
+  const readerFile = path.join(directory, 'reader.cjs');
+  await build({
+    stdin: {
+      contents: `import { Client } from 'pg';
+      import { S3Client, ListObjectsV2Command, ListBucketsCommand } from '@aws-sdk/client-s3';
+      import { createRequire } from 'node:module';
+      const native = createRequire(import.meta.url);
+      globalThis.require = name => name === 'pg' ? { Client } : name === '@aws-sdk/client-s3'
+        ? { S3Client, ListObjectsV2Command, ListBucketsCommand } : native(name);
+      (${stagingDataMetadata.toString()})(JSON.parse(process.argv[2] || '{}'))
+        .catch(error => { console.error(error); process.exitCode = 1; });`,
+      resolveDir: path.join(runtimeTestRepo, 'packages/studio-server-api'),
+      sourcefile: 'reader.mjs',
+      loader: 'js',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node24',
+    outfile: readerFile.replace('.cjs', '.mjs'),
+    external: ['pg-native'],
+    banner: {
+      js: "import { createRequire as createBundledRequire } from 'node:module'; const require = createBundledRequire(import.meta.url);",
+    },
+  });
+  const read = (history = {}) =>
+    JSON.parse(
+      docker(
+        'run',
+        '--rm',
+        '--name',
+        readerName,
+        '--label',
+        `rivet.provenance.operation=${token}`,
+        '--network',
+        network,
+        '--mount',
+        `type=bind,source=${directory},target=/fixture,readonly`,
+        '-e',
+        'RIVET_DEPLOYMENT_DATABASE_HOST=release-gate-postgres',
+        '-e',
+        'RIVET_DEPLOYMENT_DATABASE_NAME=rivet',
+        '-e',
+        'RIVET_DEPLOYMENT_DATABASE_USERNAME=postgres',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_ENDPOINT=http://release-gate-minio:9000',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_BUCKET=rivet-release-gate',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_REGION=us-east-1',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID=rivet-history',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY=local-verification-only',
+        '--entrypoint',
+        'node',
+        readerImage,
+        '/fixture/reader.mjs',
+        JSON.stringify(history),
+      ),
+    );
+  const newBackend = async () => {
+    const backend = new ManagedWorkflowBackend(config, undefined, { migrationMode: 'verify' });
+    backends.push(backend);
+    await backend.initialize();
+    return backend;
+  };
+  const backend = await newBackend();
+  const registry = await retained({ after: (fn: () => unknown) => fixtureCleanup.push(fn) });
+  const state = registry.state;
+  await state.arm(actor);
+  await state.namespace({ create: true });
+  const operationId = state.operation.operationId;
+  const folder = await backend.createWorkflowFolderItem(operationId, '');
+  const created = await backend.createWorkflowProjectItem(folder.relativePath, 'History');
+  const original = await backend.loadHostedProject(created.absolutePath);
+  const [project] = deserializeProject(
+    await fs.readFile(
+      path.join(runtimeTestRepo, 'deploy/studio-server/scripts/fixtures/managed-release-gate.rivet-project'),
+      'utf8',
+    ),
+  );
+  project.metadata.id = created.id as typeof project.metadata.id;
+  await backend.saveHostedProject({
+    projectPath: created.absolutePath,
+    contents: serializeProject(project) as string,
+    datasetsContents: null,
+    expectedRevisionId: original.revisionId,
+  });
+  const reviewed = async () => {
+    const value = await backend.listWorkflowProjectWebApps(created.relativePath);
+    return {
+      expectedProjectId: value.projectId,
+      expectedDraftRevisionId: value.draftRevisionId,
+      expectedPublicationVersion: value.publicationVersion,
+    };
+  };
+  await backend.publishWorkflowProjectWebApps(
+    created.relativePath,
+    [{ uiGraphId: 'release-gate-web-app', slug: 'reused-provenance-app' }],
+    await reviewed(),
+  );
+  const published = await backend.listWorkflowProjectWebApps(created.relativePath);
+  const actionId = randomUUID(),
+    leaseId = randomUUID(),
+    requestId = randomUUID();
+  const actions = createPostgresRivetWebAppRunStore(pool);
+  const action = await actions.createRun({
+    componentId: 'release-gate-run-button',
+    createdAt: Date.now(),
+    hostId: 'provenance-fixture',
+    leaseId,
+    leaseDurationMs: 60_000,
+    requestId,
+    runId: actionId,
+    ownerScope: `oauth:synthetic:published:reused-provenance-app:managed:${published.draftRevisionId}`,
+  });
+  assert.equal(action.created, true);
+  await actions.appendEvent(actionId, leaseId, { type: 'action.accepted', requestId, runId: actionId });
+  await actions.appendEvent(actionId, leaseId, {
+    type: 'action.completed',
+    requestId,
+    runId: actionId,
+    statePatch: {},
+    storagePatch: {},
+  });
+  const handle = await backend.evidence.begin({
+    projectId: created.id,
+    sourceProjectName: 'History',
+    sourceProjectRelativePath: created.relativePath,
+    endpointName: 'history',
+    runKind: 'published',
+    executionIdentity: { surface: 'workflow_endpoint', graphId: project.metadata.mainGraphId! },
+  });
+  await backend.evidence.outcome(handle, { state: 'succeeded', durationMs: 1 });
+  await backend.evidence.persist(
+    {
+      sourceProject: project,
+      sourceProjectPath: created.absolutePath,
+      executedProject: project,
+      executedAttachedData: {},
+      executedDatasets: [],
+      endpointName: 'history',
+      recordingSerialized: '{"fixture":"complete"}',
+      runKind: 'published',
+      status: 'succeeded',
+      durationMs: 1,
+      executionIdentity: { surface: 'workflow_endpoint', graphId: project.metadata.mainGraphId! },
+    },
+    handle,
+  );
+  await state.change((record: Record<string, unknown>) =>
+    Object.assign(record, {
+      closed: true,
+      acceptedWorkSettled: true,
+      phase: 'settled',
+      fixtureFolder: { namespaceId: folder.namespaceId, relativePath: folder.relativePath },
+      fixtureCreations: [
+        {
+          kind: 'project',
+          requestId: randomUUID(),
+          receipt: {
+            id: created.id,
+            revisionId: published.draftRevisionId,
+            relativePath: created.relativePath,
+          },
+        },
+      ],
+    }),
+  );
+  const readState = async (owner = state) => {
+    const record = (await owner.read()).record;
+    const history = checkedRetainedDataHistory(record);
+    return {
+      ...read(history?.rows.web_app_action_runs ?? []),
+      protocol: 1,
+      operationId: record.operation.operationId,
+      namespaceUid: record.namespaceUid,
+    };
+  };
+  const record = (await state.read()).record;
+  const before = await readState();
+  assertStagingDataProvenance(before, record, before);
+  const recordingKey = (
+    await pool.query('SELECT recording_blob_key FROM workflow_recordings WHERE recording_id=$1', [handle.id])
+  ).rows[0].recording_blob_key;
+  const originalBytes = await (
+    await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + recordingKey }))
+  ).Body!.transformToByteArray();
+  assert.ok(originalBytes.length);
+  let cleanupBackend = backend;
+  const cleanupGate = {
+    config: { baseUrl: 'https://synthetic.invalid' },
+    readStagingDataProvenance: readState,
+    requestWorkflow: async (_base: string, route: string, options?: { body: string }) => {
+      if (route === '/api/workflows/tree') return cleanupBackend.getTree();
+      if (route.startsWith('/api/workflows/projects/web-apps?'))
+        return cleanupBackend.listWorkflowProjectWebApps(
+          new URL(route, 'https://synthetic.invalid').searchParams.get('relativePath')!,
+        );
+      const input = JSON.parse(options!.body);
+      if (route === '/api/workflows/projects/web-apps/unpublish')
+        return cleanupBackend.unpublishWorkflowProjectWebApp(input.relativePath, input.uiGraphId, input.preconditions);
+      if (route === '/api/workflows/projects/unpublish')
+        return cleanupBackend.unpublishWorkflowProjectItem(input.relativePath, input.preconditions);
+      assert.equal(route, '/api/workflows/namespace/mutate');
+      return input.command.itemType === 'project'
+        ? cleanupBackend.deleteWorkflowProjectItem(input.command.relativePath)
+        : cleanupBackend.deleteWorkflowFolderItem(input.command.relativePath);
+    },
+  };
+  await removeOwnedFixtureFolder(state, cleanupGate, record);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM web_app_action_runs')).rows[0].n, 1);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM workflow_recordings')).rows[0].n, 1);
+  const retainedBytes = await (
+    await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + recordingKey }))
+  ).Body!.transformToByteArray();
+  assert.deepEqual(retainedBytes, originalBytes);
+  // This is the previously missing real boundary: history outlives its live owner.
+  const after = await readState();
+  assert.equal(after.tables.web_app_action_runs[0].workflow_id, created.id);
+  await state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: 'sha256:' + 'b'.repeat(64) });
+  await state.change((value: Record<string, unknown>) =>
+    Object.assign(value, { cleanupVerified: true, phase: 'cleaned' }),
+  );
+  const next = registry.make('rivet-q-124-1', 'sha256:' + 'b'.repeat(64));
+  await next.arm(actor);
+  await next.namespace();
+  const nextBackend = await newBackend();
+  const nextFolder = await nextBackend.createWorkflowFolderItem(next.operation.operationId, '');
+  const nextProject = await nextBackend.createWorkflowProjectItem(nextFolder.relativePath, 'History');
+  const nextLoaded = await nextBackend.loadHostedProject(nextProject.absolutePath);
+  const nextDocument = structuredClone(project);
+  nextDocument.metadata.id = nextProject.id as typeof nextDocument.metadata.id;
+  await nextBackend.saveHostedProject({
+    projectPath: nextProject.absolutePath,
+    contents: serializeProject(nextDocument) as string,
+    datasetsContents: null,
+    expectedRevisionId: nextLoaded.revisionId,
+  });
+  const nextDraft = await nextBackend.listWorkflowProjectWebApps(nextProject.relativePath);
+  await nextBackend.publishWorkflowProjectWebApps(
+    nextProject.relativePath,
+    [{ uiGraphId: 'release-gate-web-app', slug: 'reused-provenance-app' }],
+    {
+      expectedProjectId: nextProject.id,
+      expectedDraftRevisionId: nextDraft.draftRevisionId,
+      expectedPublicationVersion: nextDraft.publicationVersion,
+    },
+  );
+  const secondAction = {
+    componentId: 'release-gate-run-button',
+    createdAt: Date.now(),
+    hostId: 'provenance-fixture',
+    leaseId: randomUUID(),
+    leaseDurationMs: 60_000,
+    requestId: randomUUID(),
+    runId: randomUUID(),
+    ownerScope: `oauth:synthetic:published:reused-provenance-app:managed:${nextDraft.draftRevisionId}`,
+  };
+  assert.equal((await actions.createRun(secondAction)).created, true);
+  await actions.appendEvent(secondAction.runId, secondAction.leaseId, {
+    type: 'action.completed',
+    requestId: secondAction.requestId,
+    runId: secondAction.runId,
+    statePatch: {},
+    storagePatch: {},
+  });
+  await next.change((value: Record<string, unknown>) =>
+    Object.assign(value, {
+      fixtureFolder: { namespaceId: nextFolder.namespaceId, relativePath: nextFolder.relativePath },
+      fixtureCreations: [{ kind: 'project', requestId: randomUUID(), receipt: nextProject }],
+    }),
+  );
+  const reused = await readState(next);
+  const nextRecord = (await next.read()).record;
+  assertStagingDataProvenance(reused, nextRecord, reused);
+  assert.equal(reused.tables.web_app_action_runs.length, 2);
+  assert.equal(
+    reused.tables.web_app_action_runs.find((row: { run_id: string }) => row.run_id === actionId).workflow_id,
+    created.id,
+  );
+  await next.change((value: Record<string, unknown>) =>
+    Object.assign(value, { closed: true, acceptedWorkSettled: true, phase: 'settled' }),
+  );
+  cleanupBackend = nextBackend;
+  await removeOwnedFixtureFolder(next, cleanupGate, (await next.read()).record);
+  await next.application.finish({ healthy: true, dataCleaned: true, manifestDigest: 'sha256:' + 'b'.repeat(64) });
+  await next.change((value: Record<string, unknown>) =>
+    Object.assign(value, { cleanupVerified: true, phase: 'cleaned' }),
+  );
+  const third = registry.make('rivet-q-125-1', 'sha256:' + 'b'.repeat(64));
+  await third.arm(actor);
+  await third.namespace();
+  const thirdFolder = await nextBackend.createWorkflowFolderItem(third.operation.operationId, '');
+  const thirdProject = await nextBackend.createWorkflowProjectItem(thirdFolder.relativePath, 'History');
+  await third.change((value: Record<string, unknown>) =>
+    Object.assign(value, {
+      fixtureFolder: { namespaceId: thirdFolder.namespaceId, relativePath: thirdFolder.relativePath },
+      fixtureCreations: [{ kind: 'project', requestId: randomUUID(), receipt: thirdProject }],
+    }),
+  );
+  const thirdRecord = (await third.read()).record;
+  const thirdSnapshot = await readState(third);
+  assertStagingDataProvenance(thirdSnapshot, thirdRecord, thirdSnapshot);
+  assert.equal(thirdSnapshot.tables.web_app_action_runs.length, 2);
+  await pool.query(
+    `INSERT INTO workflow_recordings SELECT
+    (jsonb_populate_record(NULL::workflow_recordings, to_jsonb(r) || jsonb_build_object('recording_id',$2::text))).*
+    FROM workflow_recordings r WHERE recording_id=$1`,
+    [handle.id, randomUUID()],
+  );
+  const foreign = await readState(third);
+  assert.throws(
+    () => assertStagingDataProvenance(foreign, thirdRecord, thirdSnapshot),
+    /Foreign workflow_recordings row/,
+  );
+  console.log(
+    JSON.stringify({
+      outcome: 'passed',
+      actionId,
+      recordingId: handle.id,
+      historyTables: Object.keys(after.tables).filter((table) => after.tables[table].length > 0),
+    }),
+  );
+} finally {
+  const failures: unknown[] = [];
+  const close = async (fn: () => unknown) => {
+    try {
+      await fn();
+    } catch (error) {
+      failures.push(error);
+    }
+  };
+  for (const backend of backends.reverse()) await close(() => backend.dispose());
+  await close(() => pool?.end());
+  s3?.destroy();
+  for (const cleanup of fixtureCleanup.reverse()) await close(cleanup);
+  await close(() => {
+    const id = docker('ps', '-aq', '--filter', `name=^/${readerName}$`);
+    if (id) {
+      assert.equal(docker('inspect', '--format', '{{index .Config.Labels "rivet.provenance.operation"}}', id), token);
+      docker('rm', '-f', id);
+    }
+  });
+  await close(() => storage?.close());
+  if (networkCreated) await close(() => docker('network', 'rm', network));
+  for (const [key, value] of Object.entries(previousEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  await close(() => {
+    assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(directory).startsWith('rivet-provenance-'));
+    return fs.rm(directory, { recursive: true, force: true });
+  });
+  if (failures.length) throw new AggregateError(failures, 'Provenance fixture cleanup failed');
+}

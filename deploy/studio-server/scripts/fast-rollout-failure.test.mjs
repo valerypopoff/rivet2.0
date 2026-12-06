@@ -12,6 +12,64 @@ import {
 } from './lib/managed-gate-command.mjs';
 import { fatalStartupReason, monitorFatalStartup } from './lib/fatal-startup-monitor.mjs';
 import { pollManagedStagingReadiness } from './lib/staging-readiness-poll.mjs';
+import { inspectLinuxProcessGroup, stopOwnedCommandTree } from './lib/owned-command-tree.mjs';
+
+test('Linux command settlement reads procfs without requiring GNU ps in the actor', async () => {
+  let reads = 0;
+  const stopped = await stopOwnedCommandTree(
+    { pid: 77 },
+    {
+      platform: 'linux',
+      signalProcess: (group, signal) => {
+        assert.equal(group, -77);
+        assert.equal(signal, 'SIGKILL');
+      },
+      spawnProcess: () => assert.fail('The Alpine actor must not depend on GNU ps'),
+      onHelper: () => {},
+      isSettled: () => false,
+      inspectLinuxGroup: async (group) => {
+        assert.equal(group, 77);
+        reads++;
+        return true;
+      },
+    },
+  );
+  assert.equal(stopped, true);
+  assert.equal(reads, 1);
+});
+
+test('Linux process-group observations reject live or unreadable members and tolerate only confirmed disappearance', async () => {
+  assert.equal(await inspectLinuxProcessGroup(0, { list: async () => assert.fail('Invalid group') }), null);
+  const stat = (state, group) => `12 (name with ) brackets) ${state} 1 ${group} ${'0 '.repeat(18)}`;
+  for (const [state, group, expected] of [
+    ['S', 77, false],
+    ['Z', 77, true],
+    ['S', 88, true],
+  ])
+    assert.equal(
+      await inspectLinuxProcessGroup(77, { list: async () => ['12', 'net'], read: async () => stat(state, group) }),
+      expected,
+    );
+  for (const code of ['ENOENT', 'ESRCH', 'EACCES'])
+    assert.equal(
+      await inspectLinuxProcessGroup(77, {
+        list: async () => ['12'],
+        read: async () => {
+          throw Object.assign(Error('read'), { code });
+        },
+      }),
+      code === 'EACCES' ? null : true,
+    );
+  assert.equal(await inspectLinuxProcessGroup(77, { list: async () => ['12'], read: async () => 'malformed' }), null);
+  assert.equal(
+    await inspectLinuxProcessGroup(77, {
+      list: async () => ['12'],
+      isSettled: () => true,
+      read: async () => assert.fail('Expired observation'),
+    }),
+    null,
+  );
+});
 
 test(
   'captured native commands enforce a combined byte limit and keep private arguments out of overflow errors',

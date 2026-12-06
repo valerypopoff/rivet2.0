@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { readdir, readFile } from 'node:fs/promises';
 
 /** Assign the process tree to its kernel job during creation, before it runs. */
 export function spawnOwnedWindowsCommand(
@@ -74,7 +75,10 @@ export function tryKill(child) {
   }
 }
 
-export async function stopOwnedCommandTree(child, { spawnProcess, platform, onHelper, signalProcess, isSettled }) {
+export async function stopOwnedCommandTree(
+  child,
+  { spawnProcess, platform, onHelper, signalProcess, isSettled, inspectLinuxGroup = inspectLinuxProcessGroup },
+) {
   if (!Number.isInteger(child.pid) || child.pid <= 0) return false;
   if (platform !== 'win32') {
     try {
@@ -87,7 +91,10 @@ export async function stopOwnedCommandTree(child, { spawnProcess, platform, onHe
     // Poll only this freshly owned process group, under the caller's existing
     // shutdown deadline. Zombies are terminal and may await reaping by PID 1.
     while (!isSettled()) {
-      const stopped = await inspectAdapterGroup(child.pid, { spawnProcess, onHelper });
+      const stopped =
+        platform === 'linux'
+          ? await inspectLinuxGroup(child.pid, { isSettled })
+          : await inspectAdapterGroup(child.pid, { spawnProcess, onHelper });
       if (stopped !== false) return stopped === true;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -112,6 +119,47 @@ export async function stopOwnedCommandTree(child, { spawnProcess, platform, onHe
       resolve(code === 0);
     });
   });
+}
+
+/** Actor images use BusyBox ps. Read Linux's native group/state fields instead
+ * of assuming the GNU/BSD ps command line or hiding an unreadable process. */
+export async function inspectLinuxProcessGroup(
+  group,
+  { list = readdir, read = readFile, isSettled = () => false } = {},
+) {
+  if (!Number.isSafeInteger(group) || group <= 0) return null;
+  try {
+    const entries = await list('/proc');
+    if (entries.length > 65536) return null;
+    for (const entry of entries) {
+      if (isSettled()) return null;
+      if (!/^[1-9][0-9]*$/.test(entry)) continue;
+      let stat;
+      try {
+        stat = await read(`/proc/${entry}/stat`, 'utf8');
+      } catch (error) {
+        if (['ENOENT', 'ESRCH'].includes(error.code)) continue;
+        throw error;
+      }
+      const end = stat.lastIndexOf(')');
+      const fields = stat
+        .slice(end + 2)
+        .trim()
+        .split(/\s+/);
+      if (
+        end < 0 ||
+        !stat.startsWith(`${entry} (`) ||
+        fields.length < 20 ||
+        !/^[A-Za-z]$/.test(fields[0]) ||
+        !/^\d+$/.test(fields[2])
+      )
+        return null;
+      if (Number(fields[2]) === group && !/^[ZX]$/.test(fields[0])) return false;
+    }
+    return isSettled() ? null : true;
+  } catch {
+    return null;
+  }
 }
 
 function inspectAdapterGroup(group, { spawnProcess, onHelper }) {

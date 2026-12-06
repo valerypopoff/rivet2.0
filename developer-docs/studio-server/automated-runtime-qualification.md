@@ -1,5 +1,10 @@
 # Automated release qualification
 
+For current priorities and evidence, follow the
+[six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair).
+Dated diagnostic results below are historical; the contracts remain required,
+but those results do not establish that the current full release path passed.
+
 The [December staging incident review and reliability plan](release-reliability-plan-2026-12-06.md) explains which failures belong in source CI, which need a real Kubernetes controller, and which still require guarded GKE qualification.
 
 The [failed retained-staging maintenance procedure](retained-staging-maintenance.md) owns the new bounded provenance capture, read-only plan, separately approved reset and independent closure check. Missing provenance never authorizes deletion.
@@ -35,6 +40,18 @@ under its own registry, and command output/readiness limits reach the native
 client without consuming cleanup reserves. These local regression checks do
 not replace the real focused run or the published-actor main qualification.
 
+Before ordinary retained fixture unpublication, the shared removal helper
+preserves stable history identities in the existing operation registry.
+The next owner receives them only through the UID/nonce-checked predecessor
+handoff. This permits recordings and action rows to outlive deleted project
+bindings without treating every old-project row as owned. Unknown identities
+and outbox keys remain rejected; snapshot equality for reset remains strict.
+The real PostgreSQL/MinIO regression is
+`yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed`.
+It is registered in the existing managed lane and exercises original data,
+normal unpublish/delete, three owners and an unowned-row rejection. Its
+disposable services and reader are isolated from local development services.
+
 On December 6, independent idle run `47662847416` and recovery run
 `47662849654` passed for tooling `2fa5d01e8`, using frozen application build
 `47545042375/1`. Their diagnostic steps took 150.7 and 200.5 seconds;
@@ -50,8 +67,9 @@ pause/replay/resume, save and another run after owner retirement. It uses the
 actual Node debugger/session/processor implementation. The HA probe separately
 reports save, new-run click and completion, with fixed control-state diagnostics
 captured before teardown. It never exports DOM text or retries an uncertain
-click. The currently unexplained post-upgrade click remains a full acceptance
-blocker; this local check alone does not establish its cause.
+click. The post-upgrade click was an open acceptance blocker at that earlier
+checkpoint. The later reconnect repair and its connected evidence are
+recorded in the current plan; this local check alone is not full qualification.
 
 Retained capacity preparation accepts a fresh healthy idle-policy observation
 with surplus workers. It does not first wait for all surplus capacity to retire.

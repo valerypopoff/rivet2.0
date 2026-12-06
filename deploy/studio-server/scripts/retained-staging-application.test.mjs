@@ -6,6 +6,7 @@ import { ReusableStagingState, stagingOwner } from './lib/reusable-staging-state
 import { cleanupStaging } from './lib/reusable-staging-cleanup.mjs';
 import { retainedApplicationSettings } from './lib/retained-staging-application.mjs';
 import { providerProgressStep } from './lib/provider-progress.mjs';
+import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { fileURLToPath } from 'node:url';
 import { KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
@@ -24,6 +25,20 @@ import {
 
 const previous = 'sha256:' + 'a'.repeat(64),
   candidate = 'sha256:' + 'b'.repeat(64);
+
+// Publication/acknowledgement tests below begin after the independent history
+// preservation boundary. Its producer and failure cases have their own tests.
+function acknowledgedEmptyHistory(record) {
+  record.retainedDataHistory = {
+    protocol: 1,
+    namespaceUid: record.namespaceUid,
+    applicationUid: record.retainedApplication.uid,
+    applicationNonce: record.creationNonce,
+    rows: {},
+    objects: [],
+  };
+  record.retainedDataHistorySeal = qualificationHash(record.retainedDataHistory);
+}
 
 test('quarantine maintenance fences every fixture write and preserves the failed operation', async () => {
   const id = 'rivet-q-101-1';
@@ -763,6 +778,7 @@ for (const failure of ['none', 'web-before', 'web-after', 'endpoint-after', 'del
       record.acceptedWorkSettled = true;
       record.testPhases = { upgrade: { state: 'acknowledged' } };
       record.fixtureFolder = { relativePath: 'owned-test', namespaceId: 'owned-id' };
+      acknowledgedEmptyHistory(record);
     });
     const folders = [{ relativePath: 'owned-test', namespaceId: 'owned-id' }];
     const projects = [
@@ -950,6 +966,7 @@ for (const failure of ['none', 'delete-ack', 'finish-ack'])
       record.acceptedWorkSettled = true;
       record.testPhases = { upgrade: { state: 'acknowledged' } };
       record.fixtureFolder = { relativePath: 'owned-test', namespaceId: 'owned-id' };
+      acknowledgedEmptyHistory(record);
     });
     let writes = 0;
     const folders = [

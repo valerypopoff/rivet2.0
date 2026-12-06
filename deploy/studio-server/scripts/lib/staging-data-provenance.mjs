@@ -5,10 +5,11 @@ import path from 'node:path';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
+import { checkedRetainedDataHistory, retainedDataHistoryFromSnapshot } from './retained-data-history.mjs';
 
 // Runs only in the isolated staging backend. No values, credentials or event
 // bodies are returned. A future table is not automatically deletion-owned.
-export async function stagingDataMetadata() {
+export async function stagingDataMetadata(historyOwners = []) {
   const load = globalThis['require']; // Resolved by node -e in the backend, never by the actor bundler.
   const { Client } = load('pg');
   const { S3Client, ListObjectsV2Command, ListBucketsCommand } = load('@aws-sdk/client-s3');
@@ -50,6 +51,13 @@ export async function stagingDataMetadata() {
   const result = { tables: {}, objects: [] },
     deadline = AbortSignal.timeout(90000);
   const actions = [];
+  a.ok(Array.isArray(historyOwners) && historyOwners.length <= 50000);
+  const retainedActions = new Map(historyOwners);
+  a.equal(retainedActions.size, historyOwners.length, 'Duplicate retained action identity');
+  for (const [key, owner] of retainedActions) {
+    a.match(key, /^[a-f0-9]{64}$/);
+    a.ok(typeof owner === 'string' && owner && owner.length <= 128);
+  }
   let count = 0;
   let stage = 'database-connect',
     table = null,
@@ -75,6 +83,21 @@ export async function stagingDataMetadata() {
       result.tables[tablename] = rows
         .map(({ row }) => {
           const metadata = { hash: hash(row) };
+          const identityFields = {
+            web_app_action_runs: ['run_id', 'owner_scope'],
+            workflow_recordings: ['recording_id', 'workflow_id'],
+            workflow_run_evidence: ['run_id', 'workflow_id'],
+            workflow_recording_project_snapshots: ['workflow_id', 'digest', 'object_key'],
+            workflow_events: ['event_id', 'project_id', 'root_project_id', 'operation_id'],
+            workflow_event_run_results: ['source', 'root_project_id', 'root_run_id'],
+          }[tablename];
+          if (identityFields) {
+            a.ok(
+              identityFields.every((key) => row[key] !== undefined && row[key] !== null),
+              'Incomplete history identity',
+            );
+            metadata.identity = hash([tablename, ...identityFields.map((key) => row[key])]);
+          }
           for (const field of [
             'workflow_id',
             'project_id',
@@ -109,8 +132,17 @@ export async function stagingDataMetadata() {
     for (const { metadata, scope } of actions) {
       const match = typeof scope === 'string' && scope.match(/^.+:(?:published|latest):(.+):managed:([^:]+)$/);
       const project = match && apps.get(match[1]);
-      a.ok(project && revisions.get(match[2]) === project, 'Unowned web-app action');
-      metadata.workflow_id = project;
+      const retained = retainedActions.get(metadata.identity);
+      if (project && revisions.get(match[2]) === project) {
+        a.ok(!retained || retained === project, 'Retained action owner changed');
+        metadata.workflow_id = project;
+      } else {
+        a.ok(
+          match && retained && (!revisions.has(match[2]) || revisions.get(match[2]) === retained),
+          'Unowned web-app action',
+        );
+        metadata.workflow_id = retained;
+      }
     }
     stage = 'database-close';
     table = null;
@@ -193,12 +225,20 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
   const creations = record.fixtureCreations ?? [];
   assert.ok(creations.length && creations.every((c) => c.receipt), 'Missing fixture creation acknowledgement');
   const projects = new Set(creations.filter((c) => c.kind === 'project').map((c) => c.receipt.id));
+  const history = checkedRetainedDataHistory(record);
+  const historyRows = new Map(Object.entries(history?.rows ?? {}).map(([table, rows]) => [table, new Map(rows)]));
+  const historyObjects = new Set(history?.objects ?? []);
+  const references = new Set(
+    Object.entries(snapshot.tables)
+      .filter(([table]) => workflowTables.has(table))
+      .flatMap(([, rows]) => rows.flatMap((row) => row.objects)),
+  );
   const requestIds = fixtureNamespaceReceiptIds(record);
   assert.ok(requestIds, 'Incomplete namespace receipt history');
   const requests = new Set(requestIds);
   const releases = new Set((snapshot.tables.workflow_endpoint_releases ?? []).map((r) => r.release_id));
   const actionRuns = new Set((snapshot.tables.web_app_action_runs ?? []).map((r) => r.run_id));
-  const objects = new Set(baseline?.objects.map((o) => o.key) ?? []);
+  const objects = new Set([...(baseline?.objects.map((o) => o.key) ?? []), ...historyObjects]);
   assert.ok(projects.size && Object.keys(snapshot.tables).length <= 128);
   assert.deepEqual(
     new Set(snapshot.tables.workflows?.map((r) => r.workflow_id)),
@@ -218,13 +258,25 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
     assert.ok(total <= 50000, 'Staging data inventory limit reached');
     for (const row of rows) {
       assert.match(row.hash, /^[a-f0-9]{64}$/);
-      if (workflowTables.has(table))
-        assert.ok(projects.has(row.workflow_id ?? row.project_id ?? row.root_project_id), `Foreign ${table} row`);
-      else if (table === 'workflow_folders') assert.equal(row.namespace_id, record.fixtureFolder.namespaceId);
+      if (workflowTables.has(table)) {
+        const owner = row.workflow_id ?? row.project_id ?? row.root_project_id;
+        if (!projects.has(owner)) {
+          assert.ok(owner && historyRows.get(table)?.get(row.identity) === owner, `Foreign ${table} row`);
+          assert.ok(
+            row.objects.every((key) => historyObjects.has(key)),
+            `Changed historical ${table} object`,
+          );
+        }
+      } else if (table === 'workflow_folders') assert.equal(row.namespace_id, record.fixtureFolder.namespaceId);
       else if (table === 'workflow_endpoint_release_projects') assert.ok(releases.has(row.release_id));
       else if (['web_app_action_run_events', 'web_app_action_cancel_commands'].includes(table))
         assert.ok(actionRuns.has(row.run_id));
       else if (table === 'workflow_namespace_receipts') assert.ok(requests.has(row.operation_id));
+      else if (table === 'managed_object_deletion_outbox')
+        assert.ok(
+          row.objects.length === 1 && row.objects.every((key) => references.has(key) || historyObjects.has(key)),
+          'Unowned object deletion request',
+        );
       else if (systemTables.has(table)) {
         if (baseline)
           assert.ok(
@@ -325,8 +377,8 @@ export async function stagingWebAssetMetadata() {
   console.log(JSON.stringify([...objects.values()].sort((a, b) => a.key.localeCompare(b.key))));
 }
 
-function stagingReadScript(reader, name) {
-  return `(${reader.toString()})().catch(error => {
+function stagingReadScript(reader, name, args = '') {
+  return `(${reader.toString()})(${args}).catch(error => {
     const location = /\\[eval\\]:(\\d+):(\\d+)/.exec(String(error?.stack ?? ''));
     const context = error?.rivetStagingContext;
     const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 1000000 ? value : null;
@@ -351,6 +403,9 @@ export function stagingWebAssetScript() {
 
 export async function readStagingDataProvenance(state) {
   const { record } = await state.read();
+  const history = checkedRetainedDataHistory(record);
+  const actionOwners = JSON.stringify(history?.rows.web_app_action_runs ?? []);
+  assert.ok(Buffer.byteLength(actionOwners) <= 64 * 1024, 'Retained action history exceeds the bounded exec argument');
   const ns = '/api/v1/namespaces/' + record.namespace;
   assert.equal((await state.namespace()).metadata.uid, record.namespaceUid);
   for (const name of ['release-gate-postgres', 'release-gate-minio']) {
@@ -386,7 +441,7 @@ export async function readStagingDataProvenance(state) {
   assert.ok(status?.state?.running && status.containerID && before.metadata.uid);
   const stdout = await state.api.exec(
     `${ns}/pods/${before.metadata.name}/exec`,
-    ['node', '-e', stagingReadScript(stagingDataMetadata, 'backend')],
+    ['node', '-e', stagingReadScript(stagingDataMetadata, 'backend', actionOwners)],
     { container: 'backend', maxOutputBytes: 2 * 1024 * 1024 },
   );
   assert.ok(Buffer.byteLength(stdout) <= 2 * 1024 * 1024, 'Incomplete staging metadata');
@@ -449,6 +504,28 @@ export async function readStagingDataProvenance(state) {
 }
 
 export const provenanceBytesHash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+/** Preserve only the ownership information that normal unpublication removes.
+ * A failed/uncertain journal write leaves the existing mutation fence intact. */
+export async function preserveRetainedDataHistory(state, readData = readStagingDataProvenance) {
+  await state.application.owned();
+  const { record } = await state.read();
+  assert.ok(record.closed && record.acceptedWorkSettled, 'History requires settled accepted work');
+  if (record.retainedDataHistorySeal) return checkedRetainedDataHistory(record);
+  const snapshot = await readData(state);
+  assertStagingDataProvenance(snapshot, record, snapshot);
+  const history = retainedDataHistoryFromSnapshot(snapshot, record);
+  await state.change((current) => {
+    assert.equal(current.namespaceUid, record.namespaceUid);
+    assert.deepEqual(current.retainedApplication, record.retainedApplication);
+    assert.ok(!current.retainedDataHistorySeal, 'History preservation already attempted');
+    current.retainedDataHistory = history;
+    current.retainedDataHistorySeal = qualificationHash(history);
+  });
+  const confirmed = (await state.read()).record;
+  assert.equal(confirmed.retainedDataHistorySeal, qualificationHash(history), 'History preservation unconfirmed');
+  return checkedRetainedDataHistory(confirmed);
+}
 
 export async function preserveStagingProvenance(exported, record, directory) {
   for (const phase of ['baseline', 'settled']) {

@@ -5,29 +5,36 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-Current next work after main build `47690757152` and diagnostic `47695090328`:
-[the six-phase release plan](ci-scheduler-isolation-plan.md) is authoritative;
-[the two-failure analysis](ci-retained-recovery-boundary-plan.md) records the evidence.
-Phases 1–3 are complete. Phase 4 remains blocked: main passed upgrade,
-browser/caller and idle checks but failed interrupted recovery; the diagnostic
-then failed earlier because its setup omitted the backend budget guard needed
-to reach idle. It did not reproduce the original failure. Repair and locally
-test that setup before another focused experiment. The reassessment also
-requires the exact failed candidate for diagnosis, primary error evidence
-that survives failed collection, and explicit treatment of the focused
-case's data-history limits. The existing packet operator requires staging
-qualification/publication followed by production-only continuation; it does
-not support a combined deployment. Follow phase 4's ordered gates before
-another main run, and phases 5–6 before hosted recovery or deployment.
-The adjacent audit added locally reproduced gaps in partial registry
-acquisition, native output limits and per-observation cancellation, plus
-incomplete focused failure receipts. These belong in the same phase 4 setup
-and evidence gate; they do not reopen the completed scheduler phases.
-The working-tree repair and its registered regressions now pass local source,
-pinned native, style and security gates. Final source binding and the corrected
-real recovery diagnostic remain required; the main failure is not yet explained.
-All remaining sections retain historical findings and superseded execution
-plans. Their older "next" steps do not compete with the six-phase plan.
+Current next work after diagnostics `47695090328` and `47698256145`:
+[the six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair)
+is authoritative. The
+[holistic assessment and specialist research](ci-retained-recovery-boundary-plan.md#holistic-assessment-and-specialist-guidance)
+separate the actual release blockers from broader audit findings.
+
+Phases 1–3 are complete. Phase 4 remains blocked on the retained-history
+ownership boundary and final packaged-command verification. The prior
+PDB/Helm setup repair passed in `47698256145`; that run then failed while
+reading `web_app_action_runs` ownership. The full main error still has less
+precise evidence. Neither failed run is a release selection.
+
+The next batch is one small, complete producer/reader/handoff repair using
+the existing authority model, with a faithful local PostgreSQL/MinIO case
+and one focused CI observation. Cover the full main lifecycle as well as the
+focused and provider callers. Preserve the Alpine fix and test it in the
+existing final image build. Broader state-machine and retention work is
+conditional follow-up; a general lineage redesign is not a prerequisite.
+Do not weaken ownership, remove retained history or waive full qualification.
+
+After the local/focused gates, require develop's checks and one authoritative
+main qualification. Then inspect/recover actual staging and use the existing
+staging qualification/publication followed by protected production-only
+continuation. No new workflow, repeated full pilot or production architecture
+change is part of this repair.
+
+Implementation has resumed: the bounded journal handoff and real-store
+regression are implemented. Focused CI still requires completion of the local
+gates. No new hosted operation has begun. Older implementation records below retain useful
+evidence but do not compete with the current six-phase priorities.
 
 ## Historical work plan after the browser reassessment
 
