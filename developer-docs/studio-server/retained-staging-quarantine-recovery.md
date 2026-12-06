@@ -22,6 +22,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Keep staging quarantined' }
    if ($LASTEXITCODE -ne 0) { throw 'Ownership, activity or evidence is unconfirmed' }
    ```
 
+   To compare the fixture catalog during that same recheck, add `--catalog-session "$privateDir/session.json" --catalog-output "$privateDir/catalog.json"` to the command. Use an existing authenticated staging session. The restricted session file contains `origin` (the exact HTTPS staging origin), `cookie` (only the `rivet_ui_token=…` pair) and, if needed, `bearer` (the staging API token without a prefix). Never put a credential in argv, Git, Actions logs or the report. Remove the session file after use. Use fresh output paths. Archived mode and control closure do not accept these options.
+
+   The inspector compares the original fixture folder and project IDs, original revision ownership, and the current revisions in the complete authenticated tree and a read-only PostgreSQL snapshot. It checks for foreign root entries. It refuses the tree read if legacy draft statistics would need backfilling. Export IDs are compared with the current manifest and archive object names in the installation's MinIO export catalog. An expired export or missing acknowledgement cannot be passed on the strength of an empty listing. Archive contents, object versions, recording ownership and other application tables still need their independent checks below.
+
+   The reads run under the existing two-minute inspection deadline. PostgreSQL, MinIO and the combined backend must each have an unambiguous live owner. The fixed SQL and export listing have five-second inner limits and a 512-row or object limit per collection. The HTTPS request forbids redirects and caps the tree at 1 MiB. A route that cannot serve the tree leaves the comparison incomplete. A private report records `catalog-matched`, `foreign-or-changed` or `incomplete`. Either of the last two exits unsuccessfully. If the enclosing ownership or lock recheck fails, there is no valid comparison receipt. Even a match cannot establish safe deletion. Keep quarantine until the separately approved maintenance, fencing and physical checks succeed.
+
 3. **Perform only the separately approved maintenance.** Follow **Separate approval and reset** below, including route withdrawal, writer drain, fresh data and physical checks after fencing, preconditioned deletion, verified provider-resource absence, and release of only the original lock. Keep the lock if any check is incomplete. Neither inspection command grants write permission or replaces this step. If the stores must be stopped for an offline inspection, require that separate proof before deleting them.
 4. **Verify closure independently.** After physical cleanup and lock release are separately proved, use the original receipt again:
 
@@ -31,6 +37,38 @@ if ($LASTEXITCODE -ne 0) { throw 'Keep staging quarantined' }
    ```
 
    This checks the original failed terminal and unchanged closed registry, shared Gateway identity, absence of the staging namespace and application record, empty runner namespace and absence of the cloud lock. Keep the physical disk, attachment and load-balancer absence receipts alongside this control-plane receipt. It cannot certify physical cleanup, change the original failure, or authorize a new release.
+
+The private inspection report includes the earliest recorded failure, whether accepted work settled, the fixture creation receipts, and the remaining staging routes, claims and application controllers observed by the inspector. It lists the checks still required for reuse. A fixture intent without a receipt means the original write needs investigation. Older runs can have no creation journal. Neither case allows an automatic retry or deletion. The resource list guides the complete physical inventory below.
+
+If folder creation was dispatched and the acknowledgement was lost, the failure report includes the original folder request ID. The coordinator records the intent before the request and only uses the returned folder after its identity has been recorded. Keep staging closed while reconciling that request.
+
+After verifying admission ownership, the coordinator attempts to save a private `recovery-report.json` on failure. It writes identical bytes to the runner and the original operation’s immutable evidence prefix. The job summary says which copy was confirmed. On a qualification failure the coordinator makes bounded reads of the original registry and namespace after any attempted settlement and cleanup. A missing observation stays unknown.
+
+If preparation failed before a terminal state existed, the terminal hash and qualification outcome are null. A passing state held only in memory also cannot establish that qualification completed. If the coordinator failed after qualification returned successfully, the report preserves the verified idle result and identifies the later failing step. Check the original evidence and lock before reuse. An uncertain lock release never triggers another release or a live inventory read. The report never authorizes a reset. A terminated runner may leave only earlier journal entries. Use the independent inspector for a current observation of a quarantined installation.
+
+Record staging duration and recovery duration independently. Control closure alone leaves `failureToVerifiedReuseMs` null. Once the maintainer has checked physical cleanup, shared resources and production health, use the final independent closure check to record the time that staging was verified reusable. Keep the actual approved maintenance evidence private. The following example takes its digest and binds the maintainer�s review to the original inspection. Run it **only after reviewing that evidence**. Use fresh output files.
+
+```powershell
+$original = Get-Content -LiteralPath "$privateDir/inspection.json" -Raw | ConvertFrom-Json
+$review = [ordered]@{
+  protocol = 1
+  kind = 'reviewed-staging-reset'
+  operationId = $original.operationId
+  namespaceUid = $original.namespaceUid
+  registryUid = $original.registryUid
+  originalTerminalHash = $original.originalTerminalHash
+  evidenceSha256 = (Get-FileHash -LiteralPath $reviewedMaintenanceEvidence -Algorithm SHA256).Hash.ToLowerInvariant()
+  physicalCleanupVerified = $true
+  productionHealthVerified = $true
+  reviewedAt = [DateTimeOffset]::UtcNow.ToString('o')
+}
+New-Item -ItemType File -Path "$privateDir/reviewed-reset.json" -Value ($review | ConvertTo-Json) -ErrorAction Stop | Out-Null
+gcloud auth print-access-token | yarn node $inspect @scope --verify-control-closure "$privateDir/inspection.json" `
+  --reviewed-reset-receipt "$privateDir/reviewed-reset.json" --output "$privateDir/final-closure.json"
+if ($LASTEXITCODE -ne 0) { throw 'Recovery remains unconfirmed' }
+```
+
+The resulting private receipt puts `stagingDurationMs` alongside `failureToVerifiedReuseMs`. Reuse time is the first recorded observation after both maintenance review and independent closure. Preserve the first final receipt. Historical runs without a failure timestamp have no measurable recovery duration. These timing fields are telemetry. They cannot clear quarantine or admit a release.
 
 For previously exported evidence, the four-file inspection below remains available. It does not produce a fresh execution activity sample and cannot be used as a run-mode baseline. An empty bootstrap, failed cleanup, missing prepare receipt or uncertain operation uses its own documented recovery path. Do not manufacture a replacement receipt.
 
@@ -58,7 +96,7 @@ For previously exported evidence, the four-file inspection below remains availab
 
 Use a restricted evidence directory. Give every inspection request a deadline within the approved recovery window. Take no recovery action if the original deadline has passed without a separately approved maintenance window.
 
-- **Fixture provenance.** Recover the persisted project ID and path from `ha-persisted-state.json` and the remaining project, folder, revision and recording identities from provider receipts and the actor archive. Compare with an authenticated project-tree read and a transaction against the verified staging PostgreSQL Pod. Verify the Pod UID before and after the transaction. Use `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` and an explicit short `statement_timeout`. Inspect the whole catalog, including rows outside the expected folder. Useful queries include the following.
+- **Fixture provenance.** Start with the original upload and export receipts in `recovery.fixtureCreations`. They bind request IDs to returned project IDs, paths, initial revisions, and export IDs. For older or incomplete journals, use `ha-persisted-state.json`, existing provider receipts and the actor archive. Compare with an authenticated project-tree read and a transaction against the verified staging PostgreSQL Pod. Verify the Pod UID before and after the transaction. Use `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` and an explicit short `statement_timeout`. Inspect the whole catalog, including rows outside the expected folder. Useful queries include the following.
 
   ```sql
   BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;

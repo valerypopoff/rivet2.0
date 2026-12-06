@@ -1,15 +1,13 @@
+import { retained } from './test-fixtures/retained-staging.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, settings, operation, actor } from './test-fixtures/reusable-staging.mjs';
-import { ReusableStagingState, reusableStagingSettings, stagingOwner } from './lib/reusable-staging-state.mjs';
-import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { actor } from './test-fixtures/reusable-staging.mjs';
+import { ReusableStagingState, stagingOwner } from './lib/reusable-staging-state.mjs';
 import { cleanupStaging } from './lib/reusable-staging-cleanup.mjs';
 import { retainedApplicationSettings } from './lib/retained-staging-application.mjs';
 import { providerProgressStep } from './lib/provider-progress.mjs';
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { fileURLToPath } from 'node:url';
-import { sharedStagingSettings } from './test-fixtures/shared-staging.mjs';
-import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
 import { KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
 import {
   createStudioServerReleaseManifest,
@@ -91,6 +89,18 @@ test('quarantine maintenance fences every fixture write and preserves the failed
   start();
   await clean();
   assert.equal(posted, 1);
+  start();
+  await assert.rejects(
+    cleanQuarantinedStagingFixtures({
+      state,
+      gate,
+      failed: { ...failed, fixtureCreations: [{ kind: 'export' }] },
+      retained,
+      assertFenced,
+    }),
+    /Unacknowledged fixture write/,
+  );
+  assert.equal(posted, 0);
   assert.deepEqual([failed, retained], original);
 });
 
@@ -100,46 +110,6 @@ test('publication-aware retention has an explicit compatibility marker before pr
     assert.deepEqual(retainedApplicationSettings({ protocol, ...names }), { protocol, ...names });
   assert.throws(() => retainedApplicationSettings({ protocol: 3, ...names }), /Unsupported/);
 });
-async function retained(t, executionProfile, shared = false) {
-  const configuration = reusableStagingSettings({
-    ...(shared ? sharedStagingSettings() : settings()),
-    qualificationSuite: 'focused',
-    hostname: 'retained.qualification.example.test',
-    retainedApplication: {
-      protocol: 1,
-      namespace: 'rivet-staging-persistent',
-      recordName: 'rivet-staging-application',
-    },
-    ...(executionProfile ? { executionProfile } : {}),
-  });
-  const f = await fixture(t, operation(), { configuration });
-  if (shared)
-    for (const object of stagingIsolationObjects(configuration)) {
-      const resource =
-        object.kind === 'ValidatingAdmissionPolicy'
-          ? 'validatingadmissionpolicies'
-          : 'validatingadmissionpolicybindings';
-      f.store(`/apis/admissionregistration.k8s.io/v1/${resource}/${object.metadata.name}`, object);
-    }
-  const make = (id, predecessor = previous, releases = {}) => {
-    const { inputHash: _hash, ...original } = operation();
-    const input = {
-      ...original,
-      projectId: configuration.projectId,
-      projectNumber: configuration.projectNumber,
-      staging: { ...original.staging, ...(shared ? { productionExclusion: configuration.productionExclusion } : {}) },
-      operationId: id,
-      retainedApplication: configuration.retainedApplication,
-      ...(executionProfile ? { stagingExecutionProfile: executionProfile } : {}),
-      predecessorManifestDigest: predecessor,
-      candidateManifestDigest: candidate,
-      ...releases,
-    };
-    return new ReusableStagingState(f.api, configuration, { ...input, inputHash: qualificationHash(input) });
-  };
-  return { ...f, make, state: make('rivet-q-123-1') };
-}
-
 for (const interrupted of [false, true])
   test(`shared retained staging carries exact namespace access across runs (interrupted acquisition: ${interrupted})`, async (t) => {
     const f = await retained(t, undefined, true);
@@ -886,6 +856,32 @@ for (const failure of ['none', 'web-before', 'web-after', 'endpoint-after', 'del
         return { deleted: true };
       },
     };
+    if (failure === 'none') {
+      const receipts = projects.slice(0, 2).map(({ id, relativePath, revisionId }) => ({
+        kind: 'project',
+        receipt: { id, relativePath, revisionId },
+      }));
+      for (const [origins, reason] of [
+        [[...receipts, { kind: 'export' }], /Unacknowledged fixture write/],
+        [receipts.slice(0, 1), /Unexpected project/],
+        [
+          [
+            ...receipts,
+            { kind: 'project', receipt: { id: 'missing', relativePath: 'owned-test/missing.rivet-project' } },
+          ],
+          /inventory is incomplete/,
+        ],
+      ]) {
+        await state.change((r) => {
+          r.fixtureCreations = origins;
+        });
+        await assert.rejects(cleanupRetainedStaging(state, gate, actor, { qualificationPassed: true }), reason);
+        assert.deepEqual(calls, [], 'Stop before unpublishing or deleting any fixture');
+      }
+      await state.change((r) => {
+        r.fixtureCreations = receipts;
+      });
+    }
     if (failure === 'revision-changed') {
       await assert.rejects(
         cleanupRetainedStaging(state, gate, actor, { qualificationPassed: true }),

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executionProfile, applyExecutionProfile, assertExecutionProfile } from './lib/execution-profile.mjs';
 import { transitionRetainedExecutionProfile } from './lib/retained-execution-profile.mjs';
+import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { qualificationConfigurationDigest } from './lib/release-qualification-policy.mjs';
 import { autoscalerPolicy, autoscalerPolicyFromConfig } from './lib/execution-autoscaler.mjs';
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
@@ -277,6 +278,22 @@ test('uncertain profile writes are read back without replay, and mismatches rema
   await assert.rejects(transitionRetainedExecutionProfile(held.gate, { idle: true }), /restoration is unconfirmed/);
   assert.equal(held.writes.length, 1);
   assert.equal(held.record.executionProfileTransitions.idle.state, 'intent');
+});
+
+test('Helm can reorder a new idle intent; historical intents still require the original exact digest', async () => {
+  for (const legacy of [false, true]) {
+    const f = fixture({ lostAck: 'committed' });
+    await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), /acknowledgement lost/);
+    if (legacy) f.record.executionProfileTransitions.idle.valuesDigest = qualificationHash(f.values());
+    f.gate.verifyRetainedInstallation = async () => Object.fromEntries(Object.entries(f.values()).reverse());
+    if (legacy) {
+      await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), /do not replay/);
+      f.gate.verifyRetainedInstallation = async () => f.values();
+    }
+    await transitionRetainedExecutionProfile(f.gate, { idle: true });
+    assert.equal(f.record.executionProfileTransitions.idle.state, 'settled');
+    assert.equal(f.writes.length, 1);
+  }
 });
 
 test('preparation observes an uncertain controller patch and never resubmits it', async () => {

@@ -243,6 +243,18 @@ jobs:
           yarn node deploy/studio-server/scripts/kubernetes-ha-release-gate.mjs scenario "$RIVET_HA_SCENARIO"
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
         id: ha-test
+      - name: Check retained budget through idle upgrade
+        id: idle-budget
+        if: ${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' }}
+        timeout-minutes: 2
+        env:
+          RIVET_HA_PHASE: candidate
+        run: |
+          set -euo pipefail
+          bash scripts/ci/install-native-provider-tools.sh
+          export RIVET_K8S_HELM_BIN="$RUNNER_TEMP/rivet-provider-tools/helm"
+          export RIVET_K8S_KUBECTL_BIN="$RUNNER_TEMP/rivet-provider-tools/kubectl"
+          yarn node deploy/studio-server/scripts/kind-retained-budget.mjs "$RIVET_HA_CONTEXT"
       - name: Upload HA Scenario Observations
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
@@ -293,6 +305,7 @@ jobs:
         shell: bash
         env:
           HA_TEST_OUTCOME: ${{ steps.ha-test.outcome }}
+          BUDGET_OUTCOME: ${{ steps.idle-budget.outcome }}
         run: |-
           set -euo pipefail
           if [[ "$RIVET_HA_DEFERRED" == true ]]; then
@@ -301,6 +314,7 @@ jobs:
             echo 'outcome=deferred' >> "$GITHUB_OUTPUT"
           else
             test "$HA_TEST_OUTCOME" = success
+            if [[ "$RIVET_HA_SCENARIO" == upgrade ]]; then test "$BUDGET_OUTCOME" = success; fi
             echo 'outcome=proved' >> "$GITHUB_OUTPUT"
           fi
     name: HA ${{ inputs.scenario }} (${{ inputs.mode }})

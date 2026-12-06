@@ -15,6 +15,7 @@ import {
 } from '../kubernetes-managed-release-gate.mjs';
 import { runHaKubernetesRollout, haRolloutAutoscalingValues } from '../lib/ha-kubernetes-rollout.mjs';
 import { createDeploymentSafety } from '../lib/deployment-safety.mjs';
+import { journalFixtureUpload, journalFixtureExport } from './fixture-journal.mjs';
 import { releaseOperationJournalName } from '../lib/release-operation-journal.mjs';
 import { getStudioServerReleaseManifestDigest } from '../lib/studio-server-release-manifest.mjs';
 import { waitForGkeFrontendAvailability } from '../lib/ha-gke-availability.mjs';
@@ -629,7 +630,15 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
           this.apply(
             mergeRuntimeControlGuards(mergeRuntimeControlGuards(values, haRolloutAutoscalingValues(resources)), guards),
             'provider-roll-template.json',
-            options,
+            this.operation.qualification?.tier === 'focused' && this.continuityProbes?.prepared
+              ? {
+                  ...options,
+                  beforeWrite: async () => {
+                    await options?.beforeWrite?.();
+                    this.continuityProbes.dispatchProxyTemplates();
+                  },
+                }
+              : options,
           ),
         restoreAutoscalers: (_work, guards) =>
           this.apply(
@@ -854,10 +863,12 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     return { identities };
   }
   async prepareRetainedFixture() {
-    const { record } = await this.state.read();
-    assert.ok(!record.fixtureFolderIntent, 'Never replay fixture-folder creation');
     const request = { name: this.operation.operationId, parentRelativePath: '', mutation: rootStructuralMutation() };
     await this.state.change((current) => {
+      assert.ok(
+        !current.fixtureFolderIntent && !current.fixtureFolder && !current.fixtureCreations,
+        'Never replay fixture-folder creation',
+      );
       current.fixtureFolderIntent = request.mutation.operationId;
     });
     const { folder } = await this.requestWorkflow(this.config.baseUrl, '/api/workflows/folders', {
@@ -867,10 +878,14 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     });
     assert.equal(folder.relativePath, this.operation.operationId);
     assert.ok(folder.namespaceId);
-    this.fixtureFolder = { relativePath: folder.relativePath, namespaceId: folder.namespaceId };
+    const identity = { relativePath: folder.relativePath, namespaceId: folder.namespaceId };
     await this.state.change((current) => {
-      current.fixtureFolder = this.fixtureFolder;
+      assert.equal(current.fixtureFolderIntent, request.mutation.operationId);
+      assert.ok(!current.fixtureCreations, 'Cannot replace fixture creation history');
+      current.fixtureCreations = [];
+      current.fixtureFolder = identity;
     });
+    this.fixtureFolder = identity;
   }
   async verifyRetainedInstallation(manifest = this.currentManifest) {
     await this.assertProofContext();
@@ -1191,21 +1206,24 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     assert.equal(new URL(base).origin, this.config.baseUrl);
     assert.ok(route.startsWith('/') && !route.startsWith('//') && !route.includes('\\'));
     assert.equal(new URL(route, base).origin, this.config.baseUrl);
+    const request = (options) =>
+      super.requestWorkflow(base, route, {
+        ...options,
+        redirect: 'manual',
+        headers: { ...options.headers, cookie: this.uiCookie },
+      });
     if (this.fixtureFolder && route === '/api/workflows/projects/upload' && options.method === 'POST') {
       const body = JSON.parse(options.body);
       assert.equal(body.folderRelativePath, '', 'Retained fixture uploads must stay in their owned folder');
       body.folderRelativePath = this.fixtureFolder.relativePath;
       body.mutation = { ...body.mutation, expectedDestinationId: this.fixtureFolder.namespaceId };
-      options = { ...options, body: JSON.stringify(body) };
+      return journalFixtureUpload(this.state, this.fixtureFolder, body, () =>
+        request({ ...options, body: JSON.stringify(body) }),
+      );
     }
-    return super.requestWorkflow(base, route, {
-      ...options,
-      redirect: 'manual',
-      headers: {
-        ...options.headers,
-        cookie: this.uiCookie,
-      },
-    });
+    if (this.fixtureFolder && route === '/api/workflows/project-bundles' && options.method === 'POST')
+      return journalFixtureExport(this.state, this.fixtureFolder, JSON.parse(options.body), () => request(options));
+    return request(options);
   }
   async enableOAuth(base, relativePath) {
     const windowSeconds = Math.ceil(

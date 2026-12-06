@@ -1,3 +1,4 @@
+import { stagingReleasePair as pair } from './test-fixtures/release-pair.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
@@ -17,33 +18,11 @@ import {
   assertOrdinaryRuntimePods,
   waitForOrdinaryRuntime,
 } from './lib/runtime-upgrade-qualification.mjs';
-import {
-  createStudioServerReleaseManifest,
-  promoteStudioServerReleaseManifest,
-} from './lib/studio-server-release-manifest.mjs';
+
 import { assertOrdinaryRuntimeResources, ordinaryRuntimeReplicaBounds } from './lib/ha-release-evidence.mjs';
 import { autoscalerPolicy, autoscalerPolicyDigest } from './lib/execution-autoscaler.mjs';
 
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url));
-function pair() {
-  const make = (letter, predecessorRelease = null) =>
-    createStudioServerReleaseManifest({
-      rootDir,
-      source: { repository: 'valerypopoff/rivet2.0', ref: 'refs/heads/main', sha: letter.repeat(40) },
-      images: Object.fromEntries(
-        ['proxy', 'web', 'api', 'executor'].map((role) => [
-          role,
-          { repository: `example.test/${role}`, digest: `sha256:${letter.repeat(64)}` },
-        ]),
-      ),
-      candidateEvidence: { workflow: 'Build Images', runId: '123', runAttempt: 1 },
-      predecessorRelease,
-    });
-  const previous = promoteStudioServerReleaseManifest(make('a'), {
-    promotionEvidence: { workflow: 'Build Images', runId: '123', runAttempt: 1 },
-  });
-  return { previous, candidate: make('b', previous) };
-}
 function pods(images, replicas = {}) {
   return Object.entries({ proxy: 2, web: 1, backend: 1, execution: 2, autoscaler: 1, ...replicas }).flatMap(
     ([role, count]) =>

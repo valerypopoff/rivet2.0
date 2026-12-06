@@ -1,8 +1,12 @@
 # Automated release qualification
 
+The [December staging incident review and reliability plan](release-reliability-plan-2026-12-06.md) explains which failures belong in source CI, which need a real Kubernetes controller, and which still require guarded GKE qualification.
+
 The hosted provider writes a per-phase result table to the Actions job summary and log. It separates expiry protection, preparation, upgrade, optional autoscaling, settlement, cleanup and cleanup verification. A passed cleanup can correctly report **quarantined** after failed traffic. Only a successful retained qualification may report a healthy, clean idle installation for promotion. The table is diagnostic. Actor exit, evidence publication, release selection and protected production preflight keep their existing checks. If the runner disappears, inspect the original cloud journal. An intent alone never proves completion or authorizes replay.
 
 For a rejected run, start with the test phase and the separately reported cleanup outcome. The summary identifies the run's private evidence prefix. The [single recovery procedure](retained-staging-quarantine-recovery.md) covers inspecting, rechecking before separately authorized maintenance, and observing control-plane closure. Do not rerun a failed traffic or mutation phase to obtain a report.
+
+For an admitted retained run, the summary also identifies failures during actor preparation, actor close, result or evidence publication, and lock release. A passing qualification followed by one of these failures still blocks promotion. Check whether the summary confirms the private report was archived before relying on it.
 
 When the hosted worker identifies the first failed check, Actions shows its phase, the time it was detected and the check name. For recording verification it also shows the reason and the expected and visible row counts when known. If the failing check is unknown, Actions labels the last reported step as context. That step may already have succeeded. Shutdown and cleanup preserve the first observation. If the progress read misses it, the existing failure snapshot may recover it from the verified original actor, registry and single phase worker. If that evidence is unavailable, the cause remains unknown. Messages, request bodies, identifiers and credentials stay out of the public summary. These diagnostics cannot qualify or recover a release.
 
@@ -290,6 +294,9 @@ in the private release handoff:
    If quarantine or an uncertain write remains, reconcile that operation
    before opening admission for a successor.
 
+For the next five ordinary application candidates, extend that same handoff with the application/tooling pair and run/attempt, selection and job times, first failure and actionable diagnosis, and whether cheaper CI could have caught it. Include failed and abandoned candidates. Record verified production acceptance only when it occurs. Record failure-to-reuse only when the independent control closure and reviewed physical cleanup both exist. Leave unknown times empty. Review the count of recoveries alongside their median. No extra staging dispatch is needed for measurement.
+
+The executed Kind upgrade scenario now runs a [real Helm idle transition](../../deploy/studio-server/scripts/kind-retained-budget.mjs) on its existing cluster. The two-minute step uses the native provider Helm and kubectl pins. The budget UID must survive the guarded upgrade, restoration and idle write. Promotion still requires the executed upgrade, cleanup and existing HA evidence. Recovery scenarios and a deferred early upgrade do not run this step. At the next standalone publication, manually run [Measure standalone tooling budget check](../../.github/workflows/studio-server-retained-budget-pilot.yml) on main with the same full tooling SHA. Its ten-minute GitHub-hosted job has read-only repository permission, no registry or cloud credentials, and its own disposable cluster. A failed measurement cannot invalidate a successful publication or be selected as a tooling release. Record its complete duration including cleanup before deciding on a permanent prerequisite. Changes to the required build check or its installer require a fresh application build under the existing compatibility rules.
 Use a fresh, separately approved packet and keep the normal limits. If the
 same unexplained symptom returns, stop dispatching and report both run IDs
 and their last observations. For a candidate-readiness timeout, compare
@@ -1177,7 +1184,8 @@ NEG annotation cannot invalidate fresh health, but a changed Service UID still
 blocks acceptance. These are read-only observations and never replay the rollout.
 
 Three concurrent transport variants (fresh HTTP/1, pooled HTTP/1 and HTTP/2)
-consume full five-minute response bodies at each relevant boundary. An already
+consume the full response at each required boundary. The full suite uses five-minute
+workflows. The focused suite tests the five-minute deadline separately. An already
 protected update with a redundant proxy floor has two batches: actual proxy template replacement and
 execution-owner retirement, six requests total. An unchanged proxy template is
 observed without manufacturing a restart or proxy batch, leaving three requests.
@@ -1192,7 +1200,7 @@ The comparison includes the live template and, when needed, the installed Helm
 template so that removing a declared field counts as a change. Admission,
 regional capacity, exact endpoint matching and final settlement still apply.
 Policy adoption and late admission do not create extra five-minute batches.
-Batches remain sequential to fit the admitted worker capacity. Request time is
+Batches remain sequential to fit the admitted worker capacity. In the full suite, request time is
 at least fifteen minutes for first adoption, ten for a protected proxy update and
 five with an unchanged proxy. A protected single-proxy replacement has twenty
 minutes of request work. Setup, rollout/drain waits and cleanup are additional.
@@ -1521,6 +1529,45 @@ No old pass is rewritten for a new image.
 
 Before another provider attempt, run the local operation, continuity, coordinator
 and publication regressions through the real command/HTTP/WebSocket boundaries.
+`backend-overlap-helm.test.mjs` also follows one compact installation from retained
+idle through the guarded upgrade and traffic handoff, then verifies its return to
+idle. It runs in the existing pinned Linux provider job. Helm renders the real chart
+with the checked-in compact staging values. The idle transition reads the values
+written by the guarded upgrade and renders its own cleanup values.
+The test controls the Kubernetes observations, transport, and clock so it can
+delay retirement past the original three-minute request duration without spending
+four minutes or contacting a cluster. It also reproduces the original false result
+where every caller got a full response before retirement.
+
+On a focused protected proxy replacement, the synthetic requests acknowledge
+acceptance on their execution Pods. The provider observes an original proxy UID
+enter deletion after the guarded template write, then signals only those accepted
+requests on their original Pods. Each request stays open for at least three
+minutes, and its caller still has the original five-minute total deadline. The
+separate near-deadline cohort, recording reads, full response checks and clean
+idle requirement remain in force. The phase summary distinguishes response
+delivery, handoff timing, the separate five-minute deadline, recording evidence,
+proxy overlap and return to idle. If a recording read fails after all callers
+finished in time, the report preserves those completed transport observations.
+The private [recovery report](retained-staging-quarantine-recovery.md) records
+what still blocks reuse, even if the coordinator cannot confirm settlement. An unobserved
+check stays unconfirmed. A delayed recording allows another read within its
+deadline. It never justifies running the workflow again.
+
+Before dispatching the guarded template write, the provider must see every
+request’s admission marker in a single scan of the execution Pods within 30
+seconds. Copies in containers of the same Pod must agree. A request appearing
+on a different Pod UID in a later scan fails the check. Proxy settings
+propagation keeps its separate two-minute budget. Late observations cannot
+satisfy either check. The read deadline also cancels outstanding kubectl
+commands without cancelling the workflows they observe.
+
+When the original proxy starts retiring, readiness sampling continues while
+the provider signals the accepted requests. An uncertain signal fails the
+handoff check and is never repeated. Cleanup waits for the signal and callers
+to settle. Disposable staging reports a return to idle as unnecessary and
+still requires its own verified cleanup.
+
 `yarn studio-server:verify:kubernetes` includes these tests, Linux process/lock
 checks and Helm renders; it does not deploy a cluster or start qualification.
 On Windows, set `RIVET_STAGING_PROCESS_TEST_IMAGE=node:24-alpine` to include the

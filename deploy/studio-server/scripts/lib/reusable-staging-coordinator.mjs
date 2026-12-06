@@ -13,6 +13,7 @@ import { describeProviderPhaseReceipt } from './provider-phase-receipt.mjs';
 import { observeProviderProgress, providerFailureObservation } from './provider-progress.mjs';
 import { operationToolingSource } from './release-tooling.mjs';
 import { pollStagingReadiness } from './staging-readiness-poll.mjs';
+import { inspectQuarantineResources } from './staging-recovery-report.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 class ProviderPhaseFailed extends Error {
@@ -611,6 +612,38 @@ export async function prepareStagingActor(
   let closing;
   return {
     driver,
+    async observeRecovery() {
+      if (!registryUid) return {};
+      const deadline = performance.now() + 5000;
+      const get = (resource) => {
+        const remaining = Math.floor(deadline - performance.now());
+        assert.ok(remaining > 0, 'Recovery observation expired');
+        return api.withTimeout(remaining).json('GET', resource);
+      };
+      const object = await get(stagingRecordPath(settings, operation.operationId));
+      assert.equal(object?.metadata.uid, registryUid);
+      const record = assertStagingRecord(object, operation, settings);
+      assert.deepEqual(record.actor, {
+        namespace: settings.runnerNamespace,
+        name: pod.metadata.name,
+        uid: pod.metadata.uid,
+      });
+      if (!record.namespaceUid) return { record };
+      const exactNamespace = async () => {
+        const ns = await get('/api/v1/namespaces/' + record.namespace);
+        assert.equal(ns?.metadata.uid, record.namespaceUid);
+        assert.ok(!ns.metadata.deletionTimestamp);
+      };
+      try {
+        await exactNamespace();
+        const resources = await inspectQuarantineResources(get, record.namespace);
+        await exactNamespace();
+        return { record, resources };
+      } catch {
+        // The operation journal is still useful. Never substitute a partial or foreign inventory.
+        return { record };
+      }
+    },
     close({ cleanupVerified }) {
       if (!cleanupVerified) return; // Independent expiry cleanup owns an uncertain writer.
       return (closing ??= (async () => {

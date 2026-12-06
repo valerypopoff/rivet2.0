@@ -1,21 +1,36 @@
+import { ReusableProviderGate } from './qualification/provider-gate.mjs';
+import { getStudioServerReleaseManifestDigest } from './lib/studio-server-release-manifest.mjs';
+import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
+import { serveProtectedRequests } from './test-fixtures/protected-requests.mjs';
+import { performance } from 'node:perf_hooks';
+import { stringify } from 'yaml';
+import { retained } from './test-fixtures/retained-staging.mjs';
+import { actor } from './test-fixtures/reusable-staging.mjs';
+import { cleanupRetainedStaging, verifyRetainedStagingCleanup } from './lib/retained-staging-cleanup.mjs';
+import { focusedContinuityProviderFacts } from './fixtures/continuity-provider-facts.mjs';
+import { assertContinuityProviderFacts, compileRequestContinuityEvidence } from './lib/request-continuity-evidence.mjs';
+import { continuityAdmissionCode, ProviderRequestContinuity } from './qualification/provider-request-continuity.mjs';
+import { assertProtectedProxyTemplate } from './lib/request-continuity.mjs';
+import { qualificationExecutionBaseline } from './lib/ha-release-evidence.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
-import { backendUpgradeBudget, restoredBackendBudgetGuard } from './lib/backend-upgrade-budget.mjs';
+import { backendUpgradeBudget } from './lib/backend-upgrade-budget.mjs';
 import { assertChartDiskClaims, stagingReleaseName } from './lib/staging-disk-claims.mjs';
 import { renderedKubernetesResources } from './kubernetes-runtime-control-local.mjs';
 
 const namespaceUid = 'f70a25bb-0c5f-44e4-9da4-3b347f87331d';
-function render(overrides = []) {
+const idleValuesPath = 'deploy/studio-server/examples/execution-staging.values.example.yaml';
+function render(overrides = [], staging) {
   return spawnSync(
     resolveHelmBinOrThrow(process.cwd()),
     [
       'template',
-      'rivet',
+      staging ? stagingReleaseName : 'rivet',
       'deploy/studio-server/helm',
       '-n',
-      'fixture',
+      staging?.namespace ?? 'fixture',
       '-f',
       'deploy/studio-server/helm/overlays/local-kubernetes.yaml',
       '-f',
@@ -24,11 +39,24 @@ function render(overrides = []) {
       'deploy/studio-server/helm/overlays/gke-runtime-ha.yaml',
       '-f',
       'deploy/studio-server/helm/overlays/gke-compact-edge.yaml',
+      ...(staging
+        ? [
+            '-f',
+            'deploy/studio-server/helm/overlays/gke-runtime-autoscaling.yaml',
+            '-f',
+            'deploy/studio-server/helm/overlays/gke-proxy-continuity.yaml',
+            '-f',
+            idleValuesPath,
+            ...(staging.values ? ['-f', '-'] : []),
+            '--set',
+            'requestContinuity.routeName=fixture-route,requestContinuity.backendPolicyName=fixture-policy,requestContinuity.gatewayName=fixture-gateway,requestContinuity.gcpProject=fixture-project,requestContinuity.gcpRegion=europe-central2',
+          ]
+        : []),
       '--set',
       `objectStorage.bucket=fixture,postgres.maxConnections=250,ha.controlPlane.mode=singleton-overlap,ha.namespaceUid=${namespaceUid}`,
       ...overrides.flatMap((value) => ['--set', value]),
     ],
-    { encoding: 'utf8', windowsHide: true },
+    { encoding: 'utf8', windowsHide: true, input: staging?.values && stringify(staging.values) },
   );
 }
 test('overlap renders one backend, existing RWO storage and backend-only same-node placement', () => {
@@ -94,26 +122,65 @@ test('overlap renders one backend, existing RWO storage and backend-only same-no
   assert.equal(guarded.metadata.resourceVersion, '456');
 });
 
-test('guarded singleton upgrade to retained idle renders the released policy with the live version', async () => {
+test('retained compact staging carries traffic proof and its guarded policy from idle through upgrade and back to verified idle', async (t) => {
+  const f = await retained(t);
+  const releases = stagingReleasePair();
+  const predecessorManifestDigest = getStudioServerReleaseManifestDigest(releases.previous, { requirePromoted: true });
+  const first = f.make('rivet-q-123-1', undefined, { candidateManifestDigest: predecessorManifestDigest });
+  await first.arm(actor);
+  const namespace = await first.namespace({ create: true });
+  await first.claimCleanup(actor);
+  await first.change((r) => {
+    r.acceptedWorkSettled = true;
+  });
+  await first.application.finish({
+    healthy: true,
+    dataCleaned: true,
+    manifestDigest: first.operation.candidateManifestDigest,
+  });
+  assert.equal((await verifyRetainedStagingCleanup(first)).retainedApplication.phase, 'idle');
   const overrides = [`fullnameOverride=${stagingReleaseName}`, 'ha.controlPlane.mode=singleton'];
-  const budgetFor = (versions) => {
-    const result = render([
-      ...overrides,
-      ...Object.entries(versions).map(([key, value]) => `ha.rolloutResourceVersions.${key}=${value}`),
-    ]);
+  const rendered = (values) => {
+    const result = render(overrides, { namespace: namespace.metadata.name, values });
     assert.equal(result.status, 0, result.stderr);
-    return renderedKubernetesResources(result.stdout).find(
+    return renderedKubernetesResources(result.stdout);
+  };
+  const idleResources = rendered();
+  const worker = idleResources.find(
+    (r) => r.kind === 'StatefulSet' && r.metadata.labels?.['app.kubernetes.io/component'] === 'execution',
+  );
+  const api = worker.spec.template.spec.containers.find((c) => c.name === 'api');
+  const admission = JSON.parse(api.env.find((v) => v.name === 'RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS').value);
+  const { cpu, memory } = api.resources.requests;
+  const profile = {
+    minReplicas: worker.spec.replicas,
+    maxActiveRunsPerPod: admission.maxActiveRunsPerPod,
+    requests: { cpu, memory },
+  };
+  const { operation: proof, upgrade } = focusedContinuityProviderFacts({ adopted: true, singleton: true });
+  const next = f.make('rivet-q-124-1', first.operation.candidateManifestDigest, {
+    ...proof,
+    ...releases,
+    predecessorManifestDigest,
+    candidateManifestDigest: getStudioServerReleaseManifestDigest(releases.candidate),
+    stagingExecutionProfile: profile,
+  });
+  await next.arm(actor);
+  assert.equal((await next.namespace()).metadata.uid, namespace.metadata.uid);
+  assert.equal((await next.read()).record.retainedApplication.bootstrap, false);
+  const operation = next.operation;
+  const budgetFrom = (resources) =>
+    resources.find(
       (r) =>
         r.kind === 'PodDisruptionBudget' && r.spec.selector.matchLabels['app.kubernetes.io/component'] === 'backend',
     );
-  };
-  const live = budgetFor({});
+  const live = budgetFrom(idleResources);
   const name = live.metadata.name;
   const marker = 'rivet.io/backend-upgrade';
   const context = {
     backend: { metadata: { name }, spec: { selector: live.spec.selector } },
-    namespace: 'fixture',
-    release: 'rivet',
+    namespace: namespace.metadata.name,
+    release: stagingReleaseName,
     kube: async (args) => {
       assert.deepEqual(args, ['get', 'pdb', name, '-o', 'json']);
       return { stdout: JSON.stringify(live) };
@@ -133,19 +200,242 @@ test('guarded singleton upgrade to retained idle renders the released policy wit
   const held = await backendUpgradeBudget(context).templateGuard({
     record: { token: 'upgrade', backendBudgetUid: live.metadata.uid },
   });
-  const previous = budgetFor(held);
-  assert.deepEqual(previous.spec, live.spec);
-  assert.equal(previous.metadata.resourceVersion, '456');
+  const candidateValues = {
+    resources: { execution: { requests: profile.requests } },
+    publishedExecutionAdmission: admission,
+    ha: { stagingSingleExecution: false },
+    replicaCount: { execution: qualificationExecutionBaseline(operation) },
+    autoscaling: { executionController: { enabled: true }, execution: { minReplicas: operation.policy.minReplicas } },
+  };
+  let deployed;
 
+  // Exercise the handoff observer against the rendered compact proxy. Only an
+  // original Pod entering termination may release the accepted synthetic calls.
+  const facts = upgrade.requestContinuity;
+  const gate = {
+    operation,
+    config: { release: stagingReleaseName, baseUrl: 'https://fixture.invalid' },
+    assertProofContext: async () => {},
+    artifact: async () => {},
+  };
+  const probes = new ProviderRequestContinuity(gate);
+  probes.prepared = true;
+  probes.endpoint = 'fixture';
+  const pod = (uid, deleting = false) => ({
+    metadata: {
+      uid,
+      name: uid,
+      labels: { 'app.kubernetes.io/component': 'proxy' },
+      ...(deleting ? { deletionTimestamp: 'observed' } : {}),
+    },
+    status: { conditions: [{ type: 'Ready', status: 'True' }] },
+  });
+  const executor = {
+    metadata: {
+      name: 'execution-owner',
+      uid: 'execution-owner',
+      labels: { 'app.kubernetes.io/component': 'execution' },
+    },
+    spec: { containers: [{ name: 'api' }] },
+  };
+  gate.pods = async () => [pod('original'), executor];
+  const candidateResources = rendered(candidateValues);
+  const old = structuredClone(
+    candidateResources.find((r) => r.kind === 'Deployment' && r.metadata.name === `${stagingReleaseName}-proxy`),
+  );
+  assert.equal(old.spec.replicas, 1);
+  assertProtectedProxyTemplate(old.spec.template, operation.requestContinuityProfile);
+  old.metadata.uid = facts.replacement.deploymentUid;
+  old.spec.template.spec.containers[0].image += '-old';
+  const cohort = facts.requests.filter((r) => r.stage === 'protected-roll');
+  const dispatch = Date.parse(facts.replacement.dispatchedAt);
+  t.mock.timers.enable({ apis: ['Date'], now: dispatch - 1000 });
+  t.mock.method(performance, 'now', () => Date.now() - (dispatch - 1000));
+  const files = new Map(),
+    sleeping = [];
+  const fs = {
+    writeFileSync: (p, data, { flag }) => {
+      assert.equal(flag, 'wx');
+      assert.ok(!files.has(p));
+      files.set(p, data);
+    },
+    readFileSync: (p) => files.get(p),
+    existsSync: (p) => files.has(p),
+  };
+  const requireFixture = (module) => {
+    if (module === 'node:fs') return fs;
+    if (module === 'node:perf_hooks') return { performance };
+    assert.equal(module, 'node:timers/promises');
+    return { setTimeout: () => new Promise((resolve) => sleeping.push(resolve)) };
+  };
+  const executeFixture = new Function('inputs', 'require', 'process', continuityAdmissionCode);
+  serveProtectedRequests(t, async (body) => {
+    if (!body) return 'ready';
+    const result = await executeFixture({ input: { value: body } }, requireFixture, {
+      env: { HOSTNAME: 'execution-owner' },
+    });
+    assert.equal(result.delay.value, 0);
+    return JSON.stringify({ output: result.output });
+  });
+  gate.kube = async (args) => {
+    if (args[0] === 'get') return { stdout: JSON.stringify(old) };
+    assert.deepEqual(args.slice(0, 7), ['exec', 'execution-owner', '-c', 'api', '--', 'node', '-e']);
+    let stdout = '';
+    new Function('require', 'process', 'console', args[7])(
+      requireFixture,
+      { argv: ['node', args[8]], env: { HOSTNAME: 'execution-owner' } },
+      {
+        log: (s) => {
+          stdout += s;
+        },
+      },
+    );
+    return { stdout };
+  };
+  gate.continuityProbes = probes;
+  gate.currentManifest = operation.previous;
+  gate.resources = async (values) => {
+    assert.equal(values, candidateValues);
+    return candidateResources;
+  };
+  gate.values = () => candidateValues;
+  gate.deploymentSafety = () => ({});
+  // Drive the real provider adapter. Substitute only the cluster mutation
+  // and its rollout journal for this local test.
+  gate.runRollout = async ({ artifact, applyTemplates, restoreAutoscalers }) => {
+    await artifact('ha-rollout.json', JSON.stringify({ phase: 'templates', proxyContinuity: { phase: 'prepared' } }));
+    assert.equal(sleeping.length, 3);
+    assert.equal(probes.replacement.dispatchedAt, undefined);
+    t.mock.timers.tick(1000);
+    await applyTemplates([], { ha: { rolloutResourceVersions: held } }, { waitForReady: false });
+    probes.observeProxyPods([pod('replacement'), executor]);
+    assert.equal(probes.replacement.observedAt, undefined);
+    t.mock.timers.tick(240000);
+    assert.equal(
+      probes.requests.some((r) => r.finishedAt),
+      false,
+    );
+    probes.observeProxyPods([pod('original', true), pod('replacement'), executor]);
+    t.mock.timers.tick(50);
+    sleeping.splice(0).forEach((wake) => wake());
+    await probes.settleCohort('protected-roll');
+    await restoreAutoscalers([], { ha: { rolloutResourceVersions: held } });
+  };
+  gate.apply = async (values, label, options) => {
+    assert.deepEqual(values.ha.rolloutResourceVersions, held);
+    if (label === 'provider-roll-final.json') {
+      deployed = values;
+      return;
+    }
+    assert.equal(label, 'provider-roll-template.json');
+    assert.equal(options.waitForReady, false);
+    const guarded = budgetFrom(rendered(values));
+    assert.deepEqual(guarded.spec, live.spec);
+    assert.equal(guarded.metadata.resourceVersion, '456');
+    await options.beforeWrite();
+    assert.ok(probes.replacement.dispatchedAt);
+  };
+  await ReusableProviderGate.prototype.roll.call(gate, operation.candidate.images);
+  facts.replacement = { ...probes.replacement, after: ['replacement'] };
+  // Former behavior: complete bodies and recordings, yet no caller spans retirement.
+  const checks = {};
+  const verify = () =>
+    assertContinuityProviderFacts(upgrade, operation, 'upgrade', (key, value) => {
+      checks[key] = value;
+    });
+  assert.throws(verify, /complete after the disruption/);
+  assert.deepEqual(checks, {
+    'caller-response': 'passed',
+    'request-timing': 'passed',
+    'five-minute-deadline': 'passed',
+    'recording-verification': 'passed',
+    'proxy-retirement-overlap': 'failed',
+  });
+  // The fixture catalog supplies recording IDs. Timestamps and full responses
+  // come directly from the three actual provider transport collectors above.
+  for (const r of probes.requests) {
+    const entry = cohort.find((x) => x.transport === r.transport);
+    Object.assign(entry, r);
+  }
+  verify();
+  const recording = cohort[0].recordingId;
+  delete cohort[0].recordingId;
+  assert.throws(verify);
+  assert.equal(checks['recording-verification'], 'failed');
+  assert.equal(checks['five-minute-deadline'], 'passed');
+  assert.equal(checks['proxy-retirement-overlap'], 'passed');
+  cohort[0].recordingId = recording;
+  const verified = compileRequestContinuityEvidence(operation, upgrade);
+  assert.equal(verified.completedRequests, 15);
+  assert.equal(checks['proxy-retirement-overlap'], 'passed');
+  t.mock.timers.reset();
   // The release operation restores this same object after its last Helm write.
   live.spec.maxUnavailable = 1;
   delete live.metadata.annotations[marker];
   live.metadata.resourceVersion = '489';
-  const restored = await restoredBackendBudgetGuard(context, held);
-  const idle = budgetFor(restored);
-  assert.deepEqual(idle.spec, live.spec);
-  assert.equal(idle.metadata.resourceVersion, '489');
-  assert.equal(idle.metadata.annotations?.[marker], undefined);
+  await next.claimCleanup(actor);
+  const folder = { relativePath: next.operation.operationId, namespaceId: 'test-folder' };
+  await next.change((r) =>
+    Object.assign(r, {
+      phase: 'settled',
+      acceptedWorkSettled: true,
+      testPhases: { upgrade: { state: 'acknowledged' } },
+      fixtureFolder: folder,
+      fixtureCreations: [],
+    }),
+  );
+  let present = true;
+  Object.assign(gate, {
+    state: next,
+    config: { ...gate.config, namespace: context.namespace },
+    kube: context.kube,
+    retainedSecrets: async () => {},
+    loadWorkflowKey: async () => {},
+    requestWorkflow: async (_base, route, options) => {
+      if (route === '/api/workflows/tree')
+        return { folders: present ? [{ ...folder, projects: [], folders: [] }] : [] };
+      assert.equal(route, '/api/workflows/namespace/mutate');
+      const command = JSON.parse(options.body);
+      assert.deepEqual(command.expectedSource, { id: folder.namespaceId });
+      assert.equal(command.command.relativePath, folder.relativePath);
+      assert.equal(command.command.kind, 'delete');
+      present = false;
+    },
+    verifyProtectedProxyAvailability: async () => {},
+    readyPublic: async () => {},
+    releaseStoreProtection: async () => {},
+    verifyRetainedInstallation: async (manifest) => {
+      assert.deepEqual(manifest, releases.candidate);
+      return structuredClone(deployed);
+    },
+    retainedExecutionPool: async () => ({
+      uid: 'pool-uid',
+      name: 'pool',
+      replicas: 2,
+      versions: { pool: '18' },
+      frontends: { proxy: 1 },
+      backend: context.backend,
+    }),
+    idleRetainedExecutionProfile: ReusableProviderGate.prototype.idleRetainedExecutionProfile,
+    apply: async (values, label) => {
+      assert.equal(label, 'retained-execution-idle.json');
+      const idle = budgetFrom(rendered(values));
+      assert.deepEqual(idle.spec, live.spec);
+      assert.equal(idle.metadata.resourceVersion, '489');
+      assert.equal(idle.metadata.annotations?.[marker], undefined);
+      assert.equal(values.replicaCount.execution, 2, 'Helm must not kill an execution worker to attain the idle floor');
+      deployed = structuredClone(values);
+    },
+    waitRetainedExecutionProfile: async ({ minimum, uid }) => {
+      assert.equal(minimum, 1);
+      assert.equal(uid, 'pool-uid');
+    },
+  });
+  await cleanupRetainedStaging(next, gate, actor, { qualificationPassed: true });
+  assert.equal((await next.read()).record.executionProfileTransitions.idle.state, 'settled');
+  const closed = await verifyRetainedStagingCleanup(next);
+  assert.equal(closed.retainedApplication.phase, 'idle');
+  assert.equal(closed.retainedApplication.namespaceUid, namespace.metadata.uid);
   const conflict = render([
     ...overrides,
     `ha.rolloutResourceVersions.pdb/${name}=456,ha.rolloutResourceVersions.restored-pdb/${name}=489`,

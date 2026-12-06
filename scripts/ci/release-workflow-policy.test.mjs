@@ -118,6 +118,8 @@ test('application build inputs and mandatory evidence select verification and re
     'scripts/ci/verify-container-scan.mjs',
     'scripts/ci/ha-candidate-admission.mjs',
     'scripts/ci/ha-scenario-run.mjs',
+    'deploy/studio-server/scripts/kind-retained-budget.mjs',
+    'scripts/ci/install-native-provider-tools.sh',
   ]) {
     assert.equal(selectsPushPath(workflows.images, file), true, 'Build Images: ' + file);
     assert.equal(classifyChangedPaths([file]).studioServer, true, 'Verify Studio Server: ' + file);

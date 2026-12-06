@@ -13,6 +13,9 @@ import { describeProviderPhaseReceipt } from './lib/provider-phase-receipt.mjs';
 import { readQuarantineEvidence } from './lib/quarantine-evidence.mjs';
 import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
 import { executionSampleCommand } from './lib/execution-autoscaler-kubernetes.mjs';
+import { elapsed, inspectQuarantineResources, stagingRecoveryReport } from './lib/staging-recovery-report.mjs';
+import { compareQuarantineCatalog } from './lib/staging-quarantine-catalog.mjs';
+import { liveCatalogReaders } from './lib/staging-quarantine-catalog-readers.mjs';
 
 function readOnlyState(settings, operation, get) {
   return new ReusableStagingState(
@@ -49,6 +52,7 @@ export async function verifyQuarantineControlClosure({
   terminal,
   setup,
   prior,
+  reviewedReset,
   get,
   assertReleased,
   stage = () => {},
@@ -105,8 +109,33 @@ export async function verifyQuarantineControlClosure({
   assert.equal(latest.object.metadata.uid, prior.registryUid);
   assert.equal(latest.object.metadata.resourceVersion, object.metadata.resourceVersion);
   await assertReleased();
+  const observedAt = new Date().toISOString();
+  const recovery = stagingRecoveryReport(operation, terminal, { record });
+  const duration = elapsed(recovery.firstFailure.at, observedAt);
+  if (reviewedReset !== undefined) {
+    // An administrator attests the separately reviewed physical/provider evidence.
+    // It is never an input to an admission decision or a deletion.
+    assert.equal(reviewedReset.protocol, 1);
+    assert.equal(reviewedReset.kind, 'reviewed-staging-reset');
+    for (const key of ['operationId', 'namespaceUid', 'registryUid', 'originalTerminalHash'])
+      assert.equal(reviewedReset[key], prior[key], 'Maintenance evidence belongs to another installation');
+    assert.equal(reviewedReset.physicalCleanupVerified, true);
+    assert.equal(reviewedReset.productionHealthVerified, true);
+    assert.match(reviewedReset.evidenceSha256, /^[a-f0-9]{64}$/);
+    assert.ok(
+      elapsed(prior.observedAt, reviewedReset.reviewedAt) !== null &&
+        elapsed(reviewedReset.reviewedAt, observedAt) !== null,
+      'Maintenance review is outside the observed recovery window',
+    );
+  }
   return {
     outcome: 'control-closure-observed',
+    observedAt,
+    failureToControlClosureMs: duration,
+    stagingDurationMs: recovery.stagingDurationMs,
+    failureToVerifiedReuseMs: reviewedReset ? duration : null,
+    verifiedReuseObservedAt: reviewedReset ? observedAt : null,
+    ...(reviewedReset ? { reviewedResetHash: qualificationHash(reviewedReset) } : {}),
     operationId: operation.operationId,
     namespaceUid: prior.namespaceUid,
     registryUid: prior.registryUid,
@@ -128,6 +157,7 @@ export async function inspectRetainedStagingQuarantine({
   get,
   assertLock,
   sampleMetrics,
+  observeCatalog,
   stage = () => {},
 }) {
   stage('archived operation and provider receipts');
@@ -221,6 +251,7 @@ export async function inspectRetainedStagingQuarantine({
   const ns = await state.namespace();
   assert.equal(ns?.metadata.uid, record.namespaceUid, 'Retained staging namespace identity is unconfirmed');
   assert.ok(!ns.metadata.deletionTimestamp);
+  let resources;
   if (sampleMetrics) {
     stage('fresh zero active work across stable execution owners');
     await waitForRetainedAcceptedWork(
@@ -228,6 +259,16 @@ export async function inspectRetainedStagingQuarantine({
       async (_label, check) => assert.equal(await check(), true, 'Active work or uncertain worker identity'),
       { inspectQuarantine: true },
     );
+    resources = await inspectQuarantineResources(get, record.namespace);
+    if (observeCatalog) {
+      stage('private fixture catalog comparison');
+      await observeCatalog({
+        record,
+        resources,
+        registryUid: object.metadata.uid,
+        applicationUid: application.object.metadata.uid,
+      });
+    }
     const again = await state.namespace();
     assert.ok(again?.metadata.uid === ns.metadata.uid && !again.metadata.deletionTimestamp);
     await assertNoRunners(get, settings);
@@ -248,6 +289,7 @@ export async function inspectRetainedStagingQuarantine({
     namespace: record.namespace,
     namespaceUid: record.namespaceUid,
     fixtureFolder: { path: record.fixtureFolder.relativePath, id: record.fixtureFolder.namespaceId },
+    recovery: stagingRecoveryReport(operation, terminal, { record, resources }),
     originalTerminalHash: qualificationHash(terminal),
     ...(sampleMetrics
       ? {
@@ -264,7 +306,7 @@ export async function inspectRetainedStagingQuarantine({
 }
 
 const help =
-  'Read-only staging recovery inspection. Use --run RUN/ATTEMPT or all four archived files (--operation, --prepared, --terminal, --setup). Required: --settings FILE --context APPROVED_STAGING_CONTEXT --kubeconfig FILE --bucket APPROVED_BUCKET --output FRESH_PRIVATE_FILE. --recheck FILE compares a new observation with a previous run-mode receipt. --verify-control-closure FILE observes closure after separately authorized maintenance. --token-stdin accepts a private credential pipe. No deletion or release authorization.';
+  'Read-only staging recovery inspection. Use --run RUN/ATTEMPT or all four archived files (--operation, --prepared, --terminal, --setup). Required: --settings FILE --context APPROVED_STAGING_CONTEXT --kubeconfig FILE --bucket APPROVED_BUCKET --output FRESH_PRIVATE_FILE. --recheck FILE compares a new observation with a previous run-mode receipt. --verify-control-closure FILE observes closure after separately authorized maintenance. --reviewed-reset-receipt FILE may accompany control closure to record recovery timing after separately verified physical cleanup and production health. --token-stdin accepts a private credential pipe. No deletion or release authorization.';
 
 // A Windows SDK installation normally exposes gcloud.cmd. The host shell can
 // launch it and pipe one credential without putting it in argv, a file or a log.
@@ -291,7 +333,16 @@ export async function readInspectionToken(input, timeoutMs) {
 async function main(stage) {
   const common = ['settings', 'context', 'kubeconfig', 'bucket', 'output'];
   const files = ['operation', 'prepared', 'terminal', 'setup'];
-  const keys = [...common, ...files, 'run', 'recheck', 'verify-control-closure'];
+  const keys = [
+    ...common,
+    ...files,
+    'run',
+    'recheck',
+    'catalog-output',
+    'catalog-session',
+    'verify-control-closure',
+    'reviewed-reset-receipt',
+  ];
   const { values } = parseArgs({
     options: {
       help: { type: 'boolean' },
@@ -299,9 +350,20 @@ async function main(stage) {
       ...Object.fromEntries(keys.map((key) => [key, { type: 'string' }])),
     },
   });
-  if (values.help) return console.log(help);
+  if (values.help)
+    return console.log(
+      help +
+        ' With a live --recheck, pair --catalog-session PRIVATE_JSON with --catalog-output FRESH_PRIVATE_FILE for a bounded fixture comparison.',
+    );
   assert.ok(
     common.every((key) => values[key]) &&
+      !!values['catalog-output'] === !!values['catalog-session'] &&
+      (!values['catalog-output'] ||
+        (values.run &&
+          values.recheck &&
+          !values['verify-control-closure'] &&
+          path.resolve(values.output) !== path.resolve(values['catalog-output']))) &&
+      (!values['reviewed-reset-receipt'] || values['verify-control-closure']) &&
       !(values.recheck && values['verify-control-closure']) &&
       (values.run
         ? files.every((k) => !values[k])
@@ -350,11 +412,14 @@ async function main(stage) {
       fetch(url, { ...options, signal: AbortSignal.any([options.signal, AbortSignal.timeout(remaining())]) }),
   });
   const get = (resource) => api.withTimeout(remaining()).json('GET', resource);
+  const priorInspection = values.recheck ? await read('recheck') : undefined;
+  let catalog;
   const result = values['verify-control-closure']
     ? await verifyQuarantineControlClosure({
         ...evidence,
         settings,
         prior: await read('verify-control-closure'),
+        ...(values['reviewed-reset-receipt'] ? { reviewedReset: await read('reviewed-reset-receipt') } : {}),
         get,
         assertReleased: () => cloud.assertReleased(),
         stage,
@@ -369,6 +434,57 @@ async function main(stage) {
                 assert.deepEqual(command, executionSampleCommand(8080));
                 return api.withTimeout(remaining()).exec(resource, command, options);
               },
+              ...(values['catalog-output']
+                ? {
+                    observeCatalog: async ({ record, resources, registryUid, applicationUid }) => {
+                      assert.equal(priorInspection.outcome, 'quarantine-observed');
+                      assert.equal(priorInspection.observedZeroActiveRuns, true);
+                      assert.deepEqual(
+                        [
+                          record.namespaceUid,
+                          registryUid,
+                          applicationUid,
+                          qualificationHash(record),
+                          qualificationHash(evidence.terminal),
+                          resources,
+                        ],
+                        [
+                          priorInspection.namespaceUid,
+                          priorInspection.registryUid,
+                          priorInspection.applicationUid,
+                          priorInspection.registryHash,
+                          priorInspection.originalTerminalHash,
+                          priorInspection.recovery.resources,
+                        ],
+                      );
+                      // Derive identities from the original live journal. The supplied recheck
+                      // receipt is only a comparator, never a source of credentials or targets.
+                      const inspection = {
+                        ...priorInspection,
+                        operationId: evidence.operation.operationId,
+                        namespace: record.namespace,
+                        fixtureFolder: {
+                          path: record.fixtureFolder.relativePath,
+                          id: record.fixtureFolder.namespaceId,
+                        },
+                        recovery: stagingRecoveryReport(evidence.operation, evidence.terminal, { record, resources }),
+                      };
+                      catalog = await compareQuarantineCatalog({
+                        inspection,
+                        ...liveCatalogReaders({
+                          inspection,
+                          release: record.release,
+                          get,
+                          api,
+                          remaining,
+                          settings,
+                          operation: evidence.operation,
+                          sessionPath: values['catalog-session'],
+                        }),
+                      });
+                    },
+                  }
+                : {}),
             }
           : {}),
         get,
@@ -377,16 +493,28 @@ async function main(stage) {
       });
   stage('fresh private inspection receipt');
   if (values.recheck) {
-    const { observedAt, ...prior } = await read('recheck');
+    const { observedAt, ...prior } = priorInspection;
     assert.ok(Date.parse(observedAt) <= Date.parse(result.observedAt), 'Invalid original observation time');
     const { observedAt: _fresh, ...current } = result;
     assert.deepEqual(current, prior, 'Recovery identity or evidence changed');
   }
   remaining();
   await fs.writeFile(values.output, JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  if (catalog) {
+    stage('fresh private catalog report');
+    await fs.writeFile(
+      values['catalog-output'],
+      JSON.stringify({ ...catalog, observedAt: result.observedAt }, null, 2) + '\n',
+      { flag: 'wx', mode: 0o600 },
+    );
+    console.log('Private catalog comparison: ' + catalog.outcome + '. No reset was authorized.');
+    if (catalog.outcome !== 'catalog-matched') process.exitCode = 1;
+  }
   console.log(
     result.outcome === 'control-closure-observed'
-      ? 'Control closure verified. The separate physical cleanup receipt is still required. Qualification remains failed.'
+      ? result.verifiedReuseObservedAt
+        ? 'Control closure verified and recovery timing recorded against the reviewed maintenance receipt. Qualification remains failed.'
+        : 'Control closure verified. The separate physical cleanup receipt is still required. Qualification remains failed.'
       : 'Verified the live quarantine identities. Data ownership and separate reset approval are still required.',
   );
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
 import { removeStagingExact } from '../lib/reusable-staging-cleanup.mjs';
 
 const plurals = {
@@ -11,6 +12,60 @@ const plurals = {
   Role: ['rbac.authorization.k8s.io/v1', 'roles'],
   RoleBinding: ['rbac.authorization.k8s.io/v1', 'rolebindings'],
 };
+
+// Keep the server-assigned identities as soon as the write is acknowledged.
+// An intent without a receipt remains unknown. This journal never authorizes deletion.
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+async function journalFixtureWrite(state, folder, intent, write, identify) {
+  assert.match(intent.requestId, uuid);
+  const change = (fn) =>
+    state.change((record) => {
+      assert.deepEqual(record.fixtureFolder, folder);
+      assert.equal(record.operation.operationId, folder.relativePath);
+      fn((record.fixtureCreations ??= []));
+    });
+  await change((items) => {
+    assert.ok(!items.some((i) => i.requestId === intent.requestId), 'Cannot replay fixture creation');
+    items.push(intent);
+  });
+  const result = await write();
+  const receipt = identify(result);
+  await change((items) => {
+    const item = items.find((i) => i.requestId === intent.requestId);
+    assert.deepEqual(item, intent);
+    assert.ok(!items.some((i) => i.kind === item.kind && i.receipt?.id === receipt.id), 'Duplicate fixture identity');
+    item.receipt = receipt;
+  });
+  return result;
+}
+
+export function journalFixtureUpload(state, folder, { mutation, fileName }, write) {
+  assert.equal(mutation.expectedDestinationId, folder.namespaceId);
+  assert.ok(typeof fileName === 'string' && posix.basename(fileName) === fileName && !fileName.includes('\\'));
+  return journalFixtureWrite(
+    state,
+    folder,
+    { kind: 'project', requestId: mutation.operationId, fileName },
+    write,
+    ({ project }) => {
+      const { id, relativePath, revisionId } = project;
+      assert.match(id, uuid);
+      assert.match(revisionId, uuid);
+      assert.equal(posix.dirname(relativePath), folder.relativePath, 'Fixture upload returned an unexpected path');
+      assert.ok(relativePath.endsWith('.rivet-project') && !relativePath.includes('\\'));
+      return { id, relativePath, revisionId };
+    },
+  );
+}
+export function journalFixtureExport(state, folder, { relativePath, requestId, version }, write) {
+  assert.equal(posix.dirname(relativePath), folder.relativePath);
+  assert.ok(['published', 'latest'].includes(version));
+  return journalFixtureWrite(state, folder, { kind: 'export', requestId, relativePath, version }, write, ({ id }) => {
+    assert.equal(id, requestId, 'Export belongs to another request');
+    return { id };
+  });
+}
+
 export class FixtureJournal {
   constructor(state) {
     this.state = state;

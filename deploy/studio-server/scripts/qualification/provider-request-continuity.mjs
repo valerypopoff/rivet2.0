@@ -7,6 +7,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { pollStagingReadiness } from '../lib/staging-readiness-poll.mjs';
+import { managedGateSignal, withManagedGateSignal } from '../lib/managed-gate-command.mjs';
 import { completedRecordings } from './fixture-recordings.mjs';
 import { parse, stringify } from 'yaml';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
@@ -19,12 +20,36 @@ import {
   assertProtectedProxyTemplate,
   CONTINUITY_DURATION_STAGES,
   STEADY_DEADLINE_STAGE,
+  HANDOFF_WORK_MS,
+  FOCUSED_CONTINUITY_DEADLINE_MS,
   NEAR_DEADLINE_TARGET_MS,
   continuityRequestTiming,
   continuityStages,
   continuityTimeoutMs,
   assertContinuityAcceptance,
 } from '../lib/request-continuity.mjs';
+
+export const continuityAdmissionCode = `const body=inputs.input.value,p=JSON.parse(body);
+if(!/^[a-f0-9-]{36}$/.test(p.requestId)||![60000,180000,295000,300000].includes(p.delayMs))throw Error('Invalid continuity fixture input');
+const fs=require('node:fs'), marker='/tmp/rivet-continuity-'+p.requestId;
+fs.writeFileSync(marker+'.json',JSON.stringify({requestId:p.requestId,acceptedAt:new Date().toISOString(),podName:process.env.HOSTNAME}),{flag:'wx'});
+let delay=p.delayMs;
+if(p.waitForProxyRetirement===true){
+  if(delay!==${HANDOFF_WORK_MS}||p.respondAt!==undefined)throw Error('Invalid handoff probe');
+  const {performance}=require('node:perf_hooks'), sleep=require('node:timers/promises').setTimeout, start=performance.now();
+  return (async()=>{
+    while(!fs.existsSync(marker+'.retired')){
+      if(performance.now()-start>=${FOCUSED_CONTINUITY_DEADLINE_MS})throw Error('Original proxy retirement was not observed in time');
+      await sleep(250);
+    }
+    return {output:{type:'string',value:body},delay:{type:'number',value:Math.max(0,Math.ceil(delay-(performance.now()-start)))}};
+  })();
+}
+if(p.respondAt!==undefined){
+  if(p.delayMs!==295000||!Number.isSafeInteger(p.respondAt))throw Error('Invalid deadline probe');
+  delay=Math.max(0,Math.min(300000,p.respondAt-Date.now()));
+}
+return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`;
 
 const sha = (v) => createHash('sha256').update(v).digest('hex');
 const bounded = async (promise, ms = 330000) => {
@@ -47,6 +72,17 @@ function waitForObservation(label, check, timeoutMs, signal) {
     timeoutMessage: `Timed out waiting for ${label}`,
     signal,
   });
+}
+
+// Cancel only observation commands at this deadline. Already-issued workflows
+// and the outer phase's settlement/cleanup retain their own lifetimes.
+function pollKubernetesReads(gate, timeoutMessage, timeoutMs, intervalMs, check) {
+  const signal = AbortSignal.any(
+    [AbortSignal.timeout(timeoutMs), gate.qualificationSignal, managedGateSignal()].filter(Boolean),
+  );
+  return withManagedGateSignal(signal, () =>
+    pollStagingReadiness(check, { timeoutMessage, timeoutMs, intervalMs, signal }),
+  );
 }
 
 /** Exercise the native RollingUpdate controller on the isolated candidate,
@@ -174,6 +210,7 @@ export class ProviderRequestContinuity {
     this.requests = [];
     this.failures = [];
     this.sessions = new Set();
+    this.retirementWaiters = new Map();
     this.bootstrap = requestContinuityProfile(gate.operation.installed.qualificationValues)
       ? 'already-protected'
       : 'passed';
@@ -199,33 +236,38 @@ export class ProviderRequestContinuity {
       headers: { 'If-Match': etag },
       body: JSON.stringify({ proxyReadTimeoutSeconds: 3600 }),
     });
-    const deadline = performance.now() + 120000;
-    while (true) {
-      const proxies = (await gate.pods()).filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy');
-      const includes = await Promise.all(
-        proxies.map(
-          async (p) =>
-            (
-              await gate.kube([
-                'exec',
-                p.metadata.name,
-                '-c',
-                'proxy',
-                '--',
-                'cat',
-                '/tmp/nginx/rivet-proxy-timeout.inc',
-              ])
-            ).stdout,
-        ),
-      );
-      if (
-        includes.length >= qualificationProxyMinimum(gate.operation.installed) &&
-        includes.every((v) => /proxy_read_timeout\s+3600s;/.test(v))
-      )
-        break;
-      assert.ok(performance.now() < deadline, 'Runtime proxy settings did not reach all original proxies');
-      await new Promise((r) => setTimeout(r, 1000));
-    }
+    await pollKubernetesReads(
+      gate,
+      'Runtime proxy settings did not reach all original proxies',
+      120000,
+      1000,
+      async (remaining) => {
+        const proxies = (await gate.pods()).filter(
+          (p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy',
+        );
+        remaining();
+        const includes = await Promise.all(
+          proxies.map(
+            async (p) =>
+              (
+                await gate.kube([
+                  'exec',
+                  p.metadata.name,
+                  '-c',
+                  'proxy',
+                  '--',
+                  'cat',
+                  '/tmp/nginx/rivet-proxy-timeout.inc',
+                ])
+              ).stdout,
+          ),
+        );
+        return (
+          includes.length >= qualificationProxyMinimum(gate.operation.installed) &&
+          includes.every((v) => /proxy_read_timeout\s+3600s;/.test(v))
+        );
+      },
+    );
     this.proxySettingsPrepared = true;
   }
   async prepare(template) {
@@ -246,15 +288,7 @@ export class ProviderRequestContinuity {
         data: {
           inputNames: ['input'],
           outputNames: ['output', 'delay'],
-          code: `const body=inputs.input.value,p=JSON.parse(body);
-if(!/^[a-f0-9-]{36}$/.test(p.requestId)||![60000,180000,295000,300000].includes(p.delayMs))throw Error('Invalid continuity fixture input');
-require('node:fs').writeFileSync('/tmp/rivet-continuity-'+p.requestId+'.json',JSON.stringify({requestId:p.requestId,acceptedAt:new Date().toISOString(),podName:process.env.HOSTNAME}),{flag:'wx'});
-let delay=p.delayMs;
-if(p.respondAt!==undefined){
-  if(p.delayMs!==295000||!Number.isSafeInteger(p.respondAt))throw Error('Invalid deadline probe');
-  delay=Math.max(0,Math.min(300000,p.respondAt-Date.now()));
-}
-return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
+          code: continuityAdmissionCode,
         },
         outgoingConnections: ['output->"Delay" delay/input1', 'delay->"Delay" delay/delay'],
         visualData: '175/100/300/null//',
@@ -351,8 +385,16 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
         // startup consumes part of its wait. The caller's monotonic clock decides pass/fail.
         if (stage === STEADY_DEADLINE_STAGE)
           receipt.respondAt = Date.parse(receipt.startedAt) + NEAR_DEADLINE_TARGET_MS;
-        const body = JSON.stringify({ requestId, delayMs, respondAt: receipt.respondAt, input: 'x'.repeat(16384) });
-        let responseEvidence;
+        const holdForProxy = stage === 'protected-roll' && this.gate.operation.qualification?.tier === 'focused';
+        const body = JSON.stringify({
+          requestId,
+          delayMs,
+          respondAt: receipt.respondAt,
+          waitForProxyRetirement: holdForProxy || undefined,
+          input: 'x'.repeat(16384),
+        });
+        let responseEvidence,
+          failedCheck = 'caller-response';
         cohort.requests.push(receipt);
         this.requests.push(receipt);
         const headers = { ...this.gate.probeHeaders, 'x-rivet-ha-probe-id': requestId };
@@ -378,6 +420,10 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
             responseEvidence = { status: result.status, bodyBytes: result.bytes, responseEnded: true };
             assert.equal(result.status, 200);
             assert.equal(JSON.parse(result.body).output.value, body, 'Complete synthetic response changed');
+            if (holdForProxy && !this.replacement?.observedAt)
+              throw Object.assign(new Error('Caller completed before the original proxy retired'), {
+                providerFailure: { check: 'proxy-retirement-overlap' },
+              });
             const correlationId = result.headers['x-rivet-correlation-id'];
             assert.ok(typeof correlationId === 'string' && correlationId);
             // A keep-alive agent may replace a server-closed idle connection.
@@ -392,6 +438,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
               bodySha256: sha(result.body),
               outcome: 'passed',
             });
+            failedCheck = 'request-timing';
             assert.ok(elapsedMs >= delayMs, 'The protected response completed before its minimum observation time');
             assert.ok(elapsedMs <= timeoutMs, 'The complete response exceeded its total request deadline');
           })
@@ -402,7 +449,12 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
               finishedAt: new Date().toISOString(),
               error: { ...continuityErrorFacts(error), ...responseEvidence },
             });
-            this.recordFailure(stage, error, requestId);
+            this.recordFailure(
+              stage,
+              error,
+              requestId,
+              continuityErrorFacts(error).kind === 'deadline' ? 'request-timing' : failedCheck,
+            );
             throw error;
           });
       });
@@ -497,6 +549,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
     return observed;
   }
   async beforeProxyTemplates() {
+    assert.ok(!this.replacement, 'Cannot replay a guarded proxy template change');
     await this.gate.assertProofContext();
     assert.ok(this.proxyTemplate, 'The actual candidate proxy template is required');
     assertProtectedProxyTemplate(this.proxyTemplate, this.gate.operation.requestContinuityProfile);
@@ -513,18 +566,44 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
       // First adoption replaces the normal pool behind the serving bridge.
       // Its outbound/return cohorts cover that traffic, without an extra batch.
       if (this.bootstrap === 'already-protected') await this.startCohort('protected-roll');
-      this.replacement.dispatchedAt = new Date().toISOString();
     }
+  }
+  dispatchProxyTemplates() {
+    assert.ok(
+      !this.admissionClosed && this.replacement && !this.replacement.dispatchedAt,
+      'Proxy template dispatch is no longer admissible',
+    );
+    if (this.replacement.changed) this.replacement.dispatchedAt = new Date().toISOString();
   }
   observeProxyPods(pods) {
     const replacement = this.replacement;
-    if (!replacement || !replacement.changed || !replacement.dispatchedAt) return;
+    if (!replacement?.changed || replacement.observedAt) return;
     const proxies = pods.filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy');
-    if (
-      !replacement.observedAt &&
-      proxies.some((p) => replacement.before.includes(p.metadata.uid) && p.metadata.deletionTimestamp)
-    )
+    if (proxies.some((p) => replacement.before.includes(p.metadata.uid) && p.metadata.deletionTimestamp)) {
+      assert.ok(replacement.dispatchedAt, 'An original proxy retired before the guarded template write');
       replacement.observedAt = new Date().toISOString();
+      // Keep sampling Ready replicas while the already-accepted fixtures are
+      // signalled. Both finish and close own settlement of this single dispatch.
+      this.retirementSignal = this.signalRetirement(pods);
+      this.retirementSignal.catch((error) =>
+        this.recordFailure('protected-roll', error, undefined, 'proxy-retirement-overlap'),
+      );
+    }
+  }
+  async signalRetirement(pods) {
+    for (const { uid, name, container, ids } of this.retirementWaiters.values()) {
+      assert.ok(
+        pods.some((p) => p.metadata.uid === uid && p.metadata.name === name),
+        'Original accepting execution Pod is missing',
+      );
+      const signal = `const fs=require('node:fs');for(const id of JSON.parse(process.argv[1])){
+          const path='/tmp/rivet-continuity-'+id;
+          const receipt=JSON.parse(fs.readFileSync(path+'.json','utf8'));
+          if(receipt.requestId!==id||receipt.podName!==process.env.HOSTNAME)throw Error('Admission receipt mismatch');
+          fs.writeFileSync(path+'.retired','',{flag:'wx'});
+        }`;
+      await this.gate.kube(['exec', name, '-c', container, '--', 'node', '-e', signal, JSON.stringify(ids)]);
+    }
   }
   observePublicRoute(target) {
     if (this.gate.operation.qualification?.tier !== 'focused') return;
@@ -532,50 +611,84 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
     if (handoff && !handoff.observedAt) handoff.observedAt = new Date().toISOString();
   }
   async waitForAcceptance(stage) {
-    const receipts = this.cohorts.get(stage).requests,
-      deadline = performance.now() + 30000;
-    while (true) {
-      const pods = (await this.gate.pods()).filter(
-        (p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'execution' && !p.metadata.deletionTimestamp,
-      );
-      const found = new Map();
-      for (const pod of pods)
-        for (const container of pod.spec.containers.filter((c) => ['backend', 'api', 'executor'].includes(c.name))) {
-          const source = `const f=require('node:fs');console.log(JSON.stringify(JSON.parse(process.argv[1]).flatMap(id=>{const p='/tmp/rivet-continuity-'+id+'.json';return f.existsSync(p)?[JSON.parse(f.readFileSync(p,'utf8'))]:[]})));`;
-          const result = await this.gate.kube([
-            'exec',
-            pod.metadata.name,
-            '-c',
-            container.name,
-            '--',
-            'node',
-            '-e',
-            source,
-            JSON.stringify(receipts.map((r) => r.requestId)),
-          ]);
-          for (const marker of JSON.parse(result.stdout)) {
-            const key = pod.metadata.uid + ':' + marker.requestId,
-              value = { ...marker, executionPodUid: pod.metadata.uid };
-            if (found.has(key)) assert.deepEqual(found.get(key), value, 'Shared-container admission markers differ');
-            found.set(key, value);
+    const requests = new Map(this.cohorts.get(stage).requests.map((r) => [r.requestId, r]));
+    const ids = JSON.stringify([...requests.keys()]);
+    const owners = await pollKubernetesReads(
+      this.gate,
+      'Continuity requests were not accepted before disruption',
+      30000,
+      500,
+      async (remaining) => {
+        const pods = (await this.gate.pods()).filter(
+          (p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'execution' && !p.metadata.deletionTimestamp,
+        );
+        const found = new Map();
+        for (const pod of pods)
+          for (const container of pod.spec.containers.filter((c) => ['backend', 'api', 'executor'].includes(c.name))) {
+            remaining();
+            const source = `const f=require('node:fs');console.log(JSON.stringify(JSON.parse(process.argv[1]).flatMap(id=>{const p='/tmp/rivet-continuity-'+id+'.json';return f.existsSync(p)?[JSON.parse(f.readFileSync(p,'utf8'))]:[]})));`;
+            const result = await this.gate.kube([
+              'exec',
+              pod.metadata.name,
+              '-c',
+              container.name,
+              '--',
+              'node',
+              '-e',
+              source,
+              ids,
+            ]);
+            for (const marker of JSON.parse(result.stdout)) {
+              const receipt = requests.get(marker.requestId);
+              assert.ok(
+                receipt &&
+                  pod.metadata.uid &&
+                  marker.podName === pod.metadata.name &&
+                  Number.isFinite(Date.parse(marker.acceptedAt)),
+                'Unexpected admission marker',
+              );
+              const seen = found.get(marker.requestId);
+              if (seen || receipt.acceptedAt) {
+                assert.equal(
+                  seen?.uid ?? receipt.executionPodUid,
+                  pod.metadata.uid,
+                  'Duplicate synchronous workflow admission',
+                );
+                assert.equal(
+                  seen?.startedAt ?? receipt.executionStartedAt,
+                  marker.acceptedAt,
+                  'Shared-container admission markers differ',
+                );
+              }
+              if (!seen)
+                found.set(marker.requestId, {
+                  uid: pod.metadata.uid,
+                  name: pod.metadata.name,
+                  container: container.name,
+                  startedAt: marker.acceptedAt,
+                });
+            }
           }
+        remaining();
+        for (const [id, owner] of found) {
+          const receipt = requests.get(id);
+          if (!receipt.acceptedAt)
+            Object.assign(receipt, {
+              acceptedAt: new Date().toISOString(),
+              executionPodUid: owner.uid,
+              // Diagnostic Pod clock only. Clock skew must never decide a rollout boundary.
+              executionStartedAt: owner.startedAt,
+            });
         }
-      for (const receipt of receipts) {
-        const markers = [...found.values()].filter((m) => m.requestId === receipt.requestId);
-        assert.ok(markers.length <= 1, 'Duplicate synchronous workflow admission');
-        if (markers.length && !receipt.acceptedAt)
-          // Boundary times share the observer's clock. Existence of the marker
-          // proves admission already happened, without relying on node clock skew.
-          Object.assign(receipt, {
-            acceptedAt: new Date().toISOString(),
-            executionPodUid: markers[0].executionPodUid,
-            // Diagnostic Pod clock only. Clock skew must never decide a rollout boundary.
-            executionStartedAt: markers[0].acceptedAt,
-          });
+        return found.size === requests.size && found;
+      },
+    );
+    if (stage === 'protected-roll' && this.gate.operation.qualification?.tier === 'focused') {
+      for (const [id, { uid, name, container }] of owners) {
+        const key = uid + ':' + container;
+        if (!this.retirementWaiters.has(key)) this.retirementWaiters.set(key, { uid, name, container, ids: [] });
+        this.retirementWaiters.get(key).ids.push(id);
       }
-      if (receipts.every((r) => r.acceptedAt)) return;
-      assert.ok(performance.now() < deadline, 'Continuity requests were not accepted before disruption');
-      await new Promise((r) => setTimeout(r, 500));
     }
   }
   observeExecutionWithdrawal(pod, status) {
@@ -717,6 +830,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
       this.bootstrap === 'passed' || this.cohorts.has('bootstrap'),
     ))
       await this.settleCohort(stage);
+    await this.retirementSignal;
     if (!this.hpaOnly) {
       if (focused) {
         const { deployment, pods: proxies } = await this.readyProxyPool({ settled: true });
@@ -747,7 +861,16 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
       await this.startCohort(STEADY_DEADLINE_STAGE);
       await this.settleCohort(STEADY_DEADLINE_STAGE);
     }
-    await this.verifyRecordings();
+    try {
+      await this.verifyRecordings();
+    } catch (error) {
+      // The actor cannot return a successful phase receipt here. Preserve the
+      // observations already made without claiming a qualification or a recording.
+      if (focused && candidateSettledAt && error.providerFailure?.check === 'recording-verification') {
+        error.providerFailure.transportChecksPassed = true;
+      }
+      throw error;
+    }
     return {
       protocol: focused ? 6 : 2,
       ...(candidateSettledAt ? { candidateSettledAt } : {}),
@@ -809,7 +932,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
       );
     }
   }
-  recordFailure(stage, error, requestId) {
+  recordFailure(stage, error, requestId, check = 'request-continuity') {
     this.failures.push({
       stage,
       ...(requestId ? { requestId } : {}),
@@ -817,7 +940,11 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
       ...continuityErrorFacts(error),
     });
     this.stopAdmission();
-    this.onFailure?.();
+    this.onFailure?.(
+      error?.providerFailure ?? {
+        check: stage === STEADY_DEADLINE_STAGE && check === 'request-timing' ? 'five-minute-deadline' : check,
+      },
+    );
   }
   diagnostics() {
     return structuredClone({ protocol: 1, requests: this.requests, failures: this.failures });
@@ -829,7 +956,7 @@ return {output:{type:'string',value:body},delay:{type:'number',value:delay}};`,
     this.stopAdmission();
     this.idleAction?.close();
     // Settle already accepted requests before provider cleanup, even on failure.
-    await Promise.allSettled([...this.cohorts.values()].map((c) => c.completion));
+    await Promise.allSettled([this.retirementSignal, ...[...this.cohorts.values()].map((c) => c.completion)]);
     await this.actionCompletion?.catch(() => {});
     for (const session of this.sessions) session.destroy();
   }
