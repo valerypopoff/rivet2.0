@@ -225,6 +225,19 @@ and shares one non-retrying Resume promise with post-rollout verification.
 Tests cover changed and unchanged frontends, concurrent observations and an
 uncertain click. The full portable result remains required.
 
+Pilot `47653377255` stopped before callers started: its initial idle check was
+waiting for exactly one execution worker while the autoscaler was withdrawing
+surplus capacity. Actor and physical cluster cleanup passed. The test no longer
+waits for a full scale-down before immediately preparing more capacity. A fresh,
+healthy idle-policy sample may retain surplus workers during stabilization.
+Preparation now claims the existing shared release journal before changing the
+controller policy or increasing capacity, and waits for the replacement
+controller before releasing that reservation. An unfinished retirement cannot
+be interrupted. Lost claim, patch or release replies are observed without replay;
+expired ownership remains fenced. The original preparation timeout and all
+final idle/cleanup checks remain. Focused tests cover these transitions; the
+complete Linux lifecycle and normal publication paths remain validation gates.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

@@ -31,7 +31,6 @@ export function ciRetainedDiagnostic(error, resources, events, profile) {
             policyMatches: profile.policyMatches === true,
             sampleCurrent: profile.sampleCurrent === true,
             minimum: count(profile.minimum),
-            exactMinimum: profile.exactMinimum === true,
             replicas: count(profile.replicas),
             expectedReplicas: count(profile.expectedReplicas),
           },

@@ -11,6 +11,17 @@ pilot report. It has no cloud or package-write permissions and cannot produce a
 release validation receipt. The ordinary main and standalone publication paths
 still require the exact published actor and their separate validation artifact.
 
+Retained capacity preparation accepts a fresh healthy idle-policy observation
+with surplus workers. It does not first wait for all surplus capacity to retire.
+The preparation owner claims the existing shared release journal, changes only
+the autoscaler policy and any required upward replica count, and waits within
+the reservation's original deadline for the controller's Recreate rollout.
+Only then does it return the journal to autoscaling and require a fresh sample.
+This prevents an old-policy controller from racing the new policy. A pending
+retirement, replaced owner, expired reservation or unconfirmed write blocks the
+transition. Resume observes the original effects instead of repeating writes.
+Final idle verification and failed-run quarantine are unchanged.
+
 Read-only compatibility check on December 6, 2026: both current GKE staging and
 production reported `v1.36.4-gke.2377003`; the selected native client was
 `v1.36.6`. This verifies the version skew, not the full hosted lifecycle.

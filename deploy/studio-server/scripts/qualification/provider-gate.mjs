@@ -1001,7 +1001,6 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     policyDigest,
     profile,
     after,
-    exactMinimum = false,
     manifest = idle ? this.operation.candidate : this.currentManifest,
     timeoutMs = this.config.deploymentTimeoutSeconds * 1000,
   }) {
@@ -1020,7 +1019,6 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
           policyMatches: record.policyDigest === policyDigest,
           sampleCurrent: Number.isFinite(record.lastSampleAt) && record.lastSampleAt >= after,
           minimum,
-          exactMinimum,
           waitingFor: 'journal',
         };
         this.lastRetainedProfileObservation = observation;
@@ -1056,7 +1054,6 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         )
           return false;
         if (pods.length !== controller.spec.replicas) return false;
-        if (exactMinimum && pods.length !== minimum) return false;
         observation.waitingFor = 'ready';
         for (const pod of pods) {
           assert.ok(
