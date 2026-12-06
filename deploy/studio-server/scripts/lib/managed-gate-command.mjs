@@ -20,14 +20,21 @@ export async function runManagedGateCommand(program, args, options = {}) {
   const {
     cwd = rootDir,
     input,
-    capture = process.env.RIVET_QUALIFICATION_RECEIPT_STDOUT === '1',
+    capture = options.maxOutputBytes !== undefined || process.env.RIVET_QUALIFICATION_RECEIPT_STDOUT === '1',
     allowFailure = false,
     env = process.env,
     signal: commandSignal,
     killAfterMs = 5000,
     settleTree = false,
     retainOnFailure = false,
+    maxOutputBytes,
   } = options;
+  if (
+    maxOutputBytes !== undefined &&
+    (!capture || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 32 * 1024 * 1024)
+  )
+    throw new RangeError('Native command output bound is invalid.');
+  const ownTree = settleTree || maxOutputBytes !== undefined;
   const phaseSignal = scope.getStore();
   const signal =
     phaseSignal && commandSignal ? AbortSignal.any([phaseSignal, commandSignal]) : phaseSignal ?? commandSignal;
@@ -36,7 +43,7 @@ export async function runManagedGateCommand(program, args, options = {}) {
     // Release workers run on Linux. Give each client its own process group so
     // cancellation also reaches auth helpers that inherited its output pipes.
     const processGroup = process.platform !== 'win32';
-    const windowsJob = settleTree && process.platform === 'win32';
+    const windowsJob = ownTree && process.platform === 'win32';
     if (windowsJob) {
       // Spread Windows environments lose process.env's case-insensitive lookup.
       const pathKey = Object.keys(env)
@@ -60,13 +67,9 @@ export async function runManagedGateCommand(program, args, options = {}) {
     let stdout = '',
       stderr = '',
       childError,
-      timer;
-    child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
+      timer,
+      bytes = 0,
+      outputExceeded = false;
     child.stdin?.on('error', () => {}); // EPIPE is explained by the child's closure.
     child.stdin?.end(input); // Captured commands always receive input or EOF.
     let closed;
@@ -90,6 +93,22 @@ export async function runManagedGateCommand(program, args, options = {}) {
       // Only this owned client group is killed; never shorten Pod draining.
       timer ??= setTimeout(() => terminate('SIGKILL'), killAfterMs);
     };
+    const captureChunk = (chunk, stream) => {
+      if (outputExceeded) return;
+      bytes += Buffer.byteLength(chunk);
+      if (maxOutputBytes !== undefined && bytes > maxOutputBytes) {
+        outputExceeded = true;
+        childError ??= Object.assign(new Error('Native command output exceeded its limit.'), {
+          code: 'RIVET_COMMAND_OUTPUT_LIMIT',
+        });
+        abort();
+        return;
+      }
+      if (stream === 'stdout') stdout += String(chunk);
+      else stderr += String(chunk);
+    };
+    child.stdout?.on('data', (chunk) => captureChunk(chunk, 'stdout'));
+    child.stderr?.on('data', (chunk) => captureChunk(chunk, 'stderr'));
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     child.once('error', (error) => {
@@ -97,7 +116,12 @@ export async function runManagedGateCommand(program, args, options = {}) {
     });
     let settlement;
     const settle = (code) => {
-      if (settleTree && processGroup && child.pid && !(retainOnFailure && code !== 0 && !signal?.aborted))
+      if (
+        ownTree &&
+        processGroup &&
+        child.pid &&
+        !(retainOnFailure && code !== 0 && !signal?.aborted && !outputExceeded)
+      )
         settlement ??= settleOwnedCommandTree(child, killAfterMs).then(
           (confirmed) => {
             if (!confirmed) childError ??= Error('Owned release process-tree shutdown is unconfirmed.');
@@ -110,16 +134,17 @@ export async function runManagedGateCommand(program, args, options = {}) {
     };
     // Descendants may keep the output pipes open after the CLI exits. Waiting
     // for close before stopping them deadlocks that otherwise successful exit.
-    if (settleTree && processGroup) child.once('exit', settle);
+    if (ownTree && processGroup) child.once('exit', settle);
     child.once('close', async (code) => {
       // A helper can close/inherit no pipes and outlive the client. Finish its
       // cancelled group even when the client closes before the escalation timer.
-      if (signal?.aborted && processGroup) terminate('SIGKILL');
+      if ((signal?.aborted || outputExceeded) && processGroup) terminate('SIGKILL');
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      if (settleTree && processGroup) await settle(code);
+      if (ownTree && processGroup) await settle(code);
       active.delete(closure);
       closed(); // A kill request is not proof of closure.
+      if (outputExceeded) return reject(childError);
       if (signal?.aborted) return reject(signal.reason);
       if (childError) return reject(childError);
       const exitCode = code ?? 1;

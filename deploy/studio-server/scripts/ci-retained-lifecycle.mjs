@@ -2,7 +2,7 @@
 // kubeconfig. No cloud credentials, Docker socket or hosted certificate path.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
+import { collectCiRetainedDiagnostic, ciRetainedProgress } from './lib/ci-retained-diagnostics.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ import {
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { releaseOperationJournalName } from './lib/release-operation-journal.mjs';
 import { createDeploymentSafety } from './lib/deployment-safety.mjs';
-import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
+import { pollManagedStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { managedGateSignal, withManagedGateSignal, waitForManagedGateCommands } from './lib/managed-gate-command.mjs';
 import { removeOwnedFixtureFolder, waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
 import { startHaBrowserProbe } from './lib/ha-browser-probe.mjs';
@@ -40,7 +40,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const chart = path.join(root, 'deploy/studio-server/helm');
 const profile = { minReplicas: 1, maxActiveRunsPerPod: 4, requests: { cpu: '500m', memory: '1Gi' } };
 const wait = (name, check, timeoutMs = 180000) =>
-  pollStagingReadiness(check, {
+  pollManagedStagingReadiness(check, {
     timeoutMs,
     intervalMs: 500,
     timeoutMessage: `Compact Kind lifecycle: ${name}`,
@@ -295,10 +295,11 @@ export function kindApi(gate) {
       assert.equal(r.exitCode, 0);
       return JSON.parse(r.stdout);
     },
-    async exec(resource, command, { container }) {
+    async exec(resource, command, { container, maxOutputBytes = 1024 * 1024, signal }) {
       const match = new RegExp(`^/api/v1/namespaces/${gate.binding.namespace}/pods/([a-z0-9-]+)/exec$`).exec(resource);
       assert.ok(match && ['api', 'backend', 'web'].includes(container));
-      return (await gate.kube(['exec', match[1], '-c', container, '--', ...command])).stdout;
+      return (await gate.kube(['exec', match[1], '-c', container, '--', ...command], { maxOutputBytes, signal }))
+        .stdout;
     },
   };
 }
@@ -320,6 +321,7 @@ export async function createCiRetainedRegistry(gate, previous, candidate, suffix
   };
   const state = {
     operation,
+    acquisitionPending: true,
     api: gate.api,
     settings: {
       clusterUid: gate.binding.clusterUid,
@@ -331,7 +333,7 @@ export async function createCiRetainedRegistry(gate, previous, candidate, suffix
     namespace: () => gate.api.json('GET', `/api/v1/namespaces/${gate.binding.namespace}`),
   };
   const endpoint = `/api/v1/namespaces/${gate.binding.controlNamespace}/configmaps`;
-  await gate.api.json('POST', endpoint, {
+  const initial = {
     apiVersion: 'v1',
     kind: 'ConfigMap',
     metadata: { name: operationId },
@@ -344,7 +346,7 @@ export async function createCiRetainedRegistry(gate, previous, candidate, suffix
         workers: [],
       }),
     },
-  });
+  };
   state.read = async () => {
     const object = await gate.api.json('GET', `${endpoint}/${operationId}`);
     return { object, record: JSON.parse(object.data.record) };
@@ -361,10 +363,26 @@ export async function createCiRetainedRegistry(gate, previous, candidate, suffix
     return pending;
   };
   state.application = new RetainedStagingApplication(state);
-  await state.application.acquire((await state.read()).object.metadata.uid);
+  // Retain this operation even if creation/acquisition has an uncertain reply.
+  // Settlement must never fall back to the preceding registry's receipt.
   gate.state = state;
   gate.operation = operation;
+  await gate.api.json('POST', endpoint, initial);
+  await state.application.acquire((await state.read()).object.metadata.uid);
+  state.acquisitionPending = false;
   return state;
+}
+
+/** Reconcile only this attempted owner before crediting its work settlement. */
+export async function settleCiRetainedAcceptedWork(gate, wait) {
+  const state = gate.state;
+  if (!state) return;
+  if (state.acquisitionPending) {
+    const acquired = await state.application.reconcileAcquisition();
+    state.acquisitionPending = false;
+    if (!acquired) return;
+  }
+  await waitForRetainedAcceptedWork(state, wait);
 }
 
 export async function runCiRetainedLifecycle(input) {
@@ -665,7 +683,7 @@ async function executeCiRetainedLifecycle(input, cancellation) {
           );
         await upgrade.settle();
         await waitForManagedGateCommands();
-        if (upgrade.probes.clientsMayHaveStarted) await waitForRetainedAcceptedWork(gate.state, wait);
+        await settleCiRetainedAcceptedWork(gate, wait);
         acceptedWorkSettled = true;
         await gate.artifact(
           'ci-retained-settlement.json',
@@ -689,6 +707,7 @@ async function executeCiRetainedLifecycle(input, cancellation) {
           namespaceUid: gate.namespaceUid ?? null,
           firstFailedCheck: stage,
           diagnostic,
+          progress: ciRetainedProgress(report),
           phases,
           acceptedWorkSettled,
           cleanup: cleanupFailure ? 'unconfirmed' : 'closed',

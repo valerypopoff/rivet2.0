@@ -1,21 +1,62 @@
 # A reliable CI and staging release path
 
-Reassessment and implementation plan, December 6, 2026. The reviewed source is develop commit 893222b6f and its main merge 43ec168d1. The status below distinguishes implementation from qualification. This document does not record that the full plan or the next rollout has passed.
+Investigation history, with current-status pointers updated December 7, 2026.
+The original baseline was develop `893222b6f` and main `43ec168d1`; those are
+historical sources, not the current release selection. This document does not
+record that the full plan or the next rollout has passed.
 
-Current next-work plan after main build `47679388851`:
-[repair the scheduler fixture isolation and finish its focused validation](ci-scheduler-isolation-plan.md).
-The root isolation repair at `1d4ca9c5e` passed all six real scheduler cases in
-diagnostic `47682618278`, including fixture and four-node cluster cleanup.
-The linked plan separates that completed evidence from the remaining diagnostic
-bounds, cheap regression coverage and authoritative release/GCP gates. The older
-sections below retain the investigation history.
+Current next work after failed diagnostics `47695090328` / `47698256145` and
+successful recovery replacement `47701810436`:
+[the six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair)
+is authoritative. The
+[holistic assessment and specialist research](ci-retained-recovery-boundary-plan.md#holistic-assessment-and-specialist-guidance)
+separate the actual release blockers from broader audit findings.
 
-## Active next-work plan after the focused reassessment
+Phases 1–3 are complete. Phase 4 has passed its local and focused recovery
+gates and develop delivery, and now requires authoritative main qualification,
+including the final packaged actor. The prior PDB/Helm setup repair passed in
+`47698256145`; the retained-history repair in `da6b008aa` passed
+`47701810436/1`. The full main error still has less precise evidence.
+Neither failed run is a release selection, and the successful diagnostic
+does not qualify an application release.
 
-Reassessed against `030981e1d`, December 6. This is the next implementation
-sequence; it supersedes the older delivery order below. Historical results
-remain evidence, not instructions to repeat completed work. This plan does not
-authorize a qualification dispatch, reset or deployment.
+The implemented batch is one small, complete producer/reader/handoff repair using
+the existing authority model, with a faithful local PostgreSQL/MinIO case
+and one focused CI observation. Cover the full main lifecycle as well as the
+focused and provider callers. Preserve the Alpine fix and test it in the
+existing final image build. Broader state-machine and retention work is
+conditional follow-up; a general lineage redesign is not a prerequisite.
+Do not weaken ownership, remove retained history or waive full qualification.
+
+After the local/focused gates, require develop's checks and one authoritative
+main qualification. Then inspect/recover actual staging and use the existing
+staging qualification/publication followed by protected production-only
+continuation. No new workflow, repeated full pilot or production architecture
+change is part of this repair.
+
+The bounded journal handoff and three-owner real-store regression are
+implemented. Full local source/native, TypeScript, style, security and non-root
+Alpine checks passed. The focused CI result also passed, with original-work
+settlement, one namespace DELETE and all four Kind containers independently
+verified removed. No new hosted operation has begun. Older implementation records below retain useful
+evidence but do not compete with the current six-phase priorities.
+
+Develop follow-up: `2639461d8` passed `Build` `47703216185/1` and 20 Studio
+Server jobs, including the new real-store regression. The last deployment
+contract job timed out in an obsolete Linux `ps` mock after the production
+observer moved to `/proc`. The corrected `d16f98659` then passed all 23 Studio
+Server jobs in `47706957610/1` and all 17 Build jobs in `47706957596/1`. The
+[same governing plan](ci-scheduler-isolation-plan.md#develop-follow-up-process-observer-fixture-isolation)
+records the narrow fixture repair and verified develop gate. Proceed to the
+authoritative main result; no new recovery campaign or timeout increase is
+needed.
+
+## Historical work plan after the browser reassessment
+
+Reassessed against `030981e1d`, December 6. This sequence has itself been
+superseded by the six-phase plan linked above. Historical results remain
+evidence, not instructions to repeat completed work. It does not authorize
+a qualification dispatch, reset or deployment.
 
 **Objective:** resolve or properly investigate the post-save Server Run failure,
 enforce useful prerequisites, then obtain one authoritative connected proof.

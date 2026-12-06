@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readRetainedApplication, verifyRetainedPrerequisite } from './verify-retained-prerequisite.mjs';
+import {
+  readRetainedApplication,
+  readRecoveryDiagnosticApplication,
+  verifyRetainedPrerequisite,
+} from './verify-retained-prerequisite.mjs';
 import { focusedBrowserFixture } from '../../deploy/studio-server/scripts/test-fixtures/ci-retained-validation.mjs';
 
 function fixture() {
@@ -146,4 +150,116 @@ test('frozen application selection rejects wrong attempt and provenance before u
   run.run_attempt = 1;
   run.head_branch = 'develop';
   await assert.rejects(readRetainedApplication(io, '123'));
+});
+
+function recoveryCandidate() {
+  const { input } = focusedBrowserFixture();
+  const manifest = structuredClone(input.manifest);
+  const run = {
+    id: 123,
+    repository: { full_name: 'valerypopoff/rivet2.0' },
+    head_repository: { full_name: 'valerypopoff/rivet2.0' },
+    head_branch: 'main',
+    head_sha: manifest.source.sha,
+    path: '.github/workflows/studio-server-images.yml',
+    event: 'workflow_dispatch',
+    status: 'completed',
+    conclusion: 'failure',
+    run_attempt: 1,
+  };
+  const names = ['source-contracts / source', 'Create candidate release manifest', 'Smoke candidate images'];
+  for (const service of ['api', 'executor', 'proxy', 'web'])
+    names.push(`build-and-push (${service}, Dockerfile)`, `Scan runtime image (${service})`);
+  const jobs = {
+    total_count: names.length,
+    jobs: names.map((name, index) => ({
+      id: index + 1,
+      name,
+      run_id: run.id,
+      run_attempt: 1,
+      head_sha: run.head_sha,
+      status: 'completed',
+      conclusion: 'success',
+    })),
+  };
+  const archive = { id: 789, digest: 'sha256:' + 'e'.repeat(64), value: manifest };
+  return {
+    run,
+    jobs,
+    archive,
+    io: {
+      get: async (resource) => {
+        assert.ok(['actions/runs/123', 'actions/runs/123/attempts/1/jobs?per_page=100'].includes(resource));
+        return resource.endsWith('jobs?per_page=100') ? jobs : run;
+      },
+      artifact: async (id, name, member) => {
+        assert.equal(id, '123');
+        assert.equal(name, 'studio-server-candidate-release-manifest-123-1');
+        assert.equal(member, 'candidate-release-manifest.json');
+        return archive;
+      },
+    },
+  };
+}
+
+test('recovery-only admission can observe exact built and scanned candidate bytes without qualifying the failed producer', async () => {
+  const f = recoveryCandidate();
+  const selected = await readRecoveryDiagnosticApplication(f.io, '123', 'recovery');
+  assert.deepEqual(selected.manifest, f.archive.value);
+  assert.equal(selected.recoveryInput.releaseEligible, false);
+  assert.equal(selected.recoveryInput.producer.runId, '123');
+  assert.equal(selected.recoveryInput.producer.runAttempt, 1);
+  assert.deepEqual(selected.recoveryInput.artifact, { id: 789, digest: f.archive.digest });
+  await assert.rejects(readRetainedApplication(f.io, '123'));
+  await assert.rejects(readRecoveryDiagnosticApplication(f.io, '123', 'browser'), /recovery-only/);
+});
+
+test('recovery candidate admission rejects failed components, ambiguous jobs and mismatched artifact provenance', async () => {
+  for (const mutate of [
+    (f) => {
+      f.run.head_repository.full_name = 'foreign/repo';
+    },
+    (f) => {
+      f.run.status = 'in_progress';
+    },
+    (f) => {
+      f.run.conclusion = 'cancelled';
+    },
+    (f) => {
+      f.run.head_branch = 'develop';
+    },
+    (f) => {
+      f.run.event = 'pull_request';
+    },
+    (f) => {
+      f.jobs.total_count++;
+    },
+    (f) => {
+      f.jobs.jobs[0].conclusion = 'failure';
+    },
+    (f) => {
+      f.jobs.jobs[3].run_attempt = 2;
+    },
+    (f) => {
+      f.jobs.jobs[4].head_sha = 'd'.repeat(40);
+    },
+    (f) => {
+      f.jobs.jobs.push({ ...f.jobs.jobs[3], id: 99 });
+      f.jobs.total_count++;
+    },
+    (f) => {
+      f.jobs.jobs.splice(3, 1);
+      f.jobs.total_count--;
+    },
+    (f) => {
+      f.archive.digest = 'unverified';
+    },
+    (f) => {
+      f.archive.value.evidence.candidate.runAttempt = 2;
+    },
+  ]) {
+    const f = recoveryCandidate();
+    mutate(f);
+    await assert.rejects(readRecoveryDiagnosticApplication(f.io, '123', 'recovery'));
+  }
 });

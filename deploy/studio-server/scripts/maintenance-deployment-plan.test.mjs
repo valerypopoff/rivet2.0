@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
@@ -928,7 +928,9 @@ function simulatedChild(pid) {
   return child;
 }
 
-test('POSIX signal acknowledgement and parent close cannot release recovery while a child remains live', async (t) => {
+// These simulated ps replies exercise the non-Linux POSIX observer. Linux uses
+// procfs and is covered by the real adapter-child cases above and command tests.
+test('POSIX ps observation cannot release recovery while a child remains live', { timeout: 10_000 }, async (t) => {
   const state = await fixture(t);
   const adapter = simulatedChild(12345);
   const signals = [];
@@ -939,7 +941,7 @@ test('POSIX signal acknowledgement and parent close cannot release recovery whil
     directory: state.artifactsDir,
     timeoutMs: 10,
     shutdownTimeoutMs: 5_000,
-    platform: 'linux',
+    platform: 'darwin',
     signalProcess: (...args) => {
       signals.push(args);
       adapter.emit('close', null);
@@ -956,7 +958,7 @@ test('POSIX signal acknowledgement and parent close cannot release recovery whil
     settled = true;
   });
   const rejection = assert.rejects(running, /did not complete successfully/);
-  const nextProbe = () => new Promise((resolve) => notifications.once('probe', resolve));
+  const nextProbe = async () => (await once(notifications, 'probe', { signal: t.signal }))[0];
   const first = await nextProbe();
   assert.deepEqual(signals, [[-12345, 'SIGKILL']]);
   const secondReady = nextProbe();
@@ -972,7 +974,7 @@ test('POSIX signal acknowledgement and parent close cannot release recovery whil
   assert.equal(probes.length, 2);
 });
 
-test('POSIX shutdown fails closed and remains bounded when group inspection fails or hangs', async (t) => {
+test('POSIX ps shutdown fails closed when group inspection fails or hangs', { timeout: 10_000 }, async (t) => {
   for (const scenario of ['failed-probe', 'invalid-probe', 'empty-probe', 'hung-probe', 'live-group']) {
     const state = await fixture(t);
     const adapter = simulatedChild(12345);
@@ -982,7 +984,7 @@ test('POSIX shutdown fails closed and remains bounded when group inspection fail
         directory: state.artifactsDir,
         timeoutMs: 10,
         shutdownTimeoutMs: 100,
-        platform: 'linux',
+        platform: 'darwin',
         signalProcess: () => adapter.emit('close', null),
         spawnProcess(command) {
           if (command !== 'ps') return adapter;

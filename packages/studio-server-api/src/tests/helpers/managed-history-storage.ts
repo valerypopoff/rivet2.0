@@ -96,7 +96,7 @@ export async function startManagedHistoryStorage() {
         await delay(100);
       }
     }
-    return { databaseUrl: databaseConnectionString, objectStorageUrl: endpoint, close };
+    return { databaseUrl: databaseConnectionString, objectStorageUrl: endpoint, containerIds: [...owned], close };
   } catch (error) {
     await close();
     throw error;

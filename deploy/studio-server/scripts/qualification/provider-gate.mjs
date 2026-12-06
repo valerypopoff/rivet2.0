@@ -38,7 +38,7 @@ import { createHaProofTiming } from '../lib/ha-proof-timing.mjs';
 import { applySizingRequests } from '../lib/resource-sizing.mjs';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
 import { managedGateSignal } from '../lib/managed-gate-command.mjs';
-import { pollStagingReadiness } from '../lib/staging-readiness-poll.mjs';
+import { pollStagingReadiness, pollManagedStagingReadiness } from '../lib/staging-readiness-poll.mjs';
 import {
   assertChartDiskClaims,
   assertReusableRequest,
@@ -1005,8 +1005,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
     timeoutMs = this.config.deploymentTimeoutSeconds * 1000,
   }) {
     assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0, 'Retained profile wait requires a finite deadline');
-    await until(
-      'retained execution profile settlement',
+    await pollManagedStagingReadiness(
       async () => {
         await this.assertProofContext();
         const journal = await this.state.api.json(
@@ -1084,7 +1083,12 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         observation.waitingFor = 'settled';
         return true;
       },
-      timeoutMs,
+      {
+        timeoutMs,
+        intervalMs: 1000,
+        timeoutMessage: 'Staging observation timed out: retained execution profile settlement',
+        signal: managedGateSignal(),
+      },
     );
   }
   async createPublicRoute() {

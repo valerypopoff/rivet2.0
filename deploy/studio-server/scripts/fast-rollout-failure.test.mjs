@@ -11,6 +11,155 @@ import {
   waitForManagedGateCommands,
 } from './lib/managed-gate-command.mjs';
 import { fatalStartupReason, monitorFatalStartup } from './lib/fatal-startup-monitor.mjs';
+import { pollManagedStagingReadiness } from './lib/staging-readiness-poll.mjs';
+import { inspectLinuxProcessGroup, stopOwnedCommandTree } from './lib/owned-command-tree.mjs';
+
+test('Linux command settlement reads procfs without requiring GNU ps in the actor', async () => {
+  let reads = 0;
+  const stopped = await stopOwnedCommandTree(
+    { pid: 77 },
+    {
+      platform: 'linux',
+      signalProcess: (group, signal) => {
+        assert.equal(group, -77);
+        assert.equal(signal, 'SIGKILL');
+      },
+      spawnProcess: () => assert.fail('The Alpine actor must not depend on GNU ps'),
+      onHelper: () => {},
+      isSettled: () => false,
+      inspectLinuxGroup: async (group) => {
+        assert.equal(group, 77);
+        reads++;
+        return true;
+      },
+    },
+  );
+  assert.equal(stopped, true);
+  assert.equal(reads, 1);
+});
+
+test('Linux process-group observations reject live or unreadable members and tolerate only confirmed disappearance', async () => {
+  assert.equal(await inspectLinuxProcessGroup(0, { list: async () => assert.fail('Invalid group') }), null);
+  const stat = (state, group) => `12 (name with ) brackets) ${state} 1 ${group} ${'0 '.repeat(18)}`;
+  for (const [state, group, expected] of [
+    ['S', 77, false],
+    ['Z', 77, true],
+    ['S', 88, true],
+  ])
+    assert.equal(
+      await inspectLinuxProcessGroup(77, { list: async () => ['12', 'net'], read: async () => stat(state, group) }),
+      expected,
+    );
+  for (const code of ['ENOENT', 'ESRCH', 'EACCES'])
+    assert.equal(
+      await inspectLinuxProcessGroup(77, {
+        list: async () => ['12'],
+        read: async () => {
+          throw Object.assign(Error('read'), { code });
+        },
+      }),
+      code === 'EACCES' ? null : true,
+    );
+  assert.equal(await inspectLinuxProcessGroup(77, { list: async () => ['12'], read: async () => 'malformed' }), null);
+  assert.equal(
+    await inspectLinuxProcessGroup(77, {
+      list: async () => ['12'],
+      isSettled: () => true,
+      read: async () => assert.fail('Expired observation'),
+    }),
+    null,
+  );
+});
+
+test(
+  'captured native commands enforce a combined byte limit and keep private arguments out of overflow errors',
+  { timeout: 10000 },
+  async () => {
+    const normal = await run(process.execPath, ['-e', 'process.stdout.write("abc");process.stderr.write("def")'], {
+      capture: true,
+      maxOutputBytes: 6,
+    });
+    assert.equal(normal.stdout, 'abc');
+    assert.equal(normal.stderr, 'def');
+    for (const stream of ['stdout', 'stderr']) {
+      await assert.rejects(
+        run(process.execPath, ['-e', `process.${stream}.write("x".repeat(129))`, 'private-command-argument'], {
+          capture: true,
+          allowFailure: true,
+          maxOutputBytes: 128,
+          signal: AbortSignal.timeout(4000),
+        }),
+        (error) => error.code === 'RIVET_COMMAND_OUTPUT_LIMIT' && !error.message.includes('private-command-argument'),
+      );
+    }
+    for (const maxOutputBytes of [0, -1, 0.5, Infinity, 32 * 1024 * 1024 + 1])
+      await assert.rejects(run('must-not-start', [], { capture: true, maxOutputBytes }), /output bound is invalid/);
+    await waitForManagedGateCommands();
+  },
+);
+
+test(
+  'overflow stops a still-running native writer before returning and leaves cleanup usable',
+  { timeout: 6000 },
+  async () => {
+    const owner = new AbortController();
+    const fallback = setTimeout(() => owner.abort(Error('overflow was not stopped')), 4000);
+    try {
+      await assert.rejects(
+        withManagedGateSignal(owner.signal, () =>
+          run(process.execPath, ['-e', 'setInterval(()=>process.stdout.write("x".repeat(4096)),5)'], {
+            capture: true,
+            maxOutputBytes: 128,
+            killAfterMs: 100,
+          }),
+        ),
+        { code: 'RIVET_COMMAND_OUTPUT_LIMIT' },
+      );
+      await waitForManagedGateCommands();
+      assert.equal(owner.signal.aborted, false);
+      assert.equal(
+        (await run(process.execPath, ['-e', 'process.stdout.write("cleanup")'], { capture: true })).stdout,
+        'cleanup',
+      );
+    } finally {
+      clearTimeout(fallback);
+      owner.abort();
+    }
+  },
+);
+
+test(
+  'retained polling bounds its native read without cancelling the owner or cleanup scope',
+  { timeout: 6000 },
+  async () => {
+    const owner = new AbortController();
+    const fallback = setTimeout(() => owner.abort(Error('outer fallback reached')), 4000);
+    try {
+      await assert.rejects(
+        withManagedGateSignal(owner.signal, () =>
+          pollManagedStagingReadiness(
+            () => run(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { capture: true, killAfterMs: 100 }),
+            { timeoutMs: 50, intervalMs: 1, timeoutMessage: 'retained read expired' },
+          ),
+        ),
+        /retained read expired/,
+      );
+      await waitForManagedGateCommands();
+      assert.equal(owner.signal.aborted, false);
+      assert.equal(
+        await pollManagedStagingReadiness(async () => 'ready', {
+          timeoutMs: 1000,
+          intervalMs: 1,
+          timeoutMessage: 'cleanup expired',
+        }),
+        'ready',
+      );
+    } finally {
+      clearTimeout(fallback);
+      owner.abort();
+    }
+  },
+);
 
 async function helperStopped(pid, readFile = fs.readFile) {
   const state = await readFile(`/proc/${pid}/stat`, 'utf8').catch((error) => {

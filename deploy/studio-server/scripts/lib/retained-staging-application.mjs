@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { namespaceAccessBindings, sharedStaging } from './shared-staging-access.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
+import { checkedRetainedDataHistory } from './retained-data-history.mjs';
 import {
   assertStudioServerReleaseManifest,
   getStudioServerReleaseManifestDigest,
@@ -121,6 +122,7 @@ export class RetainedStagingApplication {
       if (predecessor.namespaceAccess) record.namespaceAccess = predecessor.namespaceAccess;
       if (predecessor.dataProvenanceOrigin) record.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
       if (predecessor.namespaceReceiptIds) record.inheritedNamespaceReceiptIds = predecessor.namespaceReceiptIds;
+      if (predecessor.retainedDataHistory) record.retainedDataHistory = predecessor.retainedDataHistory;
     });
     return identity;
   }
@@ -140,6 +142,10 @@ export class RetainedStagingApplication {
     assert.equal(receipt.namespaceUid, current.record.namespaceUid, message);
     assert.equal(receipt.creationNonce, current.record.nonce, message);
     const result = { namespaceReceiptIds: fixtureNamespaceReceiptIds(receipt) };
+    if (receipt.retainedDataHistory) {
+      assert.ok(receipt.retainedDataHistorySeal, 'Previous history preservation is not acknowledged');
+      result.retainedDataHistory = checkedRetainedDataHistory(receipt);
+    }
     if (receipt.dataProvenanceOrigin?.namespaceUid === current.record.namespaceUid)
       result.dataProvenanceOrigin = receipt.dataProvenanceOrigin;
     if (sharedStaging(settings)) {
@@ -252,6 +258,7 @@ export class RetainedStagingApplication {
       if (predecessor.namespaceAccess) value.namespaceAccess = predecessor.namespaceAccess;
       if (predecessor.dataProvenanceOrigin) value.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
       if (predecessor.namespaceReceiptIds) value.inheritedNamespaceReceiptIds = predecessor.namespaceReceiptIds;
+      if (predecessor.retainedDataHistory) value.retainedDataHistory = predecessor.retainedDataHistory;
     });
     await this.owned();
     return true;

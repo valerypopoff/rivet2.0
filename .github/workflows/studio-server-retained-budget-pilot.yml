@@ -8,7 +8,7 @@ on:
         type: string
         required: true
       application_build_run_id:
-        description: Optional successful main build for the full non-publishing lifecycle pilot
+        description: Main image build. Recovery diagnostics may use a failed run only when all candidate image and scan jobs passed.
         type: string
         default: ''
       focused_case:
@@ -252,11 +252,16 @@ jobs:
       - run: yarn install --immutable --immutable-cache --mode=skip-build
       - name: Build only shared runtime modules
         run: yarn workspace @valerypopoff/rivet2-core build
-      - name: Select the successful immutable application
+      - name: Select the immutable diagnostic application
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.application_build_run_id }}
-        run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" artifacts/application/candidate-release-manifest.json
+        run: |
+          if [[ "$FOCUSED_CASE" == recovery ]]; then
+            yarn node scripts/ci/verify-retained-prerequisite.mjs recovery-application "$BUILD" artifacts/application/candidate-release-manifest.json
+          else
+            yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" artifacts/application/candidate-release-manifest.json
+          fi
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
       - name: Prepare pinned native tools

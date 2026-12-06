@@ -4,6 +4,7 @@ import path from 'node:path';
 import { executionSampleCommand, KubernetesExecOutcomeUnknown } from './execution-autoscaler-kubernetes.mjs';
 import { settleStagingProcesses } from './reusable-staging-cleanup.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
+import { preserveRetainedDataHistory } from './staging-data-provenance.mjs';
 
 export async function settleRetainedStaging(state, owner, wait) {
   await state.claimCleanup(owner);
@@ -253,6 +254,9 @@ export async function removeOwnedFixtureFolder(state, gate, record) {
   if (folder) {
     assert.equal(folder.namespaceId, record.fixtureFolder.namespaceId, 'Fixture folder was replaced');
     assert.ok(!record.fixtureFolderDelete, 'Fixture deletion acknowledgement is unknown; observe without replay');
+    // CI's direct callers and normal provider cleanup share this boundary.
+    // Explicit quarantine maintenance has its own reviewed/fenced state wrapper.
+    if (state.application) await preserveRetainedDataHistory(state, gate.readStagingDataProvenance);
     await cleanupFixtureProjects(state, gate, folder);
     const request = {
       operationId: randomUUID(),
