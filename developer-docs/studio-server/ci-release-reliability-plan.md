@@ -169,6 +169,22 @@ The local source gate passed 1,125 cases with seven explicit platform skips,
 plus the existing ten observation and three shutdown cases. The real Linux
 recovery scenario remains a separate gate.
 
+Pilot `47646547465` passed initial idle and capacity preparation, then failed
+before disruption while observing the paused browser run. The observer parsed
+plain events but missed protocol-two reliable envelopes, including `start` and
+`pause`. It now uses the production reliable inbox, keeps its consumed IDs across
+transport replacement, and clears partial transfers safely. The regression now
+sends real chunked envelopes instead of a protocol-two handshake followed by
+plain events. Protocol one, one original run, one Resume, and all acknowledgement
+requirements remain. Safe failure evidence records which browser milestones
+were observed. Actor and physical cluster cleanup passed for that pilot;
+this correction still requires the full connected Linux result.
+
+After the decoder fix, all 1,126 source cases passed with seven platform skips,
+plus ten observation cases and three shutdown cases. The actual headless
+single-click browser regression passed with reliable envelopes. These checks
+do not replace the connected Kubernetes result or protected GKE qualification.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

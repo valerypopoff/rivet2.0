@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 
 /** One browser fixture's accepted run. Capabilities never enter the public
  * state. A per-probe secret makes diagnostic session aliases unlinkable. */
-export function createHaBrowserRunObserver({ now = Date.now } = {}) {
+export function createHaBrowserRunObserver({ now = Date.now, createReliableInbox } = {}) {
   const secret = randomBytes(32);
   let nextSocket = 0;
   let run;
@@ -31,7 +31,12 @@ export function createHaBrowserRunObserver({ now = Date.now } = {}) {
     open() {
       return { id: ++nextSocket, closed: false, ready: false, resumed: false, session: null, protocol: null };
     },
+    close(socket) {
+      socket.closed = true;
+      if (run?.inboxSocket === socket) run.inbox?.resetTransfer();
+    },
     receive(socket, message) {
+      if (socket.closed) return;
       if (message.message === 'executor-session') {
         socket.ready = false;
         socket.resumed = message.data?.resumed === true;
@@ -42,6 +47,17 @@ export function createHaBrowserRunObserver({ now = Date.now } = {}) {
             : null;
       } else if (message.message === 'executor-session-ready') {
         socket.ready = !!socket.session && message.data?.protocol === socket.protocol;
+      }
+      if (message.message === 'executor-reliable') {
+        if (!observingRun || !run || socket.session !== run.session) return;
+        assert.equal(socket.protocol, 2);
+        if (run.inboxSocket !== socket) {
+          run.inbox.resetTransfer();
+          run.inboxSocket = socket;
+        }
+        const item = run.inbox.receive(message.data);
+        if (item?.text === undefined) return; // Partial transfer or already observed replay.
+        message = JSON.parse(item.text);
       }
       if (!observingRun || !matches(socket, message.requestId)) return;
       if (message.message === 'start') run.acceptedAt ??= now();
@@ -64,6 +80,12 @@ export function createHaBrowserRunObserver({ now = Date.now } = {}) {
             sentRuns: 0,
             sentResumes: 0,
           };
+          if (socket.protocol === 2) {
+            assert.equal(typeof createReliableInbox, 'function', 'Protocol two requires the real reliable decoder');
+            run.inbox = createReliableInbox(() => {
+              run.error = true;
+            });
+          }
         }
         // A second run on a different session is also a replay of this fixture.
         run.sentRuns++;
@@ -108,7 +130,12 @@ export function createHaBrowserRunObserver({ now = Date.now } = {}) {
       assert.equal(run.sentResumes, 1, 'Resume must be sent exactly once for the accepted run session');
       assert.ok(run.resumedAt !== undefined, 'The accepted run did not acknowledge Resume');
       assert.ok(run.completedAt !== undefined && !run.error, 'The accepted run did not complete');
+      run.inbox?.clear();
       observingRun = false; // Later deliberate runs in finish() are separate proofs.
+    },
+    clear() {
+      run?.inbox?.clear();
+      observingRun = false;
     },
     snapshot,
   };

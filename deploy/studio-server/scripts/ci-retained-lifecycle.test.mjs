@@ -178,6 +178,7 @@ test('a failed install preserves bounded actionable state without credentials or
   const privateValue = 'private-token-do-not-log';
   const error = Error('context deadline exceeded: ' + privateValue);
   error.stack = `Error: ${privateValue}\n at check (file:///app/deploy/studio-server/scripts/ci-retained-lifecycle.mjs:375:11)`;
+  error.haBrowserObservation = { bound: true, started: false, sentRuns: 1, sentResumes: 0, capability: privateValue };
   const resources = {
     items: [
       {
@@ -207,6 +208,9 @@ test('a failed install preserves bounded actionable state without credentials or
   };
   const report = ciRetainedDiagnostic(error, resources, events);
   assert.equal(report.error.category, 'deadline');
+  assert.equal(report.browser.bound, true);
+  assert.equal(report.browser.started, false);
+  assert.equal(report.browser.sentRuns, 1);
   assert.deepEqual(report.error.sites, [
     { file: 'deploy/studio-server/scripts/ci-retained-lifecycle.mjs', line: 375, column: 11 },
   ]);

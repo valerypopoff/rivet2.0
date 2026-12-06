@@ -192,6 +192,7 @@ export async function publishHaBrowserBaseline(gate, image) {
 export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label = 'predecessor', template } = {}) {
   const require = createRequire(path.join(rootDir, 'packages/studio-server-web/package.json'));
   const { chromium, expect } = require('@playwright/test');
+  const { ExecutorReliableInbox } = require('@valerypopoff/rivet2-core');
   const browser = await launchHaBrowser(chromium);
   const runtime = {
     node: process.version,
@@ -206,7 +207,9 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
   const owners = [],
     events = [];
   const sockets = new Map();
-  const transport = createHaBrowserRunObserver();
+  const transport = createHaBrowserRunObserver({
+    createReliableInbox: (expired) => new ExecutorReliableInbox(expired),
+  });
   let bindingFailure = false;
   const bound = (check) => {
     assert.equal(bindingFailure, false, 'Browser run was sent without a ready, identified executor session');
@@ -225,7 +228,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
     sockets.set(socket, state);
     record({ direction: 'connected', owner: parts[4] });
     socket.on('close', () => {
-      state.closed = true;
+      transport.close(state);
       sockets.delete(socket);
       record({ direction: 'closed', owner: parts[4] });
     });
@@ -249,8 +252,13 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         record({ direction: 'sent', socket: state.id, message: message.type, requestId: message.data?.requestId });
     });
     socket.on('framereceived', (frame) => {
+      let message;
       try {
-        const message = JSON.parse(String(frame.payload));
+        message = JSON.parse(String(frame.payload));
+      } catch {
+        return; // Binary recordings are not protocol diagnostics.
+      }
+      try {
         transport.receive(state, message);
         if (
           [
@@ -276,7 +284,8 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
           });
         }
       } catch {
-        /* Binary recordings are not protocol diagnostics. */
+        bindingFailure = true;
+        record({ direction: 'invalid-receive-binding', socket: state.id });
       }
     });
   });
@@ -290,6 +299,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
     } catch (error) {
       await gate.artifact(`ha-browser-${label}-cleanup.json`, JSON.stringify({ error: String(error) })).catch(() => {});
     } finally {
+      transport.clear();
       await browser.close();
     }
   };
@@ -592,6 +602,17 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       close,
     };
   } catch (error) {
+    const observed = transport.snapshot();
+    if (error && typeof error === 'object' && Object.isExtensible(error))
+      error.haBrowserObservation = {
+        bound: !!observed,
+        started: observed?.acceptedAt !== undefined,
+        paused: observed?.pausedAt !== undefined,
+        completed: observed?.completedAt !== undefined,
+        invalidBinding: bindingFailure,
+        sentRuns: observed?.sentRuns ?? 0,
+        sentResumes: observed?.sentResumes ?? 0,
+      };
     await close();
     throw error;
   }

@@ -51,6 +51,20 @@ export function ciRetainedDiagnostic(error, resources, events, profile) {
         .slice(0, 8)
         .map(([, file, line, column]) => ({ file, line: Number(line), column: Number(column) })),
     },
+    ...(error?.haBrowserObservation
+      ? {
+          browser: {
+            ...Object.fromEntries(
+              ['bound', 'started', 'paused', 'completed', 'invalidBinding'].map((key) => [
+                key,
+                error.haBrowserObservation[key] === true,
+              ]),
+            ),
+            sentRuns: count(error.haBrowserObservation.sentRuns),
+            sentResumes: count(error.haBrowserObservation.sentResumes),
+          },
+        }
+      : {}),
     resources: items.map((r) => ({
       kind: token(r.kind),
       name: token(r.metadata?.name),

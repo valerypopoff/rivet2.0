@@ -1,9 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 import { createHaBrowserRunObserver } from './lib/ha-browser-transport.mjs';
 
+const compiled = await build({
+  entryPoints: [fileURLToPath(new URL('../../../packages/core/src/model/ExecutorSessionProtocol.ts', import.meta.url))],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  write: false,
+});
+const { ExecutorReliableInbox, ExecutorReliableOutbox } = await import(
+  `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`
+);
+
 function fixture(protocol = 2) {
-  const observer = createHaBrowserRunObserver({ now: () => 0 });
+  const observer = createHaBrowserRunObserver({
+    now: () => 0,
+    createReliableInbox: (expired) => new ExecutorReliableInbox(expired),
+  });
+  const outbox = new ExecutorReliableOutbox();
   const handshake = (socket, capability = 'a'.repeat(43), resumed = false, version = protocol) =>
     observer.receive(socket, { message: 'executor-session', data: { protocol: version, capability, resumed } });
   const ready = (socket, version = protocol) =>
@@ -12,11 +29,36 @@ function fixture(protocol = 2) {
   handshake(original);
   ready(original);
   observer.sent(original, { type: 'run', data: { requestId: 'run-1' } });
-  const receive = (socket, message, requestId = 'run-1') => observer.receive(socket, { message, requestId });
+  const receive = (socket, message, requestId = 'run-1') => {
+    const envelope = { message, requestId, data: { fixture: 'multi-chunk'.repeat(2000) } };
+    if (protocol === 1) return observer.receive(socket, envelope);
+    outbox.add(JSON.stringify(envelope));
+    for (let chunk = outbox.next(); chunk; chunk = outbox.next())
+      observer.receive(socket, { message: 'executor-reliable', data: chunk });
+  };
   receive(original, 'start');
   receive(original, 'pause');
-  return { observer, original, handshake, ready, receive };
+  return { observer, original, handshake, ready, receive, outbox };
 }
+
+test('an interrupted reliable transfer resumes on the same session without another control or run', () => {
+  const f = fixture();
+  f.observer.click([f.original]);
+  f.observer.sent(f.original, { type: 'resume', data: { requestId: 'run-1' } });
+  f.outbox.add(JSON.stringify({ message: 'resume', requestId: 'run-1', data: 'x'.repeat(20000) }));
+  f.observer.receive(f.original, { message: 'executor-reliable', data: f.outbox.next() });
+  const replacement = f.observer.open();
+  f.handshake(replacement, 'a'.repeat(43), true);
+  f.outbox.replay();
+  for (let chunk = f.outbox.next(); chunk; chunk = f.outbox.next()) {
+    f.observer.receive(replacement, { message: 'executor-reliable', data: chunk });
+    if (chunk.text.includes('resume')) f.observer.close(f.original);
+  } // A late old close cannot reset the replacement's partial transfer.
+  f.receive(replacement, 'done');
+  f.observer.assertResumed();
+  assert.equal(f.observer.snapshot().sentRuns, 1);
+  assert.equal(f.observer.snapshot().sentResumes, 1);
+});
 
 for (const protocol of [1, 2]) {
   test(`protocol ${protocol} follows the accepted session across ordered replay and one actual Resume`, () => {

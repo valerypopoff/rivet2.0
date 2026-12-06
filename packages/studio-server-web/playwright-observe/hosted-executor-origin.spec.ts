@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mockHostedEditorBootstrap } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
-import { ExecutionRecorder, ExecutorReliableOutbox } from '@valerypopoff/rivet2-core';
+import { ExecutionRecorder, ExecutorReliableInbox, ExecutorReliableOutbox } from '@valerypopoff/rivet2-core';
 import { encodeDebuggerDiagnostic } from '../../node/src/debuggerSessionProjection';
 import { createHaBrowserRunObserver } from '../../../deploy/studio-server/scripts/lib/ha-browser-transport.mjs';
 
@@ -823,7 +823,10 @@ test('retained HA run waits for its own replay and sends Resume once while an in
       json: { availability: 'available', recordingId: 'retained-control-recording' },
     });
   });
-  const observer = createHaBrowserRunObserver();
+  const observer = createHaBrowserRunObserver({
+    createReliableInbox: (expired: () => void) => new ExecutorReliableInbox(expired),
+  });
+  const outbox = new ExecutorReliableOutbox();
   const live = new Set<ReturnType<typeof observer.open>>();
   let connections = 0,
     requestId: string | undefined;
@@ -837,32 +840,39 @@ test('retained HA run waits for its own replay and sends Resume once while an in
       observer.receive(state, message);
       socket.send(JSON.stringify(message));
     };
+    const reliable = (message: Record<string, unknown>) => {
+      outbox.add(JSON.stringify(message));
+      for (let chunk = outbox.next(); chunk; chunk = outbox.next()) send({ message: 'executor-reliable', data: chunk });
+    };
     send({ message: 'executor-session', data: { protocol: 2, capability: 'r'.repeat(43), resumed: connections > 1 } });
+    send({ message: 'executor-session-state', data: { requests: [], incompleteRequests: [] } });
+    if (connections === 1) reliable({ message: 'graph-upload-allowed', data: {} });
     const ready = () => send({ message: 'executor-session-ready', data: { protocol: 2 } });
     if (connections === 1) ready();
     else finishReplay = ready;
     disconnect = () => {
-      state.closed = true;
+      observer.close(state);
       live.delete(state);
       socket.close({ code: 1012, reason: 'proxy replacement' });
     };
     socket.onMessage((raw) => {
       if (typeof raw !== 'string' || !raw.startsWith('{')) return;
       const message = JSON.parse(raw);
+      if (message.type === 'executor-receipt') return outbox.acknowledge(message.data.id);
       observer.sent(state, message);
       if (message.type === 'run') {
         requestId = message.data.requestId;
-        send({
+        reliable({
           message: 'start',
           requestId,
           rivetSequence: 1,
           data: { project, startGraph: graph, contextValues: {}, inputs: {} },
         });
       }
-      if (message.type === 'pause') send({ message: 'pause', requestId, rivetSequence: 2 });
+      if (message.type === 'pause') reliable({ message: 'pause', requestId, rivetSequence: 2 });
       if (message.type === 'resume') {
-        send({ message: 'resume', requestId, rivetSequence: 3 });
-        send({ message: 'done', requestId, rivetSequence: 4, data: { results: {} } });
+        reliable({ message: 'resume', requestId, rivetSequence: 3 });
+        reliable({ message: 'done', requestId, rivetSequence: 4, data: { results: {} } });
       }
     });
   });
