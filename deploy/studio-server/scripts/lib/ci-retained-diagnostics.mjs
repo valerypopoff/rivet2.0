@@ -5,7 +5,7 @@ const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : nu
 const conditions = (value) =>
   (value ?? []).map((c) => ({ type: token(c.type), status: token(c.status), reason: token(c.reason) }));
 
-export function ciRetainedDiagnostic(error, resources, events) {
+export function ciRetainedDiagnostic(error, resources, events, profile) {
   const message = String(error?.message ?? '');
   const category = /validate-values\.yaml/.test(message)
     ? 'chart-validation'
@@ -23,6 +23,20 @@ export function ciRetainedDiagnostic(error, resources, events) {
   if (!Array.isArray(warnings) || warnings.length > 256 || events.metadata?.continue)
     throw Error('Incomplete diagnostic events');
   const result = {
+    ...(profile
+      ? {
+          retainedProfile: {
+            phase: token(profile.phase),
+            waitingFor: token(profile.waitingFor),
+            policyMatches: profile.policyMatches === true,
+            sampleCurrent: profile.sampleCurrent === true,
+            minimum: count(profile.minimum),
+            exactMinimum: profile.exactMinimum === true,
+            replicas: count(profile.replicas),
+            expectedReplicas: count(profile.expectedReplicas),
+          },
+        }
+      : {}),
     error: {
       name: token(error?.name),
       category,
@@ -93,7 +107,12 @@ export async function collectCiRetainedDiagnostic(gate, error) {
       ]),
       gate.kube(['get', 'events', '--field-selector=type=Warning', '-o', 'json', '--request-timeout=10s']),
     ]);
-    return ciRetainedDiagnostic(error, JSON.parse(resources.stdout), JSON.parse(events.stdout));
+    return ciRetainedDiagnostic(
+      error,
+      JSON.parse(resources.stdout),
+      JSON.parse(events.stdout),
+      gate.lastRetainedProfileObservation,
+    );
   } catch {
     return { unavailable: true }; // Never replace the first failure or authorize cleanup.
   }

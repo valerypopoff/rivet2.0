@@ -223,6 +223,18 @@ test('a failed install preserves bounded actionable state without credentials or
   assert.equal(report.resources[0].containers[0].waiting, 'CrashLoopBackOff');
   assert.deepEqual(report.warnings[0].causes, ['insufficient-memory']);
   assert.ok(!JSON.stringify(report).includes(privateValue));
+  const observed = ciRetainedDiagnostic(error, resources, events, {
+    phase: 'complete',
+    waitingFor: 'journal',
+    policyMatches: false,
+    sampleCurrent: true,
+    minimum: 1,
+    exactMinimum: true,
+    secret: privateValue,
+  });
+  assert.equal(observed.retainedProfile.policyMatches, false);
+  assert.equal(observed.retainedProfile.sampleCurrent, true);
+  assert.ok(!JSON.stringify(observed).includes(privateValue));
   assert.throws(() => ciRetainedDiagnostic(error, { ...resources, metadata: { continue: 'next' } }, events));
   const calls = [];
   const collected = await collectCiRetainedDiagnostic(

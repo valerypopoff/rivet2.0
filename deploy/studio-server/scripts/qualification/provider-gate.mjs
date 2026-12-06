@@ -1015,6 +1015,15 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
           `/api/v1/namespaces/${this.config.namespace}/configmaps/${this.journalName}`,
         );
         const record = JSON.parse(journal.data.record);
+        const observation = {
+          phase: record.phase,
+          policyMatches: record.policyDigest === policyDigest,
+          sampleCurrent: Number.isFinite(record.lastSampleAt) && record.lastSampleAt >= after,
+          minimum,
+          exactMinimum,
+          waitingFor: 'journal',
+        };
+        this.lastRetainedProfileObservation = observation;
         if (
           record.phase !== 'complete' ||
           record.policyDigest !== policyDigest ||
@@ -1026,6 +1035,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         assert.equal(record.namespace, this.config.namespace);
         assert.equal(record.manifestDigest, imageDigest(manifest));
         const controller = JSON.parse((await this.kube(['get', 'statefulset', name, '-o', 'json'])).stdout);
+        observation.waitingFor = 'controller';
         assert.equal(controller.metadata.uid, uid, 'Retained execution controller changed during settlement');
         assert.ok(!controller.metadata.deletionTimestamp);
         if (
@@ -1034,6 +1044,9 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
         )
           return false;
         const pods = (await this.pods()).filter((pod) => role(pod) === 'execution');
+        observation.waitingFor = 'replicas';
+        observation.replicas = pods.length;
+        observation.expectedReplicas = controller.spec.replicas;
         // An idle minimum is a floor, not a forced scale command. A fresh healthy
         // observation may retain spare workers during normal stabilization; do
         // not add another stabilization wait to the release critical path.
@@ -1044,6 +1057,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
           return false;
         if (pods.length !== controller.spec.replicas) return false;
         if (exactMinimum && pods.length !== minimum) return false;
+        observation.waitingFor = 'ready';
         for (const pod of pods) {
           assert.ok(
             pod.metadata.ownerReferences?.some(
@@ -1070,6 +1084,7 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
             profile,
           );
         }
+        observation.waitingFor = 'settled';
         return true;
       },
       timeoutMs,

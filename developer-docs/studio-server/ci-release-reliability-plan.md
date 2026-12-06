@@ -152,6 +152,14 @@ absent, becomes visible, and stays visible on repeat observation. Diagnostic
 run `47643499096` was cancelled before creating a cluster; this fix was verified
 locally instead of waiting for an expensive diagnostic-only reproduction.
 
+Pilot `47643777881` exposed a remaining settling failure: its final snapshot
+showed one Ready execution worker, but the profile predicate never accepted
+the journal within the bounded setup window. Cleanup passed. Replica count
+alone cannot explain that result, so no further timeout increase is justified.
+Profile waits now retain their exact last decision (journal phase, policy and
+sample checks, controller/replica readiness) as sanitized failure evidence.
+This gate remains open until the rejected condition is identified and fixed.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits
