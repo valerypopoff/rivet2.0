@@ -143,6 +143,15 @@ browser operation name. Fixture persistence, browser preparation and held-caller
 preparation are separate phases, so the next observation identifies the failing
 call without publishing selectors, URLs, capabilities or request bodies.
 
+A local browser reproduction then confirmed a concrete caller-preparation
+gap: retained fixture uploads are inside an owned folder, while the browser
+probe assumed their rows were visible at the root. Closed folders do not render
+project rows. The probe now expands its owned fixture folder through the normal
+UI before opening the project. The regression proves the row is initially
+absent, becomes visible, and stays visible on repeat observation. Diagnostic
+run `47643499096` was cancelled before creating a cluster; this fix was verified
+locally instead of waiting for an expensive diagnostic-only reproduction.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

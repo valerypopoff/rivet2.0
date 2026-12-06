@@ -32,6 +32,17 @@ export async function ensureHaBrowserActionsVisible(page) {
   await statistics.waitFor({ timeout: remaining() });
 }
 
+/** Retained fixtures live in their owned root folder. Closed tree folders do
+ * not render their project rows; use the normal UI expansion before opening. */
+export async function revealHaFixtureFolder(page, folder, expect) {
+  if (!folder) return;
+  assert.ok(folder.relativePath && !folder.relativePath.includes('/'));
+  const row = page.locator('.folder-row').filter({ has: page.getByText(folder.relativePath, { exact: true }) });
+  await expect(row).toHaveCount(1, { timeout: 30_000 });
+  if ((await row.getAttribute('aria-expanded')) === 'false') await row.click();
+  await expect(row).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 });
+}
+
 /** The global first page is continuously displaced by the traffic proof. Use
  * the real workflow selector, including in a retained predecessor/oldest UI. */
 export async function selectHaBrowserRecordingWorkflow(page, workflowName, expect) {
@@ -360,6 +371,7 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
       if (frame === page.mainFrame()) reloads++;
       else if (frame.parentFrame() === page.mainFrame()) iframeReloads++;
     });
+    await revealHaFixtureFolder(page, gate.fixtureFolder, expect);
     await page.locator('.project-row').filter({ hasText: marker }).dblclick();
     const value = iframe.locator('.node[data-nodeid="browser-value"]');
     const result = iframe.locator('.node[data-nodeid="browser-result"]');

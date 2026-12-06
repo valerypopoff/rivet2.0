@@ -1,6 +1,24 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { serializeProject, type Project } from '@valerypopoff/rivet2-core';
 import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { revealHaFixtureFolder } from '../../../deploy/studio-server/scripts/lib/ha-browser-probe.mjs';
+
+test('HA fixture reveals a collapsed owned folder before locating its project and never collapses it on reuse', async ({
+  page,
+}) => {
+  const folderName = 'rivet-q-browser-fixture';
+  const projectName = 'HA browser project';
+  await installFolderRenameRoutes(page, { folderName, projectName, renameRequests: [] });
+  await page.goto('/');
+  await authenticateIfNeeded(page);
+  await waitForDashboardReady(page);
+  const project = page.locator('.project-row').filter({ hasText: projectName });
+  await expect(project).toHaveCount(0);
+  await revealHaFixtureFolder(page, { relativePath: folderName }, expect);
+  await expect(project).toBeVisible();
+  await revealHaFixtureFolder(page, { relativePath: folderName }, expect);
+  await expect(project).toBeVisible();
+});
 
 type MockWorkflowFolderItem = {
   id: string;
