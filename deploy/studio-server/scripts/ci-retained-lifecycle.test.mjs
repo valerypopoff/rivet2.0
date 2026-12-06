@@ -7,7 +7,7 @@ import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs'
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
-import { ciProxyRetirement } from './lib/ci-handoff-probe.mjs';
+import { ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
 
 test('compact disposable fixture renders the real retained policy and tools without a GKE target', async () => {
   const { previous, candidate } = stagingReleasePair();
@@ -185,4 +185,24 @@ test('caller handoff waits for a ready candidate and observed retirement, not co
   assert.deepEqual(ciProxyRetirement([old], [retiring, next], template), { retiringUid: 'old', replacementUid: 'new' });
   next.status.conditions[0].status = 'False';
   assert.equal(ciProxyRetirement([old], [retiring, next], template), null);
+});
+
+test('a web-only update can finish without inventing an execution retirement', () => {
+  const template = {
+    kind: 'Deployment',
+    metadata: { labels: { 'app.kubernetes.io/component': 'web' } },
+    spec: { template: { spec: { containers: [{ name: 'web', image: 'new' }] } } },
+  };
+  const old = {
+    metadata: { uid: 'old-web', labels: template.metadata.labels },
+    spec: { containers: [{ name: 'web', image: 'old' }] },
+  };
+  const next = {
+    metadata: { uid: 'new-web', labels: template.metadata.labels },
+    spec: template.spec.template.spec,
+    status: { conditions: [{ type: 'Ready', status: 'True' }] },
+  };
+  assert.equal(ciCompletedUpdate([old], [old, next], [template]), null);
+  assert.deepEqual(ciCompletedUpdate([old], [next], [template]), { changedRoles: ['web'] });
+  assert.equal(ciCompletedUpdate([next], [next], [template]), null);
 });

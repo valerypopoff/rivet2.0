@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
+import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
 
 // Runs only in the isolated staging backend. No values, credentials or event
 // bodies are returned. A future table is not automatically deletion-owned.
@@ -18,6 +19,14 @@ export async function stagingDataMetadata() {
   const u = new URL(e.RIVET_DEPLOYMENT_STORAGE_ENDPOINT);
   a.equal(u.hostname, 'release-gate-minio');
   a.equal(e.RIVET_DEPLOYMENT_STORAGE_BUCKET, 'rivet-release-gate');
+  const prefix = e.RIVET_DEPLOYMENT_STORAGE_PREFIX || 'workflows/';
+  a.ok(!prefix.startsWith('/') && !prefix.includes('\\') && prefix.endsWith('/'));
+  a.ok(
+    prefix
+      .slice(0, -1)
+      .split('/')
+      .every((part) => part && part !== '.' && part !== '..'),
+  );
   const db = new Client({
     host: 'release-gate-postgres',
     database: 'rivet',
@@ -39,6 +48,7 @@ export async function stagingDataMetadata() {
   });
   const result = { tables: {}, objects: [] },
     deadline = AbortSignal.timeout(90000);
+  const actions = [];
   let count = 0;
   const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   try {
@@ -59,6 +69,9 @@ export async function stagingDataMetadata() {
           for (const field of [
             'workflow_id',
             'project_id',
+            'root_project_id',
+            'revision_id',
+            'slug',
             'namespace_id',
             'relative_path',
             'parent_relative_path',
@@ -71,10 +84,21 @@ export async function stagingDataMetadata() {
             if (row[field] !== undefined) metadata[field] = row[field];
           metadata.objects = Object.entries(row)
             .filter(([k, v]) => typeof v === 'string' && (k.endsWith('_blob_key') || k === 'object_key'))
-            .map(([, v]) => v);
+            .map(([, v]) => prefix + v.replace(/^\/+/, '').replace(/\\/g, '/'));
+          if (tablename === 'web_app_action_runs') actions.push({ metadata, scope: row.owner_scope });
           return metadata;
         })
         .sort((x, y) => x.hash.localeCompare(y.hash));
+    }
+    // Socket ownership includes a private principal; return only its verified
+    // project relation, never the principal or raw owner scope.
+    const revisions = new Map((result.tables.workflow_revisions ?? []).map((r) => [r.revision_id, r.workflow_id]));
+    const apps = new Map((result.tables.workflow_web_apps ?? []).map((r) => [r.slug, r.workflow_id]));
+    for (const { metadata, scope } of actions) {
+      const match = typeof scope === 'string' && scope.match(/^.+:(?:published|latest):(.+):managed:([^:]+)$/);
+      const project = match && apps.get(match[1]);
+      a.ok(project && revisions.get(match[2]) === project, 'Unowned web-app action');
+      metadata.workflow_id = project;
     }
     await db.query('ROLLBACK');
     const options = { abortSignal: deadline };
@@ -172,7 +196,8 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
     assert.ok(total <= 50000, 'Staging data inventory limit reached');
     for (const row of rows) {
       assert.match(row.hash, /^[a-f0-9]{64}$/);
-      if (workflowTables.has(table)) assert.ok(projects.has(row.workflow_id ?? row.project_id), `Foreign ${table} row`);
+      if (workflowTables.has(table))
+        assert.ok(projects.has(row.workflow_id ?? row.project_id ?? row.root_project_id), `Foreign ${table} row`);
       else if (table === 'workflow_folders') assert.equal(row.namespace_id, record.fixtureFolder.namespaceId);
       else if (table === 'workflow_endpoint_release_projects') assert.ok(releases.has(row.release_id));
       else if (['web_app_action_run_events', 'web_app_action_cancel_commands'].includes(table))
@@ -192,6 +217,7 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
   // Exports have immutable request IDs in the fixture journal. Baseline assets
   // belong to the fresh installation (or its independently verified idle predecessor).
   const exports = creations.filter((c) => c.kind === 'export').map((c) => c.receipt.id);
+  const assets = new Map((snapshot.webAssets ?? []).map((o) => [o.key, o]));
   for (const object of snapshot.objects) {
     assert.ok(
       typeof object.key === 'string' &&
@@ -202,11 +228,83 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
     );
     assert.ok(
       objects.has(object.key) ||
+        (assets.get(object.key)?.etag === object.etag && assets.get(object.key)?.size === object.size) ||
         exports.some((id) => object.key.includes('/ha-exports/') && object.key.split('/').includes(id)),
       'Unreferenced staging object requires inspection',
     );
   }
   return { projects: projects.size, objects: snapshot.objects.length, digest: qualificationHash(snapshot) };
+}
+
+// Self-contained because the packaged provider serializes this function into
+// another process. Its manifest contract is checked against the web publisher.
+export async function stagingWebAssetMetadata() {
+  const load = globalThis['require'];
+  const { readFile, readdir, lstat } = load('node:fs/promises');
+  const path = load('node:path');
+  const { createHash } = load('node:crypto');
+  const { gzipSync } = load('node:zlib');
+  const assert = load('node:assert/strict');
+  const hash = (value) => createHash('sha256').update(value).digest('hex');
+  const e = process.env;
+  assert.equal(new URL(e.RIVET_DEPLOYMENT_STORAGE_ENDPOINT).hostname, 'release-gate-minio');
+  assert.equal(e.RIVET_DEPLOYMENT_STORAGE_BUCKET, 'rivet-release-gate');
+  assert.ok(e.RIVET_WEB_ASSETS_INSTALLATION);
+  const prefix = e.RIVET_DEPLOYMENT_STORAGE_PREFIX || 'workflows/';
+  assert.ok(!prefix.startsWith('/') && !prefix.includes('\\') && prefix.endsWith('/'));
+  assert.ok(
+    prefix
+      .slice(0, -1)
+      .split('/')
+      .every((p) => p && p !== '.' && p !== '..'),
+  );
+  const root = '/app/dist',
+    files = [],
+    objects = new Map();
+  let totalBytes = 0;
+  const add = (id, body) => {
+    const bytes = gzipSync(body);
+    objects.set(id, {
+      key: prefix + 'web-assets/' + hash(e.RIVET_WEB_ASSETS_INSTALLATION) + '/' + id + '.gz',
+      size: bytes.length,
+      etag: '"' + createHash('md5').update(bytes).digest('hex') + '"',
+    });
+  };
+  const visit = async (relative = '') => {
+    for (const entry of (await readdir(path.join(root, relative), { withFileTypes: true })).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      const name = relative ? `${relative}/${entry.name}` : entry.name;
+      assert.ok(
+        name.length <= 240 &&
+          /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(name) &&
+          !name.split('/').some((p) => !p || p === '.' || p === '..') &&
+          !entry.isSymbolicLink(),
+      );
+      if (entry.isDirectory()) await visit(name);
+      else {
+        const info = await lstat(path.join(root, name));
+        assert.ok(info.isFile() && info.size <= 64 * 1024 ** 2);
+        totalBytes += info.size;
+        assert.ok(files.length < 4096 && totalBytes <= 512 * 1024 ** 2);
+        const body = await readFile(path.join(root, name)),
+          id = hash(body);
+        assert.equal(body.length, info.size);
+        files.push({ name, sha256: id, bytes: body.length });
+        add(id, body);
+      }
+    }
+  };
+  await visit();
+  assert.ok(files.some((f) => f.name === 'index.html') && files.some((f) => f.name.endsWith('.js')));
+  const manifest = Buffer.from(JSON.stringify({ version: 1, files }));
+  assert.ok(manifest.length <= 1024 ** 2);
+  add(hash(manifest), manifest);
+  console.log(JSON.stringify([...objects.values()].sort((a, b) => a.key.localeCompare(b.key))));
+}
+
+export function stagingWebAssetScript() {
+  return `(${stagingWebAssetMetadata.toString()})().catch(() => process.exitCode = 1)`;
 }
 
 export async function readStagingDataProvenance(state) {
@@ -247,20 +345,65 @@ export async function readStagingDataProvenance(state) {
   const stdout = await state.api.exec(
     `${ns}/pods/${before.metadata.name}/exec`,
     ['node', '-e', `(${stagingDataMetadata.toString()})().catch(()=>process.exitCode=1)`],
-    { container: 'backend' },
+    { container: 'backend', maxOutputBytes: 2 * 1024 * 1024 },
   );
   assert.ok(Buffer.byteLength(stdout) <= 2 * 1024 * 1024, 'Incomplete staging metadata');
   const after = await state.api.json('GET', `${ns}/pods/${before.metadata.name}`);
   assert.equal(after?.metadata.uid, before.metadata.uid);
   assert.equal(after.status?.containerStatuses?.find((c) => c.name === 'backend')?.containerID, status.containerID);
   assert.ok(!after.metadata.deletionTimestamp);
-  return {
+  const webs = list.items.filter(
+    (p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'web' && !p.metadata.deletionTimestamp,
+  );
+  assert.equal(webs.length, 1, 'Provenance needs the exact singleton web image');
+  const web = webs[0],
+    webStatus = web.status?.containerStatuses?.find((c) => c.name === 'web');
+  assert.ok(web.metadata.ownerReferences?.some((ref) => ref.controller && ref.kind === 'ReplicaSet'));
+  const owner = web.metadata.ownerReferences.find((ref) => ref.controller);
+  const replicaSet = await state.api.json(
+    'GET',
+    `/apis/apps/v1/namespaces/${record.namespace}/replicasets/${owner.name}`,
+  );
+  assert.equal(replicaSet?.metadata.uid, owner.uid);
+  const deploymentOwner = replicaSet.metadata.ownerReferences?.find(
+    (ref) => ref.controller && ref.kind === 'Deployment',
+  );
+  assert.ok(deploymentOwner && !replicaSet.metadata.deletionTimestamp);
+  const webController = await state.api.json(
+    'GET',
+    `/apis/apps/v1/namespaces/${record.namespace}/deployments/${deploymentOwner.name}`,
+  );
+  assert.equal(webController?.metadata.uid, deploymentOwner.uid);
+  assert.equal(webController.metadata.labels?.['app.kubernetes.io/instance'], record.release);
+  assert.equal(webController.metadata.labels?.['app.kubernetes.io/component'], 'web');
+  assert.ok(!webController.metadata.deletionTimestamp);
+  assert.ok(webStatus?.state?.running && webStatus.containerID);
+  const image = web.spec.containers.find((c) => c.name === 'web')?.image;
+  assert.ok(
+    [record.operation.previous.images.web, record.operation.candidate.images.web].map(imageReference).includes(image),
+    'Unexpected staging web image',
+  );
+  const assetJson = await state.api.exec(
+    `${ns}/pods/${web.metadata.name}/exec`,
+    ['node', '-e', stagingWebAssetScript()],
+    { container: 'web' },
+  );
+  assert.ok(Buffer.byteLength(assetJson) <= 1024 * 1024);
+  const webAfter = await state.api.json('GET', `${ns}/pods/${web.metadata.name}`);
+  assert.equal(webAfter?.metadata.uid, web.metadata.uid);
+  assert.equal(webAfter.status?.containerStatuses?.find((c) => c.name === 'web')?.containerID, webStatus.containerID);
+  assert.ok(!webAfter.metadata.deletionTimestamp);
+  const snapshot = {
     protocol: 1,
     operationId: record.operation.operationId,
     namespaceUid: record.namespaceUid,
     observedAt: new Date().toISOString(),
     ...JSON.parse(stdout),
+    webAssets: JSON.parse(assetJson),
   };
+  assert.ok(Array.isArray(snapshot.webAssets) && snapshot.webAssets.length <= 4097);
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= 2 * 1024 * 1024, 'Staging inventory byte bound exceeded');
+  return snapshot;
 }
 
 export const provenanceBytesHash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');

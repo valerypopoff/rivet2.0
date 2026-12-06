@@ -31,7 +31,7 @@ import {
 } from './lib/retained-staging-cleanup.mjs';
 import { startHaBrowserProbe } from './lib/ha-browser-probe.mjs';
 import { startHaWorkflowTraffic, startHaWebAppTraffic } from './lib/ha-workflow-traffic.mjs';
-import { startCiHandoffProbe, ciProxyRetirement } from './lib/ci-handoff-probe.mjs';
+import { startCiHandoffProbe, ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
 import { matchesKubernetesTemplate } from './lib/kubernetes-template-match.mjs';
 import { restoreHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 import { CI_RETAINED_FIXTURE } from './lib/ci-retained-validation.mjs';
@@ -431,6 +431,11 @@ async function executeCiRetainedLifecycle(
       }),
     );
     await Promise.all(pending);
+    if (!proxyChanged && !handoffProof) {
+      const completedUpdate = ciCompletedUpdate(before, await gate.pods(), target);
+      assert.ok(completedUpdate, 'No changed workload was proved across the held caller');
+      handoffProof = await handoff.releaseAfterBoundary(before, { proxyChanged, completedUpdate, templates: target });
+    }
     assert.ok(handoffProof, 'The original caller did not prove the selected handoff');
     gate.config.images = candidate.images;
     gate.currentManifest = candidate;

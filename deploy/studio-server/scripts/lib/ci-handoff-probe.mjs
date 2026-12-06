@@ -28,6 +28,36 @@ export function ciProxyRetirement(before, pods, candidateTemplate) {
     : null;
 }
 
+// A web-only release need not withdraw an unchanged execution Pod. In that
+// case keep its caller in flight until the changed workload actually replaced
+// its Pods, rather than demanding an execution retirement that cannot happen.
+export function ciCompletedUpdate(before, pods, templates) {
+  const changed = templates
+    .filter((t) => ['Deployment', 'StatefulSet'].includes(t.kind))
+    .filter((t) => {
+      const role = t.metadata.labels?.['app.kubernetes.io/component'];
+      const original = before.filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === role);
+      return original.length && original.some((p) => !matchesKubernetesTemplate(p.spec, t.spec.template.spec));
+    });
+  if (!changed.length) return null;
+  for (const t of changed) {
+    const role = t.metadata.labels['app.kubernetes.io/component'];
+    const old = before.filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === role);
+    if (old.some((o) => pods.some((p) => p.metadata.uid === o.metadata.uid))) return null;
+    if (
+      !pods.some(
+        (p) =>
+          p.metadata.labels?.['app.kubernetes.io/component'] === role &&
+          !p.metadata.deletionTimestamp &&
+          p.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True') &&
+          matchesKubernetesTemplate(p.spec, t.spec.template.spec),
+      )
+    )
+      return null;
+  }
+  return { changedRoles: [...new Set(changed.map((t) => t.metadata.labels['app.kubernetes.io/component']))].sort() };
+}
+
 /** One original caller, held by the existing fixture until an actual old proxy
  * retires. This HTTP-only Kind probe cannot certify GKE HTTP/2 or Gateway. */
 export async function startCiHandoffProbe(gate, template, wait) {
@@ -138,7 +168,10 @@ export async function startCiHandoffProbe(gate, template, wait) {
   }
   return {
     acceptingUid: accepting.uid,
-    async releaseAfterBoundary(before, { proxyChanged, withdrawal, retirement, candidateTemplate } = {}) {
+    async releaseAfterBoundary(
+      before,
+      { proxyChanged, withdrawal, retirement, candidateTemplate, completedUpdate, templates } = {},
+    ) {
       assert.ok(!releasedAt, 'Do not repeat an uncertain retirement signal');
       const pods = await gate.pods();
       const originalProxies = before.filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy');
@@ -152,10 +185,12 @@ export async function startCiHandoffProbe(gate, template, wait) {
           originalProxies.every((p) => pods.some((n) => n.metadata.uid === p.metadata.uid)),
           'Unchanged proxies were unexpectedly replaced',
         );
-        assert.ok(
-          ['withdrawing', 'draining', 'drained'].includes(withdrawal?.state),
-          'Execution routing withdrawal must be acknowledged before releasing the caller',
-        );
+        if (completedUpdate) assert.deepEqual(ciCompletedUpdate(before, pods, templates), completedUpdate);
+        else
+          assert.ok(
+            ['withdrawing', 'draining', 'drained'].includes(withdrawal?.state),
+            'Execution routing withdrawal must be acknowledged before releasing the caller',
+          );
       }
       assert.ok(pods.some((p) => p.metadata.uid === accepting.uid && p.metadata.name === accepting.name));
       releasedAt = new Date().toISOString();
@@ -184,7 +219,8 @@ export async function startCiHandoffProbe(gate, template, wait) {
         requestId,
         acceptingUid: accepting.uid,
         acceptedAt: accepting.marker.acceptedAt,
-        boundary: proxyChanged ? 'proxy-retirement' : 'execution-withdrawal',
+        boundary: proxyChanged ? 'proxy-retirement' : completedUpdate ? 'completed-update' : 'execution-withdrawal',
+        ...(completedUpdate ? { completedUpdate } : {}),
         ...(proxyChanged ? { retirement } : {}),
         observedAt: releasedAt,
         responseEnded: true,

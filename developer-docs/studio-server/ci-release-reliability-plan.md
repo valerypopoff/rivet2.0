@@ -24,6 +24,20 @@ Git-ignored artifacts directory. It is not release evidence. See the
 No cloud reset or deployment has been performed by this implementation work.
 The remaining gates must not be presented as passing based on source tests.
 
+Implementation review also covers a web-only upgrade: an unchanged execution
+worker is not required to retire. The original caller stays in flight until
+the changed workload is replaced and Ready, then must still return its complete
+body and recording. Private recovery metadata now covers prefixed blob keys,
+web-app action ownership, event-result root projects and new frontend assets.
+Unknown owners and content mismatches still stop recovery.
+
+The Linux source/native-package checks for isolated pilot run `47630301846`
+passed against `d2ca33b6b`. Its connected lifecycle remains under evaluation;
+it is not release evidence and does not qualify later source edits. The
+read-only GKE version check observed `v1.36.4-gke.2377003` in staging and
+production. Matching the pinned Kubernetes minor does not establish matching
+Gateway, scheduling or storage behavior; those remain protected hosted gates.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits
@@ -46,7 +60,7 @@ During this reassessment, the four staging jobs linked below were read again thr
 
 The browser capture from the reviewed main build showed two executor connections to the same backend. It recorded both connections eventually resuming, but no outgoing Resume command. It did not record the click time. That evidence does not establish the precise reason the click was lost.
 
-At the plan baseline, a local reproduction against the former [browser readiness predicate](../../deploy/studio-server/scripts/lib/ha-browser-probe.mjs) confirmed a defect in that predicate's documented all-original-observers rule. With two original observers closed and only one resumed observer present, it returns ready. The baseline [contract tests](../../deploy/studio-server/scripts/ha-release-gate.test.mjs) cover a replacement that has opened but is still replaying. They missed the interval before that replacement opened. The historical capture does not establish which session controlled the accepted run at click time. The correction must first identify that required session. Requiring every incidental socket to return could introduce another false failure. Matching a backend name or merely counting connections cannot establish continuity of the accepted run.
+At the plan baseline, a local reproduction against the former browser readiness predicate confirmed a defect in that predicate's documented all-original-observers rule. With two original observers closed and only one resumed observer present, it returned ready. The former contract tests covered a replacement that had opened but was still replaying; they missed the interval before that replacement opened. The current [transport regression tests](../../deploy/studio-server/scripts/ha-browser-transport.test.mjs) bind the accepted run to its logical session. The historical capture does not establish which session controlled the accepted run at click time. Requiring every incidental socket to return could introduce another false failure. Matching a backend name or merely counting connections cannot establish continuity of the accepted run.
 
 The plan review also found two concrete constraints that change its implementation. The [ordinary-upgrade validator](../../deploy/studio-server/scripts/lib/runtime-upgrade-qualification.mjs) requires different predecessor/candidate images, so a second ordinary upgrade of the same images is invalid. The [retained application owner](../../deploy/studio-server/scripts/lib/retained-staging-application.mjs) also checks the previous operation and maps its tested candidate to the corresponding promoted production predecessor. Testing reuse must preserve those rules.
 

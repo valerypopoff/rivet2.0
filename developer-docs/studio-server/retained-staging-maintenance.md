@@ -12,6 +12,13 @@ identities. It does not record credentials, row values or event bodies. Reads
 use a repeatable-read, read-only PostgreSQL transaction. Collection runs only
 on the isolated staging fixture, never on production endpoint execution.
 
+Database blob references are normalized with the installation's storage
+prefix before comparison with object keys. Web-app action ownership is derived
+from its saved app and revision without exposing the user's identity scope;
+event completion rows use their root project. Frontend objects introduced by
+an upgrade must match the hashes, compressed sizes and checksums rebuilt from
+the exact owned web image. A matching key prefix alone is not ownership proof.
+
 Each snapshot is bounded by 2 MiB, 50,000 total rows, 10,000 rows per table,
 20,000 objects and 90 seconds. Incomplete/repeated pages fail closed. Missing
 provenance disables this maintenance procedure, not an otherwise good rollout.
