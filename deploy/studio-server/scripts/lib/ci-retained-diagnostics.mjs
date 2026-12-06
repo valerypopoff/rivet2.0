@@ -1,0 +1,85 @@
+// Public CI evidence contains state and reason codes only. Kubernetes messages,
+// command arguments, log bodies and environment values can contain credentials.
+const token = (value) => (typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(value) ? value : null);
+const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+const conditions = (value) =>
+  (value ?? []).map((c) => ({ type: token(c.type), status: token(c.status), reason: token(c.reason) }));
+
+export function ciRetainedDiagnostic(error, resources, events) {
+  const message = String(error?.message ?? '');
+  const category = /timed out|deadline exceeded|context deadline|aborted/i.test(message)
+    ? 'deadline'
+    : /unauthorized|forbidden/i.test(message)
+      ? 'access'
+      : /assert/i.test(error?.name ?? '')
+        ? 'assertion'
+        : 'command-or-runtime';
+  const items = resources?.items;
+  if (!Array.isArray(items) || items.length > 256 || resources.metadata?.continue)
+    throw Error('Incomplete diagnostic inventory');
+  const warnings = events?.items;
+  if (!Array.isArray(warnings) || warnings.length > 256 || events.metadata?.continue)
+    throw Error('Incomplete diagnostic events');
+  const result = {
+    error: { name: token(error?.name), category },
+    resources: items.map((r) => ({
+      kind: token(r.kind),
+      name: token(r.metadata?.name),
+      replicas: count(r.spec?.replicas),
+      ready: count(r.status?.readyReplicas),
+      generation: count(r.metadata?.generation),
+      observedGeneration: count(r.status?.observedGeneration),
+      phase: token(r.status?.phase),
+      conditions: conditions(r.status?.conditions),
+      containers: [...(r.status?.initContainerStatuses ?? []), ...(r.status?.containerStatuses ?? [])].map((c) => ({
+        name: token(c.name),
+        ready: c.ready === true,
+        restarts: count(c.restartCount),
+        waiting: token(c.state?.waiting?.reason),
+        terminated: token(c.state?.terminated?.reason),
+        exitCode: count(c.state?.terminated?.exitCode),
+      })),
+    })),
+    warnings: warnings.map((e) => ({
+      kind: token(e.involvedObject?.kind),
+      name: token(e.involvedObject?.name),
+      reason: token(e.reason),
+      causes: [
+        ['insufficient-cpu', /Insufficient cpu/i],
+        ['insufficient-memory', /Insufficient memory/i],
+        ['disk-pressure', /Insufficient ephemeral-storage|disk pressure/i],
+        ['taint', /untolerated taint/i],
+        ['placement', /affinity|topology spread|node selector/i],
+        ['image-pull', /pull image|pulling image/i],
+        ['readiness', /readiness probe failed/i],
+        ['startup', /startup probe failed/i],
+        ['volume', /mount|volume/i],
+        ['access', /unauthorized|forbidden/i],
+      ]
+        .filter(([, pattern]) => pattern.test(e.message ?? ''))
+        .map(([cause]) => cause),
+    })),
+  };
+  if (Buffer.byteLength(JSON.stringify(result)) > 128 * 1024) throw Error('Diagnostic byte bound exceeded');
+  return result;
+}
+
+export async function collectCiRetainedDiagnostic(gate, error) {
+  try {
+    const [resources, events] = await Promise.all([
+      gate.kube([
+        'get',
+        'pods,jobs,deployments,statefulsets',
+        '-l',
+        `app.kubernetes.io/instance=${gate.config.release}`,
+        '-o',
+        'json',
+        '--request-timeout=10s',
+      ]),
+      gate.kube(['get', 'events', '--field-selector=type=Warning', '-o', 'json', '--request-timeout=10s']),
+    ]);
+    return ciRetainedDiagnostic(error, JSON.parse(resources.stdout), JSON.parse(events.stdout));
+  } catch {
+    return { unavailable: true }; // Never replace the first failure or authorize cleanup.
+  }
+}

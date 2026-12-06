@@ -211,16 +211,26 @@ if (mode === 'settle') {
     label: `${owner.runId}-${owner.runAttempt}`,
   });
   await run('docker', ['start', id]);
-  let exit;
+  let exit, phase;
   for (;;) {
     workSignal.throwIfAborted();
     metrics.hostMemoryPeakBytes = Math.max(metrics.hostMemoryPeakBytes, os.totalmem() - os.freemem());
     metrics.samples++;
     exit = JSON.parse((await run('docker', ['inspect', '--format', '{{json .State}}', id], { capture: true })).stdout);
+    const progress = await read(path.join(results, 'ci-retained-progress.json')).catch(() => null);
+    if (typeof progress?.phase === 'string' && /^[a-z-]{1,80}$/.test(progress.phase) && progress.phase !== phase) {
+      phase = progress.phase;
+      console.log(`Retained lifecycle: ${phase}`);
+    }
     if (!exit.Running) break;
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   assert.equal(exit.Status, 'exited');
+  if (exit.ExitCode !== 0) {
+    const failure = await read(path.join(results, 'ci-retained-failure.json')).catch(() => null);
+    if (failure && Buffer.byteLength(JSON.stringify(failure)) <= 128 * 1024)
+      console.error('Retained lifecycle failure:', JSON.stringify(failure));
+  }
   assert.equal(exit.ExitCode, 0);
   const scenario = await read(path.join(results, 'ci-retained-lifecycle.json'));
   await write(path.join(output, 'draft.json'), {

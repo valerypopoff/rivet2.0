@@ -32,11 +32,32 @@ web-app action ownership, event-result root projects and new frontend assets.
 Unknown owners and content mismatches still stop recovery.
 
 The Linux source/native-package checks for isolated pilot run `47630301846`
-passed against `d2ca33b6b`. Its connected lifecycle remains under evaluation;
-it is not release evidence and does not qualify later source edits. The
+passed against `d2ca33b6b`. Its connected lifecycle failed while installing
+the exact predecessor, before any caller ran; actor settlement and all four
+node-container removals passed. The first failure report omitted the underlying
+readiness state. This confirmed diagnostic gap is corrected by retaining bounded
+pod/controller status and classified warning causes before cleanup, without raw
+log bodies or credentials, and displaying phase changes while the actor runs.
+The initial run took about 23 minutes (9m24s for the actor build; 10m41s in the
+failed installation phase). This is failed-pilot evidence, not a passing cost
+gate, and does not justify increasing a deadline or repeating an unchanged run.
+It is not release evidence and does not qualify later source edits. The
 read-only GKE version check observed `v1.36.4-gke.2377003` in staging and
 production. Matching the pinned Kubernetes minor does not establish matching
 Gateway, scheduling or storage behavior; those remain protected hosted gates.
+
+Review of that failed setup found a concrete mismatch: the chart kept its hard
+zone-spread constraint while the Kind worker configuration provided no zone
+labels. The disposable workers now receive synthetic zone labels, and the
+Kind preflight checks them before installation. The fixture keeps the compact
+chart's two-domain minimum. Synthetic domains exercise scheduling rules; they
+do not prove independent GKE availability zones or change production placement.
+
+The final source sweep also exposed a corruption-test race: it acknowledged a
+valid phase receipt before finishing its asynchronous corruption. The observer
+could legitimately accept that original receipt. The fixture now holds registry
+observation until its injected fault is complete; production observation and
+timeouts are unchanged.
 
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 

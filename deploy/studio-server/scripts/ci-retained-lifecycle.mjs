@@ -1,6 +1,8 @@
 // Runs inside the exact published actor, with only an owned disposable Kind
 // kubeconfig. No cloud credentials, Docker socket or hosted certificate path.
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,7 +105,6 @@ export class CiRetainedKindGate extends RuntimeControlLocalGate {
     values.release.production.manifestDigest = this.rollManifestDigest(images);
     // Keep the chart's singleton/compact guards. The GKE resources themselves
     // are provider-owned; this fixture opens the existing local Service edge.
-    values.availability.topologySpread.minDomains = 1;
     values.autoscaling.proxy = { enabled: false };
     values.postgres.maxConnections = 250;
     values.resources.backend.requests = { cpu: '250m', memory: '1Gi' };
@@ -333,7 +334,7 @@ async function executeCiRetainedLifecycle(
   });
   await gate.assertProofContext();
   await fs.mkdir(artifactsDir, { recursive: true });
-  let browser, traffic, web, handoff, report, failure;
+  let browser, traffic, web, handoff, report, failure, diagnostic;
   let clientsMayHaveStarted = false,
     acceptedWorkSettled = false,
     cleanupFailure;
@@ -345,6 +346,7 @@ async function executeCiRetainedLifecycle(
     phases.push({ name: stage, result: 'passed', elapsedMs: performance.now() - stageStart });
     stage = name;
     stageStart = performance.now();
+    writeFileSync(path.join(artifactsDir, 'ci-retained-progress.json'), JSON.stringify({ phase: stage }));
   };
   try {
     await gate.kubectl(['create', 'namespace', binding.controlNamespace]);
@@ -522,6 +524,10 @@ async function executeCiRetainedLifecycle(
         if (settled.some((r) => r.status === 'rejected'))
           failure ??= Error('Compact proof producer failed during settlement');
         await waitForManagedGateCommands();
+        if (failure)
+          diagnostic = await withManagedGateSignal(AbortSignal.timeout(15000), () =>
+            collectCiRetainedDiagnostic(gate, failure),
+          );
         if (clientsMayHaveStarted) await waitForRetainedAcceptedWork(gate.state, wait);
         acceptedWorkSettled = true;
         await gate.artifact(
@@ -545,6 +551,7 @@ async function executeCiRetainedLifecycle(
           clusterUid: binding.clusterUid,
           namespaceUid: gate.namespaceUid ?? null,
           firstFailedCheck: stage,
+          diagnostic,
           phases,
           acceptedWorkSettled,
           cleanup: cleanupFailure ? 'unconfirmed' : 'closed',

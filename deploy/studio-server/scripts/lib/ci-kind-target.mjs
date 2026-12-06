@@ -38,4 +38,11 @@ export async function assertCiKindOwner(binding, get) {
   assert.equal(nodes.items.length, 4);
   assert.deepEqual(nodes.items.map((n) => n.metadata.uid).sort(), [...binding.nodeUids].sort());
   assert.ok(nodes.items.every((n) => n.metadata.name.startsWith(`${binding.cluster}-`)));
+  const workers = nodes.items.filter((n) => !('node-role.kubernetes.io/control-plane' in (n.metadata.labels ?? {})));
+  assert.equal(workers.length, 3, 'The compact fixture needs its three owned worker nodes');
+  const domains = workers.map((n) => n.metadata.labels?.['topology.kubernetes.io/zone']);
+  assert.ok(
+    domains.every((value) => /^rivet-ci-zone-[abc]$/.test(value ?? '')) && new Set(domains).size >= 2,
+    'The compact fixture requires labeled topology domains before installing the chart',
+  );
 }

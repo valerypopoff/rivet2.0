@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stringify } from 'yaml';
+import { parse } from 'yaml';
+import { readFile } from 'node:fs/promises';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner } from './lib/ci-kind-target.mjs';
@@ -8,6 +10,94 @@ import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
 import { ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
+import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
+
+test('the actual Kind fixture supplies the compact chart topology before any application is installed', async () => {
+  const config = parse(await readFile(new URL('./kind-managed-release-cluster.yaml', import.meta.url), 'utf8'));
+  const items = config.nodes.map((node, index) => ({
+    metadata: {
+      name: `rivet-managed-release-${index}`,
+      uid: String(index),
+      labels: {
+        ...node.labels,
+        ...(node.role === 'control-plane' ? { 'node-role.kubernetes.io/control-plane': '' } : {}),
+      },
+    },
+  }));
+  const binding = {
+    cluster: 'rivet-managed-release',
+    clusterUid: 'cluster',
+    nodeUids: items.map((n) => n.metadata.uid),
+  };
+  const get = async (path) =>
+    path === '/api/v1/namespaces/kube-system' ? { metadata: { uid: 'cluster' } } : { kind: 'NodeList', items };
+  await assertCiKindOwner(binding, get);
+  delete items[1].metadata.labels['topology.kubernetes.io/zone'];
+  await assert.rejects(assertCiKindOwner(binding, get), /topology domains/);
+});
+
+test('a failed install preserves bounded actionable state without credentials or raw Kubernetes messages', async () => {
+  const privateValue = 'private-token-do-not-log';
+  const error = Error('context deadline exceeded: ' + privateValue);
+  const resources = {
+    items: [
+      {
+        kind: 'Pod',
+        metadata: { name: 'backend', generation: 1 },
+        status: {
+          phase: 'Pending',
+          containerStatuses: [
+            {
+              name: 'backend',
+              restartCount: 2,
+              state: { waiting: { reason: 'CrashLoopBackOff', message: privateValue } },
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const events = {
+    items: [
+      {
+        reason: 'FailedScheduling',
+        involvedObject: { kind: 'Pod', name: 'backend' },
+        message: `Insufficient memory, credentials ${privateValue}`,
+      },
+    ],
+  };
+  const report = ciRetainedDiagnostic(error, resources, events);
+  assert.equal(report.error.category, 'deadline');
+  assert.equal(report.resources[0].containers[0].waiting, 'CrashLoopBackOff');
+  assert.deepEqual(report.warnings[0].causes, ['insufficient-memory']);
+  assert.ok(!JSON.stringify(report).includes(privateValue));
+  assert.throws(() => ciRetainedDiagnostic(error, { ...resources, metadata: { continue: 'next' } }, events));
+  const calls = [];
+  const collected = await collectCiRetainedDiagnostic(
+    {
+      config: { release: 'rivet' },
+      kube: async (args) => {
+        calls.push(args);
+        return { stdout: JSON.stringify(args.includes('events') ? events : resources) };
+      },
+    },
+    error,
+  );
+  assert.deepEqual(collected, report);
+  assert.ok(calls.every((args) => args[0] === 'get' && args.includes('--request-timeout=10s')));
+  assert.deepEqual(
+    await collectCiRetainedDiagnostic(
+      {
+        config: { release: 'rivet' },
+        kube: async () => {
+          throw Error(privateValue);
+        },
+      },
+      error,
+    ),
+    { unavailable: true },
+  );
+});
 
 test('compact disposable fixture renders the real retained policy and tools without a GKE target', async () => {
   const { previous, candidate } = stagingReleasePair();
@@ -93,7 +183,16 @@ test('Kind admission rejects ambient, external, executable credentials and a cha
       ? { metadata: { uid: 'original' } }
       : {
           kind: 'NodeList',
-          items: binding.nodeUids.map((uid) => ({ metadata: { uid, name: 'rivet-managed-release-' + uid } })),
+          items: binding.nodeUids.map((uid, index) => ({
+            metadata: {
+              uid,
+              name: 'rivet-managed-release-' + uid,
+              labels: {
+                'topology.kubernetes.io/zone': `rivet-ci-zone-${['a', 'a', 'b', 'c'][index]}`,
+                ...(index === 0 ? { 'node-role.kubernetes.io/control-plane': '' } : {}),
+              },
+            },
+          })),
         };
   await assertCiKindOwner(binding, get);
   await assert.rejects(assertCiKindOwner({ ...binding, clusterUid: 'replacement' }, get));
