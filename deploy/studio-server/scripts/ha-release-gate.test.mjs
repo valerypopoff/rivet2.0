@@ -48,8 +48,6 @@ import { parse, parseAllDocuments, stringify } from 'yaml';
 import {
   publishHaBrowserBaseline,
   waitForHaFrontendReplacement,
-  hasHaBrowserReadyTransport,
-  observeHaBrowserSessionMessage,
   assertHaBrowserWebPods,
   launchHaBrowser,
 } from './lib/ha-browser-probe.mjs';
@@ -1087,76 +1085,6 @@ test('an unacknowledged begin cannot arm the lease-loss fault during runner clea
   assert.equal(fault.state.beginAccepted, false);
   assert.equal(fault.state.injected, false);
   assert.deepEqual(f.calls, ['replace'], 'cleanup records its original outcome without injecting another fault');
-});
-
-test('retained browser uses the session handshake for v1/v2 resume identity and waits for replay readiness', async (t) => {
-  for (const protocol of [1, 2]) {
-    await t.test(`protocol ${protocol}`, () => {
-      const state = { closed: false, ready: false, resumed: false };
-      const originals = [{ closed: true }];
-      const ready = {
-        message: 'executor-session-ready',
-        data: { protocol, ...(protocol === 1 ? { resumed: true } : {}) },
-      };
-      observeHaBrowserSessionMessage(state, { message: 'executor-session', data: { protocol, resumed: true } });
-      assert.equal(hasHaBrowserReadyTransport([state], originals), false, 'handshake alone is not finished replay');
-      observeHaBrowserSessionMessage(state, ready);
-      assert.equal(hasHaBrowserReadyTransport([state], originals), true, `protocol ${protocol} finished replay`);
-
-      observeHaBrowserSessionMessage(state, { message: 'executor-session', data: { protocol, resumed: false } });
-      assert.equal(state.ready, false, 'another handshake resets readiness');
-      observeHaBrowserSessionMessage(state, ready);
-      assert.equal(hasHaBrowserReadyTransport([state], originals), false, 'a fresh session cannot replace the run');
-    });
-  }
-});
-
-test('retained browser waits for all old sockets to close and all replacement sessions to finish replay', () => {
-  const first = { closed: false, ready: true, resumed: false };
-  const second = { closed: false, ready: true, resumed: false };
-  const originals = [first, second];
-  const replacement = { closed: false, ready: false, resumed: false };
-  const sockets = new Set([first, second]);
-  assert.equal(
-    hasHaBrowserReadyTransport(sockets.values(), originals),
-    false,
-    'removed pods can still leave half-open browser sockets',
-  );
-  first.closed = true;
-  sockets.delete(first);
-  sockets.add(replacement);
-  replacement.ready = true;
-  replacement.resumed = true;
-  assert.equal(
-    hasHaBrowserReadyTransport(sockets, originals),
-    false,
-    'another browser socket has not noticed the lost proxy',
-  );
-  second.closed = true;
-  sockets.delete(second);
-  const replaying = { closed: false, ready: false, resumed: true };
-  sockets.add(replaying);
-  assert.equal(hasHaBrowserReadyTransport(sockets, originals), false, 'TCP open is not ordered session readiness');
-  replaying.ready = true;
-  assert.equal(hasHaBrowserReadyTransport(sockets, originals), true);
-  replaying.resumed = false;
-  assert.equal(
-    hasHaBrowserReadyTransport(sockets, originals),
-    false,
-    'a new unrelated session cannot replace an accepted run',
-  );
-  assert.equal(hasHaBrowserReadyTransport([], originals), false);
-});
-
-test('external gateway with only web replacement can retain a healthy unchanged API socket', () => {
-  const socket = { closed: false, ready: true, resumed: false };
-  assert.equal(hasHaBrowserReadyTransport([socket]), true);
-  socket.ready = false;
-  assert.equal(hasHaBrowserReadyTransport([socket]), false);
-  socket.ready = true;
-  socket.closed = true;
-  assert.equal(hasHaBrowserReadyTransport([socket]), false);
-  assert.equal(hasHaBrowserReadyTransport([]), false);
 });
 
 test('local test edge bounds stale WebSockets without changing the long HTTP observation timeout', async (t) => {

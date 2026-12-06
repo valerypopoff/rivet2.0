@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 export const HA_PRODUCERS = [
   'Create candidate release manifest',
   ...['proxy', 'web', 'api', 'executor'].map((service) => `Scan runtime image (${service})`),
+  'Build and scan the exact-source qualification actor / publish',
 ];
 const positiveId = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0;
 class Unavailable extends Error {}
@@ -199,26 +200,30 @@ export async function admitHaCandidate({
       const run = await request(`actions/runs/${runId}`);
       checkRun(run);
       const jobs = await list(`actions/runs/${runId}/attempts/${runAttempt}/jobs`, 'jobs');
-      const ready = HA_PRODUCERS.map((name) => {
-        const matches = jobs.filter((job) => job.name === name);
-        assert.ok(matches.length <= 1, 'Ambiguous HA producer');
-        if (!matches.length) {
-          assert.notEqual(run.status, 'completed', 'Missing current-attempt HA producers; rerun the full workflow');
-          return false;
-        }
-        const job = matches[0];
-        assert.ok(
-          ['queued', 'in_progress', 'completed', 'waiting', 'pending', 'requested'].includes(job.status),
-          'Invalid HA job status',
-        );
-        assert.equal(job.run_id, Number(runId), 'Wrong HA producer run');
-        if (job.run_attempt !== undefined)
-          assert.equal(job.run_attempt, Number(runAttempt), 'Wrong HA producer attempt');
-        if (job.head_sha !== undefined) assert.equal(job.head_sha, sha, 'Wrong HA producer source');
-        if (job.status !== 'completed') return false;
-        assert.equal(job.conclusion, 'success', `HA producer failed: ${name}`);
-        return true;
-      }).every(Boolean);
+      const ready = HA_PRODUCERS.filter(
+        (name) => ref === 'refs/heads/main' || !name.endsWith('qualification actor / publish'),
+      )
+        .map((name) => {
+          const matches = jobs.filter((job) => job.name === name);
+          assert.ok(matches.length <= 1, 'Ambiguous HA producer');
+          if (!matches.length) {
+            assert.notEqual(run.status, 'completed', 'Missing current-attempt HA producers; rerun the full workflow');
+            return false;
+          }
+          const job = matches[0];
+          assert.ok(
+            ['queued', 'in_progress', 'completed', 'waiting', 'pending', 'requested'].includes(job.status),
+            'Invalid HA job status',
+          );
+          assert.equal(job.run_id, Number(runId), 'Wrong HA producer run');
+          if (job.run_attempt !== undefined)
+            assert.equal(job.run_attempt, Number(runAttempt), 'Wrong HA producer attempt');
+          if (job.head_sha !== undefined) assert.equal(job.head_sha, sha, 'Wrong HA producer source');
+          if (job.status !== 'completed') return false;
+          assert.equal(job.conclusion, 'success', `HA producer failed: ${name}`);
+          return true;
+        })
+        .every(Boolean);
       if (ready) {
         metadataRemaining ??= timeWindow((start) => start + 60_000).remaining;
         const name = `studio-server-candidate-release-manifest-${runId}-${runAttempt}`;

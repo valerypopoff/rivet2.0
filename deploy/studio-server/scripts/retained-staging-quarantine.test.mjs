@@ -551,6 +551,12 @@ test('run-mode recovery reads only unambiguous immutable coordinator receipts at
   };
   assert.deepEqual((await readQuarantineEvidence(args)).operation, op);
   assert.ok(!downloaded.some((n) => n.includes('actor-export')));
+  add(prefix + 'staging-data-baseline.json', { protocol: 1, phase: 'baseline' });
+  add(prefix + 'staging-data-settled.json', { protocol: 1, phase: 'settled' });
+  const provenance = await readQuarantineEvidence({ ...args, withProvenance: true });
+  assert.equal(provenance.baseline.phase, 'baseline');
+  assert.equal(provenance.settled.phase, 'settled');
+  assert.ok(!downloaded.some((n) => n.includes('actor-export')));
   truncated = true;
   await assert.rejects(readQuarantineEvidence(args), /incomplete/);
   truncated = false;

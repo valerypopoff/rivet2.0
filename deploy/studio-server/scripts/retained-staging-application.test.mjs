@@ -111,12 +111,22 @@ test('publication-aware retention has an explicit compatibility marker before pr
   assert.throws(() => retainedApplicationSettings({ protocol: 3, ...names }), /Unsupported/);
 });
 for (const interrupted of [false, true])
-  test(`shared retained staging carries exact namespace access across runs (interrupted acquisition: ${interrupted})`, async (t) => {
+  test(`shared retained staging carries verified access and receipt ownership (interrupted acquisition: ${interrupted})`, async (t) => {
     const f = await retained(t, undefined, true);
     const runActor = { ...actor, namespace: f.state.settings.runnerNamespace };
     await f.state.arm(runActor);
     const namespace = await f.state.namespace({ create: true });
     const access = (await f.state.read()).record.namespaceAccess;
+    await f.state.change((r) => {
+      r.fixtureNamespaceReceiptIds = ['prior-live'];
+      r.inheritedNamespaceReceiptIds = ['already-pruned'];
+      r.fixtureFolderIntent = 'folder-create';
+      r.fixtureCreations = [{ requestId: 'project-create' }];
+      r.fixtureProjectWrites = {
+        delete: { route: '/api/workflows/namespace/mutate', body: { operationId: 'project-delete' } },
+      };
+      r.fixtureFolderDelete = { operationId: 'folder-delete' };
+    });
     assert.equal(Object.keys(access).length, 2);
     await f.state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: candidate });
     await f.state.change((r) => {
@@ -140,6 +150,13 @@ for (const interrupted of [false, true])
     } else await next.arm(runActor);
     assert.equal((await next.namespace()).metadata.uid, namespace.metadata.uid);
     assert.deepEqual((await next.read()).record.namespaceAccess, access);
+    assert.deepEqual((await next.read()).record.inheritedNamespaceReceiptIds, [
+      'folder-create',
+      'folder-delete',
+      'prior-live',
+      'project-create',
+      'project-delete',
+    ]);
     assert.equal(f.requests.filter((r) => r.method === 'POST' && r.pathname.endsWith('/rolebindings')).length, 2);
     const bindingPath = `/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace.metadata.name}/rolebindings/rivet-qualification-actor`;
     const binding = f.objects.get(bindingPath);

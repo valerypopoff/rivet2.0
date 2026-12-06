@@ -135,6 +135,7 @@ function haResponse(mode, endpoint, url, res, reads) {
     const names = [
       'Create candidate release manifest',
       ...['proxy', 'web', 'api', 'executor'].map((s) => `Scan runtime image (${s})`),
+      'Build and scan the exact-source qualification actor / publish',
     ];
     body = {
       total_count: names.length,

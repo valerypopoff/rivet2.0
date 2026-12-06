@@ -2,6 +2,63 @@
 
 The [December staging incident review and reliability plan](release-reliability-plan-2026-12-06.md) explains which failures belong in source CI, which need a real Kubernetes controller, and which still require guarded GKE qualification.
 
+The [failed retained-staging maintenance procedure](retained-staging-maintenance.md) owns the new bounded provenance capture, read-only plan, separately approved reset and independent closure check. Missing provenance never authorizes deletion.
+
+The manual retained-budget pilot also accepts `application_build_run_id` for a
+45-minute connected Linux pilot. It builds an exact-source local actor, uses the
+same lifecycle runner and exact-ID cleanup, and publishes only a protocol-zero
+pilot report. It has no cloud or package-write permissions and cannot produce a
+release validation receipt. The ordinary main and standalone publication paths
+still require the exact published actor and their separate validation artifact.
+
+Set `focused_case` to `idle` or `recovery` in that existing manual workflow to
+exercise either tail of the lifecycle independently. Supply the immutable
+successful main build and exact tooling SHA. These source diagnostics use the
+existing provider and maintenance engine, pinned native tools and owned Kind
+resources, with no actor build, browser journey or application upgrade. They
+emit protocol-zero diagnostic reports only. The host-only loopback admission
+still verifies TLS CA, cluster UID and all four node UIDs; normal actor admission
+keeps its internal-address requirement. A missing settlement receipt prevents
+automatic cluster cleanup. Both checks retain the existing shared job clock,
+cleanup reserve and ownership/non-replay guards.
+
+On December 6, independent idle run `47662847416` and recovery run
+`47662849654` passed for tooling `2fa5d01e8`, using frozen application build
+`47545042375/1`. Their diagnostic steps took 150.7 and 200.5 seconds;
+setup/source CI is additional. Settlement and exact-ID cluster removal passed
+for both. Recovery verified one namespace DELETE despite losing its response.
+These protocol-zero results close the independent Kind checks, not the full
+connected lifecycle or protected GKE gates. The owning
+[reliability plan](ci-release-reliability-plan.md) records the artifact identities
+and remaining post-upgrade browser investigation.
+
+`retained-browser-run.spec.ts` is the short Server-mode browser check for
+pause/replay/resume, save and another run after owner retirement. It uses the
+actual Node debugger/session/processor implementation. The HA probe separately
+reports save, new-run click and completion, with fixed control-state diagnostics
+captured before teardown. It never exports DOM text or retries an uncertain
+click. The currently unexplained post-upgrade click remains a full acceptance
+blocker; this local check alone does not establish its cause.
+
+Retained capacity preparation accepts a fresh healthy idle-policy observation
+with surplus workers. It does not first wait for all surplus capacity to retire.
+The preparation owner claims the existing shared release journal, changes only
+the autoscaler policy and any required upward replica count, and waits within
+the reservation's original deadline for the controller's Recreate rollout.
+Only then does it return the journal to autoscaling and require a fresh sample.
+This prevents an old-policy controller from racing the new policy. A pending
+retirement, replaced owner, expired reservation or unconfirmed write blocks the
+transition. Resume observes the original effects instead of repeating writes.
+Final idle verification and failed-run quarantine are unchanged.
+
+Read-only compatibility check on December 6, 2026: both current GKE staging and
+production reported `v1.36.4-gke.2377003`; the selected native client was
+`v1.36.6`. This verifies the version skew, not the full hosted lifecycle.
+
+The [holistic CI and release reliability plan](ci-release-reliability-plan.md) records implementation status separately from the remaining connected lifecycle, tooling qualification and supported recovery work. The active browser probe follows the accepted logical executor session across reconnects, waits for its replay and requires one Resume frame, its acknowledgement and run completion. Incidental sockets do not satisfy or block that run's readiness. Click-time evidence is retained separately from the bounded diagnostic tail, using per-probe session aliases instead of capabilities. A completed run cannot authorize disruption, and malformed binding failures follow the probe's normal error/cleanup path. Local unit and headless browser checks passed; the historical hosted failure is not yet conclusively diagnosed.
+
+The disposable HA job pins Kind 0.33.0 and the published Kubernetes 1.36.4 node-image digest. Its real budget regression checks server/client/Helm versions before touching its test namespace and runs before the long HA scenario, after early admission. Creation requires a Linux Docker engine with cgroup v2 and refuses an unsupported host before creating resources. The common HA shell carries the original job's wall and elapsed cutoffs across steps, retaining fifteen minutes inside the existing 75/95-minute job ceilings for browser closure, exact-ID Kind cleanup and diagnostic upload. The toolchain and shared-budget helpers are mandatory application-build checks; changing them cannot reuse an older application's verification as a tooling-only repair. The new pinned real-API check still needs a successful Linux run: the Windows host's local bootstrap failed before Rivet ran. Do not count that failure, the source tests or the preserved compact draft as a real lifecycle acceptance pass. The existing release and recovery operating rules below remain in force.
+
 The hosted provider writes a per-phase result table to the Actions job summary and log. It separates expiry protection, preparation, upgrade, optional autoscaling, settlement, cleanup and cleanup verification. A passed cleanup can correctly report **quarantined** after failed traffic. Only a successful retained qualification may report a healthy, clean idle installation for promotion. The table is diagnostic. Actor exit, evidence publication, release selection and protected production preflight keep their existing checks. If the runner disappears, inspect the original cloud journal. An intent alone never proves completion or authorizes replay.
 
 For a rejected run, start with the test phase and the separately reported cleanup outcome. The summary identifies the run's private evidence prefix. The [single recovery procedure](retained-staging-quarantine-recovery.md) covers inspecting, rechecking before separately authorized maintenance, and observing control-plane closure. Do not rerun a failed traffic or mutation phase to obtain a report.
@@ -1609,6 +1666,52 @@ Helm. Actual deployment checks the qualified settings inside its own fresh live
 preflight; staging cannot prove that production stayed unchanged while it ran.
 
 ## Hosted CI installation
+
+Before a full **manual** retained pilot or standalone tooling publication,
+run the budget-pilot workflow with `focused_case=browser`, the exact tooling
+SHA and a successful immutable application build ID. It uses the selected
+application's actual predecessor and real save/discovery/recording APIs; its
+protocol-zero result cannot qualify a release. The original accepted browser
+run must return its original snapshot, and a distinct post-save run must return
+the edited snapshot. Both stored recordings are read back within a bounded wait.
+
+The approved December 6 legacy-client exception is owned by
+`deploy/studio-server/scripts/lib/ha-browser-compatibility.mjs`. Only predecessor
+`sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`
+may receive one normal reload after the original accepted run/output, complete
+stored recording and saved edit are verified. It requires an actually changed
+web image, a different refreshed client build, reopening the saved project and
+one distinct post-save Server run. Evidence binds that ordered transition to
+the independently verified predecessor at each consumer; extra reloads and
+missing original evidence fail. The first and final recording reads share one
+90-second read-back budget inside the original work deadline. Pinned oldest
+clients and unchanged-image adoption keep the zero-reload contract. Source
+compatibility still requires a fresh normal application build, and the fixed
+client must separately pass automatic reconnection without reload. Full
+playback/statistics/assets, idle/recovery, staging and protected production
+preflight gates are unchanged.
+Request IDs are scoped to the observed executor session: a normal reload may
+restart the counter but must establish a different session. Both explicit sends,
+terminal values and distinct durable recordings remain required.
+
+Supply that successful run as `browser_diagnostic_run_id` to the full manual
+pilot or standalone publisher. `scripts/ci/verify-retained-prerequisite.mjs`
+checks producer repository/workflow, same tooling SHA, run/attempt, successful
+source and targeted jobs, application/predecessor/fixture binding, artifact
+SHA-256, settlement and exact owned cluster removal. It reads only named public
+receipts from one bounded archive; it cannot accept a local JSON as authority.
+Full admission also runs the existing tooling/application source-compatibility
+check first. A historical diagnostic may pass while that old application build
+still requires a fresh normal build before publication; these are different gates.
+The standalone publisher freezes those admitted application inputs before actor
+compilation. The normal application build retains its existing source, editor,
+scan and published-actor qualification DAG without an additional full rehearsal.
+
+Diagnostic success does not resolve an unexplained historical failure by itself
+or approve another full run. Preserve the investigation/stopping rule in the
+[reliability plan](ci-release-reliability-plan.md). No bypass boolean is offered
+on these manual paths. Existing operation approvals, original deadlines,
+non-replay, protected staging/production preflights and legacy closure remain.
 
 The normal workflow uses `ubuntu-latest` for orchestration and production deploy.
 `studio-server-publish-qualification-images.yml` is a reusable, main-only workflow:

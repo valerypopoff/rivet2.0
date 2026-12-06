@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
 import {
   createStudioServerReleaseManifest,
   promoteStudioServerReleaseManifest,
@@ -564,7 +565,13 @@ test('both hosted CLIs reject a later successful embedded build attempt before p
   const inputs = applicationInputDigest(checkout, sha);
   const prepare = async (f) => {
     const run = { id: Number(build.runId), head_sha: sha, run_attempt: f.build.runAttempt };
-    const publication = { protocol: 1, sourceSha: sha, ...f.build };
+    const publication = {
+      protocol: 1,
+      sourceSha: sha,
+      ...f.build,
+      validationContract: 'retained-lifecycle-v1',
+      actor: { image: 'ghcr.io/valerypopoff/rivet2.0-studio-server/qualification@sha256:' + 'a'.repeat(64) },
+    };
     for (const dir of [packet, published]) {
       await put(dir + '/build-run.json', run);
       await put(dir + '/build-identity.json', f.build);
@@ -572,6 +579,10 @@ test('both hosted CLIs reject a later successful embedded build attempt before p
       await put(dir + '/original/promoted-release-manifest.json', f.promoted);
     }
     await put('artifacts/qualification-image-publication/publication.json', publication);
+    await put(
+      'artifacts/qualification-image-publication/validation.json',
+      ciValidationFixture(publication, f.candidate),
+    );
     await put(published + '/tooling/publication.json', publication);
     return toolingPublicationIdentity(publication, run, inputs);
   };

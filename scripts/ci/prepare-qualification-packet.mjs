@@ -153,7 +153,10 @@ async function readArchiveMember(bytes, member, run, signal) {
     restrictWindowsDirectory(directory, run);
     await fs.writeFile(archive, bytes, { mode: 0o600, flag: 'wx', signal });
     const option = archiveTool === 'unzip' ? '-p' : '-xOf';
-    return JSON.parse(run(archiveTool, [option, archive, member]));
+    const extract = (name) => JSON.parse(run(archiveTool, [option, archive, name]));
+    // One verified bounded archive can supply several safe, explicitly named
+    // receipts. Never unpack its private siblings into the checkout.
+    return Array.isArray(member) ? Object.fromEntries(member.map((name) => [name, extract(name)])) : extract(member);
   } finally {
     await fs.rm(archive, { force: true });
     await fs.rmdir(directory);
@@ -252,6 +255,15 @@ export async function buildReleasePacket({ checkout, applicationId, toolingId, i
     'qualification-image-publication-' + toolSuffix,
     'publication.json',
   );
+  const validation = await io.artifact(
+    selected.toolingRunId,
+    'qualification-tooling-validation-' + toolSuffix,
+    'validation.json',
+  );
+  const { assertCiRetainedValidation } = await import(
+    '../../deploy/studio-server/scripts/lib/ci-retained-validation.mjs'
+  );
+  assertCiRetainedValidation(validation.value, publication.value, candidate.value);
   const applicationSourceSha = applicationRun.head_sha;
   assertRuntimeQualificationArtifacts({
     candidate: candidate.value,
@@ -295,7 +307,10 @@ export async function buildReleasePacket({ checkout, applicationId, toolingId, i
     release,
     tools,
     artifacts: Object.fromEntries(
-      Object.entries({ candidate, promoted, publication }).map(([key, { id, digest }]) => [key, { id, digest }]),
+      Object.entries({ candidate, promoted, publication, validation }).map(([key, { id, digest }]) => [
+        key,
+        { id, digest },
+      ]),
     ),
   };
 }

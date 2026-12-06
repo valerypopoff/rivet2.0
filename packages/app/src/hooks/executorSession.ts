@@ -250,6 +250,7 @@ export function createExecutorSessionRuntime(options: {
   // The first ready may arrive on a replacement transport after identity replay.
   let connectionNotified = false;
   let idleHandoff: symbol | undefined;
+  let retiredIdleOwnerUrl: string | undefined;
   let resumeTimeout: ReturnType<typeof setTimeout> | undefined;
   let recordingChannel: (EventTarget & { readyState: number }) | undefined;
   // Retain completed dataset responses across transport gaps, never requests,
@@ -399,6 +400,64 @@ export function createExecutorSessionRuntime(options: {
     return target?.type === 'external-debugger' && typeof latest.requestedChannel === 'string';
   }
 
+  // An idle retirement is different from recovering an accepted/uncertain run.
+  // Keep the ordinary read-only reconnect desire after the old socket closes;
+  // each discovery attempt keeps its original 60-second window. No Run is saved
+  // or replayed, and creating work or replacing/disconnecting the session wins.
+  function discoverIdleOwner(generation: number) {
+    if (
+      idleHandoff ||
+      !retiredIdleOwnerUrl ||
+      !options.resolveInternalHostedExecutorUrl ||
+      activeGraphRunRequestId ||
+      pendingGraphExecutions.hasPendingExecutions()
+    )
+      return;
+    const retiredUrl = retiredIdleOwnerUrl;
+    const handoff = Symbol('executor-owner-handoff');
+    idleHandoff = handoff;
+    const stillIdleOwner = () =>
+      retiredIdleOwnerUrl === retiredUrl &&
+      generation === currentSocketGeneration &&
+      currentTarget?.type === 'internal-hosted' &&
+      currentTarget.url === retiredUrl &&
+      !activeGraphRunRequestId &&
+      !pendingGraphExecutions.hasPendingExecutions();
+    setConnectionStatus('reconnecting');
+    void (async () => {
+      const deadline = Date.now() + 60_000;
+      while (idleHandoff === handoff && stillIdleOwner()) {
+        if (Date.now() >= deadline) throw new Error('Fresh executor owner is unavailable.');
+        const url = await options.resolveInternalHostedExecutorUrl!().catch(() => undefined);
+        if (idleHandoff !== handoff || !stillIdleOwner()) return;
+        if (Date.now() >= deadline) throw new Error('Fresh executor owner is unavailable.');
+        if (url && url !== retiredUrl) {
+          const old = new URL(retiredUrl),
+            next = new URL(url);
+          if (old.origin !== next.origin || !next.pathname.startsWith('/ws/executor/owner/')) {
+            failResume('identity-mismatch');
+            return;
+          }
+          const target: ExecutorSessionTarget = { type: 'internal-hosted', url };
+          replaceCurrentSession(target);
+          await connectToTarget(target);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    })()
+      .catch(() => {
+        if (idleHandoff === handoff && stillIdleOwner()) {
+          setConnectionStatus('reconnecting');
+          clearReconnectTimeout();
+          reconnectingTimeout = setTimeout(() => discoverIdleOwner(generation), 2000);
+        }
+      })
+      .finally(() => {
+        if (idleHandoff === handoff) idleHandoff = undefined;
+      });
+  }
+
   async function connectToTarget(nextTarget: ExecutorSessionTarget) {
     clearReconnectTimeout();
 
@@ -415,6 +474,7 @@ export function createExecutorSessionRuntime(options: {
         });
         // An open socket may still be replaying diagnostics or discovering a
         // retiring owner's replacement. Reuse cannot acknowledge either step.
+        if (retiredIdleOwnerUrl === nextTarget.url) discoverIdleOwner(currentSocketGeneration);
         notifySessionStateChanged();
         return;
       }
@@ -464,6 +524,7 @@ export function createExecutorSessionRuntime(options: {
       throw error;
     }
 
+    idleHandoff = undefined; // An older discovery cannot own a newly opened transport.
     const socketGeneration = ++currentSocketGeneration;
     const socketTarget = nextTarget;
     let sessionAcknowledged = false;
@@ -517,7 +578,6 @@ export function createExecutorSessionRuntime(options: {
       currentSocket = null;
       v2.suspend();
       latest.suspend();
-      idleHandoff = undefined;
       if (resumeCapability && event?.code === 4409) {
         failResume('observer-replaced');
         return;
@@ -526,6 +586,17 @@ export function createExecutorSessionRuntime(options: {
         failResume('invalid-transfer');
         return;
       }
+      if (
+        retiredIdleOwnerUrl === closedTarget.url &&
+        !activeGraphRunRequestId &&
+        !pendingGraphExecutions.hasPendingExecutions()
+      ) {
+        clearResumeTimeout();
+        setConnectionStatus('reconnecting');
+        discoverIdleOwner(socketGeneration);
+        return;
+      }
+      idleHandoff = undefined;
       const canResume = resumeCapability != null || latest.observation;
       if (canResume) {
         resumeTimeout ??= setTimeout(failResume, 60_000);
@@ -721,47 +792,8 @@ export function createExecutorSessionRuntime(options: {
                 options.resolveInternalHostedExecutorUrl &&
                 !idleHandoff
               ) {
-                const generation = currentSocketGeneration;
-                const handoff = Symbol('executor-owner-handoff');
-                idleHandoff = handoff;
-                setConnectionStatus('reconnecting');
-                void (async () => {
-                  const deadline = Date.now() + 60_000;
-                  const canHandoff = () =>
-                    idleHandoff === handoff &&
-                    Date.now() < deadline &&
-                    generation === currentSocketGeneration &&
-                    currentSocket === socket &&
-                    currentTarget?.type === 'internal-hosted' &&
-                    !activeGraphRunRequestId &&
-                    !pendingGraphExecutions.hasPendingExecutions();
-                  while (canHandoff()) {
-                    const url = await options.resolveInternalHostedExecutorUrl!().catch(() => undefined);
-                    // Discovery does not own the session. A disconnect, explicit
-                    // replacement or newly accepted run can win while it awaits.
-                    if (!canHandoff()) return;
-                    if (url && url !== socketTarget.url) {
-                      const old = new URL(socketTarget.url),
-                        next = new URL(url);
-                      if (old.origin !== next.origin || !next.pathname.startsWith('/ws/executor/owner/'))
-                        throw new Error('Fresh executor owner is invalid.');
-                      const target: ExecutorSessionTarget = { type: 'internal-hosted', url };
-                      replaceCurrentSession(target);
-                      await connectToTarget(target);
-                      return;
-                    }
-                    await new Promise((resolve) => setTimeout(resolve, 500));
-                  }
-                  throw new Error('Fresh executor owner is unavailable.');
-                })()
-                  .catch(() => {
-                    // No run was replayed. Keep the old owner/cursor for explicit recovery.
-                    if (idleHandoff === handoff && generation === currentSocketGeneration)
-                      setConnectionStatus('reconnecting');
-                  })
-                  .finally(() => {
-                    if (idleHandoff === handoff) idleHandoff = undefined;
-                  });
+                retiredIdleOwnerUrl = socketTarget.url;
+                discoverIdleOwner(currentSocketGeneration);
               }
               return false;
             }
@@ -947,6 +979,7 @@ export function createExecutorSessionRuntime(options: {
     connectionNotified = false;
     retryDelay = 0;
     idleHandoff = undefined;
+    retiredIdleOwnerUrl = undefined;
     datasetResponses.length = 0;
     datasetResponseBytes = 0;
     closeRecordingChannel();
@@ -998,6 +1031,7 @@ export function createExecutorSessionRuntime(options: {
     resetUnscopedRemoteExecutionRoutingState(eventRouting);
     connectionNotified = false;
     idleHandoff = undefined;
+    retiredIdleOwnerUrl = undefined;
     datasetResponses.length = 0;
     datasetResponseBytes = 0;
     closeRecordingChannel();
@@ -1095,7 +1129,11 @@ export function createExecutorSessionRuntime(options: {
         return connectToTarget(currentTarget);
       return connectToTarget(createInternalHostedExecutorTarget(url));
     },
-    createPendingGraphExecution: pendingGraphExecutions.createPendingGraphExecution,
+    createPendingGraphExecution(...args: Parameters<typeof pendingGraphExecutions.createPendingGraphExecution>) {
+      retiredIdleOwnerUrl = undefined;
+      idleHandoff = undefined;
+      return pendingGraphExecutions.createPendingGraphExecution(...args);
+    },
     createRemoteExecutionRequest: pendingGraphExecutions.createRemoteExecutionRequest,
     disconnect,
     getActiveGraphRunRequestId() {
@@ -1163,6 +1201,10 @@ export function createExecutorSessionRuntime(options: {
       });
     },
     setActiveGraphRunRequestId(requestId) {
+      if (requestId != null) {
+        retiredIdleOwnerUrl = undefined;
+        idleHandoff = undefined;
+      }
       if (requestId != null && activeRunDisplayBinding?.requestId !== requestId)
         activeRunDisplayBinding = {
           requestId,

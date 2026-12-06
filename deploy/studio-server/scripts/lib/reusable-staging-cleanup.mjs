@@ -22,6 +22,42 @@ export async function observeStagingInventory(state, cloud, { settlement } = {})
     await state.application.owned();
     return []; // Permanent application resources are never operation deletion targets.
   }
+  return collectStagingInventory(state, cloud, { settlement });
+}
+
+// Explicit maintenance inspection, separate from ordinary attempt cleanup.
+// It cannot write, delete, or make permanent resources operation-owned.
+export async function inspectRetainedResetInventory(state, cloud) {
+  const application = await state.application.read(),
+    { record } = await state.read();
+  assert.equal(application.record.phase, 'quarantined');
+  assert.ok(!application.record.owner);
+  assert.equal(application.object.metadata.uid, record.retainedApplication.uid);
+  assert.equal(application.record.namespaceUid, record.namespaceUid);
+  const inventory = await collectStagingInventory(state, cloud, { readOnly: true });
+  const attachments = await state.api.json('GET', '/apis/storage.k8s.io/v1/volumeattachments?limit=512');
+  assert.ok(
+    attachments?.kind === 'VolumeAttachmentList' && !attachments.metadata?.continue && attachments.items.length <= 512,
+  );
+  for (const a of attachments.items.filter((a) =>
+    inventory.some((i) => i.kind === 'pv' && i.name === a.spec?.source?.persistentVolumeName),
+  )) {
+    assert.ok(a.metadata.uid && a.metadata.name);
+    inventory.push({
+      id: `k8s:${state.settings.clusterUid}:${a.metadata.uid}`,
+      kind: 'volumeattachment',
+      uid: a.metadata.uid,
+      name: a.metadata.name,
+      namespaceUid: record.namespaceUid,
+      apiPath: `/apis/storage.k8s.io/v1/volumeattachments/${a.metadata.name}`,
+      billable: false,
+      newlyCreated: false,
+    });
+  }
+  return inventory.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function collectStagingInventory(state, cloud, { settlement, readOnly = false } = {}) {
   const namespace = await state.namespace();
   const { record } = await state.read();
   if (!namespace) {
@@ -33,7 +69,7 @@ export async function observeStagingInventory(state, cloud, { settlement } = {})
     return record.inventory;
   }
   assert.ok(!namespace.metadata.deletionTimestamp, 'Namespace is deleting during inventory');
-  const existing = new Map(record.inventory.map((item) => [item.id, item]));
+  const existing = new Map((readOnly ? [] : record.inventory).map((item) => [item.id, item]));
   const add = (item) => {
     const previous = existing.get(item.id);
     if (previous) assert.deepEqual(previous, item, 'Immutable cleanup identity changed');
@@ -42,7 +78,7 @@ export async function observeStagingInventory(state, cloud, { settlement } = {})
   const base = {
     operationId: state.operation.operationId,
     projectNumber: state.operation.projectNumber,
-    newlyCreated: true,
+    newlyCreated: !readOnly,
     namespaceUid: namespace.metadata.uid,
   };
   const k8s = (object, kind, apiPath) => {
@@ -67,7 +103,10 @@ export async function observeStagingInventory(state, cloud, { settlement } = {})
   for (const [kind, version, plural] of operationLists) {
     const root = `${version}/namespaces/${record.namespace}/${plural}`;
     const result = await state.api.json('GET', root);
-    assert.ok(Array.isArray(result?.items));
+    assert.ok(
+      Array.isArray(result?.items) && !result.metadata?.continue && result.items.length <= 512,
+      'Incomplete staging resource inventory',
+    );
     for (const object of result.items) {
       assert.equal(object.metadata.namespace, record.namespace);
       assert.ok(Date.parse(object.metadata.creationTimestamp) >= Date.parse(namespace.metadata.creationTimestamp));
@@ -178,15 +217,16 @@ export async function observeStagingInventory(state, cloud, { settlement } = {})
   assert.equal(observedNamespace?.metadata.uid, namespace.metadata.uid, 'Namespace disappeared during inventory');
   assert.ok(!observedNamespace.metadata.deletionTimestamp, 'Namespace began deleting during inventory');
   const inventory = [...existing.values()].sort((a, b) => a.id.localeCompare(b.id));
-  await state.change((r) => {
-    r.inventory = inventory;
-    if (settlement !== undefined) {
-      assert.equal(r.cleanupOwner?.uid, record.cleanupOwner?.uid);
-      assert.equal(r.phase, 'settling');
-      r.settlement = settlement;
-      r.phase = 'settled'; // Publish only with the final complete inventory.
-    }
-  });
+  if (!readOnly)
+    await state.change((r) => {
+      r.inventory = inventory;
+      if (settlement !== undefined) {
+        assert.equal(r.cleanupOwner?.uid, record.cleanupOwner?.uid);
+        assert.equal(r.phase, 'settling');
+        r.settlement = settlement;
+        r.phase = 'settled'; // Publish only with the final complete inventory.
+      }
+    });
   return inventory;
 }
 export async function removeExact(api, resource) {
@@ -325,11 +365,26 @@ export async function settleStaging(state, cloud, owner, wait) {
     r.phase = 'settling';
   });
   await settleStagingProcesses(state, wait);
+  return drainStagingResources(state, cloud, wait, observeStagingInventory);
+}
+
+// The caller owns a separately approved, durable maintenance journal. Do not
+// adopt the failed attempt or make its qualification successful.
+export async function drainRetainedReset(state, cloud, wait, readInventory) {
+  const { record } = await state.read();
+  assert.equal(record.maintenanceKind, 'retained-failed-upgrade-reset-v1');
+  assert.equal(record.phase, 'settling');
+  assert.ok(record.approval && record.namespaceUid);
+  return drainStagingResources(state, cloud, wait, readInventory);
+}
+
+async function drainStagingResources(state, cloud, wait, readInventory) {
+  const { record } = await state.read();
   // Disable the public test route before draining, without altering the shared
   // Gateway/listener/certificate. Snapshot creation outcomes before deletion.
   const inventory = await wait('complete staging Gateway backend discovery before route withdrawal', async () => {
     try {
-      return await observeStagingInventory(state, cloud);
+      return await readInventory(state, cloud);
     } catch (error) {
       if (error instanceof PendingGatewayBackendError) return null;
       throw error;
@@ -444,7 +499,7 @@ export async function settleStaging(state, cloud, owner, wait) {
     }
     retirements.push({ uid: pod.metadata.uid, state: 'drained' });
   }
-  return observeStagingInventory(state, cloud, { settlement: retirements });
+  return readInventory(state, cloud, { settlement: retirements });
 }
 
 export async function cleanupStaging(state, owner) {

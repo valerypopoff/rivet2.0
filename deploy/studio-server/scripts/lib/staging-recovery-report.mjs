@@ -140,6 +140,7 @@ export function stagingRecoveryReport(operation, terminal, { record, resources, 
     acceptedWorkSettled,
     resources: resources ?? null,
     fixtureCreations,
+    provenance: record?.dataProvenance ?? null,
     ...(record?.fixtureFolderIntent && !record.fixtureFolder
       ? { fixtureFolderRequestId: record.fixtureFolderIntent }
       : {}),

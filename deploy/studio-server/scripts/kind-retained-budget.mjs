@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseAllDocuments } from 'yaml';
 import { backendUpgradeBudget } from './lib/backend-upgrade-budget.mjs';
 import { transitionRetainedExecutionProfile } from './lib/retained-execution-profile.mjs';
+import { assertCiKubernetesToolchain } from './lib/ci-kubernetes-toolchain.mjs';
 
 const [context, mode] = process.argv.slice(2);
 assert.ok(context === 'kind-rivet-managed-release' || /^kind-rivet-budget-[a-z0-9-]+$/.test(context));
@@ -35,6 +36,14 @@ const helm = (args, input) =>
     ['--kubeconfig', config, '--kube-context', context, '-n', ns, ...args],
     input,
   );
+const versions = JSON.parse(k(['version', '-o', 'json']));
+const toolchain = assertCiKubernetesToolchain({
+  kind: /^kind (v\S+)/.exec(run('kind', ['version']))?.[1],
+  server: versions.serverVersion.gitVersion,
+  client: versions.clientVersion.gitVersion,
+  helm: helm(['version', '--template', '{{.Version}}']).trim(),
+});
+console.log(JSON.stringify({ budgetToolchain: toolchain }));
 const chart = await mkdtemp(path.join(tmpdir(), 'rivet-budget-chart-'));
 try {
   const source = path.join(import.meta.dirname, '../helm');

@@ -116,7 +116,8 @@ async function fixture(t, operationOverride = operation) {
       await state.beforeWorkloadRead?.();
       return json(200, { items: state.fixturePods ?? [] });
     }
-    if (req.url === `/api/v1/namespaces/${settings.controlNamespace}/configmaps/${operation.operationId}`)
+    if (req.url === `/api/v1/namespaces/${settings.controlNamespace}/configmaps/${operation.operationId}`) {
+      await state.receiptMutation;
       return json(200, {
         metadata: {
           uid: state.registryUid ?? 'operation-registry',
@@ -126,6 +127,7 @@ async function fixture(t, operationOverride = operation) {
         },
         data: { record: JSON.stringify(state.registry) },
       });
+    }
     if (req.url.includes('/jobs')) {
       if (req.method === 'POST') {
         const parts = [];
@@ -219,14 +221,22 @@ async function fixture(t, operationOverride = operation) {
             worker.id,
             Buffer.from(JSON.stringify(result)),
           );
-          await acknowledgeProviderPhase(
-            { change: async (fn) => fn(state.registry) },
-            phase,
-            worker.id,
-            result,
-            receipt,
-          );
-          await state.mutatePhaseReceipt?.(state.registry, actorResults);
+          // The fault must exist before any observer can accept completion.
+          // Otherwise the periodic monitor may validly win the file-write race.
+          const mutation = state.mutatePhaseReceipt && Promise.withResolvers();
+          state.receiptMutation = mutation?.promise;
+          try {
+            await acknowledgeProviderPhase(
+              { change: async (fn) => fn(state.registry) },
+              phase,
+              worker.id,
+              result,
+              receipt,
+            );
+            await state.mutatePhaseReceipt?.(state.registry, actorResults);
+          } finally {
+            mutation?.resolve();
+          }
         };
         if (state.delayedPhase) {
           const timer = setTimeout(

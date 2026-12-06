@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { runManagedGateCommand as run } from './kubernetes-managed-release-gate.mjs';
 import { haProofRunIdentity, HA_PROOF_SCENARIOS } from './lib/ha-scenario-evidence.mjs';
+import { CI_KIND_NODE_IMAGE } from './lib/ci-kubernetes-toolchain.mjs';
 
 export const HA_KIND_CLUSTERS = {
   upgrade: 'rivet-managed-release',
@@ -29,6 +30,14 @@ export async function manageHaKindCluster(action, { receipt, kubeconfig, owner, 
       .filter(Boolean)
       .sort();
   if (action === 'create') {
+    const host = (
+      await command('docker', ['info', '--format', '{{.OSType}} {{.CgroupVersion}}'], { capture: true })
+    ).stdout.trim();
+    assert.equal(
+      host,
+      'linux 2',
+      'The pinned CI Kubernetes fixture requires a Linux Docker engine with cgroup v2; no cluster was created',
+    );
     assert.equal((await list()).length, 0, 'A cluster with the proof name already exists; nothing was changed');
     await fs.mkdir(path.dirname(receipt), { recursive: true });
     const intent = { version: 1, cluster, owner, state: 'creating', kubeconfig: path.resolve(kubeconfig) };
@@ -41,6 +50,8 @@ export async function manageHaKindCluster(action, { receipt, kubeconfig, owner, 
       'cluster',
       '--name',
       cluster,
+      '--image',
+      CI_KIND_NODE_IMAGE,
       '--kubeconfig',
       intent.kubeconfig,
       '--config',
@@ -66,6 +77,10 @@ export async function manageHaKindCluster(action, { receipt, kubeconfig, owner, 
   assert.equal(saved.cluster, cluster);
   if (saved.state === 'removed') return;
   assert.equal(saved.state, 'owned', 'Uncertain Kind creation; automatic cleanup refused');
+  assert.ok(
+    !saved.retainedLifecycle || saved.retainedLifecycle.settled === true,
+    'Compact actor accepted-work settlement is unconfirmed; automatic cluster cleanup refused',
+  );
   const current = await list();
   assert.ok(
     current.every((id) => saved.ids.includes(id)),
