@@ -9,7 +9,7 @@ export function ciRetainedDiagnostic(error, resources, events) {
   const message = String(error?.message ?? '');
   const category = /validate-values\.yaml/.test(message)
     ? 'chart-validation'
-    : /timed out|deadline exceeded|context deadline|aborted/i.test(message)
+    : /timed out|timeout|deadline exceeded|context deadline|aborted/i.test(message)
       ? 'deadline'
       : /unauthorized|forbidden/i.test(message)
         ? 'access'
@@ -26,11 +26,12 @@ export function ciRetainedDiagnostic(error, resources, events) {
     error: {
       name: token(error?.name),
       category,
+      browserOperation: /^(page|locator|browserType)\.[a-zA-Z]+(?=:)/.exec(message)?.[0] ?? null,
       // Only code locations from this checked-out repository; no message,
       // argument, URL query or arbitrary stack text reaches public evidence.
       sites: [
         ...String(error?.stack ?? '').matchAll(
-          /file:\/\/\/app\/((?:deploy|scripts)\/[a-zA-Z0-9_./-]+\.mjs):(\d+):(\d+)/g,
+          /(?:file:\/\/)?\/app\/((?:deploy|scripts)\/[a-zA-Z0-9_./-]+\.mjs):(\d+):(\d+)/g,
         ),
       ]
         .slice(0, 8)

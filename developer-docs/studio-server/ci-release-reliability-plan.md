@@ -134,6 +134,15 @@ inside the original actor/job deadline. The ordinary preparation check remains
 three minutes, and production policy and request deadlines are unchanged. Actor
 settlement and physical cluster cleanup passed for the failed pilot.
 
+Pilot `47641918137` passed initial idle and retained capacity preparation, then
+timed out during caller preparation. All writers and the physical cluster were
+cleaned up. The old diagnostic filter omitted Playwright's plain `/app/...`
+stack frames, retaining only `file:///app/...` frames. The filter now keeps both
+safe source-location forms, classifies browser timeouts, and records only the
+browser operation name. Fixture persistence, browser preparation and held-caller
+preparation are separate phases, so the next observation identifies the failing
+call without publishing selectors, URLs, capabilities or request bodies.
+
 The [earlier incident review](release-reliability-plan-2026-12-06.md) remains the historical evidence and implementation record for the real PodDisruptionBudget regression and optional catalog inspection. This plan replaces its narrow list of remaining improvements as the guide for the next reliability work. The operating rules in [automated qualification](automated-runtime-qualification.md) and [quarantine recovery](retained-staging-quarantine-recovery.md) remain authoritative until each change below is implemented and verified.
 
 ## Assessment and limits

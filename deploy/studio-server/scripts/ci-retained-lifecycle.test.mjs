@@ -210,6 +210,12 @@ test('a failed install preserves bounded actionable state without credentials or
   assert.deepEqual(report.error.sites, [
     { file: 'deploy/studio-server/scripts/ci-retained-lifecycle.mjs', line: 375, column: 11 },
   ]);
+  const browserError = Error('private selector and body');
+  browserError.stack =
+    'TimeoutError: private selector and body\n at startHaBrowserProbe (/app/deploy/studio-server/scripts/lib/ha-browser-probe.mjs:412:18)';
+  assert.deepEqual(ciRetainedDiagnostic(browserError, resources, events).error.sites, [
+    { file: 'deploy/studio-server/scripts/lib/ha-browser-probe.mjs', line: 412, column: 18 },
+  ]);
   assert.equal(
     ciRetainedDiagnostic(Error('execution error at validate-values.yaml:886'), resources, events).error.category,
     'chart-validation',

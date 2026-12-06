@@ -427,11 +427,13 @@ async function executeCiRetainedLifecycle(
     phase('prepare-fixtures-and-accepted-callers');
     await gate.prepareRetainedFixture();
     clientsMayHaveStarted = true;
+    phase('exercise-persisted-workflows');
     const persisted = await gate.exercisePersistence(base);
     const template = await gate.requestWorkflow(base, '/api/workflows/projects/download', {
       method: 'POST',
       body: JSON.stringify({ relativePath: persisted.relativePath, version: 'live' }),
     });
+    phase('prepare-browser-caller');
     browser = await startHaBrowserProbe(gate, base, root, { template });
     assertCiRetainedRuntime(browser.runtime);
     const before = await gate.pods();
@@ -445,6 +447,7 @@ async function executeCiRetainedLifecycle(
     const proxyChanged = before
       .filter((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy')
       .some((p) => !matchesKubernetesTemplate(p.spec, proxyTarget.spec.template.spec));
+    phase('prepare-held-caller');
     handoff = await startCiHandoffProbe(gate, template, wait);
     traffic = startHaWorkflowTraffic(gate, base);
     web = startHaWebAppTraffic(gate, base);
