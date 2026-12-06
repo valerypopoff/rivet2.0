@@ -5,7 +5,16 @@ import path from 'node:path';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
-import { checkedRetainedDataHistory, retainedDataHistoryFromSnapshot } from './retained-data-history.mjs';
+import {
+  checkedRetainedDataHistory,
+  retainedDataHistoryFromProof,
+  retainedHistoryTables,
+} from './retained-data-history.mjs';
+import {
+  assertOwnedStagingOutbox,
+  liveStagingProjectScopes,
+  stagingOwnershipDiagnostic,
+} from './staging-object-ownership.mjs';
 
 // Runs only in the isolated staging backend. No values, credentials or event
 // bodies are returned. A future table is not automatically deletion-owned.
@@ -48,7 +57,7 @@ export async function stagingDataMetadata(historyOwners = []) {
       secretAccessKey: e.RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY,
     },
   });
-  const result = { tables: {}, objects: [] },
+  const result = { storagePrefix: prefix, tables: {}, objects: [] },
     deadline = AbortSignal.timeout(90000);
   const actions = [];
   a.ok(Array.isArray(historyOwners) && historyOwners.length <= 50000);
@@ -117,6 +126,21 @@ export async function stagingDataMetadata(historyOwners = []) {
           metadata.objects = Object.entries(row)
             .filter(([k, v]) => typeof v === 'string' && (k.endsWith('_blob_key') || k === 'object_key'))
             .map(([, v]) => prefix + v.replace(/^\/+/, '').replace(/\\/g, '/'));
+          if (
+            tablename === 'workflow_run_evidence' &&
+            ['pending', 'unavailable'].includes(row.availability) &&
+            row.manifest_json
+          ) {
+            a.ok(Array.isArray(row.manifest_json.artifacts) && row.manifest_json.artifacts.length <= 16);
+            for (const artifact of row.manifest_json.artifacts) {
+              a.ok(typeof artifact.key === 'string' && artifact.key);
+              metadata.objects.push(prefix + artifact.key.replace(/^\/+/, '').replace(/\\/g, '/'));
+            }
+          }
+          if (tablename === 'managed_object_deletion_outbox') {
+            metadata.domain = row.domain;
+            metadata.status = row.status;
+          }
           if (tablename === 'web_app_action_runs') actions.push({ metadata, scope: row.owner_scope });
           return metadata;
         })
@@ -230,15 +254,24 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
   const historyObjects = new Set(history?.objects ?? []);
   const references = new Set(
     Object.entries(snapshot.tables)
-      .filter(([table]) => workflowTables.has(table))
+      .filter(([table]) => workflowTables.has(table) || table === 'workflow_endpoint_release_projects')
       .flatMap(([, rows]) => rows.flatMap((row) => row.objects)),
   );
+  const projectScopes = liveStagingProjectScopes(snapshot, record);
   const requestIds = fixtureNamespaceReceiptIds(record);
   assert.ok(requestIds, 'Incomplete namespace receipt history');
   const requests = new Set(requestIds);
   const releases = new Set((snapshot.tables.workflow_endpoint_releases ?? []).map((r) => r.release_id));
   const actionRuns = new Set((snapshot.tables.web_app_action_runs ?? []).map((r) => r.run_id));
-  const objects = new Set([...(baseline?.objects.map((o) => o.key) ?? []), ...historyObjects]);
+  const acknowledgedBaseline =
+    baseline &&
+    baseline.operationId === record.operation.operationId &&
+    baseline.namespaceUid === record.namespaceUid &&
+    record.dataProvenance?.baseline?.sha256 === provenanceBytesHash(baseline);
+  const objects = new Set([...(acknowledgedBaseline ? baseline.objects.map((o) => o.key) : []), ...historyObjects]);
+  const retainedRows = {};
+  const retainedObjects = new Set();
+  const presentObjects = new Set(snapshot.objects.map((object) => object.key));
   assert.ok(projects.size && Object.keys(snapshot.tables).length <= 128);
   assert.deepEqual(
     new Set(snapshot.tables.workflows?.map((r) => r.workflow_id)),
@@ -257,9 +290,12 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
     total += rows.length;
     assert.ok(total <= 50000, 'Staging data inventory limit reached');
     for (const row of rows) {
+      let allowsObjectReferences = false;
       assert.match(row.hash, /^[a-f0-9]{64}$/);
       if (workflowTables.has(table)) {
+        allowsObjectReferences = true;
         const owner = row.workflow_id ?? row.project_id ?? row.root_project_id;
+        assert.ok(typeof owner === 'string' && owner && owner.length <= 128, `Missing ${table} owner`);
         if (!projects.has(owner)) {
           assert.ok(owner && historyRows.get(table)?.get(row.identity) === owner, `Foreign ${table} row`);
           assert.ok(
@@ -267,17 +303,26 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
             `Changed historical ${table} object`,
           );
         }
+        if (retainedHistoryTables.has(table)) {
+          assert.match(row.identity, /^[a-f0-9]{64}$/, `Missing stable ${table} identity`);
+          (retainedRows[table] ??= []).push([row.identity, owner]);
+        }
       } else if (table === 'workflow_folders') assert.equal(row.namespace_id, record.fixtureFolder.namespaceId);
-      else if (table === 'workflow_endpoint_release_projects') assert.ok(releases.has(row.release_id));
-      else if (['web_app_action_run_events', 'web_app_action_cancel_commands'].includes(table))
+      else if (table === 'workflow_endpoint_release_projects') {
+        allowsObjectReferences = true;
+        assert.ok(releases.has(row.release_id));
+      } else if (['web_app_action_run_events', 'web_app_action_cancel_commands'].includes(table))
         assert.ok(actionRuns.has(row.run_id));
       else if (table === 'workflow_namespace_receipts') assert.ok(requests.has(row.operation_id));
-      else if (table === 'managed_object_deletion_outbox')
-        assert.ok(
-          row.objects.length === 1 && row.objects.every((key) => references.has(key) || historyObjects.has(key)),
-          'Unowned object deletion request',
-        );
-      else if (systemTables.has(table)) {
+      else if (table === 'managed_object_deletion_outbox') {
+        allowsObjectReferences = true;
+        assertOwnedStagingOutbox(row, {
+          prefix: snapshot.storagePrefix ?? 'workflows/',
+          references,
+          historyObjects,
+          projectScopes,
+        });
+      } else if (systemTables.has(table)) {
         if (baseline)
           assert.ok(
             baseline.tables[table]?.some((r) => r.hash === row.hash),
@@ -285,7 +330,14 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
           );
       } else if (!transientTables.has(table)) throw Error(`Unowned nonempty staging table: ${table}`);
       assert.ok(Array.isArray(row.objects) && row.objects.every((k) => typeof k === 'string' && k));
-      for (const key of row.objects) objects.add(key);
+      if (!allowsObjectReferences) assert.equal(row.objects.length, 0, `Unexpected object reference in ${table}`);
+      for (const key of row.objects) {
+        objects.add(key);
+        presentObjects.add(key);
+        // Every admitted object enters the same handoff projection. A new
+        // supported reference shape must not need a second retention rule.
+        retainedObjects.add(key);
+      }
     }
   }
   // Exports have immutable request IDs in the fixture journal. Baseline assets
@@ -306,8 +358,22 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
         exports.some((id) => object.key.includes('/ha-exports/') && object.key.split('/').includes(id)),
       'Unreferenced staging object requires inspection',
     );
+    retainedObjects.add(object.key);
   }
-  return { projects: projects.size, objects: snapshot.objects.length, digest: qualificationHash(snapshot) };
+  for (const key of historyObjects) if (presentObjects.has(key)) retainedObjects.add(key);
+  return {
+    projects: projects.size,
+    objects: snapshot.objects.length,
+    digest: qualificationHash(snapshot),
+    operationId: record.operation.operationId,
+    namespaceUid: record.namespaceUid,
+    retained: {
+      rows: Object.fromEntries(
+        Object.entries(retainedRows).map(([table, rows]) => [table, rows.sort(([a], [b]) => a.localeCompare(b))]),
+      ),
+      objects: [...retainedObjects].sort(),
+    },
+  };
 }
 
 // Self-contained because the packaged provider serializes this function into
@@ -445,6 +511,14 @@ export async function readStagingDataProvenance(state) {
     { container: 'backend', maxOutputBytes: 2 * 1024 * 1024 },
   );
   assert.ok(Buffer.byteLength(stdout) <= 2 * 1024 * 1024, 'Incomplete staging metadata');
+  const metadata = JSON.parse(stdout);
+  assert.ok(metadata && !Array.isArray(metadata) && typeof metadata === 'object');
+  assert.ok(
+    Object.keys(metadata).every((key) => ['storagePrefix', 'tables', 'objects'].includes(key)),
+    'Unexpected backend metadata fields',
+  );
+  assert.ok(metadata.tables && !Array.isArray(metadata.tables) && typeof metadata.tables === 'object');
+  assert.ok(Array.isArray(metadata.objects));
   const after = await state.api.json('GET', `${ns}/pods/${before.metadata.name}`);
   assert.equal(after?.metadata.uid, before.metadata.uid);
   assert.equal(after.status?.containerStatuses?.find((c) => c.name === 'backend')?.containerID, status.containerID);
@@ -491,11 +565,11 @@ export async function readStagingDataProvenance(state) {
   assert.equal(webAfter.status?.containerStatuses?.find((c) => c.name === 'web')?.containerID, webStatus.containerID);
   assert.ok(!webAfter.metadata.deletionTimestamp);
   const snapshot = {
+    ...metadata,
     protocol: 1,
     operationId: record.operation.operationId,
     namespaceUid: record.namespaceUid,
     observedAt: new Date().toISOString(),
-    ...JSON.parse(stdout),
     webAssets: JSON.parse(assetJson),
   };
   assert.ok(Array.isArray(snapshot.webAssets) && snapshot.webAssets.length <= 4097);
@@ -511,14 +585,19 @@ export async function preserveRetainedDataHistory(state, readData = readStagingD
   await state.application.owned();
   const { record } = await state.read();
   assert.ok(record.closed && record.acceptedWorkSettled, 'History requires settled accepted work');
-  if (record.retainedDataHistorySeal) return checkedRetainedDataHistory(record);
+  const existing = checkedRetainedDataHistory(record);
+  // An inherited seal proves prior ownership, not that this operation's new
+  // records were captured. Legacy sealed histories remain readable, but need
+  // the same fresh capture before this operation removes its live references.
+  if (existing?.capturedByOperationId === record.operation.operationId) return existing;
   const snapshot = await readData(state);
-  assertStagingDataProvenance(snapshot, record, snapshot);
-  const history = retainedDataHistoryFromSnapshot(snapshot, record);
+  const proof = assertStagingDataProvenance(snapshot, record, snapshot);
+  const history = retainedDataHistoryFromProof(proof, record);
   await state.change((current) => {
     assert.equal(current.namespaceUid, record.namespaceUid);
     assert.deepEqual(current.retainedApplication, record.retainedApplication);
-    assert.ok(!current.retainedDataHistorySeal, 'History preservation already attempted');
+    assert.equal(current.retainedDataHistorySeal, record.retainedDataHistorySeal, 'History changed during capture');
+    assert.deepEqual(current.retainedDataHistory, record.retainedDataHistory, 'History changed during capture');
     current.retainedDataHistory = history;
     current.retainedDataHistorySeal = qualificationHash(history);
   });
@@ -544,7 +623,7 @@ export async function preserveStagingProvenance(exported, record, directory) {
 
 // Diagnostic collection cannot turn a good rollout into a failure. Missing or
 // bounded-out provenance disables automatic maintenance, never relaxes it.
-export async function captureStagingDataProvenance(state, directory, phase) {
+export async function captureStagingDataProvenance(state, directory, phase, readData = readStagingDataProvenance) {
   assert.ok(['baseline', 'settled'].includes(phase));
   try {
     const { object, record } = await state.read();
@@ -558,7 +637,7 @@ export async function captureStagingDataProvenance(state, directory, phase) {
           }
         : null);
     assert.ok(origin && origin.namespaceUid === record.namespaceUid, 'Legacy installation has no complete origin');
-    const snapshot = await readStagingDataProvenance(state);
+    const snapshot = await readData(state);
     const file = `staging-data-${phase}.json`;
     if (phase === 'settled') {
       const bytes = JSON.parse(await fs.readFile(path.join(directory, 'staging-data-baseline.json'), 'utf8'));
@@ -577,10 +656,11 @@ export async function captureStagingDataProvenance(state, directory, phase) {
       r.dataProvenance[phase] = { file, sha256: provenanceBytesHash(snapshot), observedAt: snapshot.observedAt };
     });
     return { outcome: 'captured', phase };
-  } catch {
+  } catch (error) {
     // A missing receipt already means unavailable. Do not send another write
     // after a failed/uncertain diagnostic write or fail the rollout merely to
     // record that its optional recovery metadata could not be collected.
-    return { outcome: 'unavailable', phase };
+    const ownership = stagingOwnershipDiagnostic(error);
+    return { outcome: 'unavailable', phase, ...(ownership ? { ownership } : {}) };
   }
 }

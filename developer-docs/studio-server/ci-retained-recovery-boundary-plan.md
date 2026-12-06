@@ -6,16 +6,31 @@ The governing sequence remains phase 4 of the
 This document records evidence and causality; it is not a second work plan.
 The holistic assessment below supersedes earlier implementation prescriptions
 and priorities, while retaining their findings and the existing safety gates.
-The local gates and focused recovery replacement have passed under the revised
-plan. Develop delivery has passed; authoritative main qualification is next;
-no replacement main qualification or hosted operation has started.
+The original local gates, focused recovery replacement and develop delivery
+passed. Subsequent main `47709275630/1` failed before the first history capture
+at the deletion-outbox ownership assertion. Phase 4, gate 3 is reopened; the
+[governing plan's main follow-up](ci-scheduler-isolation-plan.md#main-follow-up-deletion-outbox-ownership-before-history-capture)
+contains the local repair, regressions and safe diagnostics. This
+document's earlier completed checkpoints remain historical evidence. The new
+repair has passed its local gates, including the three-owner real-store case;
+no replacement CI run
+or hosted operation has started.
 
-Implementation resumed after the holistic review. The new real-store case
-reproduced the original ownership assertion before repair, then passed with
+The subsequent holistic review found two ways an apparently local fix could
+still miss the release path: admitting an outbox key without carrying it into
+the next owner's history, and reusing old images after changing a file that
+the source checker treats as mandatory build verification. Both are explicit
+gates in the same checklist. It also uses a concrete rejected-save producer
+for the never-attached case, limits additional maintenance coverage to local
+proof classes, and preserves lost-reply reconciliation without replay.
+
+For the earlier retained-row repair, implementation resumed after the holistic
+review. Its real-store case reproduced the original ownership assertion before repair, then passed with
 the bounded history handoff. Its three-owner case preserves the original
 recording bytes and rejects a new row under an old project ID. The full local
 source/native, TypeScript, style, security and non-root Alpine checks pass.
-The source-bound recovery diagnostic also passed. No hosted operation has begun.
+That source-bound recovery diagnostic also passed. These precede the current
+outbox follow-up and do not qualify it. No hosted operation has begun.
 
 Develop delivery at `2639461d8` then exposed an obsolete shutdown mock:
 `47703216169/1` passed 20 jobs, including the real-store regression, but the
@@ -25,9 +40,23 @@ Linux no longer starts. `Build` `47703216185/1` passed all 17 jobs. The
 records the pinned Linux reproduction, small test-only correction and gates.
 Replacement develop source `d16f98659` passed all 23 Studio Server jobs in
 `47706957610/1` and all 17 Build jobs in `47706957596/1`. Its deployment lane
-finished in 3 minutes 41 seconds with the original limit. Main qualification
-is next; all hosted operations remain stopped and the passed focused ownership
-result remains valid.
+finished in 3 minutes 41 seconds with the original limit. That cleared develop;
+the later main failure does not invalidate the narrower focused ownership
+result, but demonstrates that it omitted pre-capture object retirement.
+All hosted operations remain stopped.
+
+Main failure `47709275630/1` is distinct from the two earlier diagnostics below.
+Its published actor passed upgrade/handoff and browser phases, then the common
+cleanup validator rejected an outbox key absent from live and captured
+references. Real producers include never-attached preparations, replaced
+recording/replay keys and retired metadata. The reader also omits nested
+evidence artifact keys, and its outbox reference set omits endpoint-release
+project objects. These code-confirmed gaps need one common ownership repair;
+the exact producer of the rejected row remains unproved because its identity,
+reason and state were not retained. Accepted-work settlement and all four
+Kind-container removals were verified, while idle/reuse/recovery remained
+unqualified. Do not repeat the old simple focused case or advance main without
+the additional local and focused evidence specified in the governing plan.
 
 ## Verified replacement and next gate
 
@@ -41,13 +70,14 @@ Kind containers. Artifact `16010420278` has archive SHA-256
 The selected recovery step took approximately 4 minutes 47 seconds, excluding
 the earlier setup and later independent cleanup steps.
 
-The minimal ownership repair is now demonstrated by real PostgreSQL/MinIO
+The original retained-row ownership repair is demonstrated by real PostgreSQL/MinIO
 locally and the real focused Kubernetes lifecycle. The original main trace
 remains less specific; do not retroactively claim it identified the same row.
 This Ubuntu-hosted diagnostic does not qualify the final Alpine actor or the
-complete mixed-version application/browser path. Deliver the reviewed repair
-through develop's required checks, then obtain that authoritative main proof.
-Do not repeat the focused run or add another full pilot to fill that role.
+complete mixed-version application/browser path. It was subsequently delivered
+through develop; main's new outbox failure returned work to the bounded local
+repair gate. Keep the old successful receipt and require the newly covered
+state before another focused/main attempt. Do not add another full pilot.
 
 ## The failures are different
 

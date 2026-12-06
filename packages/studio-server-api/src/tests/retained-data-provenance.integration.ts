@@ -12,6 +12,16 @@ import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-node'
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
 import { createPostgresRivetWebAppRunStore } from '../web-app-action-run-store.js';
+import { findManagedWorkflowObjectReferences } from '../routes/workflows/managed/workflow-object-references.js';
+import { createManagedWorkflowMaintenance } from '../routes/workflows/managed/maintenance.js';
+import {
+  S3ManagedWorkflowBlobStore,
+  createRevisionBlobKey,
+  createRecordingBlobKey,
+  createRecordingTraceGenerationKey,
+  createRecordingProjectSnapshotKey,
+} from '../routes/workflows/managed/blob-store.js';
+import { prepareManagedTextArtifact } from '../routes/workflows/managed/artifact-descriptor.js';
 import { startManagedHistoryStorage } from './helpers/managed-history-storage.js';
 import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
 import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
@@ -23,6 +33,9 @@ const { stagingDataMetadata, assertStagingDataProvenance } = await import(
 );
 const { checkedRetainedDataHistory } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-data-history.mjs')).href
+);
+const { stagingArtifactIdentity } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-object-ownership.mjs')).href
 );
 const { removeOwnedFixtureFolder } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-cleanup.mjs')).href
@@ -171,6 +184,24 @@ try {
   const folder = await backend.createWorkflowFolderItem(operationId, '');
   const created = await backend.createWorkflowProjectItem(folder.relativePath, 'History');
   const original = await backend.loadHostedProject(created.absolutePath);
+  // Compare the qualification parser with actual application key producers,
+  // including legacy names and both maintenance generation forms.
+  for (const key of [
+    createRevisionBlobKey(created.id, randomUUID(), 'project'),
+    createRevisionBlobKey(created.id, randomUUID(), 'dataset'),
+    createRecordingBlobKey(created.id, Date.now() + '-' + randomUUID(), 'recording'),
+    createRecordingBlobKey(created.id, randomUUID(), 'replay-project'),
+    createRecordingBlobKey(created.id, randomUUID(), 'replay-dataset'),
+    createRecordingTraceGenerationKey(created.id, randomUUID()),
+    createRecordingProjectSnapshotKey(created.id),
+  ]) {
+    if (!key.includes('/recording-project-snapshots/'))
+      assert.equal(stagingArtifactIdentity('workflows/' + key)?.project, created.id);
+    for (const encoding of ['identity', 'gzip', 'br'] as const) {
+      const prepared = await prepareManagedTextArtifact(key, 'fixture contents', encoding);
+      assert.equal(stagingArtifactIdentity('workflows/' + prepared.descriptor.key)?.project, created.id);
+    }
+  }
   const [project] = deserializeProject(
     await fs.readFile(
       path.join(runtimeTestRepo, 'deploy/studio-server/scripts/fixtures/managed-release-gate.rivet-project'),
@@ -221,30 +252,64 @@ try {
     statePatch: {},
     storagePatch: {},
   });
-  const handle = await backend.evidence.begin({
-    projectId: created.id,
-    sourceProjectName: 'History',
-    sourceProjectRelativePath: created.relativePath,
-    endpointName: 'history',
-    runKind: 'published',
-    executionIdentity: { surface: 'workflow_endpoint', graphId: project.metadata.mainGraphId! },
-  });
-  await backend.evidence.outcome(handle, { state: 'succeeded', durationMs: 1 });
-  await backend.evidence.persist(
-    {
-      sourceProject: project,
-      sourceProjectPath: created.absolutePath,
-      executedProject: project,
-      executedAttachedData: {},
-      executedDatasets: [],
+  const persistRecording = async (fixture: string) => {
+    const handle = await backend.evidence.begin({
+      projectId: created.id,
+      sourceProjectName: 'History',
+      sourceProjectRelativePath: created.relativePath,
       endpointName: 'history',
-      recordingSerialized: '{"fixture":"complete"}',
       runKind: 'published',
-      status: 'succeeded',
-      durationMs: 1,
       executionIdentity: { surface: 'workflow_endpoint', graphId: project.metadata.mainGraphId! },
-    },
-    handle,
+    });
+    await backend.evidence.outcome(handle, { state: 'succeeded', durationMs: 1 });
+    await backend.evidence.persist(
+      {
+        sourceProject: project,
+        sourceProjectPath: created.absolutePath,
+        executedProject: project,
+        executedAttachedData: {},
+        executedDatasets: [],
+        endpointName: 'history',
+        recordingSerialized: JSON.stringify({ fixture }),
+        runKind: 'published',
+        status: 'succeeded',
+        durationMs: 1,
+        executionIdentity: { surface: 'workflow_endpoint', graphId: project.metadata.mainGraphId! },
+      },
+      handle,
+    );
+    return handle;
+  };
+  const handle = await persistRecording('complete');
+  const expendable = await persistRecording('retire-before-capture');
+  await backend.deleteWorkflowRecording(expendable.id);
+  const rejectedProject = structuredClone(project);
+  rejectedProject.metadata.description = 'Changed content from a stale editor';
+  await assert.rejects(
+    backend.saveHostedProject({
+      projectPath: created.absolutePath,
+      contents: serializeProject(rejectedProject) as string,
+      datasetsContents: null,
+      expectedRevisionId: original.revisionId,
+      saveIntent: 'in-place',
+    }),
+    /Project has changed since it was opened/,
+  );
+  const retired = (
+    await pool.query<{ object_key: string; domain: string }>(
+      'SELECT object_key,domain FROM managed_object_deletion_outbox ORDER BY object_key',
+    )
+  ).rows;
+  assert.ok(retired.some((row) => row.domain === 'workflow-precommit-blob-cleanup'));
+  assert.ok(retired.some((row) => row.domain === 'workflow-recording-deletion'));
+  assert.equal(
+    (
+      await findManagedWorkflowObjectReferences(
+        pool,
+        retired.map((row) => row.object_key),
+      )
+    ).size,
+    0,
   );
   await state.change((record: Record<string, unknown>) =>
     Object.assign(record, {
@@ -276,7 +341,9 @@ try {
     };
   };
   const record = (await state.read()).record;
+  assert.equal(checkedRetainedDataHistory(record), null);
   const before = await readState();
+  console.log(JSON.stringify({ stage: 'before-first-capture', retiredObjects: retired.length, liveReferences: 0 }));
   assertStagingDataProvenance(before, record, before);
   const recordingKey = (
     await pool.query('SELECT recording_blob_key FROM workflow_recordings WHERE recording_id=$1', [handle.id])
@@ -307,6 +374,31 @@ try {
     },
   };
   await removeOwnedFixtureFolder(state, cleanupGate, record);
+  const history = checkedRetainedDataHistory((await state.read()).record);
+  for (const row of retired) assert.ok(history.objects.includes('workflows/' + row.object_key));
+  const deletionStore = new S3ManagedWorkflowBlobStore(config);
+  const deletionWorker = createManagedWorkflowMaintenance({
+    pool,
+    blobStore: deletionStore,
+    config: { enabled: true, intervalMs: 300_000, leaseMs: 60_000, batchSize: 100 },
+  });
+  try {
+    await deletionWorker.runNow();
+    for (const row of retired) {
+      assert.equal(
+        (await pool.query('SELECT status FROM managed_object_deletion_outbox WHERE object_key=$1', [row.object_key]))
+          .rows[0].status,
+        'completed',
+      );
+      await assert.rejects(
+        s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + row.object_key })),
+        (error: unknown) => (error as { name: string }).name === 'NoSuchKey',
+      );
+    }
+  } finally {
+    await deletionWorker.dispose();
+    deletionStore.dispose();
+  }
   assert.equal((await pool.query('SELECT count(*)::int n FROM web_app_action_runs')).rows[0].n, 1);
   assert.equal((await pool.query('SELECT count(*)::int n FROM workflow_recordings')).rows[0].n, 1);
   const retainedBytes = await (

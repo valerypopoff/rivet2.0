@@ -14,6 +14,13 @@ const applicationIdentity = (manifest) => {
   return { ...application, candidate: evidence.candidate };
 };
 
+function inheritRetainedHistory(record, predecessor) {
+  if (!predecessor.retainedDataHistory) return;
+  record.retainedDataHistory = predecessor.retainedDataHistory;
+  record.retainedDataHistorySeal = predecessor.retainedDataHistorySeal;
+  checkedRetainedDataHistory(record);
+}
+
 export function retainedApplicationSettings(input) {
   assert.ok([1, 2].includes(input.protocol), 'Unsupported retained staging application protocol');
   for (const key of ['namespace', 'recordName']) assert.match(input[key], /^rivet-staging-[a-z0-9][a-z0-9-]{0,38}$/);
@@ -122,7 +129,7 @@ export class RetainedStagingApplication {
       if (predecessor.namespaceAccess) record.namespaceAccess = predecessor.namespaceAccess;
       if (predecessor.dataProvenanceOrigin) record.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
       if (predecessor.namespaceReceiptIds) record.inheritedNamespaceReceiptIds = predecessor.namespaceReceiptIds;
-      if (predecessor.retainedDataHistory) record.retainedDataHistory = predecessor.retainedDataHistory;
+      inheritRetainedHistory(record, predecessor);
     });
     return identity;
   }
@@ -142,9 +149,16 @@ export class RetainedStagingApplication {
     assert.equal(receipt.namespaceUid, current.record.namespaceUid, message);
     assert.equal(receipt.creationNonce, current.record.nonce, message);
     const result = { namespaceReceiptIds: fixtureNamespaceReceiptIds(receipt) };
-    if (receipt.retainedDataHistory) {
-      assert.ok(receipt.retainedDataHistorySeal, 'Previous history preservation is not acknowledged');
-      result.retainedDataHistory = checkedRetainedDataHistory(receipt);
+    const history = checkedRetainedDataHistory(receipt);
+    if (history) {
+      if (history.capturedByOperationId !== undefined)
+        assert.equal(
+          history.capturedByOperationId,
+          receipt.operation.operationId,
+          'Previous operation did not capture its retained history',
+        );
+      result.retainedDataHistory = history;
+      result.retainedDataHistorySeal = receipt.retainedDataHistorySeal;
     }
     if (receipt.dataProvenanceOrigin?.namespaceUid === current.record.namespaceUid)
       result.dataProvenanceOrigin = receipt.dataProvenanceOrigin;
@@ -258,7 +272,7 @@ export class RetainedStagingApplication {
       if (predecessor.namespaceAccess) value.namespaceAccess = predecessor.namespaceAccess;
       if (predecessor.dataProvenanceOrigin) value.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
       if (predecessor.namespaceReceiptIds) value.inheritedNamespaceReceiptIds = predecessor.namespaceReceiptIds;
-      if (predecessor.retainedDataHistory) value.retainedDataHistory = predecessor.retainedDataHistory;
+      inheritRetainedHistory(value, predecessor);
     });
     await this.owned();
     return true;

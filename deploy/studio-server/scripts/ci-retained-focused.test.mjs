@@ -3,7 +3,12 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { runCiRetainedFocused, primeCiRetainedRecovery, finishCiRetainedFocused } from './ci-retained-focused.mjs';
+import {
+  runCiRetainedFocused,
+  primeCiRetainedRecovery,
+  finishCiRetainedFocused,
+  createCiRetiredObjectWitness,
+} from './ci-retained-focused.mjs';
 import { transitionRetainedExecutionProfile } from './lib/retained-execution-profile.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { prepareCiIdleTransition, finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
@@ -12,6 +17,7 @@ import { createCiRetainedGate } from './ci-retained-lifecycle.mjs';
 import { focusedInputBinding, assertFocusedInputs } from './lib/ci-retained-evidence.mjs';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-node';
 
 // test-style: fixture-read: Read only this test's generated cleanup receipts, never implementation source.
 
@@ -49,6 +55,7 @@ function recoveryPrimeFixture(fault) {
     namespaceUid: 'namespace',
     applicationUid: 'application',
     applicationNonce: 'nonce',
+    capturedByOperationId: operation.operationId,
     rows: {},
     objects: [],
   };
@@ -189,7 +196,9 @@ function recoveryPrimeFixture(fault) {
 
 test('the actual recovery prime carries the guarded budget through fixture use into verified idle', async () => {
   const f = recoveryPrimeFixture();
-  const receipt = await primeCiRetainedRecovery(f.gate, f.gate.operation.candidate, f.wait);
+  const receipt = await primeCiRetainedRecovery(f.gate, f.gate.operation.candidate, f.wait, () => {}, {
+    exerciseRetirement: async () => ({ keys: [], report: { objects: 0 } }),
+  });
   assert.deepEqual(f.calls, [
     'capacity',
     'hold-budget',
@@ -215,6 +224,107 @@ test('the recovery prime rejects missing, conflicting or replaced guards and nev
     assert.ok(!f.calls.includes('idle'));
     assert.notEqual(f.record.cleanupVerified, true);
     if (fault === 'apply') assert.ok(!f.calls.includes('open-edge'));
+  }
+});
+
+test('the focused retirement witness requires a real rejected save and independent unreferenced-object observation without replay', async () => {
+  const [project] = deserializeProject(
+    await fs.readFile(new URL('./fixtures/managed-release-gate.rivet-project', import.meta.url), 'utf8'),
+  );
+  project.metadata.id = '11111111-1111-4111-8111-111111111111';
+  const relativePath = 'first/Test.rivet-project';
+  const key = `workflows/${project.metadata.id}/revisions/22222222-2222-4222-8222-222222222222/project.rivet-project`;
+  const oldRevision = '33333333-3333-4333-8333-333333333333';
+  const newRevision = '44444444-4444-4444-8444-444444444444';
+  for (const mode of [
+    'pass',
+    'missing-object',
+    'unexpected-success',
+    'lost-response',
+    'wrong-save-id',
+    'changed-on-rejection',
+    'other-project',
+  ]) {
+    const record = {
+      operation: { operationId: 'first' },
+      namespaceUid: 'namespace',
+      fixtureFolder: { relativePath: 'first', namespaceId: 'folder' },
+      fixtureCreations: [{ kind: 'project', requestId: 'create', receipt: { id: project.metadata.id, relativePath } }],
+    };
+    let reads = 0,
+      saves = 0,
+      sends = 0;
+    let currentContents = serializeProject(project),
+      currentRevision = oldRevision;
+    const gate = {
+      config: { baseUrl: 'http://127.0.0.1:1234' },
+      probeHeaders: { authorization: 'fixture-only' },
+      state: { read: async () => ({ record }) },
+      requestWorkflow: async (_base, route, options) => {
+        const body = JSON.parse(options.body);
+        assert.equal(body.path, '/managed/workflows/' + relativePath);
+        if (route === '/api/projects/load')
+          return { contents: currentContents, datasetsContents: null, revisionId: currentRevision };
+        assert.equal(route, '/api/projects/save');
+        saves++;
+        assert.equal(body.expectedRevisionId, oldRevision);
+        currentContents = body.contents;
+        currentRevision = newRevision;
+        return {
+          revisionId: newRevision,
+          path: body.path,
+          project: { id: mode === 'wrong-save-id' ? oldRevision : project.metadata.id },
+        };
+      },
+    };
+    const promise = createCiRetiredObjectWitness(
+      gate,
+      { relativePath },
+      {
+        readData: async () => ({
+          protocol: 1,
+          operationId: 'first',
+          namespaceUid: 'namespace',
+          objects: [],
+          tables: {
+            workflows: [
+              { hash: 'a'.repeat(64), workflow_id: project.metadata.id, relative_path: relativePath, objects: [] },
+            ],
+            managed_object_deletion_outbox:
+              reads++ && mode !== 'missing-object'
+                ? [
+                    {
+                      hash: 'b'.repeat(64),
+                      objects: [mode === 'other-project' ? key.replace(project.metadata.id, oldRevision) : key],
+                      domain: 'workflow-precommit-blob-cleanup',
+                      status: 'pending',
+                    },
+                  ]
+                : [],
+          },
+        }),
+        fetchImpl: async (_url, options) => {
+          sends++;
+          assert.equal(options.redirect, 'manual');
+          assert.equal(options.headers.authorization, 'fixture-only');
+          assert.equal(JSON.parse(options.body).expectedRevisionId, oldRevision);
+          if (mode === 'lost-response') throw Error('Uncertain reply');
+          if (mode === 'changed-on-rejection') currentContents = JSON.parse(options.body).contents;
+          return {
+            status: mode === 'unexpected-success' ? 200 : 409,
+            json: async () => ({ error: 'Project has changed since it was opened.' }),
+          };
+        },
+      },
+    );
+    if (mode === 'pass') {
+      const result = await promise;
+      assert.deepEqual(result.keys, [key]);
+      assert.equal(result.report.objects, 1);
+      assert.ok(!JSON.stringify(result.report).includes(key));
+    } else await assert.rejects(promise);
+    assert.equal(saves, 1);
+    assert.equal(sends, mode === 'wrong-save-id' ? 0 : 1);
   }
 });
 
