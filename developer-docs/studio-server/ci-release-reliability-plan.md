@@ -41,6 +41,14 @@ settlement, one namespace DELETE and all four Kind containers independently
 verified removed. No new hosted operation has begun. Older implementation records below retain useful
 evidence but do not compete with the current six-phase priorities.
 
+Develop follow-up: `2639461d8` passed `Build` `47703216185/1` and 20 Studio
+Server jobs, including the new real-store regression. The last deployment
+contract job timed out in an obsolete Linux `ps` mock after the production
+observer moved to `/proc`. Main remains unchanged. The
+[same governing plan](ci-scheduler-isolation-plan.md#develop-follow-up-process-observer-fixture-isolation)
+owns the narrow fixture repair and replacement develop gate; no new recovery
+campaign or timeout increase is needed.
+
 ## Historical work plan after the browser reassessment
 
 Reassessed against `030981e1d`, December 6. This sequence has itself been

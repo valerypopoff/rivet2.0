@@ -108,14 +108,14 @@ the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
 
-| Phase                                         | Current status                          | Evidence or remaining gate                                                                                                                                                                          |
-| --------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Bounded scheduler repair and regressions   | Complete                                | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                       |
-| 2. Shared-fixture consumer review             | Complete                                | Existing consumers reviewed; no production placement change required.                                                                                                                               |
-| 3. Focused scheduler proof                    | Complete                                | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                      |
-| 4. Develop/main delivery and authoritative CI | In progress, local/focused gates passed | Ownership repair `da6b008aa` passed focused recovery `47701810436/1`, including settlement and physical cleanup. Deliver to develop, require its checks, then obtain the authoritative main result. |
-| 5. Hosted staging disposition/recovery        | Pending                                 | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                        |
-| 6. Hosted qualification and production        | Pending                                 | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                            |
+| Phase                                         | Current status                          | Evidence or remaining gate                                                                                                                                                                                                            |
+| --------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                                | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                                                         |
+| 2. Shared-fixture consumer review             | Complete                                | Existing consumers reviewed; no production placement change required.                                                                                                                                                                 |
+| 3. Focused scheduler proof                    | Complete                                | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                                                        |
+| 4. Develop/main delivery and authoritative CI | In progress; develop follow-up required | Ownership repair `da6b008aa` passed focused recovery `47701810436/1`. Develop `47703216169/1` then timed out in an obsolete process-observer fixture. Repair and verify that fixture before another develop attempt or main delivery. |
+| 5. Hosted staging disposition/recovery        | Pending                                 | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                                                          |
+| 6. Hosted qualification and production        | Pending                                 | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                                                              |
 
 Last verified refs at the focused-result checkpoint: main `2b28b2165`, develop
 `faf0ff269`, diagnostic branch `codex/ci-retained-recovery-boundary` at
@@ -162,6 +162,59 @@ application candidate, not the final published Alpine actor or a new mixed-
 version upgrade/browser journey. Gate 4 must exercise those through the final
 main build. The failed application build remains ineligible for release;
 neither this diagnostic nor its protocol-zero artifact promotes it.
+
+### Develop follow-up: process-observer fixture isolation
+
+The repair and evidence reached develop as `2639461d8`. Its
+[`Build` run `47703216185/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47703216185)
+passed all 17 jobs. In
+[`Verify Studio Server` `47703216169/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47703216169),
+20 jobs passed, including the real PostgreSQL/MinIO ownership regression and
+all browser groups. The deployment-contract job `146253507478` reached its
+20-minute ceiling; the two aggregate checks then failed. Main did not advance.
+
+This was not a slow application upgrade. The API contracts (142 tests) and
+Linux kernel-ownership checks (29 tests) had already passed. The remaining
+test process stopped reporting at the maintenance-adapter fixture. Its
+simulated Linux shutdown still awaited a `ps` child, but the Alpine repair
+correctly selects `/proc` on Linux. The obsolete mock therefore never emitted
+the event the test awaited. A pinned Node 24.22.1 Linux reproduction reached
+the same 28 completed maintenance cases and remained pending until its
+30-second diagnostic bound. The preceding main ran this lane in about
+4 minutes 34 seconds, so raising the CI timeout is not a repair.
+
+The follow-up keeps the simulated `ps` cases on the existing non-Linux POSIX
+path, retains their stopped-child, zombie, failed/hung-observer assertions,
+and bounds their event wait by the test cancellation signal. Existing real
+Linux adapter/descendant cases and the explicit Linux `/proc` selection and
+state regressions remain required. There is no runtime or deployment-policy
+change. The two `ps` mocks were the only callers found with this obsolete
+shared-helper assumption.
+
+Required exit: the full changed maintenance test file passes on Windows and
+pinned Linux; then the replacement develop workflows, including the complete
+deployment-contract lane on its Docker-capable runner, pass for the final
+source. Reuse the valid
+focused recovery evidence because its runtime inputs are unchanged. Do not
+repeat Kind recovery, increase a deadline or skip the deployment job.
+
+The first local diagnostic omitted Yarn's dependency loader and is invalid
+as product evidence. It was stopped with exact owned-container verification;
+the corrected Linux reproduction above supplies the finding.
+
+The broader local Linux attempt completed 597 tests: 592 passed, one retained
+its existing skip, and four failed because this offline diagnostic container
+does not provide Docker or trailing-dot `localhost.` resolution. All changed
+maintenance cases passed. This is not a complete local lane pass. Keep these
+environment limitations explicit, obtain the clean affected-file result,
+and leave the complete lane as a required develop gate instead of constructing
+a new nested-Docker test environment for a test-only correction.
+
+The clean affected-file follow-up passed all 33 cases on Windows (7.1 seconds)
+and all 33 on pinned Node 24.22.1 Linux (3.9 seconds), with no skips or
+cancellations and confirmed process exit. This includes real adapter and
+descendant cleanup, the retained non-Linux `ps` failure cases, and the bounded
+notification wait. The new develop result is still required.
 
 The repair reuses the existing operation registry. `retainedDataHistory`
 contains only stable row-identity hashes, original project bindings and

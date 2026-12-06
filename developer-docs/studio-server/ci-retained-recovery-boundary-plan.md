@@ -17,6 +17,15 @@ recording bytes and rejects a new row under an old project ID. The full local
 source/native, TypeScript, style, security and non-root Alpine checks pass.
 The source-bound recovery diagnostic also passed. No hosted operation has begun.
 
+Develop delivery at `2639461d8` then exposed an obsolete shutdown mock:
+`47703216169/1` passed 20 jobs, including the real-store regression, but the
+deployment-contract job timed out waiting for a simulated `ps` child that
+Linux no longer starts. `Build` `47703216185/1` passed all 17 jobs. The
+[governing plan's follow-up](ci-scheduler-isolation-plan.md#develop-follow-up-process-observer-fixture-isolation)
+records the pinned Linux reproduction, small test-only correction and gates.
+Main and all hosted operations remain stopped until replacement develop
+verification succeeds; the passed focused ownership result remains valid.
+
 ## Verified replacement and next gate
 
 [`47701810436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47701810436)
