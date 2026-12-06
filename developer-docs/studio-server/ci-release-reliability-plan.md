@@ -5,19 +5,22 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-Current next work after diagnostics `47695090328` and `47698256145`:
+Current next work after failed diagnostics `47695090328` / `47698256145` and
+successful recovery replacement `47701810436`:
 [the six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair)
 is authoritative. The
 [holistic assessment and specialist research](ci-retained-recovery-boundary-plan.md#holistic-assessment-and-specialist-guidance)
 separate the actual release blockers from broader audit findings.
 
-Phases 1–3 are complete. Phase 4 remains blocked on the retained-history
-ownership boundary and final packaged-command verification. The prior
-PDB/Helm setup repair passed in `47698256145`; that run then failed while
-reading `web_app_action_runs` ownership. The full main error still has less
-precise evidence. Neither failed run is a release selection.
+Phases 1–3 are complete. Phase 4 has passed its local and focused recovery
+gates and now requires develop delivery and authoritative main qualification,
+including the final packaged actor. The prior PDB/Helm setup repair passed in
+`47698256145`; the retained-history repair in `da6b008aa` passed
+`47701810436/1`. The full main error still has less precise evidence.
+Neither failed run is a release selection, and the successful diagnostic
+does not qualify an application release.
 
-The next batch is one small, complete producer/reader/handoff repair using
+The implemented batch is one small, complete producer/reader/handoff repair using
 the existing authority model, with a faithful local PostgreSQL/MinIO case
 and one focused CI observation. Cover the full main lifecycle as well as the
 focused and provider callers. Preserve the Alpine fix and test it in the
@@ -31,9 +34,11 @@ staging qualification/publication followed by protected production-only
 continuation. No new workflow, repeated full pilot or production architecture
 change is part of this repair.
 
-Implementation has resumed: the bounded journal handoff and real-store
-regression are implemented. Focused CI still requires completion of the local
-gates. No new hosted operation has begun. Older implementation records below retain useful
+The bounded journal handoff and three-owner real-store regression are
+implemented. Full local source/native, TypeScript, style, security and non-root
+Alpine checks passed. The focused CI result also passed, with original-work
+settlement, one namespace DELETE and all four Kind containers independently
+verified removed. No new hosted operation has begun. Older implementation records below retain useful
 evidence but do not compete with the current six-phase priorities.
 
 ## Historical work plan after the browser reassessment

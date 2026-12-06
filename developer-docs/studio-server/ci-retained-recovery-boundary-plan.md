@@ -6,21 +6,40 @@ The governing sequence remains phase 4 of the
 This document records evidence and causality; it is not a second work plan.
 The holistic assessment below supersedes earlier implementation prescriptions
 and priorities, while retaining their findings and the existing safety gates.
-Implementation has resumed under the revised plan. The next focused dispatch
-requires all local gates; no replacement main qualification or hosted operation
-has started.
+The local gates and focused recovery replacement have passed under the revised
+plan. Develop delivery and authoritative main qualification remain next;
+no replacement main qualification or hosted operation has started.
 
 Implementation resumed after the holistic review. The new real-store case
 reproduced the original ownership assertion before repair, then passed with
 the bounded history handoff. Its three-owner case preserves the original
 recording bytes and rejects a new row under an old project ID. The full local
-source/native, TypeScript, style, security and non-root Alpine checks pass;
-the next source-bound CI diagnostic is still required. No hosted operation
-has begun.
+source/native, TypeScript, style, security and non-root Alpine checks pass.
+The source-bound recovery diagnostic also passed. No hosted operation has begun.
+
+## Verified replacement and next gate
+
+[`47701810436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47701810436)
+used tooling `da6b008aa` with the original frozen failed-main candidate
+`47690757152/1`; its input artifact and manifest bindings were independently
+verified. The result proves prime-to-idle, successful interrupted recovery with
+one namespace DELETE, accepted-work settlement and exact removal of all four
+Kind containers. Artifact `16010420278` has archive SHA-256
+`daab95fd8957794c24597799966923684cd9d868ce8d12a76960d82debe93017`.
+The selected recovery step took approximately 4 minutes 47 seconds, excluding
+the earlier setup and later independent cleanup steps.
+
+The minimal ownership repair is now demonstrated by real PostgreSQL/MinIO
+locally and the real focused Kubernetes lifecycle. The original main trace
+remains less specific; do not retroactively claim it identified the same row.
+This Ubuntu-hosted diagnostic does not qualify the final Alpine actor or the
+complete mixed-version application/browser path. Deliver the reviewed repair
+through develop's required checks, then obtain that authoritative main proof.
+Do not repeat the focused run or add another full pilot to fill that role.
 
 ## The failures are different
 
-| Evidence                              | Previous focused diagnostic                                                        | Latest focused diagnostic                                                                                                                         |
+| Evidence                              | First failed diagnostic                                                            | Second failed diagnostic                                                                                                                          |
 | ------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Run                                   | [47695090328/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47695090328) | [47698256145/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47698256145)                                                                |
 | Tooling source                        | `5856fa547`                                                                        | `5b429edcd`                                                                                                                                       |
@@ -30,14 +49,14 @@ has begun.
 | Cause established by the receipt/code | Setup omitted the guard-producing transition required by idle restoration          | Live app/revision lookup could not establish action-row ownership; the reader does not support verified history after those live rows are deleted |
 | Already proved                        | Setup did not reach verified idle or recovery                                      | Corrected guarded setup, fixture cleanup and prime-to-idle passed; reader failed before quarantine/reset/DELETE                                   |
 | Accepted work and physical cleanup    | Settled; four original Kind containers removed                                     | Settled; four original Kind containers removed                                                                                                    |
-| Current disposition                   | Repaired in `5b429edcd` and exercised by the latest run                            | Ownership repair and real-dependency regression still required                                                                                    |
+| Current disposition                   | Repaired in `5b429edcd` and exercised by both later runs                           | Repaired in `da6b008aa`; real-store regression and focused replacement `47701810436/1` passed                                                     |
 
 Each focused run had one successful source/native prerequisite job, one failed
 diagnostic job and two skipped jobs. Neither ran the standalone budget or full
 lifecycle pilot despite the workflow's historical display name. Neither is a
 release qualification.
 
-## Latest run: ownership is tied to rows that cleanup removes
+## Failed run 47698256145: ownership is tied to rows that cleanup removes
 
 The phase log for `47698256145` shows guarded preparation beginning at
 20:38:21 UTC, fixture use, return-to-idle beginning at 20:39:27, and interrupted

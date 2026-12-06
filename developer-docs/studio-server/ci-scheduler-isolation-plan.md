@@ -2,7 +2,8 @@
 
 Originally reassessed against `81554d711` on December 6, 2026. Updated on
 December 7 after main qualification `47690757152` and focused diagnostics
-`47695090328` and `47698256145` failed, then rechecked against the setup,
+`47695090328` and `47698256145` failed, and recovery diagnostic `47701810436`
+passed, then rechecked against the setup,
 input-admission, failure-reporting, data-provenance and production-continuation
 code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
@@ -107,24 +108,22 @@ the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
 
-| Phase                                         | Current status                   | Evidence or remaining gate                                                                                                                                                  |
-| --------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Bounded scheduler repair and regressions   | Complete                         | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                               |
-| 2. Shared-fixture consumer review             | Complete                         | Existing consumers reviewed; no production placement change required.                                                                                                       |
-| 3. Focused scheduler proof                    | Complete                         | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                              |
-| 4. Develop/main delivery and authoritative CI | In progress, advancement blocked | The missing-guard setup repair passed in `47698256145`, which then failed at recovery metadata ownership. Preserve this result and repair that boundary before another run. |
-| 5. Hosted staging disposition/recovery        | Pending                          | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                |
-| 6. Hosted qualification and production        | Pending                          | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                    |
+| Phase                                         | Current status                          | Evidence or remaining gate                                                                                                                                                                          |
+| --------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                                | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                       |
+| 2. Shared-fixture consumer review             | Complete                                | Existing consumers reviewed; no production placement change required.                                                                                                                               |
+| 3. Focused scheduler proof                    | Complete                                | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                      |
+| 4. Develop/main delivery and authoritative CI | In progress, local/focused gates passed | Ownership repair `da6b008aa` passed focused recovery `47701810436/1`, including settlement and physical cleanup. Deliver to develop, require its checks, then obtain the authoritative main result. |
+| 5. Hosted staging disposition/recovery        | Pending                                 | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                        |
+| 6. Hosted qualification and production        | Pending                                 | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                            |
 
-Last verified refs: main `2b28b2165`, develop `faf0ff269`, diagnostic branch
-`codex/ci-retained-recovery-boundary` at `5b429edcd`. The latter contains
-the guarded-setup and evidence repairs, not a complete repair of the main
-recovery failure. Both recent diagnostics have finished and their owned
-cluster cleanup is verified. The working tree also contains the Alpine
-follow-up below. Focused run `47698256145/1` reached a new, attributable
-failure. Implementation has resumed under the revised plan; the next focused
-dispatch requires local validation. No further develop/main delivery or hosted
-operation has begun.
+Last verified refs at the focused-result checkpoint: main `2b28b2165`, develop
+`faf0ff269`, diagnostic branch `codex/ci-retained-recovery-boundary` at
+`da6b008aa`. The branch includes the guarded-setup, evidence, retained-history
+and Alpine repairs. The two failed diagnostics and the successful replacement
+all have independently verified owned-cluster cleanup. The next action is
+gated develop delivery; no subsequent main qualification or hosted operation
+has begun.
 
 ### Phase 4 local implementation checkpoint
 
@@ -136,8 +135,33 @@ rejection of an unrecognized recording row from the old project. Final local
 validation passes: 1,205 source tests (seven platform skips), ten observation
 and three shutdown checks; 200 pinned native tests (one platform skip); API
 TypeScript; repository style; JavaScript and Rust security policy; and 36
-Alpine command/lock checks under UID 10001. The source-bound CI diagnostic
-remains pending; this is not release qualification.
+Alpine command/lock checks under UID 10001. The source-bound recovery diagnostic
+also passed as recorded below; this is not release qualification.
+
+### Verified focused recovery result
+
+[`47701810436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47701810436)
+passed for exact tooling source `da6b008aa01b2a12201cc6109416c8acf4a4e623`.
+Its source/native prerequisite and recovery job passed; the standalone-budget
+and full-lifecycle pilots were intentionally skipped. The selected recovery
+step took approximately 4 minutes 47 seconds; setup and independent cleanup
+are additional.
+
+The downloaded artifact `16010420278`, archive
+`sha256:daab95fd8957794c24597799966923684cd9d868ce8d12a76960d82debe93017`,
+matches the frozen failed-main candidate `47690757152/1` and manifest
+`sha256:ca56247a149db4606d22fb2944db0ed87086b79ad059ef92db341d31fe723922`.
+It proves prime-to-idle, interrupted maintenance resumed with exactly one
+namespace DELETE, physical namespace absence, accepted-work settlement and
+removal of all four original Kind container IDs. Failure and successful cleanup
+remain separate outcomes in the retained earlier receipts.
+
+This closes gate 3's known recovery boundary. The remaining differences are
+explicit: the focused check uses Ubuntu-hosted tooling and the frozen
+application candidate, not the final published Alpine actor or a new mixed-
+version upgrade/browser journey. Gate 4 must exercise those through the final
+main build. The failed application build remains ineligible for release;
+neither this diagnostic nor its protocol-zero artifact promotes it.
 
 The repair reuses the existing operation registry. `retainedDataHistory`
 contains only stable row-identity hashes, original project bindings and
@@ -641,7 +665,7 @@ gate 3 now owns its repair. Do not advance by repeating that run unchanged.
    fixture cleanup → verified idle → new recovery owner → interrupted
    recovery. Record the new acknowledgement before the first unpublish.
 
-3. **Remaining: close the demonstrated recovery boundary with one small, complete repair.**
+3. **Complete: close the demonstrated recovery boundary with one small, complete repair.**
    The immediate target is the valid retained-data lifecycle that failed at
    `read-baseline`, plus the independently reproduced Alpine command failure.
    Read the holistic priorities above before adding any work to this gate.

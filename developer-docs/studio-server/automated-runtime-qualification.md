@@ -52,6 +52,15 @@ It is registered in the existing managed lane and exercises original data,
 normal unpublish/delete, three owners and an unowned-row rejection. Its
 disposable services and reader are isolated from local development services.
 
+On December 7, recovery diagnostic
+[`47701810436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47701810436)
+passed for tooling `da6b008aa` and the frozen failed-main application candidate
+`47690757152/1`. Its artifact independently proves prime-to-idle, one namespace
+DELETE through interrupted recovery, accepted-work settlement and removal of
+the four original Kind containers. This closes the focused ownership repair;
+the Ubuntu-hosted protocol-zero diagnostic neither qualifies that failed build
+nor replaces the final published-actor main lifecycle or hosted staging gates.
+
 On December 6, independent idle run `47662847416` and recovery run
 `47662849654` passed for tooling `2fa5d01e8`, using frozen application build
 `47545042375/1`. Their diagnostic steps took 150.7 and 200.5 seconds;
