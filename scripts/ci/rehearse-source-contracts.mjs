@@ -512,6 +512,7 @@ export async function runContainer({
 const toolFiles = [
   'scripts/ci/rehearse-source-contracts.mjs',
   'scripts/ci/rehearse-browser-contracts.mjs',
+  'scripts/ci/rehearse-release-contracts.mjs',
   'scripts/ci/local-source/Dockerfile',
   'deploy/studio-server/scripts/lib/managed-gate-command.mjs',
   'deploy/studio-server/scripts/lib/owned-command-tree.mjs',
@@ -581,8 +582,15 @@ export async function runLocal({
   context = process.platform === 'win32' ? 'desktop-linux' : 'default',
   signal,
   browserShard,
+  prePush = false,
+  base,
 }) {
   signal?.throwIfAborted();
+  assert.ok(prePush || base === undefined, '--base requires --pre-push');
+  if (prePush) {
+    assert.match(base ?? '', /^[a-f0-9]{40}$/, 'Pre-push requires an explicit full base commit');
+    assert.equal(process.versions.node.split('.')[0], '24', 'Pre-push checks require Node 24');
+  }
   if (browserShard !== undefined) {
     const { assertBrowserSelection } = await import('./rehearse-browser-contracts.mjs');
     assertBrowserSelection(browserShard);
@@ -648,6 +656,14 @@ export async function runLocal({
               'Commit did not resolve exactly',
             );
             state.source.tree = await git(['rev-parse', `${sha}^{tree}`], time);
+            if (prePush) {
+              await git(['merge-base', '--is-ancestor', base, sha], time);
+              const changed = (await git(['diff', '--name-only', '-z', base, sha], time, undefined, true))
+                .split('\0')
+                .filter(Boolean);
+              const { assertPrePushSelection } = await import('./rehearse-release-contracts.mjs');
+              state.prePush = assertPrePushSelection({ base, sha, changed, browserShard });
+            }
             const contents = {};
             for (const file of Object.keys(supportedContracts))
               contents[file] = await git(['show', `${sha}:${file}`], time, undefined, true);
@@ -747,10 +763,24 @@ export async function runLocal({
     }
     assertSuccessfulResult(state.container, state.job, state.source);
     stopJobClock();
-    if (browserShard !== undefined) {
+    if (prePush) {
+      cleanupDeadline = undefined;
+      const { runProcessPhase } = await import('./rehearse-release-contracts.mjs');
+      state.process = await runProcessPhase({
+        docker,
+        snapshot,
+        source: state.source,
+        output,
+        image: state.wrapper.image,
+        signal,
+        getCleanupDeadline,
+      });
+      assert.equal(state.process.outcome, 'passed', state.process.failure ?? state.process.cleanup?.error);
+    }
+    if (browserShard !== undefined || prePush) {
       cleanupDeadline = undefined;
       const { runBrowserPhase } = await import('./rehearse-browser-contracts.mjs');
-      state.browser = await runBrowserPhase({
+      const host = await runBrowserPhase({
         snapshot,
         source: state.source,
         output,
@@ -758,9 +788,14 @@ export async function runLocal({
         shard: browserShard,
         signal,
         getCleanupDeadline,
+        managedData: prePush,
       });
-      assert.equal(state.browser.outcome, 'passed', state.browser.failure ?? state.browser.cleanup.error);
+      if (browserShard !== undefined) state.browser = host;
+      else state.managedDataHost = host;
+      if (prePush) state.managedData = host.managedData;
+      assert.equal(host.outcome, 'passed', host.failure ?? host.cleanup.error);
     }
+    if (prePush) (await import('./rehearse-release-contracts.mjs')).assertPrePushResult(state);
     state.outcome = 'passed';
   } catch (error) {
     state.failure = String(error.message ?? error);
@@ -778,7 +813,26 @@ export async function runLocal({
         !state.browser || state.browser.cleanup.confirmed,
         'Retaining browser checkout because cleanup is unconfirmed',
       );
-      for (const directory of [snapshot, buildContext, hooks, path.join(output, 'browser-checkout')]) {
+      assert.ok(
+        !state.process || state.process.cleanup.confirmed,
+        'Retaining process inputs because fixture cleanup is unconfirmed',
+      );
+      assert.ok(
+        !state.managedDataHost || state.managedDataHost.managedCleanup.confirmed,
+        'Retaining managed checkout because fixture cleanup is unconfirmed',
+      );
+      assert.ok(
+        !state.browser?.managedCleanup || state.browser.managedCleanup.confirmed,
+        'Retaining browser checkout because managed fixture cleanup is unconfirmed',
+      );
+      for (const directory of [
+        snapshot,
+        buildContext,
+        hooks,
+        path.join(output, 'browser-checkout'),
+        path.join(output, 'managed-checkout'),
+        path.join(output, 'process-input'),
+      ]) {
         if (!fs.existsSync(directory)) continue;
         // Resolve and check the exact Windows deletion target before spawning it.
         assert.equal(fs.realpathSync(path.dirname(directory)), output);
@@ -812,11 +866,14 @@ async function main() {
       output: { type: 'string' },
       context: { type: 'string' },
       'browser-shard': { type: 'string' },
+      'pre-push': { type: 'boolean' },
+      base: { type: 'string' },
+      'process-contract': { type: 'boolean' },
     },
   });
   if (values.help) {
     console.log(
-      'Usage: node scripts/ci/rehearse-source-contracts.mjs --sha <full-commit-sha> [--browser-shard 1/6] [--output artifacts/local-ci/<new-name>] [--context <local-docker-context>]\nRuns the source/native job in a clean Linux container. Optional Playwright checks build a fresh host checkout and require Node 24. Local diagnostic only; no publication or deployment.',
+      'Usage: node scripts/ci/rehearse-source-contracts.mjs --sha <full-commit-sha> [--pre-push --base <full-base-sha>] [--browser-shard 1/6] [--output artifacts/local-ci/<new-name>] [--context <local-docker-context>]\nPre-push requires source/native, real managed-data and compiled Linux process checks; UI changes require an explicit browser shard. Local diagnostic only; no publication or deployment.',
     );
     return;
   }
@@ -826,16 +883,25 @@ async function main() {
       '/tool/scripts/ci/rehearse-source-contracts.mjs',
       'Container mode requires the isolated tool image',
     );
-    await runInside();
+    if (values['process-contract']) await (await import('./rehearse-release-contracts.mjs')).runProcessInside();
+    else await runInside();
     return;
   }
   const abort = new AbortController();
+  assert.ok(!values['process-contract'], '--process-contract requires the isolated tool container');
   const interrupt = () => abort.abort(new Error('Local source check interrupted'));
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
     process.exitCode =
-      (await runLocal({ ...values, browserShard: values['browser-shard'], signal: abort.signal })).outcome === 'passed'
+      (
+        await runLocal({
+          ...values,
+          prePush: values['pre-push'],
+          browserShard: values['browser-shard'],
+          signal: abort.signal,
+        })
+      ).outcome === 'passed'
         ? 0
         : 1;
   } finally {

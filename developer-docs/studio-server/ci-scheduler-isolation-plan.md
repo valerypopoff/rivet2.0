@@ -9,11 +9,20 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** close the [modal close/reopen browser case](#develop-follow-up-modal-close-and-reopen-december-7)
-from develop `47752378505/1`, then resume phase 4's delivery gates.
-The [recovery inventory volume repair](#main-follow-up-recovery-inventory-volume-december-7)
-passed exact-source local gates and is on develop at `67d85df88`.
-Main remains at `ff9a0f275`; no new main run has started for the volume repair.
+**Current activity:** make the existing local transition checks a required
+pre-push profile and close the hosted workflow-probe volume gap. The volume and
+modal repairs reached develop/main at `324309708` after the exact-source local
+source/native and 103-case browser checks and all 40 develop jobs passed.
+Main qualification `47759921360/1` passed the inventory boundary, cleanup, idle
+and reuse, then failed at `verify-interrupted-maintenance` / `inject-lost-delete`.
+It finished with 34 passed jobs, two failed jobs (one primary and its aggregate),
+and five skipped jobs. The `assert.rejects` identity predicate at
+`ci-retained-recovery.mjs:205` did not accept the rejection; the current diagnostic
+does not retain that underlying error, so its exact cause is unresolved. Preserve
+the error and actual DELETE/ownership state before choosing a repair; do not
+weaken the predicate or replay the operation. Evidence is retained in
+`.data/ci-release-324309708/main-upgrade-failure.log`. This is not release approval.
+No additional qualification or hosted operation is authorized by a local pass alone.
 The earlier timer and configuration-history repairs passed local validation,
 all 40 develop jobs and their affected main checks. The new main run reached
 verified cleanup, idle and reuse before its recovery inventory failed. It had
@@ -77,6 +86,40 @@ staging reusability separately. No new metrics service or budget-only run is
 needed before this repair.
 
 ## Clean local verification: implementation plan
+
+### Required transition profile and hosted probe budget
+
+The next bounded implementation reuses the existing clean-checkout runner:
+
+1. Add a pre-push profile bound to an explicit base and source commit. Require
+   source/native checks, the existing real PostgreSQL/MinIO retained-data
+   lifecycle, and the compiled Linux production endpoint pilot plus its
+   deterministic worker scheduling regressions. A UI-source diff additionally
+   requires an explicit complete browser shard. Missing, empty, skipped or
+   failed required results must fail the command.
+2. Keep the source container's credential/socket isolation. The Linux process
+   pilot receives newly created private PostgreSQL/MinIO services through its
+   existing external-fixture harness; no Docker socket is needed in that
+   container. Use the fresh host checkout for the existing managed-data and
+   browser tests; its asset publisher/reader remain pinned Linux processes.
+   Record each environment and exact source separately, and verify owned
+   container/network cleanup even after cancellation or a lost reply.
+3. Bound only the retained provider's upgrade/autoscaling workflow streams.
+   Sizing is already excluded from retained operations, and the legacy GKE
+   eviction gate is a separate consumer. Preserve the first 100 fast samples,
+   then distribute a finite remaining execution budget through the approved
+   operation window. Preserve continuous web observations, original in-flight
+   response/recording witnesses, minimum sample counts and existing deadlines.
+   Stopping a paced stream must wake its sleep without aborting accepted work.
+4. Verify the actual entry points, maximum data volume, failed/skipped/empty
+   result rejection, immutable checkout, cancellation and independent cleanup
+   locally. Update the existing usage/qualification documents before delivery.
+   Reuse earlier unchanged red/green evidence; do not add another Kubernetes
+   qualification merely to test the wrapper.
+
+These steps are implementation work, not permission to reuse a failed build or
+to start staging. Phase 4's authoritative main evidence and phases 5–6 remain
+separate gates.
 
 ### Outcome and scope
 

@@ -286,6 +286,7 @@ for (const scenario of [
   'overlap',
   'overlap-failure',
   'focused',
+  'focused-retained',
   'focused-proxy-settings',
   'focused-proxy-recovery',
   'focused-proxy-zero',
@@ -314,6 +315,7 @@ for (const scenario of [
       variant = focused
         ? [
             'focused',
+            'focused-retained',
             'focused-proxy-settings',
             'focused-proxy-recovery',
             'focused-grown',
@@ -520,6 +522,10 @@ for (const scenario of [
     };
     if (focused) {
       gate.operation = { qualification: { tier: 'focused' }, policy: autoscalerPolicy({}) };
+      if (scenario === 'focused-retained') {
+        gate.operation.retainedApplication = {};
+        gate.operation.expiresAt = new Date(Date.now() + 120000).toISOString();
+      }
       if (scenario === 'focused-grown-parallel') {
         gate.operation.executionPools = true;
         gate.prepareExecutionBaseline = async () => {
@@ -604,6 +610,10 @@ for (const scenario of [
       assert.ok(report.workflow.samples >= 100);
       assert.ok(report.web.samples >= 100, 'Workflow completions cannot stand in for the independent web samples');
       assert.equal(report.workflow.failures.length, 0);
+      if (scenario === 'focused-retained') {
+        assert.equal(report.workflow.probeBudget.maximum, 300);
+        assert.ok(report.workflow.samples <= 300);
+      }
       assert.equal(independence, focused ? 0 : 1);
       assert.equal(rolls, 1);
       if (focused) {

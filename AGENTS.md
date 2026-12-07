@@ -2,6 +2,8 @@
 
 ## Before committing or pushing
 
+- Before pushing Studio Server release/deployment changes, validate the final local commit with the required pre-push profile in `developer-docs/studio-server/clean-local-source-checks.md`. Use `--pre-push --base <full-base-sha> --sha <full-source-sha>` and select the applicable browser shard for UI-affecting changes. A local commit supplies the immutable input; a source-only pass is not this gate.
+
 - Read `developer-docs/studio-server/ci-pre-push.local.md` when it exists. It records repeatable CI pitfalls and the checks that prevent them; apply only entries relevant to the final diff.
 - Check it during commit preparation and again before pushing if the changes or validation results have changed. Do not repeat already completed checks against unchanged code without a reason.
 - Keep findings in that Git-ignored file. Add only repeatable causes with an actionable prevention check; distinguish confirmed fixes from unresolved findings. Never force-add it or store credentials in it.
@@ -29,4 +31,5 @@ When adding Studio Server features or making significant changes, load the relev
 After the feature is implemented or changes are made and tested, update the relevant Markdown docs under `developer-docs/studio-server/`.
 
 ## Kubernetes
+
 Don't use the Kubernetes rehearsal for small UI changes and keep verification lighter unless the change is actually Kubernetes-related

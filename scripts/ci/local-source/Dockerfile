@@ -1,6 +1,6 @@
 FROM ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash ca-certificates curl git gzip tar xz-utils procps util-linux openssl coreutils findutils sed unzip \
+    bash ca-certificates curl git gzip tar xz-utils procps util-linux openssl coreutils findutils sed unzip python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL --connect-timeout 10 --max-time 120 \
       https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz -o /tmp/node.tar.xz \

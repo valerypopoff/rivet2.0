@@ -6,10 +6,46 @@ GitHub checks and release qualification still run independently.
 
 ## Run
 
+For release/deployment changes, use the required pre-push profile:
+
+```powershell
+$sourceSha = git rev-parse HEAD
+$baseSha = git rev-parse origin/main
+node scripts/ci/rehearse-source-contracts.mjs --sha $sourceSha --pre-push --base $baseSha
+```
+
+This requires the source/native checks, a fresh Linux build and production
+endpoint process pilot, its deterministic worker-scheduling regressions, and
+the real PostgreSQL/MinIO retained-data lifecycle. The data test covers old/new
+frontend assets, a legitimate settings revision, 751 recordings, normal cleanup
+and three successive owners. Required stages cannot be skipped or replaced by
+an empty successful command. The report includes the compared base, changed
+paths, declared stages, results and cleanup evidence.
+
+If the range changes UI/runtime dependencies or the browser runner, also pass
+an explicit applicable `--browser-shard 1/6` through `6/6`. The command rejects
+an omitted browser selection for those paths. Select all affected journeys in
+review; a single shard does not establish coverage of every UI change. Run the
+additional affected shards with the existing browser option when necessary.
+The base must be a full, available ancestor commit; no fetch, push or deployment
+is performed by the command.
+
+The process pilot runs in the pinned Linux tool image with newly created
+private PostgreSQL/MinIO services and no Docker socket or production credentials.
+Its independent 20-minute budget covers setup, fresh install, build and tests.
+The managed-data test runs in a fresh host checkout and uses the existing pinned
+Linux asset publisher/reader; its test limit remains three minutes. When a
+browser shard is selected, those host stages share its existing 35-minute limit.
+All owned resources must be removed and observed absent before success.
+
+The source-only command below remains useful for diagnosis. It does not satisfy
+the release pre-push profile by itself.
+
 Use plain Node on the host; no working Yarn installation or compiled workspace
 is required to start the command. The validated host is Windows with Git and
 Docker Desktop's local Linux engine. Allow Docker at least four CPUs and 16 GiB
-of memory. Node 22 or newer is required on the host; the test container uses
+of memory. The source-only profile accepts Node 22 or newer on the host;
+pre-push and browser profiles require Node 24. The test container uses
 the source job's pinned Node 24.22.1 on Ubuntu 26.04, Linux/amd64.
 
 ```powershell

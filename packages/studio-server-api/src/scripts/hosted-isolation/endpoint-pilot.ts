@@ -35,7 +35,25 @@ process.env.RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE = 'enforce';
 process.env.RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS = '1';
 process.env.RIVET_RECORDINGS_ENABLED = 'true';
 process.env.RIVET_KEY = 'isolation-pilot-not-a-secret';
-const suite = await createManagedWorkflowSuiteHarness();
+const fixturePath = process.argv
+  .find((value) => value.startsWith('--fixture-storage='))
+  ?.slice('--fixture-storage='.length);
+let fixtureStorage: Parameters<typeof createManagedWorkflowSuiteHarness>[0];
+if (fixturePath !== undefined) {
+  assert.equal(process.platform, 'linux', 'External pilot fixtures are confined to the local Linux runner');
+  assert.equal(fixturePath, '/fixture/storage.json');
+  const info = await fs.lstat(fixturePath);
+  assert.ok(info.isFile() && !info.isSymbolicLink() && info.size <= 8192);
+  const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
+  assert.equal(fixture.protocol, 1);
+  assert.match(fixture.owner, /^[a-f0-9-]{36}$/);
+  assert.equal(fixture.owner, process.env.RIVET_LOCAL_TRANSITION_OWNER, 'Local pilot fixture belongs to another owner');
+  fixtureStorage = fixture.storage;
+  assert.equal(fixtureStorage?.databaseConnectionString, 'postgres://postgres@pg:5432/rivet');
+  assert.equal(fixtureStorage?.objectStorageEndpoint, 'http://objectstore:9000');
+  assert.equal(fixtureStorage?.objectStorageBucket, 'rivet-fixture');
+}
+const suite = await createManagedWorkflowSuiteHarness(fixtureStorage);
 process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
 await suite.initialize();
 const storageMode = (await import('../../routes/workflows/storage-config.js')).getWorkflowStorageBackendMode();

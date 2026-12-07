@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { startHaWorkflowTraffic, startHaWebAppTraffic } from './ha-workflow-traffic.mjs';
+import { startHaWebAppTraffic } from './ha-workflow-traffic.mjs';
+import { startQualificationWorkflowTraffic } from './retained-workflow-traffic.mjs';
 import {
   ordinaryRuntimeReplicaBounds,
   qualificationProxyMinimum,
@@ -237,7 +238,7 @@ export async function runOrdinaryRuntimeUpgrade({
     if (trafficFailed()) stopSyntheticWork();
     return !syntheticWorkStopped;
   };
-  workflow = startHaWorkflowTraffic(
+  workflow = startQualificationWorkflowTraffic(
     gate,
     baseUrl,
     () => phase,

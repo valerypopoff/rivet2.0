@@ -48,16 +48,38 @@ export function startHaDeveloperTraffic(gate, baseUrl) {
 }
 
 function startTraffic(phase, request, intervalMs, onFailure) {
+  if (typeof intervalMs !== 'function' && (!Number.isFinite(intervalMs) || intervalMs < 0))
+    throw new TypeError('Invalid traffic observation interval');
   const report = { samples: 0, failures: [], failedRequests: [], slowestRequest: null };
   let running = true;
+  let wakePause;
+  const pause = (milliseconds) =>
+    new Promise((resolve) => {
+      let timer;
+      const done = () => {
+        clearTimeout(timer);
+        if (wakePause === done) wakePause = undefined;
+        resolve();
+      };
+      wakePause = done;
+      timer = setTimeout(done, milliseconds);
+      if (!running) done();
+    });
+  const stopAdmission = () => {
+    running = false;
+    wakePause?.();
+  };
   const completion = (async () => {
     while (running) {
       const requestId = randomUUID();
       const observation = { requestId, phase: phase(), startedAt: new Date().toISOString() };
       const start = performance.now();
+      let pauseMs = typeof intervalMs === 'number' ? intervalMs : 1000;
       try {
         await request(requestId);
         report.samples++;
+        pauseMs = typeof intervalMs === 'function' ? intervalMs() : intervalMs;
+        if (!Number.isFinite(pauseMs) || pauseMs < 0) throw Error('Invalid traffic observation interval');
       } catch (error) {
         // Do not retain bodies, authorization, URLs, stacks or nested causes.
         observation.error = {
@@ -87,16 +109,14 @@ function startTraffic(phase, request, intervalMs, onFailure) {
         if (!report.slowestRequest || observation.elapsedMs > report.slowestRequest.elapsedMs)
           report.slowestRequest = observation;
       }
-      if (running) await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      if (running) await pause(pauseMs);
     }
   })();
   return {
     report,
-    stopAdmission() {
-      running = false;
-    },
+    stopAdmission,
     async stop() {
-      running = false;
+      stopAdmission();
       await completion;
       return report;
     },

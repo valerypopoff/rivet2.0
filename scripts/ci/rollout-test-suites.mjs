@@ -3,6 +3,7 @@
 export const rolloutSourceTests = [
   'scripts/ci/rehearse-source-contracts.test.mjs',
   'scripts/ci/rehearse-browser-contracts.test.mjs',
+  'scripts/ci/rehearse-release-contracts.test.mjs',
   'deploy/studio-server/scripts/ha-scheduling-fixture.test.mjs',
   'deploy/studio-server/scripts/ci-retained-focused.test.mjs',
   'deploy/studio-server/scripts/ci-retained-evidence.test.mjs',
@@ -11,6 +12,7 @@ export const rolloutSourceTests = [
   'scripts/ci/browser-runtime.test.mjs',
   'deploy/studio-server/scripts/ha-browser-actions.test.mjs',
   'deploy/studio-server/scripts/ci-retained-lifecycle.test.mjs',
+  'deploy/studio-server/scripts/retained-workflow-traffic.test.mjs',
   'deploy/studio-server/scripts/ci-actor-lifecycle.test.mjs',
   'deploy/studio-server/scripts/retained-staging-maintenance.test.mjs',
   'deploy/studio-server/scripts/staging-data-provenance.test.mjs',

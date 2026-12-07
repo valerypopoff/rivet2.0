@@ -29,7 +29,7 @@ import {
   createRecordingProjectSnapshotKey,
 } from '../routes/workflows/managed/blob-store.js';
 import { prepareManagedTextArtifact } from '../routes/workflows/managed/artifact-descriptor.js';
-import { startManagedHistoryStorage } from './helpers/managed-history-storage.js';
+import { startManagedHistoryStorage, managedHistoryDockerLabels } from './helpers/managed-history-storage.js';
 import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
 import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 
@@ -86,7 +86,14 @@ let networkCreated = false;
 const fixtureCleanup: Array<() => unknown> = [];
 try {
   storage = await startManagedHistoryStorage();
-  docker('network', 'create', '--label', `rivet.provenance.operation=${token}`, network);
+  docker(
+    'network',
+    'create',
+    '--label',
+    `rivet.provenance.operation=${token}`,
+    ...managedHistoryDockerLabels(),
+    network,
+  );
   networkCreated = true;
   assert.equal(storage.containerIds.length, 2);
   for (const [index, alias] of ['release-gate-postgres', 'release-gate-minio'].entries())
@@ -193,6 +200,7 @@ try {
         readerName,
         '--label',
         `rivet.provenance.operation=${token}`,
+        ...managedHistoryDockerLabels(),
         '--network',
         mode === 'inspect' ? 'none' : network,
         '--mount',
@@ -258,6 +266,7 @@ try {
         readerName,
         '--label',
         `rivet.provenance.operation=${token}`,
+        ...managedHistoryDockerLabels(),
         '--network',
         network,
         '--mount',
@@ -684,11 +693,13 @@ try {
   );
   console.log(
     JSON.stringify({
+      contract: 'retained-data-provenance-v1',
       outcome: 'passed',
       actionId,
       recordingId: handle.id,
       volumeRuns,
       inventoryBytes,
+      ownersVerified: 3,
       historyTables: Object.keys(after.tables).filter((table) => after.tables[table].length > 0),
     }),
   );

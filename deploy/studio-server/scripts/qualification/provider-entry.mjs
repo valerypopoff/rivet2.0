@@ -21,7 +21,8 @@ import { runOrdinaryRuntimeUpgrade, waitForOrdinaryRuntime } from '../lib/runtim
 import { HaReleaseProbes } from '../lib/ha-release-probes.mjs';
 import { assertReleaseManifestMatchesCurrentChart } from '../lib/studio-server-release-manifest.mjs';
 import { qualificationHash } from '../lib/runtime-qualification-execution.mjs';
-import { startHaWorkflowTraffic, startHaWebAppTraffic } from '../lib/ha-workflow-traffic.mjs';
+import { startHaWebAppTraffic } from '../lib/ha-workflow-traffic.mjs';
+import { startQualificationWorkflowTraffic } from '../lib/retained-workflow-traffic.mjs';
 import { waitForManagedGateCommands } from '../kubernetes-managed-release-gate.mjs';
 import { withManagedGateSignal } from '../lib/managed-gate-command.mjs';
 import { adoptProviderOverlap, startProviderOverlapProbe } from './provider-overlap.mjs';
@@ -240,7 +241,7 @@ export async function executeProviderPhase({
       gate.currentManifest = operation.candidate;
       const startedAt = new Date().toISOString();
       let subphase = 'autoscaling-preparation';
-      const workflow = startHaWorkflowTraffic(gate, gate.config.baseUrl, () => subphase);
+      const workflow = startQualificationWorkflowTraffic(gate, gate.config.baseUrl, () => subphase);
       const web = startHaWebAppTraffic(gate, gate.config.baseUrl, () => subphase);
       let phaseError;
       try {

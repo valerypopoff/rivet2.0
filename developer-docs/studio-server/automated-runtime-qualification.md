@@ -1,5 +1,20 @@
 # Automated release qualification
 
+Release-sensitive changes use the [clean local pre-push profile](clean-local-source-checks.md)
+before delivery. It includes real retained-data and Linux process transitions;
+source/native checks alone do not cover those boundaries. UI-affecting changes
+also require an explicitly selected browser shard.
+
+Retained hosted upgrade/autoscaling phases reserve at most 300 periodic workflow
+executions each (600 across the two non-overlapping phases). Their first 100
+requests retain the short cadence needed for a fast minimum-sample check; later
+requests are distributed through the operation's approved deadline. Continuous
+web observations and the separate in-flight response/recording probes remain
+unchanged. Stopping admission wakes a scheduled pause and waits for the original
+accepted request; it does not abort or replay that request. Legacy non-retained
+and sizing probes keep their existing behavior. The fixed inventory and history
+byte limits remain safety checks, not values raised to fit a test.
+
 For current priorities and evidence, follow the
 [six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair).
 Dated diagnostic results below are historical; the contracts remain required,
