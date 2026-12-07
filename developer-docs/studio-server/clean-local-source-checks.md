@@ -19,7 +19,13 @@ endpoint process pilot, its deterministic worker-scheduling regressions, and
 the real PostgreSQL/MinIO retained-data lifecycle. The data test covers old/new
 frontend assets, a legitimate settings revision, 751 recordings, normal cleanup
 and three successive owners. Required stages cannot be skipped or replaced by
-an empty successful command. The report includes the compared base, changed
+an empty successful command. That same required real-store stage checks that
+the actual backend cannot finish its drain while an S3 write is held, and that
+read-only inspection or an explicit later pass cannot restart its maintenance.
+The result must contain `writerSettlementVerified: true`; a missing flag fails
+admission. The focused development entry is
+`yarn workspace @valerypopoff/rivet-studio-server-api exec tsx src/tests/writer-settlement.integration.ts`.
+The report includes the compared base, changed
 paths, declared stages, results and cleanup evidence.
 
 If the range changes UI/runtime dependencies or the browser runner, also pass
@@ -35,6 +41,11 @@ is performed by the command.
 The process pilot runs in the pinned Linux tool image with newly created
 private PostgreSQL/MinIO services and no Docker socket or production credentials.
 Its independent 20-minute budget covers setup, fresh install, build and tests.
+It also starts the actual compiled API and checks its authenticated retirement
+status, then observes a due deletion for a full maintenance interval to prove
+that background work stays stopped. The process must exit cleanly on Linux.
+This has a required result of its own and runs in API shard 1/4 in GitHub too;
+mock retirement callbacks or a backend-only test cannot replace it.
 The managed-data test runs in a fresh host checkout and uses the existing pinned
 Linux asset publisher/reader; its test limit remains three minutes. When a
 browser shard is selected, those host stages share its existing 35-minute limit.

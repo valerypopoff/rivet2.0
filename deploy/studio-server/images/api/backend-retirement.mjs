@@ -16,7 +16,16 @@ export function createBackendRetirement({
   let operationId = null;
   let completion;
   let routingWithdrawn = false;
-  const snapshot = () => ({ protocol: 1, withdrawalProtocol: 1, incarnation, operationId, state, routingWithdrawn });
+  let writerSettlementProtocol;
+  const snapshot = () => ({
+    protocol: 1,
+    withdrawalProtocol: 1,
+    incarnation,
+    operationId,
+    state,
+    routingWithdrawn,
+    ...(writerSettlementProtocol === 1 ? { writerSettlementProtocol } : {}),
+  });
   function validate(status, expectedOperation) {
     if (
       !status ||
@@ -33,7 +42,7 @@ export function createBackendRetirement({
     await participant.begin(operationId, incarnation);
     while (true) {
       const status = validate(await participant.status(), operationId);
-      if (status.state === 'drained') return;
+      if (status.state === 'drained') return status;
       if (status.state !== 'draining') throw new Error('Retirement fence is unconfirmed.');
       await wait();
     }
@@ -41,9 +50,12 @@ export function createBackendRetirement({
   const drain = async () => {
     state = 'draining';
     await drainParticipant(executor);
-    await drainParticipant(api);
+    const apiStatus = await drainParticipant(api);
     await beforeDrained(operationId);
     if (!available()) throw new Error('Participant ownership was lost during retirement.');
+    // Old participants remain usable for old retirement callers. They cannot
+    // acquire the stronger recovery guarantee merely by reporting "drained".
+    writerSettlementProtocol = apiStatus.writerSettlementProtocol === 1 ? 1 : undefined;
     state = 'drained';
   };
   const start = (id, expectedIncarnation, withdrawOnly) => {

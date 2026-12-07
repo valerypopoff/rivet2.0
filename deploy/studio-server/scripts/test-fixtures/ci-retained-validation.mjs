@@ -79,7 +79,18 @@ export function ciValidationFixture(publication, candidate) {
         postSaveRun: { requestId: 'next-run', acceptedAt: 4, sentRuns: 1, completedAt: 5 },
       },
       runtime: { node: 'v24.22.1', playwright: '1.62.1', chromium: '1.2.3.4' },
-      recovery: { outcome: 'passed', namespaceUid: 'unit-namespace', deleteRequests: 1, physicalAbsenceVerified: true },
+      recovery: {
+        outcome: 'passed',
+        namespaceUid: 'unit-namespace',
+        deleteRequests: 1,
+        physicalAbsenceVerified: true,
+        writerSettlement: {
+          protocol: 1,
+          namespaceUid: 'unit-namespace',
+          snapshotHash: 'a'.repeat(64),
+          owners: [{ uid: 'unit-pod', incarnation: 'unit-incarnation', operationId: 'unit-operation' }],
+        },
+      },
       handoff: { responseEnded: true, recordingId: 'unit-recording', responseBytes: 17000 },
       idle: { retainedApplication: { phase: 'idle', namespaceUid: 'unit-namespace' } },
       reuse: { namespaceUid: 'unit-namespace', previousReceiptVerified: true },
@@ -107,7 +118,7 @@ export function focusedBrowserFixture() {
   };
   const publication = {
     protocol: 1,
-    validationContract: 'retained-lifecycle-v1',
+    validationContract: 'retained-lifecycle-v2',
     sourceSha: env.GITHUB_SHA,
     runId: '456',
     runAttempt: 1,

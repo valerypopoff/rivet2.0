@@ -677,6 +677,39 @@ draining, other HTTP errors and accepted requests are never replayed. Admission
 must still succeed on each exact original owner, and its correlated successful
 recording must survive retirement. Public request failures remain fatal.
 
+### Storage settlement during retirement
+
+The existing private retirement status now carries the additive
+`writerSettlementProtocol: 1` capability for the repaired API storage owner.
+Only `state: drained` together with that capability establishes the stronger
+guarantee: accepted work finished, reference/maintenance writers stopped,
+in-flight writes joined and evidence heartbeats stopped, while inspection
+can still read the stores. The supervisor publishes the capability only after
+the API, executor and any housekeeping handover have completed. Protocol-1
+callers remain compatible; absence of the capability cannot authorize a
+frozen-data recovery proof. No new HTTP endpoint or authentication rule exists.
+
+The storage owner uses the same drain for planned retirement and final
+disposal. A timeout never turns an incomplete drain into success or interrupts
+an accepted workflow. Maintenance can leave owned retry/outbox entries pending;
+their presence is distinct from a writer still executing.
+
+The checked ownership chain is:
+
+| Writer or owner | Barrier used before the frozen inventory |
+| --- | --- |
+| HTTP admission, accepted requests, schedules, runtime-library and bundle jobs | `server.ts` fences admission and joins the existing accepted-work owners before storage drainage. |
+| Managed coordinator and reference recovery | `ManagedWorkflowBackend.drain()` waits for initialization, then stops and joins both producers. |
+| Retention tasks and object-deletion outbox | That same drain disposes the maintenance owner, cancelling its next timer and joining its active pass. An owned pending retry may remain. |
+| Evidence heartbeats, queued evidence, recordings and outcomes | Backend drain stops heartbeat work; the existing storage composition flushes evidence, recordings and outcomes before returning. |
+| Separate housekeeping in `singleton-overlap` | The existing supervisor `beforeDrained` releases the housekeeping child and lock before publishing the aggregate result. Split control/execution uses each API's storage drain. |
+| Autoscaler and migration/test Jobs | Shared `drainStagingResources` stops the owned autoscaler and observes terminal Jobs and their Pods before retirement. |
+
+The data reader uses direct database/object-store inspection, not an HTTP read
+that could initialize or backfill data. It retains the existing exclusions for
+system observations. Owner membership and incarnations must still match on both
+sides of the capture; matching data samples alone do not prove writer settlement.
+
 Focused execution-withdrawal timing uses the authenticated `--withdraw-only`
 response from the exact journaled Pod, retirement operation and process incarnation.
 The receipt requires the withdrawal protocol and a confirmed withdrawing/draining

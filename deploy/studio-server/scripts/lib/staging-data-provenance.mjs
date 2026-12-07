@@ -234,6 +234,7 @@ const transientTables = new Set([
   'managed_reconciliation_state',
   'runtime_library_replica_status',
 ]);
+export const isStagingObservationTable = (table) => transientTables.has(table);
 const workflowTables = new Set([
   'workflows',
   'workflow_revisions',
@@ -346,7 +347,7 @@ function proveStagingDataProvenance(snapshot, record, baseline, configurationBas
           };
           throw error;
         }
-      } else if (!transientTables.has(table)) throw Error(`Unowned nonempty staging table: ${table}`);
+      } else if (!isStagingObservationTable(table)) throw Error(`Unowned nonempty staging table: ${table}`);
       assert.ok(Array.isArray(row.objects) && row.objects.every((k) => typeof k === 'string' && k));
       if (!allowsObjectReferences) assert.equal(row.objects.length, 0, `Unexpected object reference in ${table}`);
       for (const key of row.objects) {

@@ -378,6 +378,45 @@ export async function drainRetainedReset(state, cloud, wait, readInventory) {
   return drainStagingResources(state, cloud, wait, readInventory);
 }
 
+/** Read-only proof of the exact owners already retired by the shared drain. */
+export async function verifyRetainedResetWriters(state) {
+  const { record } = await state.read();
+  const namespace = await state.namespace();
+  assert.equal(namespace?.metadata.uid, record.namespaceUid);
+  assert.ok(!namespace.metadata.deletionTimestamp);
+  const ns = nsPath(record.namespace);
+  const list = await state.api.json('GET', `${ns}/pods`);
+  assert.ok(Array.isArray(list?.items) && !list.metadata?.continue);
+  const pods = list.items.filter((pod) =>
+    ['backend', 'execution'].includes(pod.metadata.labels?.['app.kubernetes.io/component']),
+  );
+  assert.ok(pods.length > 0 && pods.length <= 64);
+  assert.deepEqual(
+    pods.map((pod) => pod.metadata.uid).sort(),
+    Object.keys(record.retirements ?? {}).sort(),
+    'Storage writer membership changed after retirement',
+  );
+  const owners = [];
+  for (const pod of pods) {
+    assert.ok(!pod.metadata.deletionTimestamp);
+    const expected = record.retirements[pod.metadata.uid];
+    assert.equal(pod.metadata.name, expected.name);
+    const container = pod.metadata.labels['app.kubernetes.io/component'] === 'backend' ? 'backend' : 'api';
+    const status = JSON.parse(
+      await state.api.exec(`${ns}/pods/${pod.metadata.name}/exec`, ['node', '/opt/rivet/retire-backend.mjs'], {
+        container,
+      }),
+    );
+    assert.equal(status.protocol, 1);
+    assert.equal(status.state, 'drained');
+    assert.equal(status.writerSettlementProtocol, 1, 'Storage writer settlement is unsupported by this server');
+    assert.equal(status.incarnation, expected.incarnation, 'Storage writer incarnation changed');
+    assert.equal(status.operationId, expected.operationId);
+    owners.push({ uid: pod.metadata.uid, incarnation: status.incarnation, operationId: status.operationId });
+  }
+  return { protocol: 1, namespaceUid: record.namespaceUid, owners: owners.sort((a, b) => a.uid.localeCompare(b.uid)) };
+}
+
 async function drainStagingResources(state, cloud, wait, readInventory) {
   const { record } = await state.read();
   // Disable the public test route before draining, without altering the shared

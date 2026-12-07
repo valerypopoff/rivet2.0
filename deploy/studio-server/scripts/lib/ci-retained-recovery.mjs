@@ -5,6 +5,7 @@ import { inspectRetainedReset, executeRetainedReset, RETAINED_RESET } from './re
 import { maintenanceJournal } from '../maintain-retained-staging.mjs';
 import { waitForRetainedAcceptedWork } from './retained-staging-cleanup.mjs';
 import { managedGateSignal, withManagedGateSignal } from './managed-gate-command.mjs';
+import { drainRetainedReset, verifyRetainedResetWriters } from './reusable-staging-cleanup.mjs';
 
 const paths = {
   Pod: ['/api/v1', 'pods'],
@@ -19,6 +20,74 @@ const paths = {
   Role: ['/apis/rbac.authorization.k8s.io/v1', 'roles'],
   RoleBinding: ['/apis/rbac.authorization.k8s.io/v1', 'rolebindings'],
 };
+
+// CI owns this disposable installation and explicitly authorizes preparation.
+// Real maintenance keeps its separate approval and immutable deletion plan.
+async function prepareCiRetainedWriters(original, assertOriginal, readResources, cloud, wait) {
+  assert.equal(original.settings.projectId, 'kind-only');
+  await assertOriginal();
+  const { record } = await original.read();
+  const resources = await readResources();
+  await original.change((r) => {
+    assert.equal(r.writerPreparation, undefined, 'Writer preparation must not be replayed');
+    r.writerPreparation = {
+      maintenanceKind: RETAINED_RESET,
+      phase: 'settling',
+      closed: true,
+      namespace: record.namespace,
+      namespaceUid: record.namespaceUid,
+      release: record.release,
+      processes: [],
+      workers: [],
+      inventory: resources,
+      approval: { kind: 'owned-kind-fixture-preparation', operationId: original.operation.operationId },
+    };
+  });
+  const state = {
+    ...original,
+    operation: original.operation,
+    settings: original.settings,
+    namespace: () => original.namespace(),
+    read: async () => ({ record: (await original.read()).record.writerPreparation }),
+    change: async (fn) => {
+      await assertOriginal();
+      return original.change((r) => fn(r.writerPreparation));
+    },
+    api: {
+      ...original.api,
+      json: async (method, resource, ...args) => {
+        if (method !== 'GET') {
+          await assertOriginal();
+          assert.notEqual(
+            resource,
+            `/api/v1/namespaces/${record.namespace}`,
+            'Preparation cannot delete its namespace',
+          );
+        }
+        return original.api.json(method, resource, ...args);
+      },
+      exec: async (...args) => {
+        await assertOriginal();
+        return original.api.exec(...args);
+      },
+    },
+  };
+  const inventory = async (_state, _cloud, { settlement } = {}) => {
+    if (settlement) {
+      assert.ok(settlement.length && settlement.every((owner) => owner.state === 'drained'));
+      await state.change((r) => {
+        r.phase = 'settled';
+        r.settlement = settlement;
+      });
+    } else {
+      const known = new Map(resources.map((resource) => [resource.id, resource]));
+      for (const current of await readResources()) assert.deepEqual(current, known.get(current.id));
+    }
+    return resources;
+  };
+  await drainRetainedReset(state, cloud, wait, inventory);
+  return { state, proof: await verifyRetainedResetWriters(state) };
+}
 
 /** Real API/storage coverage of the existing maintenance engine, confined to
  * the owned disposable Kind installation. The local-path volume and ConfigMap
@@ -41,17 +110,11 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
   await gate.exercisePersistence(gate.config.baseUrl);
   step('settle-fixtures');
   await waitForRetainedAcceptedWork(state, wait);
-  step('read-baseline');
-  const baseline = await readStagingDataProvenance(state);
   step('quarantine');
   await state.change((r) => {
     r.closed = true;
     r.acceptedWorkSettled = true;
     r.cleanupVerified = true;
-    r.dataProvenance = {
-      baseline: { sha256: provenanceBytesHash(baseline) },
-      settled: { sha256: provenanceBytesHash(baseline) },
-    };
   });
   const quarantine = await state.application.finish({
     healthy: false,
@@ -73,7 +136,7 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
     data: { operationId: state.operation.operationId },
   });
   const lockPath = `${locks}/${lock.metadata.name}`;
-  let journal;
+  let journal, plan;
   const assertOriginal = async () => {
     await gate.assertClusterContext();
     const { object, record } = await state.read();
@@ -153,28 +216,6 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
     lockGeneration: lock.metadata.resourceVersion,
     originalTerminalHash: qualificationHash({ outcome: 'injected-ci-failure', operation: state.operation.operationId }),
   };
-  const options = {
-    original: state,
-    settings: state.settings,
-    inspection,
-    baseline,
-    settled: baseline,
-    readData: () => readStagingDataProvenance(state),
-    readResources,
-    assertOriginal,
-  };
-  step('inspect-reset');
-  const plan = await inspectRetainedReset(options);
-  step('create-journal');
-  journal = await maintenanceJournal(state.api, state.settings.controlNamespace, plan, { create: true });
-  const approval = {
-    kind: RETAINED_RESET,
-    scope: plan.scope,
-    provenance: plan.provenance,
-    approved: true,
-    startsAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + 5 * 60000).toISOString(),
-  }; // Synthetic authorization for this CI-owned Kind fixture only.
   const cloud = {
     get: () => assert.fail('A Kind proof must not query GCP resources'),
     release: async (generation) => {
@@ -209,7 +250,8 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
       [
         'journal',
         async () => {
-          const { record } = await journal.read();
+          const record = journal ? (await journal.read()).record : (await state.read()).record.writerPreparation;
+          assert.ok(record);
           return {
             phase: record.phase,
             namespaceDeleteIssued: record.namespaceDeleteIssued === true,
@@ -252,6 +294,45 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
     },
   };
   try {
+    step('prepare-writers');
+    const writers = await prepareCiRetainedWriters(state, assertOriginal, readResources, cloud, wait);
+    step('read-baseline');
+    const baseline = await readStagingDataProvenance(state);
+    assert.deepEqual(
+      await verifyRetainedResetWriters(writers.state),
+      writers.proof,
+      'Writer ownership changed while capturing the frozen inventory',
+    );
+    await state.change((r) => {
+      assert.equal(r.dataProvenance, undefined, 'Recovery evidence must not be replaced');
+      r.dataProvenance = {
+        baseline: { sha256: provenanceBytesHash(baseline) },
+        settled: { sha256: provenanceBytesHash(baseline) },
+      };
+      r.writerPreparation.snapshotHash = provenanceBytesHash(baseline);
+    });
+    const options = {
+      original: state,
+      settings: state.settings,
+      inspection,
+      baseline,
+      settled: baseline,
+      readData: () => readStagingDataProvenance(state),
+      readResources,
+      assertOriginal,
+    };
+    step('inspect-reset');
+    plan = await inspectRetainedReset(options);
+    step('create-journal');
+    journal = await maintenanceJournal(state.api, state.settings.controlNamespace, plan, { create: true });
+    const approval = {
+      kind: RETAINED_RESET,
+      scope: plan.scope,
+      provenance: plan.provenance,
+      approved: true,
+      startsAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 5 * 60000).toISOString(),
+    };
     const execute = () => executeRetainedReset({ ...options, plan, approval, journal, cloud, wait });
     step('inject-lost-delete');
     let injected = false;
@@ -288,8 +369,15 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
     await cloud.assertReleased();
     outcome = 'passed';
     delete gate.retainedRecoveryStep;
-    return { outcome: 'passed', namespaceUid: plan.scope.namespaceUid, deleteRequests, physicalAbsenceVerified: true };
+    return {
+      outcome: 'passed',
+      namespaceUid: plan.scope.namespaceUid,
+      deleteRequests,
+      physicalAbsenceVerified: true,
+      writerSettlement: { ...writers.proof, snapshotHash: provenanceBytesHash(baseline) },
+    };
   } catch (error) {
+    if (outcome === 'pending') outcome = 'rejected-before-delete';
     await observe().catch(() => {});
     throw error;
   } finally {

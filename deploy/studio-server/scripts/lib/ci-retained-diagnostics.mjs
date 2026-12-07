@@ -1,6 +1,7 @@
 import { HA_BROWSER_STEPS } from './ha-browser-actions.mjs';
 import { fileURLToPath } from 'node:url';
 import { stagingOwnershipDiagnostic } from './staging-object-ownership.mjs';
+import { resetDataDifference } from './retained-staging-maintenance.mjs';
 const checkoutRoot = fileURLToPath(new URL('../../../../', import.meta.url)).replaceAll('\\', '/');
 // Public CI evidence contains state and reason codes only. Kubernetes messages,
 // command arguments, log bodies and environment values can contain credentials.
@@ -120,6 +121,7 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
     throw Error('Incomplete diagnostic events');
   const result = {
     ...(stagingOwnershipDiagnostic(error) ? { ownership: stagingOwnershipDiagnostic(error) } : {}),
+    ...(resetDataDifference(error) ? { dataDifference: resetDataDifference(error) } : {}),
     ...(recoveryStep ? { recoveryStep: token(recoveryStep) } : {}),
     ...(recoveryObservation
       ? {

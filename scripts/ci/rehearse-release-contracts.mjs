@@ -99,6 +99,7 @@ export function assertManagedDataReport(log) {
   const report = reports[0];
   assert.equal(report.outcome, 'passed');
   assert.equal(report.ownersVerified, 3);
+  assert.equal(report.writerSettlementVerified, true, 'Real storage writer settlement was not verified');
   assert.ok(
     Number.isSafeInteger(report.volumeRuns) && report.volumeRuns >= 751 && report.volumeRuns <= 1000,
     'Maximum recording volume was not exercised',
@@ -133,6 +134,7 @@ export function assertPrePushResult(state) {
   assert.equal(state.process?.cleanup?.confirmed, true);
   assert.equal(state.managedData?.outcome, 'passed', 'Managed lifecycle gate is incomplete');
   assert.equal(state.managedData?.ownersVerified, 3);
+  assert.equal(state.managedData?.writerSettlementVerified, true);
   const host = state.browser ?? state.managedDataHost;
   assert.equal(host?.haBrowserDependencies?.coldCoreAbsent, true, 'Missing cold HA browser dependency control');
   assert.equal(host?.haBrowserDependencies?.prepared, true, 'HA browser dependencies were not prepared');
@@ -141,6 +143,7 @@ export function assertPrePushResult(state) {
     'Worker coverage is incomplete',
   );
   assertProcessReport(state.process.result.pilot);
+  assertWriterProcessReport(state.process.result.writerSettlement);
   if (state.prePush?.required.includes('browser')) {
     assert.equal(state.browser?.outcome, 'passed', 'Required browser gate is incomplete');
     assert.ok(state.browser?.tests?.passed > 0 && state.browser.tests.skipped === 0);
@@ -155,6 +158,17 @@ export function assertWorkerTests(log) {
   assert.match(log, /replacement retry keeps its wake-up/);
   assert.match(log, /due replacement blocked by startup capacity/);
   return { passed: count('pass'), skipped: 0 };
+}
+
+export function assertWriterProcessReport(report) {
+  assert.equal(report?.contract, 'api-writer-settlement-v1', 'Missing compiled API writer-settlement result');
+  assert.equal(report.outcome, 'passed');
+  assert.equal(report.platform, 'linux');
+  assert.equal(report.runtime, 'v24.22.1');
+  assert.equal(report.writerSettlementProtocol, 1);
+  assert.equal(report.observationMs, 16000);
+  assert.equal(report.processExitConfirmed, true);
+  return report;
 }
 
 export function assertProcessReport(report) {
@@ -536,6 +550,23 @@ export async function runProcessInside() {
               'pilot.log',
             );
             state.pilot = assertProcessReport(readJsonArtifact('/result/pilot.json'));
+          },
+        },
+        {
+          name: 'storage-writer-process',
+          cap: 120000,
+          run: async (time) => {
+            await yarn(
+              [
+                'node',
+                'packages/studio-server-api/dist/studio-server-api/src/tests/writer-settlement-process.integration.js',
+                '--fixture-storage=/fixture/storage.json',
+                '--report=/result/writer-settlement.json',
+              ],
+              time,
+              'writer-settlement.log',
+            );
+            state.writerSettlement = assertWriterProcessReport(readJsonArtifact('/result/writer-settlement.json'));
           },
         },
         {

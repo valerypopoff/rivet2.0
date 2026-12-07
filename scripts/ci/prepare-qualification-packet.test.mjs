@@ -190,7 +190,7 @@ test('fresh release packet binds compatible separate main runs, artifacts, prede
       '34/qualification-image-publication-34-1/publication.json',
       {
         protocol: 1,
-        validationContract: 'retained-lifecycle-v1',
+        validationContract: 'retained-lifecycle-v2',
         sourceSha,
         runId: '34',
         runAttempt: 1,
@@ -344,7 +344,7 @@ test('fresh release packet binds compatible separate main runs, artifacts, prede
   git('checkout', '--detach', applicationSha);
   const embeddedPublication = {
     protocol: 1,
-    validationContract: 'retained-lifecycle-v1',
+    validationContract: 'retained-lifecycle-v2',
     sourceSha: applicationSha,
     runId: '12',
     runAttempt: 2,

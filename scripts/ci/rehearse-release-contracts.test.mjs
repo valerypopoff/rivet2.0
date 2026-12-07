@@ -10,6 +10,7 @@ import {
   readPrePushSelection,
   assertManagedDataReport,
   assertProcessReport,
+  assertWriterProcessReport,
   assertWorkerTests,
   assertPrePushResult,
   cleanupTransitionFixtures,
@@ -34,12 +35,34 @@ const data = {
   contract: 'retained-data-provenance-v1',
   outcome: 'passed',
   ownersVerified: 3,
+  writerSettlementVerified: true,
   volumeRuns: 751,
   inventoryBytes: 1212834,
   actionId: 'action',
   recordingId: 'recording',
   historyTables: ['workflow_recordings'],
 };
+const writerSettlement = {
+  contract: 'api-writer-settlement-v1',
+  outcome: 'passed',
+  platform: 'linux',
+  runtime: 'v24.22.1',
+  writerSettlementProtocol: 1,
+  observationMs: 16000,
+  processExitConfirmed: true,
+};
+
+test('writer process evidence requires the compiled Linux runtime and confirmed settlement and exit', () => {
+  assert.equal(assertWriterProcessReport(writerSettlement), writerSettlement);
+  for (const change of [
+    { platform: 'win32' },
+    { writerSettlementProtocol: undefined },
+    { observationMs: 0 },
+    { outcome: 'skipped' },
+    { processExitConfirmed: false },
+  ])
+    assert.throws(() => assertWriterProcessReport({ ...writerSettlement, ...change }));
+});
 
 test('pre-push requires an explicit source range and a browser selection for UI or runner changes', () => {
   const selected = assertPrePushSelection({
@@ -99,6 +122,7 @@ test('managed result requires the executed maximum-volume three-owner lifecycle'
   for (const change of [
     { outcome: 'skipped' },
     { ownersVerified: 1 },
+    { writerSettlementVerified: false },
     { volumeRuns: 1 },
     { inventoryBytes: 2097153 },
     { actionId: '' },
@@ -136,7 +160,7 @@ test('an aggregate pre-push pass requires every declared stage and explicit brow
     process: {
       outcome: 'passed',
       cleanup: { confirmed: true },
-      result: { workerTests: { passed: 2, skipped: 0 }, pilot },
+      result: { workerTests: { passed: 2, skipped: 0 }, pilot, writerSettlement },
     },
     managedData: data,
     browser: {

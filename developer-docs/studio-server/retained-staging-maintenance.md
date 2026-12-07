@@ -112,3 +112,17 @@ namespace deletion and independent local-volume absence. Its ConfigMap lock
 and local-path volumes are explicit substitutes, not proof of Cloud Storage
 lock or GKE CSI cleanup. The published and unpublished proof validators both
 require that recovery result before accepting the scenario.
+
+The compact CI fixture now performs explicitly authorized writer preparation
+before capturing its reset baseline or creating a deletion approval. It uses
+the same drain as maintenance, records the exact owner incarnations, and
+verifies them before and after the frozen inventory. The real reset repeats
+that read-only owner verification around its final data check. Unsupported
+older retirement results, changed owners and data drift stop deletion; no
+existing plan digest, approval or historical snapshot is rewritten.
+
+New compact evidence uses `retained-lifecycle-v2` and requires the writer
+settlement proof. The public mismatch diagnostic is limited to table names,
+counts and hashes; it never contains row values or object keys. This is a
+stronger validation contract for new releases, not retroactive qualification
+of a failed or older build.

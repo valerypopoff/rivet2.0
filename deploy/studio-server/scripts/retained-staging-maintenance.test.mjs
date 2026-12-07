@@ -6,11 +6,13 @@ import {
   executeRetainedReset,
   RETAINED_RESET,
   verifyResetData,
+  resetDataDifference,
   assertResetApproval,
   maintenanceFetch,
 } from './lib/retained-staging-maintenance.mjs';
 import { provenanceBytesHash, assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
 import { maintenanceJournal } from './maintain-retained-staging.mjs';
+import { ciRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 
 test('the real maintenance journal carries the inspected release name through creation and guarded changes', async () => {
   const f = await planned();
@@ -157,6 +159,8 @@ function fixture() {
       state.retirementId = args[2];
     }
     return JSON.stringify({
+      protocol: 1,
+      writerSettlementProtocol: 1,
       state: state.retired ? 'drained' : 'serving',
       incarnation: 'one',
       ...(state.retired ? { operationId: state.retirementId } : {}),
@@ -307,6 +311,60 @@ test('reset rejects changed global configuration against its original baseline',
   assert.throws(() => verifyResetData(f.record, f.snapshot, f.snapshot, current));
 });
 
+test('reset differences identify changed inventory without publishing its contents', () => {
+  const f = fixture();
+  const current = structuredClone(f.snapshot);
+  current.tables.workflows[0].hash = 'f'.repeat(64);
+  current.objects[0].etag = 'private-new-object-etag';
+  let error;
+  assert.throws(
+    () => verifyResetData(f.record, f.snapshot, f.snapshot, current),
+    (cause) => {
+      error = cause;
+      return cause instanceof assert.AssertionError;
+    },
+  );
+  const difference = resetDataDifference(error);
+  assert.equal(difference.reason, 'changed-since-settlement');
+  assert.equal(difference.tableCount, 1);
+  assert.equal(difference.tables[0].table, 'workflows');
+  assert.equal(difference.tables[0].added, 1);
+  assert.equal(difference.tables[0].removed, 1);
+  assert.equal(difference.objects.changed, 1);
+  assert.equal(difference.truncated, false);
+  const diagnostic = ciRetainedDiagnostic(error, { items: [] }, { items: [] });
+  assert.deepEqual(diagnostic.dataDifference, difference);
+  assert.doesNotMatch(JSON.stringify(diagnostic), /project\.json|private-new-object-etag|workflow_id/);
+  assert.equal(error.actual, undefined, 'The safety error must not retain a raw inventory');
+  const unrelated = Object.assign(Error('private'), { dataDifference: difference });
+  assert.equal(ciRetainedDiagnostic(unrelated, { items: [] }, { items: [] }).dataDifference, undefined);
+});
+
+test('reset diagnostics bound changed tables and redact malformed table names', () => {
+  const f = fixture();
+  const current = structuredClone(f.snapshot);
+  for (let i = 0; i < 12; i++) current.tables[`extra_${i}`] = [];
+  current.tables['0/private/path'] = [];
+  let error;
+  assert.throws(
+    () => verifyResetData(f.record, f.snapshot, f.snapshot, current),
+    (cause) => {
+      error = cause;
+      return true;
+    },
+  );
+  const difference = resetDataDifference(error);
+  assert.equal(difference.tableCount, 13);
+  assert.equal(difference.tables.length, 8);
+  assert.equal(difference.tables[0].table, null);
+  assert.equal(difference.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(difference)) < 8192);
+  assert.doesNotMatch(JSON.stringify(difference), /private\/path/);
+  const equivalent = structuredClone(f.snapshot);
+  equivalent.tables.workflows[0] = { objects: ['project.json'], workflow_id: 'project', hash: 'a'.repeat(64) };
+  verifyResetData(f.record, f.snapshot, f.snapshot, equivalent);
+});
+
 test('reset drains, persists a deletion intent, verifies physical absence and releases the original lock last', async () => {
   const f = await planned();
   const raw = f.original.api.json;
@@ -321,6 +379,19 @@ test('reset drains, persists a deletion intent, verifies physical absence and re
   assert.equal((await f.execute()).qualificationPassed, false);
   assert.equal(f.state.phase, 'complete');
   assert.equal(f.calls.at(-1)[0], 'release');
+});
+
+test('reset keeps the original approval and lock when the server cannot prove writer settlement', async () => {
+  const f = await planned();
+  const exec = f.original.api.exec;
+  f.original.api.exec = async (...args) => {
+    const result = JSON.parse(await exec(...args));
+    delete result.writerSettlementProtocol;
+    return JSON.stringify(result);
+  };
+  await assert.rejects(f.execute(), /settlement is unsupported/);
+  assert.equal(f.state.namespaceDeleteIssued, undefined);
+  assert.ok(!f.calls.some(([method]) => ['DELETE', 'release'].includes(method)));
 });
 test('lost deletion and lock responses are observed without replay', async () => {
   for (const fault of ['loseDelete', 'loseLock']) {

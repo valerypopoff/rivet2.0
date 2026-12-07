@@ -60,6 +60,24 @@ function fixture() {
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test('the supervisor publishes writer settlement only after the capable API and all retirement steps finish', async () => {
+  for (const capable of [false, true]) {
+    const f = fixture();
+    if (capable) f.api.value.writerSettlementProtocol = 1;
+    f.owner.begin(randomUUID(), f.owner.snapshot().incarnation);
+    await tick();
+    assert.equal(f.owner.snapshot().writerSettlementProtocol, undefined);
+    f.executor.value.state = 'drained';
+    f.wake();
+    await tick();
+    f.api.value.state = 'drained';
+    f.wake();
+    await f.owner.wait();
+    assert.equal(f.owner.snapshot().state, 'drained');
+    assert.equal(f.owner.snapshot().writerSettlementProtocol, capable ? 1 : undefined);
+  }
+});
+
 test('routing withdrawal preserves admission until the owner confirms endpoint removal', async () => {
   const f = fixture(),
     id = randomUUID(),

@@ -1,5 +1,14 @@
 # Analysis of the recent recovery failures
 
+**Current pointer, December 7:** the active work is the
+[writer-settlement refactor](ci-scheduler-isolation-plan.md#writer-settlement-refactor--ordered-plan-not-yet-implemented)
+in the governing six-phase plan. Main `47811980436/1`, source `d145a5af6`,
+failed at the pre-drain data equality assertion with zero namespace DELETEs.
+The exact changed item was not captured. The plan separates that known
+boundary from the unproven background-writer hypothesis and preserves the
+required attribution, compatibility, real-store and approval checks. This
+analysis remains historical context, not a competing implementation queue.
+
 Updated December 7, 2026, including the subsequent code-contract reassessment.
 The governing sequence remains phase 4 of the
 [six-phase release plan](ci-scheduler-isolation-plan.md#4-deliver-through-developmain-and-obtain-the-authoritative-ci-result).

@@ -937,6 +937,27 @@ test('a tooling proof cannot be borrowed from another publication, image pair or
   assert.throws(() => ciRetainedBinding({ ...publication, protocol: 'ci-local-actor-pilot-v1' }, candidate));
   const valid = ciValidationFixture(publication, candidate);
   assertCiRetainedValidation(valid, publication, candidate);
+  for (const mutate of [
+    (r) => {
+      delete r.recovery.writerSettlement;
+    },
+    (r) => {
+      r.recovery.writerSettlement.namespaceUid = 'another-namespace';
+    },
+    (r) => {
+      r.recovery.writerSettlement.owners = [];
+    },
+    (r) => {
+      r.recovery.writerSettlement.snapshotHash = 'invalid';
+    },
+    (r) => {
+      r.contract = 'retained-lifecycle-v1';
+    },
+  ]) {
+    const incomplete = structuredClone(valid);
+    mutate(incomplete.scenario);
+    assert.throws(() => assertCiRetainedValidation(incomplete, publication, candidate));
+  }
   const legacy = structuredClone(valid);
   delete legacy.scenario.browser.postSaveRun;
   assertCiRetainedValidation(legacy, publication, candidate);

@@ -34,6 +34,7 @@ import { matchesKubernetesTemplate } from './lib/kubernetes-template-match.mjs';
 import { restoreHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 import {
   CI_RETAINED_FIXTURE,
+  CI_RETAINED_CONTRACT,
   CI_RETAINED_TRAFFIC_INTERVAL_MS,
   assertCiRetainedRuntime,
   ciRetainedActorArguments,
@@ -660,7 +661,7 @@ async function executeCiRetainedLifecycle(input, cancellation) {
     assert.throws(() => assertRuntimeUpgradePair(candidate, candidate));
     report = {
       protocol: 1,
-      contract: 'retained-lifecycle-v1',
+      contract: CI_RETAINED_CONTRACT,
       fixture: CI_RETAINED_FIXTURE,
       outcome: 'passed',
       clusterUid: binding.clusterUid,

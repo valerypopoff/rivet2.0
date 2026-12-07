@@ -31,7 +31,7 @@ export const browserLimits = Object.freeze({
 });
 const recipes = {
   '.github/workflows/studio-server-verification-jobs.yml':
-    '94a76a2deafe900fda99da6fb1a6cf2cce55576c0d1335a242a6f465a9071931',
+    'd4cfbe995622fc5629280ba0da59e5c4f42955ca1abb858b1e735f376f8b019a',
   'packages/studio-server-web/playwright.ci.config.ts':
     'a8955163d84a8590fabf9faa3e1a24daf1f2aee7da77f7d7dd117ceb4e9f94c7',
 };

@@ -183,6 +183,7 @@ const retirement =
           await drainWorkflowStorageAcceptedWork();
         },
         () => retirementConnections.closeIdleConnections(),
+        1,
       )
     : undefined;
 const app = createApiApp(apiRuntimeProfile, {

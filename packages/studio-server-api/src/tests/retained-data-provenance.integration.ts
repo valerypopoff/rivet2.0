@@ -31,6 +31,7 @@ import {
 import { prepareManagedTextArtifact } from '../routes/workflows/managed/artifact-descriptor.js';
 import { startManagedHistoryStorage, managedHistoryDockerLabels } from './helpers/managed-history-storage.js';
 import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
+import { assertManagedWriterSettlement } from './helpers/managed-writer-settlement.js';
 import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 
 // Real persistence and normal publication/deletion; the separate reader process
@@ -56,6 +57,9 @@ const { CI_RETAINED_MAX_TRAFFIC_SAMPLES } = await import(
 );
 const { actor } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs')).href
+);
+const { verifyResetData, resetDataDifference } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-maintenance.mjs')).href
 );
 const token = randomUUID();
 const network = `rivet-provenance-${token}`;
@@ -141,6 +145,7 @@ try {
     objectStorageSecretAccessKey: 'local-verification-only',
   };
   const assetPrefix = 'workflows/web-assets/' + createHash('sha256').update('provenance-fixture').digest('hex') + '/';
+  await assertManagedWriterSettlement(config, pool, s3);
   const oldRoot = path.join(directory, 'old-web'),
     newRoot = path.join(directory, 'new-web');
   for (const [root, version] of [
@@ -551,6 +556,45 @@ try {
         : cleanupBackend.deleteWorkflowFolderItem(input.command.relativePath);
     },
   };
+  // A live, owned project is required by reset provenance. Exercise real
+  // housekeeping before normal fixture removal, without relaxing that guard.
+  const beforeMaintenance = await readState();
+  const maintenanceRecord = {
+    ...(await state.read()).record,
+    dataProvenance: {
+      baseline: { sha256: createHash('sha256').update(JSON.stringify(beforeMaintenance)).digest('hex') },
+      settled: { sha256: createHash('sha256').update(JSON.stringify(beforeMaintenance)).digest('hex') },
+    },
+  };
+  verifyResetData(maintenanceRecord, beforeMaintenance, beforeMaintenance, beforeMaintenance);
+  const controlDeletionStore = new S3ManagedWorkflowBlobStore(config);
+  const controlDeletionWorker = createManagedWorkflowMaintenance({
+    pool,
+    blobStore: controlDeletionStore,
+    config: { enabled: true, intervalMs: 300_000, leaseMs: 60_000, batchSize: 100 },
+  });
+  try {
+    await controlDeletionWorker.runNow();
+  } finally {
+    await controlDeletionWorker.dispose();
+    controlDeletionStore.dispose();
+  }
+  const afterMaintenance = await readState();
+  assertStagingDataProvenance(afterMaintenance, maintenanceRecord, beforeMaintenance);
+  assert.throws(
+    () => verifyResetData(maintenanceRecord, beforeMaintenance, beforeMaintenance, afterMaintenance),
+    (error: unknown) => {
+      assert.match((error as Error).message, /Staging data changed since settlement/);
+      const maintenanceMismatch = resetDataDifference(error);
+      assert.ok(maintenanceMismatch);
+      assert.ok(
+        maintenanceMismatch.tables.some((entry: { table: string }) => entry.table === 'managed_object_deletion_outbox'),
+      );
+      assert.ok(maintenanceMismatch.objects.removed > 0);
+      console.log(JSON.stringify({ stage: 'live-maintenance-reset-control', difference: maintenanceMismatch }));
+      return true;
+    },
+  );
   await removeOwnedFixtureFolder(state, cleanupGate, record);
   assert.equal((await settings.read('provenance-fixture'))?.revision, refreshedSetting?.revision);
   const history = checkedRetainedDataHistory((await state.read()).record);
@@ -700,6 +744,7 @@ try {
       volumeRuns,
       inventoryBytes,
       ownersVerified: 3,
+      writerSettlementVerified: true,
       historyTables: Object.keys(after.tables).filter((table) => after.tables[table].length > 0),
     }),
   );

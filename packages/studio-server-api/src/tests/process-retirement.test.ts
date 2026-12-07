@@ -20,6 +20,34 @@ function deferred() {
 }
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test('writer settlement capability remains bound to actual drain completion', async () => {
+  const held = deferred();
+  const owner = new ProcessRetirement(
+    randomUUID(),
+    () => {},
+    () => held.promise,
+    () => {},
+    1,
+  );
+  const id = randomUUID();
+  assert.equal(owner.snapshot().writerSettlementProtocol, 1);
+  owner.begin(id, owner.incarnation);
+  await tick();
+  assert.equal(owner.snapshot().state, 'draining');
+  held.resolve();
+  await tick();
+  assert.equal(owner.snapshot().state, 'drained');
+  assert.equal(owner.snapshot().writerSettlementProtocol, 1);
+  assert.equal(
+    new ProcessRetirement(
+      randomUUID(),
+      () => {},
+      async () => {},
+    ).snapshot().writerSettlementProtocol,
+    undefined,
+  );
+});
+
 test('admission observation is bound to the process-local retirement capability', async () => {
   const owner = new ProcessRetirement(
     randomUUID(),

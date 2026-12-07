@@ -9,7 +9,7 @@ import { pollManagedStagingReadiness } from '../lib/staging-readiness-poll.mjs';
 // Synthetic Kubernetes transport. The caller uses the real registry,
 // maintenance journal, provenance validation, retirement protocol and reset.
 // This cannot establish Kubernetes GC or packaged-process correctness.
-export function ciRetainedRecoveryFixture({ beforeExec, beforeJson } = {}) {
+export function ciRetainedRecoveryFixture({ beforeExec, beforeJson, readMetadata, writerSettlementProtocol = 1 } = {}) {
   const namespace = 'rivet-staging-recovery-test',
     controlNamespace = 'control';
   const nsPath = `/api/v1/namespaces/${namespace}`;
@@ -132,8 +132,9 @@ export function ciRetainedRecoveryFixture({ beforeExec, beforeJson } = {}) {
         const owner = retirements.get(resource.split('/').at(-2));
         assert.ok(owner);
         const [operationId, incarnation] = command.slice(2);
-        return JSON.stringify(
-          operationId
+        return JSON.stringify({
+          ...(writerSettlementProtocol === 1 ? { writerSettlementProtocol: 1 } : {}),
+          ...(operationId
             ? await retireBackend({
                 operationId,
                 incarnation,
@@ -142,15 +143,19 @@ export function ciRetainedRecoveryFixture({ beforeExec, beforeJson } = {}) {
                 requestStatus: async (_socket, method, body) =>
                   method === 'POST' ? owner.begin(body.operationId, body.incarnation) : owner.snapshot(),
               })
-            : owner.snapshot(),
-        );
+            : owner.snapshot()),
+        });
       }
       if (options.container === 'web') return '[]';
       if (!command.at(-1).includes('stagingDataMetadata')) return 'rivet_published_execution_active_runs 0\n';
-      return JSON.stringify({
-        tables: { workflows: [{ workflow_id: 'project', hash: 'a'.repeat(64), objects: [] }] },
-        objects: [],
-      });
+      return JSON.stringify(
+        readMetadata
+          ? readMetadata()
+          : {
+              tables: { workflows: [{ workflow_id: 'project', hash: 'a'.repeat(64), objects: [] }] },
+              objects: [],
+            },
+      );
     },
   };
   const gate = {

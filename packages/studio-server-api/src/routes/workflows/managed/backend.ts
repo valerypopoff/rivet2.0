@@ -175,7 +175,6 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
       await this.drain();
       await flushEvidenceWork();
       this.#phase = 'closed';
-      await this.#evidence.dispose();
       await this.#context.dispose();
     })());
   }
@@ -183,9 +182,13 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
   async drain(): Promise<void> {
     this.#phase = this.#phase === 'closed' ? 'closed' : 'draining';
     return (this.#draining ??= (async () => {
-      await this.#referenceRecovery?.dispose();
       await this.#initializing?.catch(() => undefined);
+      // Initialization may create these producers. Stop and join them only
+      // after it settles, while keeping their pools/stores alive for reads.
+      await this.#referenceRecovery?.dispose();
       await this.#operations?.coordinator?.stop();
+      await this.#context.maintenance.dispose();
+      await this.#evidence.dispose();
     })());
   }
   beginRetirement(): void {

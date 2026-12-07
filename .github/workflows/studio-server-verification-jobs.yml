@@ -106,6 +106,10 @@ jobs:
           yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/candidate-web-apps.js
           yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/endpoint-pilot.js --production
           yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/scripts/hosted-isolation/parent-loss.js --detached
+      - name: Verify compiled API storage writer settlement
+        if: matrix.shard == 0
+        timeout-minutes: 2
+        run: yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/tests/writer-settlement-process.integration.js
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "API tests ${{ matrix.label }}/4"

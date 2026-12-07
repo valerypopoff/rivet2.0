@@ -569,7 +569,7 @@ test('both hosted CLIs reject a later successful embedded build attempt before p
       protocol: 1,
       sourceSha: sha,
       ...f.build,
-      validationContract: 'retained-lifecycle-v1',
+      validationContract: 'retained-lifecycle-v2',
       actor: { image: 'ghcr.io/valerypopoff/rivet2.0-studio-server/qualification@sha256:' + 'a'.repeat(64) },
     };
     for (const dir of [packet, published]) {

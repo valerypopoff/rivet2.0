@@ -9,7 +9,76 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** source `d0c2e9bab` passed the final local gate, both
+**Current status — December 7, source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
+the editor scheduling and HA host-dependency repairs passed the final clean
+local gates, both develop workflows, all seven main browser shards and the
+main HA dependency preparation. Main [Build `47811980444/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47811980444)
+passed. Main [Build Images `47811980436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47811980436)
+failed: 35 jobs passed, two failed (one primary failure and its aggregate),
+and five were skipped. Promotion was blocked. Both branches contain `d145a5af6`.
+
+The first failed boundary is compact recovery, at
+`verify-interrupted-maintenance` / `inject-lost-delete`. The retained reset
+rejected a changed data inventory at `retained-staging-maintenance.mjs:90`,
+called from line 192 **before** writer drainage. There were zero namespace
+DELETE attempts or acknowledgements. Namespace, application and lock identities
+were still correct. Original response and recording, browser verification,
+idle and reuse passed; accepted work settled and owned cleanup completed.
+Artifact `16059055415` has archive SHA-256
+`cbe3c4a47ad04f2c48188872b330c2fbb6cfd1c4b36add4534d157a7f26b362f`.
+The archive and job log are preserved under `.data/ci-main-d0c2e9bab/`.
+
+The artifact identifies the assertion but **not the changed table/row/object**.
+Background maintenance racing the live snapshot is a supported hypothesis,
+not an identified writer in that failed run. Source review does establish a
+contract gap: the recovery fixture labels a zero-active-execution observation
+as settled data. API-only accepted-work drainage is weaker than full disposal,
+but some topologies already release a separate housekeeping worker through
+the supervisor before reporting drained. Evaluate the complete actual path
+before concluding that a server change is required. Neither a server defect
+nor its absence is proved by the failed inventory comparison alone.
+
+**Implementation in local validation:** R1–R4 are implemented. The real-store
+control demonstrated an incomplete storage drain, and the repair now passes
+that control and the recovery regressions. R5's final committed-source Linux,
+browser and packaging gates remain outstanding. No new CI or deployment has
+started. Release qualification and phases 5–6 remain incomplete.
+Historical instructions below yield to this current queue.
+
+R1 local observation: the real PostgreSQL/MinIO fixture now shows a legitimate
+maintenance pass changing two deletion-outbox rows and removing two retired
+objects. Provenance remains valid, but `verifyResetData` rejects the old live
+snapshot. The complete 751-recording/three-owner run passed with an inventory
+of 1,212,834 bytes, and independent fixture absence was checked. Bounded
+diagnostic/redaction tests passed with the recovery suites (45 tests). This
+is a faithful failure-class control, not attribution of the historical row;
+see `.data/writer-settlement/r1-observation.json`. The first local extension
+was incorrectly placed after project deletion; it stopped at the live-project
+precondition and was moved before cleanup without weakening that check.
+
+R2/R3 now have a failing-before control as well: an isolated real
+`ManagedWorkflowBackend` returned from `drain()` while its own S3 deletion
+remained deliberately blocked. This avoids the unrelated volume fixture and
+uses the actual maintenance owner. The bounded repair joins maintenance and
+stops evidence heartbeats in the existing backend drain, after initialization;
+it leaves database/object-store readers available and keeps final disposal on
+that same path. The original assertion is preserved in
+`.data/writer-settlement/` before crediting an after-fix result.
+
+The implementation now also prepares the disposable CI writers before taking
+the recovery inventory. It does not rebase a live deletion approval. Reset
+rechecks the exact owner incarnations around the data read, and the versioned
+`writerSettlementProtocol: 1` capability prevents older `drained` responses
+from satisfying this stronger claim. New compact receipts are
+`retained-lifecycle-v2`; their validator requires the frozen snapshot and owner
+proof. Root-cause, redaction, owner-change, old-capability, original-error and
+no-replay checks pass locally. The real-store 751-recording/three-owner test
+passes with the writer barrier included. An actual compiled API also kept its
+due object intact for a full maintenance interval after retirement on Windows;
+the required Linux run and packaged-actor build are still pending. The local
+gate and the existing hosted API job now execute that actual process test.
+
+**Previous checkpoint — superseded:** source `d0c2e9bab` passed the final local gate, both
 required develop workflows and main's general Build. Authoritative main
 Build Images `47797310798/1` is blocked by editor shard 4/6 reaching its
 12-minute step deadline after 98 of 103 tests passed. No assertion failed
@@ -140,39 +209,348 @@ deployment was started for this work.
 
 ## Current execution queue
 
-This queue governs the remaining work in the existing six-phase plan. Dated
-investigation and implementation sections below preserve history; they do not
-reopen completed work or authorize an extra run. Phases 1–3 are complete.
-Phase 4's preceding local, matched-runtime and develop gates passed. Finish
-the bounded editor scheduling repair above and its final-source checks before
-another develop/main delivery. Successful authoritative main qualification
-and phases 5–6 remain pending. The historical recovery error remains
-classified as unreproduced. Earlier delivery checkpoints below are history.
+This queue owns phase 4 of the existing six-phase plan. Phases 1–3, the Rust
+audit repair, seven-shard scheduling repair and HA dependency preparation are
+complete. Do not reopen those workstreams without new evidence. The latest
+failure reopens the recovery boundary; earlier matched passes do not close it.
+The older `47759921360/1` failure remains historically unattributed: sharing
+a boundary with the new failure does not prove an identical cause.
 
-The compatible `serde_json 1.0.154` to `1.0.157` repair is complete at
-`d0c2e9bab64ce86c7357b5ce2b66ead9ad40ce19`: locked native tests passed,
-the fresh audit found no vulnerabilities or added exceptions, and both
-required develop workflows passed. Preserve that repair and its evidence.
-The live Cargo audit remains separate from the clean server profile.
+### Writer-settlement refactor — implementation and remaining gates
 
-For the editor scheduling repair, freeze the final commit and use
-`d0c2e9bab64ce86c7357b5ce2b66ead9ad40ce19` as the pre-push base. Run the
-required profile with new shard `4/7`, including all project-tree recovery
-cases that were unfinished in main, and the additional complete `2/7`
-browser shard containing the most expensive bundle-merge cases. The cheap
-measured-work regression covers the allocation across every shard. The
-focused scheduling tests and the combined source/style checks passed. Run the
-combined repair's clean committed-source and browser validation next.
-Preserve the implementation-identical matched
-diagnostic evidence without another focused Kubernetes run. Require green
-develop before advancing the same source to a fresh authoritative main.
+Objective: establish one verifiable boundary between an installation that can
+still change the checked data and a snapshot that can support guarded recovery.
+Preserve deletion checks, response/recording guarantees, deadlines, ownership
+and no-replay. Reuse the storage owner, retirement/supervisor handover and
+maintenance journal. A server change is conditional on a demonstrated gap in
+that complete path; an incomplete API-only review is not sufficient evidence.
 
-The matched lifecycle took **14m39s** against its 15-minute diagnostic cap,
-leaving little margin. This is a reason not to repeat that diagnostic casually,
-not evidence that production needs more capacity. Main's existing 25-minute
-actor limit and the outer job/cleanup limits were not changed. If another
-focused observation becomes necessary, review its measured setup and phase
-cost first; do not answer a timing failure by simply raising its timeout.
+**Reassessment decisions:** fix the identified contract, not every shutdown
+subsystem. Do not introduce a new lifecycle framework, approval-resumption
+framework, background-task registry or default protocol version bump. There
+is one active repair; the historical changed row may remain unidentifiable.
+
+| Assumption rechecked | Evidence and decision |
+| --- | --- |
+| API retirement alone describes all housekeeping | False for `singleton-overlap`: `backend-supervisor.mjs` releases its separate housekeeping worker before reporting drained. Inspect this path and split control/execution separately. |
+| Resolving a maintenance promise proves success | False: task failures can be logged and `requestRun()` catches pass errors. Distinguish stopped writers, acknowledged persistence and unfinished/uncertain side effects. |
+| A new approval can resume a newly generated plan | False today: the journal's name derives from scope and its immutable `planDigest` binds the original plan. Do not silently rebase either. |
+| A PostgreSQL snapshot is a cross-store snapshot | False: the reader ends its database transaction before listing MinIO. Establish writer stability first; two matching samples alone do not prove it. |
+| Existing retirement tests exercise production wiring | Many use fake participants; the worker replenishment pilot is unrelated. Require one real compiled role/supervisor case with the actual storage owner. |
+| New fields and server changes are necessary | Now demonstrated by the real held-S3 regression: the old backend drain returned while maintenance could still write. The additive capability distinguishes the corrected contract from old `drained` responses. |
+
+#### R1. Explain the observed change before choosing the repair
+
+Status: implemented and locally verified. The original historical changed row
+remains unidentified; the real outbox producer reproduces the failure class.
+
+- [ ] Preserve the failed-run inputs and public artifact hash above. Record
+  exact application images, actor source/image, predecessor, role topology,
+  observation phase and first failed assertion. Separate direct evidence from
+  hypotheses. The failed build is a diagnostic input, never an approved release.
+- [ ] Extend the existing mismatch diagnostic so it reports a bounded reason
+  code, table/category, added/removed/changed counts and hashes. Compare sorted
+  identities where available. Never publish raw rows, object keys, paths,
+  configuration values or credentials. Keep full inventories private only if
+  already supported; do not add a second evidence store. Diagnostic failures
+  must remain secondary to the original assertion.
+- [ ] Use `retained-data-provenance.integration.ts` and its
+  `helpers/managed-history-storage.ts` fixture to reproduce a lawful write
+  between the initial inventory, inspection and execution. Also test that
+  unchanged data has a stable canonical representation. Run the actual
+  maintenance/outbox code against PostgreSQL/MinIO, with deterministic barriers
+  at the write boundary rather than sleeps or larger timeouts. Preserve the
+  exact reader, projection and `verifyResetData` comparison. Establish whether
+  the difference is a real write, an unstable representation, or a foreign/
+  unacknowledged mutation. A representation defect requires a reader repair;
+  a foreign mutation requires its owner to be fixed. A lawful write requires
+  a correctly placed settlement boundary, and only an incomplete existing
+  barrier justifies changing the server's retirement implementation.
+- [ ] Require a failing-before control at `d145a5af6`. Record the changed
+  category and expected state transition; do not call a synthetic arbitrary
+  row edit a faithful reproduction. A real producer failing the same contract
+  can establish the repair even if the destroyed historical row is unknowable;
+  retain that attribution limit rather than opening an endless investigation.
+  Only if local evidence cannot determine the repair, allow one declared
+  diagnostic through the existing recovery
+  pilot after its instrumented source passes the required local gates. Keep
+  the original application images for this attribution experiment, and do
+  not credit it as validation of changed server code. Do not retry main to
+  obtain this observation. If the diagnostic still lacks the required delta,
+  stop and identify the missing measurement instead of repeating it.
+
+Exit: a reproducible mechanism and an explicit attribution limit, with safe
+diagnostics tested. An unexpected application mutation must be fixed at its
+owner; it must not be reclassified as harmless maintenance to pass deletion.
+
+#### R2. Define the contract and audit the existing ownership chain
+
+Status: audited; the owner/barrier map is recorded in
+[production-update-continuity.md](production-update-continuity.md#storage-settlement-during-retirement).
+
+- [ ] Record a compact producer/owner/barrier map for the actual failed role
+  topology, and the adjacent supported topology if its same code is changed:
+  split control/execution versus `singleton-overlap` with a separately managed
+  housekeeping process. Include request admission and accepted runs; schedules/evaluation coordination;
+  recording persistence and outcomes; event persistence; reference recovery;
+  maintenance/retention and object-deletion work; initialization that can create
+  any of those producers. Trace actual implementations, not comments or names.
+  Include autoscaler and migration jobs in the orchestration ownership check.
+  Map only producers that can alter the checked inventory or its ownership;
+  retain the existing explicit exclusions for system observations. Reuse
+  `backend-supervisor.mjs`, `housekeeping-supervisor.mjs` and the existing
+  handover/lock checks before designing another stop mechanism.
+- [ ] Use these distinct meanings throughout code, evidence and docs:
+
+  | Condition | Required meaning |
+  | --- | --- |
+  | Idle | No observed active workflow; the installation may still accept or write. |
+  | Accepted work settled | The original accepted operations have completed their required persistence. |
+  | Writers settled | Admission is fenced; producers of the checked data have stopped; in-progress writes and required persistence are confirmed for the same owners. |
+  | Frozen recovery inventory | A complete inventory captured after writers settled and bound to those owners and the maintenance operation. |
+  | Deletion permitted | Frozen inventory, ownership, current scoped approval and final guards all agree. |
+
+- [ ] Keep database/object-store read capability alive through the frozen
+  inventory. Stopping writers must not dispose their dependencies prematurely.
+  Durable, owned pending deletion-outbox entries may remain; do not require
+  draining an entire retention backlog to zero. No relevant writer may still
+  be able to mutate the checked inventory after the barrier. The actual reader
+  must remain strictly read-only; do not call HTTP reads that can backfill or
+  initialize persistent state. Do not add a PostgreSQL/MinIO distributed
+  transaction or treat repeatable-read alone as cross-store consistency.
+- [ ] Bind the guarantee to operation ID, namespace UID, Pod UID, container/
+  process incarnation and exact image. Recheck membership after settlement;
+  a replaced or newly started owner invalidates the proof. A boolean set by
+  the test harness or an old zero-active gauge is not this proof.
+
+Exit: an agreed owner/barrier map and wire/evidence compatibility decision.
+Do not make a broad inventory of unrelated server subsystems or change schema,
+retention policy, scheduling, capacity or healthy retained-idle behavior.
+
+#### R3. Strengthen the existing lifecycle, keeping one implementation
+
+Status: implemented. Actual backend and compiled Windows process checks pass;
+the same compiled process must still pass in the required Linux profile.
+
+Primary implementation seams:
+`packages/studio-server-api/src/routes/workflows/storage-services.ts`,
+`managed/backend.ts`, `managed/context.ts`, `managed/maintenance.ts`,
+`storage-backend.ts`, and the retirement callback in `src/server.ts`. Include
+`deploy/studio-server/images/api/backend-supervisor.mjs` and
+`housekeeping-supervisor.mjs` when the selected topology uses their barrier.
+
+First run R1/R2's real case through the existing complete barrier. If it already
+settles the checked data, preserve it and fix its invocation/evidence in R4;
+do not force a server refactor or new status fields to satisfy this checklist.
+
+- [ ] For each demonstrated missing barrier, reuse the distinction between `drainAcceptedWork()`, `drain()` and
+  `dispose()`. Put producer shutdown and queue settlement in the existing
+  storage-owner drain path; invoke it from planned retirement only after
+  original accepted work has finished. Have final disposal reuse that path
+  before closing pools/stores. Do not make ordinary idle enter retirement.
+- [ ] Stop future background passes, join an already running pass, then flush
+  the recording/outcome/evidence work the producer map identifies. Preserve
+  ordering where producers can enqueue more persistence. A queued background
+  task must not restart after drainage, including late initialization.
+- [ ] Distinguish an unfinished/ambiguous write from a completed maintenance
+  pass that logged a recoverable task failure. Do not require every historical
+  retention pass to have succeeded or an outbox to be empty. Conversely,
+  `requestRun()` resolving after its catch is not proof that required writes
+  succeeded: account for each in-flight result and its durable disposition.
+  Retain the original failure and owner on any failed required drain. Reject
+  subsequent writes; never report `drained` because of elapsed time or a caught
+  error. Concurrent callers join the same operation; they do not create a new
+  owner, restart workers, interrupt accepted work or replay remote mutations.
+- [ ] Prefer the existing authenticated retirement and housekeeping status,
+  with exact image/owner binding, as proof transport. Do not add a new endpoint.
+  Audit `packages/studio-server-shared/process-retirement.ts`,
+  `src/process-retirement-http.ts`, `images/api/backend-retirement.mjs` and
+  their consumers. If legacy `drained` cannot distinguish the stronger
+  guarantee required by the selected automatic recovery path, use a small
+  additive versioned capability/result only where needed. Advertise it
+  only when the complete role-specific barrier is implemented and finished;
+  the supervisor may aggregate it only after its real participants confirm it.
+  Do not silently change what an old image's status proves.
+- [ ] Check planned rolling retirement, normal process shutdown and failure
+  cleanup against the same owner implementation. Keep their existing outer
+  deadlines and different authorization/termination policies. The strengthened
+  graceful path must retain original complete responses and recordings.
+  An observer timing out or being cancelled cannot kill accepted work, reopen
+  admission, release the lock or turn incomplete settlement into success.
+
+Exit: the actual retirement callback cannot report the stronger result while
+any identified writer/flush is outstanding; read-only inventory still works.
+
+#### R4. Make recovery consume the proof without weakening approval
+
+Status: implemented. The complete maintenance-helper regression reaches one
+namespace DELETE and resumes its lost acknowledgement without replay. Old
+capabilities, replaced owners, changed data and unexpected failures still stop
+deletion. Real Kubernetes qualification remains R6.
+
+Primary seams: `ci-retained-recovery.mjs`,
+`lib/retained-staging-maintenance.mjs`, `lib/reusable-staging-cleanup.mjs`,
+`maintain-retained-staging.mjs`, `lib/staging-data-provenance.mjs` and the
+existing `lib/ci-retained-diagnostics.mjs`.
+
+- [ ] Remove the fixture's inference that a single zero-active observation
+  establishes settled data. Keep initial ownership/provenance inspection,
+  original acknowledgements and preserved historical snapshots. Never rewrite
+  their hashes to make a comparison pass.
+- [ ] Make the evidence/approval order explicit: authorized preparation first
+  establishes the shared writer barrier and records the immutable frozen
+  inventory; read-only deletion inspection then uses that evidence; deletion
+  approval binds that inspected plan; execution rechecks proof, current data
+  and identities before the existing preconditioned DELETE. Preserve the
+  original pre-work baseline separately. Use the existing drain helper from
+  both preparation and defensive execution checks, not two implementations.
+  Verify preparation authority before any fencing: owning a read-only plan
+  does not authorize stopping servers. CI can exercise this order under its
+  explicit disposable-fixture authority. Do not automatically retire healthy
+  idle staging or assume a failed operation grants new maintenance authority.
+- [ ] Resolve the initial live-snapshot comparison using R1's identified
+  change and the existing provenance checks. Do not remove the guard or add a
+  generic table/field ignore list. Pre-drain inspection must prove ownership
+  and valid authority, not pretend a live snapshot is immutable.
+- [ ] Keep inspection and verification read-only. Preserve approval binding
+  to the original operation, resource identities and data evidence. The current
+  journal is immutable with respect to `planDigest`; a replacement plan cannot
+  resume it even if its scope has the same name. Remove the earlier assumption
+  that a refreshed approval alone solves this. If approved data drifts, stop
+  before DELETE, retain the original lock/journal and report inspection-required.
+  Do not implement automatic rebasing or an amendment/resumption framework in
+  this refactor. Any later recovery must use an explicitly reviewed compatible
+  procedure; a second journal must not compete for the same resources.
+- [ ] Persist proof and phase transitions before dependent actions. On
+  restart, validate them against current owners and observe existing intents.
+  Missing/expired approval, changed ownership, unsupported old capability or
+  uncertain settlement stops deletion. A lost DELETE reply remains observation
+  of its original intent, never permission to send DELETE again.
+- [ ] Reuse the existing settlement record for the owner evidence and bind its
+  frozen inventory by hash; do not add a parallel proof system. If fields or
+  meanings must change, version only that evidence and update its producers
+  and admission readers together (`ci-retained-evidence.mjs`,
+  `ci-retained-validation.mjs` and their tests as applicable). Preserve old
+  evidence as historical observations; do not reinterpret an old `settled`
+  flag as the new guarantee. Require complete bounded proof, journal binding,
+  matching images/owners and an explicit successful result. Missing, malformed,
+  truncated or mismatched proof must not satisfy a release or reset gate.
+- [ ] Do not reinterpret old live snapshots as frozen proof. Already-quarantined
+  staging without authorized preparation/proof stays quarantined and follows
+  the separately reviewed existing offline-inspection/recovery path. Do not
+  start or upgrade an old server merely to obtain a nicer recovery receipt.
+  Before R4 implementation, demonstrate one authorized positive dataflow from
+  preparation through approval to DELETE, plus rejection of old/incompatible
+  evidence. If it needs an approval or journal redesign beyond this scope,
+  stop and revise that design; do not improvise around the guard.
+
+Exit: the authorized new-evidence happy path actually reaches DELETE, while a
+manually populated status, old snapshot or unapproved drift cannot. A solution
+that merely rejects every reset is not complete. CI and real maintenance share
+the barrier, with their existing ownership and approval differences explicit.
+
+#### R5. Add regressions at the transition, then validate the final source
+
+Extend existing test files/fixtures before introducing a new harness:
+
+| Boundary | Required regression |
+| --- | --- |
+| Idle with background work | Zero execution count plus a blocked real maintenance write cannot establish writers-settled or permit DELETE. |
+| Accepted persistence | Hold a recording upload/metadata commit or outcome flush after execution ends; settlement waits and original bytes/recording remain complete. |
+| Background barrier | A running pass reaches a known disposition; logged failures cannot hide uncertain writes, while an owned pending retry does not require clearing the backlog. No timer, explicit pass or late initialization can write after settlement. |
+| Failure and dependencies | Rejected flush/maintenance keeps failure primary, retains stores/owner and forbids DELETE; read-only inventory works after successful drainage. |
+| Identity and compatibility | Replaced owner/incarnation, missing proof, old status and expired approval all fail closed; old/new retirement readers remain compatible without overstating legacy guarantees. |
+| Data and authorization | Unknown objects, foreign rows, changed configuration, post-freeze writes and unapproved new snapshot hashes still block deletion. Existing expiry exception stays narrow. |
+| Recovery | Restart before/after settlement and lost DELETE acknowledgement preserve the original journal; exactly one namespace DELETE, original lock and independent cleanup proof. |
+| Diagnostics | Stable bounded deltas survive error reporting without rows/keys/secrets; malformed or failed diagnostics never replace the primary error. |
+| Cross-store capture | Hold a real commit/deletion between database and object listing. No frozen proof is accepted while that write remains possible; read-only capture succeeds after the actual barrier. |
+| Preparation and approval | A new authorized frozen receipt permits an approved reset; stale receipt/changed plan digest cannot silently amend an existing journal. Fencing without preparation authority is rejected. |
+
+- [ ] Extend `workflow-storage-services.test.ts`, `managed-maintenance.test.ts`,
+  `process-retirement.test.ts`, `server-resource-lifecycle.test.ts` and the
+  existing backend-retirement tests for the responsible seams. Tests must
+  exercise the implementation's transitions and failure paths, not duplicate
+  its expected event list as the only assertion.
+- [ ] Extend the real PostgreSQL/MinIO provenance fixture with the R1 control
+  and repaired result, retaining the 751-recording/three-owner coverage. Use
+  real maintenance and persistence with bounded barriers and private, labeled
+  resources. Keep the existing inventory and test budgets; if fixtures need
+  isolation, reuse their helper rather than enlarging the existing volume case.
+- [ ] Exercise the actual compiled API/appropriate supervisor wiring and
+  authenticated status in Linux with real stores. The existing HTTP shutdown
+  and process-retirement unit tests alone do not start the actual server.
+  Reuse the packaged `images/api/fixtures/managed-housekeeping.mjs` harness for
+  overlap ownership where applicable, and the existing fixture store helper
+  for split control. Adapt their smallest real case; do not require a new
+  general integration harness or duplicate the 751-recording volume workload.
+  The script named
+  `hosted-isolation/process-retirement.ts` is a worker replenishment experiment,
+  not proof of API storage settlement; do not select it by its name alone.
+- [ ] Ensure the new real-server regression is required by the clean local
+  pre-push path and the corresponding hosted check. Audit explicit manifests
+  (`api-test-files.mjs`, `rollout-test-suites.mjs`, local phase/result readers)
+  so file creation alone cannot leave coverage optional. Preserve mandatory
+  result admission, cleanup and cold compilation; update recipe hashes only
+  for reviewed, actual recipe changes.
+- [ ] Validate the actor in its actual non-root Alpine image after pruning,
+  and the changed server in its actual built runtime. Tooling packaging and
+  server packaging are different gates. Preserve the fixed Core preflight,
+  shell/process compatibility and full browser checks.
+- [ ] Freeze a local commit, then run the required pre-push profile with base
+  `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6` and the full new source SHA.
+  Include a complete relevant browser shard: `4/7` is the initial selection;
+  confirm its journeys cover the changed run/reconnect behavior and include
+  another affected shard if needed. Preserve headless Playwright verification,
+  source/native/type/style and applicable security checks. Run the expensive
+  final profile once after focused controls pass, not after every edit.
+
+Example final gate (not a command to run during planning):
+
+```powershell
+node scripts/ci/rehearse-source-contracts.mjs --pre-push --base d145a5af6a7bb5cd64a40e4302d2944f7454c3c6 --sha FULL_NEW_SOURCE_SHA --browser-shard 4/7 --context desktop-linux --output artifacts/local-ci/writer-settlement-final-01
+```
+
+Use a new output path on an actual attempt. Require exact input/result identity
+and independent removal of owned containers, networks and temporary checkouts.
+Pure independent test groups may run concurrently; shared-store/owner tests
+and heavy clean builds remain isolated and dependency-ordered. Optimizing the
+local runner's concurrency is outside this refactor.
+
+#### R6. Return to the existing delivery gates without a false shortcut
+
+- [ ] Select remote verification from the **actual final diff**. A tooling-only
+  repair can use the existing matched recovery pilot against the preserved
+  failed-main images after local gates pass. A server change cannot be proved
+  by that pilot if it still loads the old API image; rebuilding only the actor
+  is insufficient. Record application and actor digests separately.
+- [ ] If the final repair changes server behavior, require the local real
+  process and packaged-runtime evidence above, then green exact-source develop
+  before advancing to one ordinary main qualification that builds and tests
+  the new server images. Do not create a branch-image publication pipeline or
+  extra full qualification simply to fit an obsolete focused-run sequence.
+  An old-image diagnostic remains attribution evidence only.
+- [ ] If the existing complete barrier proves sufficient and only its caller,
+  evidence or test setup changes, retain the smaller tooling-only path. Do not
+  change server lifecycle or wire protocols merely to complete planned tasks.
+- [ ] If a focused run is justified, declare its question, candidate/tooling
+  inputs and measurable exit condition first. The earlier matched lifecycle
+  took 14m39s under its 15-minute cap. Check current phase costs and cleanup
+  reserve before dispatch; preserve all caps. An unexplained repeat stops.
+- [ ] Require main's full original response/recording, browser, upgrade,
+  retained idle/reuse, interrupted recovery and physical-cleanup gates. A
+  focused pass or successful image jobs cannot approve `47811980436/1`.
+- [ ] Only after successful authoritative main resume phases 5–6 below:
+  inspect actual staging, perform only separately scoped necessary recovery,
+  prepare the exact successful release packet, qualify staging once, require
+  reusable idle and protected production preflight, then deploy those same
+  immutable images. No production authorization is created by this refactor.
+
+Completion is reported in layers: local refactor verified; exact main release
+qualified; accepted work settled; staging reusable; production deployed.
+Do not collapse them into one green status. R1–R4 are implemented in the working
+tree with focused local evidence; R5's final committed-source Linux/browser and
+packaging gates remain open. R6 delivery and all remote operations are not yet
+started. The old main failure is still not an approved release.
 
 ### Completed work to carry forward
 
@@ -316,9 +694,9 @@ this experiment.
 
 | Gate                             | Required work and evidence before advancing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Matched focused evidence         | After the relevant local tests and final clean pre-push profile pass, publish only the exact diagnostic source branch. Use the existing `studio-server-retained-budget-pilot.yml` with `focused_case=recovery` and the explicitly selected tooling SHA/application build. Its displayed name, “Measure standalone tooling budget check,” is not a separate measurement task. Validate artifact availability and application/tooling compatibility before allocating the cluster. A failed-build candidate is allowed only through the existing diagnostic reader with `releaseEligible=false`; it is never a release selection. Preserve the existing 15-minute scenario and cleanup limits. |
-| Recovery closure                 | If the matched run exposes a failure, preserve it, repair the demonstrated cause locally and verify the changed source at that boundary. If the historical failure does not recur, record it as unreproduced; do not call the application defect fixed or chase the missing old error with identical runs. Review the tested diagnostic repair, matching prior state/runtime, expected lost-reply behavior, one DELETE, complete journal, settlement and physical cleanup before resuming ordinary delivery gates. `47782267181/1` satisfies that matched observation; authoritative main and staging remain mandatory.                                                                      |
-| Develop delivery                 | Freeze the repaired commit. Reuse the previous gate's passing final-source pre-push result if the source is unchanged; otherwise run focused regressions and `node scripts/ci/rehearse-source-contracts.mjs --sha <full-sha> --pre-push --base <reviewed-base>` once for the changed final source, including the applicable complete browser shard. Deliver to develop only after the recovery evidence above is accepted. Require all applicable exact-source develop checks to finish successfully.                                                                                                                                                                                        |
+| Matched focused evidence, only when required by R1/R6 | After local gates pass, use the existing recovery pilot for its declared unresolved question. Bind exact actor/application inputs and preserve the 15-minute cap and cleanup reserve. Old application images can reproduce or validate tooling behavior but cannot qualify a changed server. A failed-build input remains diagnostic-only with `releaseEligible=false`. |
+| Recovery closure | Complete R1–R5 for the current failure: explain the difference, implement and prove writer settlement, preserve authorization and no-replay, and verify diagnostics plus real-store/process behavior. Historical matched pass `47782267181/1` does not close the new failure in `47811980436/1`. The next main must exercise the repaired application and actor together. |
+| Develop delivery | Freeze the reviewed commit and pass its required clean local profile with full source/base SHAs and affected browser coverage. Use the R6 verification route appropriate to the actual diff. Deliver to develop only after these local gates pass; require every applicable exact-source develop workflow to finish successfully before main. |
 | Authoritative main qualification | Review the actual installed production predecessor versus the published manifest before selection. Merge only after develop is green; verify the resulting tree and input identities. Start or observe one normal exact-main Build Images qualification. Require every mandatory job, the packaged-actor compact lifecycle, original responses/recordings, browser handoff, idle/reuse/recovery and owned cleanup. A new independent failure returns to its first failed boundary, not another identical main attempt.                                                                                                                                                                       |
 | Staging disposition — phase 5    | After main passes, inspect current staging ownership, accepted work, locks, live resources and provenance. Reuse healthy staging; perform only necessary, concretely reviewed and authorized recovery if it is quarantined. Historical local/CI cleanup does not prove live staging is reusable.                                                                                                                                                                                                                                                                                                                                                                                             |
 | Staging and production — phase 6 | Prepare the exact successful main release packet, then run one normal staging qualification/publication. Require its original responses and recordings, clean reusable idle and operation closure. Continue with the same immutable images through the existing protected production preflight and production-only continuation; do not rebuild or qualify staging again for that continuation. Preserve the existing staging and production approval boundaries.                                                                                                                                                                                                                            |

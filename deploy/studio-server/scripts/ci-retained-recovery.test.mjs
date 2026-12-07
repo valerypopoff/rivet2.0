@@ -16,6 +16,61 @@ test('the complete recovery helper drains every owner, loses one acknowledged DE
   assert.equal(f.gate.retainedRecoveryStep, undefined);
 });
 
+test('recovery freezes its inventory after the real drain instead of before an owned final write', async () => {
+  let hash = 'a'.repeat(64);
+  let reads = 0;
+  let retireCommands = 0;
+  const f = ciRetainedRecoveryFixture({
+    beforeExec: ({ command }) => {
+      if (command[1] === '/opt/rivet/retire-backend.mjs' && command.length > 2) {
+        retireCommands++;
+        hash = 'b'.repeat(64);
+      }
+    },
+    readMetadata: () => {
+      reads++;
+      assert.ok(retireCommands > 0, 'A live inventory must not be called frozen');
+      return { tables: { workflows: [{ workflow_id: 'project', hash, objects: [] }] }, objects: [] };
+    },
+  });
+  const result = await qualifyCiRetainedRecovery(f.gate, f.createRegistry, f.wait);
+  assert.ok(reads >= 3);
+  assert.equal(retireCommands, 4, 'Each owner must be retired once, including across reset resumption');
+  assert.equal(result.writerSettlement.protocol, 1);
+  assert.equal(result.writerSettlement.owners.length, 4);
+  assert.match(result.writerSettlement.snapshotHash, /^[a-f0-9]{64}$/);
+  assert.equal(result.deleteRequests, 1);
+});
+
+test('an older drained status cannot grant a frozen-inventory proof or allow deletion', async () => {
+  const f = ciRetainedRecoveryFixture({ writerSettlementProtocol: 0 });
+  await assert.rejects(qualifyCiRetainedRecovery(f.gate, f.createRegistry, f.wait), /settlement is unsupported/);
+  assert.equal(f.gate.retainedRecoveryStep, 'prepare-writers');
+  assert.equal(f.gate.retainedRecoveryObservation.deleteRequests, 0);
+  assert.ok(f.gate.retainedRecoveryObservation.lock.present);
+});
+
+test('an owner replacement during the frozen snapshot stops recovery before approval or deletion', async () => {
+  let f;
+  let first = true;
+  f = ciRetainedRecoveryFixture({
+    readMetadata: () => {
+      if (first) {
+        first = false;
+        const [name, owner] = f.retirements.entries().next().value;
+        f.retirements.set(name, {
+          snapshot: () => ({ ...owner.snapshot(), incarnation: 'replacement' }),
+          begin: () => assert.fail('A replacement owner must not be retired automatically'),
+        });
+      }
+      return { tables: { workflows: [{ workflow_id: 'project', hash: 'a'.repeat(64), objects: [] }] }, objects: [] };
+    },
+  });
+  await assert.rejects(qualifyCiRetainedRecovery(f.gate, f.createRegistry, f.wait), /incarnation changed/);
+  assert.equal(f.gate.retainedRecoveryObservation.deleteRequests, 0);
+  assert.ok(f.gate.retainedRecoveryObservation.lock.present);
+});
+
 test('an unexpected pre-DELETE error stays primary and stops recovery, even when diagnostic reads fail', async () => {
   const failure = Error('private retirement failure');
   let failed = false;
@@ -31,7 +86,7 @@ test('an unexpected pre-DELETE error stays primary and stops recovery, even when
     },
   });
   await assert.rejects(qualifyCiRetainedRecovery(f.gate, f.createRegistry, f.wait), (e) => e === failure);
-  assert.equal(f.gate.retainedRecoveryStep, 'inject-lost-delete');
+  assert.equal(f.gate.retainedRecoveryStep, 'prepare-writers');
   assert.deepEqual(f.gate.retainedRecoveryObservation, {
     outcome: 'rejected-before-delete',
     deleteRequests: 0,

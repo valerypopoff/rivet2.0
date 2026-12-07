@@ -5,18 +5,36 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-The active next work is the [current execution queue](ci-scheduler-isolation-plan.md#current-execution-queue)
-in the existing six-phase plan. The exact-source local gate and full Alpine
-actor build passed at `e93ee832a`; matched packaged-actor diagnostic
-`47782267181/1` then passed the old/new lifecycle, responses/recordings, browser
-save/reload and next run, idle/reuse, interrupted recovery, accepted-work
-settlement and four-node cleanup. Its verified artifact remains
-`releaseEligible=false`. The diagnostic branch is published; develop and main
-remain at `324309708`. Main `47759921360/1` remains failed, and its missing
-underlying error did not reproduce. Keep that historical cause explicitly
-unknown. Review the matched evidence, then deliver through green develop and
-authoritative main before inspecting staging and qualifying the same immutable
-release for production. No new authoritative main or hosted deployment has run.
+The active next work is the [writer-settlement refactor plan](ci-scheduler-isolation-plan.md#writer-settlement-refactor--ordered-plan-not-yet-implemented)
+inside phase 4 of the existing six-phase plan. Develop and main are at
+`d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`. Its local and develop gates,
+main's general Build, all seven browser shards and the HA host-dependency
+preparation passed. Main Build Images `47811980436/1` failed in the compact
+recovery's pre-drain data comparison; promotion was blocked. Its diagnostic
+preserved the assertion and zero DELETE attempts, but not the specific data
+delta. Background maintenance is a plausible cause, not an identified writer.
+
+The current plan requires a faithful reproducer, a precise writer-settlement
+contract shared by the server and maintenance tooling, approval-preserving
+recovery integration, real-store/process regressions and exact-source local
+gates before returning to CI. Old-image focused diagnostics cannot validate
+changed server code. No implementation or dispatch is authorized by this
+planning update. Implementation subsequently started with a real-store
+failing-before control, the bounded storage drain fix, frozen CI preparation
+and safe diagnostics. Final exact-source local and packaging checks are still
+in progress; no new CI or deployment has started. Staging and production have
+not been changed.
+
+The plan reassessment makes server changes conditional: overlap deployments
+already have a supervisor-owned housekeeping release. It also rejects the
+assumption that a refreshed approval can replace a plan bound into an existing
+journal. New automatic reset evidence must follow authorized preparation;
+legacy or changed evidence remains an inspected recovery case. These changes
+keep the repair within existing lifecycle and approval mechanisms.
+
+The earlier matched pass `47782267181/1` remains useful evidence for its own
+inputs and is still `releaseEligible=false`; it does not close the new main
+failure. Details below are historical unless the current queue retains them.
 
 The [six-hour failure coverage audit](ci-scheduler-isolation-plan.md#six-hour-failed-workflow-coverage-audit-december-7)
 confirmed five failed workflows with six independent failure boundaries.

@@ -1,9 +1,69 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
-import { assertStagingDataProvenance, provenanceBytesHash } from './staging-data-provenance.mjs';
-import { drainRetainedReset, removeStagingExact, verifyStagingCleanup } from './reusable-staging-cleanup.mjs';
+import {
+  assertStagingDataProvenance,
+  provenanceBytesHash,
+  isStagingObservationTable,
+} from './staging-data-provenance.mjs';
+import {
+  drainRetainedReset,
+  removeStagingExact,
+  verifyStagingCleanup,
+  verifyRetainedResetWriters,
+} from './reusable-staging-cleanup.mjs';
 
 export const RETAINED_RESET = 'retained-failed-upgrade-reset-v1';
+
+// Only diagnostics produced by this comparison can reach the public report.
+// Raw rows, object keys and assertion actual/expected values stay private.
+const resetDataDifferences = new WeakMap();
+export const resetDataDifference = (error) => resetDataDifferences.get(error);
+
+function inventoryDelta(before, after, key) {
+  const index = (rows) => {
+    const result = new Map();
+    for (const row of rows) {
+      const id = key(row);
+      const hashes = result.get(id) ?? [];
+      hashes.push(provenanceBytesHash(row));
+      result.set(id, hashes);
+    }
+    for (const hashes of result.values()) hashes.sort();
+    return result;
+  };
+  const previous = index(before),
+    current = index(after);
+  return {
+    before: before.length,
+    after: after.length,
+    added: [...current.keys()].filter((id) => !previous.has(id)).length,
+    removed: [...previous.keys()].filter((id) => !current.has(id)).length,
+    changed: [...current.keys()].filter(
+      (id) => previous.has(id) && !isDeepStrictEqual(previous.get(id), current.get(id)),
+    ).length,
+    beforeHash: provenanceBytesHash(before),
+    afterHash: provenanceBytesHash(after),
+  };
+}
+
+function describeResetDifference(before, after) {
+  const tables = [...new Set([...Object.keys(before.tables), ...Object.keys(after.tables)])]
+    .sort()
+    .filter((table) => !isDeepStrictEqual(before.tables[table], after.tables[table]));
+  return {
+    protocol: 1,
+    reason: 'changed-since-settlement',
+    tableCount: tables.length,
+    tables: tables.slice(0, 8).map((table) => ({
+      table: /^[a-z][a-z0-9_]{0,62}$/.test(table) ? table : null,
+      // Without a stable identity, a content change is an added/removed hash.
+      ...inventoryDelta(before.tables[table] ?? [], after.tables[table] ?? [], (row) => row.identity ?? row.hash),
+    })),
+    objects: inventoryDelta(before.objects, after.objects, (row) => row.key),
+    truncated: tables.length > 8,
+  };
+}
 
 // The operation's remaining budget also bounds cloud response bodies. A fresh
 // per-request timeout must never extend the original maintenance deadline.
@@ -70,16 +130,7 @@ export function verifyResetData(record, baseline, settled, current, now = Date.n
   const fixed = (s) => ({
     tables: Object.fromEntries(
       Object.entries(s.tables)
-        .filter(
-          ([table]) =>
-            ![
-              'resource_monitoring_instances',
-              'resource_monitoring_minutes',
-              'managed_maintenance_leases',
-              'managed_reconciliation_state',
-              'runtime_library_replica_status',
-            ].includes(table),
-        )
+        .filter(([table]) => !isStagingObservationTable(table))
         .map(([table, rows]) => [
           table,
           table === 'workflow_namespace_receipts' ? rows.filter((row) => !(Date.parse(row.expires_at) <= now)) : rows,
@@ -87,7 +138,17 @@ export function verifyResetData(record, baseline, settled, current, now = Date.n
     ),
     objects: s.objects,
   });
-  assert.deepEqual(fixed(current), fixed(settled), 'Staging data changed since settlement; inspect before reset');
+  const before = fixed(settled),
+    after = fixed(current);
+  if (!isDeepStrictEqual(after, before)) {
+    const error = new assert.AssertionError({ message: 'Staging data changed since settlement; inspect before reset' });
+    try {
+      resetDataDifferences.set(error, describeResetDifference(before, after));
+    } catch {
+      // Optional diagnostics must never replace the original safety failure.
+    }
+    throw error;
+  }
 }
 
 export async function inspectRetainedReset({
@@ -216,7 +277,13 @@ export async function executeRetainedReset({
       return plan.resources;
     };
     await drainRetainedReset(state, cloud, wait, inventory);
+    const writers = await verifyRetainedResetWriters(state);
     verifyResetData((await original.read()).record, baseline, settled, await readData());
+    assert.deepEqual(
+      await verifyRetainedResetWriters(state),
+      writers,
+      'Storage writers changed during data inspection',
+    );
     for (const item of plan.resources.filter((r) => r.apiPath && r.kind !== 'pod')) {
       const live = await original.api.json('GET', item.apiPath);
       if (live) assert.equal(live.metadata.uid, item.uid, 'A reset target was replaced after writer fencing');

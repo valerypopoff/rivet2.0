@@ -7,6 +7,8 @@ export type RetirementSnapshot = {
   operationId: string | null;
   state: 'serving' | 'withdrawing' | 'draining' | 'drained' | 'failed';
   failureCode?: 'fence_failed' | 'drain_failed';
+  /** Versioned guarantee; only meaningful together with state === 'drained'. */
+  writerSettlementProtocol?: 1;
 };
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
@@ -19,6 +21,7 @@ export class ProcessRetirement {
     private readonly fence: () => void,
     private readonly drain: () => Promise<void>,
     private readonly onWithdraw: () => void = () => {},
+    private readonly writerSettlementProtocol?: 1,
   ) {
     if (!UUID.test(incarnation)) throw new Error('Invalid retirement process identity.');
   }
@@ -30,6 +33,7 @@ export class ProcessRetirement {
       operationId: this.operationId,
       state: this.state,
       ...(this.failureCode ? { failureCode: this.failureCode } : {}),
+      ...(this.writerSettlementProtocol ? { writerSettlementProtocol: this.writerSettlementProtocol } : {}),
     };
   }
   get isWithdrawing(): boolean {

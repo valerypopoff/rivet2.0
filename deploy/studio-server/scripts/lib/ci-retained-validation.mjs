@@ -4,7 +4,7 @@ import { getStudioServerReleaseManifestDigest } from './studio-server-release-ma
 import { assertCiKubernetesToolchain } from './ci-kubernetes-toolchain.mjs';
 import { assertHaBrowserContinuity, assertDistinctHaBrowserRuns } from './ha-browser-compatibility.mjs';
 
-export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v1';
+export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v2';
 export const CI_RETAINED_TIMEOUT_MS = 25 * 60000;
 export function ciRetainedActorArguments(args) {
   assert.ok(Array.isArray(args));
@@ -140,6 +140,16 @@ export function assertCiRetainedScenario(r, candidate) {
   assert.equal(r.recovery.namespaceUid, r.namespaceUid);
   assert.equal(r.recovery.deleteRequests, 1);
   assert.equal(r.recovery.physicalAbsenceVerified, true);
+  const writers = r.recovery.writerSettlement;
+  assert.equal(writers?.protocol, 1, 'Missing writer-settlement proof');
+  assert.equal(writers.namespaceUid, r.namespaceUid);
+  assert.match(writers.snapshotHash, /^[a-f0-9]{64}$/);
+  assert.ok(Array.isArray(writers.owners) && writers.owners.length > 0 && writers.owners.length <= 64);
+  assert.equal(new Set(writers.owners.map((owner) => owner.uid)).size, writers.owners.length);
+  for (const owner of writers.owners) {
+    for (const name of ['uid', 'incarnation', 'operationId'])
+      assert.ok(typeof owner[name] === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(owner[name]));
+  }
   assert.equal(r.reuse.namespaceUid, r.namespaceUid);
   assert.equal(r.reuse.previousReceiptVerified, true);
   assert.equal(r.browser.acceptedRun.sentRuns, 1);
