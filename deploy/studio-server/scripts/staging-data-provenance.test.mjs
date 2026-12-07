@@ -17,8 +17,11 @@ import {
   captureStagingDataProvenance,
   preserveRetainedDataHistory,
 } from './lib/staging-data-provenance.mjs';
-import { checkedRetainedDataHistory, retainedDataHistoryFromSnapshot } from './lib/retained-data-history.mjs';
+import { checkedRetainedDataHistory, retainedDataHistoryFromProof } from './lib/retained-data-history.mjs';
 import { removeOwnedFixtureFolder } from './lib/retained-staging-cleanup.mjs';
+import { stagingArtifactIdentity } from './lib/staging-object-ownership.mjs';
+import { ciRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
+import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 
 test('unavailable recovery metadata cannot fail a rollout or issue a fallback journal write', async () => {
   const state = {
@@ -181,7 +184,7 @@ test('run-result ownership uses the schema root project field and new web assets
     tables: { workflows: [row({ workflow_id: 'fixture' })] },
   };
   const current = structuredClone(baseline);
-  current.tables.workflow_event_run_results = [row({ root_project_id: 'fixture' })];
+  current.tables.workflow_event_run_results = [row({ root_project_id: 'fixture', identity: 'e'.repeat(64) })];
   current.webAssets = [{ key: 'asset', etag: 'content', size: 10 }];
   current.objects = structuredClone(current.webAssets);
   assert.doesNotThrow(() => assertStagingDataProvenance(current, record, baseline));
@@ -304,6 +307,7 @@ test('live metadata binds both executable pods to their owned controllers and re
   const backend = pod('backend', 'backend', 'StatefulSet', 'backend-controller');
   const web = pod('web', 'web', 'ReplicaSet', 'web-rs');
   let restart = false;
+  let metadata = { tables: {}, objects: [] };
   const selectors = { owned: 'fixture' };
   const execs = [];
   const state = {
@@ -335,7 +339,7 @@ test('live metadata binds both executable pods to their owned controllers and re
       },
       exec: async (_url, _args, { container }) => {
         execs.push(container);
-        return container === 'backend' ? '{"tables":{},"objects":[]}' : '[]';
+        return container === 'backend' ? JSON.stringify(metadata) : '[]';
       },
     },
   };
@@ -347,6 +351,13 @@ test('live metadata binds both executable pods to their owned controllers and re
   web.spec.containers[0].image = `${image.repository}@${image.digest}`;
   restart = true;
   await assert.rejects(readStagingDataProvenance(state));
+  restart = false;
+  for (const field of ['protocol', 'operationId', 'namespaceUid', 'observedAt']) {
+    metadata = { tables: {}, objects: [], [field]: 'forged' };
+    const start = execs.length;
+    await assert.rejects(readStagingDataProvenance(state), /Unexpected backend metadata fields/);
+    assert.deepEqual(execs.slice(start), ['backend']);
+  }
 });
 test('a repeated object page fails closed and both readers are closed', async () => {
   const f = await collect({ extraPage: true });
@@ -392,11 +403,12 @@ async function historyFixture() {
 
 test('retained rows remain owned after deletion and slug reuse without trusting another row from the old project', async () => {
   const { record, tables, snapshot } = await historyFixture();
-  const history = retainedDataHistoryFromSnapshot(snapshot, record);
+  const history = retainedDataHistoryFromProof(assertStagingDataProvenance(snapshot, record, snapshot), record);
   const next = {
     ...record,
     operation: { operationId: 'next' },
     retainedDataHistory: history,
+    retainedDataHistorySeal: qualificationHash(history),
     fixtureCreations: [{ kind: 'project', requestId: 'create-next', receipt: { id: 'next-project' } }],
   };
   tables.workflows = [{ workflow_id: 'next-project', project_blob_key: 'project' }];
@@ -417,8 +429,8 @@ test('retained rows remain owned after deletion and slug reuse without trusting 
 
 test('retained history is scoped, bounded, acknowledged, and permits only known deletion-outbox objects', async () => {
   const { record, snapshot } = await historyFixture();
-  const history = retainedDataHistoryFromSnapshot(snapshot, record);
-  const bound = { ...record, retainedDataHistory: history };
+  const history = retainedDataHistoryFromProof(assertStagingDataProvenance(snapshot, record, snapshot), record);
+  const bound = { ...record, retainedDataHistory: history, retainedDataHistorySeal: qualificationHash(history) };
   for (const [field, value] of [
     ['namespaceUid', 'other'],
     ['applicationUid', 'other'],
@@ -436,7 +448,9 @@ test('retained history is scoped, bounded, acknowledged, and permits only known 
     checkedRetainedDataHistory({ ...bound, retainedDataHistory: { ...history, objects: Array(20001).fill('object') } }),
   );
   const withOutbox = structuredClone(snapshot);
-  withOutbox.tables.managed_object_deletion_outbox = [{ hash: 'a'.repeat(64), objects: ['workflows/project'] }];
+  withOutbox.tables.managed_object_deletion_outbox = [
+    { hash: 'a'.repeat(64), objects: ['workflows/project'], domain: 'workflow-project-deletion', status: 'pending' },
+  ];
   assertStagingDataProvenance(withOutbox, bound, snapshot);
   withOutbox.tables.managed_object_deletion_outbox[0].objects = ['workflows/foreign'];
   assert.throws(() => assertStagingDataProvenance(withOutbox, bound, snapshot), /Unowned object deletion request/);
@@ -465,6 +479,47 @@ test('history preservation observes a committed lost reply without repeating its
   assert.equal(reads, 1);
   assert.ok(checkedRetainedDataHistory(record));
 });
+
+for (const legacy of [false, true])
+  test(`inherited history captures the next owner's additions exactly once (legacy: ${legacy})`, async () => {
+    const { record, snapshot } = await historyFixture();
+    let writes = 0;
+    const state = {
+      application: { owned: async () => {} },
+      read: async () => ({ record }),
+      change: async (update) => {
+        writes++;
+        update(record);
+        if (writes === 2) throw Error('successor acknowledgement lost');
+      },
+    };
+    await preserveRetainedDataHistory(state, async () => snapshot);
+    if (legacy) {
+      delete record.retainedDataHistory.capturedByOperationId;
+      record.retainedDataHistorySeal = qualificationHash(record.retainedDataHistory);
+    }
+    record.operation = { operationId: 'next' };
+    record.fixtureCreations = [{ kind: 'project', requestId: 'next', receipt: { id: 'next-project' } }];
+    const nextSnapshot = structuredClone(snapshot);
+    nextSnapshot.operationId = 'next';
+    nextSnapshot.tables.workflows = [{ hash: 'a'.repeat(64), workflow_id: 'next-project', objects: [] }];
+    nextSnapshot.tables.workflow_revisions = [];
+    nextSnapshot.tables.workflow_web_apps = [];
+    nextSnapshot.tables.web_app_action_runs.push({
+      hash: 'e'.repeat(64),
+      identity: 'e'.repeat(64),
+      workflow_id: 'next-project',
+      objects: [],
+    });
+    await assert.rejects(
+      preserveRetainedDataHistory(state, async () => nextSnapshot),
+      /successor acknowledgement lost/,
+    );
+    const history = await preserveRetainedDataHistory(state, async () => assert.fail('Must not repeat the capture'));
+    assert.equal(history.capturedByOperationId, 'next');
+    assert.equal(history.rows.web_app_action_runs.length, 2);
+    assert.equal(writes, 2);
+  });
 
 test('unconfirmed history prevents the shared cleanup helper from issuing its first unpublish', async () => {
   const { record, snapshot } = await historyFixture();
@@ -500,6 +555,7 @@ test('retained action evidence cannot exceed the native exec argument before any
     },
     objects: [],
   };
+  record.retainedDataHistorySeal = qualificationHash(record.retainedDataHistory);
   await assert.rejects(
     readStagingDataProvenance({
       read: async () => ({ record }),
@@ -507,4 +563,241 @@ test('retained action evidence cannot exceed the native exec argument before any
     }),
     /bounded exec argument/,
   );
+});
+
+function retiredObjectFixture() {
+  const project = '11111111-1111-4111-8111-111111111111';
+  const revision = '22222222-2222-4222-8222-222222222222';
+  const key = `workflows/${project}/revisions/${revision}/project.rivet-project.artifact-v1.${'a'.repeat(64)}.10.10.identity`;
+  const record = historyRecord();
+  record.fixtureCreations = [
+    { kind: 'project', requestId: 'create', receipt: { id: project, relativePath: 'first/History.rivet-project' } },
+  ];
+  const snapshot = {
+    protocol: 1,
+    operationId: 'first',
+    namespaceUid: 'namespace',
+    storagePrefix: 'workflows/',
+    objects: [],
+    tables: {
+      workflows: [
+        { hash: 'b'.repeat(64), workflow_id: project, relative_path: 'first/History.rivet-project', objects: [] },
+      ],
+      managed_object_deletion_outbox: [
+        { hash: 'c'.repeat(64), objects: [key], domain: 'workflow-precommit-blob-cleanup', status: 'pending' },
+      ],
+    },
+  };
+  return { record, snapshot, key, project, revision, row: snapshot.tables.managed_object_deletion_outbox[0] };
+}
+
+test('retired objects require acknowledged live project scope, not just an artifact-shaped key', () => {
+  const f = retiredObjectFixture();
+  assertStagingDataProvenance(f.snapshot, f.record, f.snapshot);
+  for (const change of [
+    (x) => {
+      x.record.fixtureCreations[0].receipt.relativePath = 'first/Other.rivet-project';
+    },
+    (x) => {
+      x.record.fixtureFolder.namespaceId = null;
+    },
+    (x) => {
+      x.row.objects = [x.key.replace(x.project, x.revision)];
+    },
+    (x) => {
+      x.row.objects = [x.key.replace('/revisions/', '/unreviewed/')];
+    },
+    (x) => {
+      x.row.objects = [x.key.replace('/revisions/', '/../revisions/')];
+    },
+    (x) => {
+      x.row.objects = [x.key.replace('/revisions/', '\\revisions/')];
+    },
+    (x) => {
+      x.row.objects = [x.key.replace('.10.10.identity', '.10.11.identity')];
+    },
+    (x) => {
+      x.row.domain = 'future-deletion-policy';
+    },
+    (x) => {
+      x.row.status = 'future-state';
+    },
+    (x) => {
+      x.row.domain = 'workflow-recording-deletion';
+    },
+  ]) {
+    const bad = retiredObjectFixture();
+    change(bad);
+    assert.throws(
+      () => assertStagingDataProvenance(bad.snapshot, bad.record, bad.snapshot),
+      /Unowned object deletion request/,
+    );
+  }
+});
+
+test('an unacknowledged inventory cannot make an unrelated stored object owned', () => {
+  const f = retiredObjectFixture();
+  f.snapshot.objects.push({ key: 'workflows/unrelated-private-object', etag: 'etag', size: 1 });
+  assert.throws(() => assertStagingDataProvenance(f.snapshot, f.record, f.snapshot), /Unreferenced staging object/);
+  f.record.dataProvenance = {
+    baseline: { sha256: createHash('sha256').update(JSON.stringify(f.snapshot)).digest('hex') },
+  };
+  assertStagingDataProvenance(f.snapshot, f.record, f.snapshot);
+  const changed = structuredClone(f.snapshot);
+  changed.objects[0].etag = 'changed';
+  assert.throws(() => assertStagingDataProvenance(changed, f.record, changed), /Unreferenced staging object/);
+});
+
+test('non-artifact tables cannot introduce object ownership into the handoff', () => {
+  for (const table of ['app_settings', 'resource_monitoring_instances', 'workflow_namespace_receipts']) {
+    const f = retiredObjectFixture();
+    f.snapshot.tables[table] = [
+      { hash: 'a'.repeat(64), operation_id: 'create', objects: ['workflows/not-an-artifact'] },
+    ];
+    assert.throws(() => assertStagingDataProvenance(f.snapshot, f.record, f.snapshot), /Unexpected object reference/);
+  }
+});
+
+test('retired keys survive the real history handoff after their objects disappear', async () => {
+  const f = retiredObjectFixture();
+  let writes = 0;
+  const state = {
+    application: { owned: async () => {} },
+    read: async () => ({ record: f.record }),
+    change: async (update) => {
+      writes++;
+      update(f.record);
+    },
+  };
+  const history = await preserveRetainedDataHistory(state, async () => f.snapshot);
+  const proof = assertStagingDataProvenance(f.snapshot, f.record, f.snapshot);
+  assert.deepEqual(history.objects, proof.retained.objects);
+  assert.throws(() => retainedDataHistoryFromProof(f.snapshot, f.record));
+  assert.throws(() => retainedDataHistoryFromProof(proof, { ...f.record, operation: { operationId: 'another' } }));
+  assert.deepEqual(history.objects, [f.key]);
+  assert.equal(writes, 1);
+  for (const status of ['pending', 'blocked', 'completed']) {
+    f.row.status = status;
+    const next = { ...f.record, operation: { operationId: 'next' } };
+    const snapshot = structuredClone(f.snapshot);
+    snapshot.operationId = 'next';
+    snapshot.tables.workflows[0].workflow_id = f.revision;
+    next.fixtureCreations = [{ kind: 'project', requestId: 'next', receipt: { id: f.revision } }];
+    assertStagingDataProvenance(snapshot, next, snapshot);
+    snapshot.tables.managed_object_deletion_outbox[0].objects = [f.key.replace('a'.repeat(64), 'f'.repeat(64))];
+    assert.throws(() => assertStagingDataProvenance(snapshot, next, snapshot), /Unowned object deletion request/);
+  }
+});
+
+test('a rejected initial capture cannot acknowledge partial history and exposes only safe diagnostics', async () => {
+  const f = retiredObjectFixture();
+  f.row.objects = [f.key.replace(f.project, f.revision)];
+  const state = {
+    application: { owned: async () => {} },
+    read: async () => ({ object: { metadata: { uid: 'registry' } }, record: f.record }),
+    change: async () => assert.fail('Rejected history must not be acknowledged'),
+  };
+  let failure;
+  await assert.rejects(
+    preserveRetainedDataHistory(state, async () => f.snapshot),
+    (error) => {
+      failure = error;
+      return true;
+    },
+  );
+  failure.stagingOwnership.private = 'never-export';
+  const diagnostic = ciRetainedDiagnostic(failure, { items: [] }, { items: [] });
+  assert.equal(diagnostic.ownership.code, 'unowned-deletion-object');
+  assert.equal(diagnostic.ownership.projectScope, false);
+  assert.equal(diagnostic.ownership.domain, 'workflow-precommit-blob-cleanup');
+  assert.match(diagnostic.ownership.keyHash, /^[a-f0-9]{64}$/);
+  assert.ok(!JSON.stringify(diagnostic).includes(f.key));
+  assert.ok(!JSON.stringify(diagnostic).includes('never-export'));
+  f.record.dataProvenanceOrigin = { namespaceUid: 'namespace' };
+  const capture = await captureStagingDataProvenance(state, 'unused', 'baseline', async () => f.snapshot);
+  assert.equal(capture.outcome, 'unavailable');
+  assert.deepEqual(capture.ownership, diagnostic.ownership);
+  assert.equal(f.record.retainedDataHistorySeal, undefined);
+});
+
+test('unacknowledged history and orphaned seals cannot become cleanup authority', async () => {
+  const f = retiredObjectFixture();
+  const proof = assertStagingDataProvenance(f.snapshot, f.record, f.snapshot);
+  f.record.retainedDataHistory = retainedDataHistoryFromProof(proof, f.record);
+  assert.throws(() => checkedRetainedDataHistory(f.record), /not acknowledged/);
+  await assert.rejects(
+    preserveRetainedDataHistory(
+      {
+        application: { owned: async () => {} },
+        read: async () => ({ record: f.record }),
+        change: async () => assert.fail('Must not re-acknowledge unknown history'),
+      },
+      async () => assert.fail('Must reject unknown history before reading data'),
+    ),
+    /not acknowledged/,
+  );
+  f.record.retainedDataHistorySeal = qualificationHash(f.record.retainedDataHistory);
+  assert.ok(checkedRetainedDataHistory(f.record));
+  delete f.record.retainedDataHistory;
+  assert.throws(() => checkedRetainedDataHistory(f.record), /has no data/);
+});
+
+test('serialized ownership inventory includes nested evidence and endpoint-release references', async () => {
+  const f = await collect({
+    tables: {
+      workflow_run_evidence: [
+        {
+          run_id: 'run',
+          workflow_id: 'fixture',
+          availability: 'pending',
+          manifest_json: { artifacts: [{ key: 'nested' }], secret: 'never-export' },
+        },
+      ],
+      workflow_endpoint_release_projects: [{ release_id: 'release', project_blob_key: 'release-only' }],
+    },
+  });
+  await f.run;
+  const snapshot = JSON.parse(f.output());
+  assert.deepEqual(snapshot.tables.workflow_run_evidence[0].objects, ['workflows/nested']);
+  assert.deepEqual(snapshot.tables.workflow_endpoint_release_projects[0].objects, ['workflows/release-only']);
+  assert.ok(!f.output().includes('never-export'));
+  const record = historyRecord();
+  const row = (fields) => ({ hash: 'a'.repeat(64), objects: [], ...fields });
+  const state = {
+    protocol: 1,
+    operationId: 'first',
+    namespaceUid: 'namespace',
+    objects: [],
+    tables: {
+      ...snapshot.tables,
+      workflows: [row({ workflow_id: 'fixture' })],
+      workflow_endpoint_releases: [row({ release_id: 'release', root_project_id: 'fixture' })],
+      managed_object_deletion_outbox: [
+        row({ objects: ['workflows/release-only'], domain: 'workflow-project-deletion', status: 'blocked' }),
+      ],
+    },
+  };
+  assertStagingDataProvenance(state, record, state);
+  state.tables.managed_object_deletion_outbox[0].objects = ['workflows/nested'];
+  assertStagingDataProvenance(state, record, state);
+  state.tables.workflow_run_evidence[0].workflow_id = 'foreign';
+  assert.throws(() => assertStagingDataProvenance(state, record, state), /Foreign workflow_run_evidence/);
+});
+
+test('artifact scope parser covers current and legacy generation shapes with bounded descriptors', () => {
+  const f = retiredObjectFixture();
+  for (const key of [
+    f.key,
+    f.key.split('.artifact-v1.')[0],
+    f.key.replace('/revisions/', '/recordings/').replace('project.rivet-project', 'recording.rivet-recording'),
+    `workflows/${f.project}/recordings/1700000000000-${f.revision}/recording.${f.revision}.rivet-recording`,
+    f.key
+      .replace('/revisions/', '/recording-project-snapshots/')
+      .replace('project.rivet-project', 'replay.rivet-project'),
+    f.key.replace('.10.10.identity', '.10.20.br'),
+  ])
+    assert.ok(stagingArtifactIdentity(key));
+  assert.equal(stagingArtifactIdentity(f.key.replace('.10.10.identity', '.104857601.104857601.identity')), null);
+  assert.equal(stagingArtifactIdentity(f.key, ''), null);
+  assert.equal(stagingArtifactIdentity(f.key, '../'), null);
 });

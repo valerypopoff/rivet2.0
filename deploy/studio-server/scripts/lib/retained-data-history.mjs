@@ -12,14 +12,19 @@ export const retainedHistoryTables = new Set([
   'workflow_event_run_results',
 ]);
 
-export function checkedRetainedDataHistory(record) {
-  const history = record.retainedDataHistory;
-  if (history === undefined) return null;
+function checkHistoryStructure(history, record) {
   assert.equal(history.protocol, 1, 'Unknown retained data history');
   assert.ok(record.namespaceUid && record.retainedApplication?.uid && record.creationNonce);
   assert.equal(history.namespaceUid, record.namespaceUid, 'Retained history namespace changed');
   assert.equal(history.applicationUid, record.retainedApplication.uid, 'Retained history application changed');
   assert.equal(history.applicationNonce, record.creationNonce, 'Retained history owner changed');
+  if (history.capturedByOperationId !== undefined)
+    assert.ok(
+      typeof history.capturedByOperationId === 'string' &&
+        history.capturedByOperationId &&
+        history.capturedByOperationId.length <= 128,
+      'Invalid retained history capture owner',
+    );
   assert.ok(history.rows && typeof history.rows === 'object' && !Array.isArray(history.rows));
   let count = 0;
   for (const [table, rows] of Object.entries(history.rows)) {
@@ -40,50 +45,37 @@ export function checkedRetainedDataHistory(record) {
   assert.equal(new Set(history.objects).size, history.objects.length, 'Duplicate retained object identity');
   // This is the existing operation-registry limit, not a second archive store.
   assert.ok(Buffer.byteLength(JSON.stringify(history)) < 800000, 'Bounded retained history exhausted');
-  if (record.retainedDataHistorySeal)
-    assert.equal(
-      record.retainedDataHistorySeal,
-      qualificationHash(history),
-      'Retained history acknowledgement changed',
-    );
   return history;
 }
 
-/** Snapshot must already pass the normal provenance validator. Only stable
- * identities and owned object names survive; mutable row hashes do not. */
-export function retainedDataHistoryFromSnapshot(snapshot, record) {
-  const previous = checkedRetainedDataHistory(record);
-  const rows = {};
-  for (const table of retainedHistoryTables) {
-    const entries = (snapshot.tables[table] ?? []).map((row) => {
-      assert.match(row.identity, /^[a-f0-9]{64}$/, 'Missing retained row identity');
-      const owner = row.workflow_id ?? row.project_id ?? row.root_project_id;
-      assert.ok(typeof owner === 'string' && owner, 'Missing retained row owner');
-      return [row.identity, owner];
-    });
-    if (entries.length) rows[table] = entries.sort(([a], [b]) => a.localeCompare(b));
+export function checkedRetainedDataHistory(record) {
+  const history = record.retainedDataHistory;
+  if (history === undefined) {
+    assert.equal(record.retainedDataHistorySeal, undefined, 'Retained history acknowledgement has no data');
+    return null;
   }
-  const references = new Set(Object.values(snapshot.tables).flatMap((items) => items.flatMap((row) => row.objects)));
-  const present = new Set([...references, ...snapshot.objects.map((item) => item.key)]);
-  const objects = new Set((previous?.objects ?? []).filter((key) => present.has(key)));
-  const releases = new Set((snapshot.tables.workflow_endpoint_releases ?? []).map((row) => row.release_id));
-  for (const [table, items] of Object.entries(snapshot.tables))
-    for (const row of items)
-      if (
-        row.workflow_id ||
-        row.project_id ||
-        row.root_project_id ||
-        (table === 'workflow_endpoint_release_projects' && releases.has(row.release_id))
-      )
-        for (const key of row.objects) objects.add(key);
+  checkHistoryStructure(history, record);
+  assert.match(record.retainedDataHistorySeal ?? '', /^[a-f0-9]{64}$/, 'Retained history is not acknowledged');
+  assert.equal(record.retainedDataHistorySeal, qualificationHash(history), 'Retained history acknowledgement changed');
+  return history;
+}
+
+/** Bind the validator's ownership projection. Never reinterpret a raw snapshot
+ * with a second set of ownership rules. */
+export function retainedDataHistoryFromProof(proof, record) {
+  assert.equal(proof.operationId, record.operation.operationId);
+  assert.equal(proof.namespaceUid, record.namespaceUid);
+  assert.match(proof.digest, /^[a-f0-9]{64}$/);
+  assert.ok(proof.retained, 'A validated ownership projection is required');
   const history = {
     protocol: 1,
     namespaceUid: record.namespaceUid,
     applicationUid: record.retainedApplication.uid,
     applicationNonce: record.creationNonce,
-    rows,
-    objects: [...objects].sort(),
+    capturedByOperationId: proof.operationId,
+    rows: structuredClone(proof.retained.rows),
+    objects: [...proof.retained.objects],
   };
-  checkedRetainedDataHistory({ ...record, retainedDataHistory: history, retainedDataHistorySeal: undefined });
+  checkHistoryStructure(history, record);
   return history;
 }

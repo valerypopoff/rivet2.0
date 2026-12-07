@@ -1,13 +1,26 @@
-# Repairing the scheduler qualification failure
+# Completing reliable release qualification
 
 Originally reassessed against `81554d711` on December 6, 2026. Updated on
-December 7 after main qualification `47690757152` and focused diagnostics
-`47695090328` and `47698256145` failed, and recovery diagnostic `47701810436`
-passed, then rechecked against the setup,
+December 7 after main qualifications `47690757152` and `47709275630` and focused
+diagnostics `47695090328` and `47698256145` failed, and recovery diagnostic
+`47701810436` passed, then rechecked against the setup,
 input-admission, failure-reporting, data-provenance and production-continuation
 code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
+
+**Current activity:** the user has resumed implementation of the
+[clean local verification plan](#clean-local-verification-implementation-plan).
+The isolated prototype, reusable command and local lifecycle/contract gates
+have passed. See the [implementation result](#implementation-result-december-7)
+and [operator instructions](clean-local-source-checks.md). Develop Build passed,
+but its browser verification exposed the [connection-map observation gap](#develop-follow-up-connection-map-browser-observation-december-7).
+That bounded correction and the requested optional local Playwright gate passed
+their local checks at `7eb03d36f`. Develop Build `47725587618/1` passed, but
+verification `47725587652/1` exposed the separate [auto-dismissed toast race](#develop-follow-up-auto-dismissed-recording-toast-december-7).
+Main and hosted operations remain held. Focused diagnostic
+`47716666940/1` already passed with verified settlement and cleanup; that
+evidence is preserved and will not be repeated merely for this local tooling.
 
 ## Holistic direction: reach a trustworthy CI result without widening the repair
 
@@ -20,17 +33,17 @@ This section and phase 4's revised gate 3 take priority over older prescriptions
 The [holistic assessment and specialist sources](ci-retained-recovery-boundary-plan.md#holistic-assessment-and-specialist-guidance)
 explain the change.
 
-| Priority                                 | Work and exit evidence                                                                                                                                                                                                                                                                                                                                                            |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Close the current CI blocker             | One ownership contract for legitimate data retained through unpublish/delete and the next owner. Reproduce with real PostgreSQL/MinIO, fix the reader and its producer/handoff together, and require the focused interrupted-recovery case to pass. The related history tables belong to this same repair where the actual lifecycle leaves rows; they are not separate projects. |
-| Close the demonstrated packaging blocker | Deliver the existing Alpine command-settlement fix and verify the relevant behavior after final image transformations. Keep that check in the existing build; a second full actor-build campaign is unnecessary.                                                                                                                                                                  |
-| Preserve completed safeguards            | Keep the scheduler, guarded idle setup, source/input admission, deadlines, primary-error evidence and independent cleanup. Their regressions remain gates; they do not need another implementation pass.                                                                                                                                                                          |
-| Do not widen this batch by default       | A complete action-state auditor, generalized lineage protocol, automated reconciliation of every retention mode, new fixture framework and additional full qualification campaign are not prerequisites. Retain these review findings below and promote only a concrete requirement of the chosen repair or a reachable violation of an existing safety contract.                 |
+| Priority                                | Work and exit evidence                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Close the current CI blocker            | Complete the existing ownership contract for objects retired or never attached before the first history capture. Reproduce through real PostgreSQL/MinIO producers, align all reference readers, and require the focused recovery case to exercise that state before another main qualification. Preserve the already verified retained-row handoff.              |
+| Preserve the completed packaging repair | Keep the verified Alpine command-settlement fix and relevant checks after final image transformations. Validate changed reader code at its real serialized boundary; do not add a second full actor-build campaign.                                                                                                                                               |
+| Preserve completed safeguards           | Keep the scheduler, guarded idle setup, source/input admission, deadlines, primary-error evidence and independent cleanup. Their regressions remain gates; they do not need another implementation pass.                                                                                                                                                          |
+| Do not widen this batch by default      | A complete action-state auditor, generalized lineage protocol, automated reconciliation of every retention mode, new fixture framework and additional full qualification campaign are not prerequisites. Retain these review findings below and promote only a concrete requirement of the chosen repair or a reachable violation of an existing safety contract. |
 
 The next implementation checkpoint must answer one design question before
 expanding code: **what is the least additional durable evidence needed for
-the actual retained lifecycle to remain provably owned after its live joins
-disappear?** Existing acknowledged creation/cleanup receipts and snapshots
+the actual retained lifecycle to remain provably owned when references
+disappear or an upload was never attached?** Existing acknowledged creation/cleanup receipts and snapshots
 must be considered before adding a new per-row evidence format. Do not
 weaken ownership, change retention or erase history to make a test pass.
 
@@ -57,6 +70,491 @@ or an SLO for the full build. Record cold setup separately. Keep the current
 outer/cleanup deadlines and report release qualification, settlement and
 staging reusability separately. No new metrics service or budget-only run is
 needed before this repair.
+
+## Clean local verification: implementation plan
+
+### Outcome and scope
+
+Make local checks predict the corresponding GitHub checks from the same
+committed source, without borrowing hidden build/install state from the
+developer's checkout. The first deliverable covers the existing **source and
+native-provider job**, which exposed the latest discrepancy. Deliver one
+usable command before considering another profile. The coverage table below
+is a boundary map, not a commitment to implement the other rows. Do not build
+a general GitHub Actions emulator, a new qualification framework, or migrate
+the release system to a self-hosted runner in this batch.
+
+This remains a subplan of phase 4, not a replacement for the six release phases.
+Implementation has been resumed for this local tool, beginning with the
+prototype gate. This does not start another CI dispatch, develop/main delivery
+or hosted operation. Validate and report the local result before returning to
+the remaining release gates.
+
+### Reassessment: gaps closed and complexity removed
+
+- Prove the checkout/install/test slice before polishing a reusable runner;
+  the earlier plan specified infrastructure before validating its hardest seams.
+- Preserve committed PnP files and use package archives from the selected
+  commit. Use Docker's existing cache and a small run summary instead of new
+  cache or release-proof machinery.
+- Use a real Linux checkout with an environment allowlist. Merely deleting
+  `dist` from a Windows copy does not establish clean-source parity.
+- Verify effective processor visibility and memory constraints. Docker CPU
+  quota, CPU affinity and Node's worker count are different observations.
+- Preserve CI phase coverage and bounds, and test fast failure cases with
+  small fixtures instead of repeating every full suite for each cache/fault case.
+- Remove the unsupported three-minute target. Require measured usefulness
+  before adoption; existing CI qualification
+  and the passed recovery evidence remain distinct and unchanged.
+
+### Facts checked before choosing the design
+
+- The authoritative recipe is `.github/workflows/studio-server-source-contracts.yml`.
+  It installs without workspace builds, checks formatting, runs
+  `scripts/ci/verify-rollout-source.mjs`, installs native tools, then runs that
+  same entry point with `--native-provider`. The shared test lists already live
+  in `scripts/ci/rollout-test-suites.mjs`.
+- Source/native Node is pinned to **24.22.1**. The native installer defaults to
+  **kubectl 1.36.6** and **Helm 3.22.1**. Use that installer's checksum checks;
+  do not substitute the actor's separately rebuilt binaries. The wider build
+  workflow currently asks for Node major `24`, so that is a different contract
+  whose resolved patch version must be recorded before adding a build profile.
+- The [successful source job in `47716666940/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47716666940/job/146294437510) used **Ubuntu 26.04**, runner image
+  `20261129.15.1`. Our earlier local container used Debian. Matching Node alone
+  does not establish OS/tool parity. A Linux container also shares the local
+  Docker/WSL kernel; it cannot reproduce every hosted VM/kernel property.
+  Because `ubuntu-latest` is moving, a local offline run can record parity
+  with the last observed CI image, not prove which hosted image will run next.
+- `.pnp.cjs` and `.pnp.loader.mjs` are intentionally tracked zero-install files.
+  `.github/actions/setup-yarn/action.yml` verifies them and caches
+  `.yarn/install-state.gz`. Preserve the committed loaders; discard only
+  untracked/ignored installation and workspace-build state. Run
+  `scripts/checks/check-pnp-install-state.mjs` and its `--fresh` check at the
+  appropriate boundaries. The later one-off helper incorrectly expected the
+  tracked loaders to be absent and is not accepted clean-install evidence.
+- The earlier successful local source/native run excluded workspace `dist`
+  but copied installed dependencies. It is useful evidence for the repaired
+  import boundary, not proof of a fresh dependency installation. Its synthetic
+  Git index also did not reproduce a real checkout. The replacement must use
+  actual Git metadata at the selected commit.
+- During the preceding verification, the PC had 14 logical processors and 64 GiB RAM; Docker received
+  14 processors and about 19.5 GiB. The [public GitHub Linux job](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) has 4 vCPUs and
+  16 GB. The same suites took approximately 28s/14s locally versus 51s/21s in
+  CI for source/native tests. Those figures exclude different setup costs and
+  do not establish a whole-workflow speedup.
+
+### First implementation gate: clean checkout prototype, December 7
+
+The disposable prototype now demonstrates the boundary with a real bare Git
+snapshot and a fresh Linux checkout/index, excluding the original working
+directory, home, Docker socket and credentials from the test container. It
+preserves tracked PnP loaders, installs with the existing immutable skip-build
+command, and checks loader freshness before running the existing verifiers.
+The container used Node 24.22.1, four visible processors and a verified 16 GiB
+memory limit. No compiled workspace output or installed dependencies were copied.
+
+| Selected source                            | Result                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `3d72b888ed81b0dd0023dfea200413ba93542dbb` | The corrected prototype produced exactly one source-suite failure: the missing `packages/node/dist/esm/index.js` export. Native work did not start. Container cleanup was confirmed.                                                                                                                     |
+| `bb431afb74226ab582fcf4cf18616af47c35c808` | Fresh installation and formatting passed; source tests passed 1,224 with six expected skips, the additional observation/shutdown groups passed 10/3, and native tests passed 200 with one expected skip. The checkout remained clean, no core/node `dist` appeared, and container cleanup was confirmed. |
+
+Two prototype assumptions needed correction before this result: Docker Desktop
+uses cgroup v1 here, and the minimal Ubuntu image initially omitted `unzip`,
+which the existing artifact-reader test actually uses. The first resource
+probe and an interrupted corrected-source attempt are not passing evidence.
+The final image includes `unzip` and probes the required utilities before
+checkout. Support both cgroup layouts in the reusable command and retain a
+negative capability check so a missing utility fails before the suite.
+
+Evidence is checkout-local under `.data/clean-local-prototype/`: `bad.log` and
+`bad.json`, `good.log` and `good.json`, plus the earlier diagnostic logs.
+Both final runs used tool image
+`sha256:7b67d5216e26801c17faba72e3402802f98dc753848491022bdb4e57b99eaa7b`.
+The successful container run took about 2m19s, including its checkout/install
+and native downloads, but excluding host snapshot and image preparation.
+This is not a measured end-to-end speedup against GitHub.
+
+This completed step 1 before the reusable runner was implemented. The final
+result below closes the remaining local steps. The prototype alone did not
+supply contract-drift checks, per-phase deadlines, bounded results or the
+cancellation/lost-reply regressions, and did not qualify a release.
+
+### Implementation result, December 7
+
+**Local steps 1–5 are complete. The six-phase release plan is not complete.**
+`scripts/ci/rehearse-source-contracts.mjs` now supplies the single local
+command. Its Dockerfile has the verified dependencies, and its regressions
+are registered in the existing source suite. No hook, new CI lane or
+automatic dispatch was added. Usage, limits, evidence and recovery are in
+[clean local source checks](clean-local-source-checks.md).
+
+| Gate                                            | Verified result                                                                                                                                                                                                                                                            |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fast regressions                                | 15 passed; the real Docker case is explicitly opt-in. Covers source-contract drift, resources, shared deadlines, phase failure, truthful completion, ownership, lost replies and log-write failures.                                                                       |
+| Real Docker regressions                         | Passed all eight short scenarios in about 44 seconds: fresh Git/PnP state, repeat use, valid offline installation, missing/corrupt archives, wrong Node identity, cancellation and lost creation acknowledgement. Uses the full command's container arguments and cleanup. |
+| Historical failure through the reusable command | `wrapper-historical-02` reproduced exactly the missing built Node export on `3d72b888e`, stopped before native work, and confirmed container and temporary-file cleanup.                                                                                                   |
+| Complete source/native check                    | Temporary review snapshot `80580176c9d664062b23173429d8be305bbf0773` passed with 1,239 source tests and seven expected skips, the additional 10/3 checks, and 200 native tests with one expected skip. Final source integrity and both cleanup checks passed.              |
+| Repository checks                               | Full `test:style`, final formatting, documentation links and diff checks passed. The working branch and original Git index were preserved.                                                                                                                                 |
+
+The complete run took **2m30s** including preparation, both source transfers,
+installation, checks and cleanup. It reused Docker layers; its preparation
+phase took about eight seconds. The first cold image preparation took about
+50 seconds. These are measured local results, not a hosted critical-path
+speedup claim. The final tool image was
+`sha256:771651eeb54e507734c8ae04eb6dc00783bd3709cd1715c5d7002df1738636b7`.
+
+The small Docker tests caught two wrapper mistakes before the final full run:
+the selected logging-driver options were incompatible, and an empty Git
+template omitted `.git/info`. Both were fixed and exercised using the real
+creation/checkout functions. An initial offline Yarn fixture also needed its
+canonical lockfile header/line endings; the corrected positive control passed
+before the archive-negative cases were accepted.
+
+Final evidence is in `artifacts/local-ci/wrapper-final-source-01/summary.json`,
+its `job.log` and `runtime/result.json`. The historical wrapper result is in
+`artifacts/local-ci/wrapper-historical-02`; the short Docker and style logs
+are in `.data/clean-local-prototype/`. The review snapshot has the completed
+code and documentation before these result-only status updates. Code identity
+is checked separately; a future push still needs verification of its actual
+commit. The next broader checkpoint remains develop/main delivery and an
+authoritative main qualification, followed by the guarded staging/production
+sequence. The successful focused recovery evidence remains unchanged.
+
+### Develop follow-up: connection-map browser observation, December 7
+
+Commit `2ac734b87` passed its exact-commit local source/native check and develop
+Build `47720951444/1` (17 jobs). Develop Studio Server verification
+`47720951407/1` failed one browser case in editor shard 1: the wide connection
+map's geometry helper dereferenced a temporarily absent `.connections-scroll`.
+The shard had 120 passing cases and one failure; the other two failed jobs
+were aggregate checks. The failed artifact `16017829644` was downloaded and
+verified against SHA-256 `35b6a17907548c17a7ac344e5a9cc02cfb46f688953dc574265233d915e7338d`.
+Main remains unchanged, and no main qualification or staging operation began.
+
+The trace shows an accepted map and wide geometry followed by another layout.
+The failure screenshot shows "Arranging project connections…"; the subsequent
+DOM snapshot contains the map again. The application deliberately removes the
+map while arranging a new graph. The demonstrated defect is the test's
+unchecked nested lookup, not evidence that this legitimate transition fails.
+
+This was outside the clean local runner's source/native coverage. A clean
+checkout does not supply missing browser coverage or control asynchronous DOM
+states. Do not label this as a failure of its completed source job, or claim
+that adding one ordinary browser pass guarantees discovery of timing defects.
+
+The bounded correction keeps the existing 20-second expectation deadline and
+all width, viewport-gutter, overflow and panning assertions. Missing layout
+produces an unavailable sample rather than zero overflow. Related geometry is
+sampled together, and resize checks wait for a complete acceptable sample.
+A focused native-browser regression reproduced the exact null dereference
+before the fix, passed afterward, and it and the real wide-map case passed
+eight repetitions each. The full affected shard then passed all 122 cases
+locally in 3m55s with Node 24.22.1, Windows Chromium and two workers, with no
+skips or retries. Its fresh Studio Server build took 1m51s. This measures the
+existing local environment; it does not yet validate the new clean-checkout
+command or its Linux Chromium runtime.
+
+Before any replacement CI attempt:
+
+1. **Complete:** run the local affected browser shard using the existing build
+   and Playwright runners. Preserve the original CI artifact and red/green proof.
+2. **Complete:** add the user-requested optional Playwright gate. Require an explicit CI
+   shard, a fresh checkout/install/build, the pinned Linux Chromium image,
+   bounded execution and independently confirmed cleanup. Keep the fast
+   source/native mode unchanged. The Node build/test host remains this PC,
+   with Docker available to real-service fixtures; document that platform
+   difference instead of mounting the host Docker socket into the source
+   container. Record the selected specs and skipped cases; one selected shard
+   never claims all browser coverage. Measure local build, browser setup and
+   test times separately against the same CI shard's 8m42s job / 7m54s test
+   step before claiming a speedup.
+3. Update the recurrence note, commit the bounded correction, pass its
+   applicable local gates, then deliver through develop again. Do not merge
+   main or rerun the failed source unchanged.
+
+The exact-commit clean command passed at `7eb03d36fbda52302600a72d144373c5269ca95e`:
+`artifacts/local-ci/browser-shard1-01/summary.json`. Source verification passed
+1,243 cases (seven expected platform/opt-in skips), its two companion checks
+passed 10 and three, and native verification passed 200 (one expected platform
+skip). The fresh host checkout/install/build and pinned Linux Chromium then
+passed all 122 browser cases without skips, retries or infrastructure errors.
+Both owned container IDs and labels were independently confirmed absent, as
+were the snapshot, build context and browser checkout. No source changes or
+temporary containers remained in that isolated run.
+
+Observed timings were 1m55s for the fresh build, 10s for cached-image browser
+setup, 5m20s for the browser tests and 10m36s for the complete source/native plus
+browser command. The previous CI shard's test step took 7m54s; its 8m42s job
+excluded the shared build. These are single-run observations with different
+hosts and cache states, not an interchangeable whole-workflow benchmark. The
+earlier 3m55s Windows-browser measurement is not the Linux-browser result.
+
+This closes the local browser addition, not phase 4: the corrected develop
+workflows and authoritative main qualification remain required. Documentation
+updates recording this evidence do not change the tested implementation.
+
+### Develop follow-up: auto-dismissed recording toast, December 7
+
+Develop `7012743bd` passed Build `47725587618/1` (17 jobs). Verification
+`47725587652/1` passed 20 jobs and failed one independent browser case plus
+its two aggregate checks. Editor shard 1 passed 121 cases, including both
+connection-map regressions, and failed `deletes a run and opens replay through
+serialized recorder APIs` in `run-recordings-modal.spec.ts`.
+
+The trace shows the first error-toast close succeeding and the second close
+waiting for animation stability until the toast detached. The test then
+waited for that absent close button until its 180-second deadline. The final
+screenshot retains the loaded recording and its Unload control, with no toast.
+The installed Toastify default is a five-second auto-close, and the application
+does not override it for this error. This is a demonstrated test-observation
+race; it does not establish a recording-load or retention defect.
+
+Artifact `16019583707` was preserved and verified against SHA-256
+`5cf4dfc8159ec4746269d8b2cb3bb38a145c3805f95705267c3e8e22a49f8262`.
+The CI log confirms removal of its owned browser. The local clean shard had
+passed this case; one pass does not expose every possible animation schedule.
+
+Remain within phase 4 and complete these bounded steps before another push:
+
+1. Reproduce the close-versus-expiry boundary locally with the real replay
+   journey and an animated close control, preserving the failing result.
+2. Assert the error text, natural toast removal and retained replay state.
+   Manual dismissal is not part of this scenario's contract. Keep the normal
+   deadlines and avoid forced clicks, retries or application timing changes.
+3. Apply the same observation correction to the adjacent read-only replay
+   warning in `recording-playback-history.spec.ts`, which uses the same default
+   auto-close and manual-close assumption. The bounded search found these two
+   explicit Toastify close-button interactions in the browser suite.
+4. Pass focused red/green checks, the affected replay scenarios and the clean
+   local shard. Record results and final source identity, then deliver through
+   develop once. Main still requires the complete successful develop gate.
+
+Local checkpoint: the real replay scenario, with its close control kept in
+motion, reproduced the same detach-while-clicking failure under a 45-second
+diagnostic limit. The corrected scenario retains this controlled motion as a
+regression, observes both expected error messages and natural toast removal,
+and continues to require the retained recording and normal unload behavior.
+The adjacent warning now uses its existing hidden-state assertion without
+the incidental click. No application timing or normal test deadline changed.
+The repaired scenario and all five replay variants passed three repetitions
+each (18 cases, 1m41s, two workers, no skips/retries). Evidence is under
+`.data/ci-release-7012743bd/toast-red*` and `toast-green*`. The exact-commit clean
+source/native and Linux-browser run is the next gate; no new CI run has started.
+
+### Coverage: what belongs where
+
+| Check family                                                                                | Local role                                                                     | Scope and retained CI responsibility                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source contracts and native-provider fixtures                                               | First supported clean profile; run before CI-sensitive pushes                  | Exact existing commands and full registered suites. GitHub repeats them independently.                                                                                                    |
+| Formatting, repository policy, type checks and compilation                                  | Run relevant existing commands against the isolated source                     | Build output must be produced from that source when required. Preserve the current build/export dependency order; do not run all build jobs for a tooling-only edit.                      |
+| Real PostgreSQL/MinIO regressions                                                           | Keep the current real-service tests for affected storage/ownership changes     | Their service ownership, networking and cleanup must be preserved. A Windows-hosted run is not silently relabeled as the Linux managed lane.                                              |
+| Browser/editor tests                                                                        | Run the applicable existing Playwright profile for UI changes                  | Preserve browser version, built frontend, server configuration and actual user journey. Do not substitute a DOM-only check for browser acceptance.                                        |
+| Candidate images and focused Kind diagnostics                                               | Optional local diagnosis using exact image identities and the existing harness | Published images, scans and authoritative main qualification still require their existing producer/evidence contracts. Do not make a full Kind lifecycle mandatory for every source edit. |
+| Signing, publication, OIDC, protected staging/production and platform-specific desktop work | Leave on its existing trusted/platform-specific path                           | Never simulate trusted run IDs or credentials to manufacture release eligibility. Local receipts remain diagnostic.                                                                       |
+
+### Ordered implementation and validation gates
+
+1. **Prove one vertical slice before building the wrapper.** The first version
+   supports only the existing source/native job on this Windows PC's local
+   Linux/amd64 Docker engine. Establish its requirements from the workflow,
+   setup action, native installer and existing test registries. Include the
+   actual OS, Node version, shell/Git utilities, unprivileged test user,
+   loopback networking, command order and deadlines. Do not infer the source
+   environment from the separately packaged Alpine actor.
+
+   Prototype a real detached checkout of one selected commit, fresh dependency
+   installation, and the two existing verifier invocations. Keep this prototype
+   small and disposable. Standard Git shallow fetch/checkout is sufficient;
+   do not invent a source archive format, Git transport or cache manager.
+   Prove that the selected commit remains usable when the original worktree
+   and its ignored files are unavailable to the test process.
+
+   **Gate:** before generalizing the command, this slice must reproduce the
+   missing-workspace-build failure and run the known-good source. If source
+   transfer or image preparation dominates the work, measure and fix that
+   boundary before adding more features. The earlier scratch helpers do not
+   satisfy this gate.
+
+2. **Package the proven slice as one small local command.** Proposed files are
+   scripts/ci/rehearse-source-contracts.mjs, its focused unit test, and
+   scripts/ci/local-source/Dockerfile. Keep the host bootstrap on plain Node
+   built-ins so it can start without a working PnP installation or compiled
+   packages. It must be safe to import and show help without starting Docker.
+   Record the wrapper version separately from the source under test: the new
+   wrapper must be able to diagnose an older commit that does not contain it.
+
+   Accept an explicit commit SHA and an owned output directory. Resolve and
+   verify the source with replacement objects and external fsmonitor disabled.
+   Use one self-contained temporary Git snapshot and a real Linux checkout,
+   including HEAD and index, at that SHA. Match the source job's sparse
+   projection; do not use a fabricated index or copy the Windows worktree.
+   The snapshot must not depend on live Git alternates, the developer's index
+   flags or copied hooks/configuration. Unrelated dirty work is outside the
+   selected commit and must not be changed or included.
+   Do not reuse the actor verifier with a different sparse policy or weaken
+   that verifier to accommodate this local tool.
+
+   No original checkout, home directory, host Docker socket or cloud
+   credentials enters the test container. Build the tool image from the
+   minimal reviewed recipe/installer inputs, not a blanket Docker build
+   context of the development directory. Verify the Docker endpoint is local.
+   Construct the test environment from a small allowlist rather than copying
+   the host environment and trying to remove selected dangerous variables.
+   The target commands and working directory come from the selected checkout.
+
+   Preserve its committed .pnp.cjs and .pnp.loader.mjs. Recreate ignored
+   install-state and unplugged packages with the pinned Yarn command.
+   Package archives already come from that commit's .yarn/cache: there is no
+   separate package-cache overlay to design. Reuse Docker's normal immutable
+   tool-image cache, with image identity and actual tool versions checked.
+   Workspace build output is not cached in this first version.
+
+   Use an Ubuntu 26.04 base pinned to a reviewed digest and the source job's
+   Node/native tools, not the actor's rebuilt binaries. This matches the
+   relevant user-space contract, not GitHub's complete VM image or kernel.
+   Add an early capability check for utilities actually exercised by the
+   suites; a Node version check alone would repeat the Alpine/ps mistake.
+   Keep dependencies and capability checks bounded by the existing test
+   harnesses rather than enumerating every utility on a GitHub runner.
+
+   The default final check targets the source job's resource class. Verify
+   effective memory, CPU quota/affinity and Node's availableParallelism;
+   merely supplying Docker --cpus=4 does not establish a four-processor view.
+   Docker's [CPU quota and CPU-affinity controls](https://docs.docker.com/engine/containers/resource_constraints/#cpu)
+   have different purposes. Observe effective cgroup memory and Node worker
+   availability inside the container instead of trusting host totals. Match
+   the four-processor concurrency where supported; do not imply that CPU
+   model, scheduler behavior or hosted VM performance is identical.
+   Preserve the verifier's own test selection/concurrency. Full-power
+   interactive tests remain available outside this final check; do not add a
+   second mandatory full run or promise identical CPU performance.
+
+   **Gate:** the known-good source runs from fresh state with the correct
+   HEAD/tree, tracked loaders, environment and tool capabilities. Wrong
+   source/tool identity and unsupported local Docker configuration stop
+   before tests. All remaining hosted/local differences are stated.
+
+3. **Execute the existing phases, with simple and truthful results.** Reuse
+   scripts/ci/verify-rollout-source.mjs and its test lists unchanged. Use the
+   existing release-workflow-policy checks as the authority for job shape.
+   Add only a narrow local/CI contract check for command order, pins and
+   required phases; do not execute arbitrary YAML or maintain a second test
+   registry. A changed workflow that the local adapter does not support must
+   produce an explicit unsupported-contract result, not silently omit work.
+
+   The recipe, inside the fresh checkout, is:
+
+   ```text
+   node scripts/checks/check-pnp-install-state.mjs
+   node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache --mode=skip-build
+   node scripts/checks/check-pnp-install-state.mjs --fresh
+   node .yarn/releases/yarn-4.17.1.cjs prettier:check
+   node .yarn/releases/yarn-4.17.1.cjs node scripts/ci/verify-rollout-source.mjs
+   # Native setup: existing install-native-provider-tools.sh and verified paths
+   node .yarn/releases/yarn-4.17.1.cjs node scripts/ci/verify-rollout-source.mjs --native-provider
+   ```
+
+   The --fresh PnP check is an additional local integrity check, labelled as
+   such. Do not alter tracked files, regenerate an accepted baseline, or build
+   workspaces to turn a source-only failure green. Verify final tracked-source
+   identity and the absence of unexpected workspace build output.
+
+   Keep the current eight-minute source-job budget, five-minute checkout
+   ceiling, and two-minute native-setup/native-test limits as separate,
+   enforced bounds. Start one monotonic eight-minute job clock before source
+   materialization; every phase deadline is also capped by its remainder.
+   One-time tool-image preparation is a separately timed, bounded operation.
+   Determine its finite default from the initial cold-preparation measurement
+   before adopting the wrapper; do not borrow time from the job clock.
+   After failure or job expiry, allow at most one minute for owned cleanup;
+   that reserve cannot run more checks or extend a test deadline. These local
+   setup/cleanup caps are not performance promises. Stop dependent phases at
+   the first failure.
+
+   Reuse existing command cancellation and settlement helpers. Own resources
+   by per-run IDs and actual container IDs, never only names. Handle Ctrl+C,
+   timeout and a lost Docker reply by observing those same resources.
+   No global prune, unrelated container removal or automatic workflow retry.
+   Cleanup failure remains visible alongside the original test failure.
+
+   Write bounded logs and a small local summary under an owned
+   artifacts/local-ci/<run-id>/ directory: wrapper/source identity,
+   environment/tool/image identity, commands and phase outcomes/durations,
+   primary failure and cleanup outcome. Process exit status and completed
+   phases determine the outcome; do not infer success from human log text.
+   No new certificate format, signing system or release-admission path is
+   needed. This summary is local diagnostic evidence and is never supplied as
+   a GitHub qualification artifact.
+
+   **Gate:** all required phases completed successfully and cleanup was
+   confirmed. Setup failure, missing capability, skipped phase and unknown
+   command outcome are non-success states, even when earlier tests passed.
+
+4. **Validate the actual failure boundaries without a test matrix explosion.**
+   Use the existing source suite for pure wrapper/contract tests. Keep real
+   Docker wrapper integration outside the wrapper's own source invocation so
+   it cannot recursively start itself. Use tiny fixture repositories and
+   short commands for lifecycle fault injection.
+
+   | Case                     | Required evidence                                                                                                                                                                                     |
+   | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Historical failure       | Source 3d72b888e fails on the missing built Node export with fresh installation state; native work is not credited.                                                                                   |
+   | Corrected source         | Source bb431afb7 passes the full job; compare selected files/phases and unexpected skips with its successful CI run 47716666940, not a permanently hard-coded test count.                             |
+   | Source isolation         | Dirty/untracked files, ignored dist, hostile host environment and developer PnP/install state cannot affect the selected commit. Testing an older SHA never claims to validate uncommitted work.      |
+   | Tracked inputs and tools | Committed PnP loaders survive; changed/missing lock archives, a wrong tool version, or an unsupported workflow change cannot yield success.                                                           |
+   | Lifetime and repeat use  | A failed command, timeout, interruption and lost observation leave a truthful result and only owned cleanup. A cheap marker test proves a second container cannot inherit the first checkout's state. |
+
+   Use one failure reproduction and one full known-good run with a prepared
+   tool image. Check cache reuse and cancellation with the small fixture
+   cases; do not repeat the complete good suite merely to exercise every
+   cache/fault combination. Keep the already-added fast import regression.
+
+   **Gate:** the real missing-build defect is caught, the corrected source
+   passes, and the short negative cases reject false success and unsafe
+   cleanup. Record unverified assumptions as pending; never convert a
+   missing Docker capability into a silently passing integration test.
+
+5. **Adopt only after the small command proves useful.** Document invocation,
+   prerequisites, output and failure recovery in the owning developer docs,
+   and add the relevant recurrence note. Use this final clean check for
+   source-job/toolchain/CI-reliability changes after fast editing checks.
+   No Git hook, extra CI lane, automatic dispatch or mandatory full rehearsal
+   for unrelated UI/prose changes is part of the first version.
+   Before crediting a result for a push, compare its tested SHA/tree with the
+   actual commit being pushed. A historical diagnostic or later code edit
+   cannot silently inherit the earlier pass.
+
+   Measure full time to a useful verdict: tool preparation, Git snapshot,
+   installation, checks and cleanup. Compare matching source/test selections
+   and keep cold preparation separate from repeated local use. Remove the
+   former unsupported sub-three-minute acceptance target; existing deadlines
+   still apply, but a speedup must be measured rather than assumed. If the
+   wrapper adds substantial delay without avoiding CI debugging, simplify its
+   preparation before requiring it routinely. Do not compensate by dropping
+   checks or extending protection windows.
+
+   Keep the coverage table as a map, not an implementation backlog. Build,
+   PostgreSQL/MinIO, browser and Kind profiles require a separate demonstrated
+   need and their existing harnesses. In particular, a source-only pass does
+   not cover the managed lane, and a shallow source checkout does not satisfy
+   prepare-migration-history.mjs. Do not solve those future environments in
+   this first delivery.
+
+   **Gate:** one documented command closes the warm-checkout gap and has
+   usable feedback and reliable cleanup. User approval to resume remains
+   required. This work neither invalidates the verified recovery result for
+   bb431afb7 nor automatically requires repeating it; later changes must be
+   assessed against their affected contracts and the existing release gates.
+
+### Non-goals and stop conditions
+
+Do not change application retention, relax ownership, remove required CI
+checks, add a second test registry, rewrite workflow scheduling, change paid
+runner plans or establish a persistent self-hosted runner as part of this
+implementation. A failure belongs to the first differing boundary: source
+materialization, installation, tool identity, test execution or cleanup.
+Diagnose that boundary before another run. A cached pass, unresolved cleanup,
+unsupported platform or omitted service check is never blanket CI readiness.
 
 ## Findings and evidence
 
@@ -108,24 +606,415 @@ the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
 
-| Phase                                         | Current status              | Evidence or remaining gate                                                                                                                                                                                        |
-| --------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Bounded scheduler repair and regressions   | Complete                    | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                                     |
-| 2. Shared-fixture consumer review             | Complete                    | Existing consumers reviewed; no production placement change required.                                                                                                                                             |
-| 3. Focused scheduler proof                    | Complete                    | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                                    |
-| 4. Develop/main delivery and authoritative CI | In progress; develop passed | Ownership repair passed focused recovery `47701810436/1`; the fixture follow-up `d16f98659` passed all 23 Studio Server and 17 Build jobs. Next: one authoritative main qualification, including the final actor. |
-| 5. Hosted staging disposition/recovery        | Pending                     | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                                      |
-| 6. Hosted qualification and production        | Pending                     | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                                          |
+| Phase                                         | Current status              | Evidence or remaining gate                                                                                                                                                              |
+| --------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                    | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                           |
+| 2. Shared-fixture consumer review             | Complete                    | Existing consumers reviewed; no production placement change required.                                                                                                                   |
+| 3. Focused scheduler proof                    | Complete                    | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                          |
+| 4. Develop/main delivery and authoritative CI | Toast observation follow-up | Build `47725587618/1` passed. Verification `47725587652/1` exposed the separate auto-dismissed toast race; correct and validate it locally before another push. Main remains unchanged. |
+| 5. Hosted staging disposition/recovery        | Pending                     | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                            |
+| 6. Hosted qualification and production        | Pending                     | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                |
 
-Develop `d16f98659` has passed its complete required workflows. The main merge
-starts from `2b28b2165` and carries the same tested code, plus these status
-notes. The diagnostic source `da6b008aa` supplied the focused recovery proof;
-the subsequent code change only corrected the obsolete test fixtures. No
-subsequent main qualification or hosted operation has begun at this checkpoint.
+Develop `d16f98659` passed its complete required workflows. Main merge
+`f7c473755a291ff1ef871f80f8c658c4e23b5d3d` then failed authoritative
+qualification as recorded below. The focused proof from `da6b008aa` remains
+evidence for its narrower retained-row recovery case; it does not cover this
+new state. No hosted recovery, staging qualification or deployment followed.
+Implementation and local validation were subsequently authorized, followed by
+the bounded ownership refactor below. Its local and focused gates and the
+clean-local subplan have now passed. Final committed-source verification and
+develop/main delivery are next; hosted staging and production remain separate gates.
+
+### Main follow-up: deletion-outbox ownership before history capture
+
+**Current gate: the ownership repair and focused gate passed at `bb431afb7`;
+the clean-local verification subplan is complete. Final commit and delivery
+gates are next.** The steps extend the existing repair rather than introduce a new
+workflow, history service or qualification campaign. This subsection governs
+the next implementation over the earlier completed gate-3 prescriptions.
+
+**Evidence.** Main [Build Images `47709275630/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47709275630)
+at `f7c473755` finished with 34 successful, five skipped and two failed jobs.
+The independent failure was `Gated upgrade / HA upgrade (after-gates)` →
+`Prove compact retained lifecycle with the published actor`. The aggregate
+release gate failed as a consequence. Failure artifact `16013922951`, archive
+SHA-256 `abe90f2f1310838f909b46aa7316688aee92d1d969b57db51263218066b928d8`,
+identifies `settle-fixtures-and-return-to-idle` and the assertion at
+`lib/staging-data-provenance.mjs:276`, reached through
+`preserveRetainedDataHistory` before the first fixture unpublish.
+
+The preceding upgrade/handoff and browser phases passed. Accepted work
+settled, the actor was removed, and all four original Kind containers were
+verified removed. Fixture cleanup, verified idle, reuse and subsequent recovery
+did not complete. Separate main `Build` `47709275459/1` passed all 17 jobs;
+neither it nor successful image jobs qualify the failed release.
+
+**Confirmed contract defect; exact producer still unknown.** The outbox
+validator accepts only currently referenced or previously captured object
+keys. Real producers also enqueue keys after removing their references, or
+after an upload never gained a reference. The first history capture validates
+that already-changed state before saving any history. The failure evidence
+contains the assertion site but not the rejected key identity, reason or state;
+do not attribute this particular entry to a specific producer, call it harmless,
+or reconstruct a claim from the historical Kubernetes warning events.
+
+The following adjacent cases were checked in the owning code. These are
+reachable contract gaps to cover, not additional claimed causes of this run:
+they define proof classes and supported data shapes, not a requirement to run
+every maintenance CLI or retention mode before the next main qualification.
+
+| Boundary checked                                 | Finding and required coverage                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Discarded uploads and replaced recording objects | `managed/revision-factory.ts` queues unused/rolled-back prepared blobs; `maintenance/recording-recompression.ts` and `maintenance/recording-project-compaction.ts` replace keys and queue originals. Both maintenance tools also register speculative uploads before publication. A snapshot taken earlier cannot cover a blob that was never attached. Exercise real producer outcomes, including a discarded preparation and a replaced original.                                                                           |
+| Metadata retirement                              | `managed/recording-retention.ts`, `recording-project-snapshots.ts`, `recordings.ts`, `recording-evidence.ts` and `project-deletion.ts` remove rows or clear artifact manifests before/with enqueue. Preserve ownership across those transitions; do not require the removed metadata to remain live. Include evidence retirement and one normal retention producer.                                                                                                                                                           |
+| Live reference inventory                         | `managed/workflow-object-references.ts` includes endpoint-release project objects and nested `workflow_run_evidence.manifest_json.artifacts[].key`. The qualification's outbox reference set excludes `workflow_endpoint_release_projects`, and its metadata reader extracts only direct `*_blob_key`/`object_key` fields. Align the owned reference inventory with those supported shapes. An owned object can still be referenced while its outbox entry is blocked; reference presence and ownership are different checks. |
+| Queue state and provenance                       | `managed/maintenance.ts` retains completed entries for seven days, keeps an actively claimed entry in `pending`, and can update a blocked entry's reason when requeued. `stale-upload-retention.ts` can enqueue never-attached objects from reconciliation. Waiting for an empty queue, trusting its reason, or treating a mutable row hash as stable ownership is insufficient. Cover pending/claimed, blocked and completed observations; keep production retention/reconciliation modes unchanged.                         |
+| Shared consumers and reset authority             | The same assertion is used by initial history preservation, optional baseline/settled capture and `verifyResetData`. The latter also checks exact settled/current snapshots. Optional capture currently reduces failures to `unavailable`; it must retain a safe reason without granting reset authority. Cover the full CI lifecycle, focused prime/recovery, provider cleanup and approved quarantine-maintenance caller through their existing shared boundary.                                                            |
+
+**Ordered implementation and validation contract:**
+
+1. **Settle the smallest sufficient ownership proof and delivery scope.** Trace
+   the admitted
+   fixture receipts, immutable artifact descriptors, fresh-installation origin
+   and existing journal/handoff before choosing new fields. Distinguish live
+   reachability, operation ownership and permission to delete. The outbox is a
+   deletion request, not independent proof of any of them. Reuse exact existing
+   evidence where sufficient. The default repair belongs in qualification
+   readers, validation and the existing history journal, not in application
+   writers or a new database schema. Add producer evidence only if a concrete
+   counterexample proves the existing authority cannot distinguish owned from
+   foreign data. State how the proof works for data created by the installed
+   predecessor, not only the candidate. Do not require an old
+   image to produce newly invented metadata or silently waive its objects.
+
+   Preserve namespace/application UID and nonce binding, original operation
+   identity, size/count bounds, uncertain-write reconciliation and no replay.
+   Queue membership, a recognized reason, an arbitrary initial snapshot, or a
+   storage-prefix match alone cannot authorize cleanup. Do not add a global
+   old-project allowlist or a schema-wide lineage system. Missing proof remains
+   a diagnosed, fenced failure.
+
+   Use the existing canonical artifact grammar/descriptor parsers to interpret
+   keys, then separately prove their binding to the admitted operation/project.
+   A syntactically valid key is not its own ownership certificate. Check both
+   predecessor and candidate formats, and test a foreign or forged owned-looking
+   key rather than assuming its path is trustworthy. Record which authority
+   distinguishes it; do not promise a distinction absent from stored evidence.
+
+   **Handoff must close the same proof.** Every newly admitted retired key must
+   enter the acknowledged history carried to the next owner, including a key
+   whose blob was already deleted but whose completed outbox row remains.
+   Merely widening the validator would move the failure to the next operation:
+   the current history builder does not add outbox-only keys. Preserve valid
+   existing sealed history; do not reinterpret an older seal as covering new
+   fields or replace it with an unvalidated inventory.
+
+2. **Make the missing transition fail locally before changing acceptance.**
+   Extend `packages/studio-server-api/src/tests/retained-data-provenance.integration.ts`
+   using its real PostgreSQL/MinIO, serialized reader and actual producers.
+   Create a legitimate unreferenced outbox entry before the first call to
+   `preserveRetainedDataHistory`; demonstrate the existing assertion without
+   seeding history or inserting a hand-crafted "owned" queue row. A concrete
+   never-attached path exists in `managed/revisions.ts`: save changed contents
+   using a stale expected revision, so preparation uploads a new artifact and
+   the transaction rejects the save; `prepared-revisions.ts` queues the unused
+   artifact. A no-change save can skip preparation, and a stale publication can
+   reject before uploading, so neither is an equivalent reproducer. Assert the
+   actual queue entry and absent live reference, not just the rejected request.
+
+   Pair it with one real formerly referenced object retired before capture.
+   Use a separate expendable fixture recording/object; never delete the original
+   accepted run's recording to make this case pass. The current test sets
+   `RIVET_MANAGED_MAINTENANCE_ENABLED=false`: deterministic explicit producer
+   calls are acceptable, but queue draining alone is not equivalent to running
+   a retention producer. Record exactly which behavior is driven. Keep the
+   original three-owner, slug-reuse and byte-identical recording assertions.
+   Drive maintenance batches explicitly where needed instead of sleeping for
+   a periodic timer. Keep the exact producer and application version in the
+   result; this establishes a supported counterexample, not the unknown origin
+   of the historical main entry.
+
+3. **Repair the common ownership flow and diagnostic together.** Update the
+   actual reader/validator/history handoff and only a demonstrated missing
+   producer binding identified in step 1. Include direct columns, nested evidence
+   artifacts and endpoint-release project references without copying full
+   payloads. The serialized backend reader is self-contained; an import that
+   works only in the host test does not fix the packaged path. Apply the same
+   normalization exactly once to live, retired and queued keys.
+
+   In `lib/ci-retained-diagnostics.mjs` and existing failure/capture callers,
+   retain a bounded, versioned rejection code, table, stable key fingerprint,
+   allowlisted reason/status, object count and live/history/proof membership
+   flags. Identify the first failed ownership check. Public artifacts must not
+   expose object paths, manifests, principal scopes, credentials or raw errors.
+   A private snapshot, if needed, remains bounded and bound to the original
+   operation; collecting it must not make it trusted ownership evidence.
+   Existing phase receipts are sufficient for already completed milestones;
+   a new progress-reporting framework is not part of this repair. Failed
+   collection/export must not replace the original error, skip accepted-work
+   settlement or bypass physical cleanup.
+
+4. **Close the following regression matrix in existing suites.** Keep these
+   as discriminating cases, not a Cartesian product or a new test framework.
+
+   | Case                            | Required result                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+   | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Before-first-capture retirement | Two real-store witnesses cover never-attached and formerly referenced objects before the first history capture. Parameterized reader/validator cases cover the other supported key shapes, including compaction and evidence retirement. Reuse existing producer tests; additional real-store producer runs are required only where the shared proof differs or changes.                                                                                                                |
+   | Reference-shape parity          | Owned endpoint-release-only and nested evidence-only references are recognized. Include a foreign owner using the same shape. Cover this with the actual serialized reader and the application reference query, not duplicate test-only extraction.                                                                                                                                                                                                                                     |
+   | Queue lifecycle                 | Attributable pending, blocked and completed entries remain attributable after normal state/reason changes; an active claim is not a settlement receipt. Unknown/malformed reason/state, foreign key, same-prefix foreign object and transplanted/changed proof fail closed. A completed row may outlive its deleted object.                                                                                                                                                             |
+   | Handoff and reset               | Outbox-only keys survive the actual history builder/seal and next verified owner, including after the blob disappears. Preserve the original recording. Failed initial capture leaves no trusted partial history. Reconcile a lost write reply by reading the same identity without another write; only unresolved acknowledgement blocks. Changed UID/nonce, missing proof or changed settled/current inventory blocks reset; do not rebase the snapshot to absorb maintenance writes. |
+   | Diagnostics and bounds          | The real rejection travels through the error collector with its safe identity/reason; redaction and count/byte limits hold. Failed optional reads or artifact writes preserve the primary failure and cleanup outcome. Optional provenance capture reports why it is unavailable without enabling destructive maintenance.                                                                                                                                                              |
+
+   Use `staging-data-provenance.test.mjs`, `retained-staging-maintenance.test.mjs`,
+   `ci-retained-lifecycle.test.mjs` and `ci-retained-focused.test.mjs` for their
+   owning contracts. Keep the real-store command
+   `yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed`
+   in its existing managed CI job. Verify test selection, then run affected
+   source/native, type/style and final packaged-reader checks as applicable to
+   the final diff. No browser/application change is implied by this plan.
+   Keep the source suite's test selection and the isolated Alpine serialized
+   reader check; host-only extraction tests are insufficient. Run broader
+   producer/CLI suites only when their code or assumptions actually changed.
+   Implement the focused fixture witness and its local regression in this same
+   final diff, before these gates pass: assert that the real producer created
+   the intended unreferenced entry before capture and that its ownership reached
+   the acknowledged history. A log message or a rejected request alone is not
+   coverage. Do not modify the fixture after local validation and send it
+   straight to CI without checking the changed code.
+
+5. **Check source compatibility, then advance on the repaired boundary.**
+   Before planning a cloud dispatch, classify the final changed paths using
+   `lib/release-tooling.mjs` and the real `assertToolingCompatibleSource` rule.
+   This guards application inputs **and** required build-verification files,
+   including `ci-retained-lifecycle.mjs` and `lib/ci-retained-recovery.mjs`.
+   "No application code changed" alone does not permit image reuse.
+
+   Keep the focused fixture addition in the existing `ci-retained-focused.mjs`
+   path where feasible, and pass the unchanged admission against the selected
+   candidate before allocating Kind. After the final local gates pass, run
+   one source-bound focused diagnostic with that validated fixture and record
+   its pre-capture witness, using the existing input admission,
+   deadlines and cleanup. An unchanged simple prime/recovery pass would not
+   test this repair. Prefer the compatible, authenticated candidate from main
+   `47709275630/1`; check its availability and frozen input identity. If a
+   required application/build-verification change makes it incompatible,
+   resolve and record the matching-build/diagnostic order first. The diagnostic
+   admits main producers only, so "build a branch candidate first" is not a
+   supported substitute. Do not weaken admission, disguise a protected path as
+   tooling, or launch a full main run merely to discover this incompatibility.
+   Failed main `47709275630` remains ineligible for release even if its images are admitted by the
+   existing recovery-only diagnostic contract.
+
+   A focused pass must establish ownership, original-work settlement, verified
+   idle, next-owner recovery and exact cleanup. Then require final-source
+   develop checks and one authoritative main qualification with the published
+   actor, followed by phases 5–6. No additional budget-only/full pilot, unchanged
+   full retry, timeout increase, retention-policy change or hosted reset is
+   part of this repair. This plan update starts none of those operations.
+
+### Local ownership repair and structural refactor
+
+The real PostgreSQL/MinIO reproducer created a rejected stale-save artifact
+and a separately deleted recording before the first history capture, with no
+live references to either. It failed at the same `Unowned object deletion
+request` assertion as main. The repaired case passed, including actual
+maintenance deletion, completed outbox rows, three successive owners and
+unchanged bytes for the original recording. This demonstrates the supported
+failure class; the exact producer of main's historical row remains unknown.
+
+The repair uses the existing acknowledged project ID/path, matching live
+catalog and operation folder, known deletion reason/state, and strict artifact
+key shape. It does not infer new ownership from a deleted project's ID. Once
+proved, exact object keys survive through the existing UID/nonce-bound history.
+Nested evidence and endpoint-release project references share this decision.
+An initial unacknowledged snapshot cannot whitelist unrelated stored objects;
+baseline object authority requires its existing journaled hash and binding.
+
+The structural change removes `retainedDataHistoryFromSnapshot`'s independent
+walk over tables and objects. `assertStagingDataProvenance` now returns the
+validated retained-row/object projection from the same pass that admits or
+rejects the inventory. `retainedDataHistoryFromProof` only binds and checks
+that projection for the existing journal. Cleanup, handoff and reset therefore
+cannot silently use different rules about which validated object to retain.
+Tests require admitted outbox-only keys to appear in that projection and
+reject raw snapshots or a proof from another operation at the binding boundary.
+The refactor audit also rejects object-reference fields on non-artifact tables
+before they can enter the projection. The focused producer check binds the
+successful save's project/path/revision, reads the draft back after rejection,
+and counts only newly retired keys from that same project. A 409 response or
+an unrelated new queue entry alone cannot satisfy the witness.
+
+The adjacent review also separated structural history validation from trust:
+consumers require the acknowledged seal, while only construction may validate
+an unsealed candidate. Normal acquisition and lost-acknowledgement recovery
+carry the original seal together with its data; neither recomputes authority
+from an unacknowledged record. A new regression first exposed the missing
+successor seal. The real three-owner gate then caught a defect in the initial
+seal change: treating an inherited seal as a completed current capture omitted
+the second owner's new action from the third handoff. The repair adds
+`capturedByOperationId` inside the existing sealed history and refreshes it
+before each successor's unpublication. New and legacy sealed-history cases
+cover the refresh and a committed lost reply without another write; adoption
+rejects a predecessor that still carries another operation's new-format capture.
+This is capture identity in the existing journal, not a new lineage store.
+Backend metadata is restricted to data fields and cannot
+replace the locally checked operation, namespace or observation identity.
+Storage-key normalization was compared with the application implementation,
+and the fixture creation path was checked for fresh project IDs; neither
+required a behavior change.
+
+The existing focused recovery prime now performs a real stale-save rejection
+and verifies the resulting unreferenced object, then checks that its exact key
+reaches the acknowledged history. Its public receipt contains only count and
+key fingerprints. No unchanged simple recovery run is credited for this case.
+
+Final local verification after the successor-capture repair passed:
+
+- The PostgreSQL/MinIO case used the actual serialized Alpine reader, observed
+  two retired objects with zero live references before capture, then completed
+  real maintenance deletion and three-owner reuse with the original recording
+  bytes intact.
+- The source gate passed 1,218 tests with seven existing platform skips, plus
+  all ten ordinary-observation and three shutdown checks. The targeted
+  ownership/acquisition/recovery set passed all 101 tests.
+- The uninstrumented pinned native gate passed 200 tests with one existing
+  platform skip (14.3 seconds excluding source/dependency copying).
+- API TypeScript, repository style, formatting, documentation links, JavaScript
+  dependency policy and Rust advisory policy passed. Dependency and API inputs
+  did not change during the final seal repair.
+- The final 15 changed paths satisfy the tooling-only path classifier. Exact
+  committed-tree compatibility remains required before dispatch; this path
+  check alone does not authorize candidate reuse.
+
+The first local native attempt selected a cached image without Bash and
+stopped before testing. An earlier Debian run exhausted one provider-test
+deadline; the isolated case and subsequent ordinary full runs passed without
+a timeout change. That timing cause remains unconfirmed. Do not describe it
+as a repaired product defect.
+
+Evidence is retained under `.data/ci-scheduler-repair/outbox-ownership/`, notably
+`history-refresh-before.log`, `history-refresh-after.log`,
+`real-store-generation-final.log`, `source-generation-final.log`,
+`native-generation-final.log` and `style-generation-final.log`. Independent
+checks found no remaining owned local verification containers or networks.
+These checks preceded the focused dispatch recorded below. Its source
+failure and required cold-checkout correction do not erase the real-store
+ownership evidence, but they prevent progression to recovery or develop.
+No hosted recovery or deployment has begun.
+
+### Execution after the ownership refactor
+
+The local repair is complete. The refactor removes the separate ownership
+scan from history construction and keeps inherited evidence acknowledged,
+while requiring each successor to capture its own additions. Its first seal
+change introduced a skipped-successor-capture defect; the three-owner test
+caught it and the final local gates passed after repair. This is evidence of
+stronger local contracts, not proof that the full release system is qualified
+or that total CI duration has improved.
+
+The first two steps below are completed historical preparation; the active
+step is delivery (step 3), including final committed-source verification.
+Do not repeat the focused diagnostic merely for the local wrapper. The order
+within the existing six phases is:
+
+1. **Freeze the reviewed source.** Commit the validated repair and this plan
+   on `codex/ci-outbox-ownership`. Check the exact committed tree against main
+   candidate source `f7c473755a291ff1ef871f80f8c658c4e23b5d3d` with the unchanged
+   tooling-compatibility validator. Revalidate the authenticated candidate
+   from `47709275630/1`; keep it recovery-only and release-ineligible.
+2. **Run one focused recovery diagnostic.** Push the diagnostic branch and
+   dispatch the existing workflow with `focused_case=recovery`, its exact
+   `tooling_sha`, and `application_build_run_id=47709275630`. Despite the
+   workflow's legacy "Measure standalone tooling budget check" name, do not
+   select its budget-only or full-pilot paths. Its source/native prerequisite
+   must pass before the diagnostic. Verify the new pre-capture retired-object
+   witness and history handoff, idle, interrupted recovery, original-work
+   settlement and all four Kind containers' removal from authenticated
+   evidence. Observe an uncertain dispatch; never send it again blindly.
+3. **Deliver only after that gate passes.** Preserve the validated code tree
+   through develop, wait for its required exact-source checks, then merge to
+   main. Check installed production lineage before selecting the main build's
+   predecessor. Require one complete authoritative main qualification,
+   including the published actor and full continuity/recording/cleanup result.
+4. **Keep hosted work behind phases 5–6.** Inspect actual staging disposition
+   only after main passes. Prepare any required guarded recovery and the
+   concrete staging release packet before requesting their existing approvals.
+   Qualify staging once, then retain the separate protected production approval
+   and preflight for deployment of the same images.
+
+At any failed gate, preserve its first-boundary evidence and stop downstream
+work. Diagnose a reachable cause and run the smallest faithful regression
+before a replacement attempt. Do not reopen passed local work merely to grow
+the audit, or repeat unchanged checks without a relevant change. Legacy
+unacknowledged history, unknown ownership and exhausted history bounds remain
+reasons to stop and inspect; they do not authorize broader cleanup.
+
+### Focused source prerequisite: remove a warm-checkout dependency
+
+Focused recovery run `47715872927/1`, source `3d72b888e`, stopped in
+`lifecycle-source / source` before native tests or Kind allocation. The only
+failing file was `ci-retained-focused.test.mjs`: its new static import (and
+the production entry's import) of `@valerypopoff/rivet2-node` required
+`packages/node/dist/esm/index.js`. The source job intentionally installs
+dependencies with builds disabled. Existing local build output masked this
+dependency; the outbox recovery boundary was not exercised in this run.
+
+The bounded repair edits only the known v4 fixture's metadata description
+through the already available YAML library, as adjacent CI fixtures do.
+There is no workspace compilation added to the source gate and no duplicate
+project serializer. Regressions require every other project field to remain
+unchanged, reject invalid/unknown-format input before saving, and import the
+real focused entry with built workspace modules unavailable.
+
+Before a replacement diagnostic: reproduce the import failure locally, run
+the fixed focused suite, then run the complete source and pinned native gates
+in a fresh Linux copy without workspace `dist` output. Keep real-store history
+evidence separate from this import/fixture-format repair. Update the exact
+source-compatibility evidence and preserve this failed run; do not retry the
+same source. Develop/main delivery remains blocked on the focused result.
+
+The import regression failed locally before repair and all 11 focused tests
+then passed, including invalid YAML/version refusal and preservation of the
+remaining fixture data. The clean Linux source run passed 1,224 tests (six
+existing platform skips), ten observation and three shutdown checks; the
+pinned native run passed 200 tests (one existing platform skip). Neither Core
+nor Node workspace `dist` existed before or after those gates. The first local
+copy omitted the Git index needed by the final workflow scanner; correcting
+that isolated setup completed the policy checks without another code change.
+Final repository style also passed. Freeze the corrected commit and recheck
+its exact source compatibility before the replacement diagnostic. The failed
+attempt's intent, job log and terminal status remain under
+`.data/ci-scheduler-repair/outbox-focused/`; the replacement has a separate
+evidence directory and dispatch intent.
+
+The completed [clean local verification subplan](#clean-local-verification-implementation-plan)
+corrects the important distinction
+between committed PnP loaders and disposable installation state, requires a
+real detached Git checkout, and keeps local evidence separate from release
+qualification. Its implementation and local gates passed; final committed-source
+verification and develop/main delivery are next.
+
+### Verified post-refactor recovery result
+
+[`47716666940/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47716666940)
+passed for source `bb431afb74226ab582fcf4cf18616af47c35c808`. Source/native
+prerequisites and the recovery job succeeded; the budget-only and full-pilot
+jobs were skipped. Artifact `16016301641`, archive digest
+`sha256:18c0627e884f41e4e8947270e3d86f636c24acc3bb268a23bf4d0e87131183c4`,
+was downloaded and verified against the exact source/candidate binding.
+
+The evidence includes one genuinely retired pre-capture object, acknowledged
+history handoff, verified prime idle, completed interrupted recovery, settled
+accepted work, physical absence and removal of all four original Kind
+containers. It explicitly remains `releaseEligible=false`. This is focused
+recovery evidence, not a passed authoritative main release or hosted staging
+qualification. No develop/main delivery followed because the user requested
+the clean-local plan first. Private verification evidence remains under
+`.data/ci-scheduler-repair/outbox-cold-focused/`.
 
 ### Phase 4 local implementation checkpoint
 
-Current ownership repair, December 7: the real PostgreSQL/MinIO regression
+Original retained-row repair, December 7: the real PostgreSQL/MinIO regression
 first reproduced `Unowned web-app action` after normal publication, completed
 action/recording persistence and project deletion. It now passes through three
 operation owners, slug reuse, byte-identical retained recording data and
@@ -154,7 +1043,8 @@ namespace DELETE, physical namespace absence, accepted-work settlement and
 removal of all four original Kind container IDs. Failure and successful cleanup
 remain separate outcomes in the retained earlier receipts.
 
-This closes gate 3's known recovery boundary. The remaining differences are
+This closed gate 3's original recovery boundary. Main's later outbox failure
+reopens that gate for the additional cases above. The remaining differences are
 explicit: the focused check uses Ubuntu-hosted tooling and the frozen
 application candidate, not the final published Alpine actor or a new mixed-
 version upgrade/browser journey. Gate 4 must exercise those through the final
@@ -236,8 +1126,9 @@ The repair reuses the existing operation registry. `retainedDataHistory`
 contains only stable row-identity hashes, original project bindings and
 previously proven object names, bound to namespace/application UID and nonce.
 The shared cleanup boundary acknowledges it before unpublish; the verified
-predecessor handoff carries it forward. Normal deletion's object-outbox rows
-must refer to those known objects. Mutable row hashes are not inherited as
+predecessor handoff carries it forward. This implementation covers deletion
+of previously captured objects, but not every object queued before first
+capture; the main follow-up above owns that missing coverage. Mutable row hashes are not inherited as
 identity, while reset still compares complete fresh snapshots. Registry and
 metadata limits remain bounded, and the native exec argument has an explicit
 64-KiB history limit rather than discovering an OS argument failure later.
@@ -690,12 +1581,16 @@ do not justify repeating this cluster experiment.
 
 ### 4. Deliver through develop/main and obtain the authoritative CI result
 
-**Status: incomplete.** The scheduler repair passed develop, but the complete
-main release path has not passed. Keep the two failures and their verified
-receipts distinct; the [failure analysis](ci-retained-recovery-boundary-plan.md)
-owns that evidence. Follow these four gates in order. Gates 1–2 are implemented
-locally. The first corrected focused run reached the real ownership boundary;
-gate 3 now owns its repair. Do not advance by repeating that run unchanged.
+**Status: incomplete; the repaired focused gate passed in `47716666940/1`,
+and the clean-local source/browser checks passed at `7eb03d36f`. Next: the bounded
+toast follow-up, successful develop gates, then main qualification.** The scheduler
+and original retained-row repair passed develop, but the complete main release
+path has not passed. Keep earlier failures and their verified receipts distinct;
+the [failure analysis](ci-retained-recovery-boundary-plan.md) owns that history.
+Gates 1–3 below now have their local and focused proof; the
+[main follow-up](#main-follow-up-deletion-outbox-ownership-before-history-capture)
+records the later ownership repair. Gate 4 remains outstanding. Do not advance
+by repeating an unchanged run.
 
 1. **Implemented: retain the guarded setup and failure handling.**
    Commit `5b429edcd` and the latest focused run establish the corrected
@@ -712,7 +1607,7 @@ gate 3 now owns its repair. Do not advance by repeating that run unchanged.
    skip cleanup or produce a successful qualification receipt.
 
 2. **Implemented: keep the diagnostic input contract and refreeze final source.**
-   The recovery-only reader now admits candidate artifact `16005156693`
+   The recovery-only reader previously admitted candidate artifact `16005156693`
    from `47690757152/1`, application source
    `2b28b2165f5502ac13954be0e4f072a5bdc3be35`. The latest diagnostic exercised
    this input. Preserve its authenticated archive/digest, complete successful
@@ -720,8 +1615,9 @@ gate 3 now owns its repair. Do not advance by repeating that run unchanged.
    and `releaseEligible=false`. Normal full/browser/release readers still
    require a successful build.
 
+   That is historical input evidence, not a selection for the reopened repair.
    After the repair and local checks pass, freeze the new tooling SHA and
-   recheck the exact candidate's availability before allocating Kind. Do not
+   recheck the selected candidate's availability and compatibility before allocating Kind. Do not
    silently substitute the older successful build: its web assets differ.
    If the final diff changes an application/chart contract covered by this
    candidate, resolve that input mismatch before dispatch rather than
@@ -734,95 +1630,44 @@ gate 3 now owns its repair. Do not advance by repeating that run unchanged.
    fixture cleanup → verified idle → new recovery owner → interrupted
    recovery. Record the new acknowledgement before the first unpublish.
 
-3. **Complete: close the demonstrated recovery boundary with one small, complete repair.**
-   The immediate target is the valid retained-data lifecycle that failed at
-   `read-baseline`, plus the independently reproduced Alpine command failure.
-   Read the holistic priorities above before adding any work to this gate.
+3. **Completed: deletion-outbox ownership and its focused proof; preserve the verified row-history repair.**
+   The [main follow-up](#main-follow-up-deletion-outbox-ownership-before-history-capture)
+   is the single ordered implementation checklist and regression matrix for
+   this gate. Its source-compatibility checkpoint precedes any new cloud run.
+   The earlier `read-baseline` retained-row and Alpine repairs remain complete
+   for their recorded cases; do not reimplement them.
 
-   **First settle the smallest ownership contract.** Use one bounded local
-   design/reproduction checkpoint to trace which creation receipts, original
-   project/revision bindings and private snapshots already exist before
-   unpublish and survive the next owner. Reuse them where sufficient; add only
-   missing stable evidence to the existing journal if necessary. Do not start
-   by implementing the previously proposed full per-row lineage protocol.
-   The checkpoint must end with a reviewable data flow and a failing real-store
-   example of the actual assertion, not another broad audit.
+   Keep these non-negotiable contracts through the new repair:
 
-   The supported path is fixture execution → original response/recording
-   settlement → ordinary unpublish/delete → verified idle → next owner →
-   provenance inspection → guarded interrupted recovery. Historical actions,
-   recordings and related rows are one contract. A fix that merely moves the
-   error to another retained table is incomplete. Neither a reused slug nor
-   membership in a global old-project allowlist establishes ownership.
+   - All shared callers use the same ownership decision: full lifecycle,
+     focused prime/recovery, normal provider cleanup and the separately
+     authorized quarantine-maintenance path. A diagnostic gains no new reset
+     authority.
+   - Preserve original full responses/recordings, accepted-work settlement,
+     writer drain, namespace/application UID and nonce, original-operation
+     binding, bounded observations and no replay of uncertain mutations.
+   - Historical identity may survive ordinary retry/notification changes, but
+     the sealed reset snapshot remains exact. Neither an old project ID nor
+     an unvalidated inventory establishes new ownership.
+   - Register changed regressions in the existing source/managed jobs. Run the
+     affected local checks, final source/native/style/documentation and fresh
+     security gates for the final diff; reuse valid unchanged results. Keep
+     post-transformation Alpine checks in the existing actor build.
 
-   **Cover the actual callers and authority boundaries.** The common removal
-   helper is reached by the full `runCiRetainedLifecycle`, the focused
-   `primeCiRetainedRecovery`, and the normal provider cleanup. Check all
-   three; the previous plan named only the latter two. A separately approved
-   quarantine-maintenance caller also uses that helper and must retain its
-   existing reviewed authority instead of acquiring a new implicit bypass.
-
-   Preserve any required binding before the first unpublish, not only before
-   project deletion. Bind it to the original acknowledged operation, current
-   namespace UID and application UID/nonce. Prefer existing durable receipts;
-   do not turn every optional diagnostic file into a new release prerequisite.
-   If a chosen proof needs a file, its acknowledged journal reference and bytes
-   must agree. Reconcile uncertain writes by reading the same identity.
-   Missing authority cannot authorize deletion; preserve data and verify
-   quarantined completion, or report the completion itself as unconfirmed.
-
-   **Keep the acceptance criteria narrow and meaningful.** Legitimate
-   retained history must be recognized without changing application retention
-   or losing recordings. Unknown, substituted or cross-owner data must still
-   block destructive recovery. Keep the existing full response/recording,
-   accepted-work, writer-drain, exact-snapshot, UID and no-replay checks.
-   Historical identity may survive normal notification/retry-field changes;
-   the sealed reset snapshot remains exact and may not be silently rebased.
-
-   Do not build a complete action-state auditor merely because controlled
-   metadata exposed an omission. Add state/child checks needed to keep the
-   selected history repair safe; broader reachability and state-machine work
-   is tracked below. Raw inventory may describe active work. It is not itself
-   a settlement receipt, and a zero gauge or expired lease is not a new
-   substitute for the existing settlement contract.
-
-   **Validate in the cheapest faithful layer.**
-
-   | Layer                             | Required result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-   | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | Focused source regressions        | Exercise the actual producer/reader/validator/cleanup wiring for all three normal entrypoints. Include missing or changed ownership and an uncertain acknowledgement; require no unowned deletion or mutation replay. Register new module cases in the existing source suite.                                                                                                                                                                                                                                                                                                            |
-   | One isolated real-store lifecycle | Use actual PostgreSQL/MinIO, schema, action store and normal deletion with the real serialized reader and validator. Preserve the reader's fixed isolated host/database/bucket assertions. Start the test from fresh owned state, then intentionally retain history across the next owner. Add a third owner if new inheritance code needs it. Choose the closest existing harness after checking setup cost; the durability runner is an option, not a requirement to embed this in its whole crash/recompression scenario. Add to an existing CI job, not a new workflow or framework. |
-   | Packaged command boundary         | Keep the locally tested Alpine fix and run the relevant existing command/lock checks in the final actor filesystem under UID 10001 after dependency transformations. Wire this into the existing image build before published-actor qualification. Do not require a redundant full image build before the host-only recovery diagnostic.                                                                                                                                                                                                                                                 |
-
-   The real-store case must fail with the demonstrated pre-fix condition and
-   pass after repair while preserving original IDs and cleanup ownership.
-   Use a few discriminating negative cases for the changed contract, not a
-   cross-product of every hypothetical state. Keep unexpected retention
-   changes fail-closed; implementing all retention modes is not part of this
-   current audit-mode repair.
-
-   Run the final full source/native gates, pinned tools, repository style,
-   formatting, documentation/workflow checks and applicable fresh security
-   policy once for the final source. Reuse valid unchanged results during
-   development. Record command duration and exact source along with outcomes;
-   test-count growth is not a release milestone.
-
-   Then run one source-bound focused recovery diagnostic using the frozen
-   candidate. Require prime-to-idle, successful original-journal
-   DELETE/lost-reply/resume, accepted-work settlement and exact four-node
-   removal. This source diagnostic need not wait for a duplicate actor build;
-   it cannot replace final-image or main qualification.
-
-   On failure, preserve the first failed boundary and return to its focused
-   reproduction. On success, compare its inputs/history with main, record
-   remaining differences, and advance to gate 4. The authoritative main run
-   is the one remaining connected acceptance observation; no extra full pilot
-   or unexplained identical retry is required or allowed.
+   The enhanced focused case passed in `47716666940/1`, including its pre-capture
+   witness, history handoff, verified idle, interrupted recovery, original-work
+   settlement and exact cleanup. Advance to gate 4 without redispatching it for
+   the local wrapper alone. The authoritative main run remains the full mixed-version and
+   published-actor acceptance test. No extra full pilot or unexplained retry
+   substitutes for either result.
 
 4. **Deliver the reviewed final source and obtain one authoritative main result.**
    Record separately the confirmed setup repair, any demonstrated main-root
    repair and any remaining uncertainty. Review the whole diff and relevant
-   recurrence notes. After local and focused gates pass, deliver to develop
+   recurrence notes. Commit the final implementation, then run
+   `node scripts/ci/rehearse-source-contracts.mjs --sha <final-commit>`; the
+   temporary review snapshot is not the delivery commit. After that exact
+   source passes, deliver to develop
    and wait for its required exact-source workflows to pass before merging
    to main. A develop failure returns to diagnosis; it does not justify
    merging ahead of the gate. Verify the resulting main tree and source-bound
@@ -849,7 +1694,7 @@ run. Freeze its actual source/run/attempt, predecessor chart/images and actor
 publication. Do not start another run while an admitted one is active merely
 because observation is slow or the dispatch reply was uncertain.
 
-Failed builds `47679388851` and `47690757152` are not release selections.
+Failed builds `47679388851`, `47690757152` and `47709275630` are not release selections.
 The scoped diagnostic use above does not change that. The existing
 successful-build reader remains authoritative for qualification/publication. Allow validated component/cache
 reuse; do not retag failed artifacts, copy certificates, or relabel the focused

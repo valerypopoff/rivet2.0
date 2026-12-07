@@ -24,6 +24,11 @@ import {
 import { assertRuntimeUpgradePair } from './lib/runtime-upgrade-qualification.mjs';
 import { assertHaBrowserOwners } from './lib/ha-browser-actions.mjs';
 import { assertFocusedInputs } from './lib/ci-retained-evidence.mjs';
+import { parseDocument } from 'yaml';
+import { createHash } from 'node:crypto';
+import { readStagingDataProvenance, assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
+import { checkedRetainedDataHistory } from './lib/retained-data-history.mjs';
+import { stagingArtifactIdentity } from './lib/staging-object-ownership.mjs';
 
 // Source diagnostics run on the owned Linux runner, rather than rebuilding the
 // actor. Normal actor admission still requires its internal Kind-only address.
@@ -36,15 +41,112 @@ class FocusedKindGate extends CiRetainedKindGate {
   }
 }
 
+/** Real API rejection plus independent SQL/storage observation; never replays a save. */
+export async function createCiRetiredObjectWitness(
+  gate,
+  persisted,
+  { readData = readStagingDataProvenance, fetchImpl = fetch } = {},
+) {
+  const { record } = await gate.state.read();
+  const receipt = record.fixtureCreations?.find(
+    (entry) => entry.kind === 'project' && entry.receipt?.relativePath === persisted.relativePath,
+  )?.receipt;
+  assert.ok(receipt && persisted.relativePath.startsWith(record.fixtureFolder.relativePath + '/'));
+  const before = await readData(gate.state);
+  const known = new Set((before.tables.managed_object_deletion_outbox ?? []).flatMap((row) => row.objects));
+  const path = '/managed/workflows/' + receipt.relativePath;
+  const loaded = await gate.requestWorkflow(gate.config.baseUrl, '/api/projects/load', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  });
+  const project = parseDocument(loaded.contents);
+  assert.equal(project.errors.length, 0);
+  assert.equal(project.get('version'), 4, 'The retirement witness requires the v4 fixture format');
+  assert.equal(project.getIn(['data', 'metadata', 'id']), receipt.id);
+  assert.match(loaded.revisionId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  project.setIn(['data', 'metadata', 'description'], 'CI retired-object baseline');
+  const body = {
+    path,
+    contents: project.toString(),
+    datasetsContents: loaded.datasetsContents,
+    projectId: receipt.id,
+    saveIntent: 'in-place',
+    expectedRevisionId: loaded.revisionId,
+  };
+  const saved = await gate.requestWorkflow(gate.config.baseUrl, '/api/projects/save', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  assert.match(saved.revisionId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  assert.equal(saved.project?.id, receipt.id, 'The successful save must still own the same project');
+  assert.equal(saved.path, path, 'The successful save must keep the same managed path');
+  assert.notEqual(saved.revisionId, loaded.revisionId);
+  project.setIn(['data', 'metadata', 'description'], 'CI rejected stale-save object');
+  const response = await fetchImpl(gate.config.baseUrl + '/api/projects/save', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { ...gate.probeHeaders, 'content-type': 'application/json' },
+    signal: AbortSignal.any([managedGateSignal(), AbortSignal.timeout(15000)].filter(Boolean)),
+    body: JSON.stringify({ ...body, contents: project.toString() }),
+  });
+  assert.equal(response.status, 409, 'The stale save must reject, not become another execution');
+  assert.match((await response.json()).error, /Project has changed since it was opened/);
+  const current = await gate.requestWorkflow(gate.config.baseUrl, '/api/projects/load', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  });
+  assert.equal(current.revisionId, saved.revisionId, 'The rejected save must not change the draft');
+  const currentProject = parseDocument(current.contents);
+  assert.equal(currentProject.errors.length, 0);
+  assert.equal(currentProject.get('version'), 4);
+  assert.equal(currentProject.getIn(['data', 'metadata', 'id']), receipt.id);
+  assert.equal(currentProject.getIn(['data', 'metadata', 'description']), 'CI retired-object baseline');
+  const after = await readData(gate.state);
+  const references = new Set(
+    Object.entries(after.tables)
+      .filter(([table]) => table !== 'managed_object_deletion_outbox')
+      .flatMap(([, rows]) => rows.flatMap((row) => row.objects)),
+  );
+  const keys = (after.tables.managed_object_deletion_outbox ?? [])
+    .filter((row) => row.domain === 'workflow-precommit-blob-cleanup')
+    .flatMap((row) =>
+      row.objects.filter((key) => {
+        const identity = stagingArtifactIdentity(key, after.storagePrefix);
+        return !known.has(key) && identity?.project === receipt.id && identity.collection === 'revisions';
+      }),
+    );
+  assert.ok(
+    keys.length > 0 && keys.every((key) => !references.has(key)),
+    'The rejected save must create a newly unreferenced object',
+  );
+  assertStagingDataProvenance(after, record, after);
+  return {
+    keys,
+    report: {
+      protocol: 1,
+      objects: keys.length,
+      keyHashes: keys.map((key) => createHash('sha256').update(key).digest('hex')).sort(),
+    },
+  };
+}
+
 /** The recovery diagnostic must begin from the same verified idle boundary. */
-export async function primeCiRetainedRecovery(gate, manifest, wait, mark = () => {}) {
+export async function primeCiRetainedRecovery(
+  gate,
+  manifest,
+  wait,
+  mark = () => {},
+  { exerciseRetirement = createCiRetiredObjectWitness } = {},
+) {
   mark('guarded-configuration-transition');
   await prepareCiIdleTransition(gate, wait);
   mark('open-private-test-edge');
   gate.config.baseUrl = await gate.openProxy();
   await gate.waitForDeveloperRoute(gate.config.baseUrl);
   await gate.prepareRetainedFixture();
-  await gate.exercisePersistence(gate.config.baseUrl);
+  const persisted = await gate.exercisePersistence(gate.config.baseUrl);
+  mark('observe-retired-object-before-history');
+  const retired = await exerciseRetirement(gate, persisted);
   await waitForRetainedAcceptedWork(gate.state, wait);
   await gate.state.change((r) => {
     r.closed = true;
@@ -53,7 +155,12 @@ export async function primeCiRetainedRecovery(gate, manifest, wait, mark = () =>
   });
   mark('return-prime-to-idle');
   await removeOwnedFixtureFolder(gate.state, gate, (await gate.state.read()).record);
-  return finishCiRetainedIdle(gate, manifest);
+  const history = checkedRetainedDataHistory((await gate.state.read()).record);
+  assert.ok(
+    retired.keys.every((key) => history.objects.includes(key)),
+    'Retired objects must survive the acknowledged handoff',
+  );
+  return { ...(await finishCiRetainedIdle(gate, manifest)), retirement: retired.report };
 }
 
 /** One finalizer for real focused work, including failure of settlement itself. */
@@ -208,7 +315,11 @@ export async function runCiRetainedFocused(input, scenario, tools) {
       await createCiRetainedRegistry(gate, manifest, manifest, 'recovery-prime');
       const prime = await primeCiRetainedRecovery(gate, manifest, wait, mark);
       report = {
-        primeIdle: { phase: prime.retainedApplication.phase, namespaceUid: prime.retainedApplication.namespaceUid },
+        primeIdle: {
+          phase: prime.retainedApplication.phase,
+          namespaceUid: prime.retainedApplication.namespaceUid,
+          retirement: prime.retirement,
+        },
       };
       mark('interrupted-maintenance');
       const recovery = await qualifyCiRetainedRecovery(

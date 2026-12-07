@@ -1,0 +1,293 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { performance } from 'node:perf_hooks';
+import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
+import {
+  checkoutSource,
+  cleanupContainers,
+  clientEnvironment,
+  executePhases,
+  makeDeadline,
+  ownershipLabel,
+} from './rehearse-source-contracts.mjs';
+
+export const browserLimits = Object.freeze({
+  total: 35 * 60_000,
+  checkout: 300_000,
+  install: 180_000,
+  build: 15 * 60_000,
+  prepare: 240_000,
+  tests: 12 * 60_000,
+});
+const recipes = {
+  '.github/workflows/studio-server-verification-jobs.yml':
+    'fd54b3103e36b7b8a07abf79239569916a04102ea6d8bb634984903dad5aa391',
+  'packages/studio-server-web/playwright.ci.config.ts':
+    'a8955163d84a8590fabf9faa3e1a24daf1f2aee7da77f7d7dd117ceb4e9f94c7',
+};
+
+export function assertBrowserSelection(shard, node = process.versions.node) {
+  assert.match(shard ?? '', /^[1-6]\/6$/, 'Select one complete CI browser shard, for example 1/6');
+  assert.equal(node.split('.')[0], '24', 'Local Playwright checks require Node 24, matching the CI browser host');
+}
+
+export function assertBrowserRecipe(contents) {
+  for (const [file, hash] of Object.entries(recipes)) {
+    assert.equal(
+      crypto
+        .createHash('sha256')
+        .update(String(contents[file] ?? '').replaceAll('\r\n', '\n'))
+        .digest('hex'),
+      hash,
+      `Unsupported browser job contract: ${file}`,
+    );
+  }
+  const workflow = contents['.github/workflows/studio-server-verification-jobs.yml'];
+  const image = workflow.match(
+    /RIVET_CI_BROWSER_IMAGE:\s+(mcr\.microsoft\.com\/playwright:v([\d.]+)-noble@sha256:[a-f0-9]{64})/,
+  );
+  assert.ok(image, 'Missing pinned browser image');
+  return { image: image[1], version: image[2] };
+}
+
+export function assertBrowserReport(report) {
+  assert.ok(
+    report && Number.isSafeInteger(report.stats?.expected) && report.stats.expected > 0,
+    'No passing browser tests were reported',
+  );
+  assert.equal(report.stats.unexpected, 0, 'Browser tests failed');
+  assert.equal(report.stats.flaky, 0, 'Browser retries are not a clean local result');
+  assert.equal(report.stats.skipped, 0, 'This local browser shard skipped tests; its coverage is incomplete');
+  assert.ok(Array.isArray(report.errors) && report.errors.length === 0, 'Browser infrastructure errors were reported');
+  return { passed: report.stats.expected, skipped: report.stats.skipped, durationMs: report.stats.duration };
+}
+
+/** Build and test a selected CI shard from a fresh host checkout. Chromium is
+ * the pinned Linux runtime; Node stays on the host so real-service fixtures
+ * can use Docker without exposing its socket inside the test container. */
+export async function runBrowserPhase({ snapshot, source, output, context, shard, signal, getCleanupDeadline }) {
+  assertBrowserSelection(shard);
+  const work = path.join(output, 'browser-checkout');
+  fs.mkdirSync(work);
+  const artifacts = path.join(output, 'browser-artifacts');
+  fs.mkdirSync(artifacts);
+  const runId = crypto.randomUUID();
+  const state = {
+    runId,
+    source,
+    shard,
+    phases: [],
+    outcome: 'failed',
+    localDiagnosticOnly: true,
+    host: { platform: process.platform, node: process.version, processors: os.availableParallelism() },
+  };
+  const save = () => fs.writeFileSync(path.join(output, 'browser-result.json'), `${JSON.stringify(state, null, 2)}\n`);
+  const started = performance.now();
+  const deadline = makeDeadline(browserLimits.total, { signal });
+  const expired = deadline.signal();
+  expired.addEventListener('abort', getCleanupDeadline, { once: true });
+  const env = clientEnvironment();
+  const originalPath = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+  Object.assign(env, {
+    PATH: path.dirname(process.execPath) + path.delimiter + originalPath,
+    CI: 'true',
+    PLAYWRIGHT_HEADLESS: '1',
+    PLAYWRIGHT_SLOW_MO: '0',
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
+    RIVET_EDITOR_TEST_SHARD: shard,
+    RIVET_API_TEST_RUNTIME: 'prebuilt',
+    PW_TEST_CONNECT_WS_ENDPOINT: 'ws://127.0.0.1:3100/',
+    PW_TEST_CONNECT_EXPOSE_NETWORK: '<loopback>',
+    PLAYWRIGHT_JSON_OUTPUT_NAME: path.join(artifacts, 'report.json'),
+  });
+  const command = async (program, args, time, { log, allowFailure = false } = {}) => {
+    const result = await runManagedGateCommand(program, args, {
+      cwd: work,
+      env,
+      signal: time.signal(),
+      maxOutputBytes: 16 * 1024 * 1024,
+      allowFailure: true,
+    });
+    if (log) fs.writeFileSync(path.join(artifacts, log), result.stdout + result.stderr);
+    if (!allowFailure && result.exitCode !== 0)
+      throw new Error(`${program} ${args.join(' ')} exited ${result.exitCode}${log ? `; see ${log}` : ''}`);
+    return result;
+  };
+  const docker = (args, time, options = {}) =>
+    command('docker', ['--context', context, ...args], time, { ...options, allowFailure: true });
+  const yarn = (args, time, log) =>
+    command(process.execPath, ['.yarn/releases/yarn-4.17.1.cjs', ...args], time, { log });
+  let creationAttempted = false,
+    uncertainCreate = false;
+  try {
+    await executePhases(
+      [
+        {
+          name: 'browser-checkout',
+          cap: browserLimits.checkout,
+          run: async (time) => {
+            await checkoutSource({
+              sha: source.sha,
+              tree: source.tree,
+              snapshot,
+              work,
+              command: async (bin, args) => (await command(bin, args, time)).stdout,
+            });
+            state.recipe = assertBrowserRecipe(
+              Object.fromEntries(
+                Object.keys(recipes).map((file) => [file, fs.readFileSync(path.join(work, file), 'utf8')]),
+              ),
+            );
+            const manifest = JSON.parse(fs.readFileSync(path.join(work, 'package.json'), 'utf8'));
+            assert.equal(
+              manifest.scripts['studio-server:ui:ci'],
+              'node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-studio-server-web exec playwright test -c playwright.ci.config.ts',
+            );
+            const { selectEditorCiShard } = await import(
+              pathToFileURL(path.join(work, 'scripts/ci/editor-test-shards.mjs')).href
+            );
+            state.selection = selectEditorCiShard(shard);
+            assert.ok(state.selection.specs.length > 0);
+            for (const file of ['.yarn/install-state.gz', '.yarn/unplugged', 'packages/studio-server-web/dist'])
+              assert.ok(!fs.existsSync(path.join(work, file)), `Inherited browser state: ${file}`);
+          },
+        },
+        {
+          name: 'browser-install',
+          cap: browserLimits.install,
+          run: async (time) => {
+            await yarn(['install', '--immutable', '--immutable-cache'], time, 'install.log');
+            await command(process.execPath, ['scripts/checks/check-pnp-install-state.mjs', '--fresh'], time);
+          },
+        },
+        {
+          name: 'browser-build',
+          cap: browserLimits.build,
+          run: (time) => yarn(['studio-server:build'], time, 'build.log'),
+        },
+        {
+          name: 'browser-runtime',
+          cap: browserLimits.prepare,
+          run: async (time) => {
+            env.RIVET_CI_PLAYWRIGHT_VERSION = state.recipe.version;
+            const pull = await docker(['pull', state.recipe.image], time, { log: 'image.log' });
+            assert.equal(pull.exitCode, 0, 'Pinned browser image is unavailable');
+            const inspected = await docker(['image', 'inspect', state.recipe.image], time);
+            assert.equal(inspected.exitCode, 0);
+            const [image] = JSON.parse(inspected.stdout);
+            assert.equal(image.Os, 'linux');
+            assert.equal(image.Architecture, 'amd64');
+            state.image = image.Id;
+            save();
+            creationAttempted = true;
+            uncertainCreate = true;
+            const created = await docker(
+              [
+                'create',
+                '--pull=never',
+                '--init',
+                '--ipc=host',
+                '--memory=16g',
+                '--log-driver=json-file',
+                '--log-opt=max-size=8m',
+                '--log-opt=max-file=1',
+                '--label',
+                `${ownershipLabel}=${runId}`,
+                '--name',
+                `rivet-local-browser-${runId}`,
+                '--publish',
+                '127.0.0.1:3100:3100',
+                '--mount',
+                `type=bind,source=${work},target=/workspace,readonly`,
+                '--workdir',
+                '/workspace',
+                '--env',
+                'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1',
+                state.image,
+                'node',
+                '.yarn/releases/yarn-4.17.1.cjs',
+                'workspace',
+                '@valerypopoff/rivet-studio-server-web',
+                'exec',
+                'playwright',
+                'run-server',
+                '--host',
+                '0.0.0.0',
+                '--port',
+                '3100',
+              ],
+              time,
+            );
+            assert.equal(created.exitCode, 0, created.stderr);
+            assert.match(created.stdout.trim(), /^[a-f0-9]{64}$/);
+            state.containerId = created.stdout.trim();
+            save();
+            uncertainCreate = false;
+            assert.equal((await docker(['start', state.containerId], time)).exitCode, 0);
+            const ready = makeDeadline(Math.min(time.remaining(), 30000), { signal });
+            while (true) {
+              const logs = await docker(['logs', state.containerId], ready);
+              if ((logs.stdout + logs.stderr).includes('Listening on ws://0.0.0.0:3100/')) break;
+              assert.equal(
+                (await docker(['inspect', '--format', '{{.State.Running}}', state.containerId], ready)).stdout.trim(),
+                'true',
+              );
+              await new Promise((resolve) => setTimeout(resolve, 200));
+            }
+            await yarn(['node', 'scripts/ci/verify-browser-environment.mjs'], time, 'environment.log');
+          },
+        },
+        {
+          name: 'browser-tests',
+          cap: browserLimits.tests,
+          run: async (time) => {
+            await yarn(
+              ['studio-server:ui:ci', '--reporter=list,json', '--output', path.join(artifacts, 'test-results')],
+              time,
+              'tests.log',
+            );
+            const file = path.join(artifacts, 'report.json');
+            assert.ok(fs.statSync(file).size < 16 * 1024 * 1024, 'Browser report is too large');
+            state.tests = assertBrowserReport(JSON.parse(fs.readFileSync(file, 'utf8')));
+          },
+        },
+        {
+          name: 'browser-integrity',
+          run: async (time) => {
+            const status = await command(
+              'git',
+              ['--no-replace-objects', '-c', 'core.fsmonitor=false', 'status', '--porcelain', '--untracked-files=all'],
+              time,
+            );
+            assert.equal(status.stdout.trim(), '', 'Browser verification changed tracked source');
+          },
+        },
+      ],
+      { state, deadline, save },
+    );
+    state.outcome = 'passed';
+  } catch (error) {
+    state.failure = String(error.message ?? error);
+  } finally {
+    expired.removeEventListener('abort', getCleanupDeadline);
+    state.cleanup = creationAttempted
+      ? await cleanupContainers({
+          docker,
+          runId,
+          image: state.image,
+          deadline: getCleanupDeadline(),
+          created: state.containerId,
+          uncertainCreate,
+        })
+      : { confirmed: true, removed: [] };
+    if (!state.cleanup.confirmed) state.outcome = 'failed';
+    state.durationMs = Math.round(performance.now() - started);
+    save();
+  }
+  return state;
+}

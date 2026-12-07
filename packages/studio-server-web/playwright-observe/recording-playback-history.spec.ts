@@ -507,7 +507,7 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
       await expect(warning).toBeVisible();
       await expect(warning).not.toContainText('Use Save As');
       await expect(editor.locator('.Toastify__toast--error')).toHaveCount(0);
-      await warning.locator('.Toastify__close-button').click();
+      // This auto-dismissed warning is incidental to the replay contract.
       await expect(warning).toBeHidden();
     }
     if (kind === 'root') {

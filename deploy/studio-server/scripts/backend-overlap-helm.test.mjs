@@ -440,6 +440,7 @@ test('retained compact staging carries traffic proof and its guarded policy from
       namespaceUid: record.namespaceUid,
       applicationUid: record.retainedApplication.uid,
       applicationNonce: record.creationNonce,
+      capturedByOperationId: record.operation.operationId,
       rows: {},
       objects: [],
     };

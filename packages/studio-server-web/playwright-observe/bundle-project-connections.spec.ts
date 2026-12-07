@@ -41,6 +41,41 @@ function arrowGeometry(arrow: Locator) {
   });
 }
 
+function connectionMapGeometry(modal: Locator) {
+  return modal.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const scroll = element.querySelector('.connections-scroll');
+    // A fresh overview can start another ELK layout after the map was visible.
+    // Keep that incomplete sample distinct from a measured zero overflow.
+    if (!scroll) return null;
+    return {
+      width: bounds.width,
+      left: bounds.left,
+      right: bounds.right,
+      viewport: window.innerWidth,
+      overflow: scroll.scrollWidth - scroll.clientWidth,
+      pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+}
+
+test('connection map geometry treats pending layout as unavailable', async ({ page }) => {
+  await page.setContent(
+    '<div data-testid="bundle-project-connections-modal" style="width:300px"><p>Arranging project connections…</p></div>',
+  );
+  const modal = page.getByTestId('bundle-project-connections-modal');
+  expect(await connectionMapGeometry(modal)).toBeNull();
+  await modal.evaluate((element) => {
+    element.innerHTML =
+      '<div class="connections-scroll" style="width:300px;overflow:auto"><div style="width:600px;height:20px"></div></div>';
+  });
+  expect((await connectionMapGeometry(modal))?.overflow).toBe(300);
+  await modal.evaluate((element) => {
+    element.innerHTML = '<p>Arranging project connections…</p>';
+  });
+  expect(await connectionMapGeometry(modal)).toBeNull();
+});
+
 async function installConnectionTree(page: Page, projects: WorkflowProjectItem[]) {
   await page.route('**/api/workflows/tree', (route) =>
     route.fulfill({
@@ -354,29 +389,24 @@ test('wide connection maps grow the modal within the viewport and retain scrolli
   const modal = page.getByTestId('bundle-project-connections-modal');
   const map = modal.getByRole('group', { name: 'Project connections map', exact: true });
   await expect(map.locator('[data-project-node]')).toHaveCount(9);
-  const geometry = () =>
-    modal.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const scroll = element.querySelector('.connections-scroll')!;
-      return {
-        width: bounds.width,
-        left: bounds.left,
-        right: bounds.right,
-        viewport: window.innerWidth,
-        overflow: scroll.scrollWidth - scroll.clientWidth,
-        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      };
-    });
-  await expect.poll(async () => (await geometry()).width).toBeGreaterThan(960);
-  await expect.poll(async () => (await geometry()).overflow).toBeLessThanOrEqual(1);
+  const geometry = () => connectionMapGeometry(modal);
+  await expect.poll(async () => (await geometry())?.width ?? 0).toBeGreaterThan(960);
+  await expect.poll(async () => (await geometry())?.overflow ?? Infinity).toBeLessThanOrEqual(1);
   await modal.screenshot({ path: testInfo.outputPath('wide-connections.png') });
   for (const width of [1280, 620]) {
     await page.setViewportSize({ width, height: 900 });
-    const measured = await geometry();
-    expect(measured.left).toBeGreaterThanOrEqual(15);
-    expect(measured.right).toBeLessThanOrEqual(measured.viewport - 15);
-    expect(measured.pageOverflow).toBeLessThanOrEqual(1);
-    expect(measured.overflow).toBeGreaterThan(0);
+    await expect
+      .poll(async () => {
+        const measured = await geometry();
+        return (
+          measured && {
+            withinViewport: measured.left >= 15 && measured.right <= measured.viewport - 15,
+            pageFits: measured.pageOverflow <= 1,
+            mapScrolls: measured.overflow > 0,
+          }
+        );
+      })
+      .toEqual({ withinViewport: true, pageFits: true, mapScrolls: true });
     await expect(modal.getByRole('button', { name: 'Close project connections', exact: true })).toBeInViewport();
   }
   const horizontalPan = await map.evaluate((element) => {
@@ -400,7 +430,7 @@ test('wide connection maps grow the modal within the viewport and retain scrolli
   await expect(modal).toBeVisible();
   await expect(map).not.toHaveClass(/is-panning/);
   await page.setViewportSize({ width: 1920, height: 1000 });
-  await expect.poll(async () => (await geometry()).overflow).toBeLessThanOrEqual(1);
+  await expect.poll(async () => (await geometry())?.overflow ?? Infinity).toBeLessThanOrEqual(1);
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
 });

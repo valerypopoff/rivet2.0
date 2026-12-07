@@ -46,6 +46,34 @@ The next owner receives them only through the UID/nonce-checked predecessor
 handoff. This permits recordings and action rows to outlive deleted project
 bindings without treating every old-project row as owned. Unknown identities
 and outbox keys remain rejected; snapshot equality for reset remains strict.
+The ownership validator produces the retained row/object projection in the
+same pass that validates the inventory; the history binder does not rescan
+raw tables with a second ownership rule. Retired or never-attached artifacts
+require an acknowledged current project/path and canonical artifact scope,
+or an exact previously proved key. Their keys are carried forward even when
+the maintenance worker has deleted the blob and retained the completed outbox
+row. Nested recording-evidence and endpoint-release references are included.
+An initial snapshot does not grant itself baseline object authority: that
+requires the journaled baseline hash and matching operation/namespace.
+Safe failure evidence identifies the deletion reason/state and key fingerprint
+without exposing payloads or storage paths. The enhanced focused recovery
+prime verifies an actual rejected-save object before the first history capture.
+Non-artifact tables cannot contribute object references to that projection.
+The focused witness also verifies the saved project identity and unchanged
+draft after rejection; an error status alone is insufficient evidence.
+It edits only metadata in the known v4 YAML fixture and requires no compiled
+workspace export at source-test import time. The source gate must remain
+usable before any workspace build; its focused entry has a cold-import regression.
+History is trusted only with its matching acknowledged seal, which is copied
+unchanged during normal and reconciled acquisition. Unsealed history and
+orphaned seals cannot authorize cleanup. Trusting inherited history does not
+skip the successor's own capture: new sealed histories include
+`capturedByOperationId`, and only that operation may reuse its completed
+capture. A successor captures its additions before unpublication; retrying
+after a committed lost reply observes the same seal without another write.
+Legacy sealed history remains readable and is refreshed before a new cleanup.
+Backend metadata cannot overwrite
+the operation/namespace identity checked locally by the collector.
 The real PostgreSQL/MinIO regression is
 `yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed`.
 It is registered in the existing managed lane and exercises original data,

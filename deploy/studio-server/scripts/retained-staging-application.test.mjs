@@ -7,6 +7,7 @@ import { cleanupStaging } from './lib/reusable-staging-cleanup.mjs';
 import { retainedApplicationSettings } from './lib/retained-staging-application.mjs';
 import { providerProgressStep } from './lib/provider-progress.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { checkedRetainedDataHistory } from './lib/retained-data-history.mjs';
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { fileURLToPath } from 'node:url';
 import { KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
@@ -34,6 +35,7 @@ function acknowledgedEmptyHistory(record) {
     namespaceUid: record.namespaceUid,
     applicationUid: record.retainedApplication.uid,
     applicationNonce: record.creationNonce,
+    capturedByOperationId: record.operation.operationId,
     rows: {},
     objects: [],
   };
@@ -353,6 +355,53 @@ test('success retains namespace identity and admits only the exact next producti
     f.requests.some((request) => request.method === 'DELETE'),
     false,
   );
+});
+
+test('normal and reconciled acquisition carry the exact acknowledged history seal', async (t) => {
+  for (const lost of [false, true]) {
+    const f = await retained(t);
+    await f.state.arm(actor);
+    await f.state.namespace({ create: true });
+    await f.state.change((record) => {
+      acknowledgedEmptyHistory(record);
+      record.retainedDataHistory.objects.push('workflows/owned');
+      record.retainedDataHistorySeal = qualificationHash(record.retainedDataHistory);
+    });
+    const original = (await f.state.read()).record;
+    await f.state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: candidate });
+    await f.state.change((record) => Object.assign(record, { closed: true, phase: 'cleaned', cleanupVerified: true }));
+    let next = f.make('rivet-q-124-1', candidate);
+    const json = f.api.json.bind(f.api);
+    if (lost) {
+      f.api.json = async (method, url, body) => {
+        if (method === 'PUT' && url.endsWith('/rivet-q-124-1') && JSON.parse(body.data.record).retainedApplication)
+          throw Error('bookkeeping reply lost');
+        return json(method, url, body);
+      };
+      await assert.rejects(next.arm(actor), /bookkeeping reply lost/);
+      f.api.json = json;
+      next = new ReusableStagingState(f.api, next.settings, next.operation);
+      assert.equal(await next.application.reconcileAcquisition(), true);
+    } else await next.arm(actor);
+    const result = (await next.read()).record;
+    assert.equal(result.retainedDataHistorySeal, original.retainedDataHistorySeal);
+    assert.deepEqual(checkedRetainedDataHistory(result), original.retainedDataHistory);
+  }
+});
+
+test('a completed predecessor cannot pass off inherited history as its own capture', async (t) => {
+  const f = await retained(t);
+  await f.state.arm(actor);
+  await f.state.namespace({ create: true });
+  await f.state.change((record) => {
+    acknowledgedEmptyHistory(record);
+    record.retainedDataHistory.capturedByOperationId = 'earlier-operation';
+    record.retainedDataHistorySeal = qualificationHash(record.retainedDataHistory);
+  });
+  await f.state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: candidate });
+  await f.state.change((record) => Object.assign(record, { closed: true, phase: 'cleaned', cleanupVerified: true }));
+  await assert.rejects(f.make('rivet-q-124-1', candidate).arm(actor), /Previous operation did not capture/);
+  assert.equal((await f.state.application.read()).record.phase, 'idle');
 });
 
 test('busy and quarantined applications are never automatically reset', async (t) => {

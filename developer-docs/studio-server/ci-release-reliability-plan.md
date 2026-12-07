@@ -5,22 +5,42 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-Current next work after failed diagnostics `47695090328` / `47698256145` and
-successful recovery replacement `47701810436`:
+Current next work after main `47709275630/1` failed deletion-outbox ownership:
 [the six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair)
-is authoritative. The
+is authoritative, with the local repair and adjacent-case regression matrix
+in its [main follow-up](ci-scheduler-isolation-plan.md#main-follow-up-deletion-outbox-ownership-before-history-capture).
+The holistic reassessment keeps the default fix in qualification tooling and
+the existing history journal, adds an explicit outbox-key handoff check, and
+requires actual source-compatibility admission before selecting old images.
+Representative local producer cases replace a broad maintenance campaign.
+Implementation is now local, including a refactor that makes one validated
+ownership projection feed the history handoff. In the adjacent seal audit,
+inherited proof remains trusted, while the
+successor must capture its own additions before deleting live references.
+The three-owner real-store regression caught and verified this distinction.
+The initial local gates passed, but focused run `47715872927/1` then failed
+at source import before recovery: a new built-workspace dependency was hidden
+by the warm local checkout. The bounded fix and cold-source/native gates are
+recorded in the same plan. Replacement `47716666940/1` passed focused recovery,
+with verified settlement and removal of all four Kind nodes. Develop/main
+delivery remains separate from the completed clean-local verification subplan.
+The reusable command, real Docker lifecycle regressions and complete clean
+source/native run passed; the governing plan records the evidence;
+no hosted operation has started. The
 [holistic assessment and specialist research](ci-retained-recovery-boundary-plan.md#holistic-assessment-and-specialist-guidance)
 separate the actual release blockers from broader audit findings.
 
-Phases 1–3 are complete. Phase 4 has passed its local and focused recovery
-gates and develop delivery, and now requires authoritative main qualification,
-including the final packaged actor. The prior PDB/Helm setup repair passed in
-`47698256145`; the retained-history repair in `da6b008aa` passed
-`47701810436/1`. The full main error still has less precise evidence.
-Neither failed run is a release selection, and the successful diagnostic
-does not qualify an application release.
+Phases 1–3 are complete. Phase 4's original local/focused recovery gates and
+develop delivery passed, but gate 3 was reopened after main `f7c473755` failed
+before its first history capture. The outbox validator requires current or
+previously captured references, while legitimate producers also queue retired
+and never-attached objects. The exact rejected entry's producer is unknown
+because the failure artifact omits its identity/reason/state. The prior
+PDB/Helm setup repair passed in `47698256145`; the retained-row repair in
+`da6b008aa` passed `47701810436/1`. Those focused results do not cover the new
+state, and no failed main build is a release selection.
 
-The implemented batch is one small, complete producer/reader/handoff repair using
+The original implemented batch is a producer/reader/handoff repair using
 the existing authority model, with a faithful local PostgreSQL/MinIO case
 and one focused CI observation. Cover the full main lifecycle as well as the
 focused and provider callers. Preserve the Alpine fix and test it in the
@@ -47,9 +67,14 @@ contract job timed out in an obsolete Linux `ps` mock after the production
 observer moved to `/proc`. The corrected `d16f98659` then passed all 23 Studio
 Server jobs in `47706957610/1` and all 17 Build jobs in `47706957596/1`. The
 [same governing plan](ci-scheduler-isolation-plan.md#develop-follow-up-process-observer-fixture-isolation)
-records the narrow fixture repair and verified develop gate. Proceed to the
-authoritative main result; no new recovery campaign or timeout increase is
-needed.
+records the narrow fixture repair and verified develop gate. The subsequent
+main `Build Images` `47709275630/1` passed upgrade/handoff and browser phases,
+then failed cleanup ownership; accepted work and disposable-cluster removal
+were confirmed separately. Verified idle/reuse/recovery did not complete.
+The governing follow-up first requires a real-store reproduction and the
+bounded ownership/diagnostic repair, then an enhanced existing focused case
+before another authoritative main attempt. No new campaign or timeout
+increase is needed, and no hosted operation has begun.
 
 ## Historical work plan after the browser reassessment
 
