@@ -80,6 +80,31 @@ Keep R6's single develop/main path, deadlines, no-replay rules and separate
 staging disposition/approval requirements. No broad gate-class rewrite or new
 workflow is needed.
 
+**Final pre-restart reassessment:** the remaining full-browser sequence was
+reviewed against the recording, legacy-policy and certificate consumers. Their
+existing regressions still require distinct runs/recordings, the original saved
+edit, strict pinned-oldest behavior, and exact predecessor-bound compatibility.
+The 128-case audit found no further missing gate method or receipt-shape mismatch.
+Two local corrections finish the same ownership/deadline boundary:
+
+- Put second-browser and traffic startup inside the existing cleanup guard,
+  so a startup failure cannot bypass peer settlement. Keep one cleanup path.
+- A new failed-before control showed frontend replacement could accept an empty
+  inventory returned after expiry. Check expiry before reads and before success,
+  and give each native read the same original observation abort signal. Preserve
+  the outer deadline and cleanup allowance; do not extend either.
+
+The browser/HA tests pass after those corrections. Preserve
+`.data/writer-settlement/frontend-late-success-before.log` and
+`ha-pre-restart-review-tests.log`. Earlier local profiles belong to earlier
+commits; the final changed commit still requires its full local profile before
+push. Remaining uncertainty is the real mixed-version Kubernetes/browser
+execution, especially the later pinned-oldest and recording UI stages; local
+unit or current-build Playwright checks do not replace that authoritative gate.
+Once the final local gate and develop pass, one ordinary full main qualification
+is the next meaningful test. Do not start an additional diagnostic pipeline or
+broaden the repair without another demonstrated failure.
+
 **Earlier main qualification — source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
 the editor scheduling and HA host-dependency repairs passed the final clean
 local gates, both develop workflows, all seven main browser shards and the

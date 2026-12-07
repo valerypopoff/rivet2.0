@@ -167,7 +167,12 @@ export async function waitForHaFrontendReplacement(
   assert.ok(originals.every((p) => typeof p.metadata.uid === 'string' && p.metadata.uid));
   const uids = new Set(originals.map((p) => p.metadata.uid));
   const deadline = Date.now() + timeoutMs;
+  const signal = AbortSignal.any([managedGateSignal(), AbortSignal.timeout(timeoutMs)].filter(Boolean));
+  const expired = () => Error('Original frontend pods remain; paused browser proof was not released');
   while (true) {
+    signal.throwIfAborted();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw expired();
     const pods = JSON.parse(
       (
         await gate.kubectl(
@@ -181,13 +186,13 @@ export async function waitForHaFrontendReplacement(
             '-o',
             'json',
           ],
-          { capture: true },
+          { capture: true, signal },
         )
       ).stdout,
     ).items;
+    if (Date.now() >= deadline) throw expired();
     if (pods.every((p) => !uids.has(p.metadata.uid))) return;
-    if (Date.now() >= deadline) throw Error('Original frontend pods remain; paused browser proof was not released');
-    await wait(1000);
+    await wait(Math.min(1000, deadline - Date.now()));
   }
 }
 

@@ -323,7 +323,10 @@ export async function runHaReleaseRollout(
   const baselineImage = browserContract?.baseline.image ?? { repository, digest };
   const baseline = await publishHaBrowserBaseline(gate, baselineImage);
   const browser = await startHaBrowserProbe(gate, baseUrl, rootDir, { template: probes.template, transition });
-  let oldestBrowser;
+  let oldestBrowser, traffic, readySampler, failures, rollout, workloadReport, failure;
+  let running = true;
+  let frontendReplaced = false;
+  const readiness = [];
   try {
     oldestBrowser = await startHaBrowserProbe(gate, baseUrl, rootDir, {
       template: probes.template,
@@ -331,50 +334,41 @@ export async function runHaReleaseRollout(
       label: 'oldest',
       transition,
     });
-  } catch (error) {
-    await settleHaProbeResources([() => browser.close()], [], error);
-    throw error;
-  }
-  let running = true;
-  const traffic = startHaWorkflowTraffic(gate, baseUrl);
-  const { failures } = traffic.report;
-  const readiness = [];
-  const readySampler = (async () => {
-    while (running) {
-      try {
-        const pods = JSON.parse(
-          (
-            await gate.kubectl(
-              [
-                '-n',
-                gate.config.namespace,
-                'get',
-                'pods',
-                '-l',
-                `app.kubernetes.io/instance=${gate.config.release},app.kubernetes.io/component=backend`,
-                '-o',
-                'json',
-              ],
-              { capture: true },
-            )
-          ).stdout,
-        ).items;
-        const count = pods.filter(
-          (p) =>
-            !p.metadata.deletionTimestamp &&
-            p.status.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'),
-        ).length;
-        readiness.push({ at: new Date().toISOString(), ready: count });
-        if (count < 2) failures.push(`Only ${count} ordinary backends ready`);
-      } catch (error) {
-        failures.push(`Readiness observation failed: ${error}`);
+    traffic = startHaWorkflowTraffic(gate, baseUrl);
+    failures = traffic.report.failures;
+    readySampler = (async () => {
+      while (running) {
+        try {
+          const pods = JSON.parse(
+            (
+              await gate.kubectl(
+                [
+                  '-n',
+                  gate.config.namespace,
+                  'get',
+                  'pods',
+                  '-l',
+                  `app.kubernetes.io/instance=${gate.config.release},app.kubernetes.io/component=backend`,
+                  '-o',
+                  'json',
+                ],
+                { capture: true },
+              )
+            ).stdout,
+          ).items;
+          const count = pods.filter(
+            (p) =>
+              !p.metadata.deletionTimestamp &&
+              p.status.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'),
+          ).length;
+          readiness.push({ at: new Date().toISOString(), ready: count });
+          if (count < 2) failures.push(`Only ${count} ordinary backends ready`);
+        } catch (error) {
+          failures.push(`Readiness observation failed: ${error}`);
+        }
+        await pause(1000);
       }
-      await pause(1000);
-    }
-  })();
-  let rollout, workloadReport, failure;
-  let frontendReplaced = false;
-  try {
+    })();
     const kubectl = (args, extra = {}) =>
       gate.kubectl(['-n', gate.config.namespace, '--request-timeout=30s', ...args], { capture: true, ...extra });
     rollout = await runHaKubernetesRollout({
@@ -452,9 +446,9 @@ export async function runHaReleaseRollout(
   } finally {
     running = false;
     await settleHaProbeResources(
-      [() => traffic.stop(), () => readySampler, () => browser.close(), () => oldestBrowser.close()],
+      [() => traffic?.stop(), () => readySampler, () => browser.close(), () => oldestBrowser?.close()],
       [
-        () => gate.artifact('ha-traffic.json', JSON.stringify({ ...traffic.report, readiness }, null, 2)),
+        () => gate.artifact('ha-traffic.json', JSON.stringify({ ...traffic?.report, readiness }, null, 2)),
         () => gate.artifact('ha-workload-probes.json', JSON.stringify(probes.snapshot(), null, 2)),
       ],
       failure,

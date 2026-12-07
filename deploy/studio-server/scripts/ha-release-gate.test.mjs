@@ -17,6 +17,7 @@ import {
 } from './fixtures/ha-latest-controls.mjs';
 import { HA_BROWSER_CONTRACT } from './lib/ha-release-evidence.mjs';
 import { HA_ROUTING_PROPAGATION_MS } from './lib/ha-routing-withdrawal.mjs';
+import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
 import { maintenanceValidationValues } from './lib/managed-release-cutover.mjs';
 import {
   assertProbedSchemaTransition,
@@ -1452,9 +1453,53 @@ test('frontend replacement observation times out without mutating or fabricating
     }),
     /Original frontend pods remain/,
   );
-  assert.equal(reads, 2);
+  assert.equal(reads, 1);
   await assert.rejects(waitForHaFrontendReplacement(gate, [], 1000));
-  assert.equal(reads, 2);
+  assert.equal(reads, 1);
+});
+
+test('frontend replacement cannot pass on a late empty inventory and bounds the actual child read', async (t) => {
+  let now = 0;
+  let observedSignal;
+  t.mock.method(Date, 'now', () => now);
+  const before = [{ metadata: { uid: 'old-web', labels: { 'app.kubernetes.io/component': 'web' } } }];
+  const gate = {
+    config: { namespace: 'rivet-staging-proof', release: 'rivet-staging-proof' },
+    kubectl: async (_args, options) => {
+      observedSignal = options.signal;
+      now = 1001;
+      return { stdout: JSON.stringify({ items: [] }) };
+    },
+  };
+  await assert.rejects(waitForHaFrontendReplacement(gate, before, 1000), /Original frontend pods remain/);
+  assert.ok(observedSignal instanceof AbortSignal, 'The child read must share the remaining observation budget');
+});
+
+test('frontend replacement preserves cancellation of the owning observation', async () => {
+  const controller = new AbortController();
+  const failure = Error('owning observation cancelled');
+  let started;
+  const reading = new Promise((resolve) => {
+    started = resolve;
+  });
+  const before = [{ metadata: { uid: 'old-web', labels: { 'app.kubernetes.io/component': 'web' } } }];
+  const gate = {
+    config: { namespace: 'rivet-staging-proof', release: 'rivet-staging-proof' },
+    kubectl: async (_args, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        started();
+      }),
+  };
+  const pending = withManagedGateSignal(controller.signal, () => waitForHaFrontendReplacement(gate, before, 30000));
+  await reading;
+  controller.abort(failure);
+  await assert.rejects(pending, (error) => error === failure);
+  gate.kubectl = () => assert.fail('An aborted observer cannot start another read');
+  await assert.rejects(
+    withManagedGateSignal(controller.signal, () => waitForHaFrontendReplacement(gate, before, 30000)),
+    (error) => error === failure,
+  );
 });
 
 test('provider transport retries only read-only TLS handshakes, never uncertain mutations', async () => {

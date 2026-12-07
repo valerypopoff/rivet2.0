@@ -141,6 +141,9 @@ The same suite covers all concrete gate families, explicit verified browser
 release inputs, setup failures after launch, and cleanup where one owner fails.
 Certification must reject missing/mismatched release inputs before fixture work;
 browser cleanup must attempt every owner and preserve the original failure.
+The native HA suite also rejects a frontend inventory that arrives after the
+observation deadline. Its Kubernetes reads share the same original abort signal;
+child-command cleanup retains its existing allowance.
 
 Node builds and real-service fixtures run on the host, where Docker is available.
 Only Chromium runs in the same digest-pinned Linux Playwright image as CI, with
