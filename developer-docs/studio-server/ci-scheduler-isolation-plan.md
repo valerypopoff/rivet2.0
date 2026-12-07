@@ -105,6 +105,15 @@ Once the final local gate and develop pass, one ordinary full main qualification
 is the next meaningful test. Do not start an additional diagnostic pipeline or
 broaden the repair without another demonstrated failure.
 
+The final executed-file audit caught a coverage-placement mistake before push:
+`ha-release-gate.test.mjs` is in the larger Kubernetes suite, not the clean
+pre-push source/native selection. Move the four pure frontend-observation
+cases into the already-required `ha-browser-actions.test.mjs`. The mandatory
+file now owns the gate-shape, release-input, setup/cleanup and deadline controls.
+Verify their names in the final clean job log; a standalone passing invocation
+does not prove the pre-push profile executes them. No new lane or broader test
+selection is required.
+
 **Earlier main qualification — source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
 the editor scheduling and HA host-dependency repairs passed the final clean
 local gates, both develop workflows, all seven main browser shards and the

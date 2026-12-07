@@ -16,12 +16,110 @@ import { assertCiBrowserExecution } from './lib/ci-retained-validation.mjs';
 import { focusedBrowserFixture, legacyReloadBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
 import { HaReleaseGate, runHaProofScenario, runHaReleaseRollout } from './kubernetes-ha-release-gate.mjs';
 import { ProviderHaReleaseGate } from './kubernetes-ha-provider-gate.mjs';
-import { startHaBrowserProbe, openHaBrowserSession, haBrowserReleaseIdentity } from './lib/ha-browser-probe.mjs';
+import {
+  startHaBrowserProbe,
+  openHaBrowserSession,
+  haBrowserReleaseIdentity,
+  waitForHaFrontendReplacement,
+} from './lib/ha-browser-probe.mjs';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { getStudioServerReleaseManifestDigest } from './lib/studio-server-release-manifest.mjs';
 import { RuntimeControlLocalGate } from './kubernetes-runtime-control-local.mjs';
 import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
+
+test('paused browser proof waits for actual old web and proxy UID removal, not readiness withdrawal', async () => {
+  const pod = (uid, component, extra = {}) => ({
+    metadata: { uid, labels: { 'app.kubernetes.io/component': component }, ...extra },
+  });
+  const before = [pod('old-web', 'web'), pod('old-proxy', 'proxy'), pod('unchanged-owner', 'backend')];
+  const snapshots = [
+    before,
+    [pod('old-proxy', 'proxy', { deletionTimestamp: '2026-10-17T12:00:00Z' })],
+    [pod('new-web', 'web'), pod('new-proxy', 'proxy'), before[2]],
+  ];
+  let reads = 0,
+    waits = 0;
+  const gate = {
+    config: { namespace: 'rivet-staging-proof', release: 'rivet-staging-proof' },
+    kubectl: async (args) => {
+      assert.deepEqual(args.slice(0, 4), ['-n', 'rivet-staging-proof', 'get', 'pods']);
+      return { stdout: JSON.stringify({ items: snapshots[reads++] }) };
+    },
+  };
+  await waitForHaFrontendReplacement(gate, before, 30_000, async () => {
+    waits++;
+  });
+  assert.equal(reads, 3);
+  assert.equal(waits, 2);
+});
+
+test('frontend replacement observation times out without mutating or fabricating browser continuity', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const before = [{ metadata: { uid: 'old-web', labels: { 'app.kubernetes.io/component': 'web' } } }];
+  let reads = 0;
+  const gate = {
+    config: { namespace: 'rivet-staging-proof', release: 'rivet-staging-proof' },
+    kubectl: async () => {
+      reads++;
+      return { stdout: JSON.stringify({ items: before }) };
+    },
+  };
+  await assert.rejects(
+    waitForHaFrontendReplacement(gate, before, 1000, async (ms) => {
+      now += ms;
+    }),
+    /Original frontend pods remain/,
+  );
+  assert.equal(reads, 1);
+  await assert.rejects(waitForHaFrontendReplacement(gate, [], 1000));
+  assert.equal(reads, 1);
+});
+
+test('frontend replacement cannot pass on a late empty inventory and bounds the actual child read', async (t) => {
+  let now = 0;
+  let observedSignal;
+  t.mock.method(Date, 'now', () => now);
+  const before = [{ metadata: { uid: 'old-web', labels: { 'app.kubernetes.io/component': 'web' } } }];
+  const gate = {
+    config: { namespace: 'rivet-staging-proof', release: 'rivet-staging-proof' },
+    kubectl: async (_args, options) => {
+      observedSignal = options.signal;
+      now = 1001;
+      return { stdout: JSON.stringify({ items: [] }) };
+    },
+  };
+  await assert.rejects(waitForHaFrontendReplacement(gate, before, 1000), /Original frontend pods remain/);
+  assert.ok(observedSignal instanceof AbortSignal, 'The child read must share the remaining observation budget');
+});
+
+test('frontend replacement preserves cancellation of the owning observation', async () => {
+  const controller = new AbortController();
+  const failure = Error('owning observation cancelled');
+  let started;
+  const reading = new Promise((resolve) => {
+    started = resolve;
+  });
+  const before = [{ metadata: { uid: 'old-web', labels: { 'app.kubernetes.io/component': 'web' } } }];
+  const gate = {
+    config: { namespace: 'rivet-staging-proof', release: 'rivet-staging-proof' },
+    kubectl: async (_args, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        started();
+      }),
+  };
+  const pending = withManagedGateSignal(controller.signal, () => waitForHaFrontendReplacement(gate, before, 30000));
+  await reading;
+  controller.abort(failure);
+  await assert.rejects(pending, (error) => error === failure);
+  gate.kubectl = () => assert.fail('An aborted observer cannot start another read');
+  await assert.rejects(
+    withManagedGateSignal(controller.signal, () => waitForHaFrontendReplacement(gate, before, 30000)),
+    (error) => error === failure,
+  );
+});
 
 test('all concrete browser gate families supply the shared method contract', () => {
   for (const Gate of [
