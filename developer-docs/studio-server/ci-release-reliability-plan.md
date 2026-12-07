@@ -14,14 +14,14 @@ validated. The missing `gate.pods()` boundary and adjacent release-identity,
 partial-setup, peer-cleanup and deadline defects are covered by the required
 local regressions and the successful authoritative run.
 
-The read-only legacy staging review for `47573970450/1` is complete, including
-original fixture identity, changed maintenance state, all object categories and
-physical ownership. Its missing automatic provenance requires the separately
-approved manual recovery path. The catalog reader's list-item metadata repair
-passes 30 tests and a live raw-list read. The governing plan links the concrete
-90-minute reset proposal, which is awaiting installation-specific approval.
-No staging reset, new staging qualification or production deployment has
-started. No failed build is release eligible.
+The separately approved legacy staging recovery for `47573970450/1` completed
+in 15m27s on December 7. Independent closure verified namespace/provider cleanup,
+original lock/record removal, preserved production and shared resources, and
+staging reusability. The catalog reader repair passes 30 tests and a live read.
+The exact successful main release packet is now prepared; the active step is
+the new staging operation's read-only preflight and specific approval. No new
+staging qualification or production deployment has started. No failed build
+is release eligible.
 
 The active delivery route is the [writer-settlement delivery queue](ci-scheduler-isolation-plan.md#r6-return-to-the-existing-delivery-gates-without-a-false-shortcut).
 The following records the earlier checkpoint for investigation history:

@@ -31,11 +31,16 @@ independently bound to this exact source/run/attempt. Evidence:
 `.data/writer-settlement/d971-main-verified.json`, `d971-upgrade-verified.json`,
 `d971-recovery-verified.json` and `main-d971-passed.json`.
 
-**Active step: R6.4 / phase 5, read-only staging recovery review.** Fresh inspection
-still finds old failed run `47573970450/1` quarantined in namespace
-`rivet-staging-main-7d030b114`, UID `2974206a-f56f-4aa1-baba-324474484656`.
-The original registry, application and lock remain bound, and observed active
-runs are zero. This is not a new staging qualification or permission to reset.
+**Active step: R6.4 / phase 6, prepare one staging qualification.** The user
+approved the reviewed, 90-minute legacy staging recovery. It completed at
+`2026-12-07T18:45:46.079Z` after 15m27s, within that window. The namespace
+`rivet-staging-main-7d030b114`, UID `2974206a-f56f-4aa1-baba-324474484656`,
+its three disks/PVs/attachments, three zonal NEGs and dedicated backend/health
+check are verified absent. The retained application record and exact original
+lock are absent. The original failed registry/evidence remain unchanged;
+production's six Pods, installed release and shared Gateway/URL map are healthy
+and preserved. The independent closure receipt verifies staging reusability.
+It does not qualify a release or authorize production deployment.
 
 The bounded read-only review and inspector repair are complete locally:
 
@@ -66,23 +71,43 @@ The bounded read-only review and inspector repair are complete locally:
    direct-controller checks. A live raw-list read passed without the temporary
    individual-Pod-GET workaround. This inspection-only repair does not change the
    already qualified application images. It is not yet pushed.
-4. The concrete private review is `after-main-d971/RECOVERY-REVIEW-v2.md`, with
+4. The approved private review is `after-main-d971/RECOVERY-REVIEW-v2.md`, with
    its exact native/provider identities and evidence hashes in
-   `manual-reset-review-v2.private.json`. **Pending: separate approval for this
-   installation and its bounded 90-minute maintenance window.** Keep the original
-   lock and admissions closed. After approval, withdraw only its route, retire
-   and stop the exact owned application producers, then take fresh inventories
-   before UID/resourceVersion-preconditioned namespace deletion. Old retirement
-   status is not the new writer-settlement contract; manual recovery must observe
-   producer termination and final settled data. Verify all physical cleanup and
-   shared/production preservation before removing the exact application record
-   and original lock. Only then prepare one staging qualification from successful
-   main `47875777921/1`, followed by protected production continuation.
+   `manual-reset-review-v2.private.json`. The recovery followed that sequence:
+   route withdrawal and its existing 60-second propagation observation;
+   retirement of all three original writer owners; normal application Pod exit;
+   final stable database/object/restore reads; guarded namespace deletion;
+   independent physical/shared/production checks; exact record and lock removal.
+   A one-shot inspection Pod used a read-only restore-volume mount and no service
+   account token, then was removed. No workflow was replayed. Autopilot removed
+   an empty node after writer exit: a late readiness lookup failed, and the
+   earlier recorded proof of writer absence while that exact node was Ready
+   resolved it without repeating any shutdown mutation.
+
+The exact successful main packet is prepared at
+`artifacts/release-20261207-d9717eaf-staging-01/RELEASE-PACKET.private.json`
+from a clean detached checkout of `d9717eaf7`. Both application and tooling
+come from `47875777921/1`; no images were rebuilt. Packet digest:
+`sha256:9a030567e642ebd0ee64cb39830314dbd918e47eb5050b2a4c586314b4dd536d`.
+The updated private read-only installation adapter binds the latest actual
+staging attempt (`47573970450/1`) and its verified recovery. Its closure
+validation rejects eight altered-evidence cases; the existing Windows
+ownership/capacity suite passes 16 cases. Live draft/closure validation passed
+against the latest failed staging run, recovered namespace, production and
+registry publication. Current startup quota fits; the full overlap ceiling is
+planning information, not an upfront allocation requirement. The unsigned
+review is `STAGING-REVIEW.md` in the new operation directory: one staging-only
+attempt, at most $30 and two hours of testing, with a four-hour cleanup window.
+Obtain that new operation's exact approval, then require full proposed preflight,
+installation adoption and final preflight before any dispatch.
+The reset approval does not replace that source/run/budget/window approval.
 
 Private read-only receipts are in
 `artifacts/recovery-plan-47573970450-20261206/after-main-d971/`.
-No staging mutation, reset, new staging qualification or production deployment
-has started. The original staging and main failures stay failed.
+Recovery execution and independent closure evidence are in its
+`approved-execution/` child, including `recovery-summary.private.json`.
+No new staging qualification or production deployment has started. Both
+admission switches remain closed. The original failed qualifications stay failed.
 
 **Previous checkpoint — source `582f212a5680ab3cb34859db2dadf9f5690aa596`:**
 

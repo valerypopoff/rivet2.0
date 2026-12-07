@@ -122,6 +122,11 @@ Use a restricted evidence directory. Give every inspection request a deadline wi
 - **Physical inventory.** Read the staging namespace UID and enumerate all namespaced resource kinds accessible to the operator, including route policies and custom resources. Review each immutable UID and match its owner references, expected installation and creation history. Follow each PVC through the PV claim UID, CSI handle, reclaim policy and GCP disk ID. Resolve NEG status to zonal resource IDs. Record volume attachments, route/gateway identities and any retained or shared resources. The empty transient inventory on a retained qualification is expected and does not establish this list. If discovery is incomplete, a disk is shared or retained, or any owner cannot be proved, stop.
 - **Work and writes.** Inspect the rollout journal and archived provider workers. Identify the last acknowledged rollout action and every pending intent. Verify the original actor Job and Pod are gone, all producer processes stopped, and no other tool is preparing, restoring, or deploying into staging. Account for scheduled/evaluation jobs, recordings, control-side maintenance, pending object writes, and accepted execution across all owner UIDs. Use the same admission/retirement status and accepted-work gauges as the deployment code. Reconcile unknown writes by observing their original identifiers. Timeout or silence does not prove non-execution.
 
+  Record each writer Pod's absence while its exact node is still Ready. Normal
+  Autopilot scale-down can remove that empty node before a slower proxy finishes
+  its grace period. Later node absence does not invalidate an already recorded
+  exit proof, but node absence alone cannot establish that the writer stopped.
+
 ## Separate approval and reset
 
 Present the immutable operation/registry/application/namespace IDs, catalog evidence hashes, inventory, staging route identity, exact proposed actions, maintenance deadline and expected cleanup to the maintainer. Record separate approval for **this staging installation** and the reviewed plan. No approval for generic release spending or another failed attempt grants this authority. Keep the shared lock and both admissions closed. There is deliberately no generic `--apply` in the inspector.
