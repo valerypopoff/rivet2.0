@@ -9,8 +9,11 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** close the [recovery inventory volume boundary](#main-follow-up-recovery-inventory-volume-december-7)
-from main qualification `47746985641/1`, then resume phase 4's delivery gates.
+**Current activity:** close the [modal close/reopen browser case](#develop-follow-up-modal-close-and-reopen-december-7)
+from develop `47752378505/1`, then resume phase 4's delivery gates.
+The [recovery inventory volume repair](#main-follow-up-recovery-inventory-volume-december-7)
+passed exact-source local gates and is on develop at `67d85df88`.
+Main remains at `ff9a0f275`; no new main run has started for the volume repair.
 The earlier timer and configuration-history repairs passed local validation,
 all 40 develop jobs and their affected main checks. The new main run reached
 verified cleanup, idle and reuse before its recovery inventory failed. It had
@@ -613,6 +616,48 @@ were independently confirmed absent. All 137 focused cadence, lifecycle,
 provenance and reset tests and the API type check passed. The working-source
 suite passed 1,264 tests with eight explicit skips and all 13 companion checks.
 Repository style/policy passed. The final committed-source gate remains before delivery.
+
+### Develop follow-up: modal close and reopen, December 7
+
+Develop `47752378505/1`, source `67d85df88`, passed the volume and other runtime
+checks but failed editor shard 5/6 in `project-settings-modal.spec.ts:431`.
+The test closes project settings while its original read is pending, then
+reopens it to verify that a late response cannot replace the new review/draft.
+The trace confirms that Close completed and the modal count reached zero.
+Before the following project-row click, a settings modal appeared again; its
+blanket intercepted that click until the unchanged three-minute test deadline.
+Do not classify this as a slow locator or increase that deadline.
+
+The verified artifact is `16031367777`, SHA-256
+`77d56cb8afd16ae27707a0654927cbb434e7977a5dafb7cde70f7a41a11dd404`.
+The screenshot and trace are retained under `.data/ci-release-67d85df88/`.
+This commit did not change the application UI. A successful ordinary repeat
+would not explain the observed reopening.
+
+1. Reproduce close versus pending tree/review updates with the real browser UI.
+   Inspect the controller's synchronization writer and retain the original
+   delayed-read case. Distinguish a state resurrection from a test-only overlay
+   observation problem before choosing the repair.
+2. Fix only the demonstrated writer/observation boundary; add a deterministic
+   regression for a closed modal and for a different modal opened afterward.
+   Preserve the original response, new review and unsaved draft checks.
+3. Run focused repeated browser cases and the complete local shard 5/6, then
+   final source/style checks. Require a successful develop run before main.
+
+The controlled Chromium reproducer closes the real modal at the tree commit,
+before React flushes the pending synchronization effect. The unchanged source
+restored the modal and failed the closed-state assertion. The controller used
+an unconditional snapshot replacement from that effect; the repair applies it
+only while its captured modal snapshot still owns the current state. The test
+also opens a different project afterward and checks that its next tree refresh
+preserves its unsaved draft. The original delayed-read test remains intact.
+The repaired working source passed all 12 focused Chromium cases: four repeats
+each of the close/refresh regression, the original delayed-read case and the
+same-path replacement case. Frontend build and the publication type check passed.
+Evidence is in `.data/ci-release-67d85df88/`: `tree-close-red-04` and
+`modal-ownership-green-02`. Ordinary eight-repeat success before the controlled
+reproduction is not accepted as root-cause proof. The complete clean-source
+and shard 5/6 gates still precede delivery.
 
 ### Coverage: what belongs where
 

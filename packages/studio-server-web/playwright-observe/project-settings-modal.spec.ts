@@ -428,6 +428,118 @@ test.describe('Project settings modal', () => {
     });
   }
 
+  test('a tree refresh committed at close cannot resurrect project settings', async ({ page }) => {
+    const project = createProjectSettingsFixture('tree-close-race');
+    project.settings.endpointName = 'tree-close-endpoint';
+    const nextProject = createProjectSettingsFixture('next-settings-owner');
+    nextProject.settings.endpointName = 'next-owner-endpoint';
+    const trackers = createProjectSettingsRouteTrackers();
+    await page.addInitScript(() => {
+      const streams: EventTarget[] = [];
+      let closeAtCommit: string | null = null;
+      class FixtureEventSource extends EventTarget {
+        readyState = 1;
+        constructor(_url: string) {
+          super();
+          streams.push(this);
+        }
+        close() {
+          this.readyState = 2;
+        }
+      }
+      Object.assign(window, {
+        EventSource: FixtureEventSource,
+        __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+          supportsFiber: true,
+          inject: () => 1,
+          onCommitFiberRoot() {
+            if (!closeAtCommit) return;
+            if (
+              ![...document.querySelectorAll('.project-row')].some((row) => row.textContent?.includes(closeAtCommit!))
+            )
+              return;
+            const close = document.querySelector<HTMLButtonElement>('button[aria-label="Close project settings"]');
+            if (!close) return;
+            // Close after the tree commit, before its queued passive effect.
+            // This fixes the schedule without replacing React or its state writer.
+            closeAtCommit = null;
+            Object.assign(window, { __closedAtTreeCommit: true });
+            close.click();
+          },
+          onCommitFiberUnmount() {},
+        },
+        __closeSettingsAtTreeCommit(name: string) {
+          closeAtCommit = name;
+        },
+        __emitSettingsTreeChange(revision: number) {
+          for (const stream of streams)
+            stream.dispatchEvent(
+              new MessageEvent('tree-changed', {
+                data: JSON.stringify({ epoch: 'playwright-fixture', revision, sourceClientId: 'another-client' }),
+              }),
+            );
+          return streams.length;
+        },
+      });
+    });
+    await installProjectSettingsRoutes(page, [project, nextProject], trackers);
+    let revision = 0;
+    await page.route('**/api/workflows/tree', (route) =>
+      route.fulfill({
+        json: {
+          root: '/managed/workflows',
+          folders: [],
+          projects: [project, nextProject],
+          sync: { epoch: 'playwright-fixture', revision },
+        },
+      }),
+    );
+    const { modal } = await openProjectSettingsModal(page, project);
+    await expect(modal.getByRole('button', { name: 'Publish', exact: true })).toBeEnabled();
+    const nextName = 'tree-close-race-updated';
+    await page.evaluate((name) => {
+      (window as Window & { __closeSettingsAtTreeCommit(name: string): void }).__closeSettingsAtTreeCommit(name);
+    }, nextName);
+    project.name = nextName;
+    revision = 1;
+    const streams = await page.evaluate(
+      (currentRevision) =>
+        (window as Window & { __emitSettingsTreeChange(revision: number): number }).__emitSettingsTreeChange(
+          currentRevision,
+        ),
+      revision,
+    );
+    expect(streams).toBeGreaterThan(0);
+    await expect
+      .poll(() => page.evaluate(() => (window as Window & { __closedAtTreeCommit?: boolean }).__closedAtTreeCommit))
+      .toBe(true);
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
+    await expect(modal).toHaveCount(0);
+    await expect(page.locator('.project-row', { hasText: nextName })).toBeVisible();
+
+    // A later refresh must follow the newly opened owner and preserve its draft.
+    await showProjectSettingsModal(page, nextProject);
+    const endpoint = modal.locator('#workflow-project-endpoint-name');
+    await endpoint.fill('next-owner-unsaved-draft');
+    project.name = 'closed-owner-refreshed-again';
+    nextProject.name = 'next-owner-refreshed';
+    revision = 2;
+    await page.evaluate(
+      (currentRevision) =>
+        (window as Window & { __emitSettingsTreeChange(revision: number): number }).__emitSettingsTreeChange(
+          currentRevision,
+        ),
+      revision,
+    );
+    await expect(page.locator('.project-row', { hasText: nextProject.name })).toBeVisible();
+    await expect(modal.locator('.project-settings-modal-title')).toHaveText('next-settings-owner');
+    await expect(endpoint).toHaveValue('next-owner-unsaved-draft');
+    await expect(modal.getByRole('button', { name: 'Publish', exact: true })).toBeEnabled();
+    expect(trackers.endpointPublishRequests).toHaveLength(0);
+  });
+
   test('an initial read finishing after close and reopen cannot replace the new review or drafts', async ({ page }) => {
     const project = createProjectSettingsFixture('reopened-review');
     project.settings.endpointName = 'review-endpoint';
@@ -623,10 +735,17 @@ test.describe('Project settings modal', () => {
     const { modal } = await openProjectSettingsModal(page, project);
     const endpoint = modal.locator('input').first();
     await endpoint.fill('my-reviewed-endpoint');
-    const message = 'This change would break the published web app in Book reader. Library node missing-source is unavailable.';
-    await page.route('**/api/workflows/projects/publish', route => route.fulfill({
-      status: 409, json: { error: message, code: 'publication_dependency_invalid' },
-    }), { times: 1 });
+    const message =
+      'This change would break the published web app in Book reader. Library node missing-source is unavailable.';
+    await page.route(
+      '**/api/workflows/projects/publish',
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: { error: message, code: 'publication_dependency_invalid' },
+        }),
+      { times: 1 },
+    );
     const publish = modal.getByRole('button', { name: 'Publish', exact: true });
     await publish.click();
     await expect(page.getByText(message, { exact: false })).toBeVisible();

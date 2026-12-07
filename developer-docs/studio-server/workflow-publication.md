@@ -73,6 +73,13 @@ Closing the modal or changing its project retires the whole read owner. HTTP
 requests themselves are not aborted. Uncertain mutations still refresh the
 project tree even if their settings owner has retired.
 
+The library controller refreshes an open settings modal from the current tree
+only if the captured modal snapshot still owns its state. A pending tree effect
+must not reopen a closed modal or replace a newer project selection. The browser
+regression exercises Close at the tree-commit boundary, then another project's
+settings and unsaved draft; the delayed-read case separately covers retired
+publication responses.
+
 `projectPublicationReview.ts` shares field-agreement and returned-publication
 checks; `projectSettingsForm.ts` owns email-draft parsing and dirty-field merging.
 Field agreement alone does not authorize publishing or restoring: callers retain

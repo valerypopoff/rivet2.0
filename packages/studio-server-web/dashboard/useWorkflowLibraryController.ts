@@ -172,7 +172,9 @@ export function useWorkflowLibraryController(options: {
         : project.absolutePath === settingsModalProject.absolutePath,
     );
     if (matchingProject) {
-      setSettingsModalProject(matchingProject);
+      // A tree effect can flush after a close or a new open has been queued.
+      // Refresh only the modal snapshot that this effect still owns.
+      setSettingsModalProject((current) => (current === settingsModalProject ? matchingProject : current));
     }
   }, [allProjects, settingsModalOpen, settingsModalProject]);
 
