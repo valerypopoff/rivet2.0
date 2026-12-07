@@ -16,7 +16,9 @@ have passed. See the [implementation result](#implementation-result-december-7)
 and [operator instructions](clean-local-source-checks.md). Develop Build passed,
 but its browser verification exposed the [connection-map observation gap](#develop-follow-up-connection-map-browser-observation-december-7).
 That bounded correction and the requested optional local Playwright gate passed
-their local checks at `7eb03d36f`; develop delivery is next. Main and hosted operations remain held. Focused diagnostic
+their local checks at `7eb03d36f`. Develop Build `47725587618/1` passed, but
+verification `47725587652/1` exposed the separate [auto-dismissed toast race](#develop-follow-up-auto-dismissed-recording-toast-december-7).
+Main and hosted operations remain held. Focused diagnostic
 `47716666940/1` already passed with verified settlement and cleanup; that
 evidence is preserved and will not be repeated merely for this local tooling.
 
@@ -291,6 +293,54 @@ This closes the local browser addition, not phase 4: the corrected develop
 workflows and authoritative main qualification remain required. Documentation
 updates recording this evidence do not change the tested implementation.
 
+### Develop follow-up: auto-dismissed recording toast, December 7
+
+Develop `7012743bd` passed Build `47725587618/1` (17 jobs). Verification
+`47725587652/1` passed 20 jobs and failed one independent browser case plus
+its two aggregate checks. Editor shard 1 passed 121 cases, including both
+connection-map regressions, and failed `deletes a run and opens replay through
+serialized recorder APIs` in `run-recordings-modal.spec.ts`.
+
+The trace shows the first error-toast close succeeding and the second close
+waiting for animation stability until the toast detached. The test then
+waited for that absent close button until its 180-second deadline. The final
+screenshot retains the loaded recording and its Unload control, with no toast.
+The installed Toastify default is a five-second auto-close, and the application
+does not override it for this error. This is a demonstrated test-observation
+race; it does not establish a recording-load or retention defect.
+
+Artifact `16019583707` was preserved and verified against SHA-256
+`5cf4dfc8159ec4746269d8b2cb3bb38a145c3805f95705267c3e8e22a49f8262`.
+The CI log confirms removal of its owned browser. The local clean shard had
+passed this case; one pass does not expose every possible animation schedule.
+
+Remain within phase 4 and complete these bounded steps before another push:
+
+1. Reproduce the close-versus-expiry boundary locally with the real replay
+   journey and an animated close control, preserving the failing result.
+2. Assert the error text, natural toast removal and retained replay state.
+   Manual dismissal is not part of this scenario's contract. Keep the normal
+   deadlines and avoid forced clicks, retries or application timing changes.
+3. Apply the same observation correction to the adjacent read-only replay
+   warning in `recording-playback-history.spec.ts`, which uses the same default
+   auto-close and manual-close assumption. The bounded search found these two
+   explicit Toastify close-button interactions in the browser suite.
+4. Pass focused red/green checks, the affected replay scenarios and the clean
+   local shard. Record results and final source identity, then deliver through
+   develop once. Main still requires the complete successful develop gate.
+
+Local checkpoint: the real replay scenario, with its close control kept in
+motion, reproduced the same detach-while-clicking failure under a 45-second
+diagnostic limit. The corrected scenario retains this controlled motion as a
+regression, observes both expected error messages and natural toast removal,
+and continues to require the retained recording and normal unload behavior.
+The adjacent warning now uses its existing hidden-state assertion without
+the incidental click. No application timing or normal test deadline changed.
+The repaired scenario and all five replay variants passed three repetitions
+each (18 cases, 1m41s, two workers, no skips/retries). Evidence is under
+`.data/ci-release-7012743bd/toast-red*` and `toast-green*`. The exact-commit clean
+source/native and Linux-browser run is the next gate; no new CI run has started.
+
 ### Coverage: what belongs where
 
 | Check family                                                                                | Local role                                                                     | Scope and retained CI responsibility                                                                                                                                                      |
@@ -556,14 +606,14 @@ the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
 
-| Phase                                         | Current status                  | Evidence or remaining gate                                                                                                                                                          |
-| --------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Bounded scheduler repair and regressions   | Complete                        | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                       |
-| 2. Shared-fixture consumer review             | Complete                        | Existing consumers reviewed; no production placement change required.                                                                                                               |
-| 3. Focused scheduler proof                    | Complete                        | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                      |
-| 4. Develop/main delivery and authoritative CI | Corrected develop delivery next | Local repair and clean browser command passed at `7eb03d36f`. Earlier verification `47720951407/1` remains failed; new develop gates must pass before main. Main remains unchanged. |
-| 5. Hosted staging disposition/recovery        | Pending                         | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                        |
-| 6. Hosted qualification and production        | Pending                         | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                            |
+| Phase                                         | Current status              | Evidence or remaining gate                                                                                                                                                              |
+| --------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                    | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                           |
+| 2. Shared-fixture consumer review             | Complete                    | Existing consumers reviewed; no production placement change required.                                                                                                                   |
+| 3. Focused scheduler proof                    | Complete                    | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                          |
+| 4. Develop/main delivery and authoritative CI | Toast observation follow-up | Build `47725587618/1` passed. Verification `47725587652/1` exposed the separate auto-dismissed toast race; correct and validate it locally before another push. Main remains unchanged. |
+| 5. Hosted staging disposition/recovery        | Pending                     | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                            |
+| 6. Hosted qualification and production        | Pending                     | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                |
 
 Develop `d16f98659` passed its complete required workflows. Main merge
 `f7c473755a291ff1ef871f80f8c658c4e23b5d3d` then failed authoritative
@@ -1532,8 +1582,8 @@ do not justify repeating this cluster experiment.
 ### 4. Deliver through develop/main and obtain the authoritative CI result
 
 **Status: incomplete; the repaired focused gate passed in `47716666940/1`,
-and the clean-local source/browser checks passed at `7eb03d36f`. Next: corrected
-develop delivery and its required gates, then main qualification.** The scheduler
+and the clean-local source/browser checks passed at `7eb03d36f`. Next: the bounded
+toast follow-up, successful develop gates, then main qualification.** The scheduler
 and original retained-row repair passed develop, but the complete main release
 path has not passed. Keep earlier failures and their verified receipts distinct;
 the [failure analysis](ci-retained-recovery-boundary-plan.md) owns that history.

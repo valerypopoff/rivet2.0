@@ -3911,6 +3911,15 @@ test.describe('Run recordings modal', () => {
     await editorFrame.getByRole('button', { name: 'Load Recording', exact: true }).click();
     const unload = editorFrame.getByRole('button', { name: 'Unload Recording', exact: true });
     await expect(unload).toBeVisible();
+    // Keep the incidental close control moving until its toast expires. The
+    // load-error contract must not depend on winning an actionability race.
+    await editorFrame.locator('head').evaluate((head) => {
+      const style = document.createElement('style');
+      style.textContent =
+        '@keyframes recording-toast-motion { from { transform: translateX(0); } to { transform: translateX(12px); } }' +
+        '.Toastify__close-button { animation: recording-toast-motion 333ms linear infinite alternate !important; }';
+      head.append(style);
+    });
     for (const failure of ['read', 'parse', 'cancel'] as const) {
       for (const frame of page.frames()) {
         await frame.evaluate((mode) => {
@@ -3939,7 +3948,8 @@ test.describe('Run recordings modal', () => {
           .filter({ hasText: 'Failed to load recording' });
         await expect(notification).toBeVisible();
         if (failure === 'read') await expect(notification).toContainText('Could not read selected recording');
-        await notification.locator('.Toastify__close-button').click();
+        // The toast expires on its own; its moving close button can disappear
+        // between the visibility assertion and Playwright's actionability check.
         await expect(notification).toHaveCount(0);
       }
       await expect(unload).toBeVisible();
