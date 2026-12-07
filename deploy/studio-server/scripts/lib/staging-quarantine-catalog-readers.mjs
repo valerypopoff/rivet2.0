@@ -73,8 +73,15 @@ export function liveCatalogReaders({
     apps = '/apis/apps/v1/namespaces/' + ns;
   const original = (kind, name) =>
     only(inspection.recovery.resources.filter((r) => r.kind === kind && r.name === name));
-  const alive = (x, kind) => {
-    assert.ok(x?.kind === kind && x.metadata.namespace === ns && x.metadata.uid && !x.metadata.deletionTimestamp);
+  const alive = (x, kind, fromTypedList = false) => {
+    // The verified list envelope supplies the type when item TypeMeta is omitted.
+    // Individually fetched objects must still carry their expected kind.
+    assert.ok(
+      (x?.kind === kind || (fromTypedList && x?.kind === undefined)) &&
+        x?.metadata?.namespace === ns &&
+        x.metadata.uid &&
+        !x.metadata.deletionTimestamp,
+    );
     return x;
   };
   const workload = async (name, container, image) => {
@@ -89,7 +96,7 @@ export function liveCatalogReaders({
     assert.ok(labelSelector);
     const list = await get(v1 + '/pods?limit=2&labelSelector=' + enc(labelSelector));
     assert.ok(list?.kind === 'PodList' && !list.metadata?.continue);
-    const pod = alive(only(list.items), 'Pod');
+    const pod = alive(only(list.items), 'Pod', true);
     const ref = only(pod.metadata.ownerReferences.filter((r) => r.controller));
     const verifyRef = (r, target) =>
       assert.deepEqual([r.kind, r.name, r.uid], [target.kind, target.metadata.name, target.metadata.uid]);
@@ -138,7 +145,7 @@ export function liveCatalogReaders({
     assert.equal(n?.metadata.uid, inspection.namespaceUid);
     assert.ok(!n.metadata.deletionTimestamp);
     assert.ok(routes?.kind === 'HTTPRouteList' && !routes.metadata?.continue);
-    const route = alive(only(routes.items.filter((r) => r.spec.hostnames?.includes(hostname))), 'HTTPRoute');
+    const route = alive(only(routes.items.filter((r) => r.spec.hostnames?.includes(hostname))), 'HTTPRoute', true);
     assert.equal(route.metadata.uid, original('HTTPRoute', route.metadata.name).uid);
     const parent = only(route.spec.parentRefs);
     assert.ok(parent.name === settings.gatewayName && (parent.namespace ?? ns) === settings.gatewayNamespace);

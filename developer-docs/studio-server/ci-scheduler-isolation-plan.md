@@ -6,10 +6,85 @@ diagnostics `47695090328` and `47698256145` failed, and recovery diagnostic
 `47701810436` passed, then rechecked against the setup,
 input-admission, failure-reporting, data-provenance and production-continuation
 code. This remains the governing six-phase plan. The
-scheduler work is complete; release qualification and production deployment
-are not. This document does not authorize a new run, reset or deployment.
+scheduler work and authoritative main qualification are complete; hosted staging
+qualification and production deployment are not. This document does not authorize
+a new run, reset or deployment.
 
-**Current checkpoint — December 7, source `582f212a5680ab3cb34859db2dadf9f5690aa596`:**
+**Current checkpoint — December 7, source `d9717eaf74f6ed1e32681115a7a393a0e4cb0448`:**
+
+The bounded browser/gate repairs passed the final committed-source pre-push
+profile (`artifacts/local-ci/ha-required-source-01`, 13m56s), including all 66
+storage-lifecycle tests, the compiled Linux writer, the real
+751-recording/three-owner fixture and 101 browser cases. The required source
+job's actual output includes the new ownership, release-identity, partial-setup,
+cleanup and deadline regressions. Independent cleanup passed.
+
+Develop Build `47870115630/1` and Verify Studio Server `47870115057/1` passed.
+The same source advanced to main: Build `47873744222/1` and the ordinary full
+[Build Images `47875777921/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47875777921)
+passed. All 42 jobs completed (38 successful and four expected skips). The
+ordinary full HA browser, pinned-oldest browser, compact retained lifecycle,
+lease-loss and lost-acknowledgement scenarios passed their existing artifact
+validators. Accepted work settled; all 12 owned Kind nodes were removed.
+The candidate, actor, promoted manifest and three-scenario evidence were
+independently bound to this exact source/run/attempt. Evidence:
+`.data/writer-settlement/d971-main-verified.json`, `d971-upgrade-verified.json`,
+`d971-recovery-verified.json` and `main-d971-passed.json`.
+
+**Active step: R6.4 / phase 5, read-only staging recovery review.** Fresh inspection
+still finds old failed run `47573970450/1` quarantined in namespace
+`rivet-staging-main-7d030b114`, UID `2974206a-f56f-4aa1-baba-324474484656`.
+The original registry, application and lock remain bound, and observed active
+runs are zero. This is not a new staging qualification or permission to reset.
+
+The bounded read-only review and inspector repair are complete locally:
+
+1. The generation-pinned original actor archive and three selected report hashes
+   match the preserved receipts. Its seed identity, background accepted work and
+   12 continuity correlations establish the three projects' original ownership.
+   The live authenticated tree, PostgreSQL and prior complete catalog agree.
+   All 218 objects are accounted for by database references, 75 current and 14
+   predecessor frontend assets, and the two exact export objects. The restored
+   bundle and object archive share the original SHA-256. The six changing tables
+   contain maintenance/scans, installation-scoped monitoring and current owned
+   Pod heartbeats; both new findings identify those same two export objects.
+   Other application row hashes are unchanged. The old journal still lacks
+   `fixtureCreations` and modern frozen provenance. Its over-limit history tables
+   remain a manual review case, never reconstructed automatic reset authority.
+2. All 102 persistent namespace object UIDs match the prior complete inventory;
+   four current Events concern those same reviewed objects. The three disk/PV/
+   attachment chains, three zonal NEGs, dedicated backend service and health
+   check are identified. Kubernetes reports the referenced nodes Ready, while
+   Compute GET/list does not expose them in this Autopilot cluster. The earlier
+   404 observation therefore does not prove a stale or absent node. Do not mutate
+   nodes directly. Require normal controller cleanup and exact disk/attachment/
+   network-child absence; preserve shared Gateway identity and unrelated routes.
+3. The reader now accepts omitted item kinds only inside verified PodList and
+   HTTPRouteList envelopes. All namespace/UID/owner/deletion/volume checks remain.
+   The failing-before control and all 30 quarantine tests pass, including wrong
+   types, incomplete lists, foreign namespace, missing UID, replacement owner and
+   direct-controller checks. A live raw-list read passed without the temporary
+   individual-Pod-GET workaround. This inspection-only repair does not change the
+   already qualified application images. It is not yet pushed.
+4. The concrete private review is `after-main-d971/RECOVERY-REVIEW-v2.md`, with
+   its exact native/provider identities and evidence hashes in
+   `manual-reset-review-v2.private.json`. **Pending: separate approval for this
+   installation and its bounded 90-minute maintenance window.** Keep the original
+   lock and admissions closed. After approval, withdraw only its route, retire
+   and stop the exact owned application producers, then take fresh inventories
+   before UID/resourceVersion-preconditioned namespace deletion. Old retirement
+   status is not the new writer-settlement contract; manual recovery must observe
+   producer termination and final settled data. Verify all physical cleanup and
+   shared/production preservation before removing the exact application record
+   and original lock. Only then prepare one staging qualification from successful
+   main `47875777921/1`, followed by protected production continuation.
+
+Private read-only receipts are in
+`artifacts/recovery-plan-47573970450-20261206/after-main-d971/`.
+No staging mutation, reset, new staging qualification or production deployment
+has started. The original staging and main failures stay failed.
+
+**Previous checkpoint — source `582f212a5680ab3cb34859db2dadf9f5690aa596`:**
 
 The deferred-evidence ordering repair and mandatory local storage-lifecycle
 stage passed the final committed-source profile: all 66 lifecycle unit tests,
@@ -772,22 +847,20 @@ local runner's concurrency is outside this refactor.
 
 #### R6. Return to the existing delivery gates without a false shortcut
 
-Status: the ordering repair passed local/develop and compact main lifecycle
-gates at `582f212a5`. Main then exposed the bounded HA browser adapter defect
-described at the top. Finish that repair and its existing local gates first.
-The active route remains final local evidence → develop → ordinary main qualification.
+Status: local, develop and authoritative main gates passed for `d9717eaf7`.
+The active step is the read-only legacy staging review described at the top.
 There is no scheduled old-image diagnostic, extra branch-image pipeline or
 second full qualification between these steps.
 
-1. [ ] R5 is complete. Review/finalize the delivery commit and apply the required
+1. [x] R5 is complete. Review/finalize the delivery commit and apply the required
        pre-push profile to that full commit and its full base SHA. Preserve the
        tested tree and relevant browser coverage. The previous passing receipt
        belongs to `582f212a5`; it does not validate the new adapter repair.
-2. [ ] Deliver to develop and wait for every applicable workflow for that
+2. [x] Deliver to develop and wait for every applicable workflow for that
        exact source to finish successfully. A running or retried job is not green.
        Before main, recheck the actual installed predecessor and retain its exact
        digest; a newer registry pointer must not silently replace that input.
-3. [ ] Merge only the green develop source to main, verify the resulting tree
+3. [x] Merge only the green develop source to main, verify the resulting tree
        and inputs, then require the ordinary main Build and Build Images workflows.
        Record application and actor digests separately. Require all production
        image, security, scheduler, HA and compact lifecycle gates, including the

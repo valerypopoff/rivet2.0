@@ -5,16 +5,23 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-The current checkpoint and immediate HA adapter repair are at the top of the
-[governing plan](ci-scheduler-isolation-plan.md). Source `582f212a5` passed the
-corrected clean local profile, both develop workflows and main Build. Main
-Build Images `47846872121` passed compact retained lifecycle/recovery, but the
-ordinary HA browser acceptance called a missing `gate.pods()` method. The
-bounded shared-gate repair and adjacent release-identity/cleanup repairs have
-failing controls and 128 passing focused tests. Validate their final commit locally, deliver through green develop/main,
-then dispatch the existing ordinary full Build Images workflow for the exact
-main source (this tooling-only path is excluded from automatic image builds).
-No failed build is release eligible. Staging and production remain later gates.
+The current checkpoint is at the top of the
+[governing plan](ci-scheduler-isolation-plan.md). Source `d9717eaf7` passed the
+required final committed-source local profile, both develop workflows, main
+Build and the ordinary full Build Images `47875777921/1`. Its full HA/browser,
+compact retained lifecycle, recovery and cleanup artifacts were independently
+validated. The missing `gate.pods()` boundary and adjacent release-identity,
+partial-setup, peer-cleanup and deadline defects are covered by the required
+local regressions and the successful authoritative run.
+
+The read-only legacy staging review for `47573970450/1` is complete, including
+original fixture identity, changed maintenance state, all object categories and
+physical ownership. Its missing automatic provenance requires the separately
+approved manual recovery path. The catalog reader's list-item metadata repair
+passes 30 tests and a live raw-list read. The governing plan links the concrete
+90-minute reset proposal, which is awaiting installation-specific approval.
+No staging reset, new staging qualification or production deployment has
+started. No failed build is release eligible.
 
 The active delivery route is the [writer-settlement delivery queue](ci-scheduler-isolation-plan.md#r6-return-to-the-existing-delivery-gates-without-a-false-shortcut).
 The following records the earlier checkpoint for investigation history:

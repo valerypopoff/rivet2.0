@@ -28,6 +28,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Keep staging quarantined' }
 
    The reads run under the existing two-minute inspection deadline. PostgreSQL, MinIO and the combined backend must each have an unambiguous live owner. The fixed SQL and export listing have five-second inner limits and a 512-row or object limit per collection. The HTTPS request forbids redirects and caps the tree at 1 MiB. A route that cannot serve the tree leaves the comparison incomplete. A private report records `catalog-matched`, `foreign-or-changed` or `incomplete`. Either of the last two exits unsuccessfully. If the enclosing ownership or lock recheck fails, there is no valid comparison receipt. Even a match cannot establish safe deletion. Keep quarantine until the separately approved maintenance, fencing and physical checks succeed.
 
+   Kubernetes can omit `kind` on items inside a typed list. The reader accepts
+   that omission only inside a verified `PodList` or `HTTPRouteList`; an explicit
+   wrong item kind or incomplete list remains an error. Individually fetched
+   controllers still require their kind, and namespace, UID, owner chain,
+   deletion state, volume and route checks remain mandatory.
+
 3. **Perform only the separately approved maintenance.** Follow **Separate approval and reset** below, including route withdrawal, writer drain, fresh data and physical checks after fencing, preconditioned deletion, verified provider-resource absence, and release of only the original lock. Keep the lock if any check is incomplete. Neither inspection command grants write permission or replaces this step. If the stores must be stopped for an offline inspection, require that separate proof before deleting them.
 4. **Verify closure independently.** After physical cleanup and lock release are separately proved, use the original receipt again:
 

@@ -713,7 +713,7 @@ test('quarantine catalog compares the complete tree, snapshot and export identit
     });
 });
 
-test('live catalog readers bind the store Pods, volumes, backend and route before issuing their fixed observations', async () => {
+test('live catalog readers bind the store Pods, volumes, backend and route before issuing their fixed observations', async (t) => {
   const { liveCatalogReaders } = await import('./lib/staging-quarantine-catalog-readers.mjs');
   const ns = 'fixture',
     release = 'rivet-qualification',
@@ -828,6 +828,47 @@ test('live catalog readers bind the store Pods, volumes, backend and route befor
     ],
   );
   assert.match(execs[0].argv.at(-1), /REPEATABLE READ READ ONLY/);
+
+  // Kubernetes may omit item type metadata while retaining the typed list envelope.
+  const podLists = [...objects.values()].filter((o) => o.kind === 'PodList');
+  for (const list of podLists) delete list.items[0].kind;
+  delete route.kind;
+  await t.test('accepts omitted Pod and route item kinds in the correct typed lists', async () => {
+    assert.deepEqual(await readers.owner(), o);
+  });
+  const pod = podLists[0].items[0];
+  const rejectsChange = async (title, target, key, value) => {
+    await t.test(title, async () => {
+      const old = target[key];
+      target[key] = value;
+      try {
+        await assert.rejects(readers.owner());
+      } finally {
+        if (old === undefined) delete target[key];
+        else target[key] = old;
+      }
+    });
+  };
+  await rejectsChange('rejects an explicitly wrong Pod kind', pod, 'kind', 'Secret');
+  await rejectsChange('rejects an explicitly wrong route kind', route, 'kind', 'Service');
+  await rejectsChange('rejects a foreign Pod namespace without item kind', pod.metadata, 'namespace', 'other');
+  await rejectsChange('rejects a missing Pod UID without item kind', pod.metadata, 'uid', undefined);
+  await rejectsChange(
+    'rejects a deleting Pod without item kind',
+    pod.metadata,
+    'deletionTimestamp',
+    '2026-12-07T00:00:00Z',
+  );
+  await rejectsChange('rejects a wrong list envelope', podLists[0], 'kind', 'SecretList');
+  await rejectsChange('rejects an incomplete list', podLists[0], 'metadata', { continue: 'next-page' });
+  await rejectsChange('rejects a changed route UID without item kind', route.metadata, 'uid', 'replacement');
+  await rejectsChange(
+    'still requires a kind on individually read controllers',
+    objects.get(apps + '/deployments/release-gate-postgres'),
+    'kind',
+    undefined,
+  );
+
   objects.get(apps + '/replicasets/release-gate-postgres-rs').metadata.ownerReferences[0].uid = 'replacement';
   await assert.rejects(readers.owner());
   assert.equal(execs.length, 2);
