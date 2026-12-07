@@ -13,8 +13,10 @@ are not. This document does not authorize a new run, reset or deployment.
 [clean local verification plan](#clean-local-verification-implementation-plan).
 The isolated prototype, reusable command and local lifecycle/contract gates
 have passed. See the [implementation result](#implementation-result-december-7)
-and [operator instructions](clean-local-source-checks.md). Release advancement
-remains separate; no new CI dispatch or hosted operation was started. Focused diagnostic
+and [operator instructions](clean-local-source-checks.md). Develop Build passed,
+but its browser verification exposed the [connection-map observation gap](#develop-follow-up-connection-map-browser-observation-december-7).
+That bounded correction and the requested optional local Playwright gate are
+being validated. Main and hosted operations remain held. Focused diagnostic
 `47716666940/1` already passed with verified settlement and cleanup; that
 evidence is preserved and will not be repeated merely for this local tooling.
 
@@ -215,6 +217,58 @@ is checked separately; a future push still needs verification of its actual
 commit. The next broader checkpoint remains develop/main delivery and an
 authoritative main qualification, followed by the guarded staging/production
 sequence. The successful focused recovery evidence remains unchanged.
+
+### Develop follow-up: connection-map browser observation, December 7
+
+Commit `2ac734b87` passed its exact-commit local source/native check and develop
+Build `47720951444/1` (17 jobs). Develop Studio Server verification
+`47720951407/1` failed one browser case in editor shard 1: the wide connection
+map's geometry helper dereferenced a temporarily absent `.connections-scroll`.
+The shard had 120 passing cases and one failure; the other two failed jobs
+were aggregate checks. The failed artifact `16017829644` was downloaded and
+verified against SHA-256 `35b6a17907548c17a7ac344e5a9cc02cfb46f688953dc574265233d915e7338d`.
+Main remains unchanged, and no main qualification or staging operation began.
+
+The trace shows an accepted map and wide geometry followed by another layout.
+The failure screenshot shows "Arranging project connections…"; the subsequent
+DOM snapshot contains the map again. The application deliberately removes the
+map while arranging a new graph. The demonstrated defect is the test's
+unchecked nested lookup, not evidence that this legitimate transition fails.
+
+This was outside the clean local runner's source/native coverage. A clean
+checkout does not supply missing browser coverage or control asynchronous DOM
+states. Do not label this as a failure of its completed source job, or claim
+that adding one ordinary browser pass guarantees discovery of timing defects.
+
+The bounded correction keeps the existing 20-second expectation deadline and
+all width, viewport-gutter, overflow and panning assertions. Missing layout
+produces an unavailable sample rather than zero overflow. Related geometry is
+sampled together, and resize checks wait for a complete acceptable sample.
+A focused native-browser regression reproduced the exact null dereference
+before the fix, passed afterward, and it and the real wide-map case passed
+eight repetitions each. The full affected shard then passed all 122 cases
+locally in 3m55s with Node 24.22.1, Windows Chromium and two workers, with no
+skips or retries. Its fresh Studio Server build took 1m51s. This measures the
+existing local environment; it does not yet validate the new clean-checkout
+command or its Linux Chromium runtime.
+
+Before any replacement CI attempt:
+
+1. **Complete:** run the local affected browser shard using the existing build
+   and Playwright runners. Preserve the original CI artifact and red/green proof.
+2. **Implemented; final clean run pending:** add the user-requested optional Playwright gate. Require an explicit CI
+   shard, a fresh checkout/install/build, the pinned Linux Chromium image,
+   bounded execution and independently confirmed cleanup. Keep the fast
+   source/native mode unchanged. The Node build/test host remains this PC,
+   with Docker available to real-service fixtures; document that platform
+   difference instead of mounting the host Docker socket into the source
+   container. Record the selected specs and skipped cases; one selected shard
+   never claims all browser coverage. Measure local build, browser setup and
+   test times separately against the same CI shard's 8m42s job / 7m54s test
+   step before claiming a speedup.
+3. Update the recurrence note, commit the bounded correction, pass its
+   applicable local gates, then deliver through develop again. Do not merge
+   main or rerun the failed source unchanged.
 
 ### Coverage: what belongs where
 
@@ -481,14 +535,14 @@ the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
 
-| Phase                                         | Current status                            | Evidence or remaining gate                                                                                                                                                                                                       |
-| --------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Bounded scheduler repair and regressions   | Complete                                  | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                                                    |
-| 2. Shared-fixture consumer review             | Complete                                  | Existing consumers reviewed; no production placement change required.                                                                                                                                                            |
-| 3. Focused scheduler proof                    | Complete                                  | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                                                   |
-| 4. Develop/main delivery and authoritative CI | Ready for final commit and delivery gates | Ownership/focused recovery passed `47716666940/1`; the clean-local subplan passed. Commit the final changes, verify that exact commit, then require develop and authoritative main success. Main `47709275630/1` remains failed. |
-| 5. Hosted staging disposition/recovery        | Pending                                   | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                                                     |
-| 6. Hosted qualification and production        | Pending                                   | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                                                         |
+| Phase                                         | Current status                        | Evidence or remaining gate                                                                                                                                                                      |
+| --------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                              | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                   |
+| 2. Shared-fixture consumer review             | Complete                              | Existing consumers reviewed; no production placement change required.                                                                                                                           |
+| 3. Focused scheduler proof                    | Complete                              | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                  |
+| 4. Develop/main delivery and authoritative CI | Develop browser follow-up in progress | Build `47720951444/1` passed. Studio verification `47720951407/1` failed one connection-map geometry observation; correct and validate it locally before the next push. Main remains unchanged. |
+| 5. Hosted staging disposition/recovery        | Pending                               | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                    |
+| 6. Hosted qualification and production        | Pending                               | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                        |
 
 Develop `d16f98659` passed its complete required workflows. Main merge
 `f7c473755a291ff1ef871f80f8c658c4e23b5d3d` then failed authoritative

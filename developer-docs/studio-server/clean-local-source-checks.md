@@ -27,6 +27,45 @@ Optional arguments are `--context` for another local Docker context and
 An output directory must be new and directly inside `artifacts/local-ci`;
 existing evidence is never overwritten. `--help` does not start Docker.
 
+## Optional Playwright gate
+
+To include one complete browser shard, run with Node 24 and select it explicitly:
+
+```powershell
+node scripts/ci/rehearse-source-contracts.mjs --sha $sourceSha --browser-shard 1/6
+```
+
+This first completes the source/native gate above, then creates a second fresh
+checkout from the same snapshot on the local host. It installs immutable
+dependencies, verifies tracked PnP files, builds Studio Server and runs the
+selected shard through the existing `studio-server:ui:ci` entry point. No host
+build output or `.env` file is copied into that checkout. Shards `1/6` through
+`6/6` use the existing CI registry; the result records the selected files.
+One shard is not a claim of whole-browser-suite coverage.
+
+Node builds and real-service fixtures run on the host, where Docker is available.
+Only Chromium runs in the same digest-pinned Linux Playwright image as CI, with
+the fresh checkout mounted read-only. The source container still receives no
+Docker socket or host home. This profile is a clean local build and browser
+check, not a claim that the Windows host reproduces GitHub's Linux VM.
+
+The browser stage has a 35-minute total limit: checkout at most five minutes,
+installation three, build fifteen, browser preparation four, and tests twelve,
+each capped by the remaining total. The source/native limits stay unchanged.
+Ports 3100 (browser) and 5174 (preview) must be available; an occupied port fails
+rather than stopping another service. The browser container is removed by its recorded ID and ownership
+label. A failed or unconfirmed cleanup prevents success and retains the checkout.
+For interrupted browser cleanup, use the separate `runId`, `containerId` and
+`image` recorded in `browser-result.json`; its ownership ID differs from the
+source container's ID. Browser container logs are capped at 8 MiB.
+
+`browser-result.json` records phase timings, host and image identity, selected
+specs and the result. `browser-artifacts/` retains logs, the Playwright JSON
+report and failure traces. Empty selections, errors, retries and skipped tests
+do not pass this local browser gate. The cold image download and clean build
+cost are separate from browser test time; compare equivalent shards before
+claiming a speedup.
+
 ## What runs
 
 The command makes a self-contained Git snapshot, then checks it out with a
@@ -103,7 +142,7 @@ compatibility boundary, not an instruction to blindly update a hash.
 Fast tests are included in the existing source suite:
 
 ```powershell
-node --test scripts/ci/rehearse-source-contracts.test.mjs
+node --test scripts/ci/rehearse-source-contracts.test.mjs scripts/ci/rehearse-browser-contracts.test.mjs
 ```
 
 The real Docker fixture is opt-in so the source suite never starts nested

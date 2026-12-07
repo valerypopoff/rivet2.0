@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
 
@@ -174,6 +174,10 @@ export async function executePhases(phases, { state, deadline, save = () => {} }
 const gitOptions = (hooks) => [
   '--no-replace-objects',
   '-c',
+  'core.longpaths=true',
+  '-c',
+  'core.autocrlf=false',
+  '-c',
   'core.fsmonitor=false',
   '-c',
   `core.hooksPath=${hooks}`,
@@ -192,7 +196,7 @@ export async function checkoutSource({ command, sha, tree, snapshot, work }) {
     'fetch',
     '--depth=1',
     '--no-tags',
-    `file://${snapshot}`,
+    pathToFileURL(snapshot).href,
     sha,
   ]);
   await git(['config', 'core.sparseCheckout', 'true']);
@@ -507,6 +511,7 @@ export async function runContainer({
 
 const toolFiles = [
   'scripts/ci/rehearse-source-contracts.mjs',
+  'scripts/ci/rehearse-browser-contracts.mjs',
   'scripts/ci/local-source/Dockerfile',
   'deploy/studio-server/scripts/lib/managed-gate-command.mjs',
   'deploy/studio-server/scripts/lib/owned-command-tree.mjs',
@@ -575,8 +580,13 @@ export async function runLocal({
   output,
   context = process.platform === 'win32' ? 'desktop-linux' : 'default',
   signal,
+  browserShard,
 }) {
   signal?.throwIfAborted();
+  if (browserShard !== undefined) {
+    const { assertBrowserSelection } = await import('./rehearse-browser-contracts.mjs');
+    assertBrowserSelection(browserShard);
+  }
   assert.ok(validCommit(sha), 'Use an explicit, full lowercase commit SHA');
   assert.match(context, /^[a-zA-Z0-9_.-]+$/, 'Invalid Docker context');
   const started = performance.now(),
@@ -671,7 +681,7 @@ export async function runLocal({
     );
     stopPreparationClock();
     const job = makeDeadline(limits.job, { signal });
-    watchDeadline(job);
+    const stopJobClock = watchDeadline(job);
     const checkout = makeDeadline(Math.min(limits.checkout, job.remaining()), { signal });
     await executePhases(
       [
@@ -736,6 +746,21 @@ export async function runLocal({
       }
     }
     assertSuccessfulResult(state.container, state.job, state.source);
+    stopJobClock();
+    if (browserShard !== undefined) {
+      cleanupDeadline = undefined;
+      const { runBrowserPhase } = await import('./rehearse-browser-contracts.mjs');
+      state.browser = await runBrowserPhase({
+        snapshot,
+        source: state.source,
+        output,
+        context,
+        shard: browserShard,
+        signal,
+        getCleanupDeadline,
+      });
+      assert.equal(state.browser.outcome, 'passed', state.browser.failure ?? state.browser.cleanup.error);
+    }
     state.outcome = 'passed';
   } catch (error) {
     state.failure = String(error.message ?? error);
@@ -749,7 +774,11 @@ export async function runLocal({
         !state.container || state.container.cleanup.confirmed,
         'Retaining local evidence because container cleanup is unconfirmed',
       );
-      for (const directory of [snapshot, buildContext, hooks]) {
+      assert.ok(
+        !state.browser || state.browser.cleanup.confirmed,
+        'Retaining browser checkout because cleanup is unconfirmed',
+      );
+      for (const directory of [snapshot, buildContext, hooks, path.join(output, 'browser-checkout')]) {
         if (!fs.existsSync(directory)) continue;
         // Resolve and check the exact Windows deletion target before spawning it.
         assert.equal(fs.realpathSync(path.dirname(directory)), output);
@@ -782,11 +811,12 @@ async function main() {
       sha: { type: 'string' },
       output: { type: 'string' },
       context: { type: 'string' },
+      'browser-shard': { type: 'string' },
     },
   });
   if (values.help) {
     console.log(
-      'Usage: node scripts/ci/rehearse-source-contracts.mjs --sha <full-commit-sha> [--output artifacts/local-ci/<new-name>] [--context <local-docker-context>]\nRuns the existing source/native CI job in a clean local Linux container. Local diagnostic only; no publication or deployment.',
+      'Usage: node scripts/ci/rehearse-source-contracts.mjs --sha <full-commit-sha> [--browser-shard 1/6] [--output artifacts/local-ci/<new-name>] [--context <local-docker-context>]\nRuns the source/native job in a clean Linux container. Optional Playwright checks build a fresh host checkout and require Node 24. Local diagnostic only; no publication or deployment.',
     );
     return;
   }
@@ -804,7 +834,10 @@ async function main() {
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
-    process.exitCode = (await runLocal({ ...values, signal: abort.signal })).outcome === 'passed' ? 0 : 1;
+    process.exitCode =
+      (await runLocal({ ...values, browserShard: values['browser-shard'], signal: abort.signal })).outcome === 'passed'
+        ? 0
+        : 1;
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
