@@ -9,9 +9,31 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** close the newly exposed interrupted-recovery boundary.
-Recovery-only diagnostic [47776459516/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47776459516)
-passed from `152145cd4` against candidate `47759921360/1`, including one DELETE,
+**Current activity:** matched recovery evidence verified; next deliver the
+validated tooling through develop and require authoritative main.
+Matched diagnostic [47782267181/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47782267181)
+passed from `e93ee832a` with the original candidate and predecessor images,
+the rebuilt non-root actor, original responses/recordings, saved edit and next
+run, retained idle/reuse, one acknowledged namespace DELETE with lost reply,
+accepted-work settlement and removal of all four original Kind containers.
+The artifact is `16044582653`, SHA-256
+`11d3e354b505fd06f93f4e9c68a6b0a8e96ddff6cb0291994eb6336c0b3be23a`.
+It explicitly remains `releaseEligible=false`. The historical main rejection
+did not reproduce; its cause is unknown, not proven fixed. Do not invent a
+cause or require repeated identical diagnostics to recover a lost error.
+
+The exact-source local gate at `e93ee832a` passed in **9m12s** with real stores
+and all 16 Linux worker tests; independent resource and checkout cleanup passed.
+The complete local actor build passed in **8m39s**, including all 43 tests after
+final dependency pruning under user `10001:10001`. The preceding full browser
+shard at `152145cd4` passed all 103 tests; the subsequent range changes only
+diagnostic routing, packaging checks and deadline wiring. Evidence is in
+`artifacts/local-ci/recovery-packaged-final-01/` and
+`.data/ci-recovery-local/matched/evidence-47782267181/`.
+
+The earlier recovery-only diagnostic
+[47776459516/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47776459516)
+was narrower. It passed from `152145cd4` against candidate `47759921360/1`, including one DELETE,
 settled accepted work and removal of all four original Kind containers. Its question and
 runtime differences are frozen in `.data/ci-recovery-local/focused-experiment.json`.
 The final committed-source pre-push gate passed in **14m19s** with all 103 browser
@@ -21,12 +43,12 @@ independent cleanup is recorded in
 The code is published only to `codex/ci-process-replacement`; develop and main
 remain at `324309708`. This is diagnosis, not a new main qualification.
 
-That fresh-candidate pass does not reproduce main's preceding mixed-version
-work or its packaged actor. The next bounded change is to route the existing
-`recovery` workflow selection through the existing unpublished-actor compact
-lifecycle job. Reuse its real predecessor, original caller/browser checks,
-idle/reuse, interrupted recovery and independent cleanup; add no second
-recovery engine or new workflow. Only recovery diagnostics may select the
+That fresh-candidate pass did not reproduce main's preceding mixed-version
+work or its packaged actor. The existing `recovery` workflow selection now
+uses the existing unpublished-actor compact lifecycle job. It reuses the real
+predecessor, original caller/browser checks, idle/reuse, interrupted recovery
+and independent cleanup; no second recovery engine or workflow was added.
+Only recovery diagnostics may select the
 already verified failed candidate, with its recovery-only provenance retained.
 Ordinary full pilots and release/publication readers keep their successful-build
 and browser-prerequisite gates. Require local routing/admission regressions,
@@ -62,22 +84,41 @@ all 40 develop jobs and their affected main checks. The preceding main run
 `47759921360/1` passed that boundary. Keep those two failures distinct.
 No hosted operation has started.
 
-Live GitHub checks on December 7 confirmed both `develop` and `main` still at
+Live GitHub checks after the matched diagnostic on December 7 confirmed both
+`develop` and `main` still at
 `3243097084884f7319c6b05e4a2c6aa7e120626d`, and `47759921360/1` completed as
-failed. The local commits through `70e1fece58ea21ff9ea916ba00790645fbd1e86d`
-have not been delivered. No new qualification, staging operation or production
-deployment was started for this work.
+failed. The diagnostic branch is published through `e93ee832a`; those changes
+have not reached develop or main. No new authoritative main qualification,
+staging operation or production deployment was started for this work.
 
 ## Current execution queue
 
 This queue governs the remaining work in the existing six-phase plan. Dated
 investigation and implementation sections below preserve history; they do not
-reopen completed work or authorize an extra run. Phases 1–3 are complete,
-phase 4 is blocked on the recovery failure, and phases 5–6 remain pending.
+reopen completed work or authorize an extra run. Phases 1–3 are complete.
+Phase 4's local and matched-runtime gates now pass; develop delivery and a
+successful authoritative main qualification remain pending. Phases 5–6 remain
+pending. The historical failure remains classified as unreproduced.
+
+For develop delivery, freeze the documentation checkpoint with the validated
+implementation and run the required pre-push profile against the actual
+develop base (`3243097084884f7319c6b05e4a2c6aa7e120626d`) and final commit.
+The combined range includes local browser-runner changes, so select the full
+affected browser shard `5/6`. This is the final delivery gate for that range;
+the implementation-identical Alpine build and matched diagnostic evidence
+remain valid without another focused CI run. Require successful develop
+checks before advancing the same source to main.
+
+The matched lifecycle took **14m39s** against its 15-minute diagnostic cap,
+leaving little margin. This is a reason not to repeat that diagnostic casually,
+not evidence that production needs more capacity. Main's existing 25-minute
+actor limit and the outer job/cleanup limits were not changed. If another
+focused observation becomes necessary, review its measured setup and phase
+cost first; do not answer a timing failure by simply raising its timeout.
 
 ### Completed work to carry forward
 
-- The latest clean combined run at `70e1fece5` passed in **13m45s**: source and
+- The earlier clean combined run at `70e1fece5` passed in **13m45s**: source and
   native checks, 16 Linux worker tests and the production process pilot,
   three retained-data owners with 751 recordings, and all 103 browser tests
   across the 11 selected files. No browser skips, retries or failures were
@@ -95,7 +136,7 @@ phase 4 is blocked on the recovery failure, and phases 5–6 remain pending.
   earlier focused recovery pass `47716666940/1` remains evidence for its own
   input and runtime; do not repeat it simply because the local runner changed.
 
-These results close the local-tooling work. They do **not** exercise the whole
+These local results close the local-tooling work. They do **not** exercise the whole
 packaged-actor Kubernetes recovery path or qualify a release. Documentation-only
 updates do not justify repeating the 13-minute run. A subsequent code repair
 must earn its own final-source checks before delivery.
@@ -114,14 +155,14 @@ boundaries**. Seven failed jobs were aggregate gates rejecting the upstream
 failures. Expected error output from negative API tests is not an additional
 failure. No desktop or tooling-only diagnostic failure falls in this window.
 
-| Independent failure                                                            | Required local check                                                                                                                                                                                                                                                                                                                                                                | Coverage                                                                                                                                                          |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Main `47731615541/1`: retained predecessor frontend rejected during cleanup    | Acknowledged-predecessor tests in `staging-data-provenance.test.mjs`, plus the real PostgreSQL/MinIO lifecycle with Linux publisher/reader, old-file retrieval after cleanup and rejection of unrelated objects.                                                                                                                                                                    | Covered for the reproduced ownership defect. The original artifact omitted the rejected key, so its exact identity remains unknown.                               |
-| Main `47739785956/1`: no ready worker replacement after confirmed process exit | Clock-crossing and startup-permit tests in `hosted-execution-pool.test.ts`, followed by the compiled Linux production endpoint pilot.                                                                                                                                                                                                                                               | Covered. An unforced pilot alone would not reliably expose the lost-wake-up race.                                                                                 |
-| Main `47739785956/1`: global configuration rejected during history capture     | Per-global-table history/reset regressions and a real settings revision in `retained-data-provenance.integration.ts`; ordinary history accepts it while reset still rejects drift.                                                                                                                                                                                                  | Covered for the reproduced comparison defect. The original artifact omitted the changed table.                                                                    |
-| Main `47746985641/1`: recovery inventory exceeded two MiB                      | Actual producer scheduling in `retained-workflow-traffic.test.mjs` and the real 751-recording, three-owner lifecycle. The original 1,447-recording control reproduced 2,326,834 bytes; the bounded case uses 1,212,834.                                                                                                                                                             | Covered for the current producer/schema. A tiny fixture or larger size limit is insufficient.                                                                     |
-| Develop `47752378505/1`: project settings reopened and blocked the next click  | Controlled tree-commit/Close race and original delayed-response close/reopen case in `project-settings-modal.spec.ts`, executed in the complete local shard 5/6.                                                                                                                                                                                                                    | Covered by the required browser stage, not by source tests alone.                                                                                                 |
-| Main `47759921360/1`: unexpected outcome at `inject-lost-delete`               | Direct tests now execute the complete recovery helper, real maintenance journal/reset and retirement protocol, with a synthetic Kubernetes transport. They preserve unexpected errors and forbid replay. The exact failed-build API image also passes idle retirement with real PostgreSQL/MinIO. Neither reproduces the earlier mixed-version history or real Kubernetes deletion. | **Diagnostic/control-flow gap repaired locally; underlying cause still open.** Require the matched runtime observation below before claiming six-of-six coverage. |
+| Independent failure                                                            | Required local check                                                                                                                                                                                                                                                                                                                                                                                               | Coverage                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Main `47731615541/1`: retained predecessor frontend rejected during cleanup    | Acknowledged-predecessor tests in `staging-data-provenance.test.mjs`, plus the real PostgreSQL/MinIO lifecycle with Linux publisher/reader, old-file retrieval after cleanup and rejection of unrelated objects.                                                                                                                                                                                                   | Covered for the reproduced ownership defect. The original artifact omitted the rejected key, so its exact identity remains unknown.                                                                    |
+| Main `47739785956/1`: no ready worker replacement after confirmed process exit | Clock-crossing and startup-permit tests in `hosted-execution-pool.test.ts`, followed by the compiled Linux production endpoint pilot.                                                                                                                                                                                                                                                                              | Covered. An unforced pilot alone would not reliably expose the lost-wake-up race.                                                                                                                      |
+| Main `47739785956/1`: global configuration rejected during history capture     | Per-global-table history/reset regressions and a real settings revision in `retained-data-provenance.integration.ts`; ordinary history accepts it while reset still rejects drift.                                                                                                                                                                                                                                 | Covered for the reproduced comparison defect. The original artifact omitted the changed table.                                                                                                         |
+| Main `47746985641/1`: recovery inventory exceeded two MiB                      | Actual producer scheduling in `retained-workflow-traffic.test.mjs` and the real 751-recording, three-owner lifecycle. The original 1,447-recording control reproduced 2,326,834 bytes; the bounded case uses 1,212,834.                                                                                                                                                                                            | Covered for the current producer/schema. A tiny fixture or larger size limit is insufficient.                                                                                                          |
+| Develop `47752378505/1`: project settings reopened and blocked the next click  | Controlled tree-commit/Close race and original delayed-response close/reopen case in `project-settings-modal.spec.ts`, executed in the complete local shard 5/6.                                                                                                                                                                                                                                                   | Covered by the required browser stage, not by source tests alone.                                                                                                                                      |
+| Main `47759921360/1`: unexpected outcome at `inject-lost-delete`               | Direct tests execute the complete recovery helper, real maintenance journal/reset and retirement protocol with a synthetic Kubernetes transport. They preserve unexpected errors and forbid replay. The exact failed-build API image passes idle retirement with real PostgreSQL/MinIO. Matched packaged-actor diagnostic `47782267181/1` also passed the complete old/new lifecycle and real Kubernetes deletion. | **Diagnostic/control-flow gap repaired; matched runtime passed.** The historical error did not recur and its cause is unknown. This is not a faithful local reproduction or six-of-six local coverage. |
 
 The coverage check inspected the passing `70e1fece5` source log, worker TAP,
 compiled pilot report, real-store result and individual browser results, plus
@@ -139,7 +180,7 @@ passes afterward. Register that check in the required local path if its real
 dependencies are supported; otherwise retain an explicit matched-Kubernetes
 prerequisite instead of a misleading local pass.
 
-### Next: expose and reproduce the recovery failure
+### Recovery investigation and stop conditions
 
 1. **Preserve the actual failure before choosing a fix.** Read the existing
    `47759921360/1` job log and failure/settlement artifacts first. Record the
@@ -218,7 +259,7 @@ this experiment.
 | Gate                             | Required work and evidence before advancing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Matched focused evidence         | After the relevant local tests and final clean pre-push profile pass, publish only the exact diagnostic source branch. Use the existing `studio-server-retained-budget-pilot.yml` with `focused_case=recovery` and the explicitly selected tooling SHA/application build. Its displayed name, “Measure standalone tooling budget check,” is not a separate measurement task. Validate artifact availability and application/tooling compatibility before allocating the cluster. A failed-build candidate is allowed only through the existing diagnostic reader with `releaseEligible=false`; it is never a release selection. Preserve the existing 15-minute scenario and cleanup limits. |
-| Recovery closure                 | If the focused run was needed to reveal an unknown error, stop after collecting that evidence, make the bounded repair locally, then verify the changed source against the same boundary. A diagnostic success alone is not a fix. Require the expected lost-reply behavior, one DELETE, complete journal and physical cleanup. Do not repeat unchanged inputs or advance while the cause remains unexplained.                                                                                                                                                                                                                                                                               |
+| Recovery closure                 | If the matched run exposes a failure, preserve it, repair the demonstrated cause locally and verify the changed source at that boundary. If the historical failure does not recur, record it as unreproduced; do not call the application defect fixed or chase the missing old error with identical runs. Review the tested diagnostic repair, matching prior state/runtime, expected lost-reply behavior, one DELETE, complete journal, settlement and physical cleanup before resuming ordinary delivery gates. `47782267181/1` satisfies that matched observation; authoritative main and staging remain mandatory.                                                                      |
 | Develop delivery                 | Freeze the repaired commit. Reuse the previous gate's passing final-source pre-push result if the source is unchanged; otherwise run focused regressions and `node scripts/ci/rehearse-source-contracts.mjs --sha <full-sha> --pre-push --base <reviewed-base>` once for the changed final source, including the applicable complete browser shard. Deliver to develop only after the recovery evidence above is accepted. Require all applicable exact-source develop checks to finish successfully.                                                                                                                                                                                        |
 | Authoritative main qualification | Review the actual installed production predecessor versus the published manifest before selection. Merge only after develop is green; verify the resulting tree and input identities. Start or observe one normal exact-main Build Images qualification. Require every mandatory job, the packaged-actor compact lifecycle, original responses/recordings, browser handoff, idle/reuse/recovery and owned cleanup. A new independent failure returns to its first failed boundary, not another identical main attempt.                                                                                                                                                                       |
 | Staging disposition — phase 5    | After main passes, inspect current staging ownership, accepted work, locks, live resources and provenance. Reuse healthy staging; perform only necessary, concretely reviewed and authorized recovery if it is quarantined. Historical local/CI cleanup does not prove live staging is reusable.                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -228,8 +269,10 @@ An instrumented focused diagnostic is permitted only to answer its declared
 unresolved question; it is not an automatic retry. Before each expensive run,
 record the source/inputs, question, smallest adequate scenario and the evidence
 expected to answer it. After a failure, further focused diagnosis requires a
-precise missing observation and a justified change. No next full attempt is
-scheduled until the cause is addressed and the affected boundary passes.
+precise missing observation and a justified change. A reproducible failure
+requires its bounded repair and passing regression before another full attempt.
+An unreproduced historical failure follows the explicit recovery-closure review
+above; a passing diagnostic still cannot approve a release.
 Keep one qualification active at a time, all existing deadlines and
 independent cleanup reserves, and inspect the first failed check promptly.
 

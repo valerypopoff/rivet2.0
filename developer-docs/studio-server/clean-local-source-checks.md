@@ -129,8 +129,10 @@ Kubernetes transport. It verifies unchanged propagation of unexpected failures,
 separate DELETE attempt/acknowledgement counts, cancellation, missing injection,
 and one acknowledged DELETE followed by observation without replay. This is a
 control-flow regression; it does not replace the real Kubernetes and packaged
-actor qualification. The current main recovery failure remains open until a
-matched runtime observation identifies its underlying error.
+actor qualification. Matched diagnostic `47782267181/1` passed that runtime
+boundary with the original application images. The historical main error did
+not recur and its cause remains unknown; follow the governing plan's explicit
+recovery-closure review and retain the authoritative main and staging gates.
 
 The qualification actor's final non-root runtime also runs these recovery
 regressions after dependency pruning. This checks their Alpine environment

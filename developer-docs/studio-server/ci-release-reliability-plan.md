@@ -6,16 +6,17 @@ historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
 The active next work is the [current execution queue](ci-scheduler-isolation-plan.md#current-execution-queue)
-in the existing six-phase plan. The required clean local transition gate and
-review hardening passed at `70e1fece5` in 13m45s, including real PostgreSQL/MinIO,
-Linux process behavior, all selected browser files and independently verified
-cleanup. That code is local; checked GitHub `develop` and `main` remain at
-`324309708`. Main `47759921360/1` is failed at
-`verify-interrupted-maintenance` / `inject-lost-delete`; its underlying rejection
-is missing from the diagnostic. Next: preserve and reproduce that boundary,
-repair only the demonstrated cause, obtain matching focused evidence, then
-deliver through green develop/main before inspecting staging and qualifying
-the same immutable release for production. No new run or deployment was started.
+in the existing six-phase plan. The exact-source local gate and full Alpine
+actor build passed at `e93ee832a`; matched packaged-actor diagnostic
+`47782267181/1` then passed the old/new lifecycle, responses/recordings, browser
+save/reload and next run, idle/reuse, interrupted recovery, accepted-work
+settlement and four-node cleanup. Its verified artifact remains
+`releaseEligible=false`. The diagnostic branch is published; develop and main
+remain at `324309708`. Main `47759921360/1` remains failed, and its missing
+underlying error did not reproduce. Keep that historical cause explicitly
+unknown. Review the matched evidence, then deliver through green develop and
+authoritative main before inspecting staging and qualifying the same immutable
+release for production. No new authoritative main or hosted deployment has run.
 
 The [six-hour failure coverage audit](ci-scheduler-isolation-plan.md#six-hour-failed-workflow-coverage-audit-december-7)
 confirmed five failed workflows with six independent failure boundaries.
@@ -30,16 +31,20 @@ Seven tests exercise the complete helper through its actual journal and reset
 engine with a synthetic Kubernetes transport; the old error-preservation
 controls fail before repair. A separate disposable PostgreSQL/MinIO probe of
 the exact failed-build API image passes idle execution retirement. These are
-useful local results, not a reproduction of the original mixed-version failure;
-the governing queue retains that explicit gap before another main attempt.
+useful local results, not a reproduction of the original mixed-version failure.
+The governing queue separates that historical gap from the later matched pass
+and the still-required authoritative main qualification.
 
 Fresh-candidate recovery diagnostic `47776459516/1` passed with the original
 candidate, one DELETE, accepted-work settlement and four-node cleanup. It did
-not reproduce the historical failure. The recovery workflow selection is now
-being routed through the existing unpublished actor and compact mixed-version
+not reproduce the historical failure. The recovery workflow selection now
+routes through the existing unpublished actor and compact mixed-version
 lifecycle to cover the missing prior state and runtime. This reuses one engine
 and keeps normal full-pilot/publication admission intact; it is not a new release
-approval. The governing queue records the required local checks before dispatch.
+approval. The matched pass at `e93ee832a` took 14m39s under the unchanged
+15-minute diagnostic cap; record that narrow margin before planning any further
+diagnostic. Main retains its existing 25-minute actor limit. Do not repeat the
+focused run merely to seek an unavailable historical cause.
 
 ## Earlier investigation status (historical)
 
