@@ -5,6 +5,9 @@ import { assertCiKubernetesToolchain } from './ci-kubernetes-toolchain.mjs';
 import { assertHaBrowserContinuity, assertDistinctHaBrowserRuns } from './ha-browser-compatibility.mjs';
 
 export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v1';
+export const CI_RETAINED_TIMEOUT_MS = 25 * 60000;
+export const CI_RETAINED_TRAFFIC_INTERVAL_MS = 2000;
+export const CI_RETAINED_MAX_TRAFFIC_SAMPLES = Math.floor(CI_RETAINED_TIMEOUT_MS / CI_RETAINED_TRAFFIC_INTERVAL_MS) + 1;
 export const CI_RETAINED_FIXTURE = Object.freeze({
   name: 'compact-retained-v1',
   executionRequests: { cpu: '500m', memory: '1Gi' },

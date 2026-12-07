@@ -9,16 +9,13 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** complete the two bounded repairs from main qualification
-`47739785956/1`, then resume phase 4's develop/main delivery gates. That run
-finished with two independent failures: the
-[process replacement check](#main-follow-up-process-replacement-observation-december-7)
-and [configuration comparison during history capture](#main-follow-up-configuration-comparison-during-history-capture-december-7).
-The aggregate failures do not add independent causes. The completed run had
-32 successful jobs, four failed jobs and five skipped jobs; owned cleanup passed.
-Both repairs have focused local reproductions and passing regressions. The
-timer repair's clean Linux/browser gate passed; require the final combined
-source's clean Linux gate before delivery. No hosted operation has started.
+**Current activity:** close the [recovery inventory volume boundary](#main-follow-up-recovery-inventory-volume-december-7)
+from main qualification `47746985641/1`, then resume phase 4's delivery gates.
+The earlier timer and configuration-history repairs passed local validation,
+all 40 develop jobs and their affected main checks. The new main run reached
+verified cleanup, idle and reuse before its recovery inventory failed. It had
+34 successful jobs, two failed jobs (one independent failure and its aggregate)
+and five skipped jobs; owned cleanup passed. No hosted operation has started.
 
 The [clean local command](clean-local-source-checks.md), browser-observation
 repairs and earlier retained-asset repair are implemented. The latter passed
@@ -557,6 +554,65 @@ The clean browser run passed 122 cases for unchanged application code at
 provenance changes. This is not a passed main qualification. Evidence is under `.data/ci-release-b8f36a2a1/` in the
 `configuration-history-*`, `configuration-source.log` and
 `configuration-api-types.log` files.
+
+### Main follow-up: recovery inventory volume, December 7
+
+The combined repair at `ff9a0f275` passed the exact-source local gate, all 122
+local browser cases, all 40 develop jobs, and main's process execution check.
+Main `47746985641/1` then reached a later boundary: its compact lifecycle passed
+the original response/recording, guarded upgrade, browser, fixture cleanup,
+idle and reuse, but recovery's `read-baseline` failed. The verified failure
+artifact is `16029744384`, SHA-256
+`1d0b1038d508febf536e91cbe8bc5a47ca3680e22138134687e243e5eed2ced1`.
+The failure points to the serialized reader's two-MiB inventory assertion
+after 4,299 rows and 1,361 objects. Accepted work settled and all four original
+Kind containers were removed. There was one independent failure; its aggregate
+gate also failed. Final counts are 34 successful jobs, two failed and five
+skipped. No hosted operation or new retry has started.
+
+This is a volume boundary between the connected traffic fixture and recovery,
+not a recurrence of the scheduler, timer or configuration-history failure.
+The HTTP continuity stream currently waits only 25 ms between completed
+requests. Its generated durable history therefore depends on both runner speed
+and rollout duration; a small focused fixture did not exercise that volume.
+
+1. Preserve the artifact, final job outcomes, original responses and cleanup
+   evidence. Map the serialized failure to its exact source before changing a
+   limit or treating it as pagination failure.
+2. Measure the complete snapshot, registry history and transport budgets with
+   realistic persisted runs. Reproduce the old volume failure locally, and
+   check the traffic producer's maximum volume over the existing lifecycle
+   deadline. Keep continuity, capacity and recovery claims separate.
+3. Prefer a bounded continuity request cadence if it preserves the continuous
+   request stream and original in-flight witness within the existing inventory
+   limits. Keep failures visible and never stop sampling early merely because
+   a counter is full. Do not loosen ownership, drop records from the census or
+   increase one buffer without checking the downstream limits.
+4. Add the cadence/volume regression and a real PostgreSQL/MinIO boundary check.
+   Verify the affected callers and exact final source before another develop
+   delivery and one authoritative main qualification. Do not rerun the full
+   failed build to discover whether the same boundary happens again.
+
+The real-store experiment reproduced the same byte assertion after normal
+cleanup at 1,447 completed recordings: 2,326,834 bytes exceeded the unchanged
+2,097,152-byte limit. Its 751-recording counterpart passed history capture,
+deletion and all three owners. The compact caller now uses a two-second interval;
+its original 25-minute deadline gives at most 751 samples including the immediate
+first request. A deterministic test first failed on the old cadence and passes
+on the new one while requiring sampling to continue for the full observation.
+The inventory and history bounds, in-flight witness, failure handling and
+non-replay rules remain intact. Some other HA callers require 100 samples and keep
+their existing behavior. Before hosted qualification, inspect its retained
+traffic producers against the same data budget; do not assume this CI-specific
+cadence also changed them. Final-source validation remains required.
+
+The permanent managed regression now retains 751 completed recordings through
+the production writer, cleanup and three-owner handoff. It passed in 35.5 seconds
+with a 1,212,834-byte post-cleanup inventory; all owned containers and the network
+were independently confirmed absent. All 137 focused cadence, lifecycle,
+provenance and reset tests and the API type check passed. The working-source
+suite passed 1,264 tests with eight explicit skips and all 13 companion checks.
+Repository style/policy passed. The final committed-source gate remains before delivery.
 
 ### Coverage: what belongs where
 
@@ -1801,8 +1857,10 @@ do not justify repeating this cluster experiment.
 **Status: incomplete; the focused gate, clean local runner, browser-observation
 repairs and retained-asset repair have passed their recorded gates. Main
 `47739785956/1` exposed two subsequent failures; their bounded timer and
-configuration-history repairs have focused local proof. Next: final combined
-source validation, successful develop gates, then one main qualification.**
+configuration-history repairs passed the following main run. That run,
+`47746985641/1`, stopped at recovery inventory volume after idle/reuse. Next:
+validate the bounded traffic repair locally, then successful develop gates and
+one authoritative main qualification.**
 The complete main release path has not passed. Keep earlier failures and their verified receipts distinct;
 the [failure analysis](ci-retained-recovery-boundary-plan.md) owns that history.
 Gates 1–3 below now have their local and focused proof; the
@@ -1913,7 +1971,7 @@ publication. Do not start another run while an admitted one is active merely
 because observation is slow or the dispatch reply was uncertain.
 
 Failed builds `47679388851`, `47690757152`, `47709275630`, `47731615541` and
-`47739785956` are not release selections.
+`47739785956` and `47746985641` are not release selections.
 The scoped diagnostic use above does not change that. The existing
 successful-build reader remains authoritative for qualification/publication. Allow validated component/cache
 reuse; do not retag failed artifacts, copy certificates, or relabel the focused

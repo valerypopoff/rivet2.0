@@ -118,6 +118,29 @@ test('the actual serialized backend reader uses a read-only transaction and retu
   assert.ok(f.closed());
 });
 
+test('oversized inventory fails before output and identifies the byte boundary without row contents', async () => {
+  const f = await collect({
+    columns: {
+      workflow_id: 'fixture',
+      relative_path: 'private-path-'.repeat(200000),
+    },
+  });
+  await assert.rejects(f.run, (error) => {
+    assert.match(error.message, /Staging inventory byte bound exceeded/);
+    const context = error.rivetStagingContext;
+    assert.equal(context.stage, 'inventory-serialization');
+    assert.equal(context.table, null);
+    assert.equal(context.totalRows, 1);
+    assert.equal(context.objects, 1);
+    assert.equal(context.limitBytes, 2 * 1024 * 1024);
+    assert.ok(context.bytes > context.limitBytes);
+    assert.doesNotMatch(JSON.stringify(context), /private-path/);
+    return true;
+  });
+  assert.equal(f.output(), undefined);
+  assert.ok(f.closed());
+});
+
 test('web-app ownership is derived from the exact saved app and revision without exposing its private principal', async () => {
   const tables = {
     workflow_revisions: [{ workflow_id: 'fixture', revision_id: 'revision' }],

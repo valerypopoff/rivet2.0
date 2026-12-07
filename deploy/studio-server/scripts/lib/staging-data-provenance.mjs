@@ -73,6 +73,7 @@ export async function stagingDataMetadata(historyOwners = []) {
   let stage = 'database-connect',
     table = null,
     rowsRead = 0;
+  let serializedBytes;
   const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   try {
     await db.connect();
@@ -203,11 +204,22 @@ export async function stagingDataMetadata(historyOwners = []) {
     } while (token);
     result.objects.sort((x, y) => x.key.localeCompare(y.key));
     a.equal(new Set(result.objects.map((o) => o.key)).size, result.objects.length);
-    a.ok(Buffer.byteLength(JSON.stringify(result)) <= 2 * 1024 * 1024, 'Staging inventory byte bound exceeded');
-    console.log(JSON.stringify(result));
+    stage = 'inventory-serialization';
+    rowsRead = 0;
+    const serialized = JSON.stringify(result);
+    serializedBytes = Buffer.byteLength(serialized);
+    a.ok(serializedBytes <= 2 * 1024 * 1024, 'Staging inventory byte bound exceeded');
+    console.log(serialized);
   } catch (error) {
     if (error && typeof error === 'object')
-      error.rivetStagingContext = { stage, table, rows: rowsRead, totalRows: count, objects: result.objects.length };
+      error.rivetStagingContext = {
+        stage,
+        table,
+        rows: rowsRead,
+        totalRows: count,
+        objects: result.objects.length,
+        ...(serializedBytes === undefined ? {} : { bytes: serializedBytes, limitBytes: 2 * 1024 * 1024 }),
+      };
     throw error;
   } finally {
     await db.end();
@@ -478,16 +490,19 @@ function stagingReadScript(reader, name, args = '') {
   return `(${reader.toString()})(${args}).catch(error => {
     const location = /\\[eval\\]:(\\d+):(\\d+)/.exec(String(error?.stack ?? ''));
     const context = error?.rivetStagingContext;
-    const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 1000000 ? value : null;
+    const count = (value, limit = 1000000) => Number.isSafeInteger(value) && value >= 0 && value <= limit ? value : null;
     console.error?.(JSON.stringify({
       rivetStagingReaderError: 1,
       reader: ${JSON.stringify(name)},
       name: ['Error', 'AssertionError', 'TypeError', 'RangeError', 'SyntaxError'].includes(error?.name) ? error.name : 'Error',
       site: location ? { line: Number(location[1]), column: Number(location[2]) } : null,
-      ...(['database-connect', 'table-inventory', 'table-rows', 'action-ownership', 'database-close', 'bucket-inventory', 'object-inventory'].includes(context?.stage) ? { context: {
+      ...(['database-connect', 'table-inventory', 'table-rows', 'action-ownership', 'database-close', 'bucket-inventory', 'object-inventory', 'inventory-serialization'].includes(context?.stage) ? { context: {
         stage: context.stage,
         table: /^[a-z][a-z0-9_]{0,62}$/.test(context.table ?? '') ? context.table : null,
         rows: count(context.rows), totalRows: count(context.totalRows), objects: count(context.objects),
+        ...(context.stage === 'inventory-serialization' ? {
+          bytes: count(context.bytes, 64 * 1024 * 1024), limitBytes: 2 * 1024 * 1024,
+        } : {}),
       } } : {}),
     }));
     process.exitCode = 1;

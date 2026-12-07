@@ -51,6 +51,9 @@ const { removeOwnedFixtureFolder } = await import(
 const { retained } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/retained-staging.mjs')).href
 );
+const { CI_RETAINED_MAX_TRAFFIC_SAMPLES } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/ci-retained-validation.mjs')).href
+);
 const { actor } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs')).href
 );
@@ -394,6 +397,19 @@ try {
     return handle;
   };
   const handle = await persistRecording('complete');
+  // Prove the whole lifecycle's maximum continuity volume, not just one run.
+  // Refuse accidental growth before allocating an unbounded storage fixture.
+  const volumeRuns = CI_RETAINED_MAX_TRAFFIC_SAMPLES;
+  assert.ok(Number.isSafeInteger(volumeRuns) && volumeRuns > 0 && volumeRuns <= 1000);
+  let nextVolumeRun = 1;
+  await Promise.all(
+    Array.from({ length: 8 }, async () => {
+      while (nextVolumeRun < volumeRuns) {
+        const index = nextVolumeRun++;
+        await persistRecording('volume-' + index);
+      }
+    }),
+  );
   const expendable = await persistRecording('retire-before-capture');
   await backend.deleteWorkflowRecording(expendable.id);
   const rejectedProject = structuredClone(project);
@@ -560,13 +576,15 @@ try {
     deletionStore.dispose();
   }
   assert.equal((await pool.query('SELECT count(*)::int n FROM web_app_action_runs')).rows[0].n, 1);
-  assert.equal((await pool.query('SELECT count(*)::int n FROM workflow_recordings')).rows[0].n, 1);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM workflow_recordings')).rows[0].n, volumeRuns);
   const retainedBytes = await (
     await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + recordingKey }))
   ).Body!.transformToByteArray();
   assert.deepEqual(retainedBytes, originalBytes);
   // This is the previously missing real boundary: history outlives its live owner.
   const after = await readState();
+  const inventoryBytes = Buffer.byteLength(JSON.stringify(after));
+  assert.ok(inventoryBytes <= 2 * 1024 * 1024, 'Maximum continuity volume must fit the existing inventory bound.');
   assert.equal(after.tables.web_app_action_runs[0].workflow_id, created.id);
   await state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: 'sha256:' + 'b'.repeat(64) });
   await state.change((value: Record<string, unknown>) =>
@@ -669,6 +687,8 @@ try {
       outcome: 'passed',
       actionId,
       recordingId: handle.id,
+      volumeRuns,
+      inventoryBytes,
       historyTables: Object.keys(after.tables).filter((table) => after.tables[table].length > 0),
     }),
   );

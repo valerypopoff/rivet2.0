@@ -16,10 +16,16 @@ import {
   installCiRetainedBaseline,
   kindApi,
   settleCiRetainedAcceptedWork,
+  startCiRetainedWorkflowTraffic,
 } from './ci-retained-lifecycle.mjs';
 import { assertCiKindConfig, assertCiKindOwner, installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
-import { ciRetainedBinding, assertCiRetainedValidation, CI_RETAINED_CONTRACT } from './lib/ci-retained-validation.mjs';
+import {
+  ciRetainedBinding,
+  assertCiRetainedValidation,
+  CI_RETAINED_CONTRACT,
+  CI_RETAINED_MAX_TRAFFIC_SAMPLES,
+} from './lib/ci-retained-validation.mjs';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
 import { ciProxyRetirement, ciCompletedUpdate, startCiHandoffProbe } from './lib/ci-handoff-probe.mjs';
 import {
@@ -30,6 +36,81 @@ import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { managedGateSignal } from './lib/managed-gate-command.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('compact continuity traffic stays within its data budget for the whole lifecycle', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const intervalMs = 2000,
+    lifecycleMs = 25 * 60000;
+  let calls = 0;
+  const traffic = startCiRetainedWorkflowTraffic(
+    {
+      async requestWorkflow() {
+        calls++;
+        return { outputs: {} };
+      },
+    },
+    'https://synthetic.invalid',
+  );
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  try {
+    await flush();
+    assert.equal(calls, 1);
+    t.mock.timers.tick(intervalMs - 1);
+    await flush();
+    assert.equal(calls, 1, 'A fast server must not create an unbounded recording stream.');
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(calls, 2);
+    for (let at = 2 * intervalMs; at <= lifecycleMs; at += intervalMs) {
+      t.mock.timers.tick(intervalMs);
+      await flush();
+    }
+    assert.equal(calls, 751, 'Traffic must keep running throughout the observation.');
+    assert.equal(calls, CI_RETAINED_MAX_TRAFFIC_SAMPLES, 'The storage fixture must cover the actual request budget.');
+    assert.equal(traffic.report.samples, calls);
+    assert.deepEqual(traffic.report.failures, []);
+  } finally {
+    const stopped = traffic.stop();
+    t.mock.timers.runAll();
+    await stopped;
+  }
+});
+
+test('inventory byte failures preserve only bounded counts in CI diagnostics', () => {
+  for (const bytes of [2326834, 'private-value']) {
+    const error = new Error(
+      JSON.stringify({
+        rivetStagingReaderError: 1,
+        reader: 'backend',
+        name: 'AssertionError',
+        site: { line: 184, column: 7 },
+        context: {
+          stage: 'inventory-serialization',
+          table: null,
+          rows: 0,
+          totalRows: 4299,
+          objects: 1361,
+          bytes,
+          limitBytes: 'untrusted-limit',
+          payload: 'private-payload',
+        },
+      }),
+    );
+    const diagnostic = ciRetainedDiagnostic(error, { items: [] }, { items: [] });
+    assert.deepEqual(diagnostic.error.metadataReader.context, {
+      stage: 'inventory-serialization',
+      table: null,
+      rows: 0,
+      totalRows: 4299,
+      objects: 1361,
+      bytes: typeof bytes === 'number' ? bytes : null,
+      limitBytes: 2 * 1024 * 1024,
+    });
+    assert.doesNotMatch(JSON.stringify(diagnostic), /private-|untrusted-limit/);
+  }
+});
 
 test('the Kind exec transport forwards its output bound and cancellation to the owned command', async () => {
   const signal = new AbortController().signal;

@@ -70,6 +70,7 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
             'database-close',
             'bucket-inventory',
             'object-inventory',
+            'inventory-serialization',
           ].includes(value.context?.stage)
             ? {
                 context: {
@@ -78,6 +79,17 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
                   ...Object.fromEntries(
                     ['rows', 'totalRows', 'objects'].map((key) => [key, count(value.context[key])]),
                   ),
+                  ...(value.context.stage === 'inventory-serialization'
+                    ? {
+                        bytes:
+                          Number.isSafeInteger(value.context.bytes) &&
+                          value.context.bytes >= 0 &&
+                          value.context.bytes <= 64 * 1024 * 1024
+                            ? value.context.bytes
+                            : null,
+                        limitBytes: 2 * 1024 * 1024,
+                      }
+                    : {}),
                 },
               }
             : {}),

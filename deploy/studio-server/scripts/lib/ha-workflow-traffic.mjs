@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 
 /** One non-retrying request stream. Stop settles the last request before callers
  * judge the report; closing observation must never hide a late failure. */
-export function startHaWorkflowTraffic(gate, baseUrl, phase = () => 'rollout', onFailure) {
+export function startHaWorkflowTraffic(gate, baseUrl, phase = () => 'rollout', onFailure, intervalMs = 25) {
   return startTraffic(
     phase,
     async (requestId) => {
@@ -15,7 +15,7 @@ export function startHaWorkflowTraffic(gate, baseUrl, phase = () => 'rollout', o
       });
       if (!result) throw Error('Empty execution');
     },
-    25,
+    intervalMs,
     onFailure,
   );
 }

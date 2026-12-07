@@ -110,6 +110,16 @@ changed revision, and then verifies ordinary fixture cleanup preserves both the
 setting and predecessor assets. This separates configuration stability from
 the ownership evidence needed to remove the test fixtures.
 
+The compact lifecycle samples the workflow every two seconds, with an immediate
+first request and continued observation until the caller stops it. Its unchanged
+25-minute outer deadline permits at most 751 such requests. This is an availability
+and continuity witness; the separate capacity tests retain their own load rules.
+Other HA callers keep their existing cadence and minimum-sample contracts. The
+managed provenance regression persists that full 751-run allowance, then checks
+history, deletion and three-owner reuse within the existing two-MiB inventory
+and 800,000-byte history limits. Inventory serialization failures now report the
+actual byte count and fixed limit without row contents.
+
 On December 7, recovery diagnostic
 [`47701810436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47701810436)
 passed for tooling `da6b008aa` and the frozen failed-main application candidate

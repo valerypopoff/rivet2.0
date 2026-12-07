@@ -32,7 +32,12 @@ import { startHaWorkflowTraffic, startHaWebAppTraffic } from './lib/ha-workflow-
 import { startCiHandoffProbe, ciProxyRetirement, ciCompletedUpdate } from './lib/ci-handoff-probe.mjs';
 import { matchesKubernetesTemplate } from './lib/kubernetes-template-match.mjs';
 import { restoreHaBaselineChart } from './lib/ha-baseline-chart.mjs';
-import { CI_RETAINED_FIXTURE, assertCiRetainedRuntime } from './lib/ci-retained-validation.mjs';
+import {
+  CI_RETAINED_FIXTURE,
+  CI_RETAINED_TIMEOUT_MS,
+  CI_RETAINED_TRAFFIC_INTERVAL_MS,
+  assertCiRetainedRuntime,
+} from './lib/ci-retained-validation.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
 import { finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
 import { captureStagingDataProvenance, stagingDataProvenanceOrigin } from './lib/staging-data-provenance.mjs';
@@ -477,6 +482,12 @@ export async function installCiRetainedBaseline(gate, manifest, predecessorChart
   return values;
 }
 
+export function startCiRetainedWorkflowTraffic(gate, base) {
+  // This is continuity sampling, not a throughput test. Bound its durable
+  // recording volume even on a fast runner and keep the stream open to the end.
+  return startHaWorkflowTraffic(gate, base, undefined, undefined, CI_RETAINED_TRAFFIC_INTERVAL_MS);
+}
+
 /** Shared accepted-work and guarded-upgrade phases. The full caller owns all
  * remaining acceptance; a diagnostic can stop at the execution boundary. */
 export function createCiRetainedUpgrade(gate, previous, candidate, { phase = () => {}, wait: until = wait } = {}) {
@@ -528,7 +539,7 @@ export function createCiRetainedUpgrade(gate, previous, candidate, { phase = () 
       const resumeBrowser = createCiBrowserResume(gate, probes.browser, before, target, until, proxyChanged);
       phase('prepare-held-caller');
       probes.handoff = await startCiHandoffProbe(gate, template, until);
-      probes.traffic = startHaWorkflowTraffic(gate, base);
+      probes.traffic = startCiRetainedWorkflowTraffic(gate, base);
       probes.web = startHaWebAppTraffic(gate, base);
       let handoffProof;
       const proxyRetirement = proxyChanged
@@ -746,7 +757,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const cancellation = new AbortController();
   process.once('SIGINT', () => cancellation.abort(Error('Portable actor cancelled')));
   process.once('SIGTERM', () => cancellation.abort(Error('Portable actor cancelled')));
-  await withManagedGateSignal(AbortSignal.any([cancellation.signal, AbortSignal.timeout(25 * 60000)]), () =>
+  await withManagedGateSignal(AbortSignal.any([cancellation.signal, AbortSignal.timeout(CI_RETAINED_TIMEOUT_MS)]), () =>
     runCiRetainedLifecycle(inputs),
   );
 }
