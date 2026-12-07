@@ -28,12 +28,15 @@ export async function runManagedGateCommand(program, args, options = {}) {
     settleTree = false,
     retainOnFailure = false,
     maxOutputBytes,
+    onOutput,
   } = options;
   if (
     maxOutputBytes !== undefined &&
     (!capture || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 32 * 1024 * 1024)
   )
     throw new RangeError('Native command output bound is invalid.');
+  if (onOutput !== undefined && (typeof onOutput !== 'function' || !capture || maxOutputBytes === undefined))
+    throw new TypeError('An output observer requires bounded capture.');
   const ownTree = settleTree || maxOutputBytes !== undefined;
   const phaseSignal = scope.getStore();
   const signal =
@@ -69,7 +72,8 @@ export async function runManagedGateCommand(program, args, options = {}) {
       childError,
       timer,
       bytes = 0,
-      outputExceeded = false;
+      outputExceeded = false,
+      outputObserverFailed = false;
     child.stdin?.on('error', () => {}); // EPIPE is explained by the child's closure.
     child.stdin?.end(input); // Captured commands always receive input or EOF.
     let closed;
@@ -106,6 +110,17 @@ export async function runManagedGateCommand(program, args, options = {}) {
       }
       if (stream === 'stdout') stdout += String(chunk);
       else stderr += String(chunk);
+      // Synchronous observers see only accepted, bounded bytes. A failed log
+      // sink cancels this command while retaining the original phase signal.
+      if (!outputObserverFailed && onOutput) {
+        try {
+          onOutput(chunk, stream);
+        } catch (error) {
+          outputObserverFailed = true;
+          childError ??= error instanceof Error ? error : new Error(String(error));
+          abort();
+        }
+      }
     };
     child.stdout?.on('data', (chunk) => captureChunk(chunk, 'stdout'));
     child.stderr?.on('data', (chunk) => captureChunk(chunk, 'stderr'));

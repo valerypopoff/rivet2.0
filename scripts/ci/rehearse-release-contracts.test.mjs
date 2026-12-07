@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   assertPrePushSelection,
+  readPrePushSelection,
   assertManagedDataReport,
   assertProcessReport,
   assertWorkerTests,
@@ -11,8 +15,9 @@ import {
   cleanupTransitionFixtures,
   transitionOwnerLabel,
   transitionLimits,
+  runProcessPhase,
 } from './rehearse-release-contracts.mjs';
-import { makeDeadline } from './rehearse-source-contracts.mjs';
+import { makeDeadline, clientEnvironment } from './rehearse-source-contracts.mjs';
 
 const sha = 'a'.repeat(40),
   base = 'b'.repeat(40),
@@ -53,6 +58,40 @@ test('pre-push requires an explicit source range and a browser selection for UI 
   }
   assert.throws(() => assertPrePushSelection({ sha, changed: [] }), /base commit/);
   assert.equal(transitionLimits.total, 1200000);
+});
+
+test('moving a UI file out of its package still requires browser verification', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-transition-range-'));
+  const git = (args) =>
+    execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
+      cwd: root,
+      env: clientEnvironment(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  try {
+    git(['init', '--template=', '-q']);
+    const original = 'packages/studio-server-web/renamed.ts',
+      moved = 'tools/renamed.ts';
+    fs.mkdirSync(path.dirname(path.join(root, original)), { recursive: true });
+    fs.mkdirSync(path.join(root, 'tools'));
+    fs.writeFileSync(path.join(root, original), 'export const fixture = true;\n');
+    git(['add', '.']);
+    const commit = () =>
+      git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', 'commit', '-qm', 'fixture']);
+    commit();
+    const base = git(['rev-parse', 'HEAD']).trim();
+    git(['mv', original, moved]);
+    commit();
+    const sha = git(['rev-parse', 'HEAD']).trim();
+    await assert.rejects(readPrePushSelection({ git, base, sha }), /browser-shard/);
+    const selected = await readPrePushSelection({ git, base, sha, browserShard: '5/6' });
+    assert.deepEqual(selected.changed, [original, moved]);
+    assert.deepEqual(selected.ui, [original]);
+  } finally {
+    assert.equal(path.dirname(fs.realpathSync(root)), fs.realpathSync(os.tmpdir()));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('managed result requires the executed maximum-volume three-owner lifecycle', () => {
@@ -170,6 +209,92 @@ test('fixture cleanup verifies labels and image identity before removing only ow
     assert.equal(cleaned.confirmed, fault === undefined);
     if (['image', 'owner'].includes(fault)) assert.deepEqual(mutations, []);
     if (fault === 'network') assert.deepEqual(mutations, ['container']);
+  }
+});
+
+test('a malformed process report preserves the failed process and still closes owned fixtures', async () => {
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-process-evidence-'));
+  const image = 'sha256:' + 'f'.repeat(64),
+    network = 'e'.repeat(64);
+  const resources = new Map();
+  let networkOwner,
+    next = 0;
+  const response = (stdout = '', exitCode = 0) => ({ stdout, stderr: '', exitCode });
+  const labels = (args) =>
+    Object.fromEntries(args.flatMap((arg, index) => (arg === '--label' ? [args[index + 1].split('=')] : [])));
+  const docker = async (args) => {
+    if (args[0] === 'image') return response(JSON.stringify([{ Id: image, Os: 'linux', Architecture: 'amd64' }]));
+    if (args[0] === 'network') {
+      if (args[1] === 'create') {
+        networkOwner = labels(args)[transitionOwnerLabel];
+        return response(network);
+      }
+      if (args[1] === 'ls') return response(networkOwner ? network : '');
+      if (args[1] === 'inspect')
+        return response(
+          JSON.stringify([
+            { Id: network, Driver: 'bridge', Labels: { [transitionOwnerLabel]: networkOwner }, Containers: {} },
+          ]),
+        );
+      if (args[1] === 'rm') {
+        networkOwner = undefined;
+        return response();
+      }
+    }
+    if (args[0] === 'create') {
+      const id = String(++next).repeat(64);
+      resources.set(id, {
+        Id: id,
+        Image: image,
+        Config: { Labels: labels(args) },
+        State: { Status: 'exited', ExitCode: 1 },
+      });
+      return response(id);
+    }
+    if (args[0] === 'start') {
+      if (args.includes('--attach')) {
+        fs.writeFileSync(path.join(output, 'process-artifacts/result.json'), '{');
+        return response('original process failure', 1);
+      }
+      return response();
+    }
+    if (args[0] === 'ps') {
+      const [key, value] = args
+        .find((arg) => arg.startsWith('label='))
+        .slice(6)
+        .split('=');
+      return response(
+        [...resources.values()]
+          .filter((item) => item.Config.Labels[key] === value)
+          .map((item) => item.Id)
+          .join('\n'),
+      );
+    }
+    if (args[0] === 'inspect') return response(JSON.stringify([resources.get(args[1])]));
+    if (args[0] === 'rm') {
+      resources.delete(args.at(-1));
+      return response();
+    }
+    throw new Error(`Unexpected fixture command ${args[0]} ${args[1]}`);
+  };
+  try {
+    const result = await runProcessPhase({
+      docker,
+      output,
+      image,
+      snapshot: path.join(output, 'snapshot.git'),
+      source: { sha, tree: base },
+      getCleanupDeadline: () => makeDeadline(10000),
+    });
+    assert.equal(result.outcome, 'failed');
+    assert.match(result.failure, /Source job container exited 1/);
+    assert.ok(result.resultError);
+    assert.equal(result.cleanup.confirmed, true);
+    assert.equal(resources.size, 0);
+    assert.equal(networkOwner, undefined);
+  } finally {
+    assert.equal(path.dirname(fs.realpathSync(output)), fs.realpathSync(os.tmpdir()));
+    fs.rmSync(output, { recursive: true, force: true });
   }
 });
 

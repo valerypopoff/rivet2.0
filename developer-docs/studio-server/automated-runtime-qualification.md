@@ -4,6 +4,10 @@ Release-sensitive changes use the [clean local pre-push profile](clean-local-sou
 before delivery. It includes real retained-data and Linux process transitions;
 source/native checks alone do not cover those boundaries. UI-affecting changes
 also require an explicitly selected browser shard.
+The local gate checks both sides of a rename, every selected browser file's
+actual passing results, and bounded regular-file evidence. Partial command
+logs survive cancellation; a diagnostic failure cannot replace an already
+observed process failure.
 
 Retained hosted upgrade/autoscaling phases reserve at most 300 periodic workflow
 executions each (600 across the two non-overlapping phases). Their first 100

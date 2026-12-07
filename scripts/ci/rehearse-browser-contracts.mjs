@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
-import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
+import { runLocalCommand } from './local-command.mjs';
 import {
   assertManagedDataReport,
   cleanupTransitionFixtures,
@@ -18,6 +18,7 @@ import {
   executePhases,
   makeDeadline,
   ownershipLabel,
+  readJsonArtifact,
 } from './rehearse-source-contracts.mjs';
 
 export const browserLimits = Object.freeze({
@@ -59,7 +60,14 @@ export function assertBrowserRecipe(contents) {
   return { image: image[1], version: image[2] };
 }
 
-export function assertBrowserReport(report) {
+export function assertBrowserReport(report, selectedFiles) {
+  assert.ok(Array.isArray(selectedFiles) && selectedFiles.length > 0, 'Missing selected test files');
+  const fileName = (file) => {
+    assert.ok(typeof file === 'string' && file.length > 0, 'Invalid selected test files');
+    return path.posix.basename(file.replaceAll('\\', '/'));
+  };
+  const expected = selectedFiles.map(fileName).sort();
+  assert.equal(new Set(expected).size, expected.length, 'Duplicate selected test files');
   assert.ok(
     report && Number.isSafeInteger(report.stats?.expected) && report.stats.expected > 0,
     'No passing browser tests were reported',
@@ -68,6 +76,27 @@ export function assertBrowserReport(report) {
   assert.equal(report.stats.flaky, 0, 'Browser retries are not a clean local result');
   assert.equal(report.stats.skipped, 0, 'This local browser shard skipped tests; its coverage is incomplete');
   assert.ok(Array.isArray(report.errors) && report.errors.length === 0, 'Browser infrastructure errors were reported');
+  const actual = new Set();
+  let executed = 0;
+  const visit = (suites) => {
+    for (const suite of suites ?? []) {
+      for (const spec of suite.specs ?? []) {
+        for (const test of spec.tests ?? []) {
+          assert.equal(test.status, 'expected', 'Browser test did not pass');
+          assert.equal(test.results?.length, 1, 'Browser test was retried or has no result');
+          assert.equal(test.results[0].status, 'passed', 'Browser test did not pass');
+          assert.equal(test.results[0].retry, 0, 'Browser test was retried');
+          assert.equal(test.results[0].errors?.length, 0, 'Browser test reported errors');
+          actual.add(fileName(spec.file ?? suite.file));
+          executed++;
+        }
+      }
+      visit(suite.suites);
+    }
+  };
+  visit(report.suites);
+  assert.deepEqual([...actual].sort(), expected, 'Browser report does not cover the selected test files');
+  assert.equal(executed, report.stats.expected, 'Browser report count does not match executed tests');
   return { passed: report.stats.expected, skipped: report.stats.skipped, durationMs: report.stats.duration };
 }
 
@@ -134,14 +163,14 @@ export async function runBrowserPhase({
     env.RIVET_LOCAL_TRANSITION_OWNER = state.managedOwner;
   }
   const command = async (program, args, time, { log, allowFailure = false } = {}) => {
-    const result = await runManagedGateCommand(program, args, {
+    const result = await runLocalCommand(program, args, {
       cwd: work,
       env,
+      log: log && path.join(artifacts, log),
       signal: time.signal(),
       maxOutputBytes: 16 * 1024 * 1024,
       allowFailure: true,
     });
-    if (log) fs.writeFileSync(path.join(artifacts, log), result.stdout + result.stderr);
     if (!allowFailure && result.exitCode !== 0)
       throw new Error(`${program} ${args.join(' ')} exited ${result.exitCode}${log ? `; see ${log}` : ''}`);
     return result;
@@ -323,8 +352,7 @@ export async function runBrowserPhase({
                     'tests.log',
                   );
                   const file = path.join(artifacts, 'report.json');
-                  assert.ok(fs.statSync(file).size < 16 * 1024 * 1024, 'Browser report is too large');
-                  state.tests = assertBrowserReport(JSON.parse(fs.readFileSync(file, 'utf8')));
+                  state.tests = assertBrowserReport(readJsonArtifact(file, 16 * 1024 * 1024), state.selection.specs);
                 },
               },
             ]),

@@ -149,6 +149,13 @@ function saveJson(file, value) {
   fs.renameSync(`${file}.tmp`, file);
 }
 
+export function readJsonArtifact(file, maximumBytes = 128 * 1024) {
+  assert.ok(Number.isSafeInteger(maximumBytes) && maximumBytes > 0);
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size < maximumBytes, 'Invalid local JSON artifact');
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
 export async function executePhases(phases, { state, deadline, save = () => {} }) {
   for (const { name, cap, run } of phases) {
     const phase = { name, status: 'running', startedAt: new Date().toISOString() };
@@ -513,6 +520,7 @@ const toolFiles = [
   'scripts/ci/rehearse-source-contracts.mjs',
   'scripts/ci/rehearse-browser-contracts.mjs',
   'scripts/ci/rehearse-release-contracts.mjs',
+  'scripts/ci/local-command.mjs',
   'scripts/ci/local-source/Dockerfile',
   'deploy/studio-server/scripts/lib/managed-gate-command.mjs',
   'deploy/studio-server/scripts/lib/owned-command-tree.mjs',
@@ -657,12 +665,13 @@ export async function runLocal({
             );
             state.source.tree = await git(['rev-parse', `${sha}^{tree}`], time);
             if (prePush) {
-              await git(['merge-base', '--is-ancestor', base, sha], time);
-              const changed = (await git(['diff', '--name-only', '-z', base, sha], time, undefined, true))
-                .split('\0')
-                .filter(Boolean);
-              const { assertPrePushSelection } = await import('./rehearse-release-contracts.mjs');
-              state.prePush = assertPrePushSelection({ base, sha, changed, browserShard });
+              const { readPrePushSelection } = await import('./rehearse-release-contracts.mjs');
+              state.prePush = await readPrePushSelection({
+                git: (args) => git(args, time, undefined, true),
+                base,
+                sha,
+                browserShard,
+              });
             }
             const contents = {};
             for (const file of Object.keys(supportedContracts))
@@ -751,12 +760,7 @@ export async function runLocal({
     const resultFile = path.join(resultDir, 'result.json');
     if (fs.existsSync(resultFile)) {
       try {
-        const resultStat = fs.lstatSync(resultFile);
-        assert.ok(
-          resultStat.isFile() && !resultStat.isSymbolicLink() && resultStat.size < 128 * 1024,
-          'Invalid job result',
-        );
-        state.job = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+        state.job = readJsonArtifact(resultFile);
       } catch (error) {
         state.resultError = String(error.message ?? error);
       }

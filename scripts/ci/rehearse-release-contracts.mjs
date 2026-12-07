@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
+import { runLocalCommand } from './local-command.mjs';
 import {
   assertResources,
   checkoutSource,
   containerArguments,
   executePhases,
   makeDeadline,
+  readJsonArtifact,
   runContainer,
 } from './rehearse-source-contracts.mjs';
 
@@ -74,6 +75,12 @@ export function assertPrePushSelection({ base, sha, changed, browserShard }) {
     ui,
     required: ['source', 'native', 'managed-data', 'linux-worker', ...(browserShard ? ['browser'] : [])],
   };
+}
+
+export async function readPrePushSelection({ git, base, sha, browserShard }) {
+  await git(['merge-base', '--is-ancestor', base, sha]);
+  const changed = (await git(['diff', '--no-renames', '--name-only', '-z', base, sha])).split('\0').filter(Boolean);
+  return assertPrePushSelection({ base, sha, changed, browserShard });
 }
 
 export function assertManagedDataReport(log) {
@@ -343,15 +350,18 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
             });
             const file = path.join(directory, 'result.json');
             if (fs.existsSync(file)) {
-              assert.ok(fs.statSync(file).size < 128 * 1024);
-              state.result = JSON.parse(fs.readFileSync(file, 'utf8'));
+              try {
+                state.result = readJsonArtifact(file);
+              } catch (error) {
+                state.resultError = String(error.message ?? error);
+              }
             }
             assert.equal(
               state.container.outcome,
               'passed',
               state.result?.failure ?? state.container.failure ?? state.container.cleanup?.error,
             );
-            assert.ok(state.result, 'Missing Linux process result');
+            assert.ok(state.result, state.resultError ?? 'Missing Linux process result');
             assert.equal(state.result.outcome, 'passed');
             assert.deepEqual(state.result.source, source);
             assert.deepEqual(
@@ -416,14 +426,14 @@ export async function runProcessInside() {
     Math.floor(Math.min(Number(process.env.JOB_REMAINING_MS), Number(process.env.JOB_EXPIRES_AT) - Date.now())),
   );
   const command = async (program, args, time, log) => {
-    const r = await runManagedGateCommand(program, args, {
+    const r = await runLocalCommand(program, args, {
       cwd: work,
       env,
+      log: log && path.join('/result', log),
       signal: time.signal(),
       maxOutputBytes: 16 * 1024 * 1024,
       allowFailure: true,
     });
-    if (log) fs.writeFileSync('/result/' + log, r.stdout + r.stderr);
     assert.equal(r.exitCode, 0, `${program} ${args.join(' ')} failed; see ${log ?? 'job.log'}`);
     return r.stdout;
   };
@@ -491,7 +501,7 @@ export async function runProcessInside() {
           name: 'fixture-admission',
           cap: 60_000,
           run: async (time) => {
-            const result = await runManagedGateCommand(
+            const result = await runLocalCommand(
               process.execPath,
               [
                 '.yarn/releases/yarn-4.17.1.cjs',
@@ -503,12 +513,12 @@ export async function runProcessInside() {
               {
                 cwd: work,
                 env: { ...env, RIVET_LOCAL_TRANSITION_OWNER: crypto.randomUUID() },
+                log: '/result/fixture-admission.log',
                 signal: time.signal(),
                 maxOutputBytes: 1024 * 1024,
                 allowFailure: true,
               },
             );
-            fs.writeFileSync('/result/fixture-admission.log', result.stdout + result.stderr);
             assert.notEqual(result.exitCode, 0);
             assert.match(result.stderr, /Local pilot fixture belongs to another owner/);
           },
@@ -522,7 +532,7 @@ export async function runProcessInside() {
               time,
               'pilot.log',
             );
-            state.pilot = assertProcessReport(JSON.parse(fs.readFileSync('/result/pilot.json', 'utf8')));
+            state.pilot = assertProcessReport(readJsonArtifact('/result/pilot.json'));
           },
         },
         {

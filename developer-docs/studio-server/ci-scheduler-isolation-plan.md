@@ -126,6 +126,15 @@ These steps are implementation work, not permission to reuse a failed build or
 to start staging. Phase 4's authoritative main evidence and phases 5–6 remain
 separate gates.
 
+The code review additionally closed four local-gate gaps: Git rename detection
+must include a removed UI path; browser acceptance must match every selected
+file and its actual passing tests; command logs must survive cancellation and
+output-limit errors; and result readers must reject non-regular or oversized
+files without masking an existing process failure. The command log sink and
+artifact reader are shared by the existing runners instead of separate host
+and Linux implementations. Focused regressions cover the rejected cases;
+the final committed source still requires the complete combined gate.
+
 ### Outcome and scope
 
 Make local checks predict the corresponding GitHub checks from the same

@@ -54,17 +54,58 @@ test('the local browser adapter refuses unsupported CI recipes and retains the p
 });
 
 test('a browser report cannot credit errors, skips, retries or an empty selection', () => {
-  const report = { stats: { expected: 122, unexpected: 0, flaky: 0, skipped: 0, duration: 1000 }, errors: [] };
-  assert.deepEqual(assertBrowserReport(report), { passed: 122, skipped: 0, durationMs: 1000 });
+  const selected = ['fixture.spec.ts'];
+  const report = {
+    stats: { expected: 1, unexpected: 0, flaky: 0, skipped: 0, duration: 1000 },
+    errors: [],
+    suites: [
+      {
+        file: selected[0],
+        specs: [{ tests: [{ status: 'expected', results: [{ status: 'passed', retry: 0, errors: [] }] }] }],
+      },
+    ],
+  };
+  assert.deepEqual(assertBrowserReport(report, selected), { passed: 1, skipped: 0, durationMs: 1000 });
   for (const change of [{ expected: 0 }, { unexpected: 1 }, { flaky: 1 }, { skipped: 1 }])
-    assert.throws(() => assertBrowserReport({ ...report, stats: { ...report.stats, ...change } }));
+    assert.throws(() => assertBrowserReport({ ...report, stats: { ...report.stats, ...change } }, selected));
   assert.throws(
-    () => assertBrowserReport({ ...report, errors: [{ message: 'Server did not start' }] }),
+    () => assertBrowserReport({ ...report, errors: [{ message: 'Server did not start' }] }, selected),
     /infrastructure/,
   );
   assert.equal(browserLimits.install, 180000);
   assert.equal(browserLimits.prepare, 240000);
   assert.equal(browserLimits.tests, 720000);
+});
+
+test('a browser report must cover every selected file with executed tests', () => {
+  const selected = ['first.spec.ts', 'second.spec.ts'];
+  const report = {
+    stats: { expected: 2, unexpected: 0, flaky: 0, skipped: 0, duration: 1000 },
+    errors: [],
+    suites: selected.map((file) => ({
+      file,
+      specs: [{ file, tests: [{ status: 'expected', results: [{ status: 'passed', retry: 0, errors: [] }] }] }],
+    })),
+  };
+  assert.equal(assertBrowserReport(report, selected).passed, 2);
+  for (const suites of [
+    report.suites.slice(0, 1),
+    [],
+    [report.suites[0], { file: selected[1], specs: [] }],
+    [
+      ...report.suites,
+      { ...report.suites[0], file: 'other.spec.ts', specs: [{ ...report.suites[0].specs[0], file: 'other.spec.ts' }] },
+    ],
+  ])
+    assert.throws(() => assertBrowserReport({ ...report, suites }, selected), /selected.*files/);
+  for (const result of [
+    { status: 'failed', retry: 0, errors: [] },
+    { status: 'passed', retry: 1, errors: [] },
+  ]) {
+    const bad = structuredClone(report);
+    bad.suites[0].specs[0].tests[0].results = [result];
+    assert.throws(() => assertBrowserReport(bad, selected), /did not pass|retried/);
+  }
 });
 
 test('the browser host checks out the selected commit with real Git metadata and no dirty source', async () => {

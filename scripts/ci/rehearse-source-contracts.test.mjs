@@ -20,6 +20,7 @@ import {
   makeDeadline,
   ownershipLabel,
   resourceFacts,
+  readJsonArtifact,
   runContainer,
   sparsePatterns,
   supportedContracts,
@@ -34,6 +35,27 @@ const sha = 'a'.repeat(40),
 const runId = '12345678-1234-1234-1234-123456789abc';
 const success = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
 const fixture = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-local-source-'));
+
+test('local result readers reject oversized, malformed and non-regular artifacts', () => {
+  const directory = fixture();
+  const file = path.join(directory, 'result.json');
+  try {
+    fs.writeFileSync(file, '{"ok":true}');
+    assert.deepEqual(readJsonArtifact(file), { ok: true });
+    assert.throws(() => readJsonArtifact(file, 5), /Invalid local JSON artifact/);
+    assert.throws(() => readJsonArtifact(directory), /Invalid local JSON artifact/);
+    fs.writeFileSync(file, '{');
+    assert.throws(() => readJsonArtifact(file), SyntaxError);
+    if (process.platform !== 'win32') {
+      const link = path.join(directory, 'linked.json');
+      fs.symlinkSync(file, link);
+      assert.throws(() => readJsonArtifact(link), /Invalid local JSON artifact/);
+    }
+  } finally {
+    assert.equal(path.dirname(fs.realpathSync(directory)), fs.realpathSync(os.tmpdir()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('plain Node import and help do not start Docker or depend on PnP/builds', () => {
   const entry = path.join(root, 'scripts/ci/rehearse-source-contracts.mjs');

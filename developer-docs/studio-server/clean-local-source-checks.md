@@ -24,7 +24,9 @@ paths, declared stages, results and cleanup evidence.
 
 If the range changes UI/runtime dependencies or the browser runner, also pass
 an explicit applicable `--browser-shard 1/6` through `6/6`. The command rejects
-an omitted browser selection for those paths. Select all affected journeys in
+an omitted browser selection for those paths. Range inspection treats renames
+as removal plus addition, so moving a UI file outside its package cannot hide
+the UI change. Select all affected journeys in
 review; a single shard does not establish coverage of every UI change. Run the
 additional affected shards with the existing browser option when necessary.
 The base must be a full, available ancestor commit; no fetch, push or deployment
@@ -100,7 +102,9 @@ source container's ID. Browser container logs are capped at 8 MiB.
 `browser-result.json` records phase timings, host and image identity, selected
 specs and the result. `browser-artifacts/` retains logs, the Playwright JSON
 report and failure traces. Empty selections, errors, retries and skipped tests
-do not pass this local browser gate. The cold image download and clean build
+do not pass this local browser gate. The report must contain executed passing
+tests from every selected file, with no extra files or contradictory summary
+counts; a green summary for a partial shard is insufficient. The cold image download and clean build
 cost are separate from browser test time; compare equivalent shards before
 claiming a speedup.
 
@@ -145,6 +149,11 @@ contains the in-container phases and actual tool/resource observations.
 `preparation.log` and `job.log` hold bounded command output when available.
 Command output above the bound fails the run; missing evidence never counts
 as success. A preparation timeout may leave only the recorded phase error.
+Host and Linux process-stage command logs are written as bounded output
+arrives, so cancellation and output-limit failures retain the preceding
+diagnostics. Log-sink failure stops the owned command; it does not hide a
+pre-existing cancellation. All parsed result artifacts must be bounded regular
+files. An invalid process result remains secondary to an existing process failure.
 
 Exit zero requires all phases, the observed container exit and cleanup to
 succeed. A passed source phase alone is insufficient. The summary explicitly
@@ -180,7 +189,7 @@ compatibility boundary, not an instruction to blindly update a hash.
 Fast tests are included in the existing source suite:
 
 ```powershell
-node --test scripts/ci/rehearse-source-contracts.test.mjs scripts/ci/rehearse-browser-contracts.test.mjs
+node --test scripts/ci/rehearse-source-contracts.test.mjs scripts/ci/rehearse-browser-contracts.test.mjs scripts/ci/rehearse-release-contracts.test.mjs scripts/ci/local-command.test.mjs
 ```
 
 The real Docker fixture is opt-in so the source suite never starts nested
