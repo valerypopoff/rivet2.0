@@ -48,6 +48,8 @@ export async function readDeploymentPolicy(file, root, identity) {
     throw Error('Unknown deployment preparation contract.');
   if (policy.longProbeCutoff !== undefined && !['after-rollout', 'after-routing'].includes(policy.longProbeCutoff))
     throw Error('Unknown long-probe admission cutoff contract.');
+  if (policy.observerLifecycle !== undefined && policy.observerLifecycle !== 'durable-v1')
+    throw Error('Unknown deployment observer lifecycle contract.');
   for (const name of ['backup', 'acceptance']) {
     const entry = policy[name];
     if (
@@ -119,6 +121,8 @@ export async function runDeploymentStage(
       'abort-preparation',
       'long-probe-cutoff',
       'online-overlap',
+      'observer-ready',
+      'settle-observer',
     ].includes(stage) ||
     context.namespaceUid !== approval.policy.namespaceUid ||
     context.release !== approval.policy.release ||
@@ -237,15 +241,19 @@ export async function runDeploymentStage(
       throw Error('Recording codec preflight evidence is empty.');
   } else {
     const checks =
-      stage === 'long-probe-cutoff'
-        ? ['longProbeAdmissionClosed']
-        : stage === 'abort-preparation'
-          ? ['observerStopped', 'acceptedWorkSettled', 'fixtureCleaned']
-          : stage === 'backend'
-            ? ['developerApi', 'editorSession', ...(context.adoptionStage === 'online' ? ['projectSave'] : [])]
-            : stage === 'online-overlap'
-              ? ['workflow', 'webApp', 'developerApi', 'editorSession']
-              : ['workflow', 'webApp', 'remoteDebugger'];
+      stage === 'observer-ready'
+        ? ['observerActive', 'durableEvidence']
+        : stage === 'settle-observer'
+          ? ['observerStopped', 'acceptedWorkSettled', 'evidencePersisted']
+          : stage === 'long-probe-cutoff'
+            ? ['longProbeAdmissionClosed']
+            : stage === 'abort-preparation'
+              ? ['observerStopped', 'acceptedWorkSettled', 'fixtureCleaned']
+              : stage === 'backend'
+                ? ['developerApi', 'editorSession', ...(context.adoptionStage === 'online' ? ['projectSave'] : [])]
+                : stage === 'online-overlap'
+                  ? ['workflow', 'webApp', 'developerApi', 'editorSession']
+                  : ['workflow', 'webApp', 'remoteDebugger'];
     if (
       (stage === 'backend' || (stage === 'online-overlap' && context.backendCandidate)) &&
       (!context.backendCandidate?.uid ||
@@ -256,11 +264,15 @@ export async function runDeploymentStage(
       throw Error('Developer acceptance belongs to another backend incarnation.');
     if (
       receipt.kind !==
-        (stage === 'long-probe-cutoff'
-          ? 'rivet-deployment-observer-cutoff'
-          : stage === 'abort-preparation'
-            ? 'rivet-deployment-preparation-abort'
-            : 'rivet-deployment-acceptance') ||
+        (stage === 'observer-ready'
+          ? 'rivet-deployment-observer-ready'
+          : stage === 'settle-observer'
+            ? 'rivet-deployment-observer-settlement'
+            : stage === 'long-probe-cutoff'
+              ? 'rivet-deployment-observer-cutoff'
+              : stage === 'abort-preparation'
+                ? 'rivet-deployment-preparation-abort'
+                : 'rivet-deployment-acceptance') ||
       receipt.passed !== true ||
       !checks.every(
         (name) =>
@@ -328,6 +340,31 @@ export async function executeDeploymentWorkflow({
   const earlyCutoff =
     context && !maintenance && ['after-rollout', 'after-routing'].includes(approval?.policy?.longProbeCutoff);
   let cutoff;
+  const durableObserver = context && !maintenance && approval?.policy?.observerLifecycle === 'durable-v1';
+  let ownsObserver = Boolean(durableObserver && context.recovering),
+    observerSettlement;
+  const verifyObserverReady = async () => {
+    if (durableObserver && !verificationOnly)
+      report.stages.push(
+        await stage(approval, 'observer-ready', context, { artifactsDir, timeoutMs: Math.min(timeoutMs, 30_000) }),
+      );
+  };
+  const settleObserverFailure = async (cause) => {
+    if (!ownsObserver) return cause;
+    observerSettlement ??= Promise.resolve().then(async () => {
+      // This stops probe admission, joins requests and saves evidence. It never
+      // deletes the fixture, rolls back workloads or qualifies this failed run.
+      report.stages.push(await stage(approval, 'settle-observer', context, { artifactsDir, timeoutMs }));
+      report.observerSettlement = 'confirmed';
+    });
+    try {
+      await observerSettlement;
+    } catch (error) {
+      report.observerSettlement = 'unconfirmed';
+      return preserveDeploymentFailure(cause, error, 'Deployment failed and observer settlement is unconfirmed.');
+    }
+    return cause;
+  };
   const closeLongProbes = () =>
     (cutoff ??= Promise.resolve().then(async () => {
       const receipt = await stage(approval, 'long-probe-cutoff', context, { artifactsDir, timeoutMs });
@@ -342,6 +379,7 @@ export async function executeDeploymentWorkflow({
     await artifact('deployment-result.json', JSON.stringify(report, null, 2));
   };
   const saveFailure = async (state, cause) => {
+    cause = await settleObserverFailure(cause);
     try {
       await save(state);
     } catch (writeError) {
@@ -367,6 +405,7 @@ export async function executeDeploymentWorkflow({
   const abortOnlinePreparation = async (failures) => {
     try {
       report.stages.push(await stage(approval, 'abort-preparation', context, { artifactsDir, timeoutMs }));
+      ownsObserver = false;
     } catch (error) {
       failures.push(error);
     }
@@ -392,11 +431,13 @@ export async function executeDeploymentWorkflow({
           ),
         );
         for (const result of results) if (result.status === 'fulfilled') report.stages.push(result.value);
+        if (results[0].status === 'fulfilled') ownsObserver = Boolean(durableObserver);
         const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
         if (failures.length) await abortOnlinePreparation(failures);
         [before, backup] = results.map((result) => result.value);
       } else if (!context.recovering) {
         before = await stage(approval, 'before', context, { artifactsDir, timeoutMs });
+        ownsObserver = Boolean(durableObserver);
         sequentialObserverReady = Boolean(earlyCutoff);
         report.stages.push(before);
       }
@@ -419,15 +460,17 @@ export async function executeDeploymentWorkflow({
       if (parallelPreparation) await abortOnlinePreparation([error]);
       throw error;
     }
+    await verifyObserverReady();
     const applied = await run(safety, {
+      verifyObserverReady,
       afterRoutingReady:
         earlyCutoff && approval.policy.longProbeCutoff === 'after-routing' ? closeLongProbes : undefined,
     });
     report.outcome.infrastructure = verificationOnly ? 'existing-verified' : 'applied';
     if (applied?.phase === 'complete') report.operation = { token: applied.token, phase: applied.phase };
   } catch (error) {
-    // Only an acknowledged before stage grants cleanup authority. Never stop an
-    // observer once workload mutation may have started, or replay a partial seed.
+    // Only an acknowledged before stage grants fixture cleanup authority. Never
+    // delete it once workload mutation may have started, or replay a partial seed.
     if (sequentialObserverReady && report.outcome.infrastructure === 'not-started') {
       try {
         await abortOnlinePreparation([error]);
@@ -488,6 +531,7 @@ export async function executeDeploymentWorkflow({
   if (context) {
     try {
       report.stages.push(await stage(approval, 'after', context, { artifactsDir, timeoutMs }));
+      ownsObserver = false;
       report.outcome.application = 'passed';
     } catch (cause) {
       report.outcome.application = 'failed';

@@ -43,28 +43,37 @@ export function privateCloudEvidence({
   token = deploymentGoogleToken,
   fetchImpl = fetch,
   origin = 'https://storage.googleapis.com',
+  requestTimeoutMs = 300000,
 }) {
+  assert.ok(Number.isSafeInteger(requestTimeoutMs) && requestTimeoutMs > 0 && requestTimeoutMs <= 300000);
   assert.match(bucket, /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/);
   assert.match(prefix, /^[a-zA-Z0-9][a-zA-Z0-9/_-]*$/);
   const nameOf = (name) => {
     assert.ok(name && !name.includes('..') && !name.startsWith('/') && !name.includes('\\'));
     return `${prefix}/${name}`;
   };
-  const request = (url, options) =>
-    fetchImpl(url, {
+  const request = (url, options) => {
+    const signal = options.signal ?? AbortSignal.timeout(requestTimeoutMs);
+    signal.throwIfAborted();
+    const accessToken = token(requestTimeoutMs);
+    signal.throwIfAborted();
+    return fetchImpl(url, {
       ...options,
       redirect: 'error',
-      signal: AbortSignal.timeout(300000),
-      headers: { ...options.headers, authorization: `Bearer ${token()}` },
+      signal,
+      headers: { ...options.headers, authorization: `Bearer ${accessToken}` },
     });
+  };
   const objectUrl = (name) => `${origin}/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(name)}`;
   const saved = new Set();
   async function upload(name, body, { md5, size, exclusive = false, stream = false } = {}) {
     const url = `${origin}/upload/storage/v1/b/${encodeURIComponent(bucket)}/o?uploadType=media&ifGenerationMatch=0&name=${encodeURIComponent(name)}`;
     let response, result;
+    const signal = AbortSignal.timeout(requestTimeoutMs);
     try {
       response = await request(url, {
         method: 'POST',
+        signal,
         body,
         ...(stream ? { duplex: 'half' } : {}),
         headers: { 'content-type': 'application/octet-stream', 'content-length': String(size) },
@@ -84,7 +93,7 @@ export function privateCloudEvidence({
       return result.generation;
     }
     if (!exclusive && (!response || response.status === 412)) {
-      const observed = await request(objectUrl(name), { method: 'GET' });
+      const observed = await request(objectUrl(name), { method: 'GET', signal });
       assert.equal(observed.status, 200, 'Private evidence upload remains unconfirmed');
       const result = await observed.json();
       assert.equal(result.md5Hash, md5, 'An existing private evidence object has different bytes');

@@ -96,6 +96,16 @@ test('shared staging grants Secrets and exec only through namespace bindings; po
     else await assert.rejects(verify);
   }
   const scope = policies.find((p) => p.kind === 'ValidatingAdmissionPolicy' && p.metadata.name.endsWith('-scope'));
+  assert.deepEqual(
+    stagingActorRole('test').rules.filter((r) => r.resources.includes('networkpolicies')),
+    [
+      {
+        apiGroups: ['networking.k8s.io'],
+        resources: ['networkpolicies'],
+        verbs: ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete'],
+      },
+    ],
+  );
   for (const permission of stagingActorRole('test').rules.filter((r) =>
     r.verbs.some((v) => ['create', 'update', 'patch', 'delete'].includes(v)),
   )) {

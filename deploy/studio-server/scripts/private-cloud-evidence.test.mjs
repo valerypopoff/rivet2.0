@@ -100,6 +100,28 @@ test('private uploads reconcile duplicate and lost acknowledgements without over
   assert.equal(existing.md5Hash, 'corrupt');
 });
 
+test('observer evidence upload and lost-acknowledgement read share one finite budget', async () => {
+  let calls = 0,
+    uploadSignal;
+  const cloud = privateCloudEvidence({
+    bucket: 'fixture-bucket',
+    prefix: 'observer',
+    requestTimeoutMs: 25,
+    token: () => 'fixture',
+    fetchImpl: async (_url, { signal }) => {
+      calls++;
+      uploadSignal = signal;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      throw Error('upload timeout');
+    },
+  });
+  await assert.rejects(cloud.put('request.json', Buffer.from('original')));
+  assert.equal(uploadSignal.aborted, true);
+  assert.equal(calls, 1, 'Do not start a reconciliation read after the original budget expired');
+  for (const requestTimeoutMs of [0, -1, NaN, 300001])
+    assert.throws(() => privateCloudEvidence({ bucket: 'fixture-bucket', prefix: 'observer', requestTimeoutMs }));
+});
+
 test('admission locks are exclusive, owner-bound and deleted only by their exact generation', async (t) => {
   const f = await fixture(t),
     owner = Buffer.from('first operation');

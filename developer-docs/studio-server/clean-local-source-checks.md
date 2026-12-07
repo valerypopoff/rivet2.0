@@ -92,6 +92,21 @@ commit, including when it predates the wrapper. Uncommitted edits, ignored
 build output and the host installation are excluded. After editing code,
 do not attribute an earlier committed-source pass to the new work.
 
+For the bridge-network repair, also run the dedicated enforcing fixture against
+the same reviewed source before delivery:
+
+```powershell
+node deploy/studio-server/scripts/verify-proxy-bridge-network.mjs --kind <pinned-kind> --kubectl <pinned-kubectl> --output artifacts/bridge-network-final
+```
+
+It creates only its own two-node Kind cluster, installs the pinned firewall-only
+policy engine, verifies positive/negative connectivity and removes its exact
+nodes. The output directory must be new. Both `passed` and `cleanup` must be true;
+retain any failed attempt and check its actual resource disposition. Source hashes
+are recorded in the result. This runtime fixture is deliberately outside the
+fast source-only job. The same command is required by main's tooling-publication
+workflow before its actor lifecycle can certify the new tooling.
+
 Optional arguments are `--context` for another local Docker context and
 `--output artifacts/local-ci/<new-name>`. Remote Docker endpoints are rejected.
 All host fixture subprocesses inherit that validated context explicitly;

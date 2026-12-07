@@ -28,6 +28,83 @@ const executeDeploymentWorkflow = (options) =>
 
 const hash = (value) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 
+for (const failure of ['controller', 'cutoff', 'activation', 'after'])
+  test(`durable observer settles accepted work before reporting ${failure} failure`, async () => {
+    const stages = [],
+      original = Error(`original ${failure}`);
+    let finish,
+      settled = false,
+      finished = false;
+    const accepted = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const work = executeDeploymentWorkflow({
+      approval: { policy: { observerLifecycle: 'durable-v1', longProbeCutoff: 'after-routing' } },
+      context: { operationId: 'original' },
+      timeoutMs: 60_000,
+      stage: async (_approval, name, context) => {
+        assert.equal(context.operationId, 'original');
+        stages.push(name);
+        if (name === 'settle-observer') {
+          await accepted;
+          settled = true;
+        }
+        if ((failure === 'cutoff' && name === 'long-probe-cutoff') || (failure === 'after' && name === 'after'))
+          throw original;
+        return { stage: name };
+      },
+      run: async (_safety, { verifyObserverReady, afterRoutingReady }) => {
+        await verifyObserverReady();
+        if (failure === 'controller') throw original;
+        await afterRoutingReady();
+      },
+      verifyActivation: async () => {
+        if (failure === 'activation') throw original;
+      },
+    }).finally(() => {
+      finished = true;
+    });
+    const observed = assert.rejects(work, (error) => {
+      assert.equal(settled, true);
+      assert.ok(error === original || error.cause === original);
+      return true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(finished, false, 'Returning would lose the accepted response when the worker exits');
+    finish();
+    await observed;
+    assert.equal(stages.filter((name) => name === 'settle-observer').length, 1);
+    assert.ok(!stages.includes('abort-preparation'), 'Post-mutation failure cannot delete the fixture');
+  });
+
+test('resumed templates require the original observer, and preserve both failures when settlement is uncertain', async () => {
+  const original = Error('original observer is gone'),
+    settlement = Error('terminal receipt is missing');
+  let applied = false;
+  await assert.rejects(
+    executeDeploymentWorkflow({
+      approval: { policy: { observerLifecycle: 'durable-v1' } },
+      context: { operationId: 'original', recovering: true },
+      timeoutMs: 60_000,
+      stage: async (_approval, name) => {
+        if (name === 'observer-ready') throw original;
+        if (name === 'settle-observer') throw settlement;
+        assert.equal(name, 'backup');
+        return { stage: name };
+      },
+      run: async () => {
+        applied = true;
+      },
+    }),
+    (error) => {
+      assert.ok(error.errors.includes(original));
+      assert.ok(error.errors.includes(settlement));
+      return true;
+    },
+  );
+  assert.equal(applied, false);
+});
+
 for (const failing of [null, 'before', 'backup'])
   test(`parallel online preparation joins both adapters before ${failing ? `reporting ${failing} failure` : 'mutation'}`, async () => {
     const started = [],
@@ -221,6 +298,44 @@ test('real private adapters bind online recovery and before/after application jo
     assert.equal(JSON.stringify(report).includes('private adapter log'), false);
     assert.match(await fs.readFile(path.join(report.directory, 'adapter-private.log'), 'utf8'), /private adapter log/);
     assert.equal(JSON.parse(await fs.readFile(path.join(report.directory, 'verified.json'), 'utf8')).stage, stage);
+  }
+});
+
+test('observer readiness and settlement require their exact bound receipt and evidence checks', async (t) => {
+  const f = await fixture(t);
+  for (const stage of ['observer-ready', 'settle-observer']) {
+    await assert.rejects(
+      runDeploymentStage(f.approval, stage, f.context, f.options),
+      /acceptance failed or is incomplete/,
+    );
+    const checks =
+      stage === 'observer-ready'
+        ? ['observerActive', 'durableEvidence']
+        : ['observerStopped', 'acceptedWorkSettled', 'evidencePersisted'];
+    const kind =
+      stage === 'observer-ready' ? 'rivet-deployment-observer-ready' : 'rivet-deployment-observer-settlement';
+    const source = adapter.replace(
+      'let receipt={...r,passed:true};',
+      `
+      await fs.writeFile(path.join(directory,'observation.json'),'original bound observer');
+      if(r.stage===${JSON.stringify(stage)}) {
+        const checks=Object.fromEntries(${JSON.stringify(checks)}.map(name=>[name,{passed:true,observed:true,evidence:'observation.json'}]));
+        await fs.writeFile(out,JSON.stringify({...r,kind:${JSON.stringify(kind)},passed:true,checks}));process.exit(0);
+      }
+      let receipt={...r,passed:true};`,
+    );
+    await fs.writeFile(path.join(f.root, 'adapter.mjs'), source);
+    const policy = {
+      ...f.policy,
+      observerLifecycle: 'durable-v1',
+      backup: { script: 'adapter.mjs', sha256: hash(source) },
+      acceptance: { script: 'adapter.mjs', sha256: hash(source) },
+    };
+    await fs.writeFile(path.join(f.root, 'policy.json'), JSON.stringify(policy));
+    const approval = await readDeploymentPolicy('policy.json', f.root, f.context);
+    const result = await runDeploymentStage(approval, stage, f.context, f.options);
+    assert.deepEqual(result.checks, checks);
+    await fs.writeFile(path.join(f.root, 'adapter.mjs'), adapter);
   }
 });
 

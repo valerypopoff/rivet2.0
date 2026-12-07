@@ -1054,6 +1054,7 @@ test('a fresh janitor observation cannot pass at the elapsed deadline, including
 
 for (const profile of [
   'legacy',
+  'legacy-observer',
   'one-proxy',
   'wrong-hash',
   'mixed-policy',
@@ -1090,8 +1091,9 @@ for (const profile of [
         backup: Buffer.from('export const fixture = "backup";').toString('base64'),
         acceptance: Buffer.from('export const fixture = "acceptance";').toString('base64'),
       },
-      policy: { backup: {}, acceptance: {} },
+      policy: { observerLifecycle: 'durable-v1', backup: {}, acceptance: {} },
     };
+    if (profile === 'legacy-observer') delete installation.policy.observerLifecycle;
     const valuesText = Buffer.from(installation.valuesBase64, 'base64').toString();
     if (profile.startsWith('recording'))
       installation.recordingTransition = {
@@ -1179,6 +1181,7 @@ for (const profile of [
     });
     if (
       [
+        'legacy-observer',
         'wrong-hash',
         'mixed-policy',
         'execution-mismatch',

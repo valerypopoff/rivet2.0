@@ -132,6 +132,21 @@ test('full manual work retains its browser gate while recovery uses the same pac
   const publication = structuredClone(workflows.publisher);
   publication.jobs.publish.needs = ['source-contracts'];
   assert.throws(() => assertRetainedAdmission(measurement, publication));
+  for (const breakProof of [
+    (p) => {
+      p.jobs.validate.needs = ['publish', 'admission'];
+    },
+    (p) => {
+      p.jobs['network-policy']['continue-on-error'] = true;
+    },
+    (p) => {
+      step(p.jobs['network-policy'], 'Verify enforced bridge access and owned cleanup').if = 'false';
+    },
+  ]) {
+    const changed = structuredClone(workflows.publisher);
+    breakProof(changed);
+    assert.throws(() => assertRetainedAdmission(measurement, changed));
+  }
 });
 
 test('recovery selects the packaged actor path instead of the single-release host path', () => {

@@ -319,6 +319,20 @@ export function createProxyContinuityTransition({
           );
       });
     }
+    for (const original of state.accessBasis?.policies ?? []) {
+      observe(identity(original), {}, (live) => {
+        assert.equal(identity(live).uid, original.metadata.uid, 'Bridge isolation policy replaced');
+        assert.deepEqual(live.spec, original.spec, 'Bridge isolation policy changed');
+      });
+    }
+    for (const service of state.accessBasis?.services ?? []) {
+      observe(service, {}, (live) => {
+        assert.equal(identity(live).uid, service.uid, 'Bridge upstream Service replaced');
+        assert.deepEqual(live.spec.ports, service.ports, 'Bridge upstream ports changed');
+        for (const [key, value] of Object.entries(service.selectorLabels))
+          assert.equal(live.spec.selector?.[key], value, 'Bridge upstream role changed');
+      });
+    }
     if (state.hpa) {
       observe(identity(state.hpa), {}, (current) => {
         assert.equal(identity(current).uid, state.hpa.metadata.uid, 'Proxy HPA replaced');
@@ -621,6 +635,10 @@ export function createProxyContinuityTransition({
           return;
         }
         const bridge = buildProxyBridge(baseline, config, operation.record.token);
+        assert.equal(typeof io.bridgeAccess, 'function', 'Bridge network admission is required');
+        const access = await io.bridgeAccess(bridge, baseline);
+        bridge.entries.unshift(...access.policies.map((desired) => ({ desired, intent: false })));
+        bridge.accessBasis = access.basis;
         // Verify provider admission before creating any pool or freezing HPA.
         // Autopilot can reduce a requested Pod termination budget on admission.
         if (io.admit) {

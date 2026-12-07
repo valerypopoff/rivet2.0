@@ -126,6 +126,9 @@ function fixture() {
     },
   };
   const io = {
+    async bridgeAccess() {
+      return { policies: [], basis: { policies: [], services: [] } };
+    },
     async namespaceUid() {
       return 'ns-uid';
     },
@@ -521,6 +524,7 @@ test('routing comparisons still reject changed destinations, traffic policy and 
 });
 test('every bridge creation fences an unapplied intent and observes a committed lost acknowledgement', async () => {
   for (const kind of [
+    'NetworkPolicy',
     'Service',
     'GCPBackendPolicy',
     'HealthCheckPolicy',
@@ -531,6 +535,21 @@ test('every bridge creation fences an unapplied intent and observes a committed 
     for (const committed of [false, true]) {
       const f = fixture(),
         create = f.io.create;
+      if (kind === 'NetworkPolicy')
+        f.io.bridgeAccess = async (bridge) => ({
+          policies: [
+            {
+              apiVersion: 'networking.k8s.io/v1',
+              kind,
+              metadata: {
+                ...structuredClone(bridge.entries[0].desired.metadata),
+                name: bridge.name + '-access-0',
+              },
+              spec: { podSelector: {}, policyTypes: ['Ingress'], ingress: [] },
+            },
+          ],
+          basis: { policies: [], services: [] },
+        });
       let dispatched = 0;
       f.io.create = async (resource) => {
         if (resource.kind !== kind) return create(resource);
@@ -546,6 +565,37 @@ test('every bridge creation fences an unapplied intent and observes a committed 
       assert.equal(dispatched, 1, `${kind} must never replay an unknown create`);
       assert.ok(!f.events.some((e) => e[0] === 'remove'), 'Uncertain capacity is retained');
     }
+});
+
+test('bridge access ownership is rechecked and permission is removed only after the bridge', async () => {
+  const f = fixture();
+  f.io.bridgeAccess = async (bridge) => ({
+    policies: [
+      {
+        apiVersion: 'networking.k8s.io/v1',
+        kind: 'NetworkPolicy',
+        metadata: {
+          ...structuredClone(bridge.entries[0].desired.metadata),
+          name: bridge.name + '-access-0',
+        },
+        spec: { podSelector: {}, policyTypes: ['Ingress'], ingress: [] },
+      },
+    ],
+    basis: { policies: [], services: [] },
+  });
+  const t = f.transition();
+  await t.prepare(f.operation);
+  const entry = f.operation.record.proxyContinuity.entries.find((e) => e.desired.kind === 'NetworkPolicy');
+  const live = f.live.get('NetworkPolicy/' + entry.desired.metadata.name),
+    uid = live.metadata.uid;
+  live.metadata.uid = 'replacement';
+  await assert.rejects(t.verify(f.operation), /replaced|changed/);
+  assert.ok(!f.events.some((e) => e[0] === 'remove'));
+  live.metadata.uid = uid;
+  await f.restore();
+  await t.finish(f.operation);
+  assert.equal(f.events.filter((e) => e[0] === 'remove').at(-1)[1], 'NetworkPolicy');
+  assert.equal(proxyContinuitySettled(f.operation.record), true);
 });
 
 test('unapplied unknown intent, foreign route edits and replacement UIDs retain serving capacity', async () => {
@@ -780,8 +830,50 @@ test('actual backend observation binds the exact regional NEG groups and checks 
 test('Kubernetes adapter runs the full owned handoff with NEG admission, live policy observations and UID-preconditioned cleanup', async () => {
   const f = fixture(),
     commands = [];
+  const source = f.live.get('Deployment/rivet-proxy');
+  source.spec.template.metadata.labels['app.kubernetes.io/name'] = 'rivet';
+  source.spec.selector.matchLabels['app.kubernetes.io/name'] = 'rivet';
+  f.live.get('Service/rivet-proxy').spec.selector['app.kubernetes.io/name'] = 'rivet';
+  source.spec.template.spec.containers[0].env = [];
+  for (const [role, component, targetPort] of [
+    ['API', 'backend', 'api-http'],
+    ['WEB', 'web', 'web-http'],
+    ['EXECUTION', 'execution', 'execution-http'],
+    ['EXECUTOR', 'backend', 'executor-http'],
+  ]) {
+    const name = role.toLowerCase();
+    source.spec.template.spec.containers[0].env.push(
+      { name: `RIVET_${role}_UPSTREAM_HOST`, value: `${name}.fixture.svc.cluster.local` },
+      { name: `RIVET_${role}_UPSTREAM_PORT`, value: '80' },
+    );
+    f.live.set(
+      `Service/${name}`,
+      object('Service', name, {
+        selector: {
+          'app.kubernetes.io/name': 'rivet',
+          'app.kubernetes.io/instance': 'rivet',
+          'app.kubernetes.io/component': component,
+        },
+        ports: [{ port: 80, targetPort }],
+      }),
+    );
+  }
+  f.live.set(
+    'NetworkPolicy/private-control-web',
+    object('NetworkPolicy', 'private-control-web', {
+      podSelector: {
+        matchLabels: { 'app.kubernetes.io/name': 'rivet', 'app.kubernetes.io/instance': 'rivet' },
+        matchExpressions: [{ key: 'app.kubernetes.io/component', operator: 'In', values: ['backend', 'web'] }],
+      },
+      policyTypes: ['Ingress'],
+      ingress: [],
+    }),
+  );
+  const baselineObjectCount = f.live.size;
   let clock = 0,
     clampAdmissionGrace = true,
+    deniedNetworkPermission = false,
+    changedNetworkAdmission = false,
     available = true,
     backendHealthy = true,
     pendingNormalReads = 1,
@@ -803,6 +895,7 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     'healthcheckpolicies.networking.gke.io': 'HealthCheckPolicy',
     'poddisruptionbudgets.policy': 'PodDisruptionBudget',
     'horizontalpodautoscalers.autoscaling': 'HorizontalPodAutoscaler',
+    'networkpolicies.networking.k8s.io': 'NetworkPolicy',
   };
   const decorate = (r) => {
     r = structuredClone(r);
@@ -831,6 +924,12 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     if (args[0] === '--namespace') args.splice(0, 2);
     const [action, type, name] = args;
     let result;
+    if (action === 'auth') {
+      assert.deepEqual(args.slice(0, 2), ['auth', 'can-i']);
+      assert.ok(['create', 'delete'].includes(args[2]));
+      assert.equal(args[3], 'networkpolicies.networking.k8s.io');
+      return { stdout: deniedNetworkPermission ? 'no' : 'yes' };
+    }
     if (action === 'get' && type === 'namespace') result = { metadata: { uid: 'ns-uid' } };
     else if (action === 'get' && type === 'nodes')
       result = {
@@ -895,6 +994,8 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
           result.items.push(old);
         }
       }
+    } else if (action === 'get' && ['services', 'networkpolicies.networking.k8s.io'].includes(type) && name === '-o') {
+      result = { kind: types[type] + 'List', items: [...f.live.values()].filter((r) => r.kind === types[type]) };
     } else if (action === 'get' && type === 'httproutes.gateway.networking.k8s.io' && name === '-o') {
       result = { items: [...f.live.values()].filter((r) => r.kind === 'HTTPRoute') };
     } else if (action === 'get' && type === 'replicasets.apps') {
@@ -935,8 +1036,10 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
       const desired = JSON.parse(options.input),
         key = `${desired.kind}/${desired.metadata.name}`;
       if (args.includes('--dry-run=server')) {
-        assert.equal(desired.kind, 'Deployment');
-        if (clampAdmissionGrace) desired.spec.template.spec.terminationGracePeriodSeconds = 600;
+        assert.ok(['Deployment', 'NetworkPolicy'].includes(desired.kind));
+        if (desired.kind === 'Deployment' && clampAdmissionGrace)
+          desired.spec.template.spec.terminationGracePeriodSeconds = 600;
+        if (desired.kind === 'NetworkPolicy' && changedNetworkAdmission) desired.spec.ingress = [];
         return { stdout: JSON.stringify(desired) };
       }
       assert.ok(!f.live.has(key));
@@ -1009,14 +1112,17 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
         `GCPBackendPolicy/${service.metadata.name === 'rivet-proxy' ? 'policy' : service.metadata.name}`,
       ).spec.default.connectionDraining.drainingTimeoutSec,
     }),
-    fetchImpl: async (_url, options) => {
+    fetchImpl: async (url, options) => {
       const probe = options.headers['X-Rivet-Continuity-Probe'];
       const filters = f.live.get('HTTPRoute/route').spec.rules[0].filters;
       const target = probe ? 'bridge' : filters?.at(-1).responseHeaderModifier.set[0].value;
-      return new Response('{}', {
-        status: publicStatus,
-        headers: target ? { 'X-Rivet-Continuity-Serving': target } : {},
-      });
+      return new Response(
+        new URL(url).pathname === '/api/config' ? JSON.stringify({ hostedMode: true, apiBaseUrl: '/api' }) : '{}',
+        {
+          status: publicStatus,
+          headers: target ? { 'X-Rivet-Continuity-Serving': target } : {},
+        },
+      );
     },
   };
   const adapter = createKubernetesProxyContinuity(adapterOptions);
@@ -1026,6 +1132,13 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   assert.equal(commands.length, before, 'Invalid inspection bounds cannot start cluster observations');
   assert.equal((await adapter.inspect()).actualBackendServiceDrainSeconds, 60);
   assert.equal(clock, 60000, 'Observe normal growth without rejecting or crediting the draining predecessor');
+  deniedNetworkPermission = true;
+  await assert.rejects(adapter.inspect(), /permission is missing/);
+  deniedNetworkPermission = false;
+  changedNetworkAdmission = true;
+  await assert.rejects(adapter.inspect(), /Admission changed bridge network permission/);
+  changedNetworkAdmission = false;
+  assert.equal(f.live.size, baselineObjectCount, 'Preflight cannot create a policy or mutate workloads');
   staleServiceRead = true;
   assert.equal(
     (await adapter.inspect()).actualBackendServiceDrainSeconds,
@@ -1047,7 +1160,16 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   await assert.rejects(adapter.inspect(), /not owned/);
   drainingNormal = false;
   foreignDraining = false;
-  assert.ok(commands.slice(before).every((a) => ['get', 'exec'].includes(a[0] === '--namespace' ? a[2] : a[0])));
+  assert.ok(
+    commands.slice(before).every((raw) => {
+      const a = raw[0] === '--namespace' ? raw.slice(2) : raw;
+      return (
+        ['get', 'exec'].includes(a[0]) ||
+        (a[0] === 'auth' && a[1] === 'can-i') ||
+        (a[0] === 'create' && a.includes('--dry-run=server'))
+      );
+    }),
+  );
   const originalUid = f.live.get('Deployment/rivet-proxy').metadata.uid;
   pendingNormalReads = 1;
   replaceOnWait = true;
@@ -1061,12 +1183,12 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   await assert.rejects(adapter.inspect(), /Regional backend is not healthy/);
   backendHealthy = true;
   await assert.rejects(adapter.prepare(f.operation), /Provider admission/);
-  assert.equal(f.live.size, 6, 'Rejected admission must not create a partial bridge');
+  assert.equal(f.live.size, baselineObjectCount, 'Rejected admission must not create a partial bridge');
   assert.equal(f.live.get('HorizontalPodAutoscaler/rivet-proxy').spec.minReplicas, 2);
   assert.equal(f.operation.record.proxyContinuity, undefined);
-  const attemptedCreates = commands.filter((a) => a.includes('create'));
-  assert.equal(attemptedCreates.length, 1);
-  assert.ok(attemptedCreates[0].includes('--dry-run=server'));
+  const attemptedCreates = commands.filter((a) => (a[0] === '--namespace' ? a[2] : a[0]) === 'create');
+  assert.ok(attemptedCreates.length > 0);
+  assert.ok(attemptedCreates.every((a) => a.includes('--dry-run=server')));
   clampAdmissionGrace = false;
   let pendingPolicyReads = Infinity;
   const waitForBridgePolicy = createKubernetesProxyContinuity({
@@ -1139,7 +1261,7 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   f.live.get('HorizontalPodAutoscaler/rivet-proxy').spec = structuredClone(config.hpaSpec);
   await adapter.afterRestoreAutoscalers(f.operation);
   await adapter.finish(f.operation);
-  assert.equal(f.live.size, 6);
+  assert.equal(f.live.size, baselineObjectCount);
   assert.ok(proxyContinuitySettled(f.operation.record));
   const receipt = await adapter.inspect();
   assertContinuityAcceptance(receipt, profile);
@@ -1197,7 +1319,7 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   assert.equal(clock, beforeFatalHealth, 'Failed backend health is not a recoverable capacity observation');
   backendHealthy = true;
   publicStatus = 503;
-  await assert.rejects(adapter.verify(next), /Public ingress readiness request failed/);
+  await assert.rejects(adapter.verify(next), /Proxy application path failed/);
   assert.equal(clock, beforeFatalHealth, 'Public request failures must stop immediately');
   publicStatus = 200;
   replaceOnWait = true;
@@ -1630,6 +1752,46 @@ test('native proxy overlap tolerates pending replacements only with an actual zo
       (error) => (recovering ? error instanceof ProxyPoolNotReady : error.code === 'ERR_ASSERTION'),
     );
   }
+});
+
+test('only transient read-only Compute transport failures retry within the original request budget', async () => {
+  for (const [code, expected] of [
+    ['ECONNRESET', 2],
+    ['ETIMEDOUT', 2],
+    ['ENOTFOUND', 1],
+    ['EACCES', 1],
+  ]) {
+    let calls = 0;
+    const f = regionalEndpointFixture();
+    const original = new TypeError('fetch failed', { cause: Object.assign(Error(code), { code }) });
+    const observer = createComputeBackendObserver(
+      { gcpProject: 'fixture-project', gcpRegion: 'europe-central2' },
+      {
+        accessToken: async () => 'local-only',
+        fetchImpl: async (_url, options) => {
+          assert.equal(options.method, 'GET');
+          if (++calls === 1) throw original;
+          return Response.json({ items: [] });
+        },
+      },
+    );
+    if (expected === 2) assert.equal((await observer(f.service, { allowPending: true })).healthy, false);
+    else await assert.rejects(observer(f.service, { allowPending: true }), (error) => error === original);
+    assert.equal(calls, expected);
+  }
+  let attempts = 0;
+  const observer = createComputeBackendObserver(
+    { gcpProject: 'fixture-project', gcpRegion: 'europe-central2' },
+    {
+      accessToken: async () => 'local-only',
+      fetchImpl: async () => {
+        attempts++;
+        throw Object.assign(Error('reset'), { code: 'ECONNRESET' });
+      },
+    },
+  );
+  await assert.rejects(observer(regionalEndpointFixture().service, { allowPending: true }), /reset/);
+  assert.equal(attempts, 3, 'No unbounded retry on an unexplained repeated failure');
 });
 
 test('real regional Compute HTTP reads distinguish pending attachment, unhealthy replacement, ambiguity and denied access', async (t) => {

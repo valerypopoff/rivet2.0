@@ -35,11 +35,13 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/ha-rolling-upgrade.test.mjs',
   'deploy/studio-server/scripts/online-editor-adoption.test.mjs',
   'deploy/studio-server/scripts/deployment-workflow.test.mjs',
+  'deploy/studio-server/scripts/deployment-observer.test.mjs',
   'deploy/studio-server/scripts/deployment-readiness.test.mjs',
   'deploy/studio-server/scripts/runtime-qualification-execution.test.mjs',
   'deploy/studio-server/scripts/runtime-qualification-publication.test.mjs',
   'deploy/studio-server/scripts/release-operation-journal.test.mjs',
   'deploy/studio-server/scripts/read-concurrently.test.mjs',
+  'deploy/studio-server/scripts/private-cloud-evidence.test.mjs',
   'deploy/studio-server/scripts/recovery-object-inventory.test.mjs',
   'deploy/studio-server/scripts/ha-proof-timing.test.mjs',
   'deploy/studio-server/images/api/prestop-backend.test.mjs',
@@ -66,6 +68,8 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/kubernetes-response-error.test.mjs',
   'deploy/studio-server/scripts/request-continuity-evidence.test.mjs',
   'deploy/studio-server/scripts/proxy-continuity-transition.test.mjs',
+  'deploy/studio-server/scripts/proxy-bridge-access.test.mjs',
+  'deploy/studio-server/scripts/verify-proxy-bridge-network.test.mjs',
   'deploy/studio-server/scripts/resource-sizing.test.mjs',
   'deploy/studio-server/scripts/release-execution-mode.test.mjs',
   'deploy/studio-server/scripts/staging-target-identity.test.mjs',
@@ -107,6 +111,7 @@ export const linuxHousekeepingTests = [
 ];
 
 const kubernetesTests = [
+  'deploy/studio-server/scripts/deployment-observer.test.mjs',
   'deploy/studio-server/scripts/studio-server-release-manifest.test.mjs',
   'deploy/studio-server/scripts/managed-release-cutover.test.mjs',
   'deploy/studio-server/scripts/maintenance-deployment-plan.test.mjs',
@@ -131,6 +136,7 @@ const kubernetesTests = [
   'deploy/studio-server/scripts/ha-rolling-upgrade.test.mjs',
   'deploy/studio-server/scripts/request-continuity.test.mjs',
   'deploy/studio-server/scripts/proxy-continuity-transition.test.mjs',
+  'deploy/studio-server/scripts/proxy-bridge-access.test.mjs',
   'deploy/studio-server/scripts/request-continuity-evidence.test.mjs',
   'deploy/studio-server/scripts/kubernetes-exec-continuity.test.mjs',
   'deploy/studio-server/scripts/request-continuity-transport.test.mjs',

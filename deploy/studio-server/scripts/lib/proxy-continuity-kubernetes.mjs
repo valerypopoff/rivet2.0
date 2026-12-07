@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { assertProtectedProxyTemplate, installedProxyTemplate } from './request-continuity.mjs';
 import { parseReleaseResources } from './deployment-readiness.mjs';
 import { runManagedGateCommand } from './managed-gate-command.mjs';
+import { planProxyBridgeAccess, probeProxyApplicationPaths } from './proxy-bridge-access.mjs';
 import {
   createProxyContinuityTransition,
   assertProxyContinuityBaseline,
@@ -33,6 +34,7 @@ const resources = {
   HealthCheckPolicy: 'healthcheckpolicies.networking.gke.io',
   PodDisruptionBudget: 'poddisruptionbudgets.policy',
   HorizontalPodAutoscaler: 'horizontalpodautoscalers.autoscaling',
+  NetworkPolicy: 'networkpolicies.networking.k8s.io',
 };
 const paths = {
   Service: '/api/v1',
@@ -42,6 +44,7 @@ const paths = {
   GCPBackendPolicy: '/apis/networking.gke.io/v1',
   HealthCheckPolicy: '/apis/networking.gke.io/v1',
   PodDisruptionBudget: '/apis/policy/v1',
+  NetworkPolicy: '/apis/networking.k8s.io/v1',
 };
 const negReady = (p) => hasReadyGkeNegGate(p, { allowStandalone: true });
 
@@ -84,19 +87,28 @@ export function createComputeBackendObserver(
     for (let attempt = 0; ; attempt++) {
       const remaining = deadline - performance.now();
       assert.ok(remaining > 0, 'Compute backend observation failed: request deadline exceeded');
-      const response = await fetchImpl(`https://compute.googleapis.com/compute/v1/projects/${project}/${path}`, {
-        method: body ? 'POST' : 'GET',
-        redirect: 'error',
-        signal: AbortSignal.timeout(Math.max(1, Math.ceil(remaining))),
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-      if (response.status === 200) return response.json();
-      await response.body?.cancel().catch(() => {});
-      assert.ok(
-        attempt < 2 && [429, 500, 502, 503, 504].includes(response.status),
-        'Compute backend observation failed',
-      );
+      try {
+        const response = await fetchImpl(`https://compute.googleapis.com/compute/v1/projects/${project}/${path}`, {
+          method: body ? 'POST' : 'GET',
+          redirect: 'error',
+          signal: AbortSignal.timeout(Math.max(1, Math.ceil(remaining))),
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+        if (response.status === 200) return await response.json();
+        await response.body?.cancel().catch(() => {});
+        assert.ok(
+          attempt < 2 && [429, 500, 502, 503, 504].includes(response.status),
+          'Compute backend observation failed',
+        );
+      } catch (error) {
+        const code = error.cause?.code ?? error.code;
+        if (
+          attempt >= 2 ||
+          !['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(code)
+        )
+          throw error;
+      }
       const delay = Math.min(250 * 2 ** attempt, deadline - performance.now());
       assert.ok(delay > 0, 'Compute backend observation failed: request deadline exceeded');
       await new Promise((resolve) => setTimeout(resolve, delay));
@@ -270,17 +282,14 @@ export function createKubernetesProxyContinuity({
   const publicProbe = async (state, probe, token) => {
     const route = state.route ?? (await read({ kind: 'HTTPRoute', name: network.routeName }));
     assert.equal(route.spec.hostnames.length, 1);
-    const url = new URL(`https://${route.spec.hostnames[0]}/readyz`);
-    assert.ok(!url.username && !url.password && url.pathname === '/readyz');
-    const response = await fetchImpl(url, {
-      redirect: 'error',
+    const url = new URL(`https://${route.spec.hostnames[0]}`);
+    assert.ok(!url.username && !url.password && url.pathname === '/');
+    return probeProxyApplicationPaths({
+      origin: url,
+      fetchImpl,
       signal: AbortSignal.timeout(15000),
       headers: probe ? { 'X-Rivet-Continuity-Probe': token } : {},
     });
-    await response.body?.cancel();
-    assert.equal(response.status, 200, 'Public ingress readiness request failed');
-    const serving = response.headers.get('X-Rivet-Continuity-Serving');
-    return serving === 'bridge' || serving === 'normal' ? serving : undefined;
   };
   const assertCandidateProxy = (pod) => {
     assertProtectedProxyTemplate(pod, profile);
@@ -343,6 +352,52 @@ export function createKubernetesProxyContinuity({
     allowProtectedHandoff,
     namespaceUid: nsUid,
     read,
+    async bridgeAccess(bridge, baseline) {
+      const list = async (resource, kind) => {
+        const value = JSON.parse((await kube(['get', resource, '-o', 'json'])).stdout);
+        assert.equal(value.kind, kind + 'List', 'Incomplete bridge network inventory');
+        assert.ok(Array.isArray(value.items) && !value.metadata?.continue, 'Incomplete bridge network inventory');
+        for (const item of value.items) {
+          assert.equal(item.metadata.namespace, namespace);
+          assert.ok(item.metadata.uid && !item.metadata.deletionTimestamp);
+          if (item.kind !== undefined) assert.equal(item.kind, kind);
+        }
+        return value.items;
+      };
+      const [services, policies] = await readConcurrently([
+        () => list('services', 'Service'),
+        () => list('networkpolicies.networking.k8s.io', 'NetworkPolicy'),
+      ]);
+      const access = planProxyBridgeAccess({
+        bridge,
+        baseline,
+        namespace,
+        release: config.release,
+        services,
+        policies,
+      });
+      if (access.policies.length) {
+        await readConcurrently(
+          ['create', 'delete'].map((verb) => async () => {
+            const result = await kube(['auth', 'can-i', verb, 'networkpolicies.networking.k8s.io']);
+            assert.equal(result.stdout.trim(), 'yes', `Bridge NetworkPolicy ${verb} permission is missing`);
+          }),
+        );
+        await readConcurrently(
+          access.policies.map((policy) => async () => {
+            const admitted = JSON.parse(
+              (
+                await kube(['create', '--dry-run=server', '-f', '-', '-o', 'json'], {
+                  input: JSON.stringify(policy),
+                })
+              ).stdout,
+            );
+            assert.deepEqual(admitted.spec, policy.spec, 'Admission changed bridge network permission');
+          }),
+        );
+      }
+      return access;
+    },
     async baseline({ deadline } = {}) {
       const route = await read({ kind: 'HTTPRoute', name: network.routeName });
       const routes = JSON.parse(
@@ -599,8 +654,17 @@ export function createKubernetesProxyContinuity({
       } catch {
         protectedProxies = false;
       }
-      if (await requiresProxyBridge(baseline, config, protectedProxies, io, Math.max(0, Math.floor(deadline - now()))))
-        buildProxyBridge(baseline, config, '00000000-0000-4000-8000-000000000000');
+      let bridgeAccess;
+      if (
+        await requiresProxyBridge(baseline, config, protectedProxies, io, Math.max(0, Math.floor(deadline - now())))
+      ) {
+        const bridge = buildProxyBridge(baseline, config, '00000000-0000-4000-8000-000000000000');
+        const access = await io.bridgeAccess(bridge, baseline);
+        bridgeAccess = {
+          policies: access.policies.length,
+          upstreamServices: access.basis.services.map((service) => service.uid),
+        };
+      }
       assert.ok(now() < deadline, 'Timed out inspecting protected proxy availability');
       return {
         protocol: 1,
@@ -615,6 +679,7 @@ export function createKubernetesProxyContinuity({
         actualBackendServiceDrainSeconds: baseline.backendServiceDrainSeconds,
         policyBackendServiceDrainSeconds: baseline.policy.spec.default?.connectionDraining?.drainingTimeoutSec ?? 0,
         protectedProxies,
+        ...(bridgeAccess ? { bridgeAccess } : {}),
         workloadMutations: false,
       };
     },

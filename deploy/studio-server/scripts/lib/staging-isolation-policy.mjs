@@ -99,6 +99,7 @@ export function stagingIsolationObjects(settings) {
       rule(['rbac.authorization.k8s.io'], ['roles', 'rolebindings'], ['CREATE', 'UPDATE', 'DELETE']),
       rule(['gateway.networking.k8s.io'], ['gateways', 'httproutes'], ['CREATE', 'UPDATE', 'DELETE']),
       rule(['networking.gke.io'], ['healthcheckpolicies', 'gcpbackendpolicies'], ['CREATE', 'UPDATE', 'DELETE']),
+      rule(['networking.k8s.io'], ['networkpolicies'], ['CREATE', 'UPDATE', 'DELETE']),
       rule(['autoscaling'], ['horizontalpodautoscalers'], ['CREATE', 'UPDATE', 'DELETE']),
       rule(['policy'], ['poddisruptionbudgets'], ['CREATE', 'UPDATE', 'DELETE']),
     ],

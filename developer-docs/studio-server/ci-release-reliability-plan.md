@@ -1,6 +1,6 @@
 # A reliable CI and staging release path
 
-Investigation history, with current-status pointers updated December 7, 2026.
+Investigation history, with current-status pointers updated December 8, 2026.
 The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
@@ -14,14 +14,163 @@ validated. The missing `gate.pods()` boundary and adjacent release-identity,
 partial-setup, peer-cleanup and deadline defects are covered by the required
 local regressions and the successful authoritative run.
 
+The original interrupted production rollout cleanup is now complete. After
+Google's delayed deletion of its backend, health check and three NEGs, the
+repaired private procedure passed 107 local tests and fresh read-only admission.
+The separately approved ten-minute final cleanup restored the HPA and removed
+the temporary access policy and old cloud fence. Execution and independent
+read-only closure verification finished in 4m42s. All original recording hashes
+and the unchanged production installation were verified; normal autoscaling
+has legitimately reused the completed shared journal. This closes recovery,
+not release qualification: the original failed rollout remains unqualified and
+no new deployment started. R6.4 step 5 retains the network/observer recurrence
+repairs and required gates before another production attempt. The current
+implementation/validation order is recorded in R6.5 of the governing plan.
+The bridge now derives narrowly owned permissions from actual upstream Services;
+new observer evidence is persisted per original request, and failed controllers
+must stop/join that observer. Local tests are separate from final committed-source
+CI and the new staging qualification; no production deployment is authorized.
+
 The separately approved legacy staging recovery for `47573970450/1` completed
 in 15m27s on December 7. Independent closure verified namespace/provider cleanup,
 original lock/record removal, preserved production and shared resources, and
 staging reusability. The catalog reader repair passes 30 tests and a live read.
-The exact successful main release packet is now prepared; the active step is
-the new staging operation's read-only preflight and specific approval. No new
-staging qualification or production deployment has started. No failed build
-is release eligible.
+The exact successful main release packet is prepared and its specific approval,
+full preflight and installation adoption passed. The single approved staging
+qualification `47896587324/1`, using main build `47875777921/1` with production
+disabled, passed together with publication and independent artifact/live-state
+validation. Its qualified manifest is
+`sha256:fd1b63ba8e59f45efa08f216c69aacbd286fef26adce912bc7e732ed75620342`.
+The result records 3,480 traffic samples, zero failed requests, 15 completed
+continuity requests with recording/no-duplicate checks, and settled accepted
+work. Staging is verified clean and idle; its nine Pods are Ready, the runner,
+temporary handoff Kubernetes resources and cloud lock are absent, and both
+admission controls are closed. Production's original manifest and six healthy
+Pods were unchanged before production dispatch. The user approved the exact
+protected continuation; production run `47910709742/1` selected
+`47896587324` but stopped before backup/rollout: the frozen private backup
+adapter embeds schema 23 while the installed and candidate databases use
+schema 25. The extra migration checksums match the approved definitions.
+The adapter-only repair then passed a real schema-25, 138 MB dump/restore and
+was published as a new immutable private installation without changing service
+images or settings. Protected read-only preflight `47913573094/1` passed; its
+data-access, adapter identity and coordination closure receipts were verified.
+The failed attempt's exact fence was closed after proving unchanged production.
+The user-authorized apply `47914746225/1` then passed fresh preflight and the
+real 118 MB production backup/restore, but failed on a Google API connection
+timeout during proxy handoff. Both proxy pools are healthy and public traffic
+is served through the retained temporary pool; the original application manifest
+and backend/execution owners remain. Preserve the exact original handoff journal,
+checkpoint and six resource identities, and review its documented recovery path;
+do not clear its fence, delete the serving pool or start another fresh attempt.
+The subsequent read-only recovery review confirmed healthy proxy pools but
+identified a real installation-network gap: the production NetworkPolicy admits
+`instance=rivet`, whereas the temporary bridge owns a different instance label.
+Matched probes reached API/web from the original proxy in about 31 ms and timed
+out connecting from the bridge. Public readiness checks execution, so it did not
+establish API/web availability. This explains the recording-check timeouts;
+there is no evidence here of a slow database query or a fixable auth-header gap.
+An independent acceptance blocker remains: GitHub terminated the original
+observer, and its durable evidence has no terminal response acknowledgement.
+Per-request events lived outside the archived deployment artifact tree.
+The reassessment found a safe read-only route through the unchanged original
+proxy: the full original fixture listing contains 373 succeeded recordings with
+373 unique correlations, including 15 recorded runs of at least five minutes.
+All three original API/execution owners reported zero active runs. These are
+metadata and point-in-time execution observations, not downloaded recording
+contents or proof that the original callers received responses. The temporary
+tunnel closed; the original journal, Helm release and cloud fence are unchanged.
+The governing plan puts those read-only proofs before a reviewed, exact-operation
+temporary NetworkPolicy and public-access/persistence verification. If original
+response proof remains unavailable, its safe default is
+reviewed pre-template handoff restoration to the original serving release;
+ordinary forward resume cannot silently waive the missing acceptance gate.
+The subsequently approved narrow NetworkPolicy repair is now applied. Public
+home/API reads and a headless authenticated workflow-library check passed;
+the original 373 recording statuses are unchanged. Only that additional policy
+and the original operation's claim/release lease were written; no application
+deployment or route change occurred. Keep the policy while the bridge serves.
+The original rollout remains incomplete at `preflight`; no handoff unwind or
+new deployment has run. The governing checkpoint records the identities,
+evidence and remaining recovery checks. Its delivery queue and
+phase-6 instructions now explicitly prohibit dispatching the normal production
+continuation over this unfinished operation.
+The operation-specific pre-template recovery procedure is prepared and tested
+locally in `artifacts/schema25-adapter-repair-47910709742-20261208/recovery/`;
+see its `OPERATOR-REVIEW.private.md` and the governing plan's R6.4 step 4.
+It defaults to offline mode, pins code plus original resource identities, and
+has no deployment/template or recording-deletion operation. Proposed recovery
+returns traffic to the original release, drains the owned bridge, restores the
+original HPA/policy and removes the temporary access permission last. It retains
+the synthetic project and all original recordings, unpublishing only its endpoint.
+That proposed write scope still needs separate approval and fresh live admission.
+The bounded local suite is not production execution or a live GKE qualification;
+the failed original release cannot become qualified through this restoration.
+The subsequent preparation audit reproduces six concrete gaps and closes them
+with a 56-test local suite, including a connected orchestrator/wire/IO test.
+It removes the false inference of zero active runs from recordings, discovers
+owned Pods despite selector drift, rechecks ownership after deletion intent,
+strictly bounds approval/input handling and compares routes semantically.
+The packet also verifies real API response shape and saved web authorization
+behavior. No production request, write or deployment was made by this audit.
+The subsequent authorized live read-only admission did make production reads,
+but no mutations. It is blocked: the original synthetic workflow row is absent
+by both original ID and path. Its 373 succeeded recordings still exist, and all
+373 files freshly match the preserved hashes; source/public and bridge health
+passed, and the journal is unchanged. The procedure must be reviewed for this
+absent-fixture state before execution, without recreating or replaying anything.
+The Windows-only credential bootstrap correction passes the 59-test local suite.
+See `recovery/ADMISSION-REPORT.private.md` under the existing private packet.
+The absent-project recovery revision is now implemented and passes 77 local
+tests, including real PostgreSQL and the connected HTTP recovery flow. It has
+no application mutation capability. It rechecks the original project, path,
+endpoint and live-publication absence through the unchanged backend, preserves
+all recordings and stops on reuse or uncertain results. Production was not
+accessed while making this revision. The new packet still needs fresh read-only
+admission and separate execution approval; neither local success nor the prior
+failed admission qualifies the release or authorizes cleanup.
+Fresh read-only admission for packet
+`7ff159cb5d743c7278af8204982b5cc8c22038dca4c78398341cc25cf04186c8`
+has now passed (`2026-12-07T22:05:05.367Z`). Absence, all original recording
+files, source/public health, original bindings and unchanged journal were
+verified. The reviewed recovery is ready for explicit bounded execution
+approval. No production mutation, handoff/drain or new deployment occurred;
+the original qualification remains failed. See the governing plan and
+`recovery/ABSENT-ADMISSION-PASSED.private.md` for the bound receipt.
+The approved recovery subsequently restored the original public route and backend
+policy but stopped before any bridge deletion at `2026-12-07T22:17:40Z`, 10m59s
+into its 20-minute window. A Kubernetes API connection timeout interrupted the
+read-only bridge activity observation. Production home/API/browser health and
+all 373 original recording files passed independent checks afterward. Bridge
+resources, temporary HPA floor and the original fence remain; cleanup is not
+complete. Preserve that partial state and diagnose the read/connection boundary
+before another explicitly bounded same-operation resume. Do not start a new
+deployment or present this partial restoration as release qualification.
+The subsequent read-only investigation found a persistent established
+bridge-to-original-API connection, with the same socket pair across two samples;
+its request type and owner remain unknown. All 36 bounded diagnostics passed,
+including native API reads and kubectl exec; the earlier timeout's underlying
+cause is unproved. The journal stayed unchanged and public health passed.
+The local procedure now separates source health from bridge counters, resets
+stability after a classified read failure, bounds read re-observation without
+retrying writes, preserves per-Pod/failing-hop evidence and reserves cleanup
+time before deletion. A tooling-only continuation retains the original plan's
+scope and journal identity while requiring new approval. See R6.4 in the
+governing plan for validation and the next gate: the unidentified stream must
+close or receive an individually reviewed disposition before fresh admission.
+No production changes, forced connection closure or recovery retry occurred.
+The next read-only step is also complete: all 373 original recording files were
+decoded, their metadata byte counts and original identities checked, and their
+full stored input/output and unique request IDs verified, including all 15
+five-minute runs. The receipt is preserved in the original private cloud
+operation. Fresh execution counters were zero and the original Helm release and
+journal phase are unchanged. The lost observer's caller-side acknowledgements
+remain unavailable, so this data verification does not make the interrupted
+rollout qualified or authorize resuming templates.
+Build, staging and publication were skipped. Require successful deployment,
+application acceptance, closure and independent production verification before
+declaring completion. No new staging run is needed and no failed build is
+release eligible. See the governing checkpoint for receipts and timestamps.
 
 The active delivery route is the [writer-settlement delivery queue](ci-scheduler-isolation-plan.md#r6-return-to-the-existing-delivery-gates-without-a-false-shortcut).
 The following records the earlier checkpoint for investigation history:

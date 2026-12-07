@@ -28,6 +28,7 @@ import { regionalHeadroom, RegionalHeadroomError } from './lib/staging-regional-
 import { readInstalledRecovery, readStagingDiskInputs, retainedDiskFields } from './lib/staging-disk-observation.mjs';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
 import { executionPoolCapacityProfile } from './lib/runtime-qualification-installation.mjs';
+import { assertDurableObserverPolicy } from './lib/deployment-observer.mjs';
 import { executionProfile, assertExecutionProfile } from './lib/execution-profile.mjs';
 import { validateRecordingTransitionConfiguration } from './lib/recording-transition-command.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
@@ -501,6 +502,7 @@ async function prepareHostedReleaseWork(
     run('gcloud', ['storage', 'cp', configuration.installationUri, file]);
     await fs.chmod(file, 0o600);
     const installation = JSON.parse(await fs.readFile(file, 'utf8'));
+    assertDurableObserverPolicy(installation.policy);
     if (installation.recordingTransition !== undefined) {
       const transition = validateRecordingTransitionConfiguration(
         { ...installation.recordingTransition, installationReference: configuration.installationUri },

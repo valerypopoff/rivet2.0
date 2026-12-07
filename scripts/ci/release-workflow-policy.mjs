@@ -182,7 +182,20 @@ export function assertRetainedAdmission(measurement, publisher) {
   for (const trigger of ['workflow_dispatch', 'workflow_call'])
     assert.equal(publisher.on[trigger].inputs.browser_diagnostic_run_id.required, true);
   assert.deepEqual(needs(publisher.jobs.publish), ['source-contracts', 'admission']);
-  assert.deepEqual(needs(publisher.jobs.validate), ['publish', 'admission']);
+  assert.deepEqual(needs(publisher.jobs.validate), ['publish', 'admission', 'network-policy']);
+  const network = publisher.jobs['network-policy'];
+  assert.deepEqual(needs(network), ['admission']);
+  assert.equal(network.if, mainOnly);
+  assert.equal(network['timeout-minutes'], 18);
+  assert.equal(network['continue-on-error'], undefined);
+  const networkProof = find(network, 'Verify enforced bridge access and owned cleanup');
+  assert.equal(
+    networkProof.run,
+    'node deploy/studio-server/scripts/verify-proxy-bridge-network.mjs --output artifacts/bridge-network',
+  );
+  assert.equal(networkProof.if, undefined);
+  assert.equal(networkProof['continue-on-error'], undefined);
+  assert.equal(networkProof['timeout-minutes'], 14);
   const frozen = 'retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}';
   assert.equal(admission.steps.at(-1).with.name, frozen);
   assert.ok(publisher.jobs.validate.steps.some((s) => s.with?.name === frozen));
@@ -395,7 +408,7 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   assert.equal(publisher.jobs.publish.steps[1].with.application_build_run_id, '${{ inputs.application_build_run_id }}');
   assert.equal(imageJobs['qualification-actor'].steps[1].with.application_build_run_id, undefined);
   const validation = publisher.jobs.validate;
-  assert.deepEqual(needs(validation), ['publish', 'admission']);
+  assert.deepEqual(needs(validation), ['publish', 'admission', 'network-policy']);
   assert.deepEqual(validation.permissions, { contents: 'read', actions: 'read', packages: 'read' });
   assert.equal(validation['timeout-minutes'], 45);
   assert.equal(publisher.on.workflow_dispatch.inputs.application_build_run_id.required, true);

@@ -81,8 +81,46 @@ jobs:
           cache-mode: ${{ vars.RIVET_QUALIFICATION_CACHE || 'gha' }}
           application_build_run_id: ${{ inputs.application_build_run_id }}
 
+  network-policy:
+    needs: admission
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.1
+      - name: Install pinned local-cluster tools
+        timeout-minutes: 3
+        env:
+          KUBECTL_VERSION: v1.36.6
+          HELM_VERSION: v3.22.1
+        shell: bash
+        run: |
+          curl --fail --location --retry 2 --max-time 60 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/kind"
+          curl --fail --location --retry 2 --max-time 60 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum -o "$RUNNER_TEMP/kind.sha256"
+          echo "$(cut -d ' ' -f1 "$RUNNER_TEMP/kind.sha256")  $RUNNER_TEMP/kind" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/kind"
+          bash scripts/ci/install-native-provider-tools.sh --github-env
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Verify enforced bridge access and owned cleanup
+        timeout-minutes: 14
+        run: node deploy/studio-server/scripts/verify-proxy-bridge-network.mjs --output artifacts/bridge-network
+      - name: Preserve network proof and bounded diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: bridge-network-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/bridge-network/result.json
+            artifacts/bridge-network/cluster-logs
+          if-no-files-found: warn
+
   validate:
-    needs: [publish, admission]
+    needs: [publish, admission, network-policy]
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45

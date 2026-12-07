@@ -90,6 +90,7 @@ export function stagingActorRole(name) {
       { apiGroups: [''], resources: ['pods/eviction'], verbs: ['create'] },
       { apiGroups: [''], resources: ['nodes'], verbs: ['get', 'list', 'watch'] },
       { apiGroups: ['networking.k8s.io'], resources: ['ingresses'], verbs: ['get', 'list'] },
+      { apiGroups: ['networking.k8s.io'], resources: ['networkpolicies'], verbs: crud },
       {
         apiGroups: ['apps'],
         resources: ['statefulsets', 'statefulsets/scale', 'deployments', 'deployments/scale', 'replicasets'],

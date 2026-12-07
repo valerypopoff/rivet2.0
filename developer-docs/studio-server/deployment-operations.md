@@ -190,6 +190,98 @@ preserve local/cloud replay fences before considering another operation.
 
 ## Activation and recovery
 
+For the interrupted production pre-template recovery, source/public health and
+bridge drainage are different observations. NGINX `Reading + Writing - 1`
+subtracts only the current local status request; `Waiting` is idle keepalive.
+An SSE/WebSocket connection can remain in `Writing` without representing an
+active workflow. Conversely, terminal fixture recordings do not establish that
+every connection is disposable. Keep unidentified connections protected.
+For this original operation, the user subsequently accepted loss of exactly
+the recorded `qtfst` connection. The private packet binds its Pod UID and both
+TCP endpoints, permits at most that one connection, and still rejects additional
+or different activity. That exception neither qualifies the failed rollout nor
+waives any recording or ownership check.
+
+The operation-specific private controller now uses bridge probes only where
+needed, records per-Pod identity/counters, and permits bounded re-observation
+only for explicitly classified read-only Kubernetes transport failures. Every
+unavailable sample resets the stability interval. Semantic/ownership/data
+failures stop immediately, and unknown writes retain the original no-replay
+contract. Retain the 20-minute invocation cap, 360-second protected source
+observation, ten-second zero-activity check, 420-second proxy preStop and
+600-second Pod grace. Check activity again before Deployment withdrawal and
+require the full grace plus 120 seconds for remaining closure before deletion.
+
+A runtime repair changes the private packet digest. Use a checked tooling-only
+continuation that reconstructs the original digest with its original runtime
+hashes; all other fields must remain identical. Keep the original journal and
+acknowledged effects, require approval for the new packet, and never rewrite an
+old receipt to claim newer code was approved. The stopped pre-delete variant
+supports read-only admission of its exact restored route/policy, original
+identities, absent project and preserved recordings; a nonzero bridge count
+blocks readiness before claiming a lease. Partial deletion needs its own
+state-specific review, not this pre-delete admission shortcut. The governing
+[R6.4 plan](ci-scheduler-isolation-plan.md) records the current evidence and
+remaining recovery gates. These private operator changes are not an
+application deployment or a successful release qualification.
+
+The December 8 accepted-loss invocation stopped after its recorded Deployment
+withdrawal when the native Google credential approached expiry. Read-only
+reconciliation proved the Deployment and all four bridge Pods absent; its
+original DELETE intent remains authoritative. The revised private runner
+requires credentials to remain valid through the entire execution window.
+A reviewed post-withdrawal admission accepts only the original PDB/Deployment
+delete intents and verifies current object/Pod absence, original serving owners,
+restored route/policy, all 373 recording hashes and the still-owned cloud fence.
+After this proof, remaining cleanup does not repeat the completed handoff wait
+or Deployment DELETE. If a Pod remains or ownership differs, it stops. The
+original 20-minute authorization is not extended implicitly: obtain a new
+bounded window before continuing after its expiry.
+
+The subsequent ten-minute cleanup reached physical absence of the bridge's
+Kubernetes resources and Pods, then stopped on its deadline waiting for cloud
+children. The remaining backend holds three empty NEGs; controller events
+explicitly reject their deletion as in-use, despite no URL-map reference to that
+backend. Waiting alone did not establish closure. Keep the HPA guard, temporary
+access policy, journal and cloud fence until this dependency is resolved under
+a separately reviewed bounded procedure. Do not strip finalizers or dispatch a
+new release. The current exact state and numerical IDs are in the R6.4 plan.
+
+Later read-only Google operation records confirmed automatic deletion of that
+backend, health check and all three NEGs, shortly after the ten-minute window.
+The recovery controller now distinguishes `awaiting-provider-cleanup` from both
+successful cleanup and transport failure. It records exact remaining IDs and
+dependency edges, joins bounded reads, and leaves the original fence intact.
+After a short 30-second in-window observation, longer provider reconciliation
+is observed read-only before requesting another execution. The original outer
+deadlines and Pod drain/grace guarantees remain unchanged.
+
+The private runner uses exit status 2 for `awaiting-provider-cleanup`; neither
+that result nor a read-only `checkPassed: true` is completed cleanup. Failed
+reads remain errors rather than absence. A provider response arriving after its
+observation deadline is rejected even if it reports absence. The final result
+must still explicitly confirm restoration before another release is considered.
+
+The December 8 original recovery is complete: final execution and independent
+verification passed within the separately approved ten-minute window, with
+all original recordings preserved, original HPA restored, temporary resources
+and fence absent, and the installed application unchanged. Normal autoscaling
+can reuse the shared journal immediately after completion. A standalone closure
+check must therefore verify the original content-addressed restoration and
+fence-release receipts plus the real resource/settings state; it must not
+require the old token to remain indefinitely in that mutable journal. Any
+replacement record must validate as same-installation autoscaling, never an
+unidentified rollout. This is cleanup completion, not production qualification.
+
+Read-only admission also covers the actual post-Service-deletion journal and
+frozen cloud identities. It rejects incomplete inventories, replacement IDs,
+foreign references, unrecorded disappearance and changed source/HPA ownership.
+It becomes ready only once all original cloud children are freshly confirmed
+absent. An approved continuation then performs only remaining restoration and
+verification, without repeating prior deletes. No direct provider-deletion
+capability or finalizer edit was added. The subsequently approved continuation
+completed in production; it does not qualify or deploy the candidate.
+
 For operator-controlled, single-attempt staging activations, keep the repository
 and `rivet-managed-staging` copies of `RIVET_AUTOMATED_QUALIFICATION_ENABLED`
 closed between attempts. One operator command runs read-only preflight, checks
@@ -528,6 +620,114 @@ cloud persistence, so a slow upload cannot admit another long cohort or hide
 accepted work. Readiness is the exception: its local publication follows durable
 acknowledgement. A cloud failure still rejects acceptance, while local evidence
 permits settlement and cleanup of only the owned fixture.
+That local evidence survives an adapter failure only while the runner's files
+remain available. The live observer directory is outside the deployment artifact
+tree: archiving the latter does not preserve the observer's per-request event
+log. Before resuming an operation on another runner, inspect its original
+observer receipts and actual process disposition. A healthy backend and a
+recoverable HA journal do not establish that an ended observer received complete
+responses. Missing terminal evidence must remain an explicit failed/unconfirmed
+acceptance boundary; never synthesize it from recordings or rerun the original
+requests to make the gate pass.
+
+Treat proxy/NEG health as one path, not as proof of every upstream path. In the
+December 8 recovery investigation, public readiness was routed to execution
+while the installation NetworkPolicy blocked the operation's temporary bridge
+from API and web Pods. The policy admitted `instance=rivet`; the bridge correctly
+retained its separate instance and operation labels. Original-proxy API/web
+probes passed while matched bridge probes timed out. A same-host Gateway request
+and the public request failed equally; changing request headers did not help.
+Before public handoff, inventory the installed policies and verify required
+API/auth, web, execution and debugger upstreams through the existing bridge-probe
+route. A policy object being accepted by Kubernetes is not proof of enforcement
+or connectivity.
+
+For an already owned handoff, prefer a reviewed additive, operation-scoped
+NetworkPolicy over changing baseline policy or bridge labels. Match its exact
+namespace, release name, bridge instance, component and operation token; permit
+only required destination Pods/ports. Record ownership, creation intent and UID,
+reconcile an uncertain create, and retain that permission until bridge traffic
+has drained. Preserve original inputs, journal/fence and application images.
+This installation repair does not recreate a lost observer receipt or authorize
+forward deployment. If the original caller proof is unavailable, report the
+evidence gap and separately review pre-template restoration or any proposed
+acceptance exception. The [current recovery plan](ci-scheduler-isolation-plan.md#r64-recovery-reassessment--confirmed-networkpolicy-boundary)
+defines the sequence and required regression coverage; it is not an executed
+recovery procedure or an existing CLI abort mode.
+The December 8 operation-specific procedure is now prepared under
+`artifacts/schema25-adapter-repair-47910709742-20261208/recovery/`; its
+`OPERATOR-REVIEW.private.md` owns the frozen packet, local-test evidence and
+proposed execution scope. It uses the unchanged lease/guard libraries and has
+no deployment or source-template writer. Offline is the default; live read-only
+admission and approved execution are separate modes. Each write rechecks the
+exact approval window; all commands/requests share its remaining deadline.
+The proposed restoration retains the original synthetic project/recordings and
+unpublishes only that endpoint. It reobserves the complete protected handoff,
+waits for active bridge requests and graceful resource/provider removal, and
+removes the temporary access permission last. Preserve pre-existing idle
+controllers even when their names contain `next`. Any missing ownership,
+unknown write effect or expired window stops without automatic replay.
+The outcome remains aborted and unqualified; local simulations do not establish
+live GKE cleanup or recover the original caller's missing receipt. No production
+execution of this packet is authorized merely by preparing or testing it.
+The local reassessment now exercises the actual recovery orchestrator, scoped
+wire and IO together through localhost Kubernetes HTTP. Do not replace this
+with separate mocks that predeclare every adapter successful. Typed list
+envelopes must be complete; selector drift cannot hide a still-owned Pod.
+Recheck deletion ownership after recording intent and before dispatching the
+UID/version-bound DELETE. All authorization timestamps are finite integers,
+and expiry is rechecked after a pre-write read. Credential stdin is bounded too.
+Completed recording metadata establishes terminal persisted recordings, not a
+zero active-execution count. This recovery retains the project, recordings and
+application/execution owners; it does not acquire a data-deletion writer barrier.
+Its separate proxy-drain and resource-absence gates still apply. Public checks
+validate the API payload and the existing web route's expected unauthenticated
+status as well as HTTP/route markers. Preserve original errors when readback or
+local evidence storage fails; never turn an absent patch target into a secondary
+null-access error that hides the unknown write outcome.
+The first live read-only admission exposed two further facts: Windows cannot
+launch the SDK's `gcloud.cmd` through plain `execFileSync('gcloud', ...)`, and the
+original synthetic project is already absent although its recordings survive.
+The private runner now uses the installed native GKE credential plugin on Windows
+and keeps the qualified provider elsewhere. Missing project metadata remains a
+failed admission condition; it is not permission to fabricate a replacement,
+unpublish another project or declare owned cleanup proven. An absent-fixture
+recovery branch must be reviewed separately before the existing operation moves.
+That branch is now prepared and locally tested for this exact operation. It
+removes the unpublish operation and all application-write capabilities. A
+parameterized read-only repeatable transaction, executed through the original
+backend with before/after Pod identity checks, must find no original workflow,
+reused path/endpoint, endpoint-index row or live web-app publication. Historical
+publication versions may remain as recording evidence. Require fresh absence
+before workload-changing writes and stop if anything reappears. Keep all
+recordings, existing workload templates and the original recovery journal/fence.
+The required local suite now includes real PostgreSQL and its exact serialized
+reader, with server-enforced read-only behavior and verified fixture cleanup.
+Its 90-second local supervision accommodates database startup/cleanup; the
+production observation and recovery windows are unchanged. Local passage is
+not live admission or permission to execute.
+When the original proxy is still healthy, an explicitly authorized loopback-only
+port-forward to its UID-verified Pod can inspect original recording metadata
+before any policy or route change. Restrict the request to the original fixture,
+preserve normal authentication, verify the Pod identity after the read and close
+the owned tunnel. Recordings marked succeeded and a zero active-run sample are
+separate evidence from downloaded artifacts, writer settlement and caller-side
+response receipts. Do not equate them.
+The shared operation runner requires a durable terminal checkpoint for a
+successful return. An access-only pause must retain the original incomplete
+journal; never mark it complete to make a supporting command return success.
+The December 8 scoped repair followed that rule: it created only the extra
+NetworkPolicy, left the original journal at `preflight`, and restored public
+home/API and browser access. Keep the access policy until the owned bridge has
+drained and been removed. Availability restoration does not supply missing
+caller-response evidence or qualify the interrupted release.
+The subsequent read-only recovery check decoded all 373 original synthetic
+recordings and verified their complete stored input/output, exact byte counts,
+publication identity and unique request IDs. Raw HTTP inputs are recorded with
+type `any` before graph-input coercion; validate that representation against
+the original route/graph instead of assuming the recorded type is the graph's
+declared string type. This closes stored-recording integrity only; it cannot
+reconstruct a terminated caller's missing response acknowledgement.
 Private policy/adapters are materialized outside the checkout from a protected,
 generation-pinned installation object on hosted CI. Private GCS keeps the
 operation replay fence and journal after runner loss; the command durably saves
@@ -1595,6 +1795,15 @@ Run the repaired preflight with the actual production CI identity before a new
 explicit production attempt. A backup-adapter repair does not require another
 application image build or a repeated staging rollout.
 
+Schema 24 adds `workflow_events`; schema 25 adds `workflow_event_run_results`.
+A frozen schema-23 adapter must be rebuilt against the installed schema, with
+both tables added to its owned backup scope. Keep exact migration-history and
+checksum validation. Verify nonempty event payloads and run-result rows through
+a real dump/restore, including Unicode, nulls, transaction identity fields and
+unresolved-operation data; also retain complete owned-table counts, object-key
+coverage and unrelated-data protection. Changing only a numeric version check
+does not establish a usable recovery packet.
+
 #### Implementing and preparing the private adapter
 
 `lib/deployment-adapter-preflight.mjs` provides the reusable local implementation
@@ -2337,6 +2546,48 @@ the Git-ignored `artifacts/desktop-tauri2-adjacent-review-20261130/` and
 `artifacts/helm-lint-investigation-20261130/`. On recurrence, retain the exact
 command, both output streams, Helm version and fixture inputs before cleanup;
 do not suppress lint, retry a deployment, or change safety deadlines to pass.
+
+### Bridge network admission and original observer evidence
+
+`proxy-bridge-access.mjs` derives the four destinations from the installed proxy
+environment and live Services. An additive NetworkPolicy selects only the
+operation's separately labelled bridge and the existing isolated destination
+role/target ports. Missing or partially known isolation, changed policy/Service
+identity and changed ports stop admission. Open roles do not receive a policy,
+which would otherwise isolate them. Policies use the existing intent, ownership
+and UID-preconditioned cleanup path and are removed after bridge resources.
+The public probe must reach `/readyz`, `/api/config` and `/` on the same serving
+pool; execution readiness alone cannot authorize the switch.
+
+The maintained `verify-proxy-bridge-network.mjs` gate uses its own pinned Kind
+cluster, firewall-only policy engine and operation-owned output directory. It
+must prove both real allow and deny cases and cleanup. Run it with `--kind`,
+`--kubectl` and a new `--output` directory. It does not use an ambient kubeconfig
+or modify the shared qualification cluster. Docker Desktop cgroup-v1 support is
+a local fixture setting; production settings are unchanged.
+
+The reviewed production adapter declares `observerLifecycle: durable-v1`.
+Hosted production preparation rejects a legacy adapter. Its `observer-ready`
+stage checks the original operation, PID/start ticks, open admission, unexpired
+fixture and durable readiness before controller work/Helm updates. The shared
+`deployment-observer.mjs` evidence helper saves every request's intent before
+sending and complete response before credit. Terminal acceptance requires the
+matching original receipts; a recording cannot replace a missing caller receipt.
+The private observer uses the maintained cloud writer with a 15-second budget
+shared by each upload and its possible read-only acknowledgement reconciliation.
+It does not inherit the five-minute archive-upload allowance for every sample.
+
+On controller failure, `settle-observer` stops admission and joins accepted
+requests using existing bounds, uploads terminal/every-request evidence and
+preserves the fixture. It does not delete data or qualify the failed rollout.
+Settlement failures remain secondary to the original deployment error. Forced
+process loss or uncertain persistence still blocks qualification. Historical
+receipts are read with their original tooling, never upgraded into new evidence.
+
+The staging actor's reviewed role includes NetworkPolicy operations under the
+existing namespace bindings and matching admission restriction. An administrator
+must install the reviewed role/policy before a fresh qualification; repository
+edits do not imply that a live permission changed. Preserve production exclusions.
 
 ### PostgreSQL disconnects and restore ownership
 

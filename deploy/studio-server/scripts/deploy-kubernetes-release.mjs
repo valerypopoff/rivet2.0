@@ -1586,7 +1586,7 @@ async function main() {
           );
         return activation;
       },
-      run: async (safety, { afterRoutingReady } = {}) => {
+      run: async (safety, { afterRoutingReady, verifyObserverReady } = {}) => {
         await safety.checkBaseline();
         if (localConfig && !haRollout && !cutover) {
           await prepareSingleMachine(localConfig, (args, extra = {}) =>
@@ -1604,8 +1604,9 @@ async function main() {
             (args, extra = {}) => run(selectedKubectl, args, { capture: true, ...extra }),
             { verifyOnly: true },
           );
-        const upgrade = (extra = [], { waitForReady = true } = {}) =>
-          run(helmBin, [
+        const upgrade = async (extra = [], { waitForReady = true } = {}) => {
+          await verifyObserverReady?.();
+          return run(helmBin, [
             'upgrade',
             '--install',
             release,
@@ -1621,6 +1622,7 @@ async function main() {
             '--timeout',
             timeout,
           ]);
+        };
         const settle = (resources = renderedResources, options = {}) =>
           waitForReleaseSettlement({
             kube: kubeForRelease,

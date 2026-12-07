@@ -6,11 +6,13 @@ diagnostics `47695090328` and `47698256145` failed, and recovery diagnostic
 `47701810436` passed, then rechecked against the setup,
 input-admission, failure-reporting, data-provenance and production-continuation
 code. This remains the governing six-phase plan. The
-scheduler work and authoritative main qualification are complete; hosted staging
-qualification and production deployment are not. This document does not authorize
-a new run, reset or deployment.
+scheduler work, authoritative main qualification, hosted staging qualification
+and protected production preflight passed for the previous tooling. Recovery of
+that failed production attempt is complete. The network/observer prevention
+repair and its new qualification gates now remain. This
+document does not authorize a new run, reset or deployment.
 
-**Current checkpoint — December 7, source `d9717eaf74f6ed1e32681115a7a393a0e4cb0448`:**
+**Current checkpoint — December 8, source `d9717eaf74f6ed1e32681115a7a393a0e4cb0448`:**
 
 The bounded browser/gate repairs passed the final committed-source pre-push
 profile (`artifacts/local-ci/ha-required-source-01`, 13m56s), including all 66
@@ -31,8 +33,12 @@ independently bound to this exact source/run/attempt. Evidence:
 `.data/writer-settlement/d971-main-verified.json`, `d971-upgrade-verified.json`,
 `d971-recovery-verified.json` and `main-d971-passed.json`.
 
-**Active step: R6.4 / phase 6, prepare one staging qualification.** The user
-approved the reviewed, 90-minute legacy staging recovery. It completed at
+**Active step: R6.4 step 5 / phase 6, prevent the known network/observer recurrence before any new production attempt. The original interrupted rollout cleanup is complete and independently verified. No new deployment is authorized.**
+The single approved staging qualification and its independent checks passed on
+December 8 local time (December 7 UTC). It cannot certify the changed controller
+and observer tooling: after the new local/develop/main gates, obtain one fresh,
+separately budget-approved staging qualification before production preflight.
+The user approved the reviewed, 90-minute legacy staging recovery. It completed at
 `2026-12-07T18:45:46.079Z` after 15m27s, within that window. The namespace
 `rivet-staging-main-7d030b114`, UID `2974206a-f56f-4aa1-baba-324474484656`,
 its three disks/PVs/attachments, three zonal NEGs and dedicated backend/health
@@ -98,16 +104,942 @@ registry publication. Current startup quota fits; the full overlap ceiling is
 planning information, not an upfront allocation requirement. The unsigned
 review is `STAGING-REVIEW.md` in the new operation directory: one staging-only
 attempt, at most $30 and two hours of testing, with a four-hour cleanup window.
-Obtain that new operation's exact approval, then require full proposed preflight,
-installation adoption and final preflight before any dispatch.
+The user approved those terms. The full proposed preflight, installation
+adoption and final preflight passed; the frozen scope is
+`ad0bb954a82c0034fd3baee10bdf6628513f21d12a672f7ccd22898b531e6340`.
+The operator dispatched exactly one
+[staging run `47896587324/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47896587324)
+at source `d9717eaf7`, using main build `47875777921/1` and
+`deploy_production=false`. Its cleanup deadline is `2026-12-07T22:51:23Z`.
+The existing journal/run completed; its result is below. Do not redispatch.
 The reset approval does not replace that source/run/budget/window approval.
 
 Private read-only receipts are in
 `artifacts/recovery-plan-47573970450-20261206/after-main-d971/`.
 Recovery execution and independent closure evidence are in its
 `approved-execution/` child, including `recovery-summary.private.json`.
-No new staging qualification or production deployment has started. Both
-admission switches remain closed. The original failed qualifications stay failed.
+
+**Staging result — `47896587324/1`: passed.** All three required jobs passed;
+quota-only and production-deployment jobs were correctly skipped. The exact
+published manifest is
+`sha256:fd1b63ba8e59f45efa08f216c69aacbd286fef26adce912bc7e732ed75620342`.
+The digest-verified result/publication artifacts pass the existing publication,
+provider-declaration and original-operation receipt validators. The application
+images still come from main `47875777921/1`, source `d9717eaf7`; no rebuild or
+replacement run was used. The provider report records 3,480 traffic samples,
+zero failed requests, 15 completed continuity requests, original recording/no-
+duplicate checks and three accepted execution owners. Its upgrade observation
+took 55m52s. The operator completed at `2026-12-07T20:19:24.461Z`, within the
+approved two-hour test/four-hour cleanup windows; the $30 admission cap remained
+configured. This is not a claim about the final cloud invoice.
+
+Independent live verification at `2026-12-07T20:19:29.543Z` confirms accepted
+work settled, verified test-data cleanup, the retained application idle without
+an owner, all nine retained Pods Ready on the expected images, no runner Pod or
+Job, no temporary handoff Kubernetes resources and no cloud operation lock.
+Both admission controls were freshly read as closed. The shared Gateway and
+production's six healthy Pods/original installed manifest are preserved.
+The current namespace UID is `a4a67ab7-346e-4666-b4ad-1b1704f36b60` and retained
+application UID is `9d7a8e18-813c-40bf-8972-b363298c666b`; do not reuse the old
+recovery's namespace UID. Evidence:
+`.data/writer-settlement/staging-47896587324-verified.json`, the two checksum-
+verified ZIPs alongside it, and the operation's
+`operator/LIVE-FINAL-VERIFIED.private.json` / `OPERATOR-COMPLETED.private.json`.
+
+The user approved protected production preflight and deployment of this exact
+qualified release on December 8 local time. The one-shot dispatch was
+acknowledged at `2026-12-07T20:22:53.560Z` and bound to
+[production run `47910709742/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47910709742).
+It used `qualified_publication_run_id=47896587324`, `deploy_production=true`
+and the existing mandatory live preflight before rollout. Build, staging and
+publication jobs were skipped. Before dispatch, the selected artifacts were
+revalidated, no competing release was active, main and the clean qualified
+checkout still matched `d9717eaf7`, and production retained its original
+manifest and six healthy Pods. The job failed in the data-access preflight
+before backup or workload mutation. The installed private backup bundle
+(`65d4b190f79ed032a035d4237c07cb66020517d3aabc214164a2259aba8cf7c4`)
+embeds migration definitions only through schema 23. The actual installed and
+candidate schemas are both 25; the two extra database migration checksums
+match the reviewed `structured-workflow-events` and `workflow-event-run-results`
+definitions exactly. This is stale recovery tooling, not an application update
+failure. The successful staging qualification remains valid.
+
+Independent verification at `2026-12-07T20:30:10.515Z` confirms the original
+installed manifest and all six original Pod identities/images remain unchanged
+and healthy. The failed run's generation-pinned private error/access/transition
+receipts are preserved; the per-operation deployment replay fence remains.
+No retry or fence removal has been attempted.
+
+Follow the existing [private-adapter repair contract](deployment-operations.md#implementing-and-preparing-the-private-adapter):
+
+1. Rebuild the private backup/recovery bundle against the actual installed
+   schema and review adjacent restore/object-inventory/acceptance dependencies.
+   Do not merely accept unknown migrations or delete the schema assertion.
+2. Verify schema-25 data and recording coverage, backup/restore behavior and
+   original observer/guard closure with the existing focused checks. Publish
+   a new immutable private installation bundle and review the protected pointer;
+   preserve values/settings, application images and the failed attempt's binding.
+3. Run a fresh protected production-only **read-only preflight** selecting
+   `47896587324`, and verify real database/storage access and owned-process closure.
+4. Resolve the failed attempt's exact replay fence through the existing reviewed
+   recovery path before any separately authorized new production apply. Reuse
+   the same qualified images if the repair remains private-adapter-only; no
+   application rebuild or repeated staging qualification is then required.
+
+If diagnosis requires application or qualified-source changes, return to their
+applicable delivery gates; do not widen the private-adapter exception.
+
+The user approved this adapter-only repair and subsequent gated production
+deployment. The repaired private bundle is built from exact installed source
+`acec7e447a42cffebb04c186f2573e6109f270b1`; it covers 47 tables, including both
+schema-24/25 tables. Its real PostgreSQL dump/restore passed with a 137,962,360-byte
+archive, exact new-table values, all table counts, object references, read-only
+source capture, unrelated sentinels and owned-container cleanup. Controls reject
+the old schema-23 bundle, an altered checksum and an unknown future migration.
+The initial local comparison helper misread psql's JSON envelope; that helper was
+corrected, and the unchanged adapter passed the complete rerun. All six developer
+containers were preserved.
+
+The immutable installation is
+`sha256:32f8fb4adede2dcdb74c38fabeaadde2f4da0258de81f807da3ad6800a7ea7ba`,
+with backup adapter
+`sha256:5e3fabddb82583f993dc4b95dac9f4a016f5ad3ec768dd126b38249ab0c5de18`.
+Only the backup adapter and its checksum changed; values, acceptance and recording
+coordination were preserved. Its generation-pinned object was uploaded and read
+back, and the protected production pointer was acknowledged at `20:36:54Z`.
+The staging configuration remains unchanged. The authoritative configuration
+baseline is now the repair's `CONFIGURATIONS-PUBLISHED.private.json`, not the
+earlier preparation file.
+
+[Read-only production preflight `47913573094/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47913573094)
+passed. Its checksum-verified summary and generation-pinned private receipts
+confirm the new adapter, schema-25 migration history, real database/storage
+access, settled recording coordination and zero workload/data writes. The
+original failed apply's evidence inventory and unchanged production were
+verified before deleting only its exact lock generation `1796675120460213`;
+the closure receipt is preserved locally and in immutable cloud evidence.
+
+[Production apply `47914746225/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47914746225)
+was dispatched once at `2026-12-07T20:43:49.828Z`. It selected the unchanged
+qualified publication `47896587324` and repaired installation; staging, image
+build and publication jobs were skipped. Fresh preflight and the real production
+backup/restore passed: schema 25, a 118,198,593-byte archive, exact restored schema
+and zero source SQL writes. Baseline acceptance passed and the handoff began.
+
+The run failed at `21:08Z` during provider observation in the proxy handoff.
+Its private cause chain records a Google HTTPS connection `ETIMEDOUT` and an
+unavailable IPv6 route. This is separate from the repaired adapter. The original
+installed manifest remains `551c7693...`, Helm revision 103 is deployed, and no
+backend/execution owner was replaced. Four temporary candidate proxies now serve
+traffic; four original-proxy replicas and the original application owners remain.
+Public `/readyz` returns 200 through the bridge. Independent Compute reads find
+both proxy pools healthy: four endpoints each across three zones, with the
+required 360-second drain configuration.
+
+Preserve the original journal UID `8d91c87d-5dfd-4015-bdff-7203db0bc20c` and
+token `5749edcc-4cc8-4090-b931-8c2efb46128b`: phase `preflight`, empty `completed`,
+proxy continuity `creating`, policy/bridge mutations recorded. The live journal,
+six created resource identities and backend observations are captured in
+`production/FAILED-HANDOFF.private.json`, SHA-256
+`096d1098fab8794a104e5407e67eba059c34b0ddffd50945cbb9a968009ae328`.
+Do not delete the serving bridge, clear this operation's fence or start another
+fresh apply. Next is a bounded original-operation recovery review using the
+documented `--resume-ha` path, retaining the original values, checkpoint and
+acceptance/recording evidence. Verify the qualified recovery runtime and current
+resource identities first. An ended observer or missing receipt cannot be
+replaced by replaying its original executions. No recovery has been executed.
+
+The user authorized verification and continuation of this existing operation,
+explicitly excluding a new deployment. Fresh read-only checks on December 8
+confirmed the original journal UID/token and all six handoff resource UIDs.
+Both proxy pools have four healthy endpoints across three zones, retain their
+360-second drain configuration, and public readiness returns 200 through the
+bridge. The new handoff snapshot has SHA-256
+`221ca9a85c4256c85a5f0530bf1c1357d28504b1ef6b3e3e86012d03380623cb`.
+
+Recovery review identified an independent acceptance blocker. The original
+operation is `2dac4151-e313-4817-a2ad-db15c9d839ad`. Its durable observer readiness
+identifies process 4999; the failed GitHub job explicitly terminated that process
+at `2026-12-07T21:08:21Z`. A fresh, complete listing of the operation's cloud
+evidence has fixture/readiness records but no `terminal.json` or completed
+response/recording-verification receipt. The job has no GitHub artifacts. The
+adapter writes per-request events only to its live observer directory, outside
+the deployment artifact tree; the wrapper's final archive covers the deployment
+artifact tree, not that observer directory. Thus restored backup data and healthy
+proxies alone cannot establish the original caller's complete response.
+
+Before any resume mutation, finish read-only settlement checks against the exact
+original fixture, preserve their result separately from response continuity, and
+resolve this missing-evidence boundary through an explicitly reviewed recovery
+decision. Do not recreate the observer's terminal acknowledgement, substitute
+recordings for caller receipts, seed replacement requests, or mark production
+acceptance passed. Preserve the original operation fence and serving bridge.
+The supported exact-token infrastructure recovery is necessary but is not by
+itself proof that the ended acceptance observer can satisfy the remaining gate.
+The user separately approved reading the production authentication secret only
+to query the original fixture's existing recording statuses. The initial read
+timed out; one smaller, bounded diagnostic read also timed out on page 1 before
+returning any records. Settlement is therefore unconfirmed, not failed or
+passed. No workflow POST or recovery mutation was attempted. At
+`2026-12-07T21:17:01Z`, all 13 Pods remained Ready, the original journal was still
+in the same phase, and public readiness remained 200 through the bridge.
+
+### R6.4 recovery reassessment — confirmed NetworkPolicy boundary
+
+This supersedes the earlier interpretation that healthy proxy pools/public
+readiness establish healthy application access. Read-only diagnostics on
+December 8 local time established two independent defects in addition to the
+Google observation failure:
+
+- **The bridge cannot reach production's backend or web service.** The one
+  installed NetworkPolicy, `rivet-private-control-and-web`, UID
+  `cdbc851b-1eac-410a-9346-bfec2d5b6e5a`, selects backend/web Pods and permits
+  ingress only from same-namespace Pods with both
+  `app.kubernetes.io/name=rivet` and `app.kubernetes.io/instance=rivet`.
+  `buildProxyBridge()` deliberately gives the bridge its own instance label,
+  `rivet-pc-e2526bb206`, retaining component `proxy-bridge` and the original
+  operation-token label. It therefore fails this production policy. There is
+  no second installed NetworkPolicy granting it ingress.
+- **The missing observer acknowledgement is a real evidence gap.** Detachment
+  did not move the observer off the ephemeral GitHub worker. The worker killed
+  PID 4999, exactly matching its durable readiness receipt. Per-request starts
+  and completed response hashes were appended only to local `events.ndjson`;
+  the private store's `observers/` sibling was outside the deployment artifact
+  archive. Cloud evidence contains readiness/fixture ownership, but no terminal
+  or per-request completion record. Do not assume the observer had no failures
+  before termination, or that persisted recordings prove responses reached it.
+
+The transport comparison used the original one-record listing with both the
+original helper headers and the real adapter's cookie/bearer/intent headers.
+Public DNS/TCP/TLS succeeded in tens of milliseconds; neither public nor direct
+verified-Gateway requests received response headers before their bounded
+deadlines. Matching bridge access logs recorded client-aborted requests (499).
+This is not evidence of a slow recording SQL query or a missing auth header.
+Public `/readyz` reported `profile=execution`: that tier is outside the blocking
+policy. Backend Pod readiness instead checks its supervisor on 21890, not API
+port 8080. API-server-to-Pod probes also encounter the policy and cannot by
+themselves diagnose backend process health.
+
+The decisive matched check at `2026-12-07T21:21:35Z` sent only unauthenticated
+HEAD requests from existing Pods. The original proxy reached backend `/readyz`
+and the web root with HTTP 200 in approximately 31 ms each. The original bridge
+Pod timed out connecting to both at two seconds. Its Pod UID, the original
+proxy UID, Service endpoint identities and NetworkPolicy UID were checked.
+No workload was executed and no production resource was changed. Private
+evidence is under the existing repair's `production/` directory:
+`TRANSPORT-DIAGNOSIS-*.private.json`, `RUNTIME-*.private.json`/logs and
+`NETWORK-POLICY-*.private.json`.
+
+The user then reported the production page returning 500. A fresh,
+unauthenticated GET of `/` at `2026-12-07T21:31:40Z` returned HTTP 500 after
+60.2 seconds, with `X-Rivet-Continuity-Serving: bridge`. Bridge logs also show
+an upstream connection timeout, `auth request unexpected status: 504`, and
+the resulting root-page 500. The web/API request waits on the backend login
+subrequest, which is blocked by the same policy. This is an active public
+UI/API availability incident, not merely an incomplete qualification receipt.
+Restore application access as the immediate priority; execution readiness
+must not be described as overall production health. Evidence:
+`production/PUBLIC-ERROR-*.private.json`. No production change was made by this
+confirmation.
+
+**Network access repair applied — December 8 local time.** The user explicitly
+authorized applying the narrow permission and verifying production without
+starting a deployment. Five local tests passed for exact scope, ownership loss,
+foreign-name rejection, lost-create acknowledgement and retaining an incomplete
+rollout. The live pre-write review verified the original cloud fence, journal,
+namespace, route, all six handoff resources, source template and installed
+manifest. The unchanged qualified journal helper claimed and released only the
+original operation's lease. It did not advance its phase or mark it complete.
+
+Created NetworkPolicy `rivet-pc-e2526bb206-access`, UID
+`b966ed1b-c9db-4abb-b0bc-b77eb7ae7b34`, with the reviewed selector/ports and
+repair-runner annotation `7ee6be48-94a5-45db-b3ea-ba609a465899`. The original
+NetworkPolicy, traffic route, application images, HPA and serving resources were
+not changed. Its intent/ack/result receipts are private locally and under the
+original cloud operation's `access-repair/` prefix. Keep this permission while
+the bridge serves; removing it now would recreate the outage.
+
+Public verification at `2026-12-07T21:35:23Z` passed: unauthenticated home 200
+(162 ms), signed-in home 200 (185 ms), API config 200 (150 ms), and execution
+readiness 200. All four pages of the original fixture returned 373 succeeded
+recordings with 373 unique correlation IDs. The existing published application's
+401 sign-in response matched its original configured behavior. A headless
+authenticated browser loaded the workflow library with no page errors or 5xx
+responses; browser writes were blocked, and no workflow was executed. Recording
+contents and lost original caller acknowledgements remain unverified. The
+original journal still has the same UID and phase `preflight`; this restores
+availability, not release qualification. Evidence:
+`production/ACCESS-REPAIR-7ee6be48-94a5-45db-b3ea-ba609a465899-*`,
+`ACCESS-VERIFIED-*.private.json` and `ACCESS-RESTORED-*.private.png`.
+
+**Next safe step completed — original recording files verified.** At
+`2026-12-07T21:39:02Z`, all 373 original recording files were fetched read-only
+through the restored public API and decoded with the existing Core recording
+reader. Their exact byte counts match stored metadata; original project,
+publication, graph and endpoint identities match. Each contains the expected
+synthetic request and one successful graph completion with the full expected
+output. Request IDs and correlation IDs are unique; all 15 five-minute
+recordings passed. No workflow, cleanup or deployment was invoked.
+
+The first focused read stopped on a verifier assumption: it expected recorded
+HTTP input to have type `string`. The actual execution route records the parsed
+HTTP body as `any`, then GraphInput coerces it to the graph's declared string.
+Source inspection confirmed that contract; the verifier was corrected with a
+matching local regression and retained strict content/identity/completion
+checks. All four focused verifier tests passed. This was a diagnostic-helper
+defect, not failed application execution or damaged recording data.
+
+The final verification receipt is
+`production/ORIGINAL-RECORDING-FILES-1796679522392.private.json`, SHA-256
+`534c1e37415ae8eccf50c452ea1e03c13d832b8bf74621c5c3cb3c6e7896b61b`.
+It is also preserved under the original private cloud operation's
+`recovery/original-recording-verification.json/<sha256>`, generation
+`1796679570693602`; the original cloud fence was verified before upload.
+Fresh sampling at `21:39:36Z` found zero active runs in all three original
+backend/execution Pods, unchanged identities, original installed manifest and
+Helm revision 103, and the original journal still at `preflight`. The temporary
+network permission remains in place.
+
+This closes the stored-recording integrity check. It does **not** reconstruct
+the killed observer's HTTP response acknowledgements, establish its complete
+admitted-request count, or grant synthetic-fixture deletion/forward-deployment
+authority. The next action is a concrete reviewed disposition of the same
+unfinished operation, not another qualification attempt or blind `--resume-ha`.
+
+**Reassessment of the recovery assumptions:**
+
+- The absence of a terminal receipt was rechecked against the complete cloud
+  object-name/size inventory, before filtering which payloads to download. The
+  first diagnostic reader filtered out files over 64 KiB too early. That reader
+  is corrected: exactly six observer objects exist, none oversized, and none is
+  a terminal, event-log or completed-response receipt. Do not infer absence from
+  a payload-size filter in future evidence checks.
+- There is a safe observation route before the access repair. A temporary,
+  loopback-only Kubernetes port-forward to the exact original proxy read the
+  original fixture's status metadata in 3.3 seconds and closed afterward. At
+  `2026-12-07T21:25:53Z` the complete four-page result contained 373 succeeded
+  recordings and 373 unique correlation IDs; 15 have recorded durations of at
+  least 300 seconds. No recording contents were read. Nonzero declared recording
+  sizes do not prove object readability, full bytes or receipt by the caller.
+  Evidence: `production/SOURCE-PROXY-READ-*.private.json`, SHA-256
+  `71d69073f2c45671f7fc1f12fa7fc0caeb05cbd07db4614b1e5163c651de8fde`.
+- At `2026-12-07T21:26:39Z`, fresh metrics from the original backend and both
+  execution Pods each reported zero active runs; their UIDs were checked before
+  and after sampling. This is a point-in-time execution observation, not a
+  durable no-writer guarantee or permission to delete data. Before cleanup,
+  recheck the original producer's absence, exact fixture identity, all relevant
+  owners and recording persistence/coordination separately.
+- The original journal UID, token and resourceVersion remain unchanged, its
+  lease is expired, `completed` is empty, no execution-pool transition exists,
+  and Helm remains revision 103 on the original manifest. Its proxy phase is
+  still `creating` **although the bridge route mutation is recorded and serving**.
+  Recovery must reconcile the live route with that original mutation intent;
+  neither the phase name nor a failed command proves a write did not occur.
+  The original cloud fence is also unchanged: generation `1796676347832267`,
+  bytes SHA-256 `d34f5782df652f85afd47e33d2dac3abb2f3309a10e216452caa5ff5affb527c`,
+  with the original qualified operation and manifest identity. The checked
+  journal/continuity/recovery library files still match qualified source
+  `d9717eaf7`; this does not certify a new operator controller that has not yet
+  been written or tested.
+- The unchanged production NetworkPolicy still rejects all four bridge source
+  selectors and allows the original proxies. The proposed policy selects exactly
+  the four existing bridge Pods as sources and the backend/web Pods as targets.
+  That selector audit is not a live test of the unapplied permission. Recheck
+  all policies (including egress), Pod labels/UIDs, Service endpoints and actual
+  connectivity before crediting the repair.
+- The actual protected profile is 300 seconds per request, 60 seconds propagation,
+  360 seconds backend drain, 420 seconds proxy preStop and 600 seconds termination
+  grace. Use the qualified timing functions; do not add overlapping windows
+  blindly or shorten them. The captured source GCPBackendPolicy already has a
+  360-second drain; restoration must preserve it. Restore the original proxy
+  HPA minimum of 1 only after the full protected handoff has settled, retaining
+  its temporary floor of 4 through the required transition.
+  The live source proxy Deployment also already has the 420-second preStop and
+  600-second termination grace. Returning traffic to it does not require a
+  speculative proxy image/template upgrade. These settings and its original
+  immutable image must still be checked immediately before restoration.
+
+**Ordered recovery plan; access repair complete, remaining recovery not executed:**
+
+1. **Completed: restore access with the narrowly scoped permission.**
+   Keep policy UID `b966ed1b-c9db-4abb-b0bc-b77eb7ae7b34` while the bridge serves.
+   The public/browser checks and matched API/web probes from all four original
+   bridge Pods passed. Preserve the original baseline NetworkPolicy and the
+   operation's journal/fence. Do not rerun policy creation or remove this rule
+   as routine cleanup: current public access depends on it. The original
+   `PLANNED-ACCESS-REPAIR.private.json` remains an immutable historical proposal;
+   the `ACCESS-REPAIR-7ee6be48-94a5-45db-b3ea-ba609a465899-*` receipts are the
+   authority for what was actually applied, including its runner annotation.
+2. **Prove restored public application access and finish persistence verification.**
+   Completed: public home/API, existing web access, authenticated browser,
+   all bridge connectivity checks and all 373 original recording files passed.
+   Do not repeat them against unchanged state without a reason. Before any
+   later cleanup or route change, freshly verify the
+   original fixture/revision/publication identity, existing execution ownership,
+   terminal statuses, stable recording inventory and downloadable recording
+   artifacts under bounded deadlines. Never POST the original workflow again.
+   Prove the original producer is gone and no execution for this fixture remains
+   active before considering its cleanup; use exact original project/revision
+   preconditions and retain the existing evidence before deleting owned data.
+   Count what is actually observed; the missing event log means the original
+   caller's complete admitted-request count and response acknowledgements are
+   unavailable. If access still fails, stop at the first failed hop and diagnose
+   it; do not repeat full attempts or merely increase timeouts.
+   Any recording-content inspection remains limited to the identified synthetic
+   fixture and must be included in the concrete operator authorization; the
+   completed status-only read did not authorize or perform those downloads.
+3. **Keep the acceptance decision explicit before changing templates.** The
+   existing `--resume-ha` continues the original infrastructure operation, but
+   the pinned acceptance adapter still requires its original observer's terminal
+   receipt. `--acceptance-only` cannot repair an unfinished infrastructure
+   operation or recreate that receipt. A replacement observer may establish
+   future coverage only; it cannot qualify the lost interval. Preserve
+   `47914746225/1` as failed and report server-side settlement separately.
+   No standard continuation is approved merely because the access repair works.
+   Do not hide this decision inside an adapter rewrite or implement a second
+   forward-deployment path as part of the access repair. Returning the same
+   application to a healthy baseline and completing an upgrade are different
+   outcomes. The current plan recommends the former if the proof remains lost;
+   it does not authorize that disposition without the user's review.
+4. **Default safe disposition if original response proof remains unavailable:**
+   prepare a bounded, separately reviewed return of this _same pre-template
+   handoff_ to its original serving configuration. This recovers production
+   without installing different application images. Prove the journal still
+   has no template/owner transition and the original Helm revision,
+   backend/execution UIDs and source proxy pool are unchanged.
+   Using UID/resourceVersion/expected-spec guards, return the original public
+   route to the healthy source pool; retain both pools and the temporary access
+   permission for the existing propagation, protected-request and drain windows.
+   Verify original accepted work and bridge connections have settled before
+   removing only operation-owned bridge resources. Restore only recorded owned
+   HPA/budget/policy changes, then remove the temporary permission by its exact
+   UID. Independently verify deletion of associated operation-owned NEGs,
+   backend/health-check resources where applicable, and preservation of the
+   original/shared Gateway, routes and backend pools. Close the original
+   journal/fence only after independent restoration and
+   cleanup verification. Mark the disposition aborted/restored, never qualified.
+   This pre-template unwind is not currently exposed by the ordinary CLI:
+   prepare/test an operation-specific controller using the unchanged qualified
+   guarded-write and lease libraries before executing it. Its template/owner
+   replacement callbacks must reject invocation. If it requires changing those
+   qualified libraries, pause for their normal delivery gates; do not silently
+   substitute new tooling. Do not force completion, replay Helm,
+   manually discard the journal or start a new deployment.
+   The shared `runDeploymentOperation()` requires durable terminal completion
+   for a successful return. An access-only pause or a failed read must leave this
+   deployment incomplete and release/expire only its owned lease; it must never
+   call `complete()` just to make the helper succeed. Test this interruption
+   explicitly. The normal proxy return helper also requires candidate-proxy
+   readiness and a later handoff phase; it cannot be called blindly on the
+   existing `creating` state or used as an already-supported abort mode.
+   Continuing toward the candidate instead would require an explicit decision
+   about the unrecoverable historical acceptance gap and a reviewed continuation
+   contract; it is not an implicit exception to the current required gates.
+   **Preparation is implemented, execution is not authorized:** the private
+   operation-specific packet is now in
+   `artifacts/schema25-adapter-repair-47910709742-20261208/recovery/`.
+   `OPERATOR-REVIEW.private.md` records the exact scope and commands. The runner
+   defaults to offline validation; live check mode has no mutation capability.
+   Execute mode requires a separate matching, time-bounded approval and checks
+   the packet's code/dependency hashes before using the original journal token.
+   This is not a new generic deployment or rollback entrypoint.
+   All 56 current local state-machine, captured-resource, credential-deadline and
+   connected localhost HTTP tests pass. The 40 unchanged lease/evidence/request-
+   continuity checks also passed during the initial preparation;
+   neither production execution nor a full live GKE rehearsal is claimed.
+   The saved source Deployment was read directly and its template hash matches
+   the original journal. The bridge template is not used to reconstruct it.
+   The pre-existing idle `rivet-rivet-ha-execution-next` StatefulSet is protected
+   along with the original workloads; its name does not make it recovery-owned.
+   The proposed data disposition is now narrower: unpublish only the original
+   synthetic endpoint, with project/version preconditions, and retain its project
+   and all 373 recording files. This preserves incident evidence and avoids a
+   data-deletion/writer-settlement operation. It does not claim pristine test-data
+   cleanup. This unpublish is a production write and remains unapproved.
+   Recovery reobserves the full 360-second source handoff on every invocation,
+   then requires ten continuous seconds with no active bridge requests (idle
+   keepalives are not requests). It honors graceful Pod termination and waits
+   for UID-bound bridge Pods and identified provider children to disappear.
+   A proposed invocation is capped at 20 minutes, including its observations;
+   no timeout automatically renews that budget or starts a second attempt.
+   Source/public health is checked again before every restoration patch and
+   owned-resource removal; a health loss during cleanup stops further writes.
+   The existing access permission is removed last. Unknown writes stop for
+   inspection; only observed exact effects may be adopted without replay.
+   The preparation reassessment reproduced and corrected six gaps before any
+   execution: an invented zero-active-run count, label-only Pod discovery,
+   deletion ownership changing after intent, approval expiry during the last
+   read, coerced approval-window types and order-sensitive route comparison.
+   Recording evidence now says only that the original 373 persisted recordings
+   are terminal and retained; it is not a global active-work or writer barrier.
+   No application/execution owner is retired and no data is deleted by this
+   disposition. Bridge request drainage remains independently required.
+   Typed complete inventories include owned/captured Pods even after selector
+   drift; partial lists and orphan/replaced owners stop cleanup. A fresh
+   resource version cannot adopt changed deletion ownership. The API response
+   body and the saved unauthenticated web-access status are checked separately.
+   Credential input shares the outer deadline, and final diagnostics preserve
+   the primary failure even if the local evidence write fails. Full recording
+   downloads happen at admission and final verification, without redundant
+   downloads between those checks. The reassessment is recorded in the private
+   packet's `REASSESSMENT.private.md`; it does not broaden production authority.
+   **Fresh read-only admission is blocked (December 8):** the original synthetic
+   project returns 404. A bounded, transaction-read-only lookup found no workflow
+   row by original ID or original path, while all 373 recording rows remain
+   succeeded. Independent reads verified every original recording file against
+   its saved byte count/hash, healthy source/public traffic and four healthy
+   bridge endpoints with the 360-second drain. The original journal is unchanged.
+   Three active bridge requests/connections were observed; no drain was attempted.
+   The local Windows credential launcher was repaired to use the installed native
+   GKE authentication plugin; 59 local tests pass. Current packet digest is
+   `2558343fbe4a9e384f97496299810bb9c027c265a3d2c7876d6d27414d1e7d1d`.
+   Do not execute that packet: it still requires a present, published original
+   fixture. Next, review an explicitly absent-fixture branch that preserves the
+   original recordings and verifies original endpoint/publication absence. Do
+   not recreate the fixture, replay its workflows, treat missing data as a passed
+   cleanup proof, or replace the failed qualification. No production mutation or
+   new deployment occurred during admission. Detailed evidence is in
+   `recovery/ADMISSION-REPORT.private.md`.
+   **Absent-project revision implemented and locally tested:** the revised
+   packet is
+   `7ff159cb5d743c7278af8204982b5cc8c22038dca4c78398341cc25cf04186c8`.
+   It accepts only the already-absent disposition and removes application
+   unpublish/write capability altogether. Before admission, around recording
+   inspection and immediately before each workload-changing patch/deletion,
+   it requires current, parameterized, repeatable-read/read-only PostgreSQL
+   results showing no original project, reused path/endpoint or live publication.
+   The reader is bound to the original backend owner/image and checks the Pod
+   UID before and after. Query errors and incomplete results never prove absence.
+   Historical versions and all 373 recording artifacts are retained. Reappearance
+   stops the original operation without touching the new data.
+   All 77 local tests pass, including the connected recovery flow and real
+   PostgreSQL cases for reused identities, orphan publications, read failure,
+   attempted writes and unchanged recording data. The disposable database was
+   removed and its absence verified. The existing 20-minute operation, protected
+   handoff, graceful drain and original journal/fence remain unchanged. This
+   revision made no production reads or writes. Fresh live admission for the
+   new packet and separate execution approval are still required; the preceding
+   admission result cannot be reused as a pass. See `recovery/OPERATOR-REVIEW.private.md`
+   and `recovery/ABSENT-PROJECT-UPDATE.private.md`.
+   **Fresh admission passed for this packet:** the authorized read-only run
+   completed at `2026-12-07T22:05:05.367Z` (December 8 local time). It verified
+   original project/path and live-publication absence, all 373 original recording
+   files, source/public health, original release/resource bindings and the
+   unchanged journal. Three active bridge requests were observed; no traffic
+   handoff, drain or removal was attempted. The exact receipt is
+   `recovery/CHECK-1796681076831.private.json`, with the independent before/after
+   journal check in `recovery/ADMISSION-SUMMARY-1796681076115.private.json`.
+   This closes fresh read-only admission only. The reviewed recovery is ready
+   for explicit, bounded execution approval; no production mutation or new
+   deployment has been authorized by the read-only request. Its per-write state,
+   ownership, absence and health checks still apply. Missing original caller
+   evidence still prevents qualifying the interrupted rollout.
+   **Approved execution stopped safely before cleanup:** the user approved this
+   exact recovery with a 20-minute cap. Authorization
+   `be5e15b3-9d47-47b3-9f62-e8403ffe22c1` ran from
+   `2026-12-07T22:06:40.555Z`, deadline `22:26:40.555Z`. It completed the protected
+   source handoff and acknowledged original route/backend-policy restoration,
+   then stopped at `22:17:40Z` (10m59s) when a read-only `kubectl exec` used for
+   NGINX bridge activity failed to reach the Kubernetes API within its deadline.
+   No deletion was issued. The original journal remains preflight/incomplete;
+   its owned lease was released and its cloud fence remains. All six bridge
+   resources, four bridge Pods and the extra access policy remain; source HPA
+   retains the temporary minimum of four.
+   Independent post-stop verification passed: original templates preserved,
+   original route/backend policy restored, source/public health good, project
+   and endpoint still absent, and all 373 original recording files retain their
+   hashes. An authenticated headless browser also passed without JS errors or
+   HTTP 5xx. One active bridge request/connection remained at the post-stop
+   observation. These results do not qualify the failed rollout or complete
+   cleanup. See `recovery/RECOVERY-STOPPED.private.md` and the authorization's
+   result/post-verification receipts. No fresh deployment was started.
+   Do not blindly retry or extend the expired/consumed execution window. The
+   reviewed resume repeats the six-minute protected observation and preserves
+   seven-minute proxy preStop, which cannot fit in this window's remaining time.
+   Diagnose the remaining connection and control-plane observation timeout
+   read-only; retain the existing resources/fence until a reviewed same-operation
+   cleanup can be executed in a new explicitly approved window.
+   **December 8 read-only diagnosis and local repair:** two bounded diagnostics
+   made 36 successful observations (native API GET, kubectl GET/exec, socket
+   inventory and public health), with no production writes. The Kubernetes
+   timeout did not recur; its underlying network/control-plane cause remains
+   unknown. Do not label it an application failure or infer a specific GKE
+   tunnel defect. The original journal was unchanged within and across both
+   reads. Public home/readiness returned 200.
+
+   The same established client/upstream socket pair remained on bridge Pod
+   `qtfst`, whose upstream address matches the original API Service. All four
+   counter samples show one non-idle connection there and zero on the other
+   three Pods. The original stream's route, client owner and purpose are not
+   established. Existing dashboard SSE and debugger WebSocket routes can live
+   for a day; that explains why a passive stream is plausible, not why this
+   specific connection may be discarded. Aggregate NGINX counters cannot
+   distinguish a passive browser stream from unfinished application work.
+
+   Local fixes separate source/public-health observation from bridge activity,
+   preserve per-Pod counters/identities and failing-hop diagnostics, and permit
+   at most two re-observations after classified read-only Kubernetes transport
+   failures. Any missing observation resets the entire stability interval;
+   ownership, authorization, data and malformed-response failures stop at once.
+   No write retry was added. An active bridge has a one-minute observation
+   budget; zero must remain stable for ten seconds and be checked again before
+   Deployment withdrawal. Before deletion, the full 600-second Pod grace plus
+   a 120-second closure reserve must still fit in the original 20-minute cap.
+   The 360-second protected interval and 420-second preStop are unchanged.
+   Final local validation passed all 89 tests, including the actual saved stop
+   journal, real PostgreSQL, isolated NGINX and owned-container cleanup. Exact
+   packet: `5674fd48ac04a7fc41fc2b0ea834a9fc39b0ac43a0616245b9b78cab16739b08`.
+   Its private review is `recovery/TIMEOUT-AND-BRIDGE-REVIEW.private.md` under
+   the existing adapter-repair artifact directory. Local success does not
+   establish that the remaining production connection has drained.
+
+   The revised private packet must be a tooling-only continuation of the
+   original approved digest, reconstructing and verifying its unchanged scope.
+   It keeps the original journal's plan identity and already acknowledged
+   effects; its new digest needs a fresh review/approval. The current stopped
+   pre-delete state has a read-only admission path that requires zero bridge
+   work before a lease may be claimed. **No recovery was retried and no
+   production change or deployment was made during this repair.**
+
+   Next, identify the stream owner without inspecting contents, or observe its
+   natural closure. Do not force a browser reload, close a socket, remove the
+   bridge, change networking or waive the counter. If closing a specifically
+   proven passive connection becomes necessary, review that exact action
+   separately. Then require fresh read-only admission of the revised packet,
+   including original project absence, all 373 recording hashes and unchanged
+   ownership; only afterward request a new 20-minute same-operation window.
+   A failed readiness check is a diagnosis result, not permission to retry.
+   **Connection attribution follow-up:** read-only browser inspection identifies
+   the user's existing Chrome/Val Rivet tab's open workflow-tree EventSource,
+   with no WebSocket objects in the dashboard or editor context. This is a
+   concrete passive-client candidate, not a proven owner of the old bridge
+   socket: the tab's recent streams reconnect roughly every 120 seconds while
+   the same bridge tuple persists. Existing bridge logs cover completed
+   requests, and backend request logging is disabled. Exact attribution remains
+   open; do not infer a live owner or an orphan solely from these observations.
+   A separately approved client-only closure of that proven notification stream
+   could test causality after unsaved work is preserved; no such closure,
+   reload, server write or recovery was executed. If the tuple remains, preserve
+   it for orphan/other-owner diagnosis. See the private
+   `recovery/CONNECTION-OWNER-REPORT.private.md` for evidence and stop conditions.
+   **Approved client-only test completed:** all three open projects were
+   preserved in a hash-verified local browser checkpoint. At
+   `2026-12-07T22:41:12.538Z`, only the exact workflow-tree notification
+   EventSource in the existing Chrome/Val Rivet tab was closed. It remained
+   closed on recheck; no page reload, project save, workflow or production
+   resource mutation occurred. The original Gateway/proxy/API socket pair
+   remained identical in two subsequent read-only observations; `qtfst` still
+   has one active connection. Public health passed and the journal was unchanged.
+   Thus closing that current browser subscription does not settle the retained
+   bridge. Keep recovery blocked; investigate an upstream orphan or another
+   owner read-only before proposing any additional closure. Do not escalate to
+   a whole-browser, Pod or backend restart. The notification stream remains
+   paused. See `recovery/NOTIFICATION-PAUSE-RESULT.private.md` and its receipts.
+   **User decision:** the user explicitly accepts losing this one remaining
+   request and requests progress to production. Exact client attribution is no
+   longer a cleanup prerequisite. The revised private recovery admits only the
+   original `qtfst` Pod UID and the two recorded Gateway/proxy/API TCP endpoints,
+   with at most one active connection across the bridge. Any additional or
+   different active connection still blocks deletion. Use normal protected
+   handoff and Pod termination grace, not a forced Pod kill. Record this
+   exception in the original journal/evidence; retain all 373 recordings and
+   the existing ownership, deadline, health and non-replay requirements.
+   This acceptance does not qualify the old failed rollout. Complete cleanup
+   and verify the original serving installation first; then apply the required
+   protected preflight and recurrence checks to the same qualified images.
+   Final state is explicitly aborted-before-templates and unqualified. Fresh
+   read-only admission against the frozen packet is required before an approved
+   execution; saved observations and passing local tests cannot replace it.
+   **Accepted-loss recovery stopped safely (December 8 local time):** all 95 local
+   regressions passed, including real PostgreSQL, real NGINX, the saved stopped
+   journal and rejection of a different or additional connection. The frozen
+   packet is `88b0efa22824ac541c223dbaf5b767fd4cf2db6549749aa58e55933c931e7c1d`.
+   Fresh live admission passed with all 373 original recordings and exactly the
+   accepted socket pair. The user's instruction to proceed authorized the
+   20-minute invocation beginning `2026-12-07T22:48:45.056Z`; it does not authorize
+   replay of the failed deployment. Preserve its execution and independent
+   closure receipts under the existing private recovery directory. Do not
+   interpret recovery completion as a deployment or as fixing the recurrence
+   gaps below. Before a new production attempt, resolve the network-policy and
+   observer boundaries in step 5 and apply their required validation gates.
+   At `2026-12-07T23:04:09.136Z`, the local native credential helper returned a
+   token too close to expiry and the runner stopped. This is a local credential
+   admission gap, not a new application failure. The original Deployment and
+   all four bridge Pods are now absent, as is its PDB. Its Service, probe route,
+   two provider policies and access NetworkPolicy remain; HPA restoration and
+   final fence release are unfinished. The exact Deployment DELETE intent is
+   retained without a final absence acknowledgement. A fresh read may settle
+   that intent; it must never send the DELETE again.
+   The revised private packet is
+   `5aac359241e77f785fbb69a9453d4c05530ac5458ce9c432eb6395562b4d443f`.
+   All 99 local tests pass, including the real database/proxy controls. Credential
+   admission now requires validity beyond the whole bounded execution window.
+   Only a recorded original Deployment withdrawal plus fresh absence of both
+   Deployment and all bridge Pods can skip repeating the already completed
+   handoff window. Missing intents, replacement UIDs or surviving Pods remain
+   blocked. This changes neither source templates nor recording retention.
+   Obtain fresh read-only admission and a new explicit bounded cleanup window
+   before executing the remaining tail; the first window is not automatically
+   extended. Production health is green, but cleanup is not complete and the
+   new application remains undeployed.
+   Fresh read-only admission of that exact revised packet passed at
+   `2026-12-07T23:06Z`: original Deployment/Pods absent, no bridge connections,
+   healthy source/public paths, all 373 recording hashes preserved and original
+   ownership/fence verified. No additional production writes followed the stop.
+   The next execution is only the remaining cleanup, under a separately approved
+   short window; it is not a new deployment.
+   The user approved a ten-minute cleanup-only window. It began at
+   `2026-12-07T23:07:33.839Z` and expires at `23:17:33.839Z`. Fresh admission
+   passed again before execution: original source healthy, zero bridge
+   connections and all 373 recording hashes verified. The continuation uses
+   the revised packet above; no new application deployment is authorized.
+   **Ten-minute outcome:** the controller stopped at its deadline
+   (`2026-12-07T23:17:33.846Z`), without retry. All six original bridge Kubernetes
+   objects now have acknowledged absence, including the Service and probe route;
+   all four bridge Pods are absent. Cleanup is **not complete**: the original
+   cloud backend still references the three empty original NEGs, preventing their
+   controller from deleting them (`NegCRError`, `resourceInUseByAnotherResource`).
+   The health check remains with that backend. An inventory of all eight URL
+   maps found no reference to it. The ServiceNetworkEndpointGroup controller
+   record is terminating; this is a provider cleanup dependency, not remaining
+   accepted traffic. No direct cloud DELETE or finalizer removal was attempted.
+   The original HPA remains deliberately frozen at four Ready source proxies;
+   the temporary access policy and original cloud fence remain. Post-stop
+   read-only checks confirmed Helm revision 103, the unchanged source template,
+   healthy public/API paths and the exact original lock generation.
+   Independent full reads during this window verified all 373 recordings,
+   including 15 long recordings, and exact equality with their original content
+   hashes. Evidence: `recovery/EXECUTION-1796684888197.private.json`,
+   `recovery/AFTER-TEN-MINUTE-STOP.private.json`,
+   `recovery/PROVIDER-CLEANUP-WAIT.private.md`, and
+   `production/POST-CLEANUP-RECORDINGS-PRESERVED.private.json` under the existing
+   schema-25 repair directory.
+   **Cloud dependency investigation and bounded repair (read-only in production):**
+   Google operations prove that the managed GKE service agent removed the exact
+   original backend at `23:18:25.050Z`, its health check at `23:18:27.626Z`, and
+   the final NEG at `23:19:13.703Z`. All five operations completed without error.
+   This was about 8m54s after the Service/controller deletion timestamp, and
+   1m40s after the authorized window ended. Fresh reads found no remaining
+   backend, health check or NEGs. There was a real dependency, but no permanent
+   orphan requiring direct cloud deletion. Evidence is in
+   `recovery/PROVIDER-CONTROLLER-DELETIONS.private.json`.
+
+   GKE [documents](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg#preventing_leaked_negs)
+   that a deleted Service's NEGs cannot be garbage-collected while referenced
+   by a backend. Our procedure incorrectly assumed this asynchronous chain
+   would fit the remaining short execution window. Its boolean observation
+   hid the dependency, and its admission path only supported the earlier
+   PDB/Deployment-deletion state. Do not infer a fixed controller scheduling
+   interval or blame the application; neither follows from these observations.
+
+   The private recovery now:
+
+   - Reports an exact, complete inventory of the captured numerical cloud IDs,
+     including surviving resources, endpoint counts and backend dependencies.
+     Missing/malformed reads, replacement IDs and foreign references fail.
+   - Observes normal provider reconciliation for at most 30 seconds within the
+     existing outer deadline, then records `awaiting-provider-cleanup` rather
+     than spending another full execution window or claiming completion.
+     A read-only check stays unready until fresh reads prove every original
+     child absent. Pending is neither qualification nor cleanup success.
+   - Admits the exact original post-Service-deletion journal, with frozen
+     provider identities bound into the immutable packet. A current ready
+     result permits only the still-needed HPA restoration, access-policy
+     removal, recording/health verification and journal/fence closure.
+     Completed bridge handoff, deletes and workflow execution are not replayed.
+   - Keeps provider access read-only. No manual cloud DELETE, controller restart,
+     finalizer removal, larger outer timeout or new deployment was introduced.
+
+   The revised packet is
+   `fcae3a84c54e1ca766499c1dd59342b7929955f82ecfb28d9267440fdf11d791`.
+   All 107 local tests pass, including the actual stopped journal (which the
+   archived prior admission code rejects), delayed and staggered cloud cleanup,
+   replacement/missing identities, unavailable reads, bounded joined reads,
+   pending-state checkpoint/lease release, rejection of late observations, and
+   no-replay completion. The suite
+   retains the real PostgreSQL/NGINX and original recording controls. The older
+   saved-journal test fixture was corrected to retain captured cloud IDs instead
+   of substituting dummy IDs when it loads a real journal.
+
+   Before any retry, require fresh read-only admission of this packet. A new
+   execution authorization is still required; the expired ten-minute window
+   cannot be reused. Do not repeat an identical long wait, recreate the fixture,
+   or start a deployment. An actual persistent orphan in a future operation
+   would need separate diagnosis and review, not an automatic deletion fallback.
+   **Final validation:** the exact packet passed all 107 local tests at
+   `2026-12-07T23:25:26.597Z`. Fresh read-only admission then passed at
+   approximately `23:26Z`: all five original cloud children absent, zero bridge
+   connections, original source/public paths healthy, and all 373 recording
+   hashes verified. Its receipt is `recovery/CHECK-1796685935679.private.json`.
+   No production writes or retry occurred during this repair. The remaining
+   approved action must be only HPA restoration, temporary-access-policy removal,
+   final verification, and original journal/fence closure. The old failed rollout
+   remains unqualified; this readiness check does not deploy the candidate.
+   **Final cleanup completed and independently verified:** the user approved a
+   fresh ten-minute window beginning `2026-12-07T23:26:59.917Z`. Fresh admission
+   passed; execution completed at `23:30:23.558Z`, and the separate read-only
+   closure check passed at `23:31:41.653Z` (4m42s including admission and checks).
+   The original HPA specification/annotations are restored, the temporary access
+   policy and all bridge objects/Pods/owned ReplicaSets/EndpointSlices are absent,
+   and all five provider resources plus the exact old cloud fence are absent.
+   All 373 original recordings were verified against their preserved hashes;
+   the original project remains absent. Helm revision 103 and the original
+   application manifest/templates remain unchanged; public readiness, root,
+   API config and the existing protected web path passed their expected statuses.
+   Execution receipt: `recovery/EXECUTION-1796686056784.private.json`.
+   Independent closure: `recovery/CLOSURE-1796686301653.private.json`.
+   The original operation is aborted-before-templates and unqualified, not a
+   successful production release. No deployment or workflow was executed.
+
+   Normal autoscaling immediately reused the shared completed journal. The
+   first standalone check incorrectly required the old token to remain there.
+   Its repaired read-only verifier checks the original immutable, content-hashed
+   restoration and fence-release evidence, original successful execution and
+   actual resource/settings state. It validates a replacement journal only as
+   ordinary autoscaling of the same installed manifest. Seven local regressions
+   reject missing/changed closure proof, foreign manifest/kind and changed UID.
+   This verifier repair made no additional production changes and does not
+   loosen the original recovery or release qualification requirements.
+
+5. **Prevent recurrence after immediate recovery, in the owning boundaries.**
+   Before the next public
+   handoff, inventory actual installation NetworkPolicies and prove bridge
+   access to API/auth, web and execution paths through the existing bridge-probe
+   route. Preserve the separate bridge identity. Include this production policy
+   shape in the maintained qualification fixture; require actual network-policy
+   enforcement, not merely accepted YAML. On controller failure, stop new probe
+   admission, join already accepted requests within their existing deadline,
+   and persist the original observer's terminal/event evidence before worker
+   cleanup. Durably record request identities before sending and completed
+   response evidence before crediting it; interruption mid-response must remain
+   unconfirmed. Check observer viability before a resumed CLI can mutate
+   templates. Bind all receipts to original operation and process incarnation.
+   Keep provider transport retries restricted to read-only observations and
+   their existing outer deadline; cover the original connection-timeout case
+   without replaying writes or the complete rollout.
+
+Required focused regressions cover blocked bridge/healthy execution readiness,
+the exact narrow permission and rejection of foreign tokens/namespaces/ports,
+lost acknowledgement and replacement-policy UID, pre-template restoration with
+active connections, controller failure while long requests remain accepted,
+forced observer loss and cloud-persistence failure. Assert no replay and no false
+qualification. Use the existing local gate and an enforcing-network fixture
+before any new full CI attempt; changes to qualified source still require the
+normal committed-source/develop/main gates. Do not make the immediate scoped
+network-access restoration depend on a broad permanent refactor or another full
+qualification. Its own ownership, selector, lost-acknowledgement and interruption
+checks remain mandatory before mutation. No new CI, staging qualification,
+deployment, network-policy repair or handoff unwind was started by this review.
+
+**Release boundary after this recovery:** the one-connection exception only
+unblocks cleanup of the old operation. Its additive access policy is deleted
+with that operation and does not make a newly named bridge work. Do not dispatch
+the old production path again and expect a retry to fix the selector mismatch.
+Keep the repair limited to the existing bridge ownership/probe code and the
+existing observer/controller lifecycle; do not add a parallel deployment or
+shutdown framework. First prove the blocked-API/web case despite green execution
+readiness and the controller-failure/accepted-request case locally, then prove
+their repaired behavior. If these changes alter qualified deployment tooling,
+the existing staging certificate cannot authorize the new tooling: retain the
+unchanged application image digests, use the supported tooling publication and
+compatibility checks, and obtain one new staging qualification under a newly
+approved budget before fresh protected production preflight. A private-adapter
+only repair must prove that narrower boundary before claiming it can reuse the
+old certificate; it must not silently replace qualified controller code.
+
+The additive-policy and drain ordering follow the Kubernetes
+[NetworkPolicy contract](https://kubernetes.io/docs/concepts/services-networking/network-policies/):
+allow rules combine, while effects of policy/label changes on existing
+connections are implementation-dependent. Verify the actual paths before
+switching traffic and keep permission until connections have drained.
+
+No production success is claimed. Evidence is in
+`artifacts/schema25-adapter-repair-47910709742-20261208/`, with the active apply
+under `production/` and the passed read-only check under `preflight/`.
+
+Private approval, preparation and dispatch/binding receipts are in
+`artifacts/production-20261208-47896587324-01/`. Preserve this failed run; never
+redispatch an uncertain action. Do not rerun staging, rebuild images,
+substitute newer main, or treat the earlier read-only production health check
+as the protected preflight. The original failed qualifications stay failed.
+
+### R6.5 network and observer prevention implementation — December 8
+
+The active repair follows R6.4 step 5. No deployment has started. Keep the old
+failed attempt and its 373 recordings separate from every new qualification.
+
+1. **Bridge permission and route admission (implemented, focused tests pass).**
+   Derive destination Services/ports from the original proxy's four actual
+   upstreams. Grant only the operation-labelled bridge access to already-isolated
+   API/web roles; do not relabel the bridge or isolate a previously open role.
+   Unknown partial isolation blocks preparation. Capture the isolation-policy
+   and Service identities, recheck them, and retain the additive policies until
+   the bridge is removed. The probe now requires execution readiness, hosted
+   API configuration and web access from the same serving pool before handoff.
+   Existing creation/deletion intent and UID guards cover the added policies.
+2. **Original observer evidence and failure settlement (implemented locally).**
+   The shared evidence helper records an immutable, operation/incarnation-bound
+   request intent before dispatch and completed-response receipt before credit.
+   It rejects missing/changed/duplicate receipts and forced loss during a real
+   partial HTTP response. The locally rebuilt private adapter uses this helper,
+   uploads those receipts and terminal evidence before local acknowledgement,
+   and retains the fixture when controller failure stops and joins its observer.
+   `observer-ready` checks the original Linux PID/start time before resumed
+   work or Helm writes. `settle-observer` never replays workflows, deletes the
+   fixture or qualifies the failed attempt. Normal controller, cutoff,
+   activation and final-acceptance failure paths join it and preserve both causes.
+   New hosted production preparation requires policy `observerLifecycle:
+durable-v1`; historical verification remains readable with its old tooling.
+   The patched private package passes its Alpine cutoff/held-body/failure tests.
+   The final focused suite passed 268 tests; six packaged Alpine cases also
+   passed, including the actual controller calling observer settlement while
+   response bodies are held, and both failed intent/completion uploads. The
+   private installation copy preserves the schema-25 backup and values bytes;
+   it has not been published or used in production.
+3. **Adjacent access and transport (implemented, focused tests pass).**
+   The staging actor role gains NetworkPolicy CRUD only through its existing
+   namespace bindings, and the matching admission rule still excludes production.
+   Verify/apply the reviewed administrator-owned staging role/policy before
+   another staging start; an old role must fail admission, not fail halfway
+   through a qualification. Compute transport recovery covers only transient
+   read-only observations, at most three attempts within the same 15-second
+   budget. Auth, malformed responses and persistent failures stop immediately.
+4. **Enforcing local network gate (focused proof passed).** Run the maintained
+   `verify-proxy-bridge-network.mjs` fixture with pinned tools. It proves access
+   before isolation, blocked API/web while execution stays reachable, the exact
+   additive grant, foreign token/namespace/port rejection, and owned cleanup.
+   The first local setup exposed Docker Desktop's cgroup-v1 kubelet requirement;
+   a local-only `failCgroupV1: false` addresses it. The first enforcement engine
+   then reported unsupported NFQUEUE/netlink operations. Its failed evidence
+   was preserved and both exact stopped nodes were removed independently.
+   The selected firewall-only replacement uses the locally verified iptables/
+   ipset path and never changes the shared Kind fixture or production CNI.
+   The firewall-only proof passed all four stages in
+   `artifacts/bridge-network-proof-20261208-03/result.json`, including owned
+   cleanup. The reviewed/formatted-source run also passed at
+   `artifacts/bridge-network-proof-20261208-final/result.json`; its independent
+   closure verifies unchanged source-file digests and absence of its two nodes.
+   A running engine or accepted policy is insufficient: require the actual
+   negative controls and independently confirmed cleanup before proceeding.
+5. **Final source gates (pending).** Finish code/packaged-adapter review, update
+   the private packet without changing schema-25 backup bytes or service images,
+   format and run all focused checks. Commit reviewed source, then run the
+   immutable full `--pre-push --base <full-base> --sha <final-sha>` profile.
+   Confirm every new regression ran in the required source list. The enforcing
+   network proof is also a required job in main's tooling publication, parallel
+   with actor construction after input admission; keep it out of the cheap
+   source-only job. The published actor lifecycle waits for both results.
+   Deliver via
+   develop and main only after their predecessor gates pass. Reuse application
+   images only if the existing tooling-compatibility validator proves the diff
+   permits it; certify the new actor/tooling normally.
+6. **Hosted gates (pending; no deployment authorization).** Refresh staging
+   disposition and the exact private adapter/administrator-owned permissions.
+   Prepare one budgeted qualification packet for the qualified source and the
+   same candidate image identities, then request its concrete start approval.
+   Require full responses/recordings, observer evidence, idle/reuse and cleanup.
+   Only after those pass prepare fresh protected production preflight. Stop
+   before deployment; the current user request does not authorize it.
 
 **Previous checkpoint — source `582f212a5680ab3cb34859db2dadf9f5690aa596`:**
 
@@ -873,7 +1805,9 @@ local runner's concurrency is outside this refactor.
 #### R6. Return to the existing delivery gates without a false shortcut
 
 Status: local, develop and authoritative main gates passed for `d9717eaf7`.
-The active step is the read-only legacy staging review described at the top.
+Legacy staging recovery and staging qualification/publication also passed.
+The approved protected production continuation `47910709742/1` stopped at
+preflight on stale private recovery tooling; follow the repair checkpoint above.
 There is no scheduled old-image diagnostic, extra branch-image pipeline or
 second full qualification between these steps.
 
@@ -905,6 +1839,15 @@ second full qualification between these steps.
        prepare the exact successful release packet, qualify staging once, require
        reusable idle and protected production preflight, then deploy those same
        immutable images. No production authorization is created by this refactor.
+       Staging recovery, qualification `47896587324/1`, publication and independent
+       reusable-idle verification are complete. This checkbox remains open only
+       for original-operation recovery, production acceptance and verification.
+       Protected preflight `47913573094/1` already passed. Apply `47914746225/1`
+       is the unfinished original operation, with retained serving bridge and
+       missing observer evidence. Follow the current R6.4 recovery checkpoint;
+       do not dispatch the normal production continuation again. The existing
+       approval does not turn a proposed handoff unwind or acceptance exception
+       into an authorized action.
 
 If a gate fails, preserve its first failed boundary and diagnose it before
 another attempt. A new focused run needs a precise unresolved question, exact
@@ -3009,7 +3952,8 @@ do not justify repeating this cluster experiment.
 
 ### 4. Deliver through develop/main and obtain the authoritative CI result
 
-**Status: incomplete. The active sequence is R6 in the
+**Status: complete for `d9717eaf7`, including main Build Images `47875777921/1`.
+The remaining production sequence is R6 in the
 [current execution queue](#current-execution-queue).** The detailed candidate
 selection and focused-run instructions below are historical records of the
 earlier `47759921360/1` investigation, not steps to run for this server repair.
@@ -3153,8 +4097,10 @@ This is CI qualification; hosted staging and production remain separate gates.
 
 ### 5. Establish staging disposition and perform only required recovery
 
-**Status: pending; do not advance until phase 4 passes.** Refresh earlier
-read-only staging observations before relying on them for recovery.
+**Status: complete.** The separately approved recovery closed at
+`2026-12-07T18:45:46.079Z`, and the subsequent staging qualification also verified
+clean idle and reusability. Refresh earlier read-only observations before any
+future recovery; old receipts never authorize a new reset.
 
 After CI qualification, inspect live staging, its original operation/lock,
 accepted-work settlement and data provenance. Recheck the installed production
@@ -3178,10 +4124,18 @@ ownership, write, physical resource or lock blocks the next start.
 
 ### 6. Qualify staging once and deploy the same release through protected preflight
 
-**Status: pending; require phases 4 and 5.** No hosted qualification or
-production deployment has begun for this repair.
+**Current status:** staging qualification/publication and independent idle/closure
+checks passed (`47896587324/1`). The schema-23 adapter failure `47910709742/1`
+was repaired; protected preflight `47913573094/1` passed. Original apply
+`47914746225/1` was aborted before templates and its recovery is closed. The NetworkPolicy and
+observer-evidence findings at the current [R6.4 recovery checkpoint](#r64-recovery-reassessment--confirmed-networkpolicy-boundary)
+govern the next action. No normal production dispatch, new staging qualification
+or new application deployment is authorized by this section. Require production
+acceptance and final verification before release completion; restoring the old
+serving configuration closes a failed operation, not a qualified rollout.
 
-Use the existing two-stage route supported by the packet operator:
+For a future fresh release, after the current operation is safely closed and
+new authorization is obtained, the existing two-stage packet route is:
 
 1. Prepare the release packet for the successful main build and exact tooling
    source. Refresh the installed reader/adoption against that source and
