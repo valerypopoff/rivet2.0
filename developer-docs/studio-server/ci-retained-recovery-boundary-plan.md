@@ -15,7 +15,13 @@ document's earlier completed checkpoints remain historical evidence. The new
 repair passed its initial local gates, including the three-owner real-store
 case. Focused run `47715872927/1` then stopped before recovery because its
 source entry required a built Node workspace package. The governing plan's
-cold-source follow-up owns that bounded correction; no hosted operation has started.
+cold-source follow-up owns that bounded correction. Replacement `47716666940/1`
+passed with its artifact, accepted-work settlement and four-node cleanup
+verified. Delivery remains held for the requested clean-local verification
+plan. Its reusable runner, real Docker lifecycle regressions and complete
+clean source/native check have now passed. The governing plan records the
+result and remaining develop/main delivery. No hosted
+operation has started.
 
 The subsequent holistic review found two ways an apparently local fix could
 still miss the release path: admitting an outbox key without carrying it into

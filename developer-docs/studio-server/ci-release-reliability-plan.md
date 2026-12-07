@@ -21,13 +21,17 @@ The three-owner real-store regression caught and verified this distinction.
 The initial local gates passed, but focused run `47715872927/1` then failed
 at source import before recovery: a new built-workspace dependency was hidden
 by the warm local checkout. The bounded fix and cold-source/native gates are
-recorded in the same plan. Recovery and develop/main delivery remain pending;
+recorded in the same plan. Replacement `47716666940/1` passed focused recovery,
+with verified settlement and removal of all four Kind nodes. Develop/main
+delivery remains separate from the completed clean-local verification subplan.
+The reusable command, real Docker lifecycle regressions and complete clean
+source/native run passed; the governing plan records the evidence;
 no hosted operation has started. The
 [holistic assessment and specialist research](ci-retained-recovery-boundary-plan.md#holistic-assessment-and-specialist-guidance)
 separate the actual release blockers from broader audit findings.
 
 Phases 1–3 are complete. Phase 4's original local/focused recovery gates and
-develop delivery passed, but gate 3 is reopened after main `f7c473755` failed
+develop delivery passed, but gate 3 was reopened after main `f7c473755` failed
 before its first history capture. The outbox validator requires current or
 previously captured references, while legitimate producers also queue retired
 and never-attached objects. The exact rejected entry's producer is unknown

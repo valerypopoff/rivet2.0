@@ -9,6 +9,15 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
+**Current activity:** the user has resumed implementation of the
+[clean local verification plan](#clean-local-verification-implementation-plan).
+The isolated prototype, reusable command and local lifecycle/contract gates
+have passed. See the [implementation result](#implementation-result-december-7)
+and [operator instructions](clean-local-source-checks.md). Release advancement
+remains separate; no new CI dispatch or hosted operation was started. Focused diagnostic
+`47716666940/1` already passed with verified settlement and cleanup; that
+evidence is preserved and will not be repeated merely for this local tooling.
+
 ## Holistic direction: reach a trustworthy CI result without widening the repair
 
 The target is a repeatable path from a reviewed change to an authoritative
@@ -57,6 +66,370 @@ or an SLO for the full build. Record cold setup separately. Keep the current
 outer/cleanup deadlines and report release qualification, settlement and
 staging reusability separately. No new metrics service or budget-only run is
 needed before this repair.
+
+## Clean local verification: implementation plan
+
+### Outcome and scope
+
+Make local checks predict the corresponding GitHub checks from the same
+committed source, without borrowing hidden build/install state from the
+developer's checkout. The first deliverable covers the existing **source and
+native-provider job**, which exposed the latest discrepancy. Deliver one
+usable command before considering another profile. The coverage table below
+is a boundary map, not a commitment to implement the other rows. Do not build
+a general GitHub Actions emulator, a new qualification framework, or migrate
+the release system to a self-hosted runner in this batch.
+
+This remains a subplan of phase 4, not a replacement for the six release phases.
+Implementation has been resumed for this local tool, beginning with the
+prototype gate. This does not start another CI dispatch, develop/main delivery
+or hosted operation. Validate and report the local result before returning to
+the remaining release gates.
+
+### Reassessment: gaps closed and complexity removed
+
+- Prove the checkout/install/test slice before polishing a reusable runner;
+  the earlier plan specified infrastructure before validating its hardest seams.
+- Preserve committed PnP files and use package archives from the selected
+  commit. Use Docker's existing cache and a small run summary instead of new
+  cache or release-proof machinery.
+- Use a real Linux checkout with an environment allowlist. Merely deleting
+  `dist` from a Windows copy does not establish clean-source parity.
+- Verify effective processor visibility and memory constraints. Docker CPU
+  quota, CPU affinity and Node's worker count are different observations.
+- Preserve CI phase coverage and bounds, and test fast failure cases with
+  small fixtures instead of repeating every full suite for each cache/fault case.
+- Remove the unsupported three-minute target. Require measured usefulness
+  before adoption; existing CI qualification
+  and the passed recovery evidence remain distinct and unchanged.
+
+### Facts checked before choosing the design
+
+- The authoritative recipe is `.github/workflows/studio-server-source-contracts.yml`.
+  It installs without workspace builds, checks formatting, runs
+  `scripts/ci/verify-rollout-source.mjs`, installs native tools, then runs that
+  same entry point with `--native-provider`. The shared test lists already live
+  in `scripts/ci/rollout-test-suites.mjs`.
+- Source/native Node is pinned to **24.22.1**. The native installer defaults to
+  **kubectl 1.36.6** and **Helm 3.22.1**. Use that installer's checksum checks;
+  do not substitute the actor's separately rebuilt binaries. The wider build
+  workflow currently asks for Node major `24`, so that is a different contract
+  whose resolved patch version must be recorded before adding a build profile.
+- The [successful source job in `47716666940/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47716666940/job/146294437510) used **Ubuntu 26.04**, runner image
+  `20261129.15.1`. Our earlier local container used Debian. Matching Node alone
+  does not establish OS/tool parity. A Linux container also shares the local
+  Docker/WSL kernel; it cannot reproduce every hosted VM/kernel property.
+  Because `ubuntu-latest` is moving, a local offline run can record parity
+  with the last observed CI image, not prove which hosted image will run next.
+- `.pnp.cjs` and `.pnp.loader.mjs` are intentionally tracked zero-install files.
+  `.github/actions/setup-yarn/action.yml` verifies them and caches
+  `.yarn/install-state.gz`. Preserve the committed loaders; discard only
+  untracked/ignored installation and workspace-build state. Run
+  `scripts/checks/check-pnp-install-state.mjs` and its `--fresh` check at the
+  appropriate boundaries. The later one-off helper incorrectly expected the
+  tracked loaders to be absent and is not accepted clean-install evidence.
+- The earlier successful local source/native run excluded workspace `dist`
+  but copied installed dependencies. It is useful evidence for the repaired
+  import boundary, not proof of a fresh dependency installation. Its synthetic
+  Git index also did not reproduce a real checkout. The replacement must use
+  actual Git metadata at the selected commit.
+- During the preceding verification, the PC had 14 logical processors and 64 GiB RAM; Docker received
+  14 processors and about 19.5 GiB. The [public GitHub Linux job](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) has 4 vCPUs and
+  16 GB. The same suites took approximately 28s/14s locally versus 51s/21s in
+  CI for source/native tests. Those figures exclude different setup costs and
+  do not establish a whole-workflow speedup.
+
+### First implementation gate: clean checkout prototype, December 7
+
+The disposable prototype now demonstrates the boundary with a real bare Git
+snapshot and a fresh Linux checkout/index, excluding the original working
+directory, home, Docker socket and credentials from the test container. It
+preserves tracked PnP loaders, installs with the existing immutable skip-build
+command, and checks loader freshness before running the existing verifiers.
+The container used Node 24.22.1, four visible processors and a verified 16 GiB
+memory limit. No compiled workspace output or installed dependencies were copied.
+
+| Selected source                            | Result                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `3d72b888ed81b0dd0023dfea200413ba93542dbb` | The corrected prototype produced exactly one source-suite failure: the missing `packages/node/dist/esm/index.js` export. Native work did not start. Container cleanup was confirmed.                                                                                                                     |
+| `bb431afb74226ab582fcf4cf18616af47c35c808` | Fresh installation and formatting passed; source tests passed 1,224 with six expected skips, the additional observation/shutdown groups passed 10/3, and native tests passed 200 with one expected skip. The checkout remained clean, no core/node `dist` appeared, and container cleanup was confirmed. |
+
+Two prototype assumptions needed correction before this result: Docker Desktop
+uses cgroup v1 here, and the minimal Ubuntu image initially omitted `unzip`,
+which the existing artifact-reader test actually uses. The first resource
+probe and an interrupted corrected-source attempt are not passing evidence.
+The final image includes `unzip` and probes the required utilities before
+checkout. Support both cgroup layouts in the reusable command and retain a
+negative capability check so a missing utility fails before the suite.
+
+Evidence is checkout-local under `.data/clean-local-prototype/`: `bad.log` and
+`bad.json`, `good.log` and `good.json`, plus the earlier diagnostic logs.
+Both final runs used tool image
+`sha256:7b67d5216e26801c17faba72e3402802f98dc753848491022bdb4e57b99eaa7b`.
+The successful container run took about 2m19s, including its checkout/install
+and native downloads, but excluding host snapshot and image preparation.
+This is not a measured end-to-end speedup against GitHub.
+
+This completed step 1 before the reusable runner was implemented. The final
+result below closes the remaining local steps. The prototype alone did not
+supply contract-drift checks, per-phase deadlines, bounded results or the
+cancellation/lost-reply regressions, and did not qualify a release.
+
+### Implementation result, December 7
+
+**Local steps 1–5 are complete. The six-phase release plan is not complete.**
+`scripts/ci/rehearse-source-contracts.mjs` now supplies the single local
+command. Its Dockerfile has the verified dependencies, and its regressions
+are registered in the existing source suite. No hook, new CI lane or
+automatic dispatch was added. Usage, limits, evidence and recovery are in
+[clean local source checks](clean-local-source-checks.md).
+
+| Gate                                            | Verified result                                                                                                                                                                                                                                                            |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fast regressions                                | 15 passed; the real Docker case is explicitly opt-in. Covers source-contract drift, resources, shared deadlines, phase failure, truthful completion, ownership, lost replies and log-write failures.                                                                       |
+| Real Docker regressions                         | Passed all eight short scenarios in about 44 seconds: fresh Git/PnP state, repeat use, valid offline installation, missing/corrupt archives, wrong Node identity, cancellation and lost creation acknowledgement. Uses the full command's container arguments and cleanup. |
+| Historical failure through the reusable command | `wrapper-historical-02` reproduced exactly the missing built Node export on `3d72b888e`, stopped before native work, and confirmed container and temporary-file cleanup.                                                                                                   |
+| Complete source/native check                    | Temporary review snapshot `80580176c9d664062b23173429d8be305bbf0773` passed with 1,239 source tests and seven expected skips, the additional 10/3 checks, and 200 native tests with one expected skip. Final source integrity and both cleanup checks passed.              |
+| Repository checks                               | Full `test:style`, final formatting, documentation links and diff checks passed. The working branch and original Git index were preserved.                                                                                                                                 |
+
+The complete run took **2m30s** including preparation, both source transfers,
+installation, checks and cleanup. It reused Docker layers; its preparation
+phase took about eight seconds. The first cold image preparation took about
+50 seconds. These are measured local results, not a hosted critical-path
+speedup claim. The final tool image was
+`sha256:771651eeb54e507734c8ae04eb6dc00783bd3709cd1715c5d7002df1738636b7`.
+
+The small Docker tests caught two wrapper mistakes before the final full run:
+the selected logging-driver options were incompatible, and an empty Git
+template omitted `.git/info`. Both were fixed and exercised using the real
+creation/checkout functions. An initial offline Yarn fixture also needed its
+canonical lockfile header/line endings; the corrected positive control passed
+before the archive-negative cases were accepted.
+
+Final evidence is in `artifacts/local-ci/wrapper-final-source-01/summary.json`,
+its `job.log` and `runtime/result.json`. The historical wrapper result is in
+`artifacts/local-ci/wrapper-historical-02`; the short Docker and style logs
+are in `.data/clean-local-prototype/`. The review snapshot has the completed
+code and documentation before these result-only status updates. Code identity
+is checked separately; a future push still needs verification of its actual
+commit. The next broader checkpoint remains develop/main delivery and an
+authoritative main qualification, followed by the guarded staging/production
+sequence. The successful focused recovery evidence remains unchanged.
+
+### Coverage: what belongs where
+
+| Check family                                                                                | Local role                                                                     | Scope and retained CI responsibility                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source contracts and native-provider fixtures                                               | First supported clean profile; run before CI-sensitive pushes                  | Exact existing commands and full registered suites. GitHub repeats them independently.                                                                                                    |
+| Formatting, repository policy, type checks and compilation                                  | Run relevant existing commands against the isolated source                     | Build output must be produced from that source when required. Preserve the current build/export dependency order; do not run all build jobs for a tooling-only edit.                      |
+| Real PostgreSQL/MinIO regressions                                                           | Keep the current real-service tests for affected storage/ownership changes     | Their service ownership, networking and cleanup must be preserved. A Windows-hosted run is not silently relabeled as the Linux managed lane.                                              |
+| Browser/editor tests                                                                        | Run the applicable existing Playwright profile for UI changes                  | Preserve browser version, built frontend, server configuration and actual user journey. Do not substitute a DOM-only check for browser acceptance.                                        |
+| Candidate images and focused Kind diagnostics                                               | Optional local diagnosis using exact image identities and the existing harness | Published images, scans and authoritative main qualification still require their existing producer/evidence contracts. Do not make a full Kind lifecycle mandatory for every source edit. |
+| Signing, publication, OIDC, protected staging/production and platform-specific desktop work | Leave on its existing trusted/platform-specific path                           | Never simulate trusted run IDs or credentials to manufacture release eligibility. Local receipts remain diagnostic.                                                                       |
+
+### Ordered implementation and validation gates
+
+1. **Prove one vertical slice before building the wrapper.** The first version
+   supports only the existing source/native job on this Windows PC's local
+   Linux/amd64 Docker engine. Establish its requirements from the workflow,
+   setup action, native installer and existing test registries. Include the
+   actual OS, Node version, shell/Git utilities, unprivileged test user,
+   loopback networking, command order and deadlines. Do not infer the source
+   environment from the separately packaged Alpine actor.
+
+   Prototype a real detached checkout of one selected commit, fresh dependency
+   installation, and the two existing verifier invocations. Keep this prototype
+   small and disposable. Standard Git shallow fetch/checkout is sufficient;
+   do not invent a source archive format, Git transport or cache manager.
+   Prove that the selected commit remains usable when the original worktree
+   and its ignored files are unavailable to the test process.
+
+   **Gate:** before generalizing the command, this slice must reproduce the
+   missing-workspace-build failure and run the known-good source. If source
+   transfer or image preparation dominates the work, measure and fix that
+   boundary before adding more features. The earlier scratch helpers do not
+   satisfy this gate.
+
+2. **Package the proven slice as one small local command.** Proposed files are
+   scripts/ci/rehearse-source-contracts.mjs, its focused unit test, and
+   scripts/ci/local-source/Dockerfile. Keep the host bootstrap on plain Node
+   built-ins so it can start without a working PnP installation or compiled
+   packages. It must be safe to import and show help without starting Docker.
+   Record the wrapper version separately from the source under test: the new
+   wrapper must be able to diagnose an older commit that does not contain it.
+
+   Accept an explicit commit SHA and an owned output directory. Resolve and
+   verify the source with replacement objects and external fsmonitor disabled.
+   Use one self-contained temporary Git snapshot and a real Linux checkout,
+   including HEAD and index, at that SHA. Match the source job's sparse
+   projection; do not use a fabricated index or copy the Windows worktree.
+   The snapshot must not depend on live Git alternates, the developer's index
+   flags or copied hooks/configuration. Unrelated dirty work is outside the
+   selected commit and must not be changed or included.
+   Do not reuse the actor verifier with a different sparse policy or weaken
+   that verifier to accommodate this local tool.
+
+   No original checkout, home directory, host Docker socket or cloud
+   credentials enters the test container. Build the tool image from the
+   minimal reviewed recipe/installer inputs, not a blanket Docker build
+   context of the development directory. Verify the Docker endpoint is local.
+   Construct the test environment from a small allowlist rather than copying
+   the host environment and trying to remove selected dangerous variables.
+   The target commands and working directory come from the selected checkout.
+
+   Preserve its committed .pnp.cjs and .pnp.loader.mjs. Recreate ignored
+   install-state and unplugged packages with the pinned Yarn command.
+   Package archives already come from that commit's .yarn/cache: there is no
+   separate package-cache overlay to design. Reuse Docker's normal immutable
+   tool-image cache, with image identity and actual tool versions checked.
+   Workspace build output is not cached in this first version.
+
+   Use an Ubuntu 26.04 base pinned to a reviewed digest and the source job's
+   Node/native tools, not the actor's rebuilt binaries. This matches the
+   relevant user-space contract, not GitHub's complete VM image or kernel.
+   Add an early capability check for utilities actually exercised by the
+   suites; a Node version check alone would repeat the Alpine/ps mistake.
+   Keep dependencies and capability checks bounded by the existing test
+   harnesses rather than enumerating every utility on a GitHub runner.
+
+   The default final check targets the source job's resource class. Verify
+   effective memory, CPU quota/affinity and Node's availableParallelism;
+   merely supplying Docker --cpus=4 does not establish a four-processor view.
+   Docker's [CPU quota and CPU-affinity controls](https://docs.docker.com/engine/containers/resource_constraints/#cpu)
+   have different purposes. Observe effective cgroup memory and Node worker
+   availability inside the container instead of trusting host totals. Match
+   the four-processor concurrency where supported; do not imply that CPU
+   model, scheduler behavior or hosted VM performance is identical.
+   Preserve the verifier's own test selection/concurrency. Full-power
+   interactive tests remain available outside this final check; do not add a
+   second mandatory full run or promise identical CPU performance.
+
+   **Gate:** the known-good source runs from fresh state with the correct
+   HEAD/tree, tracked loaders, environment and tool capabilities. Wrong
+   source/tool identity and unsupported local Docker configuration stop
+   before tests. All remaining hosted/local differences are stated.
+
+3. **Execute the existing phases, with simple and truthful results.** Reuse
+   scripts/ci/verify-rollout-source.mjs and its test lists unchanged. Use the
+   existing release-workflow-policy checks as the authority for job shape.
+   Add only a narrow local/CI contract check for command order, pins and
+   required phases; do not execute arbitrary YAML or maintain a second test
+   registry. A changed workflow that the local adapter does not support must
+   produce an explicit unsupported-contract result, not silently omit work.
+
+   The recipe, inside the fresh checkout, is:
+
+   ```text
+   node scripts/checks/check-pnp-install-state.mjs
+   node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache --mode=skip-build
+   node scripts/checks/check-pnp-install-state.mjs --fresh
+   node .yarn/releases/yarn-4.17.1.cjs prettier:check
+   node .yarn/releases/yarn-4.17.1.cjs node scripts/ci/verify-rollout-source.mjs
+   # Native setup: existing install-native-provider-tools.sh and verified paths
+   node .yarn/releases/yarn-4.17.1.cjs node scripts/ci/verify-rollout-source.mjs --native-provider
+   ```
+
+   The --fresh PnP check is an additional local integrity check, labelled as
+   such. Do not alter tracked files, regenerate an accepted baseline, or build
+   workspaces to turn a source-only failure green. Verify final tracked-source
+   identity and the absence of unexpected workspace build output.
+
+   Keep the current eight-minute source-job budget, five-minute checkout
+   ceiling, and two-minute native-setup/native-test limits as separate,
+   enforced bounds. Start one monotonic eight-minute job clock before source
+   materialization; every phase deadline is also capped by its remainder.
+   One-time tool-image preparation is a separately timed, bounded operation.
+   Determine its finite default from the initial cold-preparation measurement
+   before adopting the wrapper; do not borrow time from the job clock.
+   After failure or job expiry, allow at most one minute for owned cleanup;
+   that reserve cannot run more checks or extend a test deadline. These local
+   setup/cleanup caps are not performance promises. Stop dependent phases at
+   the first failure.
+
+   Reuse existing command cancellation and settlement helpers. Own resources
+   by per-run IDs and actual container IDs, never only names. Handle Ctrl+C,
+   timeout and a lost Docker reply by observing those same resources.
+   No global prune, unrelated container removal or automatic workflow retry.
+   Cleanup failure remains visible alongside the original test failure.
+
+   Write bounded logs and a small local summary under an owned
+   artifacts/local-ci/<run-id>/ directory: wrapper/source identity,
+   environment/tool/image identity, commands and phase outcomes/durations,
+   primary failure and cleanup outcome. Process exit status and completed
+   phases determine the outcome; do not infer success from human log text.
+   No new certificate format, signing system or release-admission path is
+   needed. This summary is local diagnostic evidence and is never supplied as
+   a GitHub qualification artifact.
+
+   **Gate:** all required phases completed successfully and cleanup was
+   confirmed. Setup failure, missing capability, skipped phase and unknown
+   command outcome are non-success states, even when earlier tests passed.
+
+4. **Validate the actual failure boundaries without a test matrix explosion.**
+   Use the existing source suite for pure wrapper/contract tests. Keep real
+   Docker wrapper integration outside the wrapper's own source invocation so
+   it cannot recursively start itself. Use tiny fixture repositories and
+   short commands for lifecycle fault injection.
+
+   | Case                     | Required evidence                                                                                                                                                                                     |
+   | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Historical failure       | Source 3d72b888e fails on the missing built Node export with fresh installation state; native work is not credited.                                                                                   |
+   | Corrected source         | Source bb431afb7 passes the full job; compare selected files/phases and unexpected skips with its successful CI run 47716666940, not a permanently hard-coded test count.                             |
+   | Source isolation         | Dirty/untracked files, ignored dist, hostile host environment and developer PnP/install state cannot affect the selected commit. Testing an older SHA never claims to validate uncommitted work.      |
+   | Tracked inputs and tools | Committed PnP loaders survive; changed/missing lock archives, a wrong tool version, or an unsupported workflow change cannot yield success.                                                           |
+   | Lifetime and repeat use  | A failed command, timeout, interruption and lost observation leave a truthful result and only owned cleanup. A cheap marker test proves a second container cannot inherit the first checkout's state. |
+
+   Use one failure reproduction and one full known-good run with a prepared
+   tool image. Check cache reuse and cancellation with the small fixture
+   cases; do not repeat the complete good suite merely to exercise every
+   cache/fault combination. Keep the already-added fast import regression.
+
+   **Gate:** the real missing-build defect is caught, the corrected source
+   passes, and the short negative cases reject false success and unsafe
+   cleanup. Record unverified assumptions as pending; never convert a
+   missing Docker capability into a silently passing integration test.
+
+5. **Adopt only after the small command proves useful.** Document invocation,
+   prerequisites, output and failure recovery in the owning developer docs,
+   and add the relevant recurrence note. Use this final clean check for
+   source-job/toolchain/CI-reliability changes after fast editing checks.
+   No Git hook, extra CI lane, automatic dispatch or mandatory full rehearsal
+   for unrelated UI/prose changes is part of the first version.
+   Before crediting a result for a push, compare its tested SHA/tree with the
+   actual commit being pushed. A historical diagnostic or later code edit
+   cannot silently inherit the earlier pass.
+
+   Measure full time to a useful verdict: tool preparation, Git snapshot,
+   installation, checks and cleanup. Compare matching source/test selections
+   and keep cold preparation separate from repeated local use. Remove the
+   former unsupported sub-three-minute acceptance target; existing deadlines
+   still apply, but a speedup must be measured rather than assumed. If the
+   wrapper adds substantial delay without avoiding CI debugging, simplify its
+   preparation before requiring it routinely. Do not compensate by dropping
+   checks or extending protection windows.
+
+   Keep the coverage table as a map, not an implementation backlog. Build,
+   PostgreSQL/MinIO, browser and Kind profiles require a separate demonstrated
+   need and their existing harnesses. In particular, a source-only pass does
+   not cover the managed lane, and a shallow source checkout does not satisfy
+   prepare-migration-history.mjs. Do not solve those future environments in
+   this first delivery.
+
+   **Gate:** one documented command closes the warm-checkout gap and has
+   usable feedback and reliable cleanup. User approval to resume remains
+   required. This work neither invalidates the verified recovery result for
+   bb431afb7 nor automatically requires repeating it; later changes must be
+   assessed against their affected contracts and the existing release gates.
+
+### Non-goals and stop conditions
+
+Do not change application retention, relax ownership, remove required CI
+checks, add a second test registry, rewrite workflow scheduling, change paid
+runner plans or establish a persistent self-hosted runner as part of this
+implementation. A failure belongs to the first differing boundary: source
+materialization, installation, tool identity, test execution or cleanup.
+Diagnose that boundary before another run. A cached pass, unresolved cleanup,
+unsupported platform or omitted service check is never blanket CI readiness.
 
 ## Findings and evidence
 
@@ -108,14 +481,14 @@ the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
 
-| Phase                                         | Current status                        | Evidence or remaining gate                                                                                                                                                                               |
-| --------------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Bounded scheduler repair and regressions   | Complete                              | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                            |
-| 2. Shared-fixture consumer review             | Complete                              | Existing consumers reviewed; no production placement change required.                                                                                                                                    |
-| 3. Focused scheduler proof                    | Complete                              | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                           |
-| 4. Develop/main delivery and authoritative CI | Local repair; final gates in progress | Develop `d16f98659` passed; main `f7c473755` failed `47709275630/1`. The ownership repair and shared validation-result refactor are implemented locally; final local validation precedes any new CI run. |
-| 5. Hosted staging disposition/recovery        | Pending                               | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                             |
-| 6. Hosted qualification and production        | Pending                               | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                                 |
+| Phase                                         | Current status                            | Evidence or remaining gate                                                                                                                                                                                                       |
+| --------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                                  | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                                                    |
+| 2. Shared-fixture consumer review             | Complete                                  | Existing consumers reviewed; no production placement change required.                                                                                                                                                            |
+| 3. Focused scheduler proof                    | Complete                                  | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                                                   |
+| 4. Develop/main delivery and authoritative CI | Ready for final commit and delivery gates | Ownership/focused recovery passed `47716666940/1`; the clean-local subplan passed. Commit the final changes, verify that exact commit, then require develop and authoritative main success. Main `47709275630/1` remains failed. |
+| 5. Hosted staging disposition/recovery        | Pending                                   | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                                                     |
+| 6. Hosted qualification and production        | Pending                                   | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                                                         |
 
 Develop `d16f98659` passed its complete required workflows. Main merge
 `f7c473755a291ff1ef871f80f8c658c4e23b5d3d` then failed authoritative
@@ -123,13 +496,15 @@ qualification as recorded below. The focused proof from `da6b008aa` remains
 evidence for its narrower retained-row recovery case; it does not cover this
 new state. No hosted recovery, staging qualification or deployment followed.
 Implementation and local validation were subsequently authorized, followed by
-the bounded ownership refactor below. No new CI run may start before the final
-local gates pass; hosted staging and production remain separate gates.
+the bounded ownership refactor below. Its local and focused gates and the
+clean-local subplan have now passed. Final committed-source verification and
+develop/main delivery are next; hosted staging and production remain separate gates.
 
 ### Main follow-up: deletion-outbox ownership before history capture
 
-**Current gate: phase 4, gate 3 is reopened. Implementation is local; final
-validation is in progress.** The steps extend the existing repair rather than introduce a new
+**Current gate: the ownership repair and focused gate passed at `bb431afb7`;
+the clean-local verification subplan is complete. Final commit and delivery
+gates are next.** The steps extend the existing repair rather than introduce a new
 workflow, history service or qualification campaign. This subsection governs
 the next implementation over the earlier completed gate-3 prescriptions.
 
@@ -412,7 +787,10 @@ caught it and the final local gates passed after repair. This is evidence of
 stronger local contracts, not proof that the full release system is qualified
 or that total CI duration has improved.
 
-Follow this order within the existing six phases:
+The first two steps below are completed historical preparation; the active
+step is delivery (step 3), including final committed-source verification.
+Do not repeat the focused diagnostic merely for the local wrapper. The order
+within the existing six phases is:
 
 1. **Freeze the reviewed source.** Commit the validated repair and this plan
    on `codex/ci-outbox-ownership`. Check the exact committed tree against main
@@ -483,6 +861,31 @@ its exact source compatibility before the replacement diagnostic. The failed
 attempt's intent, job log and terminal status remain under
 `.data/ci-scheduler-repair/outbox-focused/`; the replacement has a separate
 evidence directory and dispatch intent.
+
+The completed [clean local verification subplan](#clean-local-verification-implementation-plan)
+corrects the important distinction
+between committed PnP loaders and disposable installation state, requires a
+real detached Git checkout, and keeps local evidence separate from release
+qualification. Its implementation and local gates passed; final committed-source
+verification and develop/main delivery are next.
+
+### Verified post-refactor recovery result
+
+[`47716666940/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47716666940)
+passed for source `bb431afb74226ab582fcf4cf18616af47c35c808`. Source/native
+prerequisites and the recovery job succeeded; the budget-only and full-pilot
+jobs were skipped. Artifact `16016301641`, archive digest
+`sha256:18c0627e884f41e4e8947270e3d86f636c24acc3bb268a23bf4d0e87131183c4`,
+was downloaded and verified against the exact source/candidate binding.
+
+The evidence includes one genuinely retired pre-capture object, acknowledged
+history handoff, verified prime idle, completed interrupted recovery, settled
+accepted work, physical absence and removal of all four original Kind
+containers. It explicitly remains `releaseEligible=false`. This is focused
+recovery evidence, not a passed authoritative main release or hosted staging
+qualification. No develop/main delivery followed because the user requested
+the clean-local plan first. Private verification evidence remains under
+`.data/ci-scheduler-repair/outbox-cold-focused/`.
 
 ### Phase 4 local implementation checkpoint
 
@@ -1053,13 +1456,16 @@ do not justify repeating this cluster experiment.
 
 ### 4. Deliver through develop/main and obtain the authoritative CI result
 
-**Status: incomplete; gate 3 reopened after main `47709275630/1`.** The scheduler
+**Status: incomplete; the repaired focused gate passed in `47716666940/1`,
+and the clean-local subplan is complete. Next: final commit, exact-commit
+verification and develop/main delivery.** The scheduler
 and original retained-row repair passed develop, but the complete main release
 path has not passed. Keep earlier failures and their verified receipts distinct;
 the [failure analysis](ci-retained-recovery-boundary-plan.md) owns that history.
-Follow these four gates in order. Gates 1–2 and the original gate-3 repair are
-implemented. The [main follow-up](#main-follow-up-deletion-outbox-ownership-before-history-capture)
-defines the remaining gate-3 work. Do not advance by repeating an unchanged run.
+Gates 1–3 below now have their local and focused proof; the
+[main follow-up](#main-follow-up-deletion-outbox-ownership-before-history-capture)
+records the later ownership repair. Gate 4 remains outstanding. Do not advance
+by repeating an unchanged run.
 
 1. **Implemented: retain the guarded setup and failure handling.**
    Commit `5b429edcd` and the latest focused run establish the corrected
@@ -1099,7 +1505,7 @@ defines the remaining gate-3 work. Do not advance by repeating an unchanged run.
    fixture cleanup → verified idle → new recovery owner → interrupted
    recovery. Record the new acknowledgement before the first unpublish.
 
-3. **Reopened: complete deletion-outbox ownership; preserve the verified row-history repair.**
+3. **Completed: deletion-outbox ownership and its focused proof; preserve the verified row-history repair.**
    The [main follow-up](#main-follow-up-deletion-outbox-ownership-before-history-capture)
    is the single ordered implementation checklist and regression matrix for
    this gate. Its source-compatibility checkpoint precedes any new cloud run.
@@ -1123,18 +1529,20 @@ defines the remaining gate-3 work. Do not advance by repeating an unchanged run.
      security gates for the final diff; reuse valid unchanged results. Keep
      post-transformation Alpine checks in the existing actor build.
 
-   After those gates and compatible input admission, run the one enhanced
-   focused case defined above. Require its pre-capture witness, proven history
-   handoff, verified idle, interrupted recovery, original-work settlement and
-   exact cleanup. A failure returns to that first boundary; a pass advances to
-   gate 4. The authoritative main run remains the full mixed-version and
+   The enhanced focused case passed in `47716666940/1`, including its pre-capture
+   witness, history handoff, verified idle, interrupted recovery, original-work
+   settlement and exact cleanup. Advance to gate 4 without redispatching it for
+   the local wrapper alone. The authoritative main run remains the full mixed-version and
    published-actor acceptance test. No extra full pilot or unexplained retry
    substitutes for either result.
 
 4. **Deliver the reviewed final source and obtain one authoritative main result.**
    Record separately the confirmed setup repair, any demonstrated main-root
    repair and any remaining uncertainty. Review the whole diff and relevant
-   recurrence notes. After local and focused gates pass, deliver to develop
+   recurrence notes. Commit the final implementation, then run
+   `node scripts/ci/rehearse-source-contracts.mjs --sha <final-commit>`; the
+   temporary review snapshot is not the delivery commit. After that exact
+   source passes, deliver to develop
    and wait for its required exact-source workflows to pass before merging
    to main. A develop failure returns to diagnosis; it does not justify
    merging ahead of the gate. Verify the resulting main tree and source-bound
