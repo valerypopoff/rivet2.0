@@ -7,6 +7,7 @@ import type {
 } from '@valerypopoff/rivet2-node';
 
 import { readStoredWebAppActionEvent } from './web-app-action-run-store.js';
+import { AcceptedWork } from '../../studio-server-shared/process-retirement.js';
 
 const EVENT_CHANNEL = 'rivet_web_app_action_event';
 const CANCEL_CHANNEL = 'rivet_web_app_action_cancel';
@@ -56,6 +57,8 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
   #pollTimer: NodeJS.Timeout;
   #listenerReconnectTimer: NodeJS.Timeout | null = null;
   #processingCancels = false;
+  readonly #writes = new AcceptedWork();
+  #disposing?: Promise<void>;
 
   constructor(
     pool: Pool,
@@ -76,20 +79,31 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
     await this.#connectListener();
   }
 
-  async dispose(): Promise<void> {
-    if (this.#disposed) return;
-    this.#disposed = true;
+  drainAcceptedWork(): Promise<void> {
     clearInterval(this.#pollTimer);
     if (this.#listenerReconnectTimer) clearTimeout(this.#listenerReconnectTimer);
-    this.#subscriptions.clear();
-    this.#lastDeliveredSequences.clear();
-    this.#hosts.clear();
-    await this.#listener?.end().catch(() => undefined);
-    this.#listener = null;
+    return this.#writes.drain();
+  }
+
+  dispose(): Promise<void> {
+    if (this.#disposing) return this.#disposing;
+    this.#disposed = true;
+    return (this.#disposing = (async () => {
+      await this.drainAcceptedWork();
+      this.#subscriptions.clear();
+      this.#lastDeliveredSequences.clear();
+      this.#hosts.clear();
+      await this.#listener?.end().catch(() => undefined);
+      this.#listener = null;
+    })());
   }
 
   async cancelRun(run: RivetWebAppCoordinatedRun): Promise<boolean> {
-    const { rows } = await this.#pool.query<{ run_id: string }>(`
+    const release = this.#writes.acquire();
+    if (!release) return false;
+    try {
+      const { rows } = await this.#pool.query<{ run_id: string }>(
+        `
       INSERT INTO web_app_action_cancel_commands (run_id, host_id, owner_scope)
       SELECT run_id, host_id, owner_scope
       FROM web_app_action_runs
@@ -102,20 +116,25 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
       SET requested_at = web_app_action_cancel_commands.requested_at
       WHERE web_app_action_cancel_commands.acknowledged_at IS NULL
       RETURNING run_id
-    `, [run.runId, run.hostId, run.ownerScope]);
-    if (!rows[0]) return false;
+    `,
+        [run.runId, run.hostId, run.ownerScope],
+      );
+      if (!rows[0]) return false;
 
-    try {
-      await this.#notify(CANCEL_CHANNEL, { kind: 'cancel', runId: run.runId, hostId: run.hostId });
-    } catch (error) {
-      // The durable command is already committed. Polling will deliver it if
-      // PostgreSQL notifications are briefly unavailable.
-      this.#onError(error);
+      try {
+        await this.#notify(CANCEL_CHANNEL, { kind: 'cancel', runId: run.runId, hostId: run.hostId });
+      } catch (error) {
+        // The durable command is already committed. Polling will deliver it if
+        // PostgreSQL notifications are briefly unavailable.
+        this.#onError(error);
+      }
+      if (this.#hosts.has(run.hostId)) {
+        void this.#processPendingCancels();
+      }
+      return true;
+    } finally {
+      release();
     }
-    if (this.#hosts.has(run.hostId)) {
-      void this.#processPendingCancels();
-    }
-    return true;
   }
 
   async publishEvent(run: RivetWebAppCoordinatedRun & { event: RivetWebAppRunEvent }): Promise<void> {
@@ -127,6 +146,7 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
   }
 
   registerHost(hostId: string, handlers: HostHandler): () => void {
+    if (!this.#writes.isAccepting) throw new Error('Web app action coordinator is draining.');
     if (this.#hosts.has(hostId)) {
       throw new Error(`Web app action coordinator host "${hostId}" is already registered.`);
     }
@@ -137,7 +157,9 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
     };
   }
 
-  async subscribe(run: Parameters<RivetWebAppRunCoordinator['subscribe']>[0]): Promise<RivetWebAppRunCoordinatorSubscription> {
+  async subscribe(
+    run: Parameters<RivetWebAppRunCoordinator['subscribe']>[0],
+  ): Promise<RivetWebAppRunCoordinatorSubscription> {
     const subscription: Subscription = {
       onEvent: run.onEvent,
     };
@@ -160,7 +182,7 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
   }
 
   async #connectListener(): Promise<void> {
-    if (this.#disposed || this.#listener) return;
+    if (this.#disposed || !this.#writes.isAccepting || this.#listener) return;
     const listener = new Client(this.#listenerConfig);
     listener.on('notification', (notification) => {
       const message = parseNotification(notification.payload ?? '');
@@ -204,7 +226,7 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
   }
 
   #scheduleListenerReconnect(): void {
-    if (this.#disposed || this.#listenerReconnectTimer) return;
+    if (this.#disposed || !this.#writes.isAccepting || this.#listenerReconnectTimer) return;
     this.#listenerReconnectTimer = setTimeout(() => {
       this.#listenerReconnectTimer = null;
       void this.#connectListener();
@@ -236,16 +258,17 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
       await this.#processPendingCancels();
       const runIds = [...this.#subscriptions.keys()];
       if (runIds.length === 0) return;
-      const { rows } = await this.#pool.query<StoredEventRow>(`
+      const { rows } = await this.#pool.query<StoredEventRow>(
+        `
         SELECT DISTINCT ON (run_id) run_id, sequence, event
         FROM web_app_action_run_events
         WHERE run_id = ANY($1::text[])
         ORDER BY run_id, sequence DESC
-      `, [runIds]);
+      `,
+        [runIds],
+      );
       for (const row of rows) {
-        const event = typeof row.event === 'string'
-          ? JSON.parse(row.event) as RivetWebAppRunEvent
-          : row.event;
+        const event = typeof row.event === 'string' ? (JSON.parse(row.event) as RivetWebAppRunEvent) : row.event;
         this.#broadcastEvent(row.run_id, event);
       }
     } catch (error) {
@@ -255,24 +278,32 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
 
   async #processPendingCancels(): Promise<void> {
     if (this.#processingCancels || this.#disposed || this.#hosts.size === 0) return;
+    const release = this.#writes.acquire();
+    if (!release) return;
     this.#processingCancels = true;
     try {
       for (const [hostId, handler] of this.#hosts) {
-        const { rows } = await this.#pool.query<{ run_id: string; owner_scope: string }>(`
+        const { rows } = await this.#pool.query<{ run_id: string; owner_scope: string }>(
+          `
           SELECT run_id, owner_scope
           FROM web_app_action_cancel_commands
           WHERE host_id = $1 AND acknowledged_at IS NULL
           ORDER BY requested_at ASC
           LIMIT 32
-        `, [hostId]);
+        `,
+          [hostId],
+        );
         for (const row of rows) {
           const cancelled = await handler.cancelRun({ ownerScope: row.owner_scope, runId: row.run_id });
           if (cancelled) {
-            await this.#pool.query(`
+            await this.#pool.query(
+              `
               UPDATE web_app_action_cancel_commands
               SET acknowledged_at = NOW()
               WHERE run_id = $1 AND acknowledged_at IS NULL
-            `, [row.run_id]);
+            `,
+              [row.run_id],
+            );
           }
         }
       }
@@ -280,6 +311,7 @@ export class PostgresRivetWebAppRunCoordinator implements RivetWebAppRunCoordina
       this.#onError(error);
     } finally {
       this.#processingCancels = false;
+      release();
     }
   }
 }

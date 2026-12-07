@@ -11,6 +11,7 @@ import {
   removeStagingExact,
   verifyStagingCleanup,
   verifyRetainedResetWriters,
+  assertRetainedWriterSettlement,
 } from './reusable-staging-cleanup.mjs';
 
 export const RETAINED_RESET = 'retained-failed-upgrade-reset-v1';
@@ -163,6 +164,14 @@ export async function inspectRetainedReset({
 }) {
   await assertOriginal();
   const { record } = await original.read();
+  const writerSettlement = structuredClone(
+    assertRetainedWriterSettlement(
+      record.dataProvenance?.writerSettlement,
+      record.namespaceUid,
+      provenanceBytesHash(settled),
+    ),
+  );
+  await verifyRetainedResetWriters(original, writerSettlement);
   const current = await readData();
   verifyResetData(record, baseline, settled, current);
   const resources = await readResources();
@@ -170,11 +179,17 @@ export async function inspectRetainedReset({
   assert.ok(resources.every((r) => r.namespaceUid === inspection.namespaceUid));
   assert.equal(resources.filter((r) => r.kind === 'namespace' && r.uid === inspection.namespaceUid).length, 1);
   await assertOriginal();
+  await verifyRetainedResetWriters(original, writerSettlement);
   return {
     protocol: 1,
     scope: { ...retainedResetScope(inspection, settings), release: record.release },
     resources,
-    provenance: { baseline: provenanceBytesHash(baseline), settled: provenanceBytesHash(settled) },
+    provenance: {
+      baseline: provenanceBytesHash(baseline),
+      settled: provenanceBytesHash(settled),
+      writerSettlement: provenanceBytesHash(writerSettlement),
+    },
+    writerSettlement,
     observedAt: new Date().toISOString(),
     qualificationPassed: false,
     resetAuthorized: false,
@@ -184,8 +199,7 @@ export async function inspectRetainedReset({
 export function assertResetApproval(approval, plan, now = Date.now()) {
   assert.equal(approval.kind, RETAINED_RESET);
   assert.deepEqual(approval.scope, plan.scope, 'Approval scope differs from the inspected installation');
-  assert.equal(approval.provenance.baseline, plan.provenance.baseline);
-  assert.equal(approval.provenance.settled, plan.provenance.settled);
+  assert.deepEqual(approval.provenance, plan.provenance, 'Approval data or writer proof differs');
   const start = Date.parse(approval.startsAt),
     end = Date.parse(approval.expiresAt);
   assert.ok(
@@ -214,11 +228,16 @@ export async function executeRetainedReset({
   const guard = async () => {
     assertResetApproval(approval, plan, now());
     await assertOriginal();
+    const { record } = await original.read();
+    assertRetainedWriterSettlement(plan.writerSettlement, plan.scope.namespaceUid, provenanceBytesHash(settled));
+    assert.deepEqual(record.dataProvenance?.writerSettlement, plan.writerSettlement, 'Frozen writer evidence changed');
+    assert.equal(plan.provenance.writerSettlement, provenanceBytesHash(plan.writerSettlement));
   };
   await guard();
   let { record } = await journal.read();
   assert.deepEqual(record.scope, plan.scope);
   assert.equal(record.maintenanceKind, RETAINED_RESET);
+  assert.deepEqual(record.writerSettlement, plan.writerSettlement, 'Journal writer binding differs from its plan');
   const change = async (fn) => {
     await guard();
     return journal.change(fn);
@@ -234,6 +253,8 @@ export async function executeRetainedReset({
       ...original.api,
       json: async (method, resource, ...args) => {
         if (method !== 'GET') await guard();
+        if (method === 'DELETE' && resource === `/api/v1/namespaces/${plan.scope.namespace}`)
+          await verifyRetainedResetWriters(state, plan.writerSettlement);
         return original.api.json(method, resource, ...args);
       },
       exec: async (...args) => {
@@ -243,6 +264,7 @@ export async function executeRetainedReset({
     },
   };
   if (!record.namespaceDeleteIssued) {
+    await verifyRetainedResetWriters(state, plan.writerSettlement);
     const fresh = await readResources();
     const stable = (resources) =>
       resources
@@ -277,10 +299,10 @@ export async function executeRetainedReset({
       return plan.resources;
     };
     await drainRetainedReset(state, cloud, wait, inventory);
-    const writers = await verifyRetainedResetWriters(state);
+    const writers = await verifyRetainedResetWriters(state, plan.writerSettlement);
     verifyResetData((await original.read()).record, baseline, settled, await readData());
     assert.deepEqual(
-      await verifyRetainedResetWriters(state),
+      await verifyRetainedResetWriters(state, plan.writerSettlement),
       writers,
       'Storage writers changed during data inspection',
     );

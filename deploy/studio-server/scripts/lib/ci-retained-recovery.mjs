@@ -308,6 +308,7 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
       r.dataProvenance = {
         baseline: { sha256: provenanceBytesHash(baseline) },
         settled: { sha256: provenanceBytesHash(baseline) },
+        writerSettlement: { ...writers.proof, snapshotHash: provenanceBytesHash(baseline) },
       };
       r.writerPreparation.snapshotHash = provenanceBytesHash(baseline);
     });
@@ -374,7 +375,7 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
       namespaceUid: plan.scope.namespaceUid,
       deleteRequests,
       physicalAbsenceVerified: true,
-      writerSettlement: { ...writers.proof, snapshotHash: provenanceBytesHash(baseline) },
+      writerSettlement: plan.writerSettlement,
     };
   } catch (error) {
     if (outcome === 'pending') outcome = 'rejected-before-delete';

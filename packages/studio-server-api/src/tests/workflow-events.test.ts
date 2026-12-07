@@ -2,11 +2,12 @@ import { parseCombine } from '../workflow-events/combine-definition.js';
 import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events/combine-settings.js';
 import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { compileEventQuery, parseEventQuery } from '../workflow-events/query.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from '../workflow-events/outcome-view.js';
 import { legacyWorkflowEventRetentionDays } from '../workflow-events/config.js';
 import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
+import type { RootRunCompletion } from '@valerypopoff/rivet2-node';
 import type { Pool } from 'pg';
 import { WorkflowEventStore } from '../workflow-events/store.js';
 import {
@@ -32,7 +33,10 @@ import {
   createServerWorkflowEventService,
   disposeWorkflowEvents,
   getWorkflowEventStore,
+  drainWorkflowEvents,
+  drainWorkflowEventAcceptedWork,
 } from '../workflow-events/runtime.js';
+after(disposeWorkflowEvents);
 
 const now = Date.now();
 const base: WorkflowEventQuery = {
@@ -429,7 +433,6 @@ test('cancelling during database setup cannot start a new event write', async ()
 });
 
 test('runtime policy failures stay nonfatal and unexpected store failures remain unconfirmed', async (t) => {
-  t.after(disposeWorkflowEvents);
   await withMemoryAppSettings(async () => {
     await writeWorkflowEventSettings({ enabled: true }, workflowEventSettingsRepository.readSync().revision);
     const service = createServerWorkflowEventService('test');
@@ -685,5 +688,70 @@ test(
     await assert.rejects(read, { name: 'AbortError' });
     assert.equal(store.reads.active, 0);
     assert.equal(released, true);
+  },
+);
+
+test(
+  'retirement joins event completions, retains stores and cannot restart a late completion queue',
+  { timeout: 5000 },
+  async (t) => {
+    await withMemoryAppSettings(async () => {
+      await writeWorkflowEventSettings({ enabled: true }, workflowEventSettingsRepository.readSync().revision);
+      const owner = getWorkflowEventStore();
+      let enter!: () => void, release!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      t.after(release);
+      let writes = 0,
+        closes = 0;
+      t.mock.method(owner, 'append', async () => ({
+        operationId: event.operationId,
+        eventId: '12345678-1234-1234-1234-123456789abc',
+        recordedAt: new Date().toISOString(),
+        error: null,
+      }));
+      t.mock.method(owner, 'completeRuns', async () => {
+        enter();
+        await held;
+        writes++;
+      });
+      t.mock.method(owner, 'closeAdmission', () => {
+        closes++;
+      });
+      const active = createServerWorkflowEventService('retirement', {}, true);
+      const late = createServerWorkflowEventService('retirement', {}, true);
+      await active.append(event, 3000);
+      await late.append(event, 3000);
+      const completion = {
+        execution: { rootRunId: 'root', projectId: 'p', graphRunId: 'graph', graphId: 'g' },
+        status: 'succeeded',
+        durationMs: 1,
+      } as RootRunCompletion;
+      active.complete?.(completion);
+      await entered;
+      drainWorkflowEvents();
+      const drain = drainWorkflowEventAcceptedWork();
+      assert.equal(drainWorkflowEventAcceptedWork(), drain, 'Concurrent drains join the same queue');
+      let finished = false;
+      void drain.then(() => {
+        finished = true;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(finished, false);
+      assert.equal(writes, 0);
+      assert.equal(closes, 0, 'Writer settlement must retain the read dependency');
+      release();
+      await drain;
+      assert.equal(writes, 1);
+      late.complete?.(completion);
+      await new Promise<void>((resolve) => setTimeout(resolve, 75));
+      assert.equal(writes, 1, 'A late completion cannot restart a stopped queue');
+      assert.equal((await createServerWorkflowEventService('new').append(event, 3000)).error?.outcome, 'rejected');
+      assert.equal(closes, 0);
+    });
   },
 );

@@ -4,6 +4,63 @@ import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
 import { collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { ciRetainedRecoveryFixture } from './test-fixtures/ci-retained-recovery.mjs';
 import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
+import { randomUUID } from 'node:crypto';
+import { createBackendRetirement } from '../images/api/backend-retirement.mjs';
+
+for (const phase of ['snapshot-saved', 'journal-created', 'execution-started', 'delete-intent-saved']) {
+  test(`a writer replaced after ${phase} cannot be adopted under the frozen proof`, async () => {
+    let fixture,
+      replaced = false,
+      newCommands = 0;
+    const replace = () => {
+      replaced = true;
+      const [name] = fixture.retirements.keys();
+      const incarnation = randomUUID();
+      const participant = () => {
+        let operationId = null;
+        return {
+          status: async () => ({ protocol: 1, incarnation, operationId, state: operationId ? 'drained' : 'serving' }),
+          begin: async (id) => {
+            operationId = id;
+          },
+        };
+      };
+      fixture.retirements.set(
+        name,
+        createBackendRetirement({ incarnation, api: participant(), executor: participant(), available: () => true }),
+      );
+      fixture.objects.get(`${fixture.nsPath}/pods/${name}`).status.containerStatuses[0].containerID = randomUUID();
+    };
+    fixture = ciRetainedRecoveryFixture({
+      beforeJson: ({ method, resource, body }) => {
+        if (replaced) return;
+        const record = body?.data?.record && JSON.parse(body.data.record);
+        if (
+          (phase === 'snapshot-saved' && method === 'PUT' && record?.writerPreparation?.snapshotHash) ||
+          (phase === 'journal-created' && method === 'POST' && record?.maintenanceKind) ||
+          (phase === 'delete-intent-saved' && method === 'PUT' && record?.phase === 'deleting') ||
+          (phase === 'execution-started' &&
+            method === 'GET' &&
+            resource.includes('/rivet-maintenance-') &&
+            fixture.gate.retainedRecoveryStep === 'inject-lost-delete')
+        )
+          replace();
+      },
+      beforeExec: ({ command }) => {
+        if (replaced && command[1] === '/opt/rivet/retire-backend.mjs' && command.length > 2) newCommands++;
+      },
+    });
+    await assert.rejects(qualifyCiRetainedRecovery(fixture.gate, fixture.createRegistry, fixture.wait));
+    assert.equal(replaced, true);
+    assert.equal(newCommands, 0, 'A replacement must not receive a new retirement command');
+    assert.equal(fixture.gate.retainedRecoveryObservation.deleteRequests, 0);
+    assert.equal(
+      fixture.calls.filter((call) => call.method === 'DELETE' && call.resource === fixture.nsPath).length,
+      0,
+    );
+    assert.ok(fixture.gate.retainedRecoveryObservation.lock.present);
+  });
+}
 
 test('the complete recovery helper drains every owner, loses one acknowledged DELETE and resumes without replay', async () => {
   const f = ciRetainedRecoveryFixture();

@@ -121,6 +121,14 @@ that read-only owner verification around its final data check. Unsupported
 older retirement results, changed owners and data drift stop deletion; no
 existing plan digest, approval or historical snapshot is rewritten.
 
+The frozen proof is stored with the original data provenance and copied into
+the inspected plan and maintenance journal. Its hash is part of the approved
+provenance. Inspection observes the same owners around the data read; execution
+requires the original binding before drainage and immediately before the
+namespace DELETE. A restart inside an unchanged Pod is an owner replacement,
+not permission to retire that process under the old snapshot. Missing old proof
+requires separate inspection/recovery; it is never backfilled from live owners.
+
 New compact evidence uses `retained-lifecycle-v2` and requires the writer
 settlement proof. The public mismatch diagnostic is limited to table names,
 counts and hashes; it never contains row values or object keys. This is a

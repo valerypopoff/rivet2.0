@@ -19,6 +19,7 @@ let store: WorkflowEventStore | undefined;
 let leases: ManagedPostgresPoolLease[] = [];
 let draining = false;
 let disposing: Promise<void> | undefined;
+let acceptedDrain: Promise<void> | undefined;
 let completionQueue:
   | WorkflowEventCompletionQueue<{ source: string; completion: WorkflowEventRunCompletion }>
   | undefined;
@@ -76,6 +77,10 @@ export function createServerWorkflowEventService(
   let owner: WorkflowEventStore | undefined;
   const tracker = trackCompletion
     ? createWorkflowEventRunTracker((completion) => {
+        if (acceptedDrain) {
+          reportCompletion('aborted');
+          return;
+        }
         if (!owner || owner !== store) {
           reportCompletion('owner-changed');
           return;
@@ -143,16 +148,21 @@ export function createServerWorkflowEventService(
 export function drainWorkflowEvents() {
   draining = true;
 }
+
+/** Called after accepted executions finish; retains the pools for inspection. */
+export function drainWorkflowEventAcceptedWork(): Promise<void> {
+  drainWorkflowEvents();
+  return (acceptedDrain ??= completionQueue?.close() ?? Promise.resolve());
+}
+
 export function disposeWorkflowEvents() {
   drainWorkflowEvents();
   return (disposing ??= (async () => {
-    if (completionQueue) {
-      const timer = setTimeout(() => completionQueue?.abort(), 2500);
-      try {
-        await completionQueue.close();
-      } finally {
-        clearTimeout(timer);
-      }
+    const timer = completionQueue ? setTimeout(() => completionQueue?.abort(), 2500) : undefined;
+    try {
+      await drainWorkflowEventAcceptedWork();
+    } finally {
+      clearTimeout(timer);
     }
     store?.closeAdmission();
     await Promise.all(leases.map((lease) => lease.release()));

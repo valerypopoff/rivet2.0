@@ -50,6 +50,16 @@ The process fixture binds bootstrap cache and restore roots beneath its own
 temporary directory, matching the non-root Linux runtime's writable boundary.
 The shared process-result admission requires the writer stage in order; a
 missing, failed or reordered phase cannot pass the final pre-push result.
+The `api-writer-settlement-v2` result additionally requires
+`eventCompletionVerified: true`. A test-only preload seeds the actual API's
+event queue; the parent holds its completion INSERT with a PostgreSQL table
+lock. The real retirement endpoint must stay draining while the write is held,
+then return drained only after the result is persisted. No product test route
+or replacement retirement callback supplies this proof.
+The result also requires `cancellationCoordinatorJoined: true`: the preload
+observes the actual API-owned coordinator join. Separate coordinator regressions
+hold both request persistence and acknowledgement writes through retirement and
+disposal. This preserves cancellation ownership without changing its outcomes.
 The managed-data test runs in a fresh host checkout and uses the existing pinned
 Linux asset publisher/reader; its test limit remains three minutes. When a
 browser shard is selected, those host stages share its existing 35-minute limit.

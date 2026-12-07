@@ -6,6 +6,66 @@ import type { Pool } from 'pg';
 import { PostgresRivetWebAppRunCoordinator } from '../web-app-action-coordinator.js';
 import { awaitWebAppActionPreflight } from '../routes/workflows/web-app-execution.js';
 
+for (const kind of ['request', 'acknowledgement'] as const) {
+  test(
+    `coordinator retirement joins an accepted cancellation ${kind} and fences later writes`,
+    { timeout: 5000 },
+    async () => {
+      let release!: () => void, enter!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      let writes = 0;
+      const pool = {
+        async query(sql: string) {
+          if (sql.includes('SELECT run_id, owner_scope')) return { rows: [{ run_id: 'run', owner_scope: 'scope' }] };
+          if (
+            sql.includes(
+              kind === 'request'
+                ? 'INSERT INTO web_app_action_cancel_commands'
+                : 'UPDATE web_app_action_cancel_commands',
+            )
+          ) {
+            enter();
+            await held;
+            writes++;
+            return { rows: [{ run_id: 'run' }] };
+          }
+          return { rows: [] };
+        },
+      } as unknown as Pool;
+      const coordinator = new PostgresRivetWebAppRunCoordinator(pool, { connectionString: 'postgres://unused' });
+      const request =
+        kind === 'request' ? coordinator.cancelRun({ hostId: 'host', ownerScope: 'scope', runId: 'run' }) : undefined;
+      if (kind === 'acknowledgement') coordinator.registerHost('host', { cancelRun: async () => true });
+      try {
+        await entered;
+        let drained = false;
+        const drain = coordinator.drainAcceptedWork().then(() => {
+          drained = true;
+        });
+        const disposed = coordinator.dispose();
+        await setImmediate();
+        assert.equal(drained, false);
+        assert.equal(writes, 0);
+        assert.equal(await coordinator.cancelRun({ hostId: 'late', ownerScope: 'scope', runId: 'late' }), false);
+        assert.throws(() => coordinator.registerHost('late', { cancelRun: async () => true }), /draining/);
+        release();
+        await Promise.all([drain, disposed, request]);
+        assert.equal(writes, 1);
+        await setImmediate();
+        assert.equal(writes, 1, 'No writer may resume after the shared drain');
+      } finally {
+        release();
+        await coordinator.dispose();
+      }
+    },
+  );
+}
+
 test('durably accepted cancellation stays successful when PostgreSQL notification delivery fails', async () => {
   const queries: string[] = [];
   const errors: unknown[] = [];
@@ -21,10 +81,8 @@ test('durably accepted cancellation stays successful when PostgreSQL notificatio
       return { rows: [] };
     },
   } as unknown as Pool;
-  const coordinator = new PostgresRivetWebAppRunCoordinator(
-    pool,
-    { connectionString: 'postgres://unused' },
-    (error) => errors.push(error),
+  const coordinator = new PostgresRivetWebAppRunCoordinator(pool, { connectionString: 'postgres://unused' }, (error) =>
+    errors.push(error),
   );
 
   try {
@@ -55,17 +113,19 @@ test('coordinator polling delivers each new sequence once', async (t) => {
       if (text.includes('SELECT DISTINCT ON')) {
         eventReads += 1;
         return {
-          rows: [{
-            run_id: 'run-a',
-            sequence,
-            event: {
-              type: 'action.progress',
-              progress: 0.5,
-              requestId: 'request-a',
-              runId: 'run-a',
+          rows: [
+            {
+              run_id: 'run-a',
               sequence,
+              event: {
+                type: 'action.progress',
+                progress: 0.5,
+                requestId: 'request-a',
+                runId: 'run-a',
+                sequence,
+              },
             },
-          }],
+          ],
         };
       }
       return { rows: [] };

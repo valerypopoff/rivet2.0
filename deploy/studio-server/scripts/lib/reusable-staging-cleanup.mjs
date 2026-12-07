@@ -378,13 +378,39 @@ export async function drainRetainedReset(state, cloud, wait, readInventory) {
   return drainStagingResources(state, cloud, wait, readInventory);
 }
 
+export function assertRetainedWriterSettlement(proof, namespaceUid, snapshotHash) {
+  assert.equal(proof?.protocol, 1, 'Missing frozen writer proof');
+  assert.ok(typeof namespaceUid === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(namespaceUid));
+  assert.equal(proof.namespaceUid, namespaceUid);
+  if (snapshotHash !== undefined) assert.equal(proof.snapshotHash, snapshotHash, 'Frozen writer snapshot differs');
+  assert.ok(Array.isArray(proof.owners) && proof.owners.length > 0 && proof.owners.length <= 64);
+  assert.equal(new Set(proof.owners.map((owner) => owner.uid)).size, proof.owners.length);
+  for (const owner of proof.owners)
+    for (const key of ['uid', 'incarnation', 'operationId'])
+      assert.ok(typeof owner[key] === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(owner[key]));
+  return proof;
+}
+
+function assertRetiredWriter(status, expected) {
+  assert.ok(expected, 'Storage writer is absent from the frozen owner set');
+  assert.equal(status.protocol, 1);
+  assert.equal(status.state, 'drained', 'Frozen storage writer is no longer drained');
+  assert.equal(status.writerSettlementProtocol, 1, 'Storage writer settlement is unsupported by this server');
+  assert.equal(status.incarnation, expected.incarnation, 'Storage writer incarnation changed');
+  assert.equal(status.operationId, expected.operationId, 'Storage writer retirement operation changed');
+}
+
 /** Read-only proof of the exact owners already retired by the shared drain. */
-export async function verifyRetainedResetWriters(state) {
+export async function verifyRetainedResetWriters(state, frozen) {
   const { record } = await state.read();
   const namespace = await state.namespace();
   assert.equal(namespace?.metadata.uid, record.namespaceUid);
   assert.ok(!namespace.metadata.deletionTimestamp);
   const ns = nsPath(record.namespace);
+  if (frozen) assertRetainedWriterSettlement(frozen, record.namespaceUid);
+  const expectedOwners = frozen
+    ? Object.fromEntries(frozen.owners.map((owner) => [owner.uid, owner]))
+    : record.retirements ?? {};
   const list = await state.api.json('GET', `${ns}/pods`);
   assert.ok(Array.isArray(list?.items) && !list.metadata?.continue);
   const pods = list.items.filter((pod) =>
@@ -393,25 +419,21 @@ export async function verifyRetainedResetWriters(state) {
   assert.ok(pods.length > 0 && pods.length <= 64);
   assert.deepEqual(
     pods.map((pod) => pod.metadata.uid).sort(),
-    Object.keys(record.retirements ?? {}).sort(),
+    Object.keys(expectedOwners).sort(),
     'Storage writer membership changed after retirement',
   );
   const owners = [];
   for (const pod of pods) {
     assert.ok(!pod.metadata.deletionTimestamp);
-    const expected = record.retirements[pod.metadata.uid];
-    assert.equal(pod.metadata.name, expected.name);
+    const expected = expectedOwners[pod.metadata.uid];
+    if (!frozen) assert.equal(pod.metadata.name, expected.name);
     const container = pod.metadata.labels['app.kubernetes.io/component'] === 'backend' ? 'backend' : 'api';
     const status = JSON.parse(
       await state.api.exec(`${ns}/pods/${pod.metadata.name}/exec`, ['node', '/opt/rivet/retire-backend.mjs'], {
         container,
       }),
     );
-    assert.equal(status.protocol, 1);
-    assert.equal(status.state, 'drained');
-    assert.equal(status.writerSettlementProtocol, 1, 'Storage writer settlement is unsupported by this server');
-    assert.equal(status.incarnation, expected.incarnation, 'Storage writer incarnation changed');
-    assert.equal(status.operationId, expected.operationId);
+    assertRetiredWriter(status, expected);
     owners.push({ uid: pod.metadata.uid, incarnation: status.incarnation, operationId: status.operationId });
   }
   return { protocol: 1, namespaceUid: record.namespaceUid, owners: owners.sort((a, b) => a.uid.localeCompare(b.uid)) };
@@ -493,6 +515,13 @@ async function drainStagingResources(state, cloud, wait, readInventory) {
       );
     };
     const status = await invoke([]);
+    if (record.writerSettlement) {
+      const frozen = assertRetainedWriterSettlement(record.writerSettlement, record.namespaceUid);
+      assertRetiredWriter(
+        status,
+        frozen.owners.find((owner) => owner.uid === pod.metadata.uid),
+      );
+    }
     assert.ok(
       ['serving', 'checking', 'draining', 'drained'].includes(status.state),
       'An unfinished withdrawal needs inspected recovery before cleanup',

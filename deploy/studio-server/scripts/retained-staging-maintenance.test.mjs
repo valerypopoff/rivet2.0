@@ -80,6 +80,12 @@ function fixture() {
     dataProvenance: {
       baseline: { sha256: provenanceBytesHash(snapshot) },
       settled: { sha256: provenanceBytesHash(snapshot) },
+      writerSettlement: {
+        protocol: 1,
+        namespaceUid: 'namespace',
+        snapshotHash: provenanceBytesHash(snapshot),
+        owners: [{ uid: 'backend', incarnation: 'one', operationId: 'frozen-retirement' }],
+      },
     },
   };
   const settings = {
@@ -116,6 +122,8 @@ function fixture() {
       processes: [],
       phase: 'prepared',
       closed: true,
+      retired: true,
+      retirementId: 'frozen-retirement',
     };
   let lock = true,
     loseDelete = false,
@@ -166,7 +174,13 @@ function fixture() {
       ...(state.retired ? { operationId: state.retirementId } : {}),
     });
   };
-  const original = { operation: record.operation, settings, api, read: async () => ({ record }) };
+  const original = {
+    operation: record.operation,
+    settings,
+    api,
+    read: async () => ({ record }),
+    namespace: () => api.json('GET', nsPath),
+  };
   const resources = [
     { kind: 'namespace', uid: 'namespace', id: 'namespace', namespaceUid: 'namespace', apiPath: nsPath },
     { kind: 'disk', id: 'disk', namespaceUid: 'namespace', resource: 'disk', cloudId: '10' },
@@ -227,6 +241,7 @@ async function planned() {
   const f = fixture();
   f.plan = await inspectRetainedReset(f.input);
   f.state.scope = f.plan.scope;
+  f.state.writerSettlement = structuredClone(f.plan.writerSettlement);
   f.approval = {
     kind: RETAINED_RESET,
     scope: f.plan.scope,
@@ -253,7 +268,7 @@ async function planned() {
 
 test('inspection is read-only and approval binds the exact installation and original evidence', async () => {
   const f = await planned();
-  assert.deepEqual(f.calls, []);
+  assert.ok(f.calls.every(([method, value]) => method === 'GET' || (method === 'exec' && value.length === 2)));
   assert.equal(f.plan.qualificationPassed, false);
   assertResetApproval(f.approval, f.plan);
   for (const change of [
@@ -273,6 +288,28 @@ test('inspection is read-only and approval binds the exact installation and orig
     const bad = structuredClone(f.approval);
     change(bad);
     assert.throws(() => assertResetApproval(bad, f.plan));
+  }
+});
+
+test('a reset requires the original frozen writer proof and keeps it bound through approval and journal reads', async () => {
+  const missing = fixture();
+  delete missing.record.dataProvenance.writerSettlement;
+  await assert.rejects(inspectRetainedReset(missing.input), /frozen writer proof/);
+  assert.deepEqual(missing.calls, []);
+  for (const where of ['original', 'plan', 'journal', 'approval']) {
+    const f = await planned();
+    f.calls.length = 0;
+    if (where === 'original') f.record.dataProvenance.writerSettlement.owners[0].incarnation = 'changed';
+    if (where === 'plan') f.plan.writerSettlement.owners[0].incarnation = 'changed';
+    if (where === 'journal') f.state.writerSettlement.owners[0].incarnation = 'changed';
+    if (where === 'approval') f.approval.provenance = { ...f.approval.provenance, writerSettlement: 'changed' };
+    await assert.rejects(f.execute());
+    assert.ok(
+      !f.calls.some(
+        ([method, args]) => method === 'DELETE' || method === 'release' || (method === 'exec' && args.length > 2),
+      ),
+      where,
+    );
   }
 });
 test('unknown projects, unacknowledged writes, unreferenced blobs and changed data block maintenance', () => {
@@ -410,6 +447,7 @@ test('remaining disk blocks application deletion and lock release; expired appro
   assert.ok(!f.calls.some(([method, url]) => method === 'DELETE' && url.includes('/control/')));
   assert.ok(!f.calls.some(([method]) => method === 'release'));
   const expired = await planned();
+  expired.calls.length = 0;
   expired.approval.expiresAt = new Date(0).toISOString();
   await assert.rejects(expired.execute());
   assert.deepEqual(expired.calls, []);

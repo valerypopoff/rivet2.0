@@ -38,11 +38,16 @@ the supervisor before reporting drained. Evaluate the complete actual path
 before concluding that a server change is required. Neither a server defect
 nor its absence is proved by the failed inventory comparison alone.
 
-**Implementation in local validation:** R1–R4 are implemented. The real-store
-control demonstrated an incomplete storage drain, and the repair now passes
-that control and the recovery regressions. R5's final committed-source Linux,
-browser and packaging gates remain outstanding. No new CI or deployment has
-started. Release qualification and phases 5–6 remain incomplete.
+**Implementation and holistic review:** the bounded maintenance repair passes
+its real-store control, compiled Linux process check and packaged Alpine tests.
+The subsequent contract audits reopened R2–R4 for event completion, cancellation
+acknowledgements and frozen owner binding. These are now repaired in the working
+tree: both queues join retirement, and the frozen owner proof is bound through
+inspection, approval and execution.
+The older full local gate passed in 13m21s; final-source verification for these
+additional repairs is still pending. The user requested fixing these gaps and
+then stopping, so no push, CI, staging or production operation follows this work.
+Release qualification and phases 5–6 remain incomplete.
 Historical instructions below yield to this current queue.
 
 R1 local observation: the real PostgreSQL/MinIO fixture now shows a legitimate
@@ -73,10 +78,10 @@ from satisfying this stronger claim. New compact receipts are
 `retained-lifecycle-v2`; their validator requires the frozen snapshot and owner
 proof. Root-cause, redaction, owner-change, old-capability, original-error and
 no-replay checks pass locally. The real-store 751-recording/three-owner test
-passes with the writer barrier included. An actual compiled API also kept its
-due object intact for a full maintenance interval after retirement on Windows;
-the required Linux run and packaged-actor build are still pending. The local
-gate and the existing hosted API job now execute that actual process test.
+passes with the writer barrier included. The actual compiled API kept its due
+object intact for a full maintenance interval after retirement on Windows and
+in the required Linux run. The packaged non-root Alpine actor also passed.
+The local gate and the existing hosted API job execute that actual process test.
 
 The first final-source local run (`c6905f572`, `writer-settlement-final-01`)
 passed clean source/native, build, worker and endpoint-process checks, then
@@ -87,6 +92,84 @@ the new writer stage; use one shared result validator and regress its missing,
 failed and reordered cases. The original failed run and confirmed fixture
 cleanup are retained. Prove these corrections with the focused existing Linux
 process runner before another combined gate; no CI retry is justified yet.
+
+#### Holistic contract audit: delivery blockers
+
+The corrected source is `9ef99feaa74225181148ade6cab5121360dda9b3`.
+Its focused clean Linux process run passed, including authenticated retirement,
+the full maintenance interval and clean exit. The same source's non-root Alpine
+actor passed 46 post-pruning tests. The combined local gate passed in 13m21s:
+source/native checks, 16 worker tests, the actual process contract, all 751
+recordings across three data owners, and all 92 browser cases in shard 4/7.
+Five containers, one network and the temporary checkouts were independently
+confirmed absent. Evidence is
+`artifacts/local-ci/writer-settlement-final-02/summary.json` and
+`independent-cleanup.json`. These observations validate their covered
+boundaries, not all writers.
+
+1. **Event completion remains a writer after the advertised barrier.**
+   `workflow-events/runtime.ts` queues run completions separately. Its
+   `drainWorkflowEvents()` only fences admission; the queue is joined by final
+   disposal, which planned retirement does not call. The actual event service,
+   production queue, storage drain and real PostgreSQL reproduced zero result
+   rows when the retirement barriers returned, then one row after releasing a
+   held completion. This is a focused component reproduction, not a complete
+   server-process or Kubernetes reproduction. Evidence:
+   `.data/writer-settlement/audit-event-drain.log` and its `.mts` driver.
+   Add an explicit join of this existing queue after accepted work completes,
+   keeping readers alive and preserving bounded failure/cancellation behavior.
+   Add a held real completion regression to the compiled-server gate; require
+   that no `workflow_event_run_results` write can follow the claimed barrier.
+   Keep the current best-effort event semantics distinct from a false stopped-
+   writer claim; do not impose unrelated new product durability requirements.
+2. **Frozen owner evidence is not carried into execution.**
+   `prepareCiRetainedWriters()` and the maintenance journal maintain separate
+   retirement maps. A process replacement in the same Pod after capture is
+   accepted by the new execution journal, retired again, and omitted from the
+   original proof returned on success. A counterexample through the actual
+   reset/journal/retirement code with synthetic Kubernetes returned `passed`,
+   one namespace DELETE and the old incarnation's proof. Data equality is still
+   checked, so this does not prove data loss, but violates the frozen owner
+   contract. Evidence: `.data/writer-settlement/audit-owner-replacement.log`.
+   Bind the frozen owner set to the immutable inspected plan and execution
+   journal; compare it before another retirement command and before DELETE.
+   Reject a replacement rather than adopting it under the old proof. Cover
+   replacements between capture/approval/execution and during final checks,
+   plus lost-reply resume. Do not create another ownership record or rebase an
+   existing approval to implement this.
+
+The subsequent repair keeps the narrow maintenance change. The event runtime
+now joins its existing queue after accepted work and prevents late callbacks
+from restarting it; disposal reuses the same join. The actual compiled API
+test holds a real PostgreSQL completion INSERT and must observe `draining`
+until it is released and persisted. The pre-fix compiled API failed that check.
+The reset plan, approved provenance and journal now retain the frozen owner
+binding, and shared drainage rejects a replacement instead of adopting it.
+Four before-fix replacement tests failed at snapshot persistence, journal
+creation, execution entry and DELETE intent; all four now reject before a new
+retirement command or namespace DELETE. The source contract tests also reject
+missing, altered or independently changed proof at each binding.
+Focused event/retirement tests passed (48), and 27 recovery/maintenance tests
+passed in the non-root Alpine runtime with read-only source and no networking.
+The new local process result is `api-writer-settlement-v2` and requires the event
+completion witness. Finish the cold final-source gate and stop as requested;
+R6 remains pending and no release readiness is inferred.
+
+The second requested audit found one adjacent producer missing from that map:
+web-app cancellation acknowledgements. The production coordinator could return
+from disposal while an accepted handler still owned the acknowledgement write.
+The narrow counterexample is in
+`.data/writer-settlement/audit-cancellation-drain.log` (real coordinator,
+substituted database). The coordinator now reuses `AcceptedWork` for both
+cancellation requests and background acknowledgements. Retirement joins it
+after accepted graphs finish; disposal waits before forgetting hosts or stores.
+Held-request and held-acknowledgement regressions pass, and the compiled API
+fixture requires observing its actual coordinator join. Polling after drainage
+cannot admit new cancellation work. The broader timer audit found the remaining
+settings/listener polling to be read-only and runtime bootstrap SQL confined to
+the explicitly excluded replica-status observations; these are not new blanket
+inventory exclusions. The final browser selection is shard 2/7 for web-app
+physical ownership, following the added coordinator boundary.
 
 **Previous checkpoint — superseded:** source `d0c2e9bab` passed the final local gate, both
 required develop workflows and main's general Build. Authoritative main
@@ -295,7 +378,9 @@ owner; it must not be reclassified as harmless maintenance to pass deletion.
 
 #### R2. Define the contract and audit the existing ownership chain
 
-Status: audited; the owner/barrier map is recorded in
+Status: event-completion ownership is now included in the shared retirement
+callback; final-source validation remains pending. The current
+owner/barrier map is recorded in
 [production-update-continuity.md](production-update-continuity.md#storage-settlement-during-retirement).
 
 - [ ] Record a compact producer/owner/barrier map for the actual failed role
@@ -339,8 +424,9 @@ retention policy, scheduling, capacity or healthy retained-idle behavior.
 
 #### R3. Strengthen the existing lifecycle, keeping one implementation
 
-Status: implemented. Actual backend and compiled Windows process checks pass;
-the same compiled process must still pass in the required Linux profile.
+Status: maintenance and event-completion repairs implemented. The new real
+compiled-process regression failed before the event join; final-source Linux
+validation is required before crediting the complete repair.
 
 Primary implementation seams:
 `packages/studio-server-api/src/routes/workflows/storage-services.ts`,
@@ -393,10 +479,10 @@ any identified writer/flush is outstanding; read-only inventory still works.
 
 #### R4. Make recovery consume the proof without weakening approval
 
-Status: implemented. The complete maintenance-helper regression reaches one
-namespace DELETE and resumes its lost acknowledgement without replay. Old
-capabilities, replaced owners, changed data and unexpected failures still stop
-deletion. Real Kubernetes qualification remains R6.
+Status: the frozen proof now survives the handoff to the execution journal.
+Before-fix counterexamples and repaired negatives cover replacement after
+capture, approval and at DELETE intent. Happy path and lost-acknowledgement
+regressions pass. Real Kubernetes qualification remains R6.
 
 Primary seams: `ci-retained-recovery.mjs`,
 `lib/retained-staging-maintenance.mjs`, `lib/reusable-staging-cleanup.mjs`,
@@ -557,10 +643,12 @@ local runner's concurrency is outside this refactor.
 
 Completion is reported in layers: local refactor verified; exact main release
 qualified; accepted work settled; staging reusable; production deployed.
-Do not collapse them into one green status. R1–R4 are implemented in the working
-tree with focused local evidence; R5's final committed-source Linux/browser and
-packaging gates remain open. R6 delivery and all remote operations are not yet
-started. The old main failure is still not an approved release.
+Do not collapse them into one green status. The earlier maintenance source
+passed the combined local/browser gate. Additional event-completion and
+frozen-owner repairs have focused regression evidence and still require their
+final-source check. R6 delivery and all remote operations remain held, and the
+user requested stopping after these local repairs. The old main failure is
+still not an approved release.
 
 ### Completed work to carry forward
 

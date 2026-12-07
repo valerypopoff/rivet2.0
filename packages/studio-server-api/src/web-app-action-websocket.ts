@@ -85,6 +85,7 @@ type RecorderEntry = {
 export type WebAppActionWebSocketRuntime = {
   dispose(options?: { interrupt?: boolean }): Promise<void>;
   drain(): void;
+  drainAcceptedWork(): Promise<void>;
   getActiveRunCount(): number;
   isAccepting(): boolean;
   checkHealth(context?: RuntimeHealthCheckContext): Promise<void>;
@@ -837,6 +838,9 @@ export async function initializeWebAppActionWebSockets(
       // the full shutdown grace period. The graph owner remains active and a
       // reconnecting client can resume through the durable action ledger.
       gateway.drain({ closeConnections: true });
+    },
+    async drainAcceptedWork() {
+      await coordinator?.drainAcceptedWork();
     },
     async dispose(options = {}) {
       accepting = false;

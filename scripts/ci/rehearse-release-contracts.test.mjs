@@ -44,13 +44,15 @@ const data = {
   historyTables: ['workflow_recordings'],
 };
 const writerSettlement = {
-  contract: 'api-writer-settlement-v1',
+  contract: 'api-writer-settlement-v2',
   outcome: 'passed',
   platform: 'linux',
   runtime: 'v24.22.1',
   writerSettlementProtocol: 1,
   observationMs: 16000,
   processExitConfirmed: true,
+  eventCompletionVerified: true,
+  cancellationCoordinatorJoined: true,
 };
 const processResult = () => ({
   outcome: 'passed',
@@ -90,6 +92,8 @@ test('writer process evidence requires the compiled Linux runtime and confirmed 
     { observationMs: 0 },
     { outcome: 'skipped' },
     { processExitConfirmed: false },
+    { eventCompletionVerified: false },
+    { cancellationCoordinatorJoined: false },
   ])
     assert.throws(() => assertWriterProcessReport({ ...writerSettlement, ...change }));
 });

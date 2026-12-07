@@ -160,13 +160,15 @@ export function assertWorkerTests(log) {
 }
 
 export function assertWriterProcessReport(report) {
-  assert.equal(report?.contract, 'api-writer-settlement-v1', 'Missing compiled API writer-settlement result');
+  assert.equal(report?.contract, 'api-writer-settlement-v2', 'Missing compiled API writer-settlement result');
   assert.equal(report.outcome, 'passed');
   assert.equal(report.platform, 'linux');
   assert.equal(report.runtime, 'v24.22.1');
   assert.equal(report.writerSettlementProtocol, 1);
   assert.equal(report.observationMs, 16000);
   assert.equal(report.processExitConfirmed, true);
+  assert.equal(report.eventCompletionVerified, true, 'Event completion settlement was not verified');
+  assert.equal(report.cancellationCoordinatorJoined, true, 'API cancellation coordinator was not joined');
   return report;
 }
 

@@ -52,6 +52,7 @@ export async function maintenanceJournal(api, controlNamespace, plan, { create =
           release: plan.scope.release,
           closed: true,
           inventory: plan.resources,
+          writerSettlement: plan.writerSettlement,
           processes: [],
           workers: [],
         }),
@@ -67,6 +68,7 @@ export async function maintenanceJournal(api, controlNamespace, plan, { create =
     assert.deepEqual(record.scope, plan.scope);
     assert.equal(record.release, plan.scope.release);
     assert.equal(record.planDigest, qualificationHash(plan));
+    assert.deepEqual(record.writerSettlement, plan.writerSettlement);
     return { object: current, record };
   };
   let pending = Promise.resolve();

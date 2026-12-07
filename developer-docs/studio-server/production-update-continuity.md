@@ -679,6 +679,14 @@ recording must survive retirement. Public request failures remain fatal.
 
 ### Storage settlement during retirement
 
+The December 7 audit identified an unjoined event queue and a lost owner binding
+between capture and reset execution. Both repairs now reuse the existing
+lifecycle and journal: retirement joins event completion after accepted work,
+and reset requires the frozen owners from the inspected plan. Local regression
+evidence is tracked in
+[the governing plan](ci-scheduler-isolation-plan.md#holistic-contract-audit-delivery-blockers).
+Release qualification remains separate from these local checks.
+
 The existing private retirement status now carries the additive
 `writerSettlementProtocol: 1` capability for the repaired API storage owner.
 Only `state: drained` together with that capability establishes the stronger
@@ -702,6 +710,8 @@ The checked ownership chain is:
 | Managed coordinator and reference recovery | `ManagedWorkflowBackend.drain()` waits for initialization, then stops and joins both producers. |
 | Retention tasks and object-deletion outbox | That same drain disposes the maintenance owner, cancelling its next timer and joining its active pass. An owned pending retry may remain. |
 | Evidence heartbeats, queued evidence, recordings and outcomes | Backend drain stops heartbeat work; the existing storage composition flushes evidence, recordings and outcomes before returning. |
+| Workflow-event run completions | After accepted runs finish, `drainWorkflowEventAcceptedWork()` closes and joins the existing completion queue while retaining its stores. Final disposal reuses that join; late callbacks cannot recreate the queue. |
+| Web-app cancellation requests and acknowledgements | The coordinator uses the existing `AcceptedWork` owner to fence and join cancellation SQL. The WebSocket runtime exposes that join to API retirement; final disposal also waits for it before clearing hosts or closing its listener. |
 | Separate housekeeping in `singleton-overlap` | The existing supervisor `beforeDrained` releases the housekeeping child and lock before publishing the aggregate result. Split control/execution uses each API's storage drain. |
 | Autoscaler and migration/test Jobs | Shared `drainStagingResources` stops the owned autoscaler and observes terminal Jobs and their Pods before retirement. |
 

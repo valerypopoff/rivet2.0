@@ -6,12 +6,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
 import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
 import { readDeploymentStorageRuntimeSettingsSync } from '../deployment-storage-settings.js';
 import type { DeploymentStorageRuntimeSettings } from '../deployment-storage-settings.js';
+import { writeWorkflowEventSettings, workflowEventSettingsRepository } from '../workflow-events/settings.js';
 
 // Actual compiled serve.ts composition, not a test-supplied retirement callback.
 const serve = fileURLToPath(new URL('../serve.js', import.meta.url));
@@ -53,6 +54,8 @@ let child: ReturnType<typeof spawn> | undefined;
 let exited: Promise<number | null> | undefined;
 let exitObserved = false;
 let exitSignal: NodeJS.Signals | null = null;
+let coordinatorJoined = false;
+let completionLock: PoolClient | undefined;
 let logs = '';
 let failure: unknown;
 let report: Record<string, unknown> | undefined;
@@ -71,6 +74,7 @@ try {
   }
   suite = await createManagedWorkflowSuiteHarness(external);
   await suite.initialize();
+  await writeWorkflowEventSettings({ enabled: true }, workflowEventSettingsRepository.readSync().revision);
   const settings = readDeploymentStorageRuntimeSettingsSync();
   pool = new Pool({
     connectionString: settings.databaseConnectionString,
@@ -155,7 +159,13 @@ try {
     RIVET_ROLLING_RETIREMENT_TOKEN: token,
     RIVET_PROCESS_INCARNATION: incarnation,
   };
-  child = spawn(process.execPath, [serve], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const eventSeed = fileURLToPath(new URL('./helpers/writer-settlement-event.js', import.meta.url));
+  child = spawn(process.execPath, ['--import', pathToFileURL(eventSeed).href, serve], {
+    cwd: root,
+    env,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
   exited = new Promise((resolve, reject) => {
     child!.once('error', reject);
     child!.once('exit', (code, signal) => {
@@ -165,6 +175,9 @@ try {
     });
   });
   void exited.catch(() => {});
+  child.on('message', (message: { kind?: string }) => {
+    if (message.kind === 'writer-coordinator-drained') coordinatorJoined = true;
+  });
   for (const stream of [child.stdout, child.stderr])
     stream?.on('data', (data) => {
       logs = (logs + data).slice(-128 * 1024);
@@ -178,6 +191,33 @@ try {
     }
   }, 'compiled API readiness');
   const operationId = randomUUID();
+  completionLock = await pool.connect();
+  await completionLock.query('BEGIN');
+  await completionLock.query('LOCK TABLE workflow_event_run_results IN SHARE MODE');
+  const eventQueued = new Promise<void>((resolve, reject) => {
+    child!.on('message', (message: { kind?: string; runId?: string; error?: string }) => {
+      if (message.kind === 'writer-event-queued' && message.runId === operationId) resolve();
+      if (message.kind === 'writer-event-failed') reject(Error(message.error));
+    });
+  });
+  child.send({ kind: 'seed-writer-event', runId: operationId });
+  await Promise.race([
+    eventQueued,
+    delay(5000).then(() => {
+      throw Error('Event fixture did not acknowledge');
+    }),
+  ]);
+  await until(
+    async () =>
+      Number(
+        (
+          await pool!.query(
+            "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO public.workflow_event_run_results%'",
+          )
+        ).rows[0].count,
+      ) === 1,
+    'real event completion blocked at PostgreSQL',
+  );
   const key = `writer-process/${operationId}`;
   await s3.send(
     new PutObjectCommand({
@@ -198,7 +238,7 @@ try {
     signal: AbortSignal.timeout(5000),
   });
   assert.equal(request.status, 202);
-  await until(async () => {
+  const status = async () => {
     const status = (await (
       await fetch(base + '/internal/process-retirement', {
         headers: { 'x-rivet-retirement-token': token },
@@ -209,8 +249,36 @@ try {
     assert.equal(status.incarnation, incarnation);
     assert.equal(status.writerSettlementProtocol, 1);
     assert.notEqual(status.state, 'failed');
-    return status.state === 'drained';
-  }, 'compiled API writer settlement');
+    return status;
+  };
+  const heldUntil = performance.now() + 250;
+  do {
+    assert.notEqual(
+      (await status()).state,
+      'drained',
+      'Retirement returned while an event completion could still write',
+    );
+    await delay(20);
+  } while (performance.now() < heldUntil);
+  assert.equal(
+    Number(
+      (await pool.query('SELECT COUNT(*) FROM workflow_event_run_results WHERE root_run_id=$1', [operationId])).rows[0]
+        .count,
+    ),
+    0,
+  );
+  await completionLock.query('COMMIT');
+  completionLock.release();
+  completionLock = undefined;
+  await until(async () => (await status()).state === 'drained', 'compiled API writer settlement');
+  await until(async () => coordinatorJoined, 'actual web-app coordinator joined by API retirement');
+  assert.equal(
+    Number(
+      (await pool.query('SELECT COUNT(*) FROM workflow_event_run_results WHERE root_run_id=$1', [operationId])).rows[0]
+        .count,
+    ),
+    1,
+  );
   // Cover a full scheduled-maintenance interval after the real HTTP barrier.
   // A weaker callback would leave the due deletion running behind its status.
   const observeUntil = performance.now() + 16_000;
@@ -240,13 +308,15 @@ try {
   else assert.equal(code, 0, logs.slice(-3000));
   child = undefined;
   report = {
-    contract: 'api-writer-settlement-v1',
+    contract: 'api-writer-settlement-v2',
     outcome: 'passed',
     runtime: process.version,
     platform: process.platform,
     observationMs: 16000,
     writerSettlementProtocol: 1,
     processExitConfirmed: true,
+    eventCompletionVerified: true,
+    cancellationCoordinatorJoined: true,
   };
 } catch (error) {
   failure = error;
@@ -259,6 +329,16 @@ try {
       errors.push(error);
     }
   };
+  await close(async () => {
+    if (completionLock) {
+      try {
+        await completionLock.query('ROLLBACK');
+      } finally {
+        completionLock.release();
+      }
+      completionLock = undefined;
+    }
+  });
   await close(async () => {
     if (child && !exitObserved) {
       child.kill('SIGKILL');

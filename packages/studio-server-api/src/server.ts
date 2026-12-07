@@ -1,5 +1,9 @@
 import 'dotenv/config';
-import { drainWorkflowEvents, disposeWorkflowEvents } from './workflow-events/runtime.js';
+import {
+  drainWorkflowEvents,
+  drainWorkflowEventAcceptedWork,
+  disposeWorkflowEvents,
+} from './workflow-events/runtime.js';
 import { createServer } from 'node:http';
 import type { Pool } from 'pg';
 import { createPostgresPool } from './managed-postgres-pool.js';
@@ -180,6 +184,8 @@ const retirement =
             waitForActiveRuns(() => webAppActionWebSockets?.getActiveRunCount() ?? 0, Infinity),
           ]);
           // Stop background producers and flush recordings only after accepted runs finish.
+          await webAppActionWebSockets?.drainAcceptedWork();
+          await drainWorkflowEventAcceptedWork();
           await drainWorkflowStorageAcceptedWork();
         },
         () => retirementConnections.closeIdleConnections(),
