@@ -131,6 +131,13 @@ and cluster allocation in HA CI. The pre-push result requires both observations;
 a normal app build that happens to provide Core is insufficient. The expected
 negative result is recorded in `ha-browser-cold-control.log`.
 
+The required source suite also instantiates both real HA gate classes and
+checks the pod reader consumed by final browser acceptance. Main
+`47846872121` showed that loading browser dependencies alone could miss this
+late adapter call. The common reader queries the current namespace and release
+label on each call, rejects malformed/unavailable inventories, and retains the
+owner UID/incarnation assertions. A missing reader fails before browser startup.
+
 Node builds and real-service fixtures run on the host, where Docker is available.
 Only Chromium runs in the same digest-pinned Linux Playwright image as CI, with
 the fresh checkout mounted read-only. The source container still receives no

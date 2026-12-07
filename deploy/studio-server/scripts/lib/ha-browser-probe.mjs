@@ -235,6 +235,7 @@ export function loadHaBrowserRuntime(rootDir) {
 /** Actual production dashboard retained across the same release operation as
  * the execution probes. Only disposable fixture browsers are controlled. */
 export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label = 'predecessor', template } = {}) {
+  assert.equal(typeof gate.pods, 'function', 'HA browser probe requires a scoped pod inventory reader');
   const workSignal = managedGateSignal();
   workSignal?.throwIfAborted();
   const previous = gate.config.previousManifest;

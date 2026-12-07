@@ -638,6 +638,25 @@ export class ManagedReleaseGate {
     return run(this.kubectlBin, ['--context', this.config.context, ...args], options);
   }
 
+  async pods() {
+    const result = await this.kubectl(
+      [
+        '-n',
+        this.config.namespace,
+        'get',
+        'pods',
+        '-l',
+        `app.kubernetes.io/instance=${this.config.release}`,
+        '-o',
+        'json',
+      ],
+      { capture: true },
+    );
+    const list = JSON.parse(result.stdout);
+    assert.ok(Array.isArray(list.items), 'The release pod inventory must contain an items array');
+    return list.items;
+  }
+
   async dependencyStartupState(selector) {
     try {
       const result = await this.kubectl(['get', 'pods', '-n', this.config.namespace, '-l', selector, '-o', 'json'], {

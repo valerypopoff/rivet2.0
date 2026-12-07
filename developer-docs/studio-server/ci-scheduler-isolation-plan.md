@@ -9,15 +9,46 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Last main qualification — rechecked December 7, source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
+**Current checkpoint — December 7, source `582f212a5680ab3cb34859db2dadf9f5690aa596`:**
+
+The deferred-evidence ordering repair and mandatory local storage-lifecycle
+stage passed the final committed-source profile: all 66 lifecycle unit tests,
+the compiled Linux writer test, the real 751-recording/three-owner fixture and
+101 browser cases. Independent cleanup passed. Both develop workflows then
+passed (`47843064621`, `47843064471`), and that exact source advanced to main.
+Main Build `47846872494` passed; Build Images `47846872121` failed in the final
+ordinary HA browser acceptance, after compact retained recovery passed.
+
+The immediate defect is in the test adapter: `startHaBrowserProbe().finish()`
+calls `gate.pods()`, but neither real Kind nor provider HA gate supplied it.
+The failure is reproduced with the real Kind gate class before the fix.
+The shared base now supplies a live namespace/release-scoped inventory reader;
+the probe rejects a missing reader before starting a browser. Regressions cover
+both concrete gate classes, replacement UIDs, unavailable/malformed inventories
+and the actual execution-owner assertion. All 64 focused browser/HA tests pass.
+These tests belong to the existing required local suites; no new lane is needed.
+Final committed-source local validation and another gated delivery remain
+required. No new CI attempt has started for this repair.
+
+The failed run's digest-verified artifact independently passes the existing
+compact lifecycle validator, including original response/recordings, saved edit,
+second run, writer settlement, idle/reuse and one-delete interrupted recovery.
+Accepted work settled and all four owned Kind nodes were removed. The other two
+HA scenarios passed their existing validators. This does not make the failed
+main run release eligible: the ordinary full HA browser result is still absent.
+Evidence: `.data/writer-settlement/main-upgrade-verified.json`,
+`main-other-ha-verified.json`, `main-upgrade-146736082282.log` and
+`ha-gate-pods-before.log`. Staging and production have not been changed.
+
+**Earlier main qualification — source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
 the editor scheduling and HA host-dependency repairs passed the final clean
 local gates, both develop workflows, all seven main browser shards and the
 main HA dependency preparation. Main [Build `47811980444/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47811980444)
 passed. Main [Build Images `47811980436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47811980436)
 failed: 35 jobs passed, two failed (one primary failure and its aggregate),
-and five were skipped. Promotion was blocked. Main remains at `d145a5af6`.
+and five were skipped. Promotion was blocked.
 
-**Current delivery follow-up:** develop advanced to `1d597390f`. Its general
+**Resolved develop follow-up:** develop advanced to `1d597390f`. Its general
 Build passed, but Verify Studio Server run `47837384608/1` failed in API shard
 2/4. The existing `managed-operations.test.ts` proved that the new backend drain
 closed the evidence owner before accepted deferred recording work finished.
@@ -25,18 +56,17 @@ The same failure reproduced locally; held-work controls also failed for both
 `drain()` and `dispose()`. This is a demonstrated ordering regression, not a
 flaky assertion. The local pre-push profile omitted this existing unit file.
 
-The bounded correction moves the existing deferred-evidence join into the
-shared backend drain, before evidence shutdown. Add a mandatory storage
+The bounded correction moved the existing deferred-evidence join into the
+shared backend drain, before evidence shutdown, and added a mandatory storage
 lifecycle stage to the existing local Linux process runner, using complete
 files for managed operations, storage services, maintenance, retirement,
 events and cancellation coordination. Retain the real process/store/browser
-checks and all existing limits. R3/R5 are reopened until the final corrected
-commit passes those checks. Finish observing the current develop jobs, then
-make one corrected delivery; main remains held until all required develop
-checks pass. Failure evidence is in `.data/writer-settlement/` under
+checks and all existing limits. Those corrected checks and develop gates passed
+at `582f212a5`; the new immediate boundary is the HA probe adapter above.
+Failure evidence is in `.data/writer-settlement/` under
 `develop-api-2-146696086202.log` and `deferred-evidence-*-before.log`.
 
-**Outcome compared with the handoff:** live run history confirms eight further
+**Earlier comparison with the handoff:** live run history confirmed eight further
 main Build Images attempts after `47679388851`, all failed; the eight matching
 general Build workflows passed. Those full image attempts took about 31–36
 minutes each. Coverage and diagnosed boundaries have improved, but a reliable,
@@ -44,7 +74,7 @@ faster release path has not yet been demonstrated. Do not count the compact
 lifecycle or its original guardrails as new work: they already existed at
 handoff. Evidence: `.data/writer-settlement/handoff-ci-comparison.json`.
 
-The first failed boundary is compact recovery, at
+That earlier failed boundary was compact recovery, at
 `verify-interrupted-maintenance` / `inject-lost-delete`. The retained reset
 rejected a changed data inventory at `retained-staging-maintenance.mjs:90`,
 called from line 192 **before** writer drainage. There were zero namespace
@@ -668,17 +698,17 @@ local runner's concurrency is outside this refactor.
 
 #### R6. Return to the existing delivery gates without a false shortcut
 
-Status: first develop delivery failed at the ordering regression above; return
-to its bounded R3/R5 correction before another delivery. The final diff
-changes server behavior, so the single
-active route is final local evidence → develop → ordinary main qualification.
+Status: the ordering repair passed local/develop and compact main lifecycle
+gates at `582f212a5`. Main then exposed the bounded HA browser adapter defect
+described at the top. Finish that repair and its existing local gates first.
+The active route remains final local evidence → develop → ordinary main qualification.
 There is no scheduled old-image diagnostic, extra branch-image pipeline or
 second full qualification between these steps.
 
 1. [ ] R5 is complete. Review/finalize the delivery commit and apply the required
        pre-push profile to that full commit and its full base SHA. Preserve the
-       tested tree and relevant browser coverage. The current implementation
-       receipt belongs to `67fc0b5d6`; it is not a receipt for a later docs commit.
+       tested tree and relevant browser coverage. The previous passing receipt
+       belongs to `582f212a5`; it does not validate the new adapter repair.
 2. [ ] Deliver to develop and wait for every applicable workflow for that
        exact source to finish successfully. A running or retried job is not green.
        Before main, recheck the actual installed predecessor and retain its exact
@@ -689,7 +719,13 @@ second full qualification between these steps.
        image, security, scheduler, HA and compact lifecycle gates, including the
        full original response/recording, mixed-version browser handoff, retained
        idle/reuse, interrupted recovery and physical cleanup. Inspect their
-       artifacts as well as the aggregate status. `47811980436/1` stays ineligible.
+       artifacts as well as the aggregate status. Both `47811980436/1` and
+       `47846872121/1` stay ineligible. The adapter-only change is excluded from
+       Build Images' push paths. After green develop and main Build, dispatch
+       the existing ordinary Build Images workflow once on that exact main
+       source, retaining the installed predecessor and default full gates.
+       Do not modify application code merely to trigger it, or use the failed
+       main build as the approved input to tooling-only publication.
        Separate desktop packaging/publishing workflows remain outside this server
        rollout; that exception does not waive mandatory Build/source/server gates.
 4. [ ] Only after successful authoritative main resume phases 5–6 below:

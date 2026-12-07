@@ -9,6 +9,69 @@ import {
 } from './lib/ha-browser-compatibility.mjs';
 import { assertCiBrowserExecution } from './lib/ci-retained-validation.mjs';
 import { focusedBrowserFixture, legacyReloadBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
+import { HaReleaseGate } from './kubernetes-ha-release-gate.mjs';
+import { ProviderHaReleaseGate } from './kubernetes-ha-provider-gate.mjs';
+import { startHaBrowserProbe } from './lib/ha-browser-probe.mjs';
+
+for (const [name, create] of [
+  ['Kind', (config) => new HaReleaseGate(config, 'unused-kubectl', 'unused-helm')],
+  [
+    'provider',
+    (config) =>
+      new ProviderHaReleaseGate(config, 'unused-kubectl', 'unused-helm', {
+        values: {},
+        identity: {
+          namespaceUid: '11111111-1111-4111-8111-111111111111',
+          operation: 'browser-contract',
+          clusterServer: 'https://cluster.invalid',
+          expiresAt: '2099-01-01T00:00:00Z',
+        },
+      }),
+  ],
+]) {
+  test(`the real ${name} HA gate supplies fresh scoped pod inventory for browser completion`, async (t) => {
+    const gate = create({ context: 'unused-context', namespace: 'rivet-staging-browser', release: 'owned-release' });
+    const pod = (uid) => ({
+      metadata: { name: 'backend-0', uid, labels: { 'app.kubernetes.io/component': 'backend' } },
+      status: { conditions: [{ type: 'Ready', status: 'True' }] },
+    });
+    let reply = { items: [pod('current')] };
+    t.mock.method(gate, 'kubectl', async (args, options) => {
+      assert.deepEqual(args, [
+        '-n',
+        gate.config.namespace,
+        'get',
+        'pods',
+        '-l',
+        'app.kubernetes.io/instance=owned-release',
+        '-o',
+        'json',
+      ]);
+      assert.equal(options.capture, true);
+      if (reply instanceof Error) throw reply;
+      return { stdout: JSON.stringify(reply) };
+    });
+    assert.deepEqual(
+      assertHaBrowserOwners(
+        [pod('original')],
+        await gate.pods(),
+        { owner: 'backend-0', incarnation: '11111111-1111-4111-8111-111111111111' },
+        { owner: 'backend-0', incarnation: '22222222-2222-4222-8222-222222222222' },
+      ),
+      { originalPodUid: 'original', nextPodUid: 'current' },
+    );
+    reply = { items: [pod('replaced-again')] };
+    assert.equal((await gate.pods())[0].metadata.uid, 'replaced-again', 'Pod inventories must not be cached');
+    reply = {};
+    await assert.rejects(gate.pods(), /items array/);
+    reply = Error('inventory unavailable');
+    await assert.rejects(gate.pods(), (error) => error === reply);
+  });
+}
+
+test('the browser probe rejects a missing pod reader before starting the browser', async () => {
+  await assert.rejects(startHaBrowserProbe({}, 'unused-url', 'unused-root'), /scoped pod inventory reader/);
+});
 
 test('only the approved predecessor can reload once after its original run, stored recording and edit settle', () => {
   const web = 'sha256:' + 'a'.repeat(64),

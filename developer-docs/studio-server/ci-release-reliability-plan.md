@@ -5,7 +5,21 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-The active next work is the [writer-settlement delivery queue](ci-scheduler-isolation-plan.md#writer-settlement-refactor--implementation-and-remaining-gates)
+The current checkpoint and immediate HA adapter repair are at the top of the
+[governing plan](ci-scheduler-isolation-plan.md). Source `582f212a5` passed the
+corrected clean local profile, both develop workflows and main Build. Main
+Build Images `47846872121` passed compact retained lifecycle/recovery, but the
+ordinary HA browser acceptance called a missing `gate.pods()` method. The
+bounded shared-gate repair has a failing-before control and 64 passing focused
+tests. Validate its final commit locally, deliver through green develop/main,
+then dispatch the existing ordinary full Build Images workflow for the exact
+main source (this tooling-only path is excluded from automatic image builds).
+No failed build is release eligible. Staging and production remain later gates.
+
+The active delivery route is the [writer-settlement delivery queue](ci-scheduler-isolation-plan.md#r6-return-to-the-existing-delivery-gates-without-a-false-shortcut).
+The following records the earlier checkpoint for investigation history:
+
+The earlier writer-settlement investigation was
 inside phase 4 of the existing six-phase plan. Main is at
 `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`. Its local and develop gates,
 main's general Build, all seven browser shards and the HA host-dependency
