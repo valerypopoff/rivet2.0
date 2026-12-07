@@ -24,6 +24,13 @@ production deployment may advance past that failed gate. Focused diagnostic
 `47716666940/1` already passed with verified settlement and cleanup; that
 evidence is preserved and will not be repeated merely for this local tooling.
 
+The retained-asset repair is committed as `b8f36a2a1`. Its exact-source clean
+Linux gate, real-storage regression and all 40 develop jobs passed. Main
+qualification `47739785956/1` then failed in the separate
+[process replacement check](#main-follow-up-process-replacement-observation-december-7).
+Release advancement is stopped again; the running jobs retain their normal
+owned cleanup. No hosted operation has started.
+
 ## Holistic direction: reach a trustworthy CI result without widening the repair
 
 The target is a repeatable path from a reviewed change to an authoritative
@@ -440,6 +447,63 @@ platform/opt-in skips, plus all ten ordinary-observation and three shutdown
 checks. Repository style/policy checks and the API type check passed. The next
 gate is the fresh committed-source Linux source/native run; these local
 results do not qualify the failed main build or complete phase 4.
+
+### Main follow-up: process replacement observation, December 7
+
+Main `47739785956/1`, source `b8f36a2a1`, failed in API shard 1/4's
+`Verify hosted process execution contracts` step, specifically the compiled
+`endpoint-pilot.js --production`. The original CPU-bound request settled and
+the detached child was confirmed absent. Its subsequent ten-second observation
+of a ready replacement expired. The preceding circular-value/BigInt/getter
+messages belong to expected negative cases, not this failure. The job ran Node
+24.22.3; the clean source/native gate used pinned 24.22.1. That difference is
+recorded, not yet established as a cause. The same source passed develop.
+
+The retained-asset regression passed in main too. This failure does not prove
+that repair failed, and it does not qualify the release. The job log is saved
+as `.data/ci-release-b8f36a2a1/main-api-shard-1-failure.log`.
+
+A deterministic regression reproduced a concrete supervisor defect consistent
+with the failed boundary. Reconciliation read the clock just before a retry
+deadline; scheduling read it just after the deadline and dropped the only
+wake-up. The old code then had zero ready workers indefinitely. Passing the
+reconciliation decision's timestamp into scheduling fixes this without changing
+backoff or any deadline. Worker/pool tests pass, including a startup-permit case
+that must remain asleep without a zero-delay retry loop. The CI failure omitted
+worker states, so do not claim its exact internal state was observed. The
+compiled pilot now records bounded state changes. A real Linux Node 24.22.3
+reproducer uses the actual process owner, PostgreSQL/MinIO and endpoint pilot
+with a controlled clock crossing: the old supervisor loses its wake-up and
+fails the unchanged ten-second observation with no worker; the repaired
+supervisor becomes ready in about three seconds and returns the next response
+without replay. Six unforced old-code runs passed, confirming why an ordinary
+retry would be inconclusive. The 64 related worker/pool/service/isolation tests
+pass. The repaired controlled case and three repaired unforced full pilots
+passed on Linux Node 24.22.3; owned fixture cleanup was independently checked.
+The working-source suite (1,254 passed, eight explicit skips, plus 13 companion
+checks), repository style/policy and API type check passed. The final committed
+clean Linux/browser gate and develop/main delivery remain pending. Evidence is under
+`.data/ci-release-b8f36a2a1/process-repro-01/` (`results-03` and `results-04`).
+
+1. Preserve final main outcomes and cleanup. Capture bounded supervisor states
+   at the first replacement-readiness failure; the current error omits whether
+   the owner is warming, retiring, fenced, exhausted or simply late.
+2. Reproduce the cancellation/replacement boundary locally with real Linux
+   processes, the same compiled entry and Node 24.22.3, using PostgreSQL/MinIO
+   where the endpoint pilot needs them. Separate a replacement defect from an
+   observation-window defect using state evidence. Do not increase the timeout
+   or repeat a cloud run to guess which explanation is correct.
+3. Fix only the demonstrated cause and add a regression for that transition.
+   Preserve process-tree exit, accepted-work settlement, finite crash recovery
+   and no replay of the cancelled request. Keep a failed observation failed
+   even if a diagnostic later sees recovery.
+4. Run the affected compiled process contract, relevant worker/pool regressions
+   and final source/native/style checks locally. The source/browser clean
+   profile does not currently cover this compiled Linux process contract;
+   record that coverage boundary explicitly rather than crediting it as passed.
+5. Deliver through develop only after those gates pass. Require green develop
+   before another single authoritative main qualification. Main
+   `47739785956/1` cannot become an approved build from its successful image jobs.
 
 ### Coverage: what belongs where
 

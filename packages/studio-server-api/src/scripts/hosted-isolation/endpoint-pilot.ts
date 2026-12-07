@@ -519,7 +519,28 @@ try {
       const { nativePid } = JSON.parse(marker) as { nativePid: number };
       assert.ok(Number.isSafeInteger(nativePid) && nativePid > 0);
       assert.throws(() => process.kill(nativePid, 0), { code: 'ESRCH' }, 'Detached native work must have exited.');
-      await until(() => child.stats.ready === 1, 'a ready replacement after confirmed process exit');
+      const replacementStarted = performance.now();
+      const replacementStates: Array<Record<string, unknown>> = [];
+      try {
+        await until(() => {
+          const stats = child.stats;
+          if (
+            JSON.stringify(replacementStates.at(-1)?.stats) !== JSON.stringify(stats) &&
+            replacementStates.length < 32
+          )
+            replacementStates.push({ elapsedMs: performance.now() - replacementStarted, stats });
+          return stats.ready === 1;
+        }, 'a ready replacement after confirmed process exit');
+      } finally {
+        console.log(
+          JSON.stringify({
+            phase: 'replacement-readiness',
+            elapsedMs: performance.now() - replacementStarted,
+            observations: replacementStates,
+            final: child.stats,
+          }),
+        );
+      }
       const recovered = await request(`${publishedBaseUrl}/pilot-values`, { afterCancellation: true });
       assert.equal(recovered.status, 200);
       assert.deepEqual(withoutDuration(recovered.body), { revision: 2 });

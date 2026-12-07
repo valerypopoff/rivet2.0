@@ -89,14 +89,14 @@ class Worker {
     void this.retire(error);
   }
 }
-function fixture(size: number, startups?: ExecutionStartupBudget) {
+function fixture(size: number, startups?: ExecutionStartupBudget, now = () => Date.now()) {
   const workers: Worker[] = [];
   let guardianFailed!: (error: Error) => void;
   let automatic = true;
   const pool = new HostedExecutionSupervisor(
     { size, startups },
     {
-      now: () => Date.now(),
+      now,
       launchGuard: (failed) => {
         guardianFailed = failed;
         return { close: async () => {} } as ExecutionProcessGuard;
@@ -367,6 +367,67 @@ void test('guardian loss fences active work and wakes cold waiters without relea
     assert.equal(pool.stats.active, 0);
   } finally {
     retirement.resolve();
+    await pool.close();
+  }
+});
+
+void test('replacement retry keeps its wake-up when the deadline passes during reconciliation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let atBoundary = false;
+  let reads = 0;
+  const { pool, workers } = fixture(1, undefined, () => {
+    if (!atBoundary) return 1000;
+    return ++reads === 1 ? 1249.9 : 1250.1;
+  });
+  try {
+    await pool.prepare();
+    await workers[0]!.retire(new Error('Confirmed worker exit'));
+    assert.equal(pool.stats.workers, 0);
+    atBoundary = true;
+    t.mock.timers.tick(250);
+    await flush();
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(pool.stats.ready, 1, 'Replacement wake-up was lost at the clock boundary.');
+    assert.equal(workers.length, 2);
+    t.mock.timers.tick(10_000);
+    await flush();
+    assert.equal(workers.length, 2, 'A healthy replacement must not start a retry loop.');
+  } finally {
+    await pool.close();
+  }
+});
+
+void test('a due replacement blocked by startup capacity sleeps until the permit is released', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const budget = new ExecutionStartupBudget(1);
+  let now = 1000;
+  let reads = 0;
+  const { pool, workers } = fixture(1, budget, () => {
+    reads++;
+    return now;
+  });
+  let release: (() => void) | undefined;
+  try {
+    await pool.prepare();
+    await flush();
+    release = budget.tryAcquire();
+    assert.ok(release);
+    await workers[0]!.retire(new Error('Confirmed worker exit'));
+    now = 1250;
+    t.mock.timers.tick(250);
+    await flush();
+    assert.equal(pool.stats.workers, 0);
+    const waitingReads = reads;
+    t.mock.timers.tick(10_000);
+    await flush();
+    assert.equal(reads, waitingReads, 'Blocked replacement must not poll a zero-delay timer.');
+    release();
+    await flush();
+    assert.equal(pool.stats.ready, 1);
+    assert.equal(workers.length, 2);
+  } finally {
+    release?.();
     await pool.close();
   }
 });

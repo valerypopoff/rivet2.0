@@ -784,15 +784,17 @@ export class HostedExecutionSupervisor {
         slot.exhausted = true;
       });
   }
-  #schedule(): void {
+  #schedule(observedAt = this.#now()): void {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     if (this.#closing || this.#failure) return;
     const idle = this.#slots.filter((slot) => !slot.reserved && !slot.retirement && slot.worker?.available);
     // An overdue retry blocked by startup/physical capacity is awakened by the
     // owning release callback; a zero-delay timer would busy-loop until then.
+    // Use the reconciliation decision's clock. A retry that becomes due during
+    // that pass was not attempted yet and still needs its wake-up.
     const deadlines = this.#slots.flatMap((slot) =>
-      slot.retryAt === undefined || slot.retryAt <= this.#now() ? [] : [slot.retryAt],
+      slot.retryAt === undefined || slot.retryAt <= observedAt ? [] : [slot.retryAt],
     );
     if (idle.length > 1 && this.#waiting.size === 0)
       deadlines.push(...idle.map((slot) => (slot.idleSince ?? this.#now()) + EXECUTION_IDLE_GRACE_MS));
@@ -883,7 +885,7 @@ export class HostedExecutionSupervisor {
         owned = this.#slots.filter((candidate) => candidate.worker).length;
         if (slot.fenced) break;
       }
-      this.#schedule();
+      this.#schedule(now);
     } finally {
       this.#reconciling = false;
     }

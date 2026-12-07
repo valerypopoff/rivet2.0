@@ -84,6 +84,23 @@ supervisor's lifecycle, not the execution transport or graph runtime.
 
 ## Validation gates
 
+The December 7 release follow-up found a lost replacement wake-up at the
+monotonic-clock boundary. Reconciliation could observe a retry just before
+its due time, then timer scheduling read the clock again just after it and
+discarded the only wake-up. A retired idle owner could remain fenced without
+starting its replacement. The scheduler now uses the reconciliation pass's
+decision time to distinguish future retries from attempts already blocked by
+capacity. A retry that becomes due during that pass gets another wake-up;
+an already-due retry blocked by a startup permit waits for the permit's release
+instead of spinning. Backoff, finite retries, startup concurrency and request
+deadlines are unchanged.
+
+Deterministic regressions cover both the crossing and blocked-permit cases.
+The compiled endpoint pilot also records bounded worker-state transitions at
+replacement readiness so a future failure can distinguish warming, retirement
+and fencing. The [release plan](ci-scheduler-isolation-plan.md#main-follow-up-process-replacement-observation-december-7)
+tracks the real Linux process check and the still-required release qualification.
+
 - [x] Logical reservations alone launch no workers and refresh no idle deadline.
 - [x] Initial readiness and idle settling leave one worker per pool.
 - [x] A burst grows without serially waiting for a single speculative spare.
@@ -113,7 +130,7 @@ custody. The `workers` count includes an exited root until its whole ownership
 settles. `duration_seconds{kind="startup"|"wait"}` and finite lifecycle events
 provide startup, waiting and process-churn observations.
 
-The local suite includes fourteen deterministic lifecycle checks plus the existing real
+The local suite includes sixteen deterministic lifecycle checks plus the existing real
 worker tests. `candidate-contracts.ts` now checks that increasing a limit stays
 cold and that previously admitted work can still start and recover after a
 reduction. Scheduler and Evaluation claim/heartbeat ordering is unchanged;
