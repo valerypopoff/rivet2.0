@@ -14,7 +14,8 @@ export async function prepareHaBrowserRuntime({
   load = loadHaBrowserRuntime,
   signal,
 } = {}) {
-  const bounded = AbortSignal.timeout(180_000);
+  // CI and the local phase allow three minutes; leave thirty seconds to settle children.
+  const bounded = AbortSignal.timeout(150_000);
   const combined = signal ? AbortSignal.any([signal, bounded]) : bounded;
   combined.throwIfAborted();
   await command(

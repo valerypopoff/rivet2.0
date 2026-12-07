@@ -251,7 +251,11 @@ export async function runBrowserPhase({
               time,
               { log: 'ha-browser-cold-control.log', allowFailure: true },
             );
-            assert.notEqual(control.exitCode, 0, 'The cold HA control unexpectedly inherited compiled dependencies');
+            assert.equal(
+              control.exitCode,
+              1,
+              'The cold HA control did not return the expected missing-dependency error',
+            );
             assert.match(control.stderr, /packages[\\/]core[\\/]dist[\\/]cjs[\\/]bundle\.cjs/);
             await yarn(['node', 'scripts/ci/ha-browser-runtime.mjs'], time, 'ha-browser-dependencies.log');
             state.haBrowserDependencies = { coldCoreAbsent: true, prepared: true };

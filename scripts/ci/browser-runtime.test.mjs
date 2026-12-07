@@ -51,6 +51,17 @@ test('failed or cancelled HA dependency builds cannot admit the browser probe', 
     }),
     (error) => error === failure,
   );
+  const duringBuild = new AbortController();
+  await assert.rejects(
+    prepareHaBrowserRuntime({
+      signal: duringBuild.signal,
+      command: async () => duringBuild.abort(failure),
+      load: () => {
+        loaded = true;
+      },
+    }),
+    (error) => error === failure,
+  );
   assert.equal(loaded, false);
 });
 
