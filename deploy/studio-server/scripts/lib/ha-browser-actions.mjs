@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import { managedGateSignal } from './managed-gate-command.mjs';
 
+/** Every owned cleanup is attempted; diagnostics cannot erase the first failure. */
+export async function settleHaProbeResources(close, report = [], failure) {
+  const results = await Promise.allSettled(close.map((action) => Promise.resolve().then(action)));
+  results.push(...(await Promise.allSettled(report.map((action) => Promise.resolve().then(action)))));
+  const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+  if (errors.length) {
+    throw new AggregateError(
+      failure === undefined ? errors : [failure, ...errors],
+      'HA probe settlement is unconfirmed',
+      { cause: failure ?? errors[0] },
+    );
+  }
+}
+
 /** Stop pending UI commands at the original work cutoff. A closed observer is
  * not proof that remote work settled; the caller still checks its terminal. */
 export function bindHaBrowserDeadline(browser, signal = managedGateSignal()) {

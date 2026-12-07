@@ -40,6 +40,46 @@ Evidence: `.data/writer-settlement/main-upgrade-verified.json`,
 `main-other-ha-verified.json`, `main-upgrade-146736082282.log` and
 `ha-gate-pods-before.log`. Staging and production have not been changed.
 
+**Adjacent-contract audit before delivery:** the missing method was introduced
+in `eca766d2ac` when owner verification moved into the shared browser finisher.
+The compact gate already implemented `pods()`; ordinary Kind/provider HA gates
+did not. Tests exercised helper logic and the compact adapter, while successive
+earlier failures prevented the ordinary full finisher from being reached.
+This was an unchecked caller/adapter contract, not a production capacity issue.
+
+The requested adjacent audit checked all five concrete gate families and found
+no other missing method among the probe's required `pods`, `kubectl`,
+`requestWorkflow` and `artifact` operations. It did identify two more boundaries:
+
+1. Ordinary HA did not populate the mutable gate fields from which the probe
+   inferred its predecessor and current web images. The approved legacy
+   save/reload exception could therefore remain disabled. Pass the verified
+   installed-baseline/candidate pair explicitly through ordinary HA, compact
+   and provider callers, snapshot its identity before browser launch, and reject
+   missing/mismatched pairs in certification. Uncertified local probes and the
+   pinned oldest browser retain the strict zero-reload behavior.
+2. Browser context/init/page setup happened outside its cleanup guard. Also,
+   one failed traffic/browser close in ordinary HA could skip later closes and
+   diagnostics or replace the original failure. Own the browser immediately
+   after launch; attempt every owned close and diagnostic, aggregate secondary
+   errors behind the original error, and never retry a run or click to settle it.
+
+Both bounded repairs are implemented with regression coverage, including the
+actual scenario's release-pair handoff, all gate families, setup failure at
+each stage, peer cleanup failures and original-error preservation. The focused
+six-file suite passes 128 tests. The initial failing controls and method audit
+are recorded in `.data/writer-settlement/ha-adjacent-audit.json`; the cleanup
+control is explicitly source-derived, not a full rollout. The setup control
+invoked the real browser entry with an inert injected browser.
+
+Before another push, review these changes, update the final local commit and
+run its required complete pre-push profile. An earlier in-flight local run
+for `1b908391b` validates only the first pod-reader repair; it cannot qualify
+the later adjacent fixes. Do not start another hosted attempt before this gate.
+Keep R6's single develop/main path, deadlines, no-replay rules and separate
+staging disposition/approval requirements. No broad gate-class rewrite or new
+workflow is needed.
+
 **Earlier main qualification — source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
 the editor scheduling and HA host-dependency repairs passed the final clean
 local gates, both develop workflows, all seven main browser shards and the

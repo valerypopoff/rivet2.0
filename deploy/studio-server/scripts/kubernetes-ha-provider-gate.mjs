@@ -352,6 +352,7 @@ async function main() {
           config.baseUrl,
           candidate.images,
           baseline.evidence.ha.browserContract,
+          { previous: baseline, candidate },
         );
         assert.equal(web.report.failures.length, 0, 'provider public web-app availability failed during rollout');
         phase = 'recovery';

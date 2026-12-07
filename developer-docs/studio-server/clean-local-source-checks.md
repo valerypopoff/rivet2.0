@@ -137,6 +137,10 @@ checks the pod reader consumed by final browser acceptance. Main
 late adapter call. The common reader queries the current namespace and release
 label on each call, rejects malformed/unavailable inventories, and retains the
 owner UID/incarnation assertions. A missing reader fails before browser startup.
+The same suite covers all concrete gate families, explicit verified browser
+release inputs, setup failures after launch, and cleanup where one owner fails.
+Certification must reject missing/mismatched release inputs before fixture work;
+browser cleanup must attempt every owner and preserve the original failure.
 
 Node builds and real-service fixtures run on the host, where Docker is available.
 Only Chromium runs in the same digest-pinned Linux Playwright image as CI, with

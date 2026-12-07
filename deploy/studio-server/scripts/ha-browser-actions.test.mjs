@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertHaBrowserOwners, checkHaBrowserAction, bindHaBrowserDeadline } from './lib/ha-browser-actions.mjs';
+import {
+  assertHaBrowserOwners,
+  checkHaBrowserAction,
+  bindHaBrowserDeadline,
+  settleHaProbeResources,
+} from './lib/ha-browser-actions.mjs';
 import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
 import {
   needsLegacyHaBrowserReload,
@@ -9,9 +14,166 @@ import {
 } from './lib/ha-browser-compatibility.mjs';
 import { assertCiBrowserExecution } from './lib/ci-retained-validation.mjs';
 import { focusedBrowserFixture, legacyReloadBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
-import { HaReleaseGate } from './kubernetes-ha-release-gate.mjs';
+import { HaReleaseGate, runHaProofScenario, runHaReleaseRollout } from './kubernetes-ha-release-gate.mjs';
 import { ProviderHaReleaseGate } from './kubernetes-ha-provider-gate.mjs';
-import { startHaBrowserProbe } from './lib/ha-browser-probe.mjs';
+import { startHaBrowserProbe, openHaBrowserSession, haBrowserReleaseIdentity } from './lib/ha-browser-probe.mjs';
+import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
+import { getStudioServerReleaseManifestDigest } from './lib/studio-server-release-manifest.mjs';
+import { RuntimeControlLocalGate } from './kubernetes-runtime-control-local.mjs';
+import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
+import { ReusableProviderGate } from './qualification/provider-gate.mjs';
+
+test('all concrete browser gate families supply the shared method contract', () => {
+  for (const Gate of [
+    HaReleaseGate,
+    ProviderHaReleaseGate,
+    RuntimeControlLocalGate,
+    CiRetainedKindGate,
+    ReusableProviderGate,
+  ])
+    for (const method of ['pods', 'kubectl', 'requestWorkflow', 'artifact'])
+      assert.equal(typeof Gate.prototype[method], 'function', `${Gate.name}.${method}`);
+});
+
+test('certified HA rejects absent or mismatched browser release inputs before reading keys', async () => {
+  const pair = stagingReleasePair();
+  const gate = {
+    config: { images: pair.candidate.images },
+    assertProofContext: async () => {},
+    loadWorkflowKey: async () => assert.fail('invalid browser inputs must fail before side effects'),
+  };
+  await assert.rejects(runHaReleaseRollout(gate, 'unused', pair.candidate.images, {}), /verified release pair/);
+  await assert.rejects(
+    runHaReleaseRollout(gate, 'unused', pair.previous.images, {}, pair),
+    /differs from the candidate/,
+  );
+});
+
+test('the browser release identity is explicit and remains stable after gate bookkeeping changes', () => {
+  const { previous, candidate } = stagingReleasePair();
+  const identity = haBrowserReleaseIdentity({ previous, candidate });
+  assert.deepEqual(identity, {
+    predecessorManifestDigest: getStudioServerReleaseManifestDigest(previous),
+    previousWebDigest: previous.images.web.digest,
+    currentWebDigest: candidate.images.web.digest,
+  });
+  const original = candidate.images.web.digest;
+  candidate.images.web.digest = previous.images.web.digest;
+  assert.equal(identity.currentWebDigest, original);
+  assert.equal(Object.isFrozen(identity), true);
+  assert.equal(
+    haBrowserReleaseIdentity(undefined),
+    undefined,
+    'Uncertified local probes retain strict zero-reload behavior',
+  );
+  assert.throws(() => haBrowserReleaseIdentity({ previous }));
+  assert.throws(() => haBrowserReleaseIdentity({ candidate }));
+});
+
+test('the actual HA scenario hands its installed baseline and candidate to browser qualification', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  let transition;
+  const gate = {
+    config: { context: 'owned-context', namespace: 'owned-namespace', release: 'owned-release' },
+    prepare: async () => ({ baseUrl: 'http://unused.invalid' }),
+    kubectl: async () => ({ stdout: JSON.stringify({ metadata: { uid: 'owned-uid' } }) }),
+    roll: async (_base, _images, _contract, pair) => {
+      transition = pair;
+      return {};
+    },
+    artifact: async () => {},
+    capture: async () => {},
+  };
+  await runHaProofScenario(gate, {
+    scenario: 'upgrade',
+    candidate,
+    previous,
+    mode: 'bootstrap',
+    browserContract: {},
+    runIdentity: { repository: 'valerypopoff/rivet2.0', runId: '123', runAttempt: 1 },
+  });
+  assert.deepEqual(
+    transition,
+    { previous: candidate, candidate },
+    'Bootstrap installs the candidate, not an older release',
+  );
+});
+
+test('browser setup failures always close the launched browser and preserve the first error', async () => {
+  await assert.rejects(
+    openHaBrowserSession(
+      { launch: () => assert.fail('expired work must not launch') },
+      AbortSignal.abort(Error('expired browser work')),
+    ),
+    /expired browser work/,
+  );
+  for (const step of ['version', 'newContext', 'addInitScript', 'newPage']) {
+    const error = Error(`failed ${step}`);
+    let closes = 0;
+    const at = (name, result) => () => {
+      if (name === step) throw error;
+      return result;
+    };
+    const context = { addInitScript: at('addInitScript'), newPage: at('newPage', {}) };
+    const browser = {
+      version: at('version', '0.0.0.0'),
+      newContext: at('newContext', context),
+      close: async () => {
+        closes++;
+      },
+    };
+    await assert.rejects(
+      openHaBrowserSession({ launch: async () => browser, connect: async () => browser }),
+      (result) => result === error,
+    );
+    assert.equal(closes, 1, step);
+  }
+  const first = Error('setup failed'),
+    cleanup = Error('browser close failed');
+  const browser = {
+    version: () => '0.0.0.0',
+    newContext: async () => {
+      throw first;
+    },
+    close: async () => {
+      throw cleanup;
+    },
+  };
+  await assert.rejects(
+    openHaBrowserSession({ launch: async () => browser, connect: async () => browser }),
+    (error) =>
+      error instanceof AggregateError &&
+      error.cause === first &&
+      error.errors[0] === first &&
+      error.errors.includes(cleanup),
+  );
+});
+
+test('one failed HA cleanup never skips its peers or diagnostics or hides the original failure', async () => {
+  for (const failed of ['traffic', 'browser', 'oldest-browser', 'report']) {
+    const calls = [],
+      first = Error('rollout failed'),
+      cleanup = Error(`${failed} failed`);
+    const action = (name) => async () => {
+      calls.push(name);
+      if (name === failed) throw cleanup;
+    };
+    await assert.rejects(
+      settleHaProbeResources(
+        ['traffic', 'sampler', 'browser', 'oldest-browser'].map(action),
+        [action('report'), action('second-report')],
+        first,
+      ),
+      (error) =>
+        error instanceof AggregateError &&
+        error.cause === first &&
+        error.errors[0] === first &&
+        error.errors.includes(cleanup),
+    );
+    assert.deepEqual(calls, ['traffic', 'sampler', 'browser', 'oldest-browser', 'report', 'second-report']);
+  }
+  await settleHaProbeResources([async () => {}]);
+});
 
 for (const [name, create] of [
   ['Kind', (config) => new HaReleaseGate(config, 'unused-kubectl', 'unused-helm')],

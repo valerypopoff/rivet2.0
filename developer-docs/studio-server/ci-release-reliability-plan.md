@@ -10,8 +10,8 @@ The current checkpoint and immediate HA adapter repair are at the top of the
 corrected clean local profile, both develop workflows and main Build. Main
 Build Images `47846872121` passed compact retained lifecycle/recovery, but the
 ordinary HA browser acceptance called a missing `gate.pods()` method. The
-bounded shared-gate repair has a failing-before control and 64 passing focused
-tests. Validate its final commit locally, deliver through green develop/main,
+bounded shared-gate repair and adjacent release-identity/cleanup repairs have
+failing controls and 128 passing focused tests. Validate their final commit locally, deliver through green develop/main,
 then dispatch the existing ordinary full Build Images workflow for the exact
 main source (this tooling-only path is excluded from automatic image builds).
 No failed build is release eligible. Staging and production remain later gates.

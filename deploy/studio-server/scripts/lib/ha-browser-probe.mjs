@@ -5,7 +5,12 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { createHaBrowserRunObserver } from './ha-browser-transport.mjs';
-import { checkHaBrowserAction, assertHaBrowserOwners, bindHaBrowserDeadline } from './ha-browser-actions.mjs';
+import {
+  checkHaBrowserAction,
+  assertHaBrowserOwners,
+  bindHaBrowserDeadline,
+  settleHaProbeResources,
+} from './ha-browser-actions.mjs';
 import { verifyBrowserRecordings } from '../qualification/fixture-recordings.mjs';
 import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 import { managedGateSignal } from './managed-gate-command.mjs';
@@ -28,6 +33,37 @@ export async function launchHaBrowser(chromium, env = process.env) {
     return chromium.connect(env.PW_TEST_CONNECT_WS_ENDPOINT, { timeout: 15_000, exposeNetwork: '<loopback>' });
   }
   return chromium.launch({ headless: true, executablePath: env.PLAYWRIGHT_EXECUTABLE_PATH || undefined });
+}
+
+export async function openHaBrowserSession(chromium, signal = managedGateSignal()) {
+  signal?.throwIfAborted();
+  const browser = await launchHaBrowser(chromium);
+  const settleDeadline = bindHaBrowserDeadline(browser, signal);
+  try {
+    signal?.throwIfAborted();
+    const chromiumVersion = browser.version();
+    const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    await context.addInitScript(() =>
+      localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: true })),
+    );
+    const page = await context.newPage();
+    return { browser, context, page, settleDeadline, chromiumVersion };
+  } catch (error) {
+    await settleHaProbeResources([() => browser.close(), settleDeadline], [], error);
+    throw error;
+  }
+}
+
+/** Snapshot verified release inputs, independent of mutable gate bookkeeping. */
+export function haBrowserReleaseIdentity(transition) {
+  if (transition === undefined) return undefined;
+  const { previous, candidate } = transition;
+  getStudioServerReleaseManifestDigest(candidate);
+  return Object.freeze({
+    predecessorManifestDigest: getStudioServerReleaseManifestDigest(previous),
+    previousWebDigest: previous.images.web.digest,
+    currentWebDigest: candidate.images.web.digest,
+  });
 }
 
 /** Older dashboards show all actions; fresh dashboards start compact. Use the
@@ -234,26 +270,25 @@ export function loadHaBrowserRuntime(rootDir) {
 
 /** Actual production dashboard retained across the same release operation as
  * the execution probes. Only disposable fixture browsers are controlled. */
-export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label = 'predecessor', template } = {}) {
+export async function startHaBrowserProbe(
+  gate,
+  baseUrl,
+  rootDir,
+  { build, label = 'predecessor', template, transition } = {},
+) {
   assert.equal(typeof gate.pods, 'function', 'HA browser probe requires a scoped pod inventory reader');
   const workSignal = managedGateSignal();
   workSignal?.throwIfAborted();
-  const previous = gate.config.previousManifest;
-  const predecessorManifestDigest = previous && getStudioServerReleaseManifestDigest(previous);
+  const identity = haBrowserReleaseIdentity(transition);
+  const predecessorManifestDigest = identity?.predecessorManifestDigest;
   const { chromium, expect, ExecutorReliableInbox, ExecutionRecorder, playwrightVersion } =
     loadHaBrowserRuntime(rootDir);
-  const browser = await launchHaBrowser(chromium);
-  const settleDeadline = bindHaBrowserDeadline(browser, workSignal);
+  const { browser, context, page, settleDeadline, chromiumVersion } = await openHaBrowserSession(chromium, workSignal);
   const runtime = {
     node: process.version,
     playwright: playwrightVersion,
-    chromium: browser.version(),
+    chromium: chromiumVersion,
   };
-  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
-  await context.addInitScript(() =>
-    localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: true })),
-  );
-  const page = await context.newPage();
   const owners = [],
     events = [];
   const sockets = new Map();
@@ -603,8 +638,8 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
         if (
           needsLegacyHaBrowserReload(
             predecessorManifestDigest,
-            previous?.images.web.digest,
-            gate.currentManifest?.images.web.digest,
+            identity?.previousWebDigest,
+            identity?.currentWebDigest,
             build,
           )
         ) {

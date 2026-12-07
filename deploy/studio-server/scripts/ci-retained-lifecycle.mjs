@@ -524,7 +524,7 @@ export function createCiRetainedUpgrade(gate, previous, candidate, { phase = () 
         body: JSON.stringify({ relativePath: persisted.relativePath, version: 'live' }),
       });
       phase('prepare-browser-caller');
-      probes.browser = await startHaBrowserProbe(gate, base, root, { template });
+      probes.browser = await startHaBrowserProbe(gate, base, root, { template, transition: { previous, candidate } });
       assertCiRetainedRuntime(probes.browser.runtime);
       const before = await gate.pods();
       const target = await gate.resources(gate.values(candidate.images), 'compact-target');

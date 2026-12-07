@@ -91,7 +91,11 @@ async function qualifyPairedEditorAdoption(gate, values, checkpoint) {
   let browser, editor;
   try {
     await continuity.prepare(template);
-    browser = await startHaBrowserProbe(gate, base, root, { template, label: 'online-control-adoption' });
+    browser = await startHaBrowserProbe(gate, base, root, {
+      template,
+      label: 'online-control-adoption',
+      transition: { previous, candidate: previous },
+    });
     editor = startHaDeveloperTraffic(gate, base);
     const observed = {},
       startingSamples = {};
@@ -290,6 +294,7 @@ export async function startProviderOverlapProbe(
   const browser = await startBrowser(gate, gate.config.baseUrl, root, {
     template: probes.template,
     label: 'provider-backend-overlap',
+    transition: { previous, candidate },
   });
   const traffic = startTraffic(gate, gate.config.baseUrl);
   const transfers = new Map();

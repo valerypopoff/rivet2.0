@@ -22,10 +22,12 @@ import {
 import { selectHaBrowserContract, HA_BROWSER_CONTRACT } from './lib/ha-release-evidence.mjs';
 import { verifyHaReleaseRecovery } from './lib/ha-release-recovery-probes.mjs';
 import { startHaWorkflowTraffic } from './lib/ha-workflow-traffic.mjs';
+import { settleHaProbeResources } from './lib/ha-browser-actions.mjs';
 import {
   startHaBrowserProbe,
   publishHaBrowserBaseline,
   waitForHaFrontendReplacement,
+  haBrowserReleaseIdentity,
 } from './lib/ha-browser-probe.mjs';
 import { createHaProofTiming, measureHaPhase, summarizeHaTiming } from './lib/ha-proof-timing.mjs';
 import { manageHaKindCluster, HA_KIND_CLUSTERS } from './ha-kind-cluster.mjs';
@@ -232,8 +234,8 @@ export class HaReleaseGate extends ManagedReleaseGate {
   async assertProofContext() {
     await this.assertLocalContext();
   }
-  async roll(baseUrl, images = this.config.images, browserContract = null) {
-    return runHaReleaseRollout(this, baseUrl, images, browserContract);
+  async roll(baseUrl, images = this.config.images, browserContract = null, transition) {
+    return runHaReleaseRollout(this, baseUrl, images, browserContract, transition);
   }
 }
 
@@ -256,8 +258,18 @@ export function withHaProofGeneration(values) {
 }
 
 /** The same rollout observations for local and explicitly protected provider fixtures. */
-export async function runHaReleaseRollout(gate, baseUrl, images = gate.config.images, browserContract = null) {
+export async function runHaReleaseRollout(
+  gate,
+  baseUrl,
+  images = gate.config.images,
+  browserContract = null,
+  transition,
+) {
   await gate.assertProofContext();
+  if (browserContract && !transition) throw Error('Certified HA browser proof requires its verified release pair');
+  haBrowserReleaseIdentity(transition);
+  if (transition && !isDeepStrictEqual(transition.candidate.images, images))
+    throw Error('HA browser release pair differs from the candidate images');
   await gate.loadWorkflowKey();
   const values = withHaProofGeneration(gate.values(images)),
     file = path.join(gate.config.artifactsDir, 'ha-candidate.json');
@@ -310,16 +322,17 @@ export async function runHaReleaseRollout(gate, baseUrl, images = gate.config.im
   const [repository, digest] = baselineReference?.split('@') ?? [];
   const baselineImage = browserContract?.baseline.image ?? { repository, digest };
   const baseline = await publishHaBrowserBaseline(gate, baselineImage);
-  const browser = await startHaBrowserProbe(gate, baseUrl, rootDir, { template: probes.template });
+  const browser = await startHaBrowserProbe(gate, baseUrl, rootDir, { template: probes.template, transition });
   let oldestBrowser;
   try {
     oldestBrowser = await startHaBrowserProbe(gate, baseUrl, rootDir, {
       template: probes.template,
       build: baseline.build,
       label: 'oldest',
+      transition,
     });
   } catch (error) {
-    await browser.close();
+    await settleHaProbeResources([() => browser.close()], [], error);
     throw error;
   }
   let running = true;
@@ -359,7 +372,7 @@ export async function runHaReleaseRollout(gate, baseUrl, images = gate.config.im
       await pause(1000);
     }
   })();
-  let rollout, workloadReport;
+  let rollout, workloadReport, failure;
   let frontendReplaced = false;
   try {
     const kubectl = (args, extra = {}) =>
@@ -433,13 +446,19 @@ export async function runHaReleaseRollout(gate, baseUrl, images = gate.config.im
       image: baselineImage,
     };
     while (traffic.report.samples < 100 && !failures.length) await pause(25);
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     running = false;
-    await Promise.all([traffic.stop(), readySampler]);
-    await browser.close();
-    await oldestBrowser.close();
-    await gate.artifact('ha-traffic.json', JSON.stringify({ ...traffic.report, readiness }, null, 2));
-    await gate.artifact('ha-workload-probes.json', JSON.stringify(probes.snapshot(), null, 2));
+    await settleHaProbeResources(
+      [() => traffic.stop(), () => readySampler, () => browser.close(), () => oldestBrowser.close()],
+      [
+        () => gate.artifact('ha-traffic.json', JSON.stringify({ ...traffic.report, readiness }, null, 2)),
+        () => gate.artifact('ha-workload-probes.json', JSON.stringify(probes.snapshot(), null, 2)),
+      ],
+      failure,
+    );
   }
   if (failures.length) throw new Error(`HA traffic had ${failures.length} failures: ${failures[0]}`);
   const after = JSON.parse(
@@ -500,7 +519,7 @@ export async function runHaProofScenario(gate, { scenario, candidate, previous, 
     const report =
       scenario === 'upgrade'
         ? await measureHaPhase(gate, 'full-upgrade', () =>
-            gate.roll(prepared.baseUrl, candidate.images, browserContract),
+            gate.roll(prepared.baseUrl, candidate.images, browserContract, { previous: baseline, candidate }),
           )
         : await measureHaPhase(gate, 'full-recovery', () =>
             verifyHaReleaseRecovery(gate, prepared.baseUrl, rootDir, { faults: [scenario] }),
