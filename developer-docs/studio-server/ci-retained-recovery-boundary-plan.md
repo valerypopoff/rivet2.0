@@ -1,13 +1,17 @@
 # Analysis of the recent recovery failures
 
 **Current pointer, December 7:** the active work is the
-[writer-settlement refactor](ci-scheduler-isolation-plan.md#writer-settlement-refactor--ordered-plan-not-yet-implemented)
+[writer-settlement refactor](ci-scheduler-isolation-plan.md#writer-settlement-refactor--implementation-and-remaining-gates)
 in the governing six-phase plan. Main `47811980436/1`, source `d145a5af6`,
 failed at the pre-drain data equality assertion with zero namespace DELETEs.
 The exact changed item was not captured. The plan separates that known
 boundary from the unproven background-writer hypothesis and preserves the
 required attribution, compatibility, real-store and approval checks. This
 analysis remains historical context, not a competing implementation queue.
+The local repair at `67fc0b5d6` has passed its clean process/store/browser gate;
+the final actor's 50 packaged tests also passed. The governing queue records
+the remaining develop/main, staging and production gates. The user has resumed
+that sequence; none of those remote gates is complete for this repair yet.
 
 Updated December 7, 2026, including the subsequent code-contract reassessment.
 The governing sequence remains phase 4 of the

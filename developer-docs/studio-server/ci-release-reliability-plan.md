@@ -5,7 +5,7 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-The active next work is the [writer-settlement refactor plan](ci-scheduler-isolation-plan.md#writer-settlement-refactor--ordered-plan-not-yet-implemented)
+The active next work is the [writer-settlement delivery queue](ci-scheduler-isolation-plan.md#writer-settlement-refactor--implementation-and-remaining-gates)
 inside phase 4 of the existing six-phase plan. Develop and main are at
 `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`. Its local and develop gates,
 main's general Build, all seven browser shards and the HA host-dependency
@@ -14,19 +14,23 @@ recovery's pre-drain data comparison; promotion was blocked. Its diagnostic
 preserved the assertion and zero DELETE attempts, but not the specific data
 delta. Background maintenance is a plausible cause, not an identified writer.
 
-The current plan requires a faithful reproducer, a precise writer-settlement
-contract shared by the server and maintenance tooling, approval-preserving
-recovery integration, real-store/process regressions and exact-source local
-gates before returning to CI. Old-image focused diagnostics cannot validate
-changed server code. No implementation or dispatch is authorized by this
-planning update. Implementation subsequently started with a real-store
-failing-before control, the bounded storage drain fix, frozen CI preparation
-and safe diagnostics. Final exact-source local and packaging checks are still
-in progress; no new CI or deployment has started. Staging and production have
-not been changed.
+The bounded writer-settlement refactor is implemented locally at `67fc0b5d6`,
+including the subsequently identified event-completion, cancellation and frozen
+owner gaps. The required clean profile passed with real PostgreSQL/MinIO,
+the compiled Linux process and all 101 selected browser cases; owned cleanup
+was independently verified. The final-source non-root Alpine actor build also
+passed all 50 packaged tests. Follow the governing queue for exact evidence.
+The remaining delivery route is green develop → ordinary authoritative main →
+staging disposition and qualification → protected production continuation.
+Old-image diagnostics cannot validate this changed server and are not an extra
+planned gate. The user has resumed the plan: finalize and validate the delivery
+commit, require green develop, then obtain one authoritative main qualification.
+No new CI or deployment had started at this checkpoint. Staging and production
+retain their later evidence and approval requirements.
 
-The plan reassessment makes server changes conditional: overlap deployments
-already have a supervisor-owned housekeeping release. It also rejects the
+The plan reassessment required evidence before changing the server: overlap
+deployments already have a supervisor-owned housekeeping release. Held-write
+controls then demonstrated the missing joins in the shared API path. It rejects the
 assumption that a refreshed approval can replace a plan bound into an existing
 journal. New automatic reset evidence must follow authorized preparation;
 legacy or changed evidence remains an inspected recovery case. These changes
@@ -38,10 +42,11 @@ failure. Details below are historical unless the current queue retains them.
 
 The [six-hour failure coverage audit](ci-scheduler-isolation-plan.md#six-hour-failed-workflow-coverage-audit-december-7)
 confirmed five failed workflows with six independent failure boundaries.
-Five reproduced failure classes are covered by the current required local
-profile. The `inject-lost-delete` failure does not yet have a faithful local
-regression; the passing profile is not six-of-six coverage or permission for
-another main qualification.
+That audit is historical. Later work reproduced the actual outbox/barrier
+failure class and added frozen-owner and original-error/lost-reply regressions.
+The exact changed item in the historical main artifact remains unidentified;
+do not claim that local coverage proves its identity or qualifies the complete
+Kubernetes deployment. The current queue owns the remaining qualification.
 
 The follow-up diagnostic repair now propagates the original recovery error and
 records separate DELETE attempts/acknowledgements and bounded ownership state.
