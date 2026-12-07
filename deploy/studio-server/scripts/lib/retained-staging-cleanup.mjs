@@ -256,7 +256,8 @@ export async function removeOwnedFixtureFolder(state, gate, record) {
     assert.ok(!record.fixtureFolderDelete, 'Fixture deletion acknowledgement is unknown; observe without replay');
     // CI's direct callers and normal provider cleanup share this boundary.
     // Explicit quarantine maintenance has its own reviewed/fenced state wrapper.
-    if (state.application) await preserveRetainedDataHistory(state, gate.readStagingDataProvenance);
+    if (state.application)
+      await preserveRetainedDataHistory(state, gate.readStagingDataProvenance, gate.config.artifactsDir);
     await cleanupFixtureProjects(state, gate, folder);
     const request = {
       operationId: randomUUID(),

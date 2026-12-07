@@ -16,6 +16,8 @@ import {
   readStagingDataProvenance,
   captureStagingDataProvenance,
   preserveRetainedDataHistory,
+  provenanceBytesHash,
+  stagingDataProvenanceOrigin,
 } from './lib/staging-data-provenance.mjs';
 import { checkedRetainedDataHistory, retainedDataHistoryFromProof } from './lib/retained-data-history.mjs';
 import { removeOwnedFixtureFolder } from './lib/retained-staging-cleanup.mjs';
@@ -648,6 +650,152 @@ test('an unacknowledged inventory cannot make an unrelated stored object owned',
   assert.throws(() => assertStagingDataProvenance(changed, f.record, changed), /Unreferenced staging object/);
 });
 
+async function assetHistoryFixture(t) {
+  const f = retiredObjectFixture();
+  const asset = (id) => ({
+    key: `workflows/web-assets/${'d'.repeat(64)}/${id.repeat(64)}.gz`,
+    etag: `etag-${id}`,
+    size: 10,
+  });
+  const previous = asset('a'),
+    current = asset('b');
+  const baseline = { ...structuredClone(f.snapshot), objects: [previous], webAssets: [previous] };
+  f.record.dataProvenance = {
+    baseline: { file: 'staging-data-baseline.json', sha256: provenanceBytesHash(baseline) },
+  };
+  const snapshot = { ...structuredClone(f.snapshot), objects: [previous, current], webAssets: [current] };
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-asset-history-'));
+  t.after(async () => {
+    assert.equal(path.dirname(await fs.realpath(directory)), await fs.realpath(os.tmpdir()));
+    assert.ok(path.basename(directory).startsWith('rivet-asset-history-'));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const file = path.join(directory, 'staging-data-baseline.json');
+  await fs.writeFile(file, JSON.stringify(baseline));
+  let writes = 0;
+  const state = {
+    application: { owned: async () => {} },
+    read: async () => ({ record: structuredClone(f.record) }),
+    change: async (update) => {
+      update(f.record);
+      writes++;
+    },
+  };
+  return { ...f, previous, current, baseline, snapshot, directory, file, state, writes: () => writes };
+}
+
+test('acknowledged predecessor web assets survive history capture after a frontend replacement', async (t) => {
+  const f = await assetHistoryFixture(t);
+  assert.doesNotThrow(() => assertStagingDataProvenance(f.snapshot, f.record, f.baseline));
+  const history = await preserveRetainedDataHistory(f.state, async () => f.snapshot, f.directory);
+  assert.ok(history.objects.includes(f.previous.key));
+  assert.ok(history.objects.includes(f.current.key));
+  assert.deepEqual(checkedRetainedDataHistory(f.record), history);
+  assert.equal(f.writes(), 1);
+});
+
+test('asset history rejects missing, foreign, tampered and unacknowledged baselines before a history write', async (t) => {
+  const cases = {
+    missing: async (f) => fs.unlink(f.file),
+    directory: async (f) => {
+      await fs.unlink(f.file);
+      await fs.mkdir(f.file);
+    },
+    oversized: async (f) => fs.writeFile(f.file, Buffer.alloc(2 * 1024 * 1024 + 1)),
+    tampered: async (f) => fs.writeFile(f.file, JSON.stringify({ ...f.baseline, observedAt: 'changed' })),
+    path: async (f) => {
+      f.record.dataProvenance.baseline.file = '../staging-data-baseline.json';
+    },
+    hash: async (f) => {
+      f.record.dataProvenance.baseline.sha256 = 'invalid';
+    },
+    unacknowledged: async (f) => {
+      delete f.record.dataProvenance;
+    },
+    operation: async (f) => {
+      f.baseline.operationId = 'foreign';
+      f.record.dataProvenance.baseline.sha256 = provenanceBytesHash(f.baseline);
+      await fs.writeFile(f.file, JSON.stringify(f.baseline));
+    },
+    namespace: async (f) => {
+      f.baseline.namespaceUid = 'foreign';
+      f.record.dataProvenance.baseline.sha256 = provenanceBytesHash(f.baseline);
+      await fs.writeFile(f.file, JSON.stringify(f.baseline));
+    },
+  };
+  for (const [name, change] of Object.entries(cases))
+    await t.test(name, async (t) => {
+      const f = await assetHistoryFixture(t);
+      await change(f);
+      await assert.rejects(preserveRetainedDataHistory(f.state, async () => f.snapshot, f.directory));
+      assert.equal(f.writes(), 0);
+      assert.equal(f.record.retainedDataHistorySeal, undefined);
+    });
+});
+
+test('known asset identities require an exact old or current representation and do not admit prefix neighbours', async (t) => {
+  const f = await assetHistoryFixture(t);
+  const shared = { ...f.previous, etag: 'current-compressor', size: 11 };
+  f.snapshot.webAssets.push(shared);
+  for (const object of [f.previous, shared]) {
+    f.snapshot.objects[0] = object;
+    assertStagingDataProvenance(f.snapshot, f.record, f.baseline);
+  }
+  for (const object of [
+    { ...f.previous, etag: 'foreign-compressor' },
+    { ...f.previous, size: 12 },
+    { ...f.previous, key: f.previous.key.replace(/a{64}/, 'c'.repeat(64)) },
+  ]) {
+    f.snapshot.objects[0] = object;
+    let failure;
+    assert.throws(
+      () => assertStagingDataProvenance(f.snapshot, f.record, f.baseline),
+      (error) => {
+        failure = error;
+        return /Unreferenced staging object/.test(error.message);
+      },
+    );
+    failure.stagingOwnership.private = object.key;
+    const diagnostic = ciRetainedDiagnostic(failure, { items: [] }, { items: [] }).ownership;
+    assert.equal(diagnostic.code, 'unreferenced-stored-object');
+    assert.equal(diagnostic.family, 'web-assets');
+    assert.equal(diagnostic.acknowledgedBaseline, true);
+    assert.match(diagnostic.keyHash, /^[a-f0-9]{64}$/);
+    assert.ok(!JSON.stringify(diagnostic).includes(object.key));
+    assert.ok(!JSON.stringify(diagnostic).includes('private'));
+  }
+});
+
+test('a changed baseline acknowledgement fences history capture', async (t) => {
+  const f = await assetHistoryFixture(t);
+  await assert.rejects(
+    preserveRetainedDataHistory(
+      f.state,
+      async () => {
+        f.record.dataProvenance.baseline.sha256 = 'f'.repeat(64);
+        return f.snapshot;
+      },
+      f.directory,
+    ),
+    /Baseline changed during capture/,
+  );
+  assert.equal(f.writes(), 0);
+  assert.equal(f.record.retainedDataHistorySeal, undefined);
+});
+
+test('only a fresh installation or its inherited origin can establish provenance', () => {
+  const object = { metadata: { uid: 'registry' } };
+  const record = { ...historyRecord(), retainedApplication: { uid: 'application', bootstrap: true } };
+  const origin = stagingDataProvenanceOrigin(object, record);
+  assert.deepEqual(origin, { namespaceUid: 'namespace', registryUid: 'registry', operationId: 'first' });
+  record.retainedApplication.bootstrap = false;
+  assert.throws(() => stagingDataProvenanceOrigin(object, record), /no complete origin/);
+  record.dataProvenanceOrigin = origin;
+  assert.deepEqual(stagingDataProvenanceOrigin(object, record), origin);
+  record.namespaceUid = 'replaced';
+  assert.throws(() => stagingDataProvenanceOrigin(object, record), /no complete origin/);
+});
+
 test('non-artifact tables cannot introduce object ownership into the handoff', () => {
   for (const table of ['app_settings', 'resource_monitoring_instances', 'workflow_namespace_receipts']) {
     const f = retiredObjectFixture();
@@ -713,7 +861,7 @@ test('a rejected initial capture cannot acknowledge partial history and exposes 
   assert.match(diagnostic.ownership.keyHash, /^[a-f0-9]{64}$/);
   assert.ok(!JSON.stringify(diagnostic).includes(f.key));
   assert.ok(!JSON.stringify(diagnostic).includes('never-export'));
-  f.record.dataProvenanceOrigin = { namespaceUid: 'namespace' };
+  f.record.dataProvenanceOrigin = { namespaceUid: 'namespace', registryUid: 'registry', operationId: 'first' };
   const capture = await captureStagingDataProvenance(state, 'unused', 'baseline', async () => f.snapshot);
   assert.equal(capture.outcome, 'unavailable');
   assert.deepEqual(capture.ownership, diagnostic.ownership);

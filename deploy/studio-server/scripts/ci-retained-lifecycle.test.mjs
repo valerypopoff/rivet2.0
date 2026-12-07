@@ -4,13 +4,16 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { stringify, parse, parseAllDocuments } from 'yaml';
 // test-style: fixture-read: Load the actual Kind configuration used by CI, not implementation source or string-match assertions.
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import {
   CiRetainedKindGate,
   createCiRetainedRegistry,
   createCiBrowserResume,
   createCiRetainedUpgrade,
+  installCiRetainedBaseline,
   kindApi,
   settleCiRetainedAcceptedWork,
 } from './ci-retained-lifecycle.mjs';
@@ -403,55 +406,137 @@ test('failed optional diagnostic reads retain the original safe error and recove
   assert.ok(!JSON.stringify(report).includes('private'));
 });
 
-test('the real compact registry reuses its verified idle predecessor without inventing GCP access receipts', async () => {
-  const { previous, candidate } = stagingReleasePair();
-  const objects = new Map();
-  let sequence = 0;
-  const gate = {
-    binding: { namespace: 'rivet-staging-ci-abcdef123456', controlNamespace: 'control', clusterUid: 'cluster' },
-    config: { release: 'rivet' },
-    api: {
-      json: async (method, resource, object) => {
-        if (method === 'GET') return structuredClone(objects.get(resource) ?? null);
-        if (method === 'POST') {
-          const key = `${resource}/${object.metadata.name}`;
-          assert.ok(!objects.has(key));
-          const created = structuredClone({
-            ...object,
-            metadata: { ...object.metadata, uid: `uid-${++sequence}`, resourceVersion: '1' },
-          });
-          objects.set(key, created);
-          return structuredClone(created);
-        }
-        assert.equal(method, 'PUT');
-        const current = objects.get(resource);
-        assert.equal(current.metadata.uid, object.metadata.uid);
-        assert.equal(current.metadata.resourceVersion, object.metadata.resourceVersion);
-        const updated = structuredClone(object);
-        updated.metadata.resourceVersion = String(Number(current.metadata.resourceVersion) + 1);
-        objects.set(resource, updated);
-        return structuredClone(updated);
-      },
-    },
-  };
-  const seed = await createCiRetainedRegistry(gate, previous, previous, 'seed');
-  await seed.application.namespaceCreated('namespace-uid');
-  await seed.change((r) => {
-    r.namespaceUid = 'namespace-uid';
-  });
-  await seed.application.finish({
-    healthy: true,
-    dataCleaned: true,
-    manifestDigest: seed.operation.candidateManifestDigest,
-  });
-  await seed.change((r) => {
-    r.closed = true;
-    r.cleanupVerified = true;
-  });
-  const next = await createCiRetainedRegistry(gate, previous, candidate, 'upgrade');
-  assert.equal(next.settings.projectId, 'kind-only');
-  assert.equal((await next.read()).record.namespaceUid, 'namespace-uid');
-  assert.equal((await next.read()).record.retainedApplication.bootstrap, false);
+test('the compact lifecycle captures the inherited predecessor before starting browser or held traffic', async (t) => {
+  for (const missingOrigin of [false, true])
+    await t.test(missingOrigin ? 'missing origin stops admission' : 'acknowledged predecessor', async (t) => {
+      const directory = await mkdtemp(path.join(os.tmpdir(), 'rivet-ci-provenance-'));
+      t.after(async () => {
+        assert.equal(path.dirname(await realpath(directory)), await realpath(os.tmpdir()));
+        assert.ok(path.basename(directory).startsWith('rivet-ci-provenance-'));
+        await rm(directory, { recursive: true, force: true });
+      });
+      const { previous, candidate } = stagingReleasePair();
+      const objects = new Map();
+      let sequence = 0;
+      const gate = {
+        binding: {
+          namespace: 'rivet-staging-ci-abcdef123456',
+          controlNamespace: 'control',
+          clusterUid: 'cluster',
+          nodeUids: ['node-uid'],
+        },
+        config: { release: 'rivet', artifactsDir: directory },
+        assertProofContext: async () => {},
+        kubectl: async (args) => ({
+          stdout: JSON.stringify(
+            args.includes('nodes')
+              ? { items: [{ metadata: { name: 'node', uid: 'node-uid' } }] }
+              : {
+                  kind: 'NodeMetricsList',
+                  items: [
+                    {
+                      metadata: { name: 'node' },
+                      timestamp: new Date().toISOString(),
+                      usage: { cpu: '1n', memory: '1Ki' },
+                    },
+                  ],
+                },
+          ),
+        }),
+        createNamespace: async () => {
+          gate.namespaceUid = 'namespace-uid';
+        },
+        createRegistrySecret: async () => {},
+        installDependencies: async () => {},
+        initialRetainedValues: () => ({}),
+        apply: async () => {},
+        verifyRetainedInstallation: async () => {},
+        api: {
+          json: async (method, resource, object) => {
+            if (method === 'GET') return structuredClone(objects.get(resource) ?? null);
+            if (method === 'POST') {
+              const key = `${resource}/${object.metadata.name}`;
+              assert.ok(!objects.has(key));
+              const created = structuredClone({
+                ...object,
+                metadata: { ...object.metadata, uid: `uid-${++sequence}`, resourceVersion: '1' },
+              });
+              objects.set(key, created);
+              return structuredClone(created);
+            }
+            assert.equal(method, 'PUT');
+            const current = objects.get(resource);
+            assert.equal(current.metadata.uid, object.metadata.uid);
+            assert.equal(current.metadata.resourceVersion, object.metadata.resourceVersion);
+            const updated = structuredClone(object);
+            updated.metadata.resourceVersion = String(Number(current.metadata.resourceVersion) + 1);
+            objects.set(resource, updated);
+            return structuredClone(updated);
+          },
+        },
+      };
+      await installCiRetainedBaseline(gate, previous);
+      const seed = (await gate.state.read()).record;
+      assert.equal(seed.dataProvenanceOrigin.namespaceUid, 'namespace-uid');
+      assert.equal(seed.dataProvenanceOrigin.operationId, seed.operation.operationId);
+      if (missingOrigin)
+        await gate.state.change((r) => {
+          delete r.dataProvenanceOrigin;
+        });
+      gate.prepareRetainedExecutionProfile = async () => {};
+      gate.openProxy = async () => 'https://synthetic.invalid';
+      gate.waitForDeveloperRoute = async () => {};
+      gate.prepareRetainedFixture = async () => {};
+      gate.exercisePersistence = async () => {
+        await gate.state.change((r) => {
+          r.fixtureCreations = [{ kind: 'project', requestId: 'create', receipt: { id: 'project' } }];
+        });
+        return { relativePath: 'project' };
+      };
+      gate.readStagingDataProvenance = async (state) => {
+        const { record } = await state.read();
+        return {
+          protocol: 1,
+          operationId: record.operation.operationId,
+          namespaceUid: record.namespaceUid,
+          tables: { workflows: [{ hash: 'a'.repeat(64), workflow_id: 'project', objects: [] }] },
+          objects: [],
+          webAssets: [],
+        };
+      };
+      const stopAfterCapture = Error('stop before starting any browser or held traffic');
+      gate.requestWorkflow = async () => {
+        throw stopAfterCapture;
+      };
+      const phases = [];
+      const upgrade = createCiRetainedUpgrade(gate, previous, candidate, {
+        phase: (value) => phases.push(value),
+        wait: async () => {},
+      });
+      await assert.rejects(upgrade.run(), (error) =>
+        missingOrigin ? /no complete origin/.test(error.message) : error === stopAfterCapture,
+      );
+      const next = gate.state;
+      assert.equal(next.settings.projectId, 'kind-only');
+      const record = (await next.read()).record;
+      assert.equal(record.namespaceUid, 'namespace-uid');
+      assert.equal(record.retainedApplication.bootstrap, false);
+      if (missingOrigin) {
+        assert.equal(record.dataProvenanceOrigin, undefined);
+        assert.equal(record.dataProvenance, undefined);
+      } else {
+        assert.deepEqual(record.dataProvenanceOrigin, seed.dataProvenanceOrigin);
+        assert.equal(record.dataProvenance.baseline.file, 'staging-data-baseline.json');
+        assert.equal(
+          JSON.parse(await readFile(path.join(directory, record.dataProvenance.baseline.file), 'utf8')).operationId,
+          record.operation.operationId,
+        );
+      }
+      assert.equal(phases.at(-1), 'capture-predecessor-data');
+      assert.equal(upgrade.probes.browser, undefined);
+      assert.equal(upgrade.probes.handoff, undefined);
+      await assert.rejects(upgrade.run(), /must not be replayed/);
+    });
 });
 
 test('the actual Kind fixture supplies the compact chart topology before any application is installed', async () => {

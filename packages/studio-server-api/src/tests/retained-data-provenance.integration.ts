@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { Pool } from 'pg';
-import { CreateBucketCommand, GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  CreateBucketCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-node';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
@@ -28,9 +34,10 @@ import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-c
 
 // Real persistence and normal publication/deletion; the separate reader process
 // uses exactly the isolation names required by the qualification inspector.
-const { stagingDataMetadata, assertStagingDataProvenance } = await import(
-  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-data-provenance.mjs')).href
-);
+const { stagingDataMetadata, stagingWebAssetMetadata, assertStagingDataProvenance, captureStagingDataProvenance } =
+  await import(
+    pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-data-provenance.mjs')).href
+  );
 const { checkedRetainedDataHistory } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-data-history.mjs')).href
 );
@@ -108,6 +115,97 @@ try {
     objectStorageAccessKeyId: 'rivet-history',
     objectStorageSecretAccessKey: 'local-verification-only',
   };
+  const assetPrefix = 'workflows/web-assets/' + createHash('sha256').update('provenance-fixture').digest('hex') + '/';
+  const oldRoot = path.join(directory, 'old-web'),
+    newRoot = path.join(directory, 'new-web');
+  for (const [root, version] of [
+    [oldRoot, 'old'],
+    [newRoot, 'new'],
+  ]) {
+    await fs.mkdir(root);
+    await fs.writeFile(path.join(root, 'index.html'), `<html><head></head><body>${version}</body></html>`);
+    await fs.writeFile(path.join(root, 'app.js'), `export const version = '${version}';`);
+    await fs.writeFile(path.join(root, 'shared.js'), 'export const shared = true;');
+  }
+  // Both the production publisher and serialized inspector run in the pinned
+  // Linux runtime. Windows and Linux gzip encoders need not produce the same
+  // bytes. The read mode reconstructs only the local descriptor: no publishing
+  // can mask an object incorrectly removed by cleanup.
+  await build({
+    stdin: {
+      contents: `import { BuildAssets, describeBuild } from './assets.mjs';
+      import { createAssetStore } from './s3.mjs';
+      import { gunzipSync } from 'node:zlib';
+      import { createRequire } from 'node:module';
+      globalThis.require = createRequire(import.meta.url);
+      if (process.argv[2] === 'inspect') await (${stagingWebAssetMetadata.toString()})();
+      else {
+        const store = createAssetStore();
+        try {
+          const assets = new BuildAssets('/app/dist', store);
+          if (process.argv[2] === 'publish') {
+            await assets.initialize();
+            console.log(JSON.stringify({ id: assets.current.id, files: assets.current.files }));
+          } else {
+            assets.current = await describeBuild('/app/dist');
+            const file = await assets.file(process.argv[3], 'app.js');
+            console.log(JSON.stringify({ text: gunzipSync(await file.stored.bytes()).toString() }));
+          }
+        } finally { store.dispose(); }
+      }`,
+      resolveDir: path.join(runtimeTestRepo, 'packages/studio-server-web/production'),
+      sourcefile: 'web-fixture.mjs',
+      loader: 'js',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node24',
+    outfile: path.join(directory, 'web-fixture.mjs'),
+    banner: {
+      js: "import { createRequire as createBundledRequire } from 'node:module'; const require = createBundledRequire(import.meta.url);",
+    },
+  });
+  const runWeb = (mode: string, root: string, ...args: string[]) =>
+    JSON.parse(
+      docker(
+        'run',
+        '--rm',
+        '--name',
+        readerName,
+        '--label',
+        `rivet.provenance.operation=${token}`,
+        '--network',
+        mode === 'inspect' ? 'none' : network,
+        '--mount',
+        `type=bind,source=${directory},target=/fixture,readonly`,
+        '--mount',
+        `type=bind,source=${root},target=/app/dist,readonly`,
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_ENDPOINT=http://release-gate-minio:9000',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_BUCKET=rivet-release-gate',
+        '-e',
+        'RIVET_WEB_ASSETS_INSTALLATION=provenance-fixture',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_REGION=us-east-1',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_FORCE_PATH_STYLE=true',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID=rivet-history',
+        '-e',
+        'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY=local-verification-only',
+        '--entrypoint',
+        'node',
+        readerImage,
+        '/fixture/web-fixture.mjs',
+        mode,
+        ...args,
+      ),
+    );
+  const oldWeb = runWeb('publish', oldRoot);
+  const oldAssets = runWeb('inspect', oldRoot);
+  let webAssets = oldAssets;
   const readerFile = path.join(directory, 'reader.cjs');
   await build({
     stdin: {
@@ -338,6 +436,7 @@ try {
       protocol: 1,
       operationId: record.operation.operationId,
       namespaceUid: record.namespaceUid,
+      webAssets,
     };
   };
   const record = (await state.read()).record;
@@ -345,6 +444,30 @@ try {
   const before = await readState();
   console.log(JSON.stringify({ stage: 'before-first-capture', retiredObjects: retired.length, liveReferences: 0 }));
   assertStagingDataProvenance(before, record, before);
+  assert.deepEqual(await captureStagingDataProvenance(state, directory, 'baseline', readState), {
+    outcome: 'captured',
+    phase: 'baseline',
+  });
+  const oldFileKey = assetPrefix + oldWeb.files.find((file: { name: string }) => file.name === 'app.js').sha256 + '.gz';
+  const oldBytes = await (
+    await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: oldFileKey }))
+  ).Body!.transformToByteArray();
+  runWeb('publish', newRoot);
+  webAssets = runWeb('inspect', newRoot);
+  assert.ok(
+    oldAssets.some((old: { key: string }) => !webAssets.some((current: { key: string }) => current.key === old.key)),
+  );
+  const unrelatedKey = assetPrefix + 'f'.repeat(64) + '.gz';
+  await s3.send(new PutObjectCommand({ Bucket: 'rivet-release-gate', Key: unrelatedKey, Body: 'unowned fixture' }));
+  try {
+    const foreignAsset = await readState();
+    await assert.rejects(
+      async () => assertStagingDataProvenance(foreignAsset, (await state.read()).record, before),
+      /Unreferenced staging object/,
+    );
+  } finally {
+    await s3.send(new DeleteObjectCommand({ Bucket: 'rivet-release-gate', Key: unrelatedKey }));
+  }
   const recordingKey = (
     await pool.query('SELECT recording_blob_key FROM workflow_recordings WHERE recording_id=$1', [handle.id])
   ).rows[0].recording_blob_key;
@@ -354,7 +477,7 @@ try {
   assert.ok(originalBytes.length);
   let cleanupBackend = backend;
   const cleanupGate = {
-    config: { baseUrl: 'https://synthetic.invalid' },
+    config: { baseUrl: 'https://synthetic.invalid', artifactsDir: directory },
     readStagingDataProvenance: readState,
     requestWorkflow: async (_base: string, route: string, options?: { body: string }) => {
       if (route === '/api/workflows/tree') return cleanupBackend.getTree();
@@ -376,6 +499,12 @@ try {
   await removeOwnedFixtureFolder(state, cleanupGate, record);
   const history = checkedRetainedDataHistory((await state.read()).record);
   for (const row of retired) assert.ok(history.objects.includes('workflows/' + row.object_key));
+  for (const asset of [...oldAssets, ...webAssets]) assert.ok(history.objects.includes(asset.key));
+  const oldBytesAfter = await (
+    await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: oldFileKey }))
+  ).Body!.transformToByteArray();
+  assert.deepEqual(oldBytesAfter, oldBytes);
+  assert.equal(runWeb('read', newRoot, oldWeb.id).text, "export const version = 'old';");
   const deletionStore = new S3ManagedWorkflowBlobStore(config);
   const deletionWorker = createManagedWorkflowMaintenance({
     pool,

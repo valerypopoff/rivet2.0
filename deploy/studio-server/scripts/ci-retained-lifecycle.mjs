@@ -35,6 +35,7 @@ import { restoreHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 import { CI_RETAINED_FIXTURE, assertCiRetainedRuntime } from './lib/ci-retained-validation.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
 import { finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
+import { captureStagingDataProvenance, stagingDataProvenanceOrigin } from './lib/staging-data-provenance.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const chart = path.join(root, 'deploy/studio-server/helm');
@@ -453,8 +454,10 @@ export async function installCiRetainedBaseline(gate, manifest, predecessorChart
   const seed = await createCiRetainedRegistry(gate, manifest, manifest, 'seed');
   await gate.createNamespace();
   await seed.application.namespaceCreated(gate.namespaceUid);
+  const { object } = await seed.read();
   await seed.change((r) => {
     r.namespaceUid = gate.namespaceUid;
+    r.dataProvenanceOrigin = stagingDataProvenanceOrigin(object, r);
   });
   await gate.createRegistrySecret();
   phase('start-owned-stores');
@@ -500,6 +503,10 @@ export function createCiRetainedUpgrade(gate, previous, candidate, { phase = () 
       probes.clientsMayHaveStarted = true;
       phase('exercise-persisted-workflows');
       const persisted = await gate.exercisePersistence(base);
+      phase('capture-predecessor-data');
+      await captureStagingDataProvenance(state, gate.config.artifactsDir, 'baseline', gate.readStagingDataProvenance, {
+        required: true,
+      });
       const template = await gate.requestWorkflow(base, '/api/workflows/projects/download', {
         method: 'POST',
         body: JSON.stringify({ relativePath: persisted.relativePath, version: 'live' }),

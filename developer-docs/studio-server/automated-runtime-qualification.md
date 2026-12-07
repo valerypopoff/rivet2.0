@@ -74,10 +74,27 @@ after a committed lost reply observes the same seal without another write.
 Legacy sealed history remains readable and is refreshed before a new cleanup.
 Backend metadata cannot overwrite
 the operation/namespace identity checked locally by the collector.
+
+The compact mixed-version lifecycle records the fresh seed installation's
+origin and requires an acknowledged predecessor inventory before replacing
+the frontend or starting browser/held traffic. A capture failure retains its
+original diagnostic and stops that proof. Normal provider diagnostic capture
+keeps its optional behavior. Shared fixture cleanup reads only the fixed,
+bounded baseline file whose hash, operation and namespace match the journal;
+an orphaned file grants no authority. Old and current frontend catalogs admit
+only their exact compressed size/ETag pairs before the validated keys are
+sealed for reuse. Unknown neighbouring keys and altered known assets fail.
+Stored-object failures expose the key hash, safe family and reference/catalog
+match flags, without disclosing the object path or contents.
+
 The real PostgreSQL/MinIO regression is
 `yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed`.
 It is registered in the existing managed lane and exercises original data,
-normal unpublish/delete, three owners and an unowned-row rejection. Its
+normal unpublish/delete, three owners and an unowned-row rejection. It also
+publishes two frontend builds with the production publisher, verifies their
+serialized catalogs, preserves the original bytes through cleanup and reads
+an old file using the new frontend's asset reader. The publisher and inspector
+use the same pinned Linux runtime; host gzip output is not substituted. Its
 disposable services and reader are isolated from local development services.
 
 On December 7, recovery diagnostic

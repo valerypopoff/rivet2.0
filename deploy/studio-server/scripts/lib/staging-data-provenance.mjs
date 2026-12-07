@@ -13,6 +13,7 @@ import {
 import {
   assertOwnedStagingOutbox,
   liveStagingProjectScopes,
+  stagingArtifactIdentity,
   stagingOwnershipDiagnostic,
 } from './staging-object-ownership.mjs';
 
@@ -344,6 +345,7 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
   // belong to the fresh installation (or its independently verified idle predecessor).
   const exports = creations.filter((c) => c.kind === 'export').map((c) => c.receipt.id);
   const assets = new Map((snapshot.webAssets ?? []).map((o) => [o.key, o]));
+  const baselineAssets = new Map((acknowledgedBaseline ? baseline.webAssets ?? [] : []).map((o) => [o.key, o]));
   for (const object of snapshot.objects) {
     assert.ok(
       typeof object.key === 'string' &&
@@ -352,12 +354,36 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
         Number.isSafeInteger(object.size) &&
         object.size >= 0,
     );
-    assert.ok(
-      objects.has(object.key) ||
-        (assets.get(object.key)?.etag === object.etag && assets.get(object.key)?.size === object.size) ||
-        exports.some((id) => object.key.includes('/ha-exports/') && object.key.split('/').includes(id)),
-      'Unreferenced staging object requires inspection',
-    );
+    const currentAsset = assets.get(object.key),
+      baselineAsset = baselineAssets.get(object.key);
+    // A known asset must retain an exact published representation. A baseline
+    // key alone must not mask a changed body. Shared content may have either
+    // old or new gzip bytes when the publishers use different runtimes.
+    const matchesAsset = (asset) => asset?.etag === object.etag && asset?.size === object.size;
+    const admitted =
+      currentAsset || baselineAsset
+        ? matchesAsset(currentAsset) || matchesAsset(baselineAsset)
+        : objects.has(object.key) ||
+          exports.some((id) => object.key.includes('/ha-exports/') && object.key.split('/').includes(id));
+    if (!admitted) {
+      const error = new assert.AssertionError({ message: 'Unreferenced staging object requires inspection' });
+      error.stagingOwnership = {
+        protocol: 1,
+        code: 'unreferenced-stored-object',
+        keyHash: createHash('sha256').update(object.key).digest('hex'),
+        family: object.key.startsWith((snapshot.storagePrefix ?? 'workflows/') + 'web-assets/')
+          ? 'web-assets'
+          : stagingArtifactIdentity(object.key, snapshot.storagePrefix ?? 'workflows/')?.collection ?? 'other',
+        objectCount: snapshot.objects.length,
+        acknowledgedBaseline: Boolean(acknowledgedBaseline),
+        baselineReference: Boolean(acknowledgedBaseline && baseline.objects.some((entry) => entry.key === object.key)),
+        liveReference: references.has(object.key),
+        historicalReference: historyObjects.has(object.key),
+        currentAsset: Boolean(currentAsset),
+        baselineAsset: Boolean(baselineAsset),
+      };
+      throw error;
+    }
     retainedObjects.add(object.key);
   }
   for (const key of historyObjects) if (presentObjects.has(key)) retainedObjects.add(key);
@@ -579,9 +605,61 @@ export async function readStagingDataProvenance(state) {
 
 export const provenanceBytesHash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+// Only a journal acknowledgement can make a private inventory authoritative.
+// The fixed filename, byte bound and original operation/namespace binding also
+// apply when cleanup consumes it, not only when diagnostics first write it.
+async function readAcknowledgedStagingBaseline(record, directory) {
+  const ref = record.dataProvenance?.baseline;
+  if (ref === undefined) return null;
+  assert.equal(ref.file, 'staging-data-baseline.json', 'Unexpected baseline file');
+  assert.match(ref.sha256 ?? '', /^[a-f0-9]{64}$/, 'Invalid baseline acknowledgement');
+  assert.ok(typeof directory === 'string' && directory, 'Baseline directory is required');
+  const file = path.join(directory, ref.file);
+  assert.ok((await fs.lstat(file)).isFile(), 'Baseline must be a regular file');
+  const handle = await fs.open(file, 'r');
+  let baseline;
+  try {
+    const stat = await handle.stat();
+    assert.ok(stat.isFile() && stat.size > 0 && stat.size <= 2 * 1024 * 1024, 'Baseline byte bound exceeded');
+    const bytes = Buffer.alloc(stat.size + 1);
+    let bytesRead = 0;
+    while (bytesRead < bytes.length) {
+      const part = await handle.read(bytes, bytesRead, bytes.length - bytesRead, bytesRead);
+      if (!part.bytesRead) break;
+      bytesRead += part.bytesRead;
+    }
+    assert.equal(bytesRead, stat.size, 'Baseline changed during read');
+    baseline = JSON.parse(bytes.subarray(0, bytesRead).toString('utf8'));
+  } finally {
+    await handle.close();
+  }
+  assert.equal(provenanceBytesHash(baseline), ref.sha256, 'Baseline acknowledgement changed');
+  assert.equal(baseline.protocol, 1);
+  assert.equal(baseline.operationId, record.operation.operationId, 'Baseline operation changed');
+  assert.equal(baseline.namespaceUid, record.namespaceUid, 'Baseline namespace changed');
+  return baseline;
+}
+
+export function stagingDataProvenanceOrigin(object, record) {
+  const origin =
+    record.dataProvenanceOrigin ??
+    (record.retainedApplication?.bootstrap
+      ? {
+          namespaceUid: record.namespaceUid,
+          registryUid: object.metadata.uid,
+          operationId: record.operation.operationId,
+        }
+      : null);
+  assert.ok(
+    origin && origin.namespaceUid === record.namespaceUid && origin.registryUid && origin.operationId,
+    'Legacy installation has no complete origin',
+  );
+  return origin;
+}
+
 /** Preserve only the ownership information that normal unpublication removes.
  * A failed/uncertain journal write leaves the existing mutation fence intact. */
-export async function preserveRetainedDataHistory(state, readData = readStagingDataProvenance) {
+export async function preserveRetainedDataHistory(state, readData = readStagingDataProvenance, directory) {
   await state.application.owned();
   const { record } = await state.read();
   assert.ok(record.closed && record.acceptedWorkSettled, 'History requires settled accepted work');
@@ -590,14 +668,20 @@ export async function preserveRetainedDataHistory(state, readData = readStagingD
   // records were captured. Legacy sealed histories remain readable, but need
   // the same fresh capture before this operation removes its live references.
   if (existing?.capturedByOperationId === record.operation.operationId) return existing;
+  const baseline = await readAcknowledgedStagingBaseline(record, directory);
   const snapshot = await readData(state);
-  const proof = assertStagingDataProvenance(snapshot, record, snapshot);
+  const proof = assertStagingDataProvenance(snapshot, record, baseline ?? snapshot);
   const history = retainedDataHistoryFromProof(proof, record);
   await state.change((current) => {
     assert.equal(current.namespaceUid, record.namespaceUid);
     assert.deepEqual(current.retainedApplication, record.retainedApplication);
     assert.equal(current.retainedDataHistorySeal, record.retainedDataHistorySeal, 'History changed during capture');
     assert.deepEqual(current.retainedDataHistory, record.retainedDataHistory, 'History changed during capture');
+    assert.deepEqual(
+      current.dataProvenance?.baseline,
+      record.dataProvenance?.baseline,
+      'Baseline changed during capture',
+    );
     current.retainedDataHistory = history;
     current.retainedDataHistorySeal = qualificationHash(history);
   });
@@ -621,28 +705,25 @@ export async function preserveStagingProvenance(exported, record, directory) {
   }
 }
 
-// Diagnostic collection cannot turn a good rollout into a failure. Missing or
-// bounded-out provenance disables automatic maintenance, never relaxes it.
-export async function captureStagingDataProvenance(state, directory, phase, readData = readStagingDataProvenance) {
+// Normal provider collection is optional. The compact CI proof requires its
+// predecessor capture and preserves the original failure before starting traffic.
+export async function captureStagingDataProvenance(
+  state,
+  directory,
+  phase,
+  readData = readStagingDataProvenance,
+  { required = false } = {},
+) {
   assert.ok(['baseline', 'settled'].includes(phase));
   try {
     const { object, record } = await state.read();
-    const origin =
-      record.dataProvenanceOrigin ??
-      (record.retainedApplication?.bootstrap
-        ? {
-            namespaceUid: record.namespaceUid,
-            registryUid: object.metadata.uid,
-            operationId: record.operation.operationId,
-          }
-        : null);
-    assert.ok(origin && origin.namespaceUid === record.namespaceUid, 'Legacy installation has no complete origin');
+    const origin = stagingDataProvenanceOrigin(object, record);
     const snapshot = await readData(state);
     const file = `staging-data-${phase}.json`;
     if (phase === 'settled') {
-      const bytes = JSON.parse(await fs.readFile(path.join(directory, 'staging-data-baseline.json'), 'utf8'));
-      assert.equal(provenanceBytesHash(bytes), record.dataProvenance?.baseline?.sha256);
-      assertStagingDataProvenance(snapshot, record, bytes);
+      const baseline = await readAcknowledgedStagingBaseline(record, directory);
+      assert.ok(baseline, 'Missing baseline acknowledgement');
+      assertStagingDataProvenance(snapshot, record, baseline);
     } else {
       // The baseline is admitted only for this private installation's fresh
       // origin or a successfully cleaned predecessor carrying that origin.
@@ -660,6 +741,7 @@ export async function captureStagingDataProvenance(state, directory, phase, read
     // A missing receipt already means unavailable. Do not send another write
     // after a failed/uncertain diagnostic write or fail the rollout merely to
     // record that its optional recovery metadata could not be collected.
+    if (required) throw error;
     const ownership = stagingOwnershipDiagnostic(error);
     return { outcome: 'unavailable', phase, ...(ownership ? { ownership } : {}) };
   }

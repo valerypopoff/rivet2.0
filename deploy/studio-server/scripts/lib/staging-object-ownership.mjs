@@ -74,7 +74,29 @@ export function liveStagingProjectScopes(snapshot, record) {
 
 export function stagingOwnershipDiagnostic(error) {
   const d = error?.stagingOwnership;
-  if (d?.protocol !== 1 || d.code !== 'unowned-deletion-object') return undefined;
+  if (d?.protocol !== 1) return undefined;
+  if (d.code === 'unreferenced-stored-object')
+    return {
+      protocol: 1,
+      code: d.code,
+      keyHash: /^[a-f0-9]{64}$/.test(d.keyHash ?? '') ? d.keyHash : null,
+      family: ['web-assets', 'revisions', 'recordings', 'recording-project-snapshots'].includes(d.family)
+        ? d.family
+        : 'other',
+      objectCount:
+        Number.isSafeInteger(d.objectCount) && d.objectCount >= 0 && d.objectCount <= 20000 ? d.objectCount : null,
+      ...Object.fromEntries(
+        [
+          'acknowledgedBaseline',
+          'baselineReference',
+          'liveReference',
+          'historicalReference',
+          'currentAsset',
+          'baselineAsset',
+        ].map((key) => [key, d[key] === true]),
+      ),
+    };
+  if (d.code !== 'unowned-deletion-object') return undefined;
   return {
     protocol: 1,
     code: d.code,

@@ -15,10 +15,12 @@ The isolated prototype, reusable command and local lifecycle/contract gates
 have passed. See the [implementation result](#implementation-result-december-7)
 and [operator instructions](clean-local-source-checks.md). Develop Build passed,
 but its browser verification exposed the [connection-map observation gap](#develop-follow-up-connection-map-browser-observation-december-7).
-That bounded correction and the requested optional local Playwright gate passed
-their local checks at `7eb03d36f`. Develop Build `47725587618/1` passed, but
-verification `47725587652/1` exposed the separate [auto-dismissed toast race](#develop-follow-up-auto-dismissed-recording-toast-december-7).
-Main and hosted operations remain held. Focused diagnostic
+The local Playwright gate and both browser-observation repairs passed at
+`e40667889`; develop Build `47729602490/1` and verification `47729602502/1`
+passed all 17 and 23 jobs. The identical-tree main merge `06ada83c7` reached
+the [retained web-asset ownership gap](#main-follow-up-retained-web-assets-december-7)
+in qualification `47731615541/1`. No new qualification, hosted operation or
+production deployment may advance past that failed gate. Focused diagnostic
 `47716666940/1` already passed with verified settlement and cleanup; that
 evidence is preserved and will not be repeated merely for this local tooling.
 
@@ -341,6 +343,104 @@ each (18 cases, 1m41s, two workers, no skips/retries). Evidence is under
 `.data/ci-release-7012743bd/toast-red*` and `toast-green*`. The exact-commit clean
 source/native and Linux-browser run is the next gate; no new CI run has started.
 
+### Main follow-up: retained web assets, December 7
+
+The toast repair subsequently passed the exact-commit clean source/native and
+122-case Linux browser gate at `e40667889`, including independent cleanup.
+Develop's 17 Build jobs and 23 verification jobs then passed. Main merge
+`06ada83c7` has the identical source tree, and its installed-predecessor check
+selected the actual production manifest `551c7693…`, not the differing published
+head. Main Build passed all 17 jobs.
+
+Authoritative Build Images `47731615541/1` failed one independent upgrade job;
+its HA aggregate also failed, with 34 successful jobs and five skipped optional
+jobs. Image builds, scans, smoke, ordinary verification, scheduling, lease loss
+and lost acknowledgement passed. The compact actor passed guarded upgrade,
+caller handoff and browser verification, then rejected an unreferenced stored
+object during `settle-fixtures-and-return-to-idle`. Accepted work was settled;
+the actor, browser and all four owned Kind containers were removed. Idle, reuse,
+interrupted recovery and complete release qualification were not established.
+Artifact `16021984972` is verified against SHA-256
+`991a5faf2a44bee79be7fcd01fa3073b24dbf053f8b0c6be3fb1e5eb499819cb`.
+
+The object identity was omitted from that diagnostic. A focused local
+counterexample demonstrates that history capture discards an acknowledged
+baseline by passing the current snapshot as its own baseline. The direct CI
+lifecycle also never captures the old frontend's baseline before replacement.
+Actual immutable predecessor/candidate image catalogs contain 75 objects each,
+including 14 objects unique to the predecessor. The production publisher keeps
+these old assets for loaded clients; the current-web-only ownership check rejects
+them. Both read-only image-probe containers were cleaned. Evidence is under
+`.data/ci-release-e40667889/`, including `web-asset-catalog-comparison.json` and
+`reproduce-web-asset-history.mjs`. The precise rejected CI key was not retained;
+do not claim these diagnostics excluded every other unreferenced-object cause.
+
+Complete this bounded repair before another qualification:
+
+1. Add failing regressions for an acknowledged old asset baseline followed by a
+   new frontend, including the exact shared cleanup entry point. Add real
+   PostgreSQL/MinIO coverage using the production asset publisher; keep the
+   current retained-row, deletion-outbox and three-owner checks.
+2. Read only the journal-acknowledged baseline file when preserving history.
+   Validate its filename, hash, operation and namespace; preserve the failed-CAS
+   fence. Carry exact old/current asset identities through cleanup and reuse.
+   Reject absent, changed, foreign or unacknowledged evidence; never admit an
+   arbitrary object merely because it has a web-assets prefix.
+3. Capture the required old baseline in the compact CI lifecycle before the
+   upgrade and before accepted traffic. Reuse the existing capture mechanism
+   and private artifact directory. Establish the new seed installation's
+   namespace/registry/operation origin before handing it to the next owner;
+   do not invent an origin for a legacy installation. Require capture to
+   succeed before browser or held traffic starts. Review the normal provider, focused prime,
+   maintenance and successor paths for the same assumption; do not expand a
+   candidate-only recovery diagnostic into a substitute for old/new acceptance.
+4. Preserve bounded, redacted ownership diagnostics for rejected stored objects:
+   key hash, object family and which verified reference/catalog matched. Keep
+   original failure, accepted-work settlement and physical cleanup separate.
+5. Pass the focused red/green, real-store, source/native and relevant packaged
+   checks locally. Use the existing managed-provenance CI job for the focused
+   regression after develop delivery. Only after develop passes, deliver through
+   main and run one authoritative qualification. No larger deadlines, blind
+   retry, staging reset or release selection from the failed build is allowed.
+
+The bounded implementation now reads the acknowledged baseline in shared
+cleanup, checks exact old/current asset representations, records the seed's
+origin and requires pre-upgrade capture in the compact lifecycle. Required
+capture propagates its original error; ordinary optional provider diagnostics
+retain their previous behavior. No application retention policy, history
+format, outer deadline or reset authority changed.
+
+The local counterexample failed at the original unreferenced-object check
+before the repair and passes after it. Negative cases cover missing,
+oversized, tampered, foreign and unacknowledged inventories, changed known
+assets, unrelated neighbours and a changed journal acknowledgement. The
+actual seed/next-owner lifecycle test covers both successful capture and
+missing-origin rejection before starting browser or held traffic.
+
+The real PostgreSQL/MinIO regression passed with the production asset
+publisher, serialized inspector, shared fixture removal and three owners.
+Old bytes survived cleanup and the new frontend's reader served the old file;
+an unrelated object was rejected. The first fixture launch emitted duplicate
+JSON; the next exposed different Windows/Linux compressed bytes. These were
+local fixture failures, preserved under `.data/ci-release-e40667889/`, and
+resolved by running publisher and inspector in the same pinned Linux runtime.
+The passing log is `asset-provenance-managed-03.log`. Independent inspection
+found no remaining fixture containers or networks (`asset-fixture-cleanup.json`).
+
+Adjacent paths were checked: the normal provider already captures its
+baseline and now passes its private directory to the same cleanup reader;
+successors inherit the existing sealed history/origin and still capture their
+own additions; candidate-only recovery prime needs no old/new catalog; reset
+inspection keeps its exact settled-snapshot checks. Final source/native gates
+and develop/main delivery remain required. Main `47731615541/1` is still failed
+and no hosted action has started.
+
+The working-source rollout suite passed 1,254 tests with eight explicit
+platform/opt-in skips, plus all ten ordinary-observation and three shutdown
+checks. Repository style/policy checks and the API type check passed. The next
+gate is the fresh committed-source Linux source/native run; these local
+results do not qualify the failed main build or complete phase 4.
+
 ### Coverage: what belongs where
 
 | Check family                                                                                | Local role                                                                     | Scope and retained CI responsibility                                                                                                                                                      |
@@ -606,14 +706,14 @@ the subsequent recovery phase; neither run qualifies a release.
 
 ## Current implementation status
 
-| Phase                                         | Current status              | Evidence or remaining gate                                                                                                                                                              |
-| --------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Bounded scheduler repair and regressions   | Complete                    | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                           |
-| 2. Shared-fixture consumer review             | Complete                    | Existing consumers reviewed; no production placement change required.                                                                                                                   |
-| 3. Focused scheduler proof                    | Complete                    | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                          |
-| 4. Develop/main delivery and authoritative CI | Toast observation follow-up | Build `47725587618/1` passed. Verification `47725587652/1` exposed the separate auto-dismissed toast race; correct and validate it locally before another push. Main remains unchanged. |
-| 5. Hosted staging disposition/recovery        | Pending                     | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                            |
-| 6. Hosted qualification and production        | Pending                     | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                |
+| Phase                                         | Current status            | Evidence or remaining gate                                                                                                                                                                      |
+| --------------------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Bounded scheduler repair and regressions   | Complete                  | Owner/UID restrictions, command deadlines and 22 regressions.                                                                                                                                   |
+| 2. Shared-fixture consumer review             | Complete                  | Existing consumers reviewed; no production placement change required.                                                                                                                           |
+| 3. Focused scheduler proof                    | Complete                  | `47687890621/1`; independent artifact, full negative windows and both cleanup layers verified.                                                                                                  |
+| 4. Develop/main delivery and authoritative CI | Retained web-asset repair | Develop passed at `e40667889`; main `47731615541/1` failed the storage-ownership cleanup boundary. Complete the bounded asset/baseline repair and its local gates before another qualification. |
+| 5. Hosted staging disposition/recovery        | Pending                   | Last inspected as quarantined; refresh that observation at the recovery gate. No reset has been performed or newly approved.                                                                    |
+| 6. Hosted qualification and production        | Pending                   | Require phase 4, reusable staging, the approved qualification window and protected production preflight.                                                                                        |
 
 Develop `d16f98659` passed its complete required workflows. Main merge
 `f7c473755a291ff1ef871f80f8c658c4e23b5d3d` then failed authoritative
