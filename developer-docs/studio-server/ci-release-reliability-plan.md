@@ -6,13 +6,20 @@ historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
 The active next work is the [writer-settlement delivery queue](ci-scheduler-isolation-plan.md#writer-settlement-refactor--implementation-and-remaining-gates)
-inside phase 4 of the existing six-phase plan. Develop and main are at
+inside phase 4 of the existing six-phase plan. Main is at
 `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`. Its local and develop gates,
 main's general Build, all seven browser shards and the HA host-dependency
 preparation passed. Main Build Images `47811980436/1` failed in the compact
 recovery's pre-drain data comparison; promotion was blocked. Its diagnostic
 preserved the assertion and zero DELETE attempts, but not the specific data
 delta. Background maintenance is a plausible cause, not an identified writer.
+
+The subsequent develop delivery `1d597390f` passed general Build but failed
+Verify Studio Server `47837384608/1`: backend drainage closed the evidence
+owner before accepted deferred recording work completed. The existing test
+reproduced it locally. The governing queue now requires restoring that join
+ordering and adding the omitted complete lifecycle unit files to the required
+local Linux profile before another delivery. Main has not advanced.
 
 The bounded writer-settlement refactor is implemented locally at `67fc0b5d6`,
 including the subsequently identified event-completion, cancellation and frozen

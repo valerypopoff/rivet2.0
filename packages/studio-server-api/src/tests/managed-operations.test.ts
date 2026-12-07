@@ -53,6 +53,60 @@ test('backend drains accepted recording work before closing its evidence owner',
   assert.deepEqual(getManagedPostgresPoolMetrics(), before);
 });
 
+for (const action of ['drain', 'dispose'] as const) {
+  test(`backend ${action} keeps evidence alive until held accepted work finishes`, async (t) => {
+    let release!: () => void;
+    let entered!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let evidenceClosed = false;
+    let storageClosed = false;
+    let completed = false;
+    const backend = new ManagedWorkflowBackend(
+      config,
+      {
+        dispose() {
+          storageClosed = true;
+        },
+      } as ManagedWorkflowBlobStore,
+      { migrationMode: 'verify' },
+    );
+    const disposeEvidence = backend.evidence.dispose.bind(backend.evidence);
+    t.mock.method(backend.evidence, 'dispose', async () => {
+      evidenceClosed = true;
+      await disposeEvidence();
+    });
+    const accepted = deferEvidenceWork(async () => {
+      entered();
+      await held;
+      assert.equal(evidenceClosed, false, 'Accepted work must retain its evidence owner');
+      backend.evidence.track({ id: `held-${action}`, token: 'accepted-token' });
+    });
+    t.after(async () => {
+      release();
+      await accepted.catch(() => undefined);
+      await backend.dispose();
+      await disposeEvidence();
+    });
+    await started;
+    const closing = backend[action]().then(() => {
+      completed = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(completed, false, 'The writer barrier must wait for accepted work');
+    assert.equal(evidenceClosed, false);
+    assert.equal(storageClosed, false);
+    release();
+    await Promise.all([accepted, closing]);
+    assert.equal(evidenceClosed, true);
+    assert.equal(storageClosed, action === 'dispose');
+  });
+}
+
 test('context shutdown settles every object client and retains all cleanup failures', async (t) => {
   const previous = process.env.RIVET_MANAGED_MAINTENANCE_ENABLED;
   process.env.RIVET_MANAGED_MAINTENANCE_ENABLED = 'true';

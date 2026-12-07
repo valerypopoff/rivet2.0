@@ -46,6 +46,13 @@ status, then observes a due deletion for a full maintenance interval to prove
 that background work stays stopped. The process must exit cleanly on Linux.
 This has a required result of its own and runs in API shard 1/4 in GitHub too;
 mock retirement callbacks or a backend-only test cannot replace it.
+Before the process fixtures, the same Linux runner now requires complete unit
+files for managed operations, storage services, maintenance, process retirement,
+workflow events and cancellation coordination. Its `storage-lifecycle` stage
+rejects missing, failed or skipped coverage and records the selected files.
+This includes the existing accepted-recording/evidence-owner ordering test that
+caught develop `47837384608/1`, plus held-work cases for drain and disposal.
+The process-only test had not covered that direct backend shutdown entry point.
 The process fixture binds bootstrap cache and restore roots beneath its own
 temporary directory, matching the non-root Linux runtime's writable boundary.
 The shared process-result admission requires the writer stage in order; a

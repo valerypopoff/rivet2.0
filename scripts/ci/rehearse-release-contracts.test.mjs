@@ -13,6 +13,8 @@ import {
   assertProcessStages,
   assertWriterProcessReport,
   assertWorkerTests,
+  assertStorageLifecycleTests,
+  storageLifecycleTestFiles,
   assertPrePushResult,
   cleanupTransitionFixtures,
   transitionOwnerLabel,
@@ -62,25 +64,62 @@ const processResult = () => ({
     'install',
     'build',
     'worker-scheduling',
+    'storage-lifecycle',
     'fixture-admission',
     'endpoint-process',
     'storage-writer-process',
     'integrity',
   ].map((name) => ({ name, status: 'passed' })),
   workerTests: { passed: 2, skipped: 0 },
+  storageLifecycleTests: { passed: 4, skipped: 0, files: [...storageLifecycleTestFiles] },
   pilot,
   writerSettlement,
 });
 
-test('process stage admission includes the writer test and rejects incomplete or reordered execution', () => {
+test('process stage admission requires both lifecycle and writer tests without missing or reordered execution', () => {
   assert.doesNotThrow(() => assertProcessStages(processResult()));
-  for (const change of ['missing', 'failed', 'reordered']) {
-    const result = processResult();
-    const index = result.phases.findIndex((phase) => phase.name === 'storage-writer-process');
-    if (change === 'missing') result.phases.splice(index, 1);
-    if (change === 'failed') result.phases[index].status = 'failed';
-    if (change === 'reordered') result.phases.reverse();
-    assert.throws(() => assertProcessStages(result));
+  for (const stage of ['storage-lifecycle', 'storage-writer-process'])
+    for (const change of ['missing', 'failed', 'reordered']) {
+      const result = processResult();
+      const index = result.phases.findIndex((phase) => phase.name === stage);
+      if (change === 'missing') result.phases.splice(index, 1);
+      if (change === 'failed') result.phases[index].status = 'failed';
+      if (change === 'reordered') result.phases.reverse();
+      assert.throws(() => assertProcessStages(result));
+    }
+  for (const value of [
+    undefined,
+    { passed: 0, skipped: 0 },
+    { passed: 4, skipped: 1 },
+    { passed: 4, skipped: 0, files: [] },
+  ]) {
+    assert.throws(() => assertProcessStages({ ...processResult(), storageLifecycleTests: value }));
+  }
+});
+
+test('local lifecycle coverage requires the failing shutdown boundary and complete executed tests', () => {
+  const tap = [
+    'backend drains accepted recording work before closing its evidence owner',
+    'backend drain keeps evidence alive until held accepted work finishes',
+    'backend dispose keeps evidence alive until held accepted work finishes',
+    'a failed recording drain retains the owner and its stores',
+    '# tests 4',
+    '# pass 4',
+    '# fail 0',
+    '# cancelled 0',
+    '# skipped 0',
+    '# todo 0',
+    '',
+  ].join('\n');
+  assert.equal(assertStorageLifecycleTests(tap).passed, 4);
+  assert.ok(storageLifecycleTestFiles.includes('src/tests/managed-operations.test.ts'));
+  for (const invalid of [
+    tap.replace('# pass 4', '# pass 3'),
+    tap.replace('# skipped 0', '# skipped 1'),
+    tap.replace('backend drain keeps evidence alive until held accepted work finishes', 'another test'),
+    '',
+  ]) {
+    assert.throws(() => assertStorageLifecycleTests(invalid));
   }
 });
 

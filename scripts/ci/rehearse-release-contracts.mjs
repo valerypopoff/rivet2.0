@@ -14,6 +14,14 @@ import {
 } from './rehearse-source-contracts.mjs';
 
 export const transitionOwnerLabel = 'com.rivet.local-transition.run';
+export const storageLifecycleTestFiles = Object.freeze([
+  'src/tests/managed-operations.test.ts',
+  'src/tests/workflow-storage-services.test.ts',
+  'src/tests/managed-maintenance.test.ts',
+  'src/tests/process-retirement.test.ts',
+  'src/tests/workflow-events.test.ts',
+  'src/tests/web-app-action-coordinator.test.ts',
+]);
 export const transitionLimits = Object.freeze({
   total: 20 * 60_000,
   checkout: 300_000,
@@ -149,14 +157,31 @@ export function assertPrePushResult(state) {
   }
 }
 
-export function assertWorkerTests(log) {
+function assertCompleteTests(log, label) {
   const count = (name) => Number(String(log).match(new RegExp(`^# ${name} (\\d+)\\s*$`, 'm'))?.[1]);
-  assert.ok(count('tests') > 0 && count('pass') === count('tests'), 'Worker tests did not all pass');
+  assert.ok(count('tests') > 0 && count('pass') === count('tests'), `${label} did not all pass`);
   for (const name of ['fail', 'cancelled', 'skipped', 'todo'])
-    assert.equal(count(name), 0, `Worker tests reported ${name}`);
+    assert.equal(count(name), 0, `${label} reported ${name}`);
+  return { passed: count('pass'), skipped: 0 };
+}
+
+export function assertWorkerTests(log) {
+  const result = assertCompleteTests(log, 'Worker tests');
   assert.match(log, /replacement retry keeps its wake-up/);
   assert.match(log, /due replacement blocked by startup capacity/);
-  return { passed: count('pass'), skipped: 0 };
+  return result;
+}
+
+export function assertStorageLifecycleTests(log) {
+  const result = assertCompleteTests(log, 'Storage lifecycle tests');
+  for (const witness of [
+    'backend drains accepted recording work before closing its evidence owner',
+    'backend drain keeps evidence alive until held accepted work finishes',
+    'backend dispose keeps evidence alive until held accepted work finishes',
+    'a failed recording drain retains the owner and its stores',
+  ])
+    assert.ok(log.includes(witness), `Missing storage lifecycle test: ${witness}`);
+  return { ...result, files: [...storageLifecycleTestFiles] };
 }
 
 export function assertWriterProcessReport(report) {
@@ -182,6 +207,7 @@ export function assertProcessStages(result) {
       'install',
       'build',
       'worker-scheduling',
+      'storage-lifecycle',
       'fixture-admission',
       'endpoint-process',
       'storage-writer-process',
@@ -189,6 +215,9 @@ export function assertProcessStages(result) {
     ].map((name) => [name, 'passed']),
   );
   assertProcessReport(result.pilot);
+  assert.ok(result.storageLifecycleTests?.passed > 0, 'Storage lifecycle tests are missing');
+  assert.equal(result.storageLifecycleTests.skipped, 0);
+  assert.deepEqual(result.storageLifecycleTests.files, storageLifecycleTestFiles);
   assertWriterProcessReport(result.writerSettlement);
 }
 
@@ -517,6 +546,26 @@ export async function runProcessInside() {
                 ],
                 time,
                 'worker-tests.tap',
+              ),
+            );
+          },
+        },
+        {
+          name: 'storage-lifecycle',
+          cap: transitionLimits.tests,
+          run: async (time) => {
+            state.storageLifecycleTests = assertStorageLifecycleTests(
+              await yarn(
+                [
+                  'workspace',
+                  '@valerypopoff/rivet-studio-server-api',
+                  'run',
+                  'test:files',
+                  '--test-reporter=tap',
+                  ...storageLifecycleTestFiles,
+                ],
+                time,
+                'storage-lifecycle-tests.tap',
               ),
             );
           },

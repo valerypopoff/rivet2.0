@@ -9,13 +9,32 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Last published baseline — rechecked December 7, source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
+**Last main qualification — rechecked December 7, source `d145a5af6a7bb5cd64a40e4302d2944f7454c3c6`:**
 the editor scheduling and HA host-dependency repairs passed the final clean
 local gates, both develop workflows, all seven main browser shards and the
 main HA dependency preparation. Main [Build `47811980444/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47811980444)
 passed. Main [Build Images `47811980436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47811980436)
 failed: 35 jobs passed, two failed (one primary failure and its aggregate),
-and five were skipped. Promotion was blocked. Both branches contain `d145a5af6`.
+and five were skipped. Promotion was blocked. Main remains at `d145a5af6`.
+
+**Current delivery follow-up:** develop advanced to `1d597390f`. Its general
+Build passed, but Verify Studio Server run `47837384608/1` failed in API shard
+2/4. The existing `managed-operations.test.ts` proved that the new backend drain
+closed the evidence owner before accepted deferred recording work finished.
+The same failure reproduced locally; held-work controls also failed for both
+`drain()` and `dispose()`. This is a demonstrated ordering regression, not a
+flaky assertion. The local pre-push profile omitted this existing unit file.
+
+The bounded correction moves the existing deferred-evidence join into the
+shared backend drain, before evidence shutdown. Add a mandatory storage
+lifecycle stage to the existing local Linux process runner, using complete
+files for managed operations, storage services, maintenance, retirement,
+events and cancellation coordination. Retain the real process/store/browser
+checks and all existing limits. R3/R5 are reopened until the final corrected
+commit passes those checks. Finish observing the current develop jobs, then
+make one corrected delivery; main remains held until all required develop
+checks pass. Failure evidence is in `.data/writer-settlement/` under
+`develop-api-2-146696086202.log` and `deferred-evidence-*-before.log`.
 
 **Outcome compared with the handoff:** live run history confirms eight further
 main Build Images attempts after `47679388851`, all failed; the eight matching
@@ -448,7 +467,10 @@ retention policy, scheduling, capacity or healthy retained-idle behavior.
 
 #### R3. Strengthen the existing lifecycle, keeping one implementation
 
-Status: implemented and locally verified. Held-write controls failed before
+Status: the develop follow-up above reopened deferred recording/evidence
+ordering. The bounded local correction restores the join before evidence
+shutdown for both retirement and disposal; its final-source gate is pending.
+The earlier held-write controls failed before
 the maintenance/event/cancellation repairs. The final-source Linux process gate
 passed; the actual mixed-version Kubernetes deployment remains R6.
 
@@ -570,8 +592,9 @@ the barrier, with their existing ownership and approval differences explicit.
 
 #### R5. Add regressions at the transition, then validate the final source
 
-Status: focused regressions, the final-source clean profile and the non-root
-Alpine actor build all passed, with independent cleanup verification.
+Status: those results passed for the prior source. The develop follow-up
+requires the added complete storage-lifecycle unit stage and a new final-source
+profile. The prior non-root Alpine actor evidence remains scoped to its source.
 Local compiled-process evidence does not qualify all Kubernetes roles or the
 production image composition; the ordinary main jobs must establish those.
 
@@ -645,7 +668,8 @@ local runner's concurrency is outside this refactor.
 
 #### R6. Return to the existing delivery gates without a false shortcut
 
-Status: authorized and starting with the final delivery commit. The final diff
+Status: first develop delivery failed at the ordering regression above; return
+to its bounded R3/R5 correction before another delivery. The final diff
 changes server behavior, so the single
 active route is final local evidence → develop → ordinary main qualification.
 There is no scheduled old-image diagnostic, extra branch-image pipeline or

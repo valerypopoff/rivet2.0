@@ -292,11 +292,11 @@ forced-shutdown grace and that the executor drains before the API.
 
 In [staging run 47514162473](https://github.com/valerypopoff/rivet2.0/actions/runs/47514162473), all three requests began at 12:06:17.596 UTC and reached the same execution Pod. The table pairs the verified actor receipt with the Pod's exclusive fixture start markers, the three recording rows for that endpoint and interval, and staging proxy access records. The two completed responses carried their matching recording correlation IDs. The remaining recording matched the third invocation by elimination.
 
-| Transport | Client start to fixture start (separate clocks) | Recorded run duration | Client result | Proxy status |
-| --- | ---: | ---: | --- | ---: |
-| Fresh HTTP/1 | 5.384 s | 300.371 s, succeeded | Aborted at 300.004 s | 499 |
-| Reused HTTP/1 | 0.196 s | 295.220 s, succeeded | Full response at 295.309 s | 200 |
-| HTTP/2 | 2.993 s | 297.979 s, succeeded | Full response at 298.093 s | 200 |
+| Transport     | Client start to fixture start (separate clocks) | Recorded run duration | Client result              | Proxy status |
+| ------------- | ----------------------------------------------: | --------------------: | -------------------------- | -----------: |
+| Fresh HTTP/1  |                                         5.384 s |  300.371 s, succeeded | Aborted at 300.004 s       |          499 |
+| Reused HTTP/1 |                                         0.196 s |  295.220 s, succeeded | Full response at 295.309 s |          200 |
+| HTTP/2        |                                         2.993 s |  297.979 s, succeeded | Full response at 298.093 s |          200 |
 
 The client deadline includes the time before the 295-second fixture delay begins. The failed run's duration exceeded 300 seconds even on the server clock. The proxy observed the client disconnect, and no complete response reached that client. The partial evidence does not attribute the time before the fixture started to worker startup, queueing, or any single component. A workflow completing later cannot retroactively satisfy request continuity.
 
@@ -704,16 +704,16 @@ their presence is distinct from a writer still executing.
 
 The checked ownership chain is:
 
-| Writer or owner | Barrier used before the frozen inventory |
-| --- | --- |
-| HTTP admission, accepted requests, schedules, runtime-library and bundle jobs | `server.ts` fences admission and joins the existing accepted-work owners before storage drainage. |
-| Managed coordinator and reference recovery | `ManagedWorkflowBackend.drain()` waits for initialization, then stops and joins both producers. |
-| Retention tasks and object-deletion outbox | That same drain disposes the maintenance owner, cancelling its next timer and joining its active pass. An owned pending retry may remain. |
-| Evidence heartbeats, queued evidence, recordings and outcomes | Backend drain stops heartbeat work; the existing storage composition flushes evidence, recordings and outcomes before returning. |
-| Workflow-event run completions | After accepted runs finish, `drainWorkflowEventAcceptedWork()` closes and joins the existing completion queue while retaining its stores. Final disposal reuses that join; late callbacks cannot recreate the queue. |
-| Web-app cancellation requests and acknowledgements | The coordinator uses the existing `AcceptedWork` owner to fence and join cancellation SQL. The WebSocket runtime exposes that join to API retirement; final disposal also waits for it before clearing hosts or closing its listener. |
-| Separate housekeeping in `singleton-overlap` | The existing supervisor `beforeDrained` releases the housekeeping child and lock before publishing the aggregate result. Split control/execution uses each API's storage drain. |
-| Autoscaler and migration/test Jobs | Shared `drainStagingResources` stops the owned autoscaler and observes terminal Jobs and their Pods before retirement. |
+| Writer or owner                                                               | Barrier used before the frozen inventory                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP admission, accepted requests, schedules, runtime-library and bundle jobs | `server.ts` fences admission and joins the existing accepted-work owners before storage drainage.                                                                                                                                     |
+| Managed coordinator and reference recovery                                    | `ManagedWorkflowBackend.drain()` waits for initialization, then stops and joins both producers.                                                                                                                                       |
+| Retention tasks and object-deletion outbox                                    | That same drain disposes the maintenance owner, cancelling its next timer and joining its active pass. An owned pending retry may remain.                                                                                             |
+| Evidence heartbeats, queued evidence, recordings and outcomes                 | Backend drain joins accepted deferred evidence work before stopping heartbeats; the storage composition flushes recordings and outcomes before returning. Disposal reuses that ordering.                                              |
+| Workflow-event run completions                                                | After accepted runs finish, `drainWorkflowEventAcceptedWork()` closes and joins the existing completion queue while retaining its stores. Final disposal reuses that join; late callbacks cannot recreate the queue.                  |
+| Web-app cancellation requests and acknowledgements                            | The coordinator uses the existing `AcceptedWork` owner to fence and join cancellation SQL. The WebSocket runtime exposes that join to API retirement; final disposal also waits for it before clearing hosts or closing its listener. |
+| Separate housekeeping in `singleton-overlap`                                  | The existing supervisor `beforeDrained` releases the housekeeping child and lock before publishing the aggregate result. Split control/execution uses each API's storage drain.                                                       |
+| Autoscaler and migration/test Jobs                                            | Shared `drainStagingResources` stops the owned autoscaler and observes terminal Jobs and their Pods before retirement.                                                                                                                |
 
 The data reader uses direct database/object-store inspection, not an HTTP read
 that could initialize or backfill data. It retains the existing exclusions for

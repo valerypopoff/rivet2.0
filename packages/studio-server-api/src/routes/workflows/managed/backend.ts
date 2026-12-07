@@ -173,7 +173,6 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
   async dispose(): Promise<void> {
     return (this.#disposing ??= (async () => {
       await this.drain();
-      await flushEvidenceWork();
       this.#phase = 'closed';
       await this.#context.dispose();
     })());
@@ -188,6 +187,9 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
       await this.#referenceRecovery?.dispose();
       await this.#operations?.coordinator?.stop();
       await this.#context.maintenance.dispose();
+      // Accepted deferred work can still register evidence and its heartbeat.
+      // Join it before closing that owner, for retirement and final disposal.
+      await flushEvidenceWork();
       await this.#evidence.dispose();
     })());
   }
