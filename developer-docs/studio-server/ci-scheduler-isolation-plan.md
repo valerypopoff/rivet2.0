@@ -10,6 +10,29 @@ scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
 **Current activity:** close the newly exposed interrupted-recovery boundary.
+Recovery-only diagnostic [47776459516/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47776459516)
+passed from `152145cd4` against candidate `47759921360/1`, including one DELETE,
+settled accepted work and removal of all four original Kind containers. Its question and
+runtime differences are frozen in `.data/ci-recovery-local/focused-experiment.json`.
+The final committed-source pre-push gate passed in **14m19s** with all 103 browser
+tests, 16 Linux worker tests and the three-owner/751-recording real-store case;
+independent cleanup is recorded in
+`artifacts/local-ci/recovery-diagnostic-final-01/independent-cleanup.json`.
+The code is published only to `codex/ci-process-replacement`; develop and main
+remain at `324309708`. This is diagnosis, not a new main qualification.
+
+That fresh-candidate pass does not reproduce main's preceding mixed-version
+work or its packaged actor. The next bounded change is to route the existing
+`recovery` workflow selection through the existing unpublished-actor compact
+lifecycle job. Reuse its real predecessor, original caller/browser checks,
+idle/reuse, interrupted recovery and independent cleanup; add no second
+recovery engine or new workflow. Only recovery diagnostics may select the
+already verified failed candidate, with its recovery-only provenance retained.
+Ordinary full pilots and release/publication readers keep their successful-build
+and browser-prerequisite gates. Require local routing/admission regressions,
+the exact committed-source pre-push gate and packaged-actor build before one
+matched diagnostic. A successful fresh-candidate run alone cannot advance main.
+
 The local diagnostic repair now preserves the actual rejected error, counts
 namespace DELETE attempts separately from acknowledgements, and captures bounded
 journal/namespace/application/lock observations. Seven direct recovery-helper

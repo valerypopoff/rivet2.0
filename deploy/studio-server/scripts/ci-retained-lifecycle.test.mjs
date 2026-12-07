@@ -25,6 +25,7 @@ import {
   assertCiRetainedValidation,
   CI_RETAINED_CONTRACT,
   CI_RETAINED_MAX_TRAFFIC_SAMPLES,
+  ciRetainedActorArguments,
 } from './lib/ci-retained-validation.mjs';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
 import { ciProxyRetirement, ciCompletedUpdate, startCiHandoffProbe } from './lib/ci-handoff-probe.mjs';
@@ -36,6 +37,14 @@ import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { managedGateSignal } from './lib/managed-gate-command.mjs';
 import { ciRetainedDiagnostic, collectCiRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
+
+test('packaged recovery retains its fifteen-minute limit without extending the normal actor deadline', () => {
+  const input = ['binding.json', 'previous.json', 'candidate.json', '/results'];
+  assert.equal(ciRetainedActorArguments(input).timeoutMs, 25 * 60000);
+  assert.equal(ciRetainedActorArguments([...input, '--recovery-diagnostic']).timeoutMs, 15 * 60000);
+  for (const invalid of [[], input.slice(1), [...input, '--longer'], [...input, '--recovery-diagnostic', 'extra']])
+    assert.throws(() => ciRetainedActorArguments(invalid));
+});
 
 test('compact continuity traffic stays within its data budget for the whole lifecycle', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

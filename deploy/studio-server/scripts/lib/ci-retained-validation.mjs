@@ -6,6 +6,20 @@ import { assertHaBrowserContinuity, assertDistinctHaBrowserRuns } from './ha-bro
 
 export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v1';
 export const CI_RETAINED_TIMEOUT_MS = 25 * 60000;
+export function ciRetainedActorArguments(args) {
+  assert.ok(Array.isArray(args));
+  assert.ok(args.length === 4 || (args.length === 5 && args[4] === '--recovery-diagnostic'), 'Invalid actor arguments');
+  const [binding, previous, candidate, artifactsDir] = args;
+  assert.ok(binding && previous && candidate && artifactsDir);
+  // A diagnostic may narrow the normal actor limit, never extend it.
+  return {
+    binding,
+    previous,
+    candidate,
+    artifactsDir,
+    timeoutMs: args.length === 5 ? 15 * 60000 : CI_RETAINED_TIMEOUT_MS,
+  };
+}
 export const CI_RETAINED_TRAFFIC_INTERVAL_MS = 2000;
 export const CI_RETAINED_MAX_TRAFFIC_SAMPLES = Math.floor(CI_RETAINED_TIMEOUT_MS / CI_RETAINED_TRAFFIC_INTERVAL_MS) + 1;
 export const CI_RETAINED_FIXTURE = Object.freeze({

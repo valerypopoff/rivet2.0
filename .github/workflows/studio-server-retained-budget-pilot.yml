@@ -12,7 +12,7 @@ on:
         type: string
         default: ''
       focused_case:
-        description: Run one independent diagnostic, or the full connected pilot.
+        description: Run one diagnostic; recovery includes the mixed-version packaged-actor lifecycle.
         type: choice
         default: full
         options: [full, idle, recovery, browser, scheduling]
@@ -107,7 +107,7 @@ jobs:
 
   retained-lifecycle-pilot:
     needs: lifecycle-source
-    if: ${{ inputs.application_build_run_id != '' && inputs.focused_case == 'full' }}
+    if: ${{ inputs.focused_case == 'recovery' || (inputs.application_build_run_id != '' && inputs.focused_case == 'full') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -122,6 +122,7 @@ jobs:
       KUBECONFIG: ${{ github.workspace }}/artifacts/pilot-kubeconfig
       CANDIDATE_RELEASE_MANIFEST: artifacts/application/candidate-release-manifest.json
       APPLICATION_BUILD_RUN_ID: ${{ inputs.application_build_run_id }}
+      FOCUSED_CASE: ${{ inputs.focused_case }}
     defaults:
       run:
         shell: node scripts/ci/ha-scenario-run.mjs {0}
@@ -131,9 +132,15 @@ jobs:
         env:
           EXPECTED_SHA: ${{ inputs.tooling_sha }}
           BROWSER_RUN: ${{ inputs.browser_diagnostic_run_id }}
+          BUILD: ${{ inputs.application_build_run_id }}
         run: |
           test "$EXPECTED_SHA" = "$GITHUB_SHA"
-          [[ "$BROWSER_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BUILD" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$FOCUSED_CASE" == full ]]; then
+            [[ "$BROWSER_RUN" =~ ^[1-9][0-9]*$ ]]
+          else
+            test "$FOCUSED_CASE" = recovery
+          fi
           node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.GITHUB_ENV, `RIVET_HA_JOB_STARTED_MS=${Date.now()}\nRIVET_HA_JOB_MONOTONIC_MS=${process.hrtime.bigint()/1000000n}\n`)'
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         timeout-minutes: 2
@@ -145,11 +152,16 @@ jobs:
         with:
           node-version: 24.22.1
       - run: yarn install --immutable --immutable-cache --mode=skip-build
-      - name: Select the successful main application
+      - name: Select the lifecycle application
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.application_build_run_id }}
-        run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" "$CANDIDATE_RELEASE_MANIFEST"
+        run: |
+          if [[ "$FOCUSED_CASE" == recovery ]]; then
+            yarn node scripts/ci/verify-retained-prerequisite.mjs recovery-application "$BUILD" "$CANDIDATE_RELEASE_MANIFEST"
+          else
+            yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" "$CANDIDATE_RELEASE_MANIFEST"
+          fi
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         timeout-minutes: 2
         with:
@@ -163,7 +175,12 @@ jobs:
           bash scripts/ci/install-native-provider-tools.sh --github-env
           digest="$(jq -er '.lineage.predecessor.manifestDigest' "$CANDIDATE_RELEASE_MANIFEST")"
           yarn node deploy/studio-server/scripts/release-manifest-oci.mjs pull --reference "ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest:manifest-${digest#sha256:}" --output artifacts/application/predecessor.json
+      - name: Verify lifecycle input images
+        run: |
+          jq -ers '[.[] | .images[] | .repository + "@" + .digest] | unique[]' "$CANDIDATE_RELEASE_MANIFEST" artifacts/application/predecessor.json |
+          while IFS= read -r image; do timeout 30s docker manifest inspect "$image" >/dev/null; done
       - name: Verify the mixed-version browser prerequisite
+        if: ${{ inputs.focused_case == 'full' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BROWSER_RUN: ${{ inputs.browser_diagnostic_run_id }}
@@ -210,11 +227,13 @@ jobs:
             artifacts/ci-retained-lifecycle/results/ci-retained-settlement.json
             artifacts/ci-retained-lifecycle/pilot-validation.json
             artifacts/pilot-cluster.json
+            artifacts/application/candidate-release-manifest.json
+            artifacts/application/candidate-release-manifest.json.recovery.json
           if-no-files-found: warn
 
   retained-focused-pilot:
     needs: lifecycle-source
-    if: ${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' || inputs.focused_case == 'browser' }}
+    if: ${{ inputs.focused_case == 'idle' || inputs.focused_case == 'browser' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions: { contents: read, actions: read, packages: read }
@@ -256,12 +275,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.application_build_run_id }}
-        run: |
-          if [[ "$FOCUSED_CASE" == recovery ]]; then
-            yarn node scripts/ci/verify-retained-prerequisite.mjs recovery-application "$BUILD" artifacts/application/candidate-release-manifest.json
-          else
-            yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" artifacts/application/candidate-release-manifest.json
-          fi
+        run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$BUILD" artifacts/application/candidate-release-manifest.json
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
       - name: Prepare pinned native tools

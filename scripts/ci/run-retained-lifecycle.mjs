@@ -201,6 +201,7 @@ if (mode === 'settle') {
         '/qualification/input/previous.json',
         '/qualification/input/candidate.json',
         '/qualification/private',
+        ...(pilot && process.env.FOCUSED_CASE === 'recovery' ? ['--recovery-diagnostic'] : []),
       ],
       { capture: true },
     )

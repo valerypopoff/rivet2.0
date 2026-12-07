@@ -1813,6 +1813,22 @@ protocol-zero result cannot qualify a release. The original accepted browser
 run must return its original snapshot, and a distinct post-save run must return
 the edited snapshot. Both stored recordings are read back within a bounded wait.
 
+The separate `focused_case=recovery` selection uses the existing unpublished
+actor and compact mixed-version lifecycle job. It includes the real predecessor,
+original response/recording and browser checks, idle/reuse, and interrupted reset;
+the former host-driven fresh-candidate case could not cover that boundary.
+Only this diagnostic selection may use a failed main candidate admitted by
+`readRecoveryDiagnosticApplication`: all required candidate image/scan/smoke
+jobs and immutable artifact provenance must still pass. Both image sets are
+checked before actor compilation. Its result remains `protocol: 0` with
+`releaseEligible: false`; the candidate and recovery-only admission receipt are
+retained alongside the result. It cannot supply an ordinary full-pilot or
+release/publication prerequisite. Those paths retain their successful-build
+and same-source browser-prerequisite checks.
+The recovery actor receives `--recovery-diagnostic`, preserving the original
+15-minute recovery scenario limit inside the unchanged 45-minute job and
+independent cleanup reserves; the normal actor's 25-minute limit is unchanged.
+
 The approved December 6 legacy-client exception is owned by
 `deploy/studio-server/scripts/lib/ha-browser-compatibility.mjs`. Only predecessor
 `sha256:551c7693c33ba701077d9b3fee097764a1b77b12f07b8ce20730966c1491b50b`

@@ -126,23 +126,35 @@ export function assertRetainedAdmission(measurement, publisher) {
   };
   const gate = find(full, 'Verify the mixed-version browser prerequisite');
   assert.equal(gate.env.BROWSER_RUN, '${{ inputs.browser_diagnostic_run_id }}');
-  assert.equal(gate.if, undefined);
+  assert.equal(gate.if, "${{ inputs.focused_case == 'full' }}");
   assert.equal(gate['continue-on-error'], undefined);
   assert.match(gate.run, /verify-retained-prerequisite\.mjs browser/);
   for (const name of ['Build an unpublished exact-source actor', 'Create the owned pilot cluster'])
     assert.ok(full.steps.indexOf(gate) < full.steps.indexOf(find(full, name)), 'Admit before expensive work');
+  const lifecycleSelection = find(full, 'Select the lifecycle application');
+  assert.equal(full.env.FOCUSED_CASE, '${{ inputs.focused_case }}');
+  assert.equal(lifecycleSelection.if, undefined);
+  assert.equal(lifecycleSelection['continue-on-error'], undefined);
+  assert.match(
+    lifecycleSelection.run,
+    /if \[\[ "\$FOCUSED_CASE" == recovery \]\]; then\s+yarn node scripts\/ci\/verify-retained-prerequisite\.mjs recovery-application/,
+  );
+  assert.match(
+    lifecycleSelection.run,
+    /else\s+yarn node scripts\/ci\/verify-retained-prerequisite\.mjs application[^\n]+\n\s*fi/,
+  );
+  const images = find(full, 'Verify lifecycle input images');
+  assert.equal(images.if, undefined);
+  assert.equal(images['continue-on-error'], undefined);
+  assert.match(images.run, /timeout 30s docker manifest inspect "\$image"/);
+  assert.ok(full.steps.indexOf(lifecycleSelection) < full.steps.indexOf(images));
+  assert.ok(full.steps.indexOf(images) < full.steps.indexOf(find(full, 'Build an unpublished exact-source actor')));
   const freeze = find(focused, 'Freeze and verify available diagnostic inputs');
   const selection = find(focused, 'Select the immutable diagnostic application');
   assert.equal(selection.if, undefined);
   assert.equal(selection['continue-on-error'], undefined);
-  assert.match(
-    selection.run,
-    /if \[\[ "\$FOCUSED_CASE" == recovery \]\]; then\s+yarn node scripts\/ci\/verify-retained-prerequisite\.mjs recovery-application/,
-  );
-  assert.match(
-    selection.run,
-    /else\s+yarn node scripts\/ci\/verify-retained-prerequisite\.mjs application[^\n]+\n\s*fi/,
-  );
+  assert.match(selection.run, /verify-retained-prerequisite\.mjs application/);
+  assert.doesNotMatch(selection.run, /recovery-application/);
   assert.ok(focused.steps.indexOf(selection) < focused.steps.indexOf(freeze));
   assert.equal(freeze.if, undefined);
   assert.equal(freeze['continue-on-error'], undefined);
@@ -331,11 +343,11 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   assert.deepEqual(focused.permissions, { contents: 'read', actions: 'read', packages: 'read' });
   assert.equal(focused['timeout-minutes'], 45);
   assert.equal(focused.env.RIVET_HA_MODE, 'portable');
+  assert.equal(focused.if, "${{ inputs.focused_case == 'idle' || inputs.focused_case == 'browser' }}");
   assert.equal(
-    focused.if,
-    "${{ inputs.focused_case == 'idle' || inputs.focused_case == 'recovery' || inputs.focused_case == 'browser' }}",
+    localPilot.if,
+    "${{ inputs.focused_case == 'recovery' || (inputs.application_build_run_id != '' && inputs.focused_case == 'full') }}",
   );
-  assert.match(localPilot.if, /inputs.focused_case == 'full'/);
   assert.ok(focused.steps.some((s) => /ci-retained-focused\.mjs/.test(s.run ?? '')));
   assert.ok(
     focused.steps.some((s) => /prepare-focused-retained\.mjs settle/.test(s.run ?? '') && s.if.includes('always()')),

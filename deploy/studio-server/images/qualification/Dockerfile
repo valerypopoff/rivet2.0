@@ -77,6 +77,7 @@ RUN test ! -e /usr/local/lib/node_modules/npm && \
 # and descriptor locks; an Ubuntu source lane cannot establish this boundary.
 RUN node --test deploy/studio-server/scripts/fast-rollout-failure.test.mjs \
     deploy/studio-server/images/api/maintenance-lock.test.mjs \
-    deploy/studio-server/images/api/housekeeping-supervisor.test.mjs
+    deploy/studio-server/images/api/housekeeping-supervisor.test.mjs \
+    deploy/studio-server/scripts/ci-retained-recovery.test.mjs
 ENV YARN_NODE_LINKER=node-modules PLAYWRIGHT_EXECUTABLE_PATH=/usr/bin/chromium PLAYWRIGHT_HEADLESS=1 PLAYWRIGHT_SLOW_MO=0
 CMD ["node", "-e", "setInterval(()=>{},1000)"]

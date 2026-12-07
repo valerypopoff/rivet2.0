@@ -33,10 +33,13 @@ the exact failed-build API image passes idle execution retirement. These are
 useful local results, not a reproduction of the original mixed-version failure;
 the governing queue retains that explicit gap before another main attempt.
 
-The existing host-driven focused recovery case uses a different execution
-mode from main's packaged actor. Its earlier pass must not be substituted for
-the current failure. The governing queue requires demonstrating which
-runtime/state differences matter before choosing the next focused check.
+Fresh-candidate recovery diagnostic `47776459516/1` passed with the original
+candidate, one DELETE, accepted-work settlement and four-node cleanup. It did
+not reproduce the historical failure. The recovery workflow selection is now
+being routed through the existing unpublished actor and compact mixed-version
+lifecycle to cover the missing prior state and runtime. This reuses one engine
+and keeps normal full-pilot/publication admission intact; it is not a new release
+approval. The governing queue records the required local checks before dispatch.
 
 ## Earlier investigation status (historical)
 

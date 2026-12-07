@@ -132,6 +132,10 @@ control-flow regression; it does not replace the real Kubernetes and packaged
 actor qualification. The current main recovery failure remains open until a
 matched runtime observation identifies its underlying error.
 
+The qualification actor's final non-root runtime also runs these recovery
+regressions after dependency pruning. This checks their Alpine environment
+before the packaged actor is used for the mixed-version recovery diagnostic.
+
 The tool image is built from only the wrapper, its plain-Node command helpers
 and its Dockerfile. Its recipe hash, immutable image ID, selected source SHA
 and tree are recorded separately. The container receives only its read-only

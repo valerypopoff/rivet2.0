@@ -91,7 +91,7 @@ test('the isolated scheduling diagnostic requires source success, stops on cance
   }
 });
 
-test('full manual work cannot bypass same-source browser evidence or compile before admission', () => {
+test('full manual work retains its browser gate while recovery uses the same packaged lifecycle', () => {
   const measurement = readWorkflowConfiguration(
     new URL('../../.github/workflows/studio-server-retained-budget-pilot.yml', import.meta.url),
   ).workflow;
@@ -114,6 +114,16 @@ test('full manual work cannot bypass same-source browser evidence or compile bef
       job.steps.splice(job.steps.indexOf(gate), 1);
       job.steps.push(gate);
     },
+    (m) => {
+      step(m.jobs['retained-lifecycle-pilot'], 'Select the lifecycle application').run =
+        'yarn node scripts/ci/verify-retained-prerequisite.mjs recovery-application "$BUILD" candidate.json';
+    },
+    (m) => {
+      step(m.jobs['retained-lifecycle-pilot'], 'Verify lifecycle input images')['continue-on-error'] = true;
+    },
+    (m) => {
+      m.jobs['retained-lifecycle-pilot'].env.FOCUSED_CASE = 'recovery';
+    },
   ]) {
     const altered = structuredClone(measurement);
     change(altered);
@@ -122,6 +132,33 @@ test('full manual work cannot bypass same-source browser evidence or compile bef
   const publication = structuredClone(workflows.publisher);
   publication.jobs.publish.needs = ['source-contracts'];
   assert.throws(() => assertRetainedAdmission(measurement, publication));
+});
+
+test('recovery selects the packaged actor path instead of the single-release host path', () => {
+  const measurement = readWorkflowConfiguration(
+    new URL('../../.github/workflows/studio-server-retained-budget-pilot.yml', import.meta.url),
+  ).workflow;
+  const selected = (name, mode, build) =>
+    new Script(measurement.jobs[name].if.slice(3, -2)).runInNewContext({
+      inputs: { focused_case: mode, application_build_run_id: build },
+    });
+  for (const mode of ['full', 'idle', 'recovery', 'browser', 'scheduling'])
+    for (const build of ['', '123']) {
+      assert.equal(
+        selected('retained-lifecycle-pilot', mode, build),
+        mode === 'recovery' || (mode === 'full' && build !== ''),
+      );
+      assert.equal(selected('retained-focused-pilot', mode, build), ['idle', 'browser'].includes(mode));
+    }
+  const packaged = measurement.jobs['retained-lifecycle-pilot'];
+  assert.match(step(packaged, 'Start the pilot clock').run, /\[\[ "\$BUILD" =~ \^\[1-9\]\[0-9\]\*\$ \]\]/);
+  assert.match(
+    step(packaged, 'Build an unpublished exact-source actor').run,
+    /build-temporary-staging-actor\.mjs "\$GITHUB_SHA"/,
+  );
+  assert.match(step(packaged, 'Run the same compact lifecycle').run, /run-retained-lifecycle\.mjs pilot-run/);
+  assert.match(step(packaged, 'Record a non-release pilot result').run, /run-retained-lifecycle\.mjs pilot-finalize/);
+  assert.match(packaged.steps.at(-1).with.path, /candidate-release-manifest\.json\.recovery\.json/);
 });
 
 test('CI covers every standalone Kubernetes suite once and keeps partially checked files in full', () => {

@@ -34,9 +34,9 @@ import { matchesKubernetesTemplate } from './lib/kubernetes-template-match.mjs';
 import { restoreHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 import {
   CI_RETAINED_FIXTURE,
-  CI_RETAINED_TIMEOUT_MS,
   CI_RETAINED_TRAFFIC_INTERVAL_MS,
   assertCiRetainedRuntime,
+  ciRetainedActorArguments,
 } from './lib/ci-retained-validation.mjs';
 import { qualifyCiRetainedRecovery } from './lib/ci-retained-recovery.mjs';
 import { finishCiRetainedIdle } from './lib/ci-retained-idle.mjs';
@@ -744,8 +744,7 @@ async function executeCiRetainedLifecycle(input, cancellation) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [binding, previous, candidate, artifactsDir] = process.argv.slice(2);
-  assert.ok(binding && previous && candidate && artifactsDir && process.argv.length === 6);
+  const { binding, previous, candidate, artifactsDir, timeoutMs } = ciRetainedActorArguments(process.argv.slice(2));
   const read = async (p) => JSON.parse(await fs.readFile(p, 'utf8'));
   const inputs = {
     binding: await read(binding),
@@ -757,7 +756,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const cancellation = new AbortController();
   process.once('SIGINT', () => cancellation.abort(Error('Portable actor cancelled')));
   process.once('SIGTERM', () => cancellation.abort(Error('Portable actor cancelled')));
-  await withManagedGateSignal(AbortSignal.any([cancellation.signal, AbortSignal.timeout(CI_RETAINED_TIMEOUT_MS)]), () =>
+  await withManagedGateSignal(AbortSignal.any([cancellation.signal, AbortSignal.timeout(timeoutMs)]), () =>
     runCiRetainedLifecycle(inputs),
   );
 }
