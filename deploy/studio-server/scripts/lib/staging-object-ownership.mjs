@@ -12,6 +12,13 @@ const reasons = new Map([
   ['workflow-stale-upload-reconciliation', ['revisions', 'recordings', 'recording-project-snapshots']],
 ]);
 const statuses = ['pending', 'blocked', 'completed'];
+export const stagingConfigurationTables = new Set([
+  'app_settings',
+  'managed_workflow_schema_migrations',
+  'rivet_schedule_installation',
+  'runtime_library_activation',
+  'workflow_recording_project_compaction',
+]);
 
 // This recognizes storage shapes, not ownership. The independent creation
 // receipt and matching live catalog path below establish the project scope.
@@ -75,6 +82,19 @@ export function liveStagingProjectScopes(snapshot, record) {
 export function stagingOwnershipDiagnostic(error) {
   const d = error?.stagingOwnership;
   if (d?.protocol !== 1) return undefined;
+  if (d.code === 'changed-configuration')
+    return {
+      protocol: 1,
+      code: d.code,
+      table: stagingConfigurationTables.has(d.table) ? d.table : null,
+      rowHash: /^[a-f0-9]{64}$/.test(d.rowHash ?? '') ? d.rowHash : null,
+      ...Object.fromEntries(
+        ['baselineRows', 'currentRows'].map((key) => [
+          key,
+          Number.isSafeInteger(d[key]) && d[key] >= 0 && d[key] <= 10000 ? d[key] : null,
+        ]),
+      ),
+    };
   if (d.code === 'unreferenced-stored-object')
     return {
       protocol: 1,

@@ -295,6 +295,18 @@ test('unknown projects, unacknowledged writes, unreferenced blobs and changed da
   f.record.fixtureCreations[0].receipt = null;
   assert.throws(() => assertStagingDataProvenance(f.snapshot, f.record, f.snapshot));
 });
+test('reset rejects changed global configuration against its original baseline', () => {
+  const f = fixture();
+  f.snapshot.tables.app_settings = [{ hash: 'a'.repeat(64), objects: [] }];
+  const baselineHash = provenanceBytesHash(f.snapshot);
+  f.record.dataProvenance = { baseline: { sha256: baselineHash }, settled: { sha256: baselineHash } };
+  const current = structuredClone(f.snapshot);
+  current.tables.app_settings[0].hash = 'b'.repeat(64);
+  assert.throws(() => verifyResetData(f.record, f.snapshot, f.snapshot, current), /Changed app_settings configuration/);
+  current.tables.app_settings = [];
+  assert.throws(() => verifyResetData(f.record, f.snapshot, f.snapshot, current));
+});
+
 test('reset drains, persists a deletion intent, verifies physical absence and releases the original lock last', async () => {
   const f = await planned();
   const raw = f.original.api.json;

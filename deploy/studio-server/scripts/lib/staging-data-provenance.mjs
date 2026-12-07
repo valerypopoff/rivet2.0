@@ -14,6 +14,7 @@ import {
   assertOwnedStagingOutbox,
   liveStagingProjectScopes,
   stagingArtifactIdentity,
+  stagingConfigurationTables,
   stagingOwnershipDiagnostic,
 } from './staging-object-ownership.mjs';
 
@@ -214,13 +215,6 @@ export async function stagingDataMetadata(historyOwners = []) {
   }
 }
 
-const systemTables = new Set([
-  'app_settings',
-  'managed_workflow_schema_migrations',
-  'rivet_schedule_installation',
-  'runtime_library_activation',
-  'workflow_recording_project_compaction',
-]);
 const transientTables = new Set([
   'resource_monitoring_instances',
   'resource_monitoring_minutes',
@@ -244,6 +238,10 @@ const workflowTables = new Set([
 ]);
 
 export function assertStagingDataProvenance(snapshot, record, baseline) {
+  return proveStagingDataProvenance(snapshot, record, baseline, baseline);
+}
+
+function proveStagingDataProvenance(snapshot, record, baseline, configurationBaseline) {
   assert.equal(snapshot.protocol, 1);
   assert.equal(snapshot.operationId, record.operation.operationId);
   assert.equal(snapshot.namespaceUid, record.namespaceUid);
@@ -323,12 +321,19 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
           historyObjects,
           projectScopes,
         });
-      } else if (systemTables.has(table)) {
-        if (baseline)
-          assert.ok(
-            baseline.tables[table]?.some((r) => r.hash === row.hash),
-            `Changed ${table} configuration`,
-          );
+      } else if (stagingConfigurationTables.has(table)) {
+        if (configurationBaseline && !configurationBaseline.tables[table]?.some((r) => r.hash === row.hash)) {
+          const error = new assert.AssertionError({ message: `Changed ${table} configuration` });
+          error.stagingOwnership = {
+            protocol: 1,
+            code: 'changed-configuration',
+            table,
+            rowHash: row.hash,
+            baselineRows: configurationBaseline.tables[table]?.length ?? 0,
+            currentRows: rows.length,
+          };
+          throw error;
+        }
       } else if (!transientTables.has(table)) throw Error(`Unowned nonempty staging table: ${table}`);
       assert.ok(Array.isArray(row.objects) && row.objects.every((k) => typeof k === 'string' && k));
       if (!allowsObjectReferences) assert.equal(row.objects.length, 0, `Unexpected object reference in ${table}`);
@@ -670,7 +675,10 @@ export async function preserveRetainedDataHistory(state, readData = readStagingD
   if (existing?.capturedByOperationId === record.operation.operationId) return existing;
   const baseline = await readAcknowledgedStagingBaseline(record, directory);
   const snapshot = await readData(state);
-  const proof = assertStagingDataProvenance(snapshot, record, baseline ?? snapshot);
+  // Ordinary fixture removal does not own global configuration. Keep its
+  // current metadata while proving retained objects against the acknowledged
+  // predecessor. Public/reset checks still compare configuration to baseline.
+  const proof = proveStagingDataProvenance(snapshot, record, baseline ?? snapshot, snapshot);
   const history = retainedDataHistoryFromProof(proof, record);
   await state.change((current) => {
     assert.equal(current.namespaceUid, record.namespaceUid);

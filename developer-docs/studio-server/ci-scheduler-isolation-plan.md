@@ -26,10 +26,13 @@ evidence is preserved and will not be repeated merely for this local tooling.
 
 The retained-asset repair is committed as `b8f36a2a1`. Its exact-source clean
 Linux gate, real-storage regression and all 40 develop jobs passed. Main
-qualification `47739785956/1` then failed in the separate
-[process replacement check](#main-follow-up-process-replacement-observation-december-7).
-Release advancement is stopped again; the running jobs retain their normal
-owned cleanup. No hosted operation has started.
+qualification `47739785956/1` finished with two independent failures: the
+[process replacement check](#main-follow-up-process-replacement-observation-december-7)
+and [configuration comparison during history capture](#main-follow-up-configuration-comparison-during-history-capture-december-7).
+The aggregate failures do not add independent causes. The completed run had
+32 successful jobs, four failed jobs and five skipped jobs; owned cleanup passed.
+Both repairs must pass their local gates before another develop/main delivery.
+No hosted operation has started.
 
 ## Holistic direction: reach a trustworthy CI result without widening the repair
 
@@ -482,8 +485,11 @@ pass. The repaired controlled case and three repaired unforced full pilots
 passed on Linux Node 24.22.3; owned fixture cleanup was independently checked.
 The working-source suite (1,254 passed, eight explicit skips, plus 13 companion
 checks), repository style/policy and API type check passed. The final committed
-clean Linux/browser gate and develop/main delivery remain pending. Evidence is under
+clean Linux/browser gate at `40c892dfc` passed, including all 122 browser cases
+with no retries or skips. Develop/main delivery remains pending. Evidence is under
 `.data/ci-release-b8f36a2a1/process-repro-01/` (`results-03` and `results-04`).
+The clean run is `artifacts/local-ci/replacement-wakeup-01/summary.json`; source,
+browser and temporary-checkout cleanup all passed.
 
 1. Preserve final main outcomes and cleanup. Capture bounded supervisor states
    at the first replacement-readiness failure; the current error omits whether
@@ -504,6 +510,60 @@ clean Linux/browser gate and develop/main delivery remain pending. Evidence is u
 5. Deliver through develop only after those gates pass. Require green develop
    before another single authoritative main qualification. Main
    `47739785956/1` cannot become an approved build from its successful image jobs.
+
+### Main follow-up: configuration comparison during history capture, December 7
+
+The same main run has a second independent failure in the compact upgrade.
+Its original callers and browser checks passed, and accepted work settled.
+Cleanup then failed at the global-system-configuration hash comparison
+(`staging-data-provenance.mjs:328`), before idle/reuse/recovery could complete.
+All four owned Kind containers and the actor/browser were removed. The verified
+failure artifact is `16025634706`, SHA-256
+`a898119b07c2cbadae3d7496f61da4bb15e260db44e47bf6d34a8da583bf4c04`.
+The diagnostic omitted the table name; do not claim which table changed or
+that application settings were lost. This is not the worker-timer failure.
+
+Wiring the old asset baseline into history capture also applied its global
+configuration-stability check. That comparison belongs to a destructive reset
+proof; ordinary fixture removal does not remove or preserve global configuration
+as fixture history. A real settings write can change revision/encryption metadata
+even while preserving the value. The local reproducer must retain that
+distinction rather than blanket-allowing unknown objects or weakening reset.
+
+1. Reproduce with an acknowledged old asset baseline and a normal global
+   configuration revision. Cover both the shared history function and real
+   PostgreSQL/MinIO with the production settings writer.
+2. Keep one ownership validator, but separate its configuration-comparison
+   baseline from its acknowledged object baseline at the private history
+   boundary. Public provenance/reset checks retain their strict comparison;
+   history projects only owned fixture rows/objects and accepts current global
+   metadata without granting it object ownership.
+3. Add negative checks: reset still rejects changed configuration, global tables
+   cannot introduce object references, and foreign objects/rows remain rejected.
+   Add a redacted table name, row fingerprint and row counts to configuration
+   failures so another discrepancy identifies its first boundary.
+4. Complete the timer repair's local gates and this focused real-store check,
+   then validate the final source. The current clean browser run remains useful
+   for the unchanged timer/application source; it does not replace validation of
+   these additional ownership changes. No new CI or hosted action until both
+   repairs have their local evidence.
+
+The focused unit reproduction and the real PostgreSQL/MinIO reproduction both
+failed at the original configuration assertion before the repair. The repair
+keeps one private validator, gives history capture a separate current metadata
+baseline, and leaves the public/reset entry unchanged. All 77 affected source
+checks pass, including every known global table, diagnostic redaction, changed
+and removed reset configuration, foreign objects, baseline identity and the
+shared cleanup lifecycle. The real-store green run passed, preserving the
+settings revision, old assets, recording bytes and three-owner handoff; its
+containers and network were independently confirmed absent. The full working
+source suite passed 1,261 tests with eight explicit platform/opt-in skips, plus
+all 13 companion checks. API type checking and repository style/policy pass.
+The clean browser run passed 122 cases for unchanged application code at
+`40c892dfc`; final committed-source validation remains pending for these added
+provenance changes. This is not a passed main qualification. Evidence is under `.data/ci-release-b8f36a2a1/` in the
+`configuration-history-*`, `configuration-source.log` and
+`configuration-api-types.log` files.
 
 ### Coverage: what belongs where
 

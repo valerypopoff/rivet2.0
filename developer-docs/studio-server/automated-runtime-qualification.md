@@ -87,6 +87,14 @@ sealed for reuse. Unknown neighbouring keys and altered known assets fail.
 Stored-object failures expose the key hash, safe family and reference/catalog
 match flags, without disclosing the object path or contents.
 
+Ordinary fixture-history capture uses that acknowledged baseline for object
+ownership, while accepting current global configuration metadata. It neither
+retains nor deletes global configuration rows. The public provenance and reset
+checks still compare configuration with the original baseline; changed or
+removed configuration cannot pass reset verification. All five known global
+tables remain unable to supply object references. Configuration failures expose
+only an allowlisted table, row fingerprint and bounded baseline/current counts.
+
 The real PostgreSQL/MinIO regression is
 `yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed`.
 It is registered in the existing managed lane and exercises original data,
@@ -96,6 +104,11 @@ serialized catalogs, preserves the original bytes through cleanup and reads
 an old file using the new frontend's asset reader. The publisher and inspector
 use the same pinned Linux runtime; host gzip output is not substituted. Its
 disposable services and reader are isolated from local development services.
+The same regression rewrites a setting through the production PostgreSQL
+backend without changing its value, requires strict provenance to reject its
+changed revision, and then verifies ordinary fixture cleanup preserves both the
+setting and predecessor assets. This separates configuration stability from
+the ownership evidence needed to remove the test fixtures.
 
 On December 7, recovery diagnostic
 [`47701810436/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/47701810436)

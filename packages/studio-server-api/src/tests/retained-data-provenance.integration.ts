@@ -20,6 +20,7 @@ import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema
 import { createPostgresRivetWebAppRunStore } from '../web-app-action-run-store.js';
 import { findManagedWorkflowObjectReferences } from '../routes/workflows/managed/workflow-object-references.js';
 import { createManagedWorkflowMaintenance } from '../routes/workflows/managed/maintenance.js';
+import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
 import {
   S3ManagedWorkflowBlobStore,
   createRevisionBlobKey,
@@ -96,6 +97,20 @@ try {
   const databaseUrl = storage.databaseUrl.replace(/\/rivet_history$/, '/rivet');
   pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 1000 });
   await migrateManagedWorkflowSchema(pool);
+  const settings = new PostgresAppSettingsBackend({
+    poolConfig: { connectionString: databaseUrl },
+    encryptionSecret: 'local-provenance-only',
+  });
+  fixtureCleanup.push(() => settings.dispose());
+  await settings.initialize();
+  const settingValue = { enabled: true };
+  const initialSetting = await settings.write({
+    key: 'provenance-fixture',
+    schemaVersion: 1,
+    expectedRevision: null,
+    value: settingValue,
+  });
+  assert.ok(initialSetting);
   s3 = new S3Client({
     endpoint: storage.objectStorageUrl,
     region: 'us-east-1',
@@ -468,6 +483,21 @@ try {
   } finally {
     await s3.send(new DeleteObjectCommand({ Bucket: 'rivet-release-gate', Key: unrelatedKey }));
   }
+  // A settings write may refresh revision/encryption metadata without changing
+  // its value. Fixture deletion neither owns nor removes this global record.
+  const refreshedSetting = await settings.write({
+    key: 'provenance-fixture',
+    schemaVersion: 1,
+    expectedRevision: initialSetting.revision,
+    value: settingValue,
+  });
+  assert.deepEqual(refreshedSetting?.value, initialSetting.value);
+  const settingsChanged = await readState();
+  const settingsRecord = (await state.read()).record;
+  assert.throws(
+    () => assertStagingDataProvenance(settingsChanged, settingsRecord, before),
+    /Changed app_settings configuration/,
+  );
   const recordingKey = (
     await pool.query('SELECT recording_blob_key FROM workflow_recordings WHERE recording_id=$1', [handle.id])
   ).rows[0].recording_blob_key;
@@ -497,6 +527,7 @@ try {
     },
   };
   await removeOwnedFixtureFolder(state, cleanupGate, record);
+  assert.equal((await settings.read('provenance-fixture'))?.revision, refreshedSetting?.revision);
   const history = checkedRetainedDataHistory((await state.read()).record);
   for (const row of retired) assert.ok(history.objects.includes('workflows/' + row.object_key));
   for (const asset of [...oldAssets, ...webAssets]) assert.ok(history.objects.includes(asset.key));

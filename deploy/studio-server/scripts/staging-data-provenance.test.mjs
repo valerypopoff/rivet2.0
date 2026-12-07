@@ -21,7 +21,7 @@ import {
 } from './lib/staging-data-provenance.mjs';
 import { checkedRetainedDataHistory, retainedDataHistoryFromProof } from './lib/retained-data-history.mjs';
 import { removeOwnedFixtureFolder } from './lib/retained-staging-cleanup.mjs';
-import { stagingArtifactIdentity } from './lib/staging-object-ownership.mjs';
+import { stagingArtifactIdentity, stagingOwnershipDiagnostic } from './lib/staging-object-ownership.mjs';
 import { ciRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 
@@ -692,6 +692,71 @@ test('acknowledged predecessor web assets survive history capture after a fronte
   assert.ok(history.objects.includes(f.current.key));
   assert.deepEqual(checkedRetainedDataHistory(f.record), history);
   assert.equal(f.writes(), 1);
+});
+
+for (const table of [
+  'app_settings',
+  'managed_workflow_schema_migrations',
+  'rivet_schedule_installation',
+  'runtime_library_activation',
+  'workflow_recording_project_compaction',
+]) {
+  test(`fixture history retains assets across ${table} revisions without relaxing reset checks`, async (t) => {
+    const f = await assetHistoryFixture(t);
+    f.baseline.tables[table] = [{ hash: 'a'.repeat(64), objects: [] }];
+    f.record.dataProvenance.baseline.sha256 = provenanceBytesHash(f.baseline);
+    await fs.writeFile(f.file, JSON.stringify(f.baseline));
+    f.snapshot.tables[table] = [{ hash: 'b'.repeat(64), objects: [] }];
+    assert.throws(
+      () => assertStagingDataProvenance(f.snapshot, f.record, f.baseline),
+      (error) => {
+        assert.match(error.message, new RegExp(`Changed ${table} configuration`));
+        assert.deepEqual(ciRetainedDiagnostic(error, { items: [] }, { items: [] }).ownership, {
+          protocol: 1,
+          code: 'changed-configuration',
+          table,
+          rowHash: 'b'.repeat(64),
+          baselineRows: 1,
+          currentRows: 1,
+        });
+        return true;
+      },
+    );
+    const history = await preserveRetainedDataHistory(f.state, async () => f.snapshot, f.directory);
+    assert.ok(history.objects.includes(f.previous.key));
+    assert.equal(history.rows[table], undefined, 'Global configuration is not fixture history.');
+    f.snapshot.tables[table][0].objects = ['workflows/not-a-fixture'];
+    delete f.record.retainedDataHistory;
+    delete f.record.retainedDataHistorySeal;
+    await assert.rejects(
+      preserveRetainedDataHistory(f.state, async () => f.snapshot, f.directory),
+      /Unexpected object reference/,
+    );
+  });
+}
+
+test('configuration diagnostics reject arbitrary table names, values and unbounded fields', () => {
+  assert.deepEqual(
+    stagingOwnershipDiagnostic({
+      stagingOwnership: {
+        protocol: 1,
+        code: 'changed-configuration',
+        table: 'private-setting-name',
+        rowHash: 'private-setting-value',
+        baselineRows: 10001,
+        currentRows: -1,
+        values: 'private-setting-value',
+      },
+    }),
+    {
+      protocol: 1,
+      code: 'changed-configuration',
+      table: null,
+      rowHash: null,
+      baselineRows: null,
+      currentRows: null,
+    },
+  );
 });
 
 test('asset history rejects missing, foreign, tampered and unacknowledged baselines before a history write', async (t) => {
