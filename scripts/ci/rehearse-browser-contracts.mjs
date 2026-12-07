@@ -71,6 +71,16 @@ export function assertBrowserReport(report) {
   return { passed: report.stats.expected, skipped: report.stats.skipped, durationMs: report.stats.duration };
 }
 
+export function hostCheckEnvironment(context, source = process.env) {
+  assert.ok(typeof context === 'string' && context.length > 0, 'A validated Docker context is required');
+  const env = clientEnvironment(source);
+  const originalPath = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+  env.PATH = path.dirname(process.execPath) + path.delimiter + originalPath;
+  env.DOCKER_CONTEXT = context;
+  return env;
+}
+
 /** Build and test a selected CI shard from a fresh host checkout. Chromium is
  * the pinned Linux runtime; Node stays on the host so real-service fixtures
  * can use Docker without exposing its socket inside the test container. */
@@ -107,11 +117,8 @@ export async function runBrowserPhase({
   const deadline = makeDeadline(browserLimits.total, { signal });
   const expired = deadline.signal();
   expired.addEventListener('abort', getCleanupDeadline, { once: true });
-  const env = clientEnvironment();
-  const originalPath = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
-  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+  const env = hostCheckEnvironment(context);
   Object.assign(env, {
-    PATH: path.dirname(process.execPath) + path.delimiter + originalPath,
     CI: 'true',
     PLAYWRIGHT_HEADLESS: '1',
     PLAYWRIGHT_SLOW_MO: '0',

@@ -9,8 +9,10 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** make the existing local transition checks a required
-pre-push profile and close the hosted workflow-probe volume gap. The volume and
+**Current activity:** the required local transition profile and hosted
+workflow-probe budget are implemented. The combined gate records its exact
+source, required stages and cleanup in `artifacts/local-ci/<run>/summary.json`;
+only a completed passing receipt establishes local acceptance. The volume and
 modal repairs reached develop/main at `324309708` after the exact-source local
 source/native and 103-case browser checks and all 40 develop jobs passed.
 Main qualification `47759921360/1` passed the inventory boundary, cleanup, idle
@@ -24,10 +26,10 @@ weaken the predicate or replay the operation. Evidence is retained in
 `.data/ci-release-324309708/main-upgrade-failure.log`. This is not release approval.
 No additional qualification or hosted operation is authorized by a local pass alone.
 The earlier timer and configuration-history repairs passed local validation,
-all 40 develop jobs and their affected main checks. The new main run reached
-verified cleanup, idle and reuse before its recovery inventory failed. It had
-34 successful jobs, two failed jobs (one independent failure and its aggregate)
-and five skipped jobs; owned cleanup passed. No hosted operation has started.
+all 40 develop jobs and their affected main checks. The preceding main run
+`47746985641/1` failed on recovery inventory volume; the later
+`47759921360/1` passed that boundary. Keep those two failures distinct.
+No hosted operation has started.
 
 The [clean local command](clean-local-source-checks.md), browser-observation
 repairs and earlier retained-asset repair are implemented. The latter passed
@@ -49,17 +51,16 @@ explain the change.
 
 | Priority                                | Work and exit evidence                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Close the current CI blocker            | Complete the existing ownership contract for objects retired or never attached before the first history capture. Reproduce through real PostgreSQL/MinIO producers, align all reference readers, and require the focused recovery case to exercise that state before another main qualification. Preserve the already verified retained-row handoff.              |
+| Close the current CI blocker            | Preserve the rejected error and observed DELETE/journal state from the interrupted-recovery boundary. Reproduce the demonstrated cause locally before selecting a repair. The earlier ownership, asset, timer, configuration-history and inventory repairs have their own evidence and must remain intact. No blind full retry is the next gate.                  |
 | Preserve the completed packaging repair | Keep the verified Alpine command-settlement fix and relevant checks after final image transformations. Validate changed reader code at its real serialized boundary; do not add a second full actor-build campaign.                                                                                                                                               |
 | Preserve completed safeguards           | Keep the scheduler, guarded idle setup, source/input admission, deadlines, primary-error evidence and independent cleanup. Their regressions remain gates; they do not need another implementation pass.                                                                                                                                                          |
 | Do not widen this batch by default      | A complete action-state auditor, generalized lineage protocol, automated reconciliation of every retention mode, new fixture framework and additional full qualification campaign are not prerequisites. Retain these review findings below and promote only a concrete requirement of the chosen repair or a reachable violation of an existing safety contract. |
 
-The next implementation checkpoint must answer one design question before
-expanding code: **what is the least additional durable evidence needed for
-the actual retained lifecycle to remain provably owned when references
-disappear or an upload was never attached?** Existing acknowledged creation/cleanup receipts and snapshots
-must be considered before adding a new per-row evidence format. Do not
-weaken ownership, change retention or erase history to make a test pass.
+The earlier ownership checkpoint is implemented and has local and focused
+evidence. The next checkpoint must identify **which error prevented the
+expected lost-DELETE rejection and whether DELETE was issued** before expanding
+code. Use existing logs, acknowledged receipts and the maintenance journal;
+do not weaken the error predicate, ownership checks or replay protection.
 
 Keep the repair bounded by observable exits: local reproduction fails for the
 known reason; the repaired connected case and relevant negative checks pass;
@@ -89,9 +90,11 @@ needed before this repair.
 
 ### Required transition profile and hosted probe budget
 
-The next bounded implementation reuses the existing clean-checkout runner:
+The bounded implementation reuses the existing clean-checkout runner. Its
+acceptance contract is the complete combined gate below; implementation or an
+isolated passing stage does not establish end-to-end local acceptance:
 
-1. Add a pre-push profile bound to an explicit base and source commit. Require
+1. Require a pre-push profile bound to an explicit base and source commit, with
    source/native checks, the existing real PostgreSQL/MinIO retained-data
    lifecycle, and the compiled Linux production endpoint pilot plus its
    deterministic worker scheduling regressions. A UI-source diff additionally
@@ -102,7 +105,9 @@ The next bounded implementation reuses the existing clean-checkout runner:
    existing external-fixture harness; no Docker socket is needed in that
    container. Use the fresh host checkout for the existing managed-data and
    browser tests; its asset publisher/reader remain pinned Linux processes.
-   Record each environment and exact source separately, and verify owned
+   Bind fixture subprocesses to the validated local Docker context, rather
+   than the user's default context or ambient `DOCKER_HOST`. Record each
+   environment and exact source separately, and verify owned
    container/network cleanup even after cancellation or a lost reply.
 3. Bound only the retained provider's upgrade/autoscaling workflow streams.
    Sizing is already excluded from retained operations, and the legacy GKE
@@ -1942,13 +1947,13 @@ do not justify repeating this cluster experiment.
 
 ### 4. Deliver through develop/main and obtain the authoritative CI result
 
-**Status: incomplete; the focused gate, clean local runner, browser-observation
-repairs and retained-asset repair have passed their recorded gates. Main
-`47739785956/1` exposed two subsequent failures; their bounded timer and
-configuration-history repairs passed the following main run. That run,
-`47746985641/1`, stopped at recovery inventory volume after idle/reuse. Next:
-validate the bounded traffic repair locally, then successful develop gates and
-one authoritative main qualification.**
+**Status: incomplete.** The earlier focused, ownership, asset, timer,
+configuration-history and browser repairs have their recorded evidence.
+Main `47759921360/1` passed the inventory boundary, cleanup, idle and reuse,
+then failed in the lost-DELETE recovery injection. Preserve and reproduce
+that separate failure, and require the combined local gate for its final
+bounded repair before another develop/main delivery. A successful local gate
+alone does not explain the new main failure or authorize its replay.
 The complete main release path has not passed. Keep earlier failures and their verified receipts distinct;
 the [failure analysis](ci-retained-recovery-boundary-plan.md) owns that history.
 Gates 1–3 below now have their local and focused proof; the
@@ -2029,8 +2034,10 @@ by repeating an unchanged run.
    Record separately the confirmed setup repair, any demonstrated main-root
    repair and any remaining uncertainty. Review the whole diff and relevant
    recurrence notes. Commit the final implementation, then run
-   `node scripts/ci/rehearse-source-contracts.mjs --sha <final-commit>`; the
-   temporary review snapshot is not the delivery commit. After that exact
+   `node scripts/ci/rehearse-source-contracts.mjs --sha <final-commit> --pre-push --base <reviewed-base>`
+   with the applicable complete `--browser-shard` for UI or browser-runner
+   changes; a source-only pass is insufficient. The temporary review snapshot
+   is not the delivery commit. After the new main failure is explained and that exact
    source passes, deliver to develop
    and wait for its required exact-source workflows to pass before merging
    to main. A develop failure returns to diagnosis; it does not justify
@@ -2058,8 +2065,8 @@ run. Freeze its actual source/run/attempt, predecessor chart/images and actor
 publication. Do not start another run while an admitted one is active merely
 because observation is slow or the dispatch reply was uncertain.
 
-Failed builds `47679388851`, `47690757152`, `47709275630`, `47731615541` and
-`47739785956` and `47746985641` are not release selections.
+Failed builds `47679388851`, `47690757152`, `47709275630`, `47731615541`,
+`47739785956`, `47746985641` and `47759921360` are not release selections.
 The scoped diagnostic use above does not change that. The existing
 successful-build reader remains authoritative for qualification/publication. Allow validated component/cache
 reuse; do not retag failed artifacts, copy certificates, or relabel the focused

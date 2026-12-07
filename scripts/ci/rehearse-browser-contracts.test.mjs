@@ -12,7 +12,22 @@ import {
   assertBrowserReport,
   assertBrowserSelection,
   browserLimits,
+  hostCheckEnvironment,
 } from './rehearse-browser-contracts.mjs';
+
+test('fixture subprocesses use the validated local Docker context instead of ambient defaults', () => {
+  const env = hostCheckEnvironment('selected-local', {
+    PATH: 'fixture-path',
+    DOCKER_CONTEXT: 'foreign-default',
+    DOCKER_HOST: 'tcp://remote.invalid:2375',
+    NODE_OPTIONS: '--require=ambient-hook',
+    AWS_ACCESS_KEY_ID: 'ambient-credential',
+  });
+  assert.equal(env.DOCKER_CONTEXT, 'selected-local');
+  for (const key of ['DOCKER_HOST', 'NODE_OPTIONS', 'AWS_ACCESS_KEY_ID']) assert.equal(env[key], undefined);
+  assert.ok(env.PATH.startsWith(path.dirname(process.execPath) + path.delimiter));
+  assert.throws(() => hostCheckEnvironment(''), /validated Docker context/);
+});
 
 test('browser selection is explicit and requires the CI Node major', () => {
   for (const shard of ['1/6', '6/6']) assert.doesNotThrow(() => assertBrowserSelection(shard, '24.22.1'));

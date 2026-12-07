@@ -60,6 +60,8 @@ do not attribute an earlier committed-source pass to the new work.
 
 Optional arguments are `--context` for another local Docker context and
 `--output artifacts/local-ci/<new-name>`. Remote Docker endpoints are rejected.
+All host fixture subprocesses inherit that validated context explicitly;
+the user's default context and ambient `DOCKER_HOST` are not fixture targets.
 An output directory must be new and directly inside `artifacts/local-ci`;
 existing evidence is never overwritten. `--help` does not start Docker.
 
