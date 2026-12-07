@@ -123,6 +123,15 @@ existing native verifier. Final checks require a clean checkout and no
 workspace `dist` directories. The test registry and concurrency remain owned
 by `verify-rollout-source.mjs` and its existing suite lists.
 
+The source suite also runs the complete interrupted-recovery helper through
+the real maintenance journal/reset and retirement protocol using a synthetic
+Kubernetes transport. It verifies unchanged propagation of unexpected failures,
+separate DELETE attempt/acknowledgement counts, cancellation, missing injection,
+and one acknowledged DELETE followed by observation without replay. This is a
+control-flow regression; it does not replace the real Kubernetes and packaged
+actor qualification. The current main recovery failure remains open until a
+matched runtime observation identifies its underlying error.
+
 The tool image is built from only the wrapper, its plain-Node command helpers
 and its Dockerfile. Its recipe hash, immutable image ID, selected source SHA
 and tree are recorded separately. The container receives only its read-only

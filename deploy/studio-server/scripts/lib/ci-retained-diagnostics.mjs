@@ -39,7 +39,7 @@ export function ciRetainedProgress(report) {
   };
 }
 
-export function ciRetainedDiagnostic(error, resources, events, profile, recoveryStep) {
+export function ciRetainedDiagnostic(error, resources, events, profile, recoveryStep, recoveryObservation) {
   const message = String(error?.message ?? '');
   let metadataReader;
   for (const line of message.split(/\r?\n/)) {
@@ -121,6 +121,46 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
   const result = {
     ...(stagingOwnershipDiagnostic(error) ? { ownership: stagingOwnershipDiagnostic(error) } : {}),
     ...(recoveryStep ? { recoveryStep: token(recoveryStep) } : {}),
+    ...(recoveryObservation
+      ? {
+          recovery: {
+            outcome: [
+              'rejected-before-delete',
+              'delete-unacknowledged',
+              'unexpected-after-acknowledgement',
+              'resolved-without-injection',
+              'resume-failed',
+            ].includes(recoveryObservation.outcome)
+              ? recoveryObservation.outcome
+              : null,
+            deleteRequests: count(recoveryObservation.deleteRequests),
+            deleteAcknowledgements: count(recoveryObservation.deleteAcknowledgements),
+            journal: recoveryObservation.journal?.unavailable
+              ? { unavailable: true }
+              : {
+                  phase: ['prepared', 'settling', 'settled', 'deleting', 'cleaned', 'complete'].includes(
+                    recoveryObservation.journal?.phase,
+                  )
+                    ? recoveryObservation.journal.phase
+                    : null,
+                  namespaceDeleteIssued: recoveryObservation.journal?.namespaceDeleteIssued === true,
+                  lockReleaseIssued: recoveryObservation.journal?.lockReleaseIssued === true,
+                },
+            ...Object.fromEntries(
+              ['namespace', 'application', 'lock'].map((name) => [
+                name,
+                recoveryObservation[name]?.unavailable
+                  ? { unavailable: true }
+                  : {
+                      present: recoveryObservation[name]?.present === true,
+                      expectedUid: recoveryObservation[name]?.expectedUid === true,
+                      deleting: recoveryObservation[name]?.deleting === true,
+                    },
+              ]),
+            ),
+          },
+        }
+      : {}),
     ...(HA_BROWSER_STEPS.includes(error?.haBrowserAction?.step)
       ? {
           browserAction: {
@@ -247,6 +287,7 @@ export async function collectCiRetainedDiagnostic(gate, error) {
     { items: [] },
     gate.lastRetainedProfileObservation,
     gate.retainedRecoveryStep,
+    gate.retainedRecoveryObservation,
   );
   try {
     const [resources, events] = await Promise.all([
@@ -267,6 +308,7 @@ export async function collectCiRetainedDiagnostic(gate, error) {
       JSON.parse(events.stdout),
       gate.lastRetainedProfileObservation,
       gate.retainedRecoveryStep,
+      gate.retainedRecoveryObservation,
     );
     return { ...primary, resources: observed.resources, warnings: observed.warnings };
   } catch {

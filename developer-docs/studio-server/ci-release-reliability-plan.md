@@ -5,7 +5,42 @@ The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-Current next work after main `47709275630/1` failed deletion-outbox ownership:
+The active next work is the [current execution queue](ci-scheduler-isolation-plan.md#current-execution-queue)
+in the existing six-phase plan. The required clean local transition gate and
+review hardening passed at `70e1fece5` in 13m45s, including real PostgreSQL/MinIO,
+Linux process behavior, all selected browser files and independently verified
+cleanup. That code is local; checked GitHub `develop` and `main` remain at
+`324309708`. Main `47759921360/1` is failed at
+`verify-interrupted-maintenance` / `inject-lost-delete`; its underlying rejection
+is missing from the diagnostic. Next: preserve and reproduce that boundary,
+repair only the demonstrated cause, obtain matching focused evidence, then
+deliver through green develop/main before inspecting staging and qualifying
+the same immutable release for production. No new run or deployment was started.
+
+The [six-hour failure coverage audit](ci-scheduler-isolation-plan.md#six-hour-failed-workflow-coverage-audit-december-7)
+confirmed five failed workflows with six independent failure boundaries.
+Five reproduced failure classes are covered by the current required local
+profile. The `inject-lost-delete` failure does not yet have a faithful local
+regression; the passing profile is not six-of-six coverage or permission for
+another main qualification.
+
+The follow-up diagnostic repair now propagates the original recovery error and
+records separate DELETE attempts/acknowledgements and bounded ownership state.
+Seven tests exercise the complete helper through its actual journal and reset
+engine with a synthetic Kubernetes transport; the old error-preservation
+controls fail before repair. A separate disposable PostgreSQL/MinIO probe of
+the exact failed-build API image passes idle execution retirement. These are
+useful local results, not a reproduction of the original mixed-version failure;
+the governing queue retains that explicit gap before another main attempt.
+
+The existing host-driven focused recovery case uses a different execution
+mode from main's packaged actor. Its earlier pass must not be substituted for
+the current failure. The governing queue requires demonstrating which
+runtime/state differences matter before choosing the next focused check.
+
+## Earlier investigation status (historical)
+
+Earlier next work after main `47709275630/1` failed deletion-outbox ownership:
 [the six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair)
 is authoritative, with the local repair and adjacent-case regression matrix
 in its [main follow-up](ci-scheduler-isolation-plan.md#main-follow-up-deletion-outbox-ownership-before-history-capture).

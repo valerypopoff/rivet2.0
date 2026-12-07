@@ -9,18 +9,26 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** the required local transition profile and hosted
-workflow-probe budget are implemented. The combined gate records its exact
-source, required stages and cleanup in `artifacts/local-ci/<run>/summary.json`;
-only a completed passing receipt establishes local acceptance. The volume and
+**Current activity:** close the newly exposed interrupted-recovery boundary.
+The local diagnostic repair now preserves the actual rejected error, counts
+namespace DELETE attempts separately from acknowledgements, and captures bounded
+journal/namespace/application/lock observations. Seven direct recovery-helper
+regressions pass; the original implementation fails the error-preservation controls.
+This repairs observability and recovery-test coverage, not the still-unidentified
+underlying failure in main. The exact failed-build API image also retires an idle
+execution owner against disposable PostgreSQL/MinIO locally; that narrower result
+does not reproduce the preceding upgrade/browser history.
+
+The required local transition profile, hosted workflow-probe budget and local
+gate review fixes are implemented and validated at `70e1fece5`. The volume and
 modal repairs reached develop/main at `324309708` after the exact-source local
 source/native and 103-case browser checks and all 40 develop jobs passed.
 Main qualification `47759921360/1` passed the inventory boundary, cleanup, idle
 and reuse, then failed at `verify-interrupted-maintenance` / `inject-lost-delete`.
 It finished with 34 passed jobs, two failed jobs (one primary and its aggregate),
 and five skipped jobs. The `assert.rejects` identity predicate at
-`ci-retained-recovery.mjs:205` did not accept the rejection; the current diagnostic
-does not retain that underlying error, so its exact cause is unresolved. Preserve
+`ci-retained-recovery.mjs:205` did not accept the rejection; the failed run's diagnostic
+did not retain that underlying error, so its exact cause is unresolved. Preserve
 the error and actual DELETE/ownership state before choosing a repair; do not
 weaken the predicate or replay the operation. Evidence is retained in
 `.data/ci-release-324309708/main-upgrade-failure.log`. This is not release approval.
@@ -31,12 +39,185 @@ all 40 develop jobs and their affected main checks. The preceding main run
 `47759921360/1` passed that boundary. Keep those two failures distinct.
 No hosted operation has started.
 
-The [clean local command](clean-local-source-checks.md), browser-observation
-repairs and earlier retained-asset repair are implemented. The latter passed
-all 40 develop jobs at `b8f36a2a1` before this main run. Focused diagnostic
-`47716666940/1` already passed with verified settlement and cleanup; preserve
-that evidence instead of repeating it for local tooling. None of these focused
-results replaces the still-required authoritative main and hosted gates.
+Live GitHub checks on December 7 confirmed both `develop` and `main` still at
+`3243097084884f7319c6b05e4a2c6aa7e120626d`, and `47759921360/1` completed as
+failed. The local commits through `70e1fece58ea21ff9ea916ba00790645fbd1e86d`
+have not been delivered. No new qualification, staging operation or production
+deployment was started for this work.
+
+## Current execution queue
+
+This queue governs the remaining work in the existing six-phase plan. Dated
+investigation and implementation sections below preserve history; they do not
+reopen completed work or authorize an extra run. Phases 1–3 are complete,
+phase 4 is blocked on the recovery failure, and phases 5–6 remain pending.
+
+### Completed work to carry forward
+
+- The latest clean combined run at `70e1fece5` passed in **13m45s**: source and
+  native checks, 16 Linux worker tests and the production process pilot,
+  three retained-data owners with 751 recordings, and all 103 browser tests
+  across the 11 selected files. No browser skips, retries or failures were
+  accepted. The inventory was 1,212,834 bytes under the unchanged two-MiB bound.
+  Both normal and independent checks confirmed container/network and temporary
+  checkout cleanup. Evidence: `artifacts/local-ci/review-hardening-final-01/summary.json`
+  and `independent-cleanup.json` in that directory.
+- The local gate now detects UI changes on both sides of a rename, verifies
+  actual passing results for every selected browser file, retains bounded
+  command output through cancellation, and reads only bounded regular-file
+  results without masking an existing process failure. Fixture subprocesses
+  use the explicitly validated local Docker context.
+- Retain the already verified scheduler, guarded upgrade/idle, ownership,
+  frontend asset, configuration-history, worker-timer and browser fixes. The
+  earlier focused recovery pass `47716666940/1` remains evidence for its own
+  input and runtime; do not repeat it simply because the local runner changed.
+
+These results close the local-tooling work. They do **not** exercise the whole
+packaged-actor Kubernetes recovery path or qualify a release. Documentation-only
+updates do not justify repeating the 13-minute run. A subsequent code repair
+must earn its own final-source checks before delivery.
+
+### Six-hour failed-workflow coverage audit, December 7
+
+The audit window is **05:28:54–11:28:54 Asia/Tbilisi** on December 7
+(`01:28:54–07:28:54 UTC`), frozen when the audit began. All 27 pages of
+repository run metadata (2,692 runs) were checked. Failed-job completion times,
+not merely run `updated_at`, establish inclusion: some June runs received
+recent metadata updates but their jobs still completed in June. They are not
+new failures. The in-window runs all have one attempt.
+
+There were **five failed workflows, 13 failed jobs and six independent failure
+boundaries**. Seven failed jobs were aggregate gates rejecting the upstream
+failures. Expected error output from negative API tests is not an additional
+failure. No desktop or tooling-only diagnostic failure falls in this window.
+
+| Independent failure                                                            | Required local check                                                                                                                                                                                                                                                                                                                                                                | Coverage                                                                                                                                                          |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Main `47731615541/1`: retained predecessor frontend rejected during cleanup    | Acknowledged-predecessor tests in `staging-data-provenance.test.mjs`, plus the real PostgreSQL/MinIO lifecycle with Linux publisher/reader, old-file retrieval after cleanup and rejection of unrelated objects.                                                                                                                                                                    | Covered for the reproduced ownership defect. The original artifact omitted the rejected key, so its exact identity remains unknown.                               |
+| Main `47739785956/1`: no ready worker replacement after confirmed process exit | Clock-crossing and startup-permit tests in `hosted-execution-pool.test.ts`, followed by the compiled Linux production endpoint pilot.                                                                                                                                                                                                                                               | Covered. An unforced pilot alone would not reliably expose the lost-wake-up race.                                                                                 |
+| Main `47739785956/1`: global configuration rejected during history capture     | Per-global-table history/reset regressions and a real settings revision in `retained-data-provenance.integration.ts`; ordinary history accepts it while reset still rejects drift.                                                                                                                                                                                                  | Covered for the reproduced comparison defect. The original artifact omitted the changed table.                                                                    |
+| Main `47746985641/1`: recovery inventory exceeded two MiB                      | Actual producer scheduling in `retained-workflow-traffic.test.mjs` and the real 751-recording, three-owner lifecycle. The original 1,447-recording control reproduced 2,326,834 bytes; the bounded case uses 1,212,834.                                                                                                                                                             | Covered for the current producer/schema. A tiny fixture or larger size limit is insufficient.                                                                     |
+| Develop `47752378505/1`: project settings reopened and blocked the next click  | Controlled tree-commit/Close race and original delayed-response close/reopen case in `project-settings-modal.spec.ts`, executed in the complete local shard 5/6.                                                                                                                                                                                                                    | Covered by the required browser stage, not by source tests alone.                                                                                                 |
+| Main `47759921360/1`: unexpected outcome at `inject-lost-delete`               | Direct tests now execute the complete recovery helper, real maintenance journal/reset and retirement protocol, with a synthetic Kubernetes transport. They preserve unexpected errors and forbid replay. The exact failed-build API image also passes idle retirement with real PostgreSQL/MinIO. Neither reproduces the earlier mixed-version history or real Kubernetes deletion. | **Diagnostic/control-flow gap repaired locally; underlying cause still open.** Require the matched runtime observation below before claiming six-of-six coverage. |
+
+The coverage check inspected the passing `70e1fece5` source log, worker TAP,
+compiled pilot report, real-store result and individual browser results, plus
+the preserved failing-before controls. It reused the completed clean run;
+it did not execute another qualification. Inventory, job-log excerpts and the
+coverage receipt are in `.data/ci-six-hours-2026-12-07-012854-072854/`. The latest
+failure artifact was verified against SHA-256
+`8cd272a1d6ea72462bba5f2007365e9996a2b74cbcc7f471112426e961c954d6`.
+
+Local command logging and JSON-reader safeguards do not resolve the final
+row: the original error is obscured inside the recovery assertion before the
+command returns. Do not claim six-of-six local coverage until the actual
+failure is exposed and its matching regression fails before the repair and
+passes afterward. Register that check in the required local path if its real
+dependencies are supported; otherwise retain an explicit matched-Kubernetes
+prerequisite instead of a misleading local pass.
+
+### Next: expose and reproduce the recovery failure
+
+1. **Preserve the actual failure before choosing a fix.** Read the existing
+   `47759921360/1` job log and failure/settlement artifacts first. Record the
+   source, actor/candidate identities, first failed boundary, and what is absent
+   from that evidence. The known failure is the unexpected outcome at
+   `inject-lost-delete`, not a demonstrated capacity, timeout or recording
+   defect. Image-job success and the earlier inventory failure do not explain it.
+2. **Implemented; validate final committed source: repair the diagnostic gap locally.** In
+   `deploy/studio-server/scripts/lib/ci-retained-recovery.mjs` and
+   `lib/ci-retained-diagnostics.mjs`, retain the actual rejected error before an
+   assertion can replace it. Distinguish: execution unexpectedly resolved;
+   rejection before DELETE; DELETE attempted but not acknowledged; and the
+   deliberately injected lost acknowledgement. Count attempts before the API
+   call and acknowledgements after it. Preserve the journal phase and bounded
+   namespace/application/lock identity and deletion-state observations. Public
+   evidence contains safe classifications and locations; use the existing
+   protected diagnostic mechanism for any necessary private detail. Do not
+   dump credentials, database contents or raw Kubernetes responses.
+   The implementation propagates an unexpected error unchanged. It only resumes
+   the exact injected lost reply, refuses a second namespace DELETE before it is
+   sent, and preserves whether the underlying request was acknowledged. Optional
+   identity reads share a five-second budget capped by the existing caller signal;
+   failure or cancellation cannot erase the primary error. The source suite now
+   includes `ci-retained-recovery.test.mjs`, covering the complete helper through
+   its actual journal and maintenance engine, both uncommitted and committed
+   ambiguous DELETE failures, missing injection, resume failure and cancellation.
+3. **Keep recovery authority unchanged.** Resume the reset only after observing
+   the exact intended injected failure. An unexpected rejection stops that
+   attempt. Do not broaden the predicate to accept any error, renew the reset
+   snapshot to hide drift, or replay an uncertain DELETE. Diagnostic-read and
+   cleanup errors remain secondary to the original failure.
+4. **Reproduce the first failed boundary, then fix only its demonstrated cause.**
+   Start with the actual `qualifyCiRetainedRecovery` → `executeRetainedReset`
+   path and production wait/journal behavior. Add cases for an unexpected
+   pre-DELETE rejection, missing injection, the acknowledged DELETE with lost
+   response, and a failed optional diagnostic. Require the original failure,
+   no premature resume, exactly one DELETE in the successful lost-reply case,
+   and verified final absence. Use the existing PostgreSQL/MinIO fixture when
+   the cause involves retained data; use a real Kubernetes API when its
+   resource/version/deletion behavior matters. A permissive fake or an isolated
+   helper pass cannot establish this transition. Check the existing Kind/tool
+   admission before creating a local cluster: the pinned fixture requires a
+   Linux Docker engine with cgroup v2. If this host is unsupported, keep the
+   local logic/storage checks and use the matched CI runner for that boundary;
+   do not loop on failed local setup or weaken the admission check.
+5. **Resolve the runtime mismatch before spending another CI attempt.** The
+   existing `ci-retained-focused.mjs` recovery case uses `protocol: 0` and
+   `actorTools: false`; main uses the packaged actor after an old/new lifecycle.
+   Write down which preconditions of the failed boundary the chosen reproducer
+   carries: ownership/history, idle state, runtime, API transport and exact
+   source. A host-driven focused pass is sufficient to verify a demonstrated
+   shared-engine defect only when those differences are shown irrelevant to
+   that defect. If a missing packaged-runtime or prior-lifecycle condition is
+   needed, minimally extend the existing focused case to carry it. Do not run
+   both variants or another full pilot merely for reassurance.
+
+**Exit from local diagnosis:** a reproducible cause and repaired regression, or
+one precise question that only the matched Kubernetes/runtime can answer, with
+diagnostics already tested to answer it. If old evidence cannot reveal the
+error, do not invent a root cause or start main to obtain better logs.
+
+Local evidence for the diagnostic repair is in `.data/ci-recovery-local/`.
+`before-control.log` records the old identity assertion replacing unexpected
+errors. The seven new cases pass without loosening that identity requirement.
+The exact API image `sha256:881b83850b55a2976c91a38a64150ea030f5f662f217d2a3683ad246ec295249`
+passes idle execution retirement with the real PostgreSQL/MinIO images in
+`run-b1a883f7-1d2b-4460-aa11-b66dab41736f/packaged-result.json`; every owned
+container and the network were removed. Initial prototype setup omissions
+(bootstrap loader, a required nonempty disposable database credential, and
+the settings import from the Helm migration job) are fixture-only failures,
+not evidence of the main failure. No broader application repair follows from
+this experiment.
+
+### Ordered gates from diagnosis to production
+
+| Gate                             | Required work and evidence before advancing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Matched focused evidence         | After the relevant local tests and final clean pre-push profile pass, publish only the exact diagnostic source branch. Use the existing `studio-server-retained-budget-pilot.yml` with `focused_case=recovery` and the explicitly selected tooling SHA/application build. Its displayed name, “Measure standalone tooling budget check,” is not a separate measurement task. Validate artifact availability and application/tooling compatibility before allocating the cluster. A failed-build candidate is allowed only through the existing diagnostic reader with `releaseEligible=false`; it is never a release selection. Preserve the existing 15-minute scenario and cleanup limits. |
+| Recovery closure                 | If the focused run was needed to reveal an unknown error, stop after collecting that evidence, make the bounded repair locally, then verify the changed source against the same boundary. A diagnostic success alone is not a fix. Require the expected lost-reply behavior, one DELETE, complete journal and physical cleanup. Do not repeat unchanged inputs or advance while the cause remains unexplained.                                                                                                                                                                                                                                                                               |
+| Develop delivery                 | Freeze the repaired commit. Reuse the previous gate's passing final-source pre-push result if the source is unchanged; otherwise run focused regressions and `node scripts/ci/rehearse-source-contracts.mjs --sha <full-sha> --pre-push --base <reviewed-base>` once for the changed final source, including the applicable complete browser shard. Deliver to develop only after the recovery evidence above is accepted. Require all applicable exact-source develop checks to finish successfully.                                                                                                                                                                                        |
+| Authoritative main qualification | Review the actual installed production predecessor versus the published manifest before selection. Merge only after develop is green; verify the resulting tree and input identities. Start or observe one normal exact-main Build Images qualification. Require every mandatory job, the packaged-actor compact lifecycle, original responses/recordings, browser handoff, idle/reuse/recovery and owned cleanup. A new independent failure returns to its first failed boundary, not another identical main attempt.                                                                                                                                                                       |
+| Staging disposition — phase 5    | After main passes, inspect current staging ownership, accepted work, locks, live resources and provenance. Reuse healthy staging; perform only necessary, concretely reviewed and authorized recovery if it is quarantined. Historical local/CI cleanup does not prove live staging is reusable.                                                                                                                                                                                                                                                                                                                                                                                             |
+| Staging and production — phase 6 | Prepare the exact successful main release packet, then run one normal staging qualification/publication. Require its original responses and recordings, clean reusable idle and operation closure. Continue with the same immutable images through the existing protected production preflight and production-only continuation; do not rebuild or qualify staging again for that continuation. Preserve the existing staging and production approval boundaries.                                                                                                                                                                                                                            |
+
+An instrumented focused diagnostic is permitted only to answer its declared
+unresolved question; it is not an automatic retry. Before each expensive run,
+record the source/inputs, question, smallest adequate scenario and the evidence
+expected to answer it. After a failure, further focused diagnosis requires a
+precise missing observation and a justified change. No next full attempt is
+scheduled until the cause is addressed and the affected boundary passes.
+Keep one qualification active at a time, all existing deadlines and
+independent cleanup reserves, and inspect the first failed check promptly.
+
+Use existing phase timings and receipts to measure progress. Fast targeted
+tests are the edit loop; the measured 13-minute clean profile is the final local
+gate, not something to repeat after every edit. No new benchmark campaign,
+runner migration, broad refactor, timeout increase or capacity increase is a
+prerequisite unless the failed boundary demonstrates that need. Report release
+qualification, accepted-work settlement and staging reusability separately.
+Completion still requires successful authoritative main, staging and production
+evidence for the same selected release.
 
 ## Holistic direction: reach a trustworthy CI result without widening the repair
 
@@ -137,6 +318,10 @@ the final committed source still requires the complete combined gate.
 
 ### Outcome and scope
 
+This is the historical scope of the first local-runner iteration. It is
+complete; the required transition profile and current execution queue above
+govern the next work.
+
 Make local checks predict the corresponding GitHub checks from the same
 committed source, without borrowing hidden build/install state from the
 developer's checkout. The first deliverable covers the existing **source and
@@ -147,10 +332,9 @@ a general GitHub Actions emulator, a new qualification framework, or migrate
 the release system to a self-hosted runner in this batch.
 
 This remains a subplan of phase 4, not a replacement for the six release phases.
-Implementation has been resumed for this local tool, beginning with the
-prototype gate. This does not start another CI dispatch, develop/main delivery
-or hosted operation. Validate and report the local result before returning to
-the remaining release gates.
+The prototype, reusable runner and required transition profile are complete.
+Do not restart them as a new implementation project. Their passing local result
+does not start a CI dispatch, develop/main delivery or hosted operation.
 
 ### Reassessment: gaps closed and complexity removed
 
@@ -1963,6 +2147,10 @@ then failed in the lost-DELETE recovery injection. Preserve and reproduce
 that separate failure, and require the combined local gate for its final
 bounded repair before another develop/main delivery. A successful local gate
 alone does not explain the new main failure or authorize its replay.
+The profile and review hardening at `70e1fece5` have now passed that local gate.
+Follow the [current execution queue](#current-execution-queue) for recovery
+diagnosis, matching focused evidence and delivery; do not reopen completed
+local infrastructure work or substitute an older focused pass.
 The complete main release path has not passed. Keep earlier failures and their verified receipts distinct;
 the [failure analysis](ci-retained-recovery-boundary-plan.md) owns that history.
 Gates 1–3 below now have their local and focused proof; the
@@ -1985,15 +2173,16 @@ by repeating an unchanged run.
    skip cleanup or produce a successful qualification receipt.
 
 2. **Implemented: keep the diagnostic input contract and refreeze final source.**
-   The recovery-only reader previously admitted candidate artifact `16005156693`
-   from `47690757152/1`, application source
-   `2b28b2165f5502ac13954be0e4f072a5bdc3be35`. The latest diagnostic exercised
-   this input. Preserve its authenticated archive/digest, complete successful
+   For the current recovery failure, select `47759921360/1` at application
+   source `324309708` only if the existing recovery-only reader admits its
+   exact artifact and current tooling compatibility. Preserve its authenticated
+   archive/digest, complete successful
    source/image/scan/smoke job inventory, immutable images, chart compatibility
    and `releaseEligible=false`. Normal full/browser/release readers still
    require a successful build.
 
-   That is historical input evidence, not a selection for the reopened repair.
+   Earlier candidate artifact `16005156693` from `47690757152/1` is historical
+   evidence, not the default input for this failure.
    After the repair and local checks pass, freeze the new tooling SHA and
    recheck the selected candidate's availability and compatibility before allocating Kind. Do not
    silently substitute the older successful build: its web assets differ.
@@ -2034,8 +2223,9 @@ by repeating an unchanged run.
 
    The enhanced focused case passed in `47716666940/1`, including its pre-capture
    witness, history handoff, verified idle, interrupted recovery, original-work
-   settlement and exact cleanup. Advance to gate 4 without redispatching it for
-   the local wrapper alone. The authoritative main run remains the full mixed-version and
+   settlement and exact cleanup. Do not redispatch that older ownership case
+   for the local wrapper alone. The current recovery failure requires the
+   matched boundary described in the current execution queue. The authoritative main run remains the full mixed-version and
    published-actor acceptance test. No extra full pilot or unexplained retry
    substitutes for either result.
 

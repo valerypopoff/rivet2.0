@@ -4,6 +4,7 @@ import { readStagingDataProvenance, provenanceBytesHash } from './staging-data-p
 import { inspectRetainedReset, executeRetainedReset, RETAINED_RESET } from './retained-staging-maintenance.mjs';
 import { maintenanceJournal } from '../maintain-retained-staging.mjs';
 import { waitForRetainedAcceptedWork } from './retained-staging-cleanup.mjs';
+import { managedGateSignal, withManagedGateSignal } from './managed-gate-command.mjs';
 
 const paths = {
   Pod: ['/api/v1', 'pods'],
@@ -23,6 +24,7 @@ const paths = {
  * the owned disposable Kind installation. The local-path volume and ConfigMap
  * lock substitutions are not GKE disk, Gateway or Cloud Storage evidence. */
 export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
+  delete gate.retainedRecoveryObservation;
   const step = (name) => {
     gate.retainedRecoveryStep = name;
   };
@@ -188,24 +190,93 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
   const api = state.api;
   const lostReply = Error('Injected loss of the acknowledged Kind namespace DELETE response');
   let deleteRequests = 0;
+  let deleteAcknowledgements = 0;
+  let outcome = 'pending';
+  const observe = async () => {
+    const observation = { outcome, deleteRequests, deleteAcknowledgements };
+    gate.retainedRecoveryObservation = observation;
+    const owner = managedGateSignal();
+    const cutoff = AbortSignal.timeout(5000);
+    const signal = owner ? AbortSignal.any([owner, cutoff]) : cutoff;
+    const expected = {
+      namespace: original.record.namespaceUid,
+      application: original.record.retainedApplication.uid,
+      lock: lock.metadata.uid,
+    };
+    // These optional reads must not replace the first failure, including a
+    // cancelled command. Never publish record bodies or command output.
+    for (const [name, read] of [
+      [
+        'journal',
+        async () => {
+          const { record } = await journal.read();
+          return {
+            phase: record.phase,
+            namespaceDeleteIssued: record.namespaceDeleteIssued === true,
+            lockReleaseIssued: record.lockReleaseIssued === true,
+          };
+        },
+      ],
+      ['namespace', () => api.json('GET', nsPath)],
+      ['application', () => api.json('GET', appPath)],
+      ['lock', () => api.json('GET', lockPath)],
+    ]) {
+      try {
+        signal.throwIfAborted();
+        const value = await withManagedGateSignal(signal, read);
+        assert.ok(name === 'journal' || value === null || value?.metadata?.uid);
+        observation[name] =
+          name === 'journal'
+            ? value
+            : {
+                present: value !== null,
+                expectedUid: value?.metadata.uid === expected[name],
+                deleting: Boolean(value?.metadata.deletionTimestamp),
+              };
+      } catch {
+        observation[name] = { unavailable: true };
+      }
+    }
+  };
   state.api = {
     ...api,
     json: async (method, resource, ...args) => {
-      const result = await api.json(method, resource, ...args);
       if (method === 'DELETE' && resource === nsPath) {
+        assert.equal(deleteRequests, 0, 'Namespace DELETE must never be replayed');
         deleteRequests++;
+        await api.json(method, resource, ...args);
+        deleteAcknowledgements++;
         throw lostReply;
       }
-      return result;
+      return api.json(method, resource, ...args);
     },
   };
   try {
     const execute = () => executeRetainedReset({ ...options, plan, approval, journal, cloud, wait });
     step('inject-lost-delete');
-    await assert.rejects(execute(), (error) => error === lostReply);
+    let injected = false;
+    try {
+      await execute();
+    } catch (error) {
+      injected = error === lostReply;
+      outcome = injected
+        ? 'injected-lost-reply'
+        : deleteRequests === 0
+          ? 'rejected-before-delete'
+          : deleteAcknowledgements === 0
+            ? 'delete-unacknowledged'
+            : 'unexpected-after-acknowledgement';
+      if (!injected) throw error; // Preserve the original cause; never resume it.
+    }
+    if (!injected) {
+      outcome = 'resolved-without-injection';
+      assert.fail('Retained reset resolved without the expected lost DELETE acknowledgement');
+    }
     step('resume-reset');
+    outcome = 'resume-failed';
     const result = await execute(); // Observe the durable intent; never send DELETE again.
     assert.equal(deleteRequests, 1);
+    assert.equal(deleteAcknowledgements, 1);
     assert.equal(result.qualificationPassed, false);
     assert.equal((await journal.read()).record.phase, 'complete');
     step('verify-absence');
@@ -215,8 +286,12 @@ export async function qualifyCiRetainedRecovery(gate, createRegistry, wait) {
         assert.equal(await api.json('GET', resource.apiPath), null);
     assert.equal(await state.application.read(), null);
     await cloud.assertReleased();
+    outcome = 'passed';
     delete gate.retainedRecoveryStep;
     return { outcome: 'passed', namespaceUid: plan.scope.namespaceUid, deleteRequests, physicalAbsenceVerified: true };
+  } catch (error) {
+    await observe().catch(() => {});
+    throw error;
   } finally {
     state.api = api;
   }
