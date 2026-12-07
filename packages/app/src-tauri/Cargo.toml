@@ -16,7 +16,7 @@ resolver = "3"
 tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
-serde_json = "1.0"
+serde_json = "1.0.157"
 serde = { version = "1.0", features = ["derive"] }
 rusqlite = { version = "0.41.0", features = ["bundled"] }
 tauri = { version = "=2.12.7", features = ["devtools"] }

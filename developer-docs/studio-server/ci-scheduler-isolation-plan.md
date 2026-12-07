@@ -9,8 +9,11 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** matched recovery evidence verified; next deliver the
-validated tooling through develop and require authoritative main.
+**Current activity:** develop `12fdd64d4` is under verification. Its Build
+`47790428495/1` found two newly published desktop `serde_json` advisories.
+Finish the narrow [Rust audit repair](../rust-audit-review-2026-12-07.md), its
+local checks and the final delivery gate before another develop push or main.
+The matched recovery evidence remains valid for the unchanged server code.
 Matched diagnostic [47782267181/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47782267181)
 passed from `e93ee832a` with the original candidate and predecessor images,
 the rebuilt non-root actor, original responses/recordings, saved edit and next
@@ -84,12 +87,12 @@ all 40 develop jobs and their affected main checks. The preceding main run
 `47759921360/1` passed that boundary. Keep those two failures distinct.
 No hosted operation has started.
 
-Live GitHub checks after the matched diagnostic on December 7 confirmed both
-`develop` and `main` still at
-`3243097084884f7319c6b05e4a2c6aa7e120626d`, and `47759921360/1` completed as
-failed. The diagnostic branch is published through `e93ee832a`; those changes
-have not reached develop or main. No new authoritative main qualification,
-staging operation or production deployment was started for this work.
+After the matched diagnostic, the final delivery source `12fdd64d4` passed the
+complete local pre-push gate in 14m03s, including all 103 browser tests and
+independently verified cleanup, and was pushed to develop. Main remains at
+`3243097084884f7319c6b05e4a2c6aa7e120626d`; `47759921360/1` is still failed.
+No new authoritative main qualification, staging operation or production
+deployment was started for this work.
 
 ## Current execution queue
 
@@ -99,6 +102,14 @@ reopen completed work or authorize an extra run. Phases 1–3 are complete.
 Phase 4's local and matched-runtime gates now pass; develop delivery and a
 successful authoritative main qualification remain pending. Phases 5–6 remain
 pending. The historical failure remains classified as unreproduced.
+
+The develop follow-up is a compatible `serde_json 1.0.154` to `1.0.157` update
+for RUSTSEC-2026-0649/0650, reproduced by the local live-feed audit. Keep the
+zero-exception policy, confirm locked native tests and the final source gate,
+and collect the first develop run's other results before sending the repair.
+The live Cargo advisory audit is separate from the clean server profile; run
+it before this delivery rather than assuming that source-only checks cover it.
+Do not broaden this into a desktop migration or repeat the recovery diagnostic.
 
 For develop delivery, freeze the documentation checkpoint with the validated
 implementation and run the required pre-push profile against the actual
