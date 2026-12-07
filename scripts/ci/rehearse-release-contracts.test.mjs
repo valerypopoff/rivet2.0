@@ -139,9 +139,23 @@ test('an aggregate pre-push pass requires every declared stage and explicit brow
       result: { workerTests: { passed: 2, skipped: 0 }, pilot },
     },
     managedData: data,
-    browser: { outcome: 'passed', tests: { passed: 103, skipped: 0 } },
+    browser: {
+      outcome: 'passed',
+      tests: { passed: 103, skipped: 0 },
+      haBrowserDependencies: { coldCoreAbsent: true, prepared: true },
+    },
   };
   assert.doesNotThrow(() => assertPrePushResult(result));
+  for (const key of ['coldCoreAbsent', 'prepared']) {
+    const bad = structuredClone(result);
+    bad.browser.haBrowserDependencies[key] = false;
+    assert.throws(() => assertPrePushResult(bad), /HA browser/);
+  }
+  const nonUi = structuredClone(result);
+  nonUi.prePush.required = nonUi.prePush.required.filter((name) => name !== 'browser');
+  nonUi.managedDataHost = nonUi.browser;
+  delete nonUi.browser;
+  assert.doesNotThrow(() => assertPrePushResult(nonUi));
   for (const key of ['prePush', 'job', 'process', 'managedData', 'browser']) {
     const bad = structuredClone(result);
     delete bad[key];

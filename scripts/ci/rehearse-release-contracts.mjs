@@ -133,6 +133,9 @@ export function assertPrePushResult(state) {
   assert.equal(state.process?.cleanup?.confirmed, true);
   assert.equal(state.managedData?.outcome, 'passed', 'Managed lifecycle gate is incomplete');
   assert.equal(state.managedData?.ownersVerified, 3);
+  const host = state.browser ?? state.managedDataHost;
+  assert.equal(host?.haBrowserDependencies?.coldCoreAbsent, true, 'Missing cold HA browser dependency control');
+  assert.equal(host?.haBrowserDependencies?.prepared, true, 'HA browser dependencies were not prepared');
   assert.ok(
     state.process.result?.workerTests?.passed > 0 && state.process.result.workerTests.skipped === 0,
     'Worker coverage is incomplete',

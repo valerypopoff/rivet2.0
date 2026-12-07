@@ -90,6 +90,15 @@ matrix and local selectors. This catches an unsafe allocation without needing
 the local PC to run as slowly as a GitHub worker. Refresh timings when the
 covered journeys grow; historical timings do not predict every future host.
 
+Before building the app, the fresh host checkout now exercises the HA browser
+dependency boundary. The negative control must fail specifically because
+Core's CommonJS bundle is absent. The shared
+`scripts/ci/ha-browser-runtime.mjs` command then builds only that target
+and loads the actual probe dependencies. The same command runs before browser
+and cluster allocation in HA CI. The pre-push result requires both observations;
+a normal app build that happens to provide Core is insufficient. The expected
+negative result is recorded in `ha-browser-cold-control.log`.
+
 Node builds and real-service fixtures run on the host, where Docker is available.
 Only Chromium runs in the same digest-pinned Linux Playwright image as CI, with
 the fresh checkout mounted read-only. The source container still receives no

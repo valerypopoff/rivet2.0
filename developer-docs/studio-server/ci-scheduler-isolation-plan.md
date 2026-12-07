@@ -13,8 +13,11 @@ are not. This document does not authorize a new run, reset or deployment.
 required develop workflows and main's general Build. Authoritative main
 Build Images `47797310798/1` is blocked by editor shard 4/6 reaching its
 12-minute step deadline after 98 of 103 tests passed. No assertion failed
-before cancellation. Its browser container was removed. The three Kubernetes
-scenarios are finishing normally; preserve their independent results.
+before cancellation. The finished run has 32 successful jobs, four failures
+(two independent failures plus their aggregate gates), and five skips.
+Both recovery scenarios and the packaged compact lifecycle passed. The
+subsequent host-side upgrade probe failed for the separate prerequisite gap
+below. All three Kind cleanup steps and the owned browser cleanup passed.
 Staging and production have not been changed.
 
 The same source passed that shard on develop in 9m45s. This exposes stale
@@ -34,6 +37,22 @@ browser journeys from clean committed source. Refresh the local recipe hash
 only after reviewing the matrix-only workflow change. Then require green
 develop and a fresh authoritative main; this failed main cannot be selected.
 Do not repeat the matched recovery diagnostic for this browser scheduling repair.
+
+The second failure was `startHaBrowserProbe` resolving Core through the web
+workspace's CommonJS entry: `packages/core/dist/cjs/bundle.cjs` was absent.
+The host job installed dependencies but never built Core. The separately
+packaged actor had its own compiled dependencies; its success did not cover
+this host boundary. Preparing the full local app before browser tests also
+masked this omission. Do not treat it as another continuity or capacity defect.
+
+Build only Core's existing CommonJS target and load the actual probe's runtime
+dependencies before allocating a browser or Kind cluster. CI and the clean
+local runner must use the same bounded preparation command. The local stage
+must start before the full app build, prove the missing-Core negative control,
+then require the shared preparation to pass. Cover build failure, cancellation,
+workflow ordering and mandatory result admission. The scheduling-only commit
+`650181914` is an intermediate checkpoint; validate the combined final source
+before any push. No new diagnostic or full CI retry has been started.
 The [Rust audit repair](../rust-audit-review-2026-12-07.md) is complete, with
 locked native tests and zero ignored vulnerabilities. The matched recovery
 evidence remains valid for the unchanged server code.
@@ -142,8 +161,9 @@ required profile with new shard `4/7`, including all project-tree recovery
 cases that were unfinished in main, and the additional complete `2/7`
 browser shard containing the most expensive bundle-merge cases. The cheap
 measured-work regression covers the allocation across every shard. The
-focused tests and full root style check pass; clean committed-source browser
-validation remains pending. Preserve the implementation-identical matched
+focused scheduling tests and the combined source/style checks passed. Run the
+combined repair's clean committed-source and browser validation next.
+Preserve the implementation-identical matched
 diagnostic evidence without another focused Kubernetes run. Require green
 develop before advancing the same source to a fresh authoritative main.
 

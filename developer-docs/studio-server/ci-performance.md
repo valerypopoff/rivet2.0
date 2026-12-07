@@ -32,6 +32,15 @@ regression, not a guarantee that local wall time predicts a hosted machine.
 Run the complete affected browser shards and final committed-source gate
 before another push. A new successful main qualification is still required.
 
+The same main run exposed a separate host-side dependency omission after the
+packaged compact lifecycle passed. `startHaBrowserProbe` required Core's
+CommonJS entry, but the HA host had only installed dependencies. The shared
+HA browser preparation now builds Core's existing CommonJS target and loads
+the same runtime as the probe before browser or cluster allocation. Clean local
+pre-push checks exercise it before the app build can supply the missing files.
+This preserves the existing job deadlines and avoids discovering this setup
+failure after another long lifecycle run.
+
 Measure elapsed time from the push to the last required workflow completion,
 including runner queues and prerequisites. Parallel job durations must not be
 added together. Local compiler timings establish cache behavior, not an

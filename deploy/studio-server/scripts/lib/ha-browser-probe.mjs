@@ -214,6 +214,24 @@ export async function publishHaBrowserBaseline(gate, image) {
   }
 }
 
+/** Resolve exactly the dependencies used by the host-side HA browser probe. */
+export function loadHaBrowserRuntime(rootDir) {
+  const require = createRequire(path.join(rootDir, 'packages/studio-server-web/package.json'));
+  const { chromium, expect } = require('@playwright/test');
+  const { ExecutorReliableInbox, ExecutionRecorder } = require('@valerypopoff/rivet2-core');
+  assert.equal(typeof chromium.connect, 'function');
+  assert.equal(typeof expect, 'function');
+  assert.equal(typeof ExecutorReliableInbox, 'function');
+  assert.equal(typeof ExecutionRecorder.deserializeFromString, 'function');
+  return {
+    chromium,
+    expect,
+    ExecutorReliableInbox,
+    ExecutionRecorder,
+    playwrightVersion: require('@playwright/test/package.json').version,
+  };
+}
+
 /** Actual production dashboard retained across the same release operation as
  * the execution probes. Only disposable fixture browsers are controlled. */
 export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label = 'predecessor', template } = {}) {
@@ -221,14 +239,13 @@ export async function startHaBrowserProbe(gate, baseUrl, rootDir, { build, label
   workSignal?.throwIfAborted();
   const previous = gate.config.previousManifest;
   const predecessorManifestDigest = previous && getStudioServerReleaseManifestDigest(previous);
-  const require = createRequire(path.join(rootDir, 'packages/studio-server-web/package.json'));
-  const { chromium, expect } = require('@playwright/test');
-  const { ExecutorReliableInbox, ExecutionRecorder } = require('@valerypopoff/rivet2-core');
+  const { chromium, expect, ExecutorReliableInbox, ExecutionRecorder, playwrightVersion } =
+    loadHaBrowserRuntime(rootDir);
   const browser = await launchHaBrowser(chromium);
   const settleDeadline = bindHaBrowserDeadline(browser, workSignal);
   const runtime = {
     node: process.version,
-    playwright: require('@playwright/test/package.json').version,
+    playwright: playwrightVersion,
     chromium: browser.version(),
   };
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });

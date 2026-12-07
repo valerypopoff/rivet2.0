@@ -232,6 +232,32 @@ export async function runBrowserPhase({
           },
         },
         {
+          name: `${prefix}-ha-browser-dependencies`,
+          cap: browserLimits.install,
+          run: async (time) => {
+            assert.ok(
+              !fs.existsSync(path.join(work, 'packages/core/dist')),
+              'HA browser prerequisite must start without a compiled Core',
+            );
+            const control = await command(
+              process.execPath,
+              [
+                '.yarn/releases/yarn-4.17.1.cjs',
+                'node',
+                '--input-type=module',
+                '-e',
+                "import { loadHaBrowserRuntime } from './deploy/studio-server/scripts/lib/ha-browser-probe.mjs'; loadHaBrowserRuntime(process.cwd());",
+              ],
+              time,
+              { log: 'ha-browser-cold-control.log', allowFailure: true },
+            );
+            assert.notEqual(control.exitCode, 0, 'The cold HA control unexpectedly inherited compiled dependencies');
+            assert.match(control.stderr, /packages[\\/]core[\\/]dist[\\/]cjs[\\/]bundle\.cjs/);
+            await yarn(['node', 'scripts/ci/ha-browser-runtime.mjs'], time, 'ha-browser-dependencies.log');
+            state.haBrowserDependencies = { coldCoreAbsent: true, prepared: true };
+          },
+        },
+        {
           name: `${prefix}-build`,
           cap: browserLimits.build,
           run: (time) => yarn(['studio-server:build'], time, 'build.log'),

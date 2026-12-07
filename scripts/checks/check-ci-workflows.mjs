@@ -1477,7 +1477,26 @@ assert.ok(
 );
 for (const context of ['kind-rivet-managed-release', 'kind-rivet-ha-lost-acknowledgement', 'kind-rivet-ha-lease-loss'])
   assert.ok(proofMatrix.env.RIVET_HA_CONTEXT.includes(context));
-for (const name of ['Verify hard-spread scheduling with tainted nodes', 'Prepare browser runtime'])
+const haBrowserDependencies = findStep(proofMatrix, 'Prepare HA browser dependencies', 'HA matrix');
+assert.equal(haBrowserDependencies.run, 'yarn node scripts/ci/ha-browser-runtime.mjs');
+assert.equal(haBrowserDependencies['timeout-minutes'], 3);
+assert.ok(
+  proofMatrix.steps.indexOf(findStep(proofMatrix, 'Install Workspace Dependencies', 'HA matrix')) <
+    proofMatrix.steps.indexOf(haBrowserDependencies),
+);
+assert.ok(
+  proofMatrix.steps.indexOf(haBrowserDependencies) <
+    proofMatrix.steps.indexOf(findStep(proofMatrix, 'Prepare browser runtime', 'HA matrix')),
+);
+assert.ok(
+  proofMatrix.steps.indexOf(haBrowserDependencies) <
+    proofMatrix.steps.indexOf(findStep(proofMatrix, 'Create Disposable Kind Cluster', 'HA matrix')),
+);
+for (const name of [
+  'Verify hard-spread scheduling with tainted nodes',
+  'Prepare browser runtime',
+  'Prepare HA browser dependencies',
+])
   assert.equal(
     findStep(proofMatrix, name, 'HA scenario').if,
     "${{ env.RIVET_HA_DEFERRED != 'true' && (inputs.scenario == 'upgrade') }}",

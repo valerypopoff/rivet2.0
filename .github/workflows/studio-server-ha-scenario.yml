@@ -73,6 +73,10 @@ jobs:
           corepack enable
           yarn install --immutable
         if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
+      - name: Prepare HA browser dependencies
+        if: ${{ env.RIVET_HA_DEFERRED != 'true' && (inputs.scenario == 'upgrade') }}
+        timeout-minutes: 3
+        run: yarn node scripts/ci/ha-browser-runtime.mjs
       - name: Prepare browser runtime
         if: ${{ env.RIVET_HA_DEFERRED != 'true' && (inputs.scenario == 'upgrade') }}
         id: browser-runtime

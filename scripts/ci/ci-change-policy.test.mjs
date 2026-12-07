@@ -14,6 +14,7 @@ test('early HA inputs retain their Studio Server, image and Kubernetes classific
     '.github/workflows/studio-server-ha-scenario.yml',
     'scripts/ci/ha-scenario-run.mjs',
     'scripts/ci/ha-candidate-admission.mjs',
+    'scripts/ci/ha-browser-runtime.mjs',
   ]) {
     const selected = classifyChangedPaths([file]);
     assert.equal(selected.studioServer, true);
