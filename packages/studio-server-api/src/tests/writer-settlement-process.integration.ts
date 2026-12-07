@@ -116,6 +116,8 @@ try {
     PORT: String(port),
     HOST: '127.0.0.1',
     RIVET_APP_DATA_ROOT: root,
+    RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'runtime-libraries'),
+    RIVET_LEGACY_RESTORE_ROOT: path.join(root, 'restore'),
     RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
     RIVET_RUNTIME_CONFIG_PROTOCOL: '1',
     RIVET_DEPLOYMENT_DATABASE_MODE: 'managed',

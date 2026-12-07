@@ -46,6 +46,10 @@ status, then observes a due deletion for a full maintenance interval to prove
 that background work stays stopped. The process must exit cleanly on Linux.
 This has a required result of its own and runs in API shard 1/4 in GitHub too;
 mock retirement callbacks or a backend-only test cannot replace it.
+The process fixture binds bootstrap cache and restore roots beneath its own
+temporary directory, matching the non-root Linux runtime's writable boundary.
+The shared process-result admission requires the writer stage in order; a
+missing, failed or reordered phase cannot pass the final pre-push result.
 The managed-data test runs in a fresh host checkout and uses the existing pinned
 Linux asset publisher/reader; its test limit remains three minutes. When a
 browser shard is selected, those host stages share its existing 35-minute limit.

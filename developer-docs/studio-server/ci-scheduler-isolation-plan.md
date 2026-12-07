@@ -78,6 +78,16 @@ due object intact for a full maintenance interval after retirement on Windows;
 the required Linux run and packaged-actor build are still pending. The local
 gate and the existing hosted API job now execute that actual process test.
 
+The first final-source local run (`c6905f572`, `writer-settlement-final-01`)
+passed clean source/native, build, worker and endpoint-process checks, then
+exposed a test fixture root: non-root Linux could not create the default
+`/data/runtime-libraries`. Bind the supported bootstrap roots to the fixture's
+own temporary directory. Review also found the outer phase allowlist missing
+the new writer stage; use one shared result validator and regress its missing,
+failed and reordered cases. The original failed run and confirmed fixture
+cleanup are retained. Prove these corrections with the focused existing Linux
+process runner before another combined gate; no CI retry is justified yet.
+
 **Previous checkpoint — superseded:** source `d0c2e9bab` passed the final local gate, both
 required develop workflows and main's general Build. Authoritative main
 Build Images `47797310798/1` is blocked by editor shard 4/6 reaching its

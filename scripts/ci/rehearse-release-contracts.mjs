@@ -142,8 +142,7 @@ export function assertPrePushResult(state) {
     state.process.result?.workerTests?.passed > 0 && state.process.result.workerTests.skipped === 0,
     'Worker coverage is incomplete',
   );
-  assertProcessReport(state.process.result.pilot);
-  assertWriterProcessReport(state.process.result.writerSettlement);
+  assertProcessStages(state.process.result);
   if (state.prePush?.required.includes('browser')) {
     assert.equal(state.browser?.outcome, 'passed', 'Required browser gate is incomplete');
     assert.ok(state.browser?.tests?.passed > 0 && state.browser.tests.skipped === 0);
@@ -169,6 +168,26 @@ export function assertWriterProcessReport(report) {
   assert.equal(report.observationMs, 16000);
   assert.equal(report.processExitConfirmed, true);
   return report;
+}
+
+export function assertProcessStages(result) {
+  assert.equal(result?.outcome, 'passed');
+  assert.deepEqual(
+    result.phases?.map((phase) => [phase.name, phase.status]),
+    [
+      'environment',
+      'checkout',
+      'install',
+      'build',
+      'worker-scheduling',
+      'fixture-admission',
+      'endpoint-process',
+      'storage-writer-process',
+      'integrity',
+    ].map((name) => [name, 'passed']),
+  );
+  assertProcessReport(result.pilot);
+  assertWriterProcessReport(result.writerSettlement);
 }
 
 export function assertProcessReport(report) {
@@ -379,22 +398,8 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
               state.result?.failure ?? state.container.failure ?? state.container.cleanup?.error,
             );
             assert.ok(state.result, state.resultError ?? 'Missing Linux process result');
-            assert.equal(state.result.outcome, 'passed');
             assert.deepEqual(state.result.source, source);
-            assert.deepEqual(
-              state.result.phases.map((p) => [p.name, p.status]),
-              [
-                'environment',
-                'checkout',
-                'install',
-                'build',
-                'worker-scheduling',
-                'fixture-admission',
-                'endpoint-process',
-                'integrity',
-              ].map((name) => [name, 'passed']),
-            );
-            assertProcessReport(state.result.pilot);
+            assertProcessStages(state.result);
             assertWorkerTests(fs.readFileSync(path.join(directory, 'worker-tests.tap'), 'utf8'));
           },
         },

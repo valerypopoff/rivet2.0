@@ -10,6 +10,7 @@ import {
   readPrePushSelection,
   assertManagedDataReport,
   assertProcessReport,
+  assertProcessStages,
   assertWriterProcessReport,
   assertWorkerTests,
   assertPrePushResult,
@@ -51,6 +52,35 @@ const writerSettlement = {
   observationMs: 16000,
   processExitConfirmed: true,
 };
+const processResult = () => ({
+  outcome: 'passed',
+  phases: [
+    'environment',
+    'checkout',
+    'install',
+    'build',
+    'worker-scheduling',
+    'fixture-admission',
+    'endpoint-process',
+    'storage-writer-process',
+    'integrity',
+  ].map((name) => ({ name, status: 'passed' })),
+  workerTests: { passed: 2, skipped: 0 },
+  pilot,
+  writerSettlement,
+});
+
+test('process stage admission includes the writer test and rejects incomplete or reordered execution', () => {
+  assert.doesNotThrow(() => assertProcessStages(processResult()));
+  for (const change of ['missing', 'failed', 'reordered']) {
+    const result = processResult();
+    const index = result.phases.findIndex((phase) => phase.name === 'storage-writer-process');
+    if (change === 'missing') result.phases.splice(index, 1);
+    if (change === 'failed') result.phases[index].status = 'failed';
+    if (change === 'reordered') result.phases.reverse();
+    assert.throws(() => assertProcessStages(result));
+  }
+});
 
 test('writer process evidence requires the compiled Linux runtime and confirmed settlement and exit', () => {
   assert.equal(assertWriterProcessReport(writerSettlement), writerSettlement);
@@ -160,7 +190,7 @@ test('an aggregate pre-push pass requires every declared stage and explicit brow
     process: {
       outcome: 'passed',
       cleanup: { confirmed: true },
-      result: { workerTests: { passed: 2, skipped: 0 }, pilot, writerSettlement },
+      result: processResult(),
     },
     managedData: data,
     browser: {
