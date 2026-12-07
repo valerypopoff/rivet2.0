@@ -9,30 +9,23 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** the user has resumed implementation of the
-[clean local verification plan](#clean-local-verification-implementation-plan).
-The isolated prototype, reusable command and local lifecycle/contract gates
-have passed. See the [implementation result](#implementation-result-december-7)
-and [operator instructions](clean-local-source-checks.md). Develop Build passed,
-but its browser verification exposed the [connection-map observation gap](#develop-follow-up-connection-map-browser-observation-december-7).
-The local Playwright gate and both browser-observation repairs passed at
-`e40667889`; develop Build `47729602490/1` and verification `47729602502/1`
-passed all 17 and 23 jobs. The identical-tree main merge `06ada83c7` reached
-the [retained web-asset ownership gap](#main-follow-up-retained-web-assets-december-7)
-in qualification `47731615541/1`. No new qualification, hosted operation or
-production deployment may advance past that failed gate. Focused diagnostic
-`47716666940/1` already passed with verified settlement and cleanup; that
-evidence is preserved and will not be repeated merely for this local tooling.
-
-The retained-asset repair is committed as `b8f36a2a1`. Its exact-source clean
-Linux gate, real-storage regression and all 40 develop jobs passed. Main
-qualification `47739785956/1` finished with two independent failures: the
+**Current activity:** complete the two bounded repairs from main qualification
+`47739785956/1`, then resume phase 4's develop/main delivery gates. That run
+finished with two independent failures: the
 [process replacement check](#main-follow-up-process-replacement-observation-december-7)
 and [configuration comparison during history capture](#main-follow-up-configuration-comparison-during-history-capture-december-7).
 The aggregate failures do not add independent causes. The completed run had
 32 successful jobs, four failed jobs and five skipped jobs; owned cleanup passed.
-Both repairs must pass their local gates before another develop/main delivery.
-No hosted operation has started.
+Both repairs have focused local reproductions and passing regressions. The
+timer repair's clean Linux/browser gate passed; require the final combined
+source's clean Linux gate before delivery. No hosted operation has started.
+
+The [clean local command](clean-local-source-checks.md), browser-observation
+repairs and earlier retained-asset repair are implemented. The latter passed
+all 40 develop jobs at `b8f36a2a1` before this main run. Focused diagnostic
+`47716666940/1` already passed with verified settlement and cleanup; preserve
+that evidence instead of repeating it for local tooling. None of these focused
+results replaces the still-required authoritative main and hosted gates.
 
 ## Holistic direction: reach a trustworthy CI result without widening the repair
 
@@ -1805,11 +1798,12 @@ do not justify repeating this cluster experiment.
 
 ### 4. Deliver through develop/main and obtain the authoritative CI result
 
-**Status: incomplete; the repaired focused gate passed in `47716666940/1`,
-and the clean-local source/browser checks passed at `7eb03d36f`. Next: the bounded
-toast follow-up, successful develop gates, then main qualification.** The scheduler
-and original retained-row repair passed develop, but the complete main release
-path has not passed. Keep earlier failures and their verified receipts distinct;
+**Status: incomplete; the focused gate, clean local runner, browser-observation
+repairs and retained-asset repair have passed their recorded gates. Main
+`47739785956/1` exposed two subsequent failures; their bounded timer and
+configuration-history repairs have focused local proof. Next: final combined
+source validation, successful develop gates, then one main qualification.**
+The complete main release path has not passed. Keep earlier failures and their verified receipts distinct;
 the [failure analysis](ci-retained-recovery-boundary-plan.md) owns that history.
 Gates 1–3 below now have their local and focused proof; the
 [main follow-up](#main-follow-up-deletion-outbox-ownership-before-history-capture)
@@ -1918,7 +1912,8 @@ run. Freeze its actual source/run/attempt, predecessor chart/images and actor
 publication. Do not start another run while an admitted one is active merely
 because observation is slow or the dispatch reply was uncertain.
 
-Failed builds `47679388851`, `47690757152` and `47709275630` are not release selections.
+Failed builds `47679388851`, `47690757152`, `47709275630`, `47731615541` and
+`47739785956` are not release selections.
 The scoped diagnostic use above does not change that. The existing
 successful-build reader remains authoritative for qualification/publication. Allow validated component/cache
 reuse; do not retag failed artifacts, copy certificates, or relabel the focused
