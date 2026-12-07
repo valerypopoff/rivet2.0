@@ -1,46 +1,46 @@
-// Highest per-spec sum of passing case durations in hosted runs 46970467960,
-// 47055264552 and 47062057792, rounded up to five seconds. These estimates
+// Preserve earlier hosted bounds and the slowest passing case observations in
+// same-source runs 47794066256 and 47797310798, rounded up to five seconds. These estimates
 // balance work across runners; they never select or omit individual cases.
 const weightedSpecs = [
-  ['explicit-bundles.spec.ts', 185],
-  ['bundle-merge.spec.ts', 280],
+  ['explicit-bundles.spec.ts', 190],
+  ['bundle-merge.spec.ts', 375],
   ['bundle-comparison.spec.ts', 350],
   ['bundle-project-connections.spec.ts', 45],
-  ['workflow-events.spec.ts', 85],
-  ['modal-sizing.spec.ts', 20],
+  ['workflow-events.spec.ts', 140],
+  ['modal-sizing.spec.ts', 30],
   ['deployment-status.spec.ts', 35],
   ['storage-retirement.spec.ts', 10],
   ['scheduled-runs.spec.ts', 200],
   ['fullscreen-output-search-paging.spec.ts', 30],
   ['hosted-modal-focus.spec.ts', 170],
-  ['hosted-editor-search-shortcuts.spec.ts', 60],
+  ['hosted-editor-search-shortcuts.spec.ts', 70],
   ['hosted-dashboard-contracts.spec.ts', 30],
   ['oauth-mechanics.spec.ts', 5],
   ['web-app-physical-ownership.spec.ts', 5],
-  ['hosted-executor-origin.spec.ts', 115],
-  ['project-bundle.spec.ts', 125],
+  ['hosted-executor-origin.spec.ts', 125],
+  ['project-bundle.spec.ts', 170],
   ['project-bundle-upload.spec.ts', 15],
   ['workflow-library-layout.spec.ts', 140],
-  ['sidebar-name-wrapping.spec.ts', 25],
+  ['sidebar-name-wrapping.spec.ts', 30],
   ['streaming-nodes.spec.ts', 25],
-  ['project-tree-activation.spec.ts', 235],
+  ['project-tree-activation.spec.ts', 310],
   ['project-preview-mode.spec.ts', 20],
   ['port-connection-warnings.spec.ts', 25],
-  ['cross-project-subgraph-loading.spec.ts', 180],
-  ['subgraph-bundle-scope.spec.ts', 25],
+  ['cross-project-subgraph-loading.spec.ts', 270],
+  ['subgraph-bundle-scope.spec.ts', 35],
   ['data-bus-order.spec.ts', 20],
   ['passthrough-port-labels.spec.ts', 25],
   ['bundle-local-execution-history.spec.ts', 20],
   ['hosted-subgraph-auth.spec.ts', 265],
-  ['remote-bundle-observation.spec.ts', 290],
-  ['ha-latest-replay.spec.ts', 20],
-  ['managed-debugger-channels.spec.ts', 265],
+  ['remote-bundle-observation.spec.ts', 295],
+  ['ha-latest-replay.spec.ts', 25],
+  ['managed-debugger-channels.spec.ts', 270],
   ['ha-browser-contracts.spec.ts', 25],
-  ['retained-browser-run.spec.ts', 15],
+  ['retained-browser-run.spec.ts', 50],
   ['recording-playback-history.spec.ts', 105],
-  ['graph-deletion-references.spec.ts', 90],
+  ['graph-deletion-references.spec.ts', 115],
   ['graph-cross-project-clipboard.spec.ts', 15],
-  ['node-library-references.spec.ts', 30],
+  ['node-library-references.spec.ts', 40],
   ['published-revision-history.spec.ts', 155],
   ['project-settings-modal.spec.ts', 260],
   ['node-editor-ownership.spec.ts', 105],
@@ -61,7 +61,7 @@ export const editorCiSpecs = Object.freeze(weightedSpecs.map(([spec]) => spec));
 // This real PostgreSQL/MinIO/API/executor suite must not cold-start its four
 // control workers alongside a second browser journey on the same runner.
 const isolatedSpec = 'hosted-subgraph-auth.spec.ts';
-const groups = Array.from({ length: 5 }, () => ({ specs: [], seconds: 0, workers: 2 }));
+const groups = Array.from({ length: 6 }, () => ({ specs: [], seconds: 0, workers: 2 }));
 for (const [spec, seconds] of [...weightedSpecs]
   .filter(([spec]) => spec !== isolatedSpec)
   .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
@@ -83,7 +83,7 @@ export const editorCiShards = Object.freeze(
 /** No shard means the complete CI suite, preserving local commands. */
 export function selectEditorCiShard(shard) {
   if (shard === undefined) return { specs: editorCiSpecs, workers: 2 };
-  const index = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].indexOf(shard);
-  if (index < 0) throw Error('RIVET_EDITOR_TEST_SHARD must be 1/6, 2/6, 3/6, 4/6, 5/6 or 6/6.');
+  const index = ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7'].indexOf(shard);
+  if (index < 0) throw Error('RIVET_EDITOR_TEST_SHARD must be 1/7, 2/7, 3/7, 4/7, 5/7, 6/7 or 7/7.');
   return editorCiShards[index];
 }

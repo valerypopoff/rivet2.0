@@ -30,10 +30,10 @@ test('fixture subprocesses use the validated local Docker context instead of amb
 });
 
 test('browser selection is explicit and requires the CI Node major', () => {
-  for (const shard of ['1/6', '6/6']) assert.doesNotThrow(() => assertBrowserSelection(shard, '24.22.1'));
-  for (const shard of [undefined, '', 'all', '1', '0/6', '7/6', '1/5'])
+  for (const shard of ['1/7', '7/7']) assert.doesNotThrow(() => assertBrowserSelection(shard, '24.22.1'));
+  for (const shard of [undefined, '', 'all', '1', '0/7', '8/7', '1/6', '1/5'])
     assert.throws(() => assertBrowserSelection(shard, '24.22.1'));
-  assert.throws(() => assertBrowserSelection('1/6', '22.22.3'), /Node 24/);
+  assert.throws(() => assertBrowserSelection('1/7', '22.22.3'), /Node 24/);
 });
 
 test('the local browser adapter refuses unsupported CI recipes and retains the pinned browser', () => {

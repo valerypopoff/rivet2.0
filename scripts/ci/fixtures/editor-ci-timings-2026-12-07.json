@@ -1,0 +1,283 @@
+{
+  "source": "d0c2e9bab64ce86c7357b5ce2b66ead9ad40ce19",
+  "runs": [
+    {
+      "id": "47794066256",
+      "branch": "develop",
+      "complete": true
+    },
+    {
+      "id": "47797310798",
+      "branch": "main",
+      "complete": false
+    }
+  ],
+  "method": "Sum the slowest passing observation for each case across the same-source runs. Complete develop supplies cases not reached before main shard 4 was cancelled. Durations are case work, not elapsed time.",
+  "specs": [
+    {
+      "file": "bundle-comparison.spec.ts",
+      "caseCount": 35,
+      "caseWorkSeconds": 295.8
+    },
+    {
+      "file": "bundle-local-execution-history.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 9.2
+    },
+    {
+      "file": "bundle-merge.spec.ts",
+      "caseCount": 32,
+      "caseWorkSeconds": 375
+    },
+    {
+      "file": "bundle-project-connections.spec.ts",
+      "caseCount": 4,
+      "caseWorkSeconds": 35.208
+    },
+    {
+      "file": "cross-project-subgraph-loading.spec.ts",
+      "caseCount": 17,
+      "caseWorkSeconds": 267.1
+    },
+    {
+      "file": "data-bus-order.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 13.6
+    },
+    {
+      "file": "deployment-status.spec.ts",
+      "caseCount": 3,
+      "caseWorkSeconds": 34.6
+    },
+    {
+      "file": "evaluation-history-paging.spec.ts",
+      "caseCount": 7,
+      "caseWorkSeconds": 33.4
+    },
+    {
+      "file": "evaluation-trial-orchestration.spec.ts",
+      "caseCount": 2,
+      "caseWorkSeconds": 14.5
+    },
+    {
+      "file": "explicit-bundles.spec.ts",
+      "caseCount": 24,
+      "caseWorkSeconds": 185.6
+    },
+    {
+      "file": "fullscreen-output-search-paging.spec.ts",
+      "caseCount": 3,
+      "caseWorkSeconds": 22.7
+    },
+    {
+      "file": "graph-call-path-node.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 11.3
+    },
+    {
+      "file": "graph-cross-project-clipboard.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 13.2
+    },
+    {
+      "file": "graph-deletion-references.spec.ts",
+      "caseCount": 9,
+      "caseWorkSeconds": 111.2
+    },
+    {
+      "file": "ha-browser-contracts.spec.ts",
+      "caseCount": 4,
+      "caseWorkSeconds": 23.702
+    },
+    {
+      "file": "ha-latest-replay.spec.ts",
+      "caseCount": 2,
+      "caseWorkSeconds": 23.2
+    },
+    {
+      "file": "hosted-dashboard-contracts.spec.ts",
+      "caseCount": 6,
+      "caseWorkSeconds": 21.8
+    },
+    {
+      "file": "hosted-editor-search-shortcuts.spec.ts",
+      "caseCount": 8,
+      "caseWorkSeconds": 66.6
+    },
+    {
+      "file": "hosted-executor-origin.spec.ts",
+      "caseCount": 23,
+      "caseWorkSeconds": 122.8
+    },
+    {
+      "file": "hosted-modal-focus.spec.ts",
+      "caseCount": 18,
+      "caseWorkSeconds": 158.5
+    },
+    {
+      "file": "hosted-subgraph-auth.spec.ts",
+      "caseCount": 4,
+      "caseWorkSeconds": 260.2
+    },
+    {
+      "file": "llm-temperature.spec.ts",
+      "caseCount": 3,
+      "caseWorkSeconds": 58.2
+    },
+    {
+      "file": "managed-debugger-channels.spec.ts",
+      "caseCount": 8,
+      "caseWorkSeconds": 265.7
+    },
+    {
+      "file": "modal-sizing.spec.ts",
+      "caseCount": 2,
+      "caseWorkSeconds": 26.8
+    },
+    {
+      "file": "node-editor-lifecycle.spec.ts",
+      "caseCount": 14,
+      "caseWorkSeconds": 214.4
+    },
+    {
+      "file": "node-editor-ownership.spec.ts",
+      "caseCount": 7,
+      "caseWorkSeconds": 85.3
+    },
+    {
+      "file": "node-library-references.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 39.2
+    },
+    {
+      "file": "oauth-mechanics.spec.ts",
+      "caseCount": 2,
+      "caseWorkSeconds": 2.9
+    },
+    {
+      "file": "partial-run-preload.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 5.1
+    },
+    {
+      "file": "passthrough-port-labels.spec.ts",
+      "caseCount": 4,
+      "caseWorkSeconds": 18.2
+    },
+    {
+      "file": "port-connection-warnings.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 19.4
+    },
+    {
+      "file": "project-bundle-upload.spec.ts",
+      "caseCount": 2,
+      "caseWorkSeconds": 10.9
+    },
+    {
+      "file": "project-bundle.spec.ts",
+      "caseCount": 12,
+      "caseWorkSeconds": 167.4
+    },
+    {
+      "file": "project-preview-mode.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 14.3
+    },
+    {
+      "file": "project-settings-modal.spec.ts",
+      "caseCount": 36,
+      "caseWorkSeconds": 253.9
+    },
+    {
+      "file": "project-tree-activation.spec.ts",
+      "caseCount": 19,
+      "caseWorkSeconds": 305.9
+    },
+    {
+      "file": "published-revision-history.spec.ts",
+      "caseCount": 15,
+      "caseWorkSeconds": 135.3
+    },
+    {
+      "file": "recording-playback-history.spec.ts",
+      "caseCount": 6,
+      "caseWorkSeconds": 86.9
+    },
+    {
+      "file": "remote-bundle-observation.spec.ts",
+      "caseCount": 14,
+      "caseWorkSeconds": 292.5
+    },
+    {
+      "file": "retained-browser-run.spec.ts",
+      "caseCount": 2,
+      "caseWorkSeconds": 48.9
+    },
+    {
+      "file": "run-cost-statistics.spec.ts",
+      "caseCount": 2,
+      "caseWorkSeconds": 78.458
+    },
+    {
+      "file": "run-recordings-modal.spec.ts",
+      "caseCount": 95,
+      "caseWorkSeconds": 684.2
+    },
+    {
+      "file": "run-statistics-modal.spec.ts",
+      "caseCount": 11,
+      "caseWorkSeconds": 53.4
+    },
+    {
+      "file": "scheduled-runs.spec.ts",
+      "caseCount": 9,
+      "caseWorkSeconds": 152.2
+    },
+    {
+      "file": "sidebar-name-wrapping.spec.ts",
+      "caseCount": 4,
+      "caseWorkSeconds": 26
+    },
+    {
+      "file": "storage-retirement.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 5.9
+    },
+    {
+      "file": "streaming-nodes.spec.ts",
+      "caseCount": 4,
+      "caseWorkSeconds": 23.5
+    },
+    {
+      "file": "subgraph-bundle-scope.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 35
+    },
+    {
+      "file": "tunnel-cache-retention.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 0.459
+    },
+    {
+      "file": "web-app-physical-ownership.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 1.4
+    },
+    {
+      "file": "wire-viewport-culling.spec.ts",
+      "caseCount": 3,
+      "caseWorkSeconds": 38.8
+    },
+    {
+      "file": "workflow-events.spec.ts",
+      "caseCount": 16,
+      "caseWorkSeconds": 139.5
+    },
+    {
+      "file": "workflow-library-layout.spec.ts",
+      "caseCount": 21,
+      "caseWorkSeconds": 137.2
+    }
+  ]
+}

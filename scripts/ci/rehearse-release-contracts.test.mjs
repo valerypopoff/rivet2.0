@@ -54,7 +54,7 @@ test('pre-push requires an explicit source range and a browser selection for UI 
     'scripts/ci/rehearse-browser-contracts.mjs',
   ]) {
     assert.throws(() => assertPrePushSelection({ base, sha, changed: [file] }), /browser-shard/);
-    assert.ok(assertPrePushSelection({ base, sha, changed: [file], browserShard: '5/6' }).required.includes('browser'));
+    assert.ok(assertPrePushSelection({ base, sha, changed: [file], browserShard: '5/7' }).required.includes('browser'));
   }
   assert.throws(() => assertPrePushSelection({ sha, changed: [] }), /base commit/);
   assert.equal(transitionLimits.total, 1200000);
@@ -85,7 +85,7 @@ test('moving a UI file out of its package still requires browser verification', 
     commit();
     const sha = git(['rev-parse', 'HEAD']).trim();
     await assert.rejects(readPrePushSelection({ git, base, sha }), /browser-shard/);
-    const selected = await readPrePushSelection({ git, base, sha, browserShard: '5/6' });
+    const selected = await readPrePushSelection({ git, base, sha, browserShard: '5/7' });
     assert.deepEqual(selected.changed, [original, moved]);
     assert.deepEqual(selected.ui, [original]);
   } finally {

@@ -877,7 +877,7 @@ async function main() {
   });
   if (values.help) {
     console.log(
-      'Usage: node scripts/ci/rehearse-source-contracts.mjs --sha <full-commit-sha> [--pre-push --base <full-base-sha>] [--browser-shard 1/6] [--output artifacts/local-ci/<new-name>] [--context <local-docker-context>]\nPre-push requires source/native, real managed-data and compiled Linux process checks; UI changes require an explicit browser shard. Local diagnostic only; no publication or deployment.',
+      'Usage: node scripts/ci/rehearse-source-contracts.mjs --sha <full-commit-sha> [--pre-push --base <full-base-sha>] [--browser-shard 1/7] [--output artifacts/local-ci/<new-name>] [--context <local-docker-context>]\nPre-push requires source/native, real managed-data and compiled Linux process checks; UI changes require an explicit browser shard. Local diagnostic only; no publication or deployment.',
     );
     return;
   }

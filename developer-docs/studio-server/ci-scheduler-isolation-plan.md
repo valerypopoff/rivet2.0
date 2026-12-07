@@ -9,11 +9,34 @@ code. This remains the governing six-phase plan. The
 scheduler work is complete; release qualification and production deployment
 are not. This document does not authorize a new run, reset or deployment.
 
-**Current activity:** develop `12fdd64d4` is under verification. Its Build
-`47790428495/1` found two newly published desktop `serde_json` advisories.
-Finish the narrow [Rust audit repair](../rust-audit-review-2026-12-07.md), its
-local checks and the final delivery gate before another develop push or main.
-The matched recovery evidence remains valid for the unchanged server code.
+**Current activity:** source `d0c2e9bab` passed the final local gate, both
+required develop workflows and main's general Build. Authoritative main
+Build Images `47797310798/1` is blocked by editor shard 4/6 reaching its
+12-minute step deadline after 98 of 103 tests passed. No assertion failed
+before cancellation. Its browser container was removed. The three Kubernetes
+scenarios are finishing normally; preserve their independent results.
+Staging and production have not been changed.
+
+The same source passed that shard on develop in 9m45s. This exposes stale
+per-spec timing estimates and insufficient scheduling margin, not a proved
+editor defect. Old shard 4 already consumed 1,385.4 seconds of case work
+before its final five cases. Preserve the slower earlier measurements when
+refreshing the estimates: the shared workload then totals 5,800 seconds,
+which exceeds five shards' combined 5,400-second headroom allowance.
+Add one shared shard, retain the separate single-worker storage fixture,
+and keep the 12-minute test and 20-minute job deadlines unchanged. The seven
+shards must retain every selected spec exactly once and preserve concurrency.
+
+Before any new push, run the new measured-work regression against the old
+allocation as a failing control, include it in the clean source profile,
+check hosted/local shard-selection parity, and run the affected complete
+browser journeys from clean committed source. Refresh the local recipe hash
+only after reviewing the matrix-only workflow change. Then require green
+develop and a fresh authoritative main; this failed main cannot be selected.
+Do not repeat the matched recovery diagnostic for this browser scheduling repair.
+The [Rust audit repair](../rust-audit-review-2026-12-07.md) is complete, with
+locked native tests and zero ignored vulnerabilities. The matched recovery
+evidence remains valid for the unchanged server code.
 Matched diagnostic [47782267181/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47782267181)
 passed from `e93ee832a` with the original candidate and predecessor images,
 the rebuilt non-root actor, original responses/recordings, saved edit and next
@@ -33,6 +56,8 @@ shard at `152145cd4` passed all 103 tests; the subsequent range changes only
 diagnostic routing, packaging checks and deadline wiring. Evidence is in
 `artifacts/local-ci/recovery-packaged-final-01/` and
 `.data/ci-recovery-local/matched/evidence-47782267181/`.
+
+**Historical checkpoints, superseded by the current activity and execution queue:**
 
 The earlier recovery-only diagnostic
 [47776459516/1](https://github.com/valerypopoff/rivet2.0/actions/runs/47776459516)
@@ -99,26 +124,28 @@ deployment was started for this work.
 This queue governs the remaining work in the existing six-phase plan. Dated
 investigation and implementation sections below preserve history; they do not
 reopen completed work or authorize an extra run. Phases 1–3 are complete.
-Phase 4's local and matched-runtime gates now pass; develop delivery and a
-successful authoritative main qualification remain pending. Phases 5–6 remain
-pending. The historical failure remains classified as unreproduced.
+Phase 4's preceding local, matched-runtime and develop gates passed. Finish
+the bounded editor scheduling repair above and its final-source checks before
+another develop/main delivery. Successful authoritative main qualification
+and phases 5–6 remain pending. The historical recovery error remains
+classified as unreproduced. Earlier delivery checkpoints below are history.
 
-The develop follow-up is a compatible `serde_json 1.0.154` to `1.0.157` update
-for RUSTSEC-2026-0649/0650, reproduced by the local live-feed audit. Keep the
-zero-exception policy, confirm locked native tests and the final source gate,
-and collect the first develop run's other results before sending the repair.
-The live Cargo advisory audit is separate from the clean server profile; run
-it before this delivery rather than assuming that source-only checks cover it.
-Do not broaden this into a desktop migration or repeat the recovery diagnostic.
+The compatible `serde_json 1.0.154` to `1.0.157` repair is complete at
+`d0c2e9bab64ce86c7357b5ce2b66ead9ad40ce19`: locked native tests passed,
+the fresh audit found no vulnerabilities or added exceptions, and both
+required develop workflows passed. Preserve that repair and its evidence.
+The live Cargo audit remains separate from the clean server profile.
 
-For develop delivery, freeze the documentation checkpoint with the validated
-implementation and run the required pre-push profile against the actual
-develop base (`3243097084884f7319c6b05e4a2c6aa7e120626d`) and final commit.
-The combined range includes local browser-runner changes, so select the full
-affected browser shard `5/6`. This is the final delivery gate for that range;
-the implementation-identical Alpine build and matched diagnostic evidence
-remain valid without another focused CI run. Require successful develop
-checks before advancing the same source to main.
+For the editor scheduling repair, freeze the final commit and use
+`d0c2e9bab64ce86c7357b5ce2b66ead9ad40ce19` as the pre-push base. Run the
+required profile with new shard `4/7`, including all project-tree recovery
+cases that were unfinished in main, and the additional complete `2/7`
+browser shard containing the most expensive bundle-merge cases. The cheap
+measured-work regression covers the allocation across every shard. The
+focused tests and full root style check pass; clean committed-source browser
+validation remains pending. Preserve the implementation-identical matched
+diagnostic evidence without another focused Kubernetes run. Require green
+develop before advancing the same source to a fresh authoritative main.
 
 The matched lifecycle took **14m39s** against its 15-minute diagnostic cap,
 leaving little margin. This is a reason not to repeat that diagnostic casually,

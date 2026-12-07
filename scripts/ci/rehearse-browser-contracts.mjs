@@ -31,13 +31,13 @@ export const browserLimits = Object.freeze({
 });
 const recipes = {
   '.github/workflows/studio-server-verification-jobs.yml':
-    'fd54b3103e36b7b8a07abf79239569916a04102ea6d8bb634984903dad5aa391',
+    '94a76a2deafe900fda99da6fb1a6cf2cce55576c0d1335a242a6f465a9071931',
   'packages/studio-server-web/playwright.ci.config.ts':
     'a8955163d84a8590fabf9faa3e1a24daf1f2aee7da77f7d7dd117ceb4e9f94c7',
 };
 
 export function assertBrowserSelection(shard, node = process.versions.node) {
-  assert.match(shard ?? '', /^[1-6]\/6$/, 'Select one complete CI browser shard, for example 1/6');
+  assert.match(shard ?? '', /^[1-7]\/7$/, 'Select one complete CI browser shard, for example 1/7');
   assert.equal(node.split('.')[0], '24', 'Local Playwright checks require Node 24, matching the CI browser host');
 }
 

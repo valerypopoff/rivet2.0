@@ -624,21 +624,21 @@ test('balanced editor shards cover every selected spec exactly once and reject i
   assert.ok(editorCiSpecs.includes('retained-browser-run.spec.ts'));
   assert.equal(new Set(editorCiSpecs).size, editorCiSpecs.length);
   assert.deepEqual(selectEditorCiShard(), { specs: editorCiSpecs, workers: 2 });
-  const selected = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].flatMap((name) => selectEditorCiShard(name).specs);
+  const selected = ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7'].flatMap((name) => selectEditorCiShard(name).specs);
   assert.equal(new Set(selected).size, selected.length);
   assert.deepEqual(selected.sort(), [...editorCiSpecs].sort());
   const shared = editorCiShards.slice(0, -1);
   assert.ok(shared.every((shard) => shard.workers === 2));
-  assert.deepEqual(selectEditorCiShard('6/6').specs, ['hosted-subgraph-auth.spec.ts']);
-  assert.equal(selectEditorCiShard('6/6').workers, 1);
+  assert.deepEqual(selectEditorCiShard('7/7').specs, ['hosted-subgraph-auth.spec.ts']);
+  assert.equal(selectEditorCiShard('7/7').workers, 1);
   const weights = shared.map((shard) => shard.seconds);
   assert.ok(Math.max(...weights) <= Math.min(...weights) * 1.05);
-  for (const invalid of ['', '0/6', '7/6', '1/2', '1/3', '1/4', '1/5', '6/5', '1/6extra', '1/6\n'])
+  for (const invalid of ['', '0/7', '8/7', '1/2', '1/3', '1/4', '1/5', '6/6', '1/7extra', '1/7\n'])
     assert.throws(() => selectEditorCiShard(invalid), /RIVET_EDITOR_TEST_SHARD/);
 });
 
 test('editor shard work leaves headroom under each hosted step budget', () => {
-  assert.equal(editorCiShards.length, 6);
+  assert.equal(editorCiShards.length, 7);
   // At most 75% of the 12-minute budget at the selected concurrency; setup, scheduling tails
   // and hosted-runner variance also consume wall time. Weights are work hints.
   for (const shard of editorCiShards) {

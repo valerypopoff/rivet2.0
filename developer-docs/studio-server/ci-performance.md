@@ -5,6 +5,33 @@ gates or reusing an unverified build from another commit. Standard GitHub-hosted
 runners for public repositories are free; these changes need no paid runner.
 Branch targeting, signing and protected deployment safeguards remain unchanged.
 
+## December 7 editor scheduling correction
+
+Main Build Images `47797310798/1`, source `d0c2e9bab`, stopped editor shard 4/6
+at the unchanged 12-minute test deadline after 98 of 103 tests passed. The
+same source completed all 103 on develop `47794066256/1` in 9m45s. The failed
+main shard had already consumed 1,385.4 seconds of passing case work before
+the remaining five cases; its old estimate was 1,060 seconds. No assertion
+failed before cancellation, and the owned browser container was removed.
+
+The timing fixture records the slower observation of each case across those
+two same-source runs; the complete develop run supplies the cases absent
+from the interrupted main run. Existing slower historical bounds are retained
+when refreshing scheduling weights. That produces 5,800 seconds of shared
+work, exceeding five two-worker shards' combined 5,400-second allowance at
+75% of the test deadline. Six shared shards now carry 965–970 seconds each;
+the real-store fixture retains its own single-worker seventh shard. The
+12-minute test and 20-minute job deadlines, test selection and assertions
+are unchanged.
+
+`editor-test-shards.test.mjs` is part of the clean source profile. Its measured
+work check fails the old allocation, and its matrix check binds hosted and
+local shard selectors. `ci-performance.test.mjs` retains complete, unique
+spec coverage and the conservative weight budget. This is a scheduling
+regression, not a guarantee that local wall time predicts a hosted machine.
+Run the complete affected browser shards and final committed-source gate
+before another push. A new successful main qualification is still required.
+
 Measure elapsed time from the push to the last required workflow completion,
 including runner queues and prerequisites. Parallel job durations must not be
 added together. Local compiler timings establish cache behavior, not an
@@ -58,11 +85,11 @@ deadlines are unchanged. Five lanes share the workload with two browser
 workers each. Lane six intentionally runs hosted Subgraph authentication
 alone with one worker to protect its API cold start.
 
-| Hosted run | Slowest browser step observed | Most case work on a shared lane, original grouping | Same case times, new grouping |
-| --- | ---: | ---: | ---: |
-| 46970467960 | 11m32s | 1,232s | 1,018s |
-| 47055264552 | 9m48s | 1,042s | 950s |
-| 47062057792 | 11m27s | 1,211s | 1,035s |
+| Hosted run  | Slowest browser step observed | Most case work on a shared lane, original grouping | Same case times, new grouping |
+| ----------- | ----------------------------: | -------------------------------------------------: | ----------------------------: |
+| 46970467960 |                        11m32s |                                             1,232s |                        1,018s |
+| 47055264552 |                         9m48s |                                             1,042s |                          950s |
+| 47062057792 |                        11m27s |                                             1,211s |                        1,035s |
 
 Case work can overlap on the two workers. These projections exclude fixture
 startup, runner speed changes, queues and the final wait for the last test.

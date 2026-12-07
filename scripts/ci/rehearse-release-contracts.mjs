@@ -68,7 +68,7 @@ export function assertPrePushSelection({ base, sha, changed, browserShard }) {
     ),
   );
   if (ui.length)
-    assert.match(browserShard ?? '', /^[1-6]\/6$/, 'UI changes require an explicit complete --browser-shard');
+    assert.match(browserShard ?? '', /^[1-7]\/7$/, 'UI changes require an explicit complete --browser-shard');
   return {
     base,
     changed,

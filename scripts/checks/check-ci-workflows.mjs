@@ -683,15 +683,16 @@ assert.deepEqual(asArray(studioJobs['api-tests'].needs), ['build-studio-server']
 assert.deepEqual(asArray(studioJobs['web-tests'].needs), ['build-studio-server']);
 assert.deepEqual(asArray(studioJobs['editor-regression'].needs), ['build-studio-server']);
 assert.deepEqual(studioJobs['editor-regression'].strategy.matrix.include, [
-  { shard: '1/6', label: 1 },
-  { shard: '2/6', label: 2 },
-  { shard: '3/6', label: 3 },
-  { shard: '4/6', label: 4 },
-  { shard: '5/6', label: 5 },
-  { shard: '6/6', label: 6 },
+  { shard: '1/7', label: 1 },
+  { shard: '2/7', label: 2 },
+  { shard: '3/7', label: 3 },
+  { shard: '4/7', label: 4 },
+  { shard: '5/7', label: 5 },
+  { shard: '6/7', label: 6 },
+  { shard: '7/7', label: 7 },
 ]);
 assert.equal(studioJobs['editor-regression'].strategy['fail-fast'], false);
-assert.equal(studioJobs['editor-regression'].strategy['max-parallel'], 6);
+assert.equal(studioJobs['editor-regression'].strategy['max-parallel'], 7);
 const editorJob = studioJobs['editor-regression'];
 assert.equal(editorJob.container, undefined, 'Real Docker-backed test fixtures must retain their host loopback.');
 assert.match(

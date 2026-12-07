@@ -23,7 +23,7 @@ an empty successful command. The report includes the compared base, changed
 paths, declared stages, results and cleanup evidence.
 
 If the range changes UI/runtime dependencies or the browser runner, also pass
-an explicit applicable `--browser-shard 1/6` through `6/6`. The command rejects
+an explicit applicable `--browser-shard 1/7` through `7/7`. The command rejects
 an omitted browser selection for those paths. Range inspection treats renames
 as removal plus addition, so moving a UI file outside its package cannot hide
 the UI change. Select all affected journeys in
@@ -72,16 +72,23 @@ existing evidence is never overwritten. `--help` does not start Docker.
 To include one complete browser shard, run with Node 24 and select it explicitly:
 
 ```powershell
-node scripts/ci/rehearse-source-contracts.mjs --sha $sourceSha --browser-shard 1/6
+node scripts/ci/rehearse-source-contracts.mjs --sha $sourceSha --browser-shard 1/7
 ```
 
 This first completes the source/native gate above, then creates a second fresh
 checkout from the same snapshot on the local host. It installs immutable
 dependencies, verifies tracked PnP files, builds Studio Server and runs the
 selected shard through the existing `studio-server:ui:ci` entry point. No host
-build output or `.env` file is copied into that checkout. Shards `1/6` through
-`6/6` use the existing CI registry; the result records the selected files.
+build output or `.env` file is copied into that checkout. Shards `1/7` through
+`7/7` use the existing CI registry; the result records the selected files.
 One shard is not a claim of whole-browser-suite coverage.
+
+The source profile also runs the measured editor-work regression. It retains
+the December 7 hosted timing evidence and checks every current shard against
+the unchanged test budget with headroom, plus parity between the hosted
+matrix and local selectors. This catches an unsafe allocation without needing
+the local PC to run as slowly as a GitHub worker. Refresh timings when the
+covered journeys grow; historical timings do not predict every future host.
 
 Node builds and real-service fixtures run on the host, where Docker is available.
 Only Chromium runs in the same digest-pinned Linux Playwright image as CI, with
