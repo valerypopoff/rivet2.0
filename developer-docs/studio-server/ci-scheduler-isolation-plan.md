@@ -5398,6 +5398,30 @@ delivery. Preserve the failed main evidence and let its owned scheduler cleanup
 finish before cancellation. Do not rerun unchanged source, repeat the unaffected
 browser/scheduler journeys, or start a deployment.
 
+**December 9 marker-observer follow-up:** `326ef908e` passed the clean local
+profile (9m29s), 91 packaged tests (8m15s in parallel), both develop workflows
+and main Build. Explicit main image run `48177438539` passed all four image
+build/scan jobs, candidate-manifest creation, smoke and scheduler cleanup. Its
+deployment-contract lane then exposed a separate existing test race: the
+HTTP-body admission test saw the `.waiting` file immediately after asynchronous
+creation but before its marker bytes were written, and asserted `''` against
+the expected marker. The real editor retirement probe already waits for the
+complete matching contents. This is an observer-test defect, not lost workflow
+input or an application deployment failure.
+
+Keep the runtime probe unchanged. Make both test observers wait for the complete
+marker while the original workflow stays active, preserving the five-second
+deadline and failure diagnostics. A controlled write pauses after exclusive
+file creation and before its payload; the old observer fails deterministically
+and the repaired observer must pass. Add that cheap fixture control to the
+local source gate, then run the complete affected file and final-commit local
+profile before develop/main delivery. The test-only correction does not require
+rebuilding an unchanged local actor or repeating the scheduler/browser journeys.
+Preserve the failed main artifact; never select its successful image jobs as an
+approved release. With green develop and main Build, run the ordinary main
+image qualification once at the new source, with the same predecessor and no
+cloud/deployment flags. No new deployment is authorized.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),

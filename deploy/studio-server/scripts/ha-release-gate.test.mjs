@@ -132,6 +132,81 @@ import {
 
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url));
 
+async function waitForLatestAdmission(file, marker, settled = () => false, read = fs.readFile) {
+  const deadline = Date.now() + 5000;
+  let observed = 'missing';
+  while (Date.now() < deadline) {
+    assert.equal(settled(), false, 'The workflow fixture bypassed admission');
+    try {
+      const contents = await read(file, 'utf8');
+      observed = `${contents.length} bytes`;
+      if (contents === marker) {
+        assert.ok(Date.now() < deadline, 'Complete admission marker arrived after the deadline');
+        return;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(`Real Graph Input never published the complete admission marker (last observed: ${observed})`);
+}
+
+test('latest retirement admission waits for complete asynchronous marker publication', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-latest-publication-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const value = `ha-latest-rivet-ha-probe-${randomUUID()}.json`;
+  const file = path.join(directory, value.slice('ha-latest-'.length) + '.latest');
+  const opened = Promise.withResolvers();
+  const allowWrite = Promise.withResolvers();
+  const emptyRead = Promise.withResolvers();
+  const writerFs = {
+    ...nativeFs,
+    promises: {
+      ...fs,
+      async writeFile(target, contents, options) {
+        const handle = await fs.open(target, options.flag);
+        try {
+          opened.resolve();
+          await allowWrite.promise;
+          await handle.writeFile(contents);
+        } finally {
+          await handle.close();
+        }
+      },
+    },
+  };
+  const running = waitForHaLatestRelease(value, writerFs, directory, 5000);
+  void running.catch(() => {});
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error('Controlled marker publication exceeded its deadline')), 5000);
+  });
+  let observed;
+  try {
+    await Promise.race([opened.promise, deadline]);
+    observed = waitForLatestAdmission(
+      file + '.waiting',
+      value,
+      () => false,
+      async (...args) => {
+        const contents = await fs.readFile(...args);
+        if (contents === '') emptyRead.resolve();
+        return contents;
+      },
+    );
+    void observed.catch(() => {});
+    await Promise.race([emptyRead.promise, deadline]);
+    allowWrite.resolve();
+    await observed;
+  } finally {
+    clearTimeout(timer);
+    allowWrite.resolve();
+    await fs.writeFile(file + '.release', 'released', { flag: 'wx' });
+    await running;
+  }
+});
+
 test('latest retirement admission keeps the actual run alive until one explicit release', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-latest-admission-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
@@ -142,12 +217,7 @@ test('latest retirement admission keeps the actual run alive until one explicit 
   const pending = waitForHaLatestRelease(value, nativeFs, directory, 5000).then(() => {
     completed = true;
   });
-  const deadline = Date.now() + 5000;
-  while (!nativeFs.existsSync(file + '.waiting')) {
-    assert.ok(Date.now() < deadline, 'Actual admission file did not appear');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.equal(await fs.readFile(file + '.waiting', 'utf8'), value);
+  await waitForLatestAdmission(file + '.waiting', value, () => completed);
   assert.equal(completed, false);
   await assert.rejects(waitForHaLatestRelease(value, nativeFs, directory), { code: 'EEXIST' });
   await fs.writeFile(file + '.release', 'released', { flag: 'wx' });
@@ -200,13 +270,7 @@ test('latest control admission survives the real HTTP body and string Graph Inpu
     settled = true;
   });
   void completion.catch(() => {});
-  const deadline = Date.now() + 5000;
-  while (!nativeFs.existsSync(waiting)) {
-    assert.equal(settled, false, 'The HTTP-body fixture bypassed admission');
-    assert.ok(Date.now() < deadline, 'Real Graph Input never reached the barrier');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.equal(await fs.readFile(waiting, 'utf8'), marker);
+  await waitForLatestAdmission(waiting, marker, () => settled);
   await fs.writeFile(release, 'released', { flag: 'wx' });
   const result = await completion;
   assert.equal(result.value.value.environmentValue, JSON.stringify({ input: marker }));

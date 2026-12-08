@@ -20,6 +20,12 @@ const commands = values['native-provider']
       [
         '--test',
         '--test-name-pattern',
+        '^latest retirement admission',
+        'deploy/studio-server/scripts/ha-release-gate.test.mjs',
+      ],
+      [
+        '--test',
+        '--test-name-pattern',
         'ordinary observation keeps a single truthful window:.*(?:502|synthetic-stop|truncated-web|cohort-failure|close-failure|proxy-(?:settings|recovery|zero))$',
         'deploy/studio-server/scripts/runtime-upgrade-qualification.test.mjs',
       ],

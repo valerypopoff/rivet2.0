@@ -118,6 +118,13 @@ and package imports rejected, then validates real component evidence there.
 The regression failed before this separation and covers both proxy reuse and
 the scanner's shared manifest import.
 
+The local source gate also exercises latest-admission marker observation with
+a held asynchronous write. File creation alone is not readiness: the observer
+must read the complete marker while the original run remains active. The real
+retirement probe already uses that condition; its test observers now use the
+same condition within their existing five-second bound. A controlled empty-file
+window reproduces the former assertion race without relying on runner load.
+
 Focused adapter entrypoint (new output directory, local Docker only):
 
 ```powershell
