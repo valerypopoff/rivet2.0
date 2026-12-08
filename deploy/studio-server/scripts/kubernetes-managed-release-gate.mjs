@@ -224,7 +224,7 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom: { secretKeyRef: { name: rivet-release-gate-postgres, key: password } }
           readinessProbe:
-            exec: { command: ["sh", "-ec", "pg_isready -U rivet -d rivet"] }
+            exec: { command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "rivet", "-d", "rivet"] }
             periodSeconds: 2
             timeoutSeconds: 2
           volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]

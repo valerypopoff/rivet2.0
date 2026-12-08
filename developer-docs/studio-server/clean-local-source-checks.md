@@ -25,6 +25,13 @@ data. A loopback registry mirror may supply the same immutable image manifests
 for local preparation; no Docker daemon configuration is changed. Local
 protocol-0 publication/evidence is diagnostic and cannot authorize release.
 External GCP routing/journal credentials are explicitly outside this local proof.
+PostgreSQL dependency readiness must use TCP, not the initialization server's
+Unix socket. The actor fixture waits through the actual authenticated SELECT
+and MinIO-health path before its original data seed. A deterministic native
+initialization-hold control reproduced the early-ready window and passed with
+the new reader. Only read-only readiness observations may retry. The proof saves
+its original error before cleanup and reports secondary cleanup/evidence errors
+without replacing that cause; an unconfirmed cleanup cannot produce `proof.json`.
 Both this receipt and the existing compact application/browser lifecycle must
 join before new tooling receives canonical CI validation. Neither substitutes
 for the required immutable pre-push profile below.

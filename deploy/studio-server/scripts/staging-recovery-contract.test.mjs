@@ -32,11 +32,98 @@ import { submittedHaReleaseValues } from './lib/ha-release-values.mjs';
 import { inspectStagingRecovery } from './inspect-retained-staging-quarantine.mjs';
 import { stagingActorJob } from './lib/reusable-staging-coordinator.mjs';
 import { stagingSettingsShape } from './lib/reusable-staging-state.mjs';
-import { actorRecoverySettings, verifyStagingActorRecovery } from './verify-staging-actor-recovery.mjs';
+import {
+  actorRecoverySettings,
+  verifyStagingActorRecovery,
+  finalizeActorRecoveryProof,
+  actorRecoveryDisposition,
+} from './verify-staging-actor-recovery.mjs';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { settleRetainedStaging } from './lib/retained-staging-cleanup.mjs';
 import { freshMinioCommand } from './lib/staging-bootstrap-origin.mjs';
 import { spawnSync } from 'node:child_process';
+import { waitForActorRecoveryStores } from './fixtures/actor-recovery-store-readiness.mjs';
+import { renderDependencies } from './kubernetes-managed-release-gate.mjs';
+import { parseAllDocuments } from 'yaml';
+
+test('store readiness observes TCP and authenticated reads before the one seed', async () => {
+  const pg = parseAllDocuments(renderDependencies('fixture'))
+    .map((d) => d.toJS())
+    .find((o) => o.kind === 'Deployment' && o.metadata.name === 'release-gate-postgres');
+  const command = pg.spec.template.spec.containers[0].readinessProbe.exec.command;
+  assert.equal(command[command.indexOf('-h') + 1], '127.0.0.1');
+  let attempts = 0,
+    closes = 0,
+    health = 0;
+  await waitForActorRecoveryStores({
+    postgresUrl: 'fixture',
+    minioUrl: 'http://fixture',
+    timeoutMs: 1000,
+    createClient: () => ({
+      connect: async () => {
+        if (++attempts === 1) throw Object.assign(Error(), { code: 'ECONNREFUSED' });
+      },
+      query: async (sql) => assert.equal(sql, 'SELECT 1'),
+      end: async () => {
+        closes++;
+      },
+    }),
+    fetchImpl: async () => new Response('', { status: ++health === 1 ? 503 : 200 }),
+  });
+  assert.equal(attempts, 3);
+  assert.equal(closes, 3);
+  attempts = 0;
+  await assert.rejects(
+    waitForActorRecoveryStores({
+      postgresUrl: 'fixture',
+      minioUrl: 'http://fixture',
+      createClient: () => ({
+        connect: async () => {
+          attempts++;
+          throw Object.assign(Error('bad credentials'), { code: '28P01' });
+        },
+        end: async () => {},
+      }),
+      fetchImpl: async () => assert.fail('A failed authentication must not advance'),
+    }),
+    /bad credentials/,
+  );
+  assert.equal(attempts, 1);
+});
+
+test('proof cleanup preserves the original error and still runs when evidence saving fails', async () => {
+  const original = Error('original seed failed'),
+    cleanup = Error('node exit unconfirmed'),
+    saved = [];
+  await assert.rejects(
+    finalizeActorRecoveryProof({
+      proof: { outcome: 'failed' },
+      primary: original,
+      cleanup: async () => {
+        assert.equal(saved[0].primaryFailure.message, original.message);
+        throw cleanup;
+      },
+      save: async (proof) => saved.push(structuredClone(proof)),
+    }),
+    (error) => error instanceof AggregateError && error.errors[0] === original && error.errors[1] === cleanup,
+  );
+  assert.equal(saved.at(-1).cleanup.state, 'unconfirmed');
+  let removed = 0;
+  await assert.rejects(
+    finalizeActorRecoveryProof({
+      proof: { outcome: 'passed' },
+      cleanup: async () => {
+        removed++;
+        return { state: 'removed' };
+      },
+      save: async () => {
+        throw Error('disk unavailable');
+      },
+    }),
+    AggregateError,
+  );
+  assert.equal(removed, 1);
+});
 
 test(
   'native MinIO emptiness inspection handles hidden data and metadata without external utilities',
@@ -517,6 +604,8 @@ for (const healthy of [false, true])
     assert.equal(outcome.idle, healthy);
     assert.equal(outcome.disposition, healthy ? 'idle' : 'quarantined');
     const record = (await f.state.read()).record;
+    if (healthy) assert.equal(actorRecoveryDisposition(record, 'idle'), record);
+    else assert.throws(() => actorRecoveryDisposition(record, 'idle'), /quarantined/);
     assert.equal(record.recoveryReceipt.qualificationOutcome, 'failed');
     assert.equal(record.workers[0].failed, true);
     assert.equal(record.workers[0].outcome, 'unknown-no-replay');

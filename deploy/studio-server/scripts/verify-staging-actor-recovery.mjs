@@ -32,6 +32,44 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const controlNamespace = 'rivet-staging-proof-control',
   runnerNamespace = 'rivet-staging-proof-runner';
+
+export function actorRecoveryDisposition(record, expected) {
+  const status = stagingCleanupStatus(record);
+  const hold = record.recovery?.hold;
+  if (expected === 'idle') {
+    assert.ok(!hold, `Recovery held at ${hold?.boundary}`);
+    assert.ok(!status.handoffComplete || status.idle, `Recovery completed as ${status.disposition}; expected idle`);
+    return status.idle && record;
+  }
+  assert.equal(expected, 'held');
+  assert.ok(!status.handoffComplete, 'An unfinished installation unexpectedly completed recovery');
+  if (hold) assert.equal(hold.boundary, 'application-settlement');
+  return !!hold && record;
+}
+
+export async function finalizeActorRecoveryProof({ proof, primary, cleanup, save }) {
+  const errors = primary ? [primary] : [];
+  if (primary) proof.primaryFailure = { name: primary.name, message: String(primary.message).slice(0, 16384) };
+  proof.cleanup = { state: 'pending' };
+  const persist = async () => {
+    try {
+      await save(proof);
+    } catch (error) {
+      errors.push(error);
+    }
+  };
+  await persist(); // Preserve the original failure before a cleanup can mask it.
+  try {
+    proof.cleanup = await cleanup();
+  } catch (error) {
+    errors.push(error);
+    proof.cleanup = { state: 'unconfirmed', message: String(error.message).slice(0, 8192) };
+  }
+  if (errors.length) proof.outcome = 'failed';
+  await persist();
+  if (errors.length)
+    throw new AggregateError(errors, 'Actor recovery proof failed; original failure and cleanup retained');
+}
 export function actorRecoverySettings(
   publication,
   { clusterUid = 'preflight', gatewayUid = 'preflight', index = 0, registrySecret } = {},
@@ -612,7 +650,7 @@ export async function verifyStagingActorRecovery({
       });
       const record = await wait('independent recovery result', async () => {
         const r = JSON.parse((await read(['get', 'configmap', operationId, '-n', control])).data.record);
-        return (disposition === 'idle' ? stagingCleanupStatus(r).idle : r.recovery?.hold) && r;
+        return actorRecoveryDisposition(r, disposition);
       });
       assert.equal((await k(['get', 'job', operationId, '-n', runner, '--ignore-not-found'])).stdout.trim(), '');
       assert.equal(
@@ -742,13 +780,20 @@ export async function verifyStagingActorRecovery({
   } finally {
     proof.elapsedMs = Date.now() - started;
     const cleanupEnd = Date.now() + 120000;
-    const current = await ownedNodes(cleanupEnd);
-    assert.ok(!ids.length || current.every((id) => ids.includes(id)), 'Foreign node appeared in the owned proof');
-    await run(kind, ['delete', 'cluster', '--name', cluster], {}, cleanupEnd);
-    assert.deepEqual(await ownedNodes(cleanupEnd), []);
-    await fs.rm(kubeconfig, { force: true });
-    proof.cleanup = { state: 'removed', ids, elapsedMs: Date.now() - (cleanupEnd - 120000) };
-    await fs.writeFile(path.join(directory, 'result.json'), JSON.stringify(proof, null, 2));
+    await finalizeActorRecoveryProof({
+      proof,
+      primary,
+      save: (result) =>
+        fs.writeFile(path.join(directory, 'result.json'), JSON.stringify(result, null, 2), { mode: 0o600 }),
+      cleanup: async () => {
+        const current = await ownedNodes(cleanupEnd);
+        assert.ok(!ids.length || current.every((id) => ids.includes(id)), 'Foreign node appeared in the owned proof');
+        await run(kind, ['delete', 'cluster', '--name', cluster], {}, cleanupEnd);
+        assert.deepEqual(await ownedNodes(cleanupEnd), []);
+        await fs.rm(kubeconfig, { force: true });
+        return { state: 'removed', ids, elapsedMs: Date.now() - (cleanupEnd - 120000) };
+      },
+    });
   }
   if (primary) throw primary;
   assertCiActorRecovery(proof, publication, manifest);

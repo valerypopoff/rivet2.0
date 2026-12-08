@@ -4405,6 +4405,31 @@ still-running child. Settlement now checks all original Job-child containers,
 including orphan children, before crediting accepted-work settlement. No extra
 delete or job replay is introduced. The new regression first failed, then passed.
 
+The next exact-source attempt (`67e8302ff`) acknowledged both fresh-store origins
+but failed during data seeding, before installing the application or injecting
+actor loss. Its original seed exception was masked by a later Kind cleanup
+error; that original exception is unconfirmed. Both exact nodes subsequently
+reported `exited`/137 (not OOM), were removed without force after identity/exit
+checks, and have an independent failed-attempt cleanup reconciliation. The six
+developer containers stayed healthy. Do not call this a recovery pass.
+
+A focused native control reproduced MinIO-ready/PostgreSQL-TCP-refused. The exact
+committed seed client passed against a fresh pair after TCP readiness. A second
+deterministic control held PostgreSQL initialization for four seconds: the old
+Unix-socket readiness was true while TCP was false; the new authenticated
+SELECT/health reader waited, then the original seed ran once and verified one
+row and one object. The shared dependency probe now checks TCP, and the actor
+fixture checks the actual TCP/authentication path before origin capture/seeding.
+Readiness retries are read-only; seed commands and SDK writes are not retried.
+This repairs a demonstrated readiness gap without claiming the lost original
+exception has been recovered.
+
+The proof runner now persists the primary error before cleanup, retains both
+errors and an unconfirmed cleanup result if necessary, and still cleans up if
+evidence saving fails. Focused controls cover these cases. Unexpected terminal
+quarantine or hold also fails observation immediately rather than consuming the
+whole proof deadline. Another full attempt waits for these focused/local gates.
+
 #### Design decision and boundaries
 
 Keep the existing three roles: the GitHub coordinator, the per-operation

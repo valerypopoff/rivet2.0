@@ -15,6 +15,7 @@ import { registerProviderWorker } from '../qualification/provider-entry.mjs';
 import { CiRetainedKindGate } from '../ci-retained-lifecycle.mjs';
 import { submittedHaReleaseValues } from '../lib/ha-release-values.mjs';
 import { processStartTicks } from '../qualification/provider-proxy-hpa.mjs';
+import { waitForActorRecoveryStores } from './actor-recovery-store-readiness.mjs';
 
 const require = createRequire('/app/packages/studio-server-api/package.json');
 const packet = JSON.parse(await fs.readFile('/fixture/packet.json', 'utf8'));
@@ -29,12 +30,13 @@ const s3 = () => {
     endpoint: `http://release-gate-minio.${operation.retainedApplication.namespace}.svc.cluster.local:9000`,
     region: 'us-east-1',
     forcePathStyle: true,
+    maxAttempts: 1,
     credentials: { accessKeyId: 'fixture-access', secretAccessKey: 'fixture-secret-password' },
   });
 };
 const stores = async (seed) => {
   const { Client } = require('pg'),
-    client = new Client({ connectionString: pgUrl });
+    client = new Client({ connectionString: pgUrl, connectionTimeoutMillis: 10000, query_timeout: 10000 });
   const { CreateBucketCommand, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
   await client.connect();
   const storage = s3();
@@ -145,6 +147,10 @@ if (process.argv[2] === 'orphan-parent') {
   await k(['create', '-f', '-'], { input: JSON.stringify({ apiVersion: 'v1', kind: 'List', items: objects }) });
   for (const name of ['postgres', 'minio'])
     await k(['-n', ns.metadata.name, 'rollout', 'status', `deployment/release-gate-${name}`, '--timeout=120s']);
+  await waitForActorRecoveryStores({
+    postgresUrl: pgUrl,
+    minioUrl: `http://release-gate-minio.${ns.metadata.name}.svc.cluster.local:9000`,
+  });
   const identities = {};
   for (const suffix of ['postgres', 'object-storage', 'settings', 'auth']) {
     const name = `rivet-release-gate-${suffix}`;
