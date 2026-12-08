@@ -4551,6 +4551,28 @@ remain required. Complete the corrected packaged two-case proof, then run the
 immutable clean profile once; do not restart a hosted campaign or broaden this
 repair into another architecture audit.
 
+Final local evidence at source `6b915ae86057f45b2be74881de53cde277eb4720` now
+passes the maintained two-case packaged proof and the complete immutable
+pre-push profile with browser shard `4/7`. The proof took 687204 ms plus 7515 ms
+cleanup; both original nodes were independently absent. Idle recovery closed
+its handoff and original admission; the uncertain install retained its explicit
+hold; original data was preserved in both cases without replay. The clean
+profile passed source/native/integrity, compiled process and writer settlement,
+managed-data lifecycle, Playwright and final cleanup.
+
+Before delivery, a narrow CI-host admission review found one remaining mismatch:
+the new recovery fixture reused the local benchmark's 16-GiB host floor.
+Actual [main run 48005317381, job 147273048602](https://github.com/valerypopoff/rivet2.0/actions/runs/48005317381/job/147273048602)
+reports four CPUs and 15.61 GiB. The fixture would fail before exercising
+recovery. Its own admission now requires four CPUs and 15 GiB reported memory
+while preserving the local pre-push profile's separate 16-GiB floor, local-socket
+and Linux restrictions. The regression failed on the original check and passes
+with the correction; raw capacity is saved before allocation. Main and standalone
+manifest/artifact handoffs were also checked against their real workflow producers
+and match. Freeze this small correction before rebuilding once and refreshing
+final-SHA proof/profile evidence. Keep the current architecture, runner and
+existing deadlines; no hosted run may start before the final local gates pass.
+
 #### Design decision and boundaries
 
 Keep the existing three roles: the GitHub coordinator, the per-operation

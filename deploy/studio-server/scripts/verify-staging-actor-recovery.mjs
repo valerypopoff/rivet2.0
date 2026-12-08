@@ -34,6 +34,12 @@ const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const controlNamespace = 'rivet-staging-proof-control',
   runnerNamespace = 'rivet-staging-proof-runner';
 
+export function assertActorRecoveryEngine(endpoint, info) {
+  // Standard hosted runners advertise 16 GB and report about 15.6 GiB usable.
+  // This fixture does not run the local profile's 16-GiB limited container.
+  assertLocalEngine(endpoint, info, { minimumMemoryGiB: 15 });
+}
+
 export function actorRecoveryDisposition(record, expected) {
   const status = stagingCleanupStatus(record);
   const hold = record.recovery?.hold;
@@ -308,13 +314,17 @@ export async function verifyStagingActorRecovery({
   dockerContext = process.env.DOCKER_CONTEXT ?? (await run('docker', ['context', 'show'])).stdout.trim();
   assert.match(dockerContext, /^[a-zA-Z0-9_.-]+$/);
   childEnv.DOCKER_CONTEXT = dockerContext;
-  assertLocalEngine(
-    JSON.parse(
+  const engineEndpoint = JSON.parse(
       (await run('docker', ['context', 'inspect', dockerContext, '--format', '{{json .Endpoints.docker.Host}}']))
         .stdout,
     ),
-    JSON.parse((await run('docker', ['info', '--format', '{{json .}}'])).stdout),
+    engine = JSON.parse((await run('docker', ['info', '--format', '{{json .}}'])).stdout);
+  await fs.writeFile(
+    path.join(directory, 'engine.json'),
+    JSON.stringify({ OSType: engine.OSType, NCPU: engine.NCPU, MemTotal: engine.MemTotal, minimumMemoryGiB: 15 }),
+    { flag: 'wx', mode: 0o600 },
   );
+  assertActorRecoveryEngine(engineEndpoint, engine);
   assert.deepEqual(await ownedNodes(end), []);
   // Check the actual vendor shell before allocating Kubernetes. No stores or
   // credentials are reused: --rm owns each disposable container/data volume.

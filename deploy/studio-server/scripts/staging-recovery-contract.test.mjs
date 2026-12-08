@@ -38,6 +38,7 @@ import {
   finalizeActorRecoveryProof,
   actorRecoveryDisposition,
   cleanupActorRecoveryCluster,
+  assertActorRecoveryEngine,
 } from './verify-staging-actor-recovery.mjs';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { settleRetainedStaging } from './lib/retained-staging-cleanup.mjs';
@@ -48,6 +49,19 @@ import { renderDependencies } from './kubernetes-managed-release-gate.mjs';
 import { parseAllDocuments } from 'yaml';
 import { createServer as createTcpServer } from 'node:net';
 import { createRequire } from 'node:module';
+import { assertLocalEngine } from '../../../scripts/ci/rehearse-source-contracts.mjs';
+
+test('actor recovery admits the actual standard runner while the local profile retains its separate memory floor', () => {
+  // Main 48005317381, job 147273048602: 4 CPUs, Total Memory 15.61GiB.
+  const endpoint = 'unix:///var/run/docker.sock',
+    info = { OSType: 'linux', NCPU: 4, MemTotal: Math.floor(15.61 * 1024 ** 3) };
+  assert.doesNotThrow(() => assertActorRecoveryEngine(endpoint, info));
+  assert.doesNotThrow(() => assertActorRecoveryEngine(endpoint, { ...info, MemTotal: 15 * 1024 ** 3 }));
+  assert.throws(() => assertLocalEngine(endpoint, info), /16 GiB/);
+  for (const change of [{ OSType: 'windows' }, { NCPU: 2 }, { MemTotal: 15 * 1024 ** 3 - 1 }])
+    assert.throws(() => assertActorRecoveryEngine(endpoint, { ...info, ...change }));
+  assert.throws(() => assertActorRecoveryEngine('tcp://remote:2375', info), /Only a local/);
+});
 
 test('store readiness observes TCP and authenticated reads before the one seed', async () => {
   const pg = parseAllDocuments(renderDependencies('fixture'))

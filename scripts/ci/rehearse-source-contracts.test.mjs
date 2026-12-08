@@ -102,6 +102,8 @@ test('local-engine admission rejects remote sockets, wrong OS and undersized Doc
     assert.throws(() => assertLocalEngine(endpoint, info), /Only a local/);
   for (const change of [{ OSType: 'windows' }, { NCPU: 2 }, { MemTotal: 8 * 1024 ** 3 }])
     assert.throws(() => assertLocalEngine('unix:///var/run/docker.sock', { ...info, ...change }));
+  for (const minimumMemoryGiB of [0, -1, NaN, 15.5, '15'])
+    assert.throws(() => assertLocalEngine('unix:///var/run/docker.sock', info, { minimumMemoryGiB }));
 });
 
 test('effective v1 and v2 resource limits are checked, including affinity and Node concurrency', () => {

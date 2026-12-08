@@ -72,6 +72,14 @@ supply that receipt. Missing protection blocks idle completion with an explicit
 assertion. The source regression exercises the fixture preparation through the
 Kubernetes HTTP transport before another expensive Job proof.
 
+Recovery-fixture engine admission requires a local Linux engine, four CPUs and
+15 GiB reported memory. GitHub's nominal 16-GB standard runner reports about
+15.6 GiB; using the local profile's stricter 16-GiB floor rejected the actual
+host before any recovery work. A regression uses observed hosted-runner facts,
+keeps remote/Windows/undersized engines blocked and preserves the local profile's
+default four-CPU/16-GiB requirement. `engine.json` records actual numeric
+capacity before fixture allocation; no capacity or timeout is fabricated.
+
 The source suite includes real shallow-checkout regressions for all four
 application-reuse fetch consumers. They prove the older application tree is
 initially unavailable, execute each workflow's exact SHA fetch against a local

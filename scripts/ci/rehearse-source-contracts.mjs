@@ -97,13 +97,17 @@ export function clientEnvironment(source = process.env) {
   };
 }
 
-export function assertLocalEngine(endpoint, info) {
+export function assertLocalEngine(endpoint, info, { minimumMemoryGiB = 16 } = {}) {
   assert.ok(
     /^unix:\/\/\//.test(endpoint) || /^npipe:\/\/\/\/\.\/pipe\/docker(?:DesktopLinuxEngine|_engine)$/.test(endpoint),
     'Only a local Unix socket or Docker Desktop named pipe is supported',
   );
   assert.equal(info.OSType, 'linux', 'A Linux Docker engine is required');
-  assert.ok(info.NCPU >= 4 && info.MemTotal >= 16 * 1024 ** 3, 'Docker needs at least four CPUs and 16 GiB');
+  assert.ok(Number.isSafeInteger(minimumMemoryGiB) && minimumMemoryGiB > 0, 'Invalid minimum Docker memory');
+  assert.ok(
+    info.NCPU >= 4 && info.MemTotal >= minimumMemoryGiB * 1024 ** 3,
+    `Docker needs at least four CPUs and ${minimumMemoryGiB} GiB`,
+  );
 }
 
 export function resourceFacts(read = (file) => fs.readFileSync(file, 'utf8')) {
