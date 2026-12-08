@@ -310,7 +310,7 @@ assert.doesNotMatch(compatibilityScanner, /replacing rivet\//i);
 
 const imageWorkflow = readText('.github/workflows/studio-server-images.yml');
 const haScenarioWorkflow = readText('.github/workflows/studio-server-ha-scenario.yml');
-assert.match(imageWorkflow, /uses: \.\/\.github\/workflows\/studio-server-ha-scenario\.yml/);
+// Canonical workflow admission is validated by check-ci-workflows, not layout checks.
 assert.match(imageWorkflow, /fast-container-smoke:[\s\S]*studio-server:verify:candidate-images/);
 const imageWorkflowPermissions = /^permissions:\r?\n((?:^[ \t]+[^\r\n]*\r?\n)+)/m.exec(imageWorkflow)?.[1] ?? '';
 assert.match(imageWorkflowPermissions, /^\s+actions:\s+read\s*$/m);

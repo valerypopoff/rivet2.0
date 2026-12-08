@@ -99,10 +99,14 @@ compiled-process and browser/managed-data verification then overlap, with
 independent cleanup clocks and both results required. The serial fallback
 preserves the same checks on smaller engines. Compare measured wall time from
 the final successful profile rather than assuming host RAM alone determines it.
-The source gate also runs the complete image/launcher contract test used by
-Build's static validation before the larger source suite. This catches stale
-workflow-shape expectations locally; optional HA diagnostics must not become
-an accidental requirement of the normal component-evidence publication path.
+The source gate also runs the actual test-policy and repository validators and
+the complete image/launcher contract test before the larger source suite. This
+catches manifest ordering and stale workflow-shape expectations locally;
+optional HA diagnostics must not become an accidental requirement of normal
+component-evidence publication.
+The existing workflow admission policy owns required orchestration. Image and
+repository-layout contracts retain their image identity/layout assertions
+without independently prescribing that orchestration again.
 
 Focused adapter entrypoint (new output directory, local Docker only):
 

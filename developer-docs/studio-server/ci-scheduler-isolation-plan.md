@@ -5362,14 +5362,21 @@ run or remove required browser files to shorten it.
 
 Develop Build `48161206868` then exposed one stale static assertion: the image
 contract still required main to invoke `studio-server-ha-scenario.yml`. The
-normal path now joins component evidence instead. Update that assertion to
-the canonical finalizer and keep the optional diagnostic's own checks. The
+normal path now joins component evidence instead. Remove that orchestration
+assumption from image/layout checks; the canonical workflow policy owns the
+required admission path. Keep the optional diagnostic's own checks. The
 full 26-test image/launcher file was absent from local source validation; run
 it at the start of `verify-rollout-source.mjs`. The new local entrypoint was
 verified to reproduce the old assertion failure before applying the fix.
 This is a test-contract/local-coverage repair, not an application defect. Keep
 main held until the corrected develop gates pass; do not restart the failed
 source unchanged or repeat Kubernetes and browser checks for this non-UI delta.
+The adjacent audit and repository CI lane exposed two more instances: the
+repository validator had the same obsolete HA requirement, and the new
+`lifecycle-boundaries.test.ts` entry broke the API manifest's sorted order.
+Correct both and put the actual repository/test-policy CLIs at the front of
+the local source gate, alongside the image contract. Run the complete existing
+style and docs gates before validating and delivering this combined correction.
 
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),

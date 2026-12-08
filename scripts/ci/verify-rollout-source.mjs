@@ -6,6 +6,8 @@ const { values } = parseArgs({ options: { 'native-provider': { type: 'boolean' }
 const commands = values['native-provider']
   ? [['--test', ...nativeProviderTests]]
   : [
+      ['deploy/studio-server/scripts/verify-test-style.mjs'],
+      ['deploy/studio-server/scripts/verify-repo-structure.mjs'],
       [
         '.yarn/releases/yarn-4.17.1.cjs',
         'workspace',
