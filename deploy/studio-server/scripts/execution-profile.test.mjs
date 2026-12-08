@@ -13,6 +13,7 @@ import {
 import { reserveRetainedPreparation } from './lib/retained-preparation-reservation.mjs';
 import { releaseOperationJournalName } from './lib/release-operation-journal.mjs';
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
+import { objectDigest } from './lib/guarded-kubernetes-patch.mjs';
 import {
   createStudioServerReleaseManifest,
   getStudioServerReleaseManifestDigest,
@@ -300,6 +301,90 @@ test('retained staging grows to three before testing, then lets the controller d
   assert.equal(target.ha.stagingSingleExecution, true);
   assert.equal(target.autoscaling.execution.minReplicas, 1);
   assert.equal(idle.record.executionProfileTransitions.idle.state, 'settled');
+});
+
+function bootstrapFixture(options) {
+  const f = fixture(options);
+  f.values().ha.rolloutResourceVersions = {};
+  f.record.operation = f.gate.operation;
+  f.record.namespaceUid = 'original-namespace';
+  f.record.retainedApplication = { bootstrap: true };
+  f.record.bootstrapOrigin = {
+    protocol: 1,
+    operationId: f.gate.operation.operationId,
+    namespaceUid: f.record.namespaceUid,
+    registryUid: 'operation-registry',
+    observedAt: new Date().toISOString(),
+    stores: ['release-gate-postgres', 'release-gate-minio'].map((name) => ({
+      name,
+      empty: true,
+      claimUid: name + '-claim',
+      volumeUid: name + '-volume',
+      deploymentUid: name + '-deployment',
+      podUid: name + '-pod',
+      containerId: name + '-container',
+    })),
+  };
+  f.record.helmWrites = [
+    {
+      state: 'intent',
+      valuesDigest: objectDigest(f.values()),
+      manifestDigest: f.values().release.production.manifestDigest,
+    },
+  ];
+  f.gate.lastVerifiedHelmVersion = 1;
+  f.gate.state.read = async () => ({
+    object: { metadata: { uid: 'operation-registry' } },
+    record: structuredClone(f.record),
+  });
+  return f;
+}
+
+test('a reconciled first bootstrap install observes its normal PDB before the existing idle transition', async () => {
+  const f = bootstrapFixture();
+  await transitionRetainedExecutionProfile(f.gate, { idle: true });
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].ha.rolloutResourceVersions['pdb-uid/backend'], 'original-budget');
+  assert.equal(f.writes[0].ha.rolloutResourceVersions['restored-pdb/backend'], '23');
+  assert.equal(f.record.executionProfileTransitions.idle.state, 'settled');
+});
+
+test('bootstrap budget observation refuses missing authority, changed values and partial or foreign guards', async () => {
+  const variants = [
+    ['missing origin', (f) => delete f.record.bootstrapOrigin],
+    ['foreign namespace', (f) => (f.record.bootstrapOrigin.namespaceUid = 'foreign')],
+    ['foreign registry', (f) => (f.record.bootstrapOrigin.registryUid = 'foreign')],
+    ['incomplete stores', (f) => f.record.bootstrapOrigin.stores.pop()],
+    ['later Helm revision', (f) => (f.gate.lastVerifiedHelmVersion = 2)],
+    ['later acknowledged revision', (f) => (f.record.helmWrites[0].version = 2)],
+    ['changed values', (f) => (f.record.helmWrites[0].valuesDigest = 'foreign')],
+    ['changed manifest', (f) => (f.record.helmWrites[0].manifestDigest = 'foreign')],
+    ['multiple writes', (f) => f.record.helmWrites.push({ ...f.record.helmWrites[0] })],
+    ['partial deployed guard', (f) => (f.values().ha.rolloutResourceVersions['pdb-uid/backend'] = 'original-budget')],
+    ['protected budget', (f) => (f.owners.pdb.spec.maxUnavailable = 0)],
+    ['foreign budget token', (f) => (f.owners.pdb.metadata.annotations['rivet.io/backend-upgrade'] = 'foreign')],
+    ['foreign selector', (f) => (f.owners.pdb.spec.selector.matchLabels.component = 'foreign')],
+    ['foreign release', (f) => (f.owners.pdb.metadata.annotations['meta.helm.sh/release-name'] = 'foreign')],
+  ];
+  for (const [label, change] of variants) {
+    const f = bootstrapFixture();
+    change(f);
+    await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), undefined, label);
+    assert.equal(f.writes.length, 0, label);
+    assert.equal(f.record.executionProfileTransitions?.idle, undefined, label);
+  }
+});
+
+test('bootstrap idle write acknowledgement is reconciled without a second write', async () => {
+  for (const lostAck of ['committed', 'uncommitted']) {
+    const f = bootstrapFixture({ lostAck });
+    await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), /acknowledgement lost/);
+    if (lostAck === 'committed') {
+      await transitionRetainedExecutionProfile(f.gate, { idle: true });
+      assert.equal(f.record.executionProfileTransitions.idle.state, 'settled');
+    } else await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), /do not replay/);
+    assert.equal(f.writes.length, 1);
+  }
 });
 
 test('idle cleanup refuses an unverified or still-protected backend budget before recording a write intent', async () => {

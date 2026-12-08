@@ -4453,15 +4453,31 @@ The failed diagnostic's two nodes were removed; its receipt stays failed.
 The final exact-source recovery proof and immutable pre-push/browser profile
 remain required before CI; no new recovery pass is claimed from this repair.
 
-Reviewing the next cleanup-only write found a second bounded gap before another
-cluster attempt: `helm upgrade` still enabled the chart's real pre-upgrade
-schema/bootstrap hooks. A focused command-contract regression reproduced the
-missing suppression. Recovery now passes `--no-hooks` as well as omitting
-`--install` and retaining all original Helm history. Ordinary upgrades retain
-their migration hooks. Native Helm rendering confirms those hooks exist in the
-actual fixture chart; the regression exercises the command arguments used by
-the shared writer. This local finding is not a claim that a migration was replayed
-in the failed diagnostic, which stopped earlier at authentication.
+Reviewing the next cleanup-only write strengthened its explicit hook policy.
+The existing idle values already disable the current migration Job; the missing
+command flag was not an observed migration replay defect. Recovery now also
+passes `--no-hooks`, making the no-hook capability independent of chart content,
+as well as omitting `--install` and retaining all original Helm history.
+Ordinary upgrades retain their migration hooks. The focused command-contract
+test first failed on the missing explicit suppression; native Helm rendering
+confirms the original install includes real hooks. This is defense of the
+cleanup-only boundary, separate from the observed authentication failure.
+
+The next proof passed key authentication, exact writer exit and settlement, but
+held at idle because the budget verifier assumed every idle transition followed
+a guarded upgrade. This is a real transition gap: a reconciled first bootstrap
+install has never held/restored that budget. Recovery now admits that narrow
+case only with the original single Helm write, matching values/manifest,
+deployed revision one, bound store-native origin and no prior budget guards.
+It reads the actual normal owned PDB and binds its UID/version through the same
+guarded idle write; it does not invent an earlier restoration. Partial guards,
+changed/foreign evidence and later revisions retain the strict existing path.
+The local reproducer failed before the repair. Regressions cover fourteen
+rejections plus committed/uncommitted acknowledgement loss without replay.
+All failed proof nodes were removed. One intervening setup attempt hit an API
+timeout before actor work; saved inventories showed later API recovery, and its
+single unchanged retry reached the demonstrated budget gap. No further identical
+retry is justified by that transient alone. Required gates remain incomplete.
 
 #### Design decision and boundaries
 

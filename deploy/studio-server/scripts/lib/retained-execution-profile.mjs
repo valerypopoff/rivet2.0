@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { applyExecutionProfile, assertExecutionProfile, executionProfile } from './execution-profile.mjs';
 import { autoscalerPolicyDigest, autoscalerPolicyFromConfig } from './execution-autoscaler.mjs';
-import { restoredBackendBudgetGuard } from './backend-upgrade-budget.mjs';
+import { restoredBackendBudgetGuard, normalBackendBudgetGuard } from './backend-upgrade-budget.mjs';
+import { assertStagingBootstrapOrigin } from './staging-bootstrap-origin.mjs';
 import { qualificationExecutionBaseline } from './ha-release-evidence.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { objectDigest } from './guarded-kubernetes-patch.mjs';
@@ -168,7 +169,7 @@ export async function transitionRetainedExecutionProfile(gate, { idle, manifest 
   if (!idle) return prepareRetainedTestCapacity(gate, profile);
   const state = gate.state;
   await gate.assertProofContext();
-  let { record } = await state.read();
+  let { object, record } = await state.read();
   assert.ok(record.closed && record.acceptedWorkSettled && record.phase === 'settled');
   let intent = record.executionProfileTransitions?.idle;
   const values = await gate.verifyRetainedInstallation(manifest);
@@ -185,7 +186,25 @@ export async function transitionRetainedExecutionProfile(gate, { idle, manifest 
   };
   if (!intent) {
     const target = applyExecutionProfile(values, profile);
-    const budgetGuard = await restoredBackendBudgetGuard(budgetContext, values.ha.rolloutResourceVersions);
+    let budgetGuard;
+    if (
+      record.retainedApplication?.bootstrap &&
+      gate.lastVerifiedHelmVersion === 1 &&
+      Object.keys(values.ha.rolloutResourceVersions ?? {}).length === 0
+    ) {
+      // The first completed installation has never acquired an upgrade budget.
+      // Admit only its original values and store-origin receipt, then bind the
+      // actual normal PDB UID/version through the existing guarded Helm write.
+      const origin = assertStagingBootstrapOrigin(record);
+      assert.equal(origin.registryUid, object.metadata.uid, 'Bootstrap origin registry changed');
+      assert.equal(record.helmWrites?.length, 1, 'Bootstrap has more than one Helm write intent');
+      const original = record.helmWrites[0];
+      assert.ok(['intent', 'acknowledged'].includes(original.state), 'Bootstrap Helm intent is unconfirmed');
+      if (original.version !== undefined) assert.equal(original.version, 1);
+      assert.equal(original.valuesDigest, objectDigest(values), 'Bootstrap Helm values changed');
+      assert.equal(original.manifestDigest, values.release.production.manifestDigest, 'Bootstrap manifest changed');
+      budgetGuard = await normalBackendBudgetGuard(budgetContext);
+    } else budgetGuard = await restoredBackendBudgetGuard(budgetContext, values.ha.rolloutResourceVersions);
     target.ha.rolloutResourceVersions = { ...pool.versions, ...budgetGuard };
     target.replicaCount = { ...target.replicaCount, ...pool.frontends };
     target.ha.stagingSingleExecution = minimum === 1;
