@@ -40,7 +40,15 @@ export function createHaRecoveryFaultTransport(fault, kube, journal, journalName
       state.original ??= args[1];
       if (args[1] === state.original) state.begins++;
       const value = await kube(args, extra);
-      if (args[1] === state.original) state.beginAccepted = true;
+      if (args[1] === state.original) {
+        state.beginAccepted = true;
+        const accepted = JSON.parse((await journal()).data.record);
+        assert.equal(accepted.owner?.name, state.original);
+        state.token ??= accepted.token;
+        state.originalUid ??= accepted.owner.uid;
+        assert.equal(accepted.token, state.token);
+        assert.equal(accepted.owner.uid, state.originalUid);
+      }
       if (!state.injected && fault === 'lostAcknowledgement') {
         state.injected = true;
         throw Error('Injected lost begin acknowledgement');
@@ -60,6 +68,7 @@ export function createHaRecoveryFaultTransport(fault, kube, journal, journalName
         'unexpected concurrent journal writer',
       );
       assert.equal(record.token, proposed.token);
+      assert.equal(record.token, state.token);
       assert.equal(record.runner, proposed.runner);
       assert.equal(record.owner?.name, state.original);
       assert.equal(record.owner?.uid, proposed.owner?.uid);
@@ -167,6 +176,147 @@ export async function establishHaRecoveryBaseline({ readJournal, inspectOwners, 
   return { before, baselineJournal };
 }
 
+// One failed controller attempt and one token-bound continuation of the same
+// rollout. The caller owns its probes; this function never starts them again.
+export async function runHaRecoveryTransition({
+  options,
+  fault,
+  kube,
+  journal,
+  journalName,
+  before,
+  baselineJournal,
+  resumeBeforeRetirement,
+  runRollout = runHaKubernetesRollout,
+}) {
+  const { send, state } = createHaRecoveryFaultTransport(fault, kube, journal, journalName);
+  let failure;
+  try {
+    await runRollout({ ...options, kube: send });
+  } catch (error) {
+    failure = error;
+  }
+  assert.ok(failure, `${fault} must stop the original runner`);
+  if (!state.injected) throw new Error('recovery fault was not injected', { cause: failure });
+  if (fault === 'leaseLoss' && !state.conflictObserved)
+    throw new Error('real API-server CAS conflict must fence the runner', { cause: failure });
+  const record = JSON.parse((await journal()).data.record);
+  assert.equal(record.token, state.token, 'Original recovery token changed');
+  assert.notEqual(record.token, baselineJournal.token, 'Recovery must not adopt the baseline operation');
+  assert.equal(record.owner.name, state.original);
+  assert.equal(record.owner.uid, state.originalUid, 'Original recovery owner changed');
+  assert.equal(record.owner.beginIssued, true);
+  const pod = JSON.parse((await kube(['get', 'pod', state.original, '-o', 'json'])).stdout);
+  assert.equal(pod.metadata.uid, record.owner.uid, 'unconfirmed runner must preserve the accepted owner');
+  const rollout = await runRollout({
+    ...options,
+    kube: send,
+    beforeRetirement: resumeBeforeRetirement,
+    resumeToken: record.token,
+  });
+  assert.equal(rollout.token, record.token, 'Resumed rollout token changed');
+  assert.equal(rollout.phase, 'complete');
+  assert.equal(rollout.owner, null);
+  assert.equal(state.begins, 1, 'exact-token recovery must not replay the original begin');
+  return {
+    rollout,
+    proof: {
+      passed: true,
+      faultInjected: state.injected,
+      beginAccepted: state.beginAccepted,
+      originalPod: state.original,
+      originalUid: record.owner.uid,
+      protectedOwner: { name: pod.metadata.name, uid: pod.metadata.uid },
+      resumeToken: record.token,
+      baselineJournal: { token: baselineJournal.token, phase: baselineJournal.phase },
+      rollout: { phase: rollout.phase, owner: rollout.owner, token: rollout.token, completed: rollout.completed },
+      before,
+      beginCommands: state.begins,
+      ...(fault === 'leaseLoss' ? { conflictObserved: state.conflictObserved } : {}),
+    },
+  };
+}
+
+/** Share the full-HA predecessor upgrade with its lease-loss experiment. Keep
+ * one set of accepted work alive across controller loss, with no fixture replay. */
+export function oncePerHaOwner(callback) {
+  assert.equal(typeof callback, 'function');
+  const calls = new Map();
+  return (pod) => {
+    assert.ok(typeof pod.uid === 'string' && pod.uid, 'Accepted-work probes require an owner UID');
+    if (!calls.has(pod.uid))
+      calls.set(
+        pod.uid,
+        Promise.resolve().then(() => callback(pod)),
+      );
+    return calls.get(pod.uid);
+  };
+}
+
+export async function createHaUpgradeRecovery(gate, rootDir, previous) {
+  const previousImages = previous.images;
+  const kube = (args, extra = {}) =>
+    gate.kubectl(['-n', gate.config.namespace, '--request-timeout=30s', ...args], { capture: true, ...extra });
+  const journalName = releaseOperationJournalName(gate.config.release);
+  const journal = async () => JSON.parse((await kube(['get', 'configmap', journalName, '-o', 'json'])).stdout);
+  const { before, baselineJournal } = await establishHaRecoveryBaseline({
+    inspectOwners: async () => {
+      const owners = await recoveryOwners(kube, gate.config.release);
+      assertHaRecoveryOwners(owners, `${previousImages.api.repository}@${previousImages.api.digest}`);
+      return owners;
+    },
+    readJournal: async () => {
+      const raw = (await kube(['get', 'configmap', journalName, '--ignore-not-found', '-o', 'json'])).stdout;
+      return raw.trim() ? JSON.parse(JSON.parse(raw).data.record) : null;
+    },
+    completeNoChange: async () => {
+      const values = gate.values(previousImages, previous.database.managedWorkflowSchema);
+      const resources = await recoveryResources(gate, rootDir, values, 'upgrade-baseline');
+      await runHaKubernetesRollout({
+        ...recoveryOptions(gate, kube, values, resources, 'upgrade-baseline'),
+        beforeRetirement: async () => {
+          throw Error('No-change baseline must not retire an owner');
+        },
+      });
+    },
+  });
+  let transition,
+    started = false;
+  return {
+    async run(options) {
+      assert.equal(started, false, 'Combined upgrade cannot be restarted');
+      started = true;
+      const prepare = oncePerHaOwner(options.beforeRetirement);
+      transition = await runHaRecoveryTransition({
+        options: { ...options, beforeRetirement: prepare, afterWithdrawal: oncePerHaOwner(options.afterWithdrawal) },
+        fault: 'leaseLoss',
+        kube,
+        journal,
+        journalName,
+        before,
+        baselineJournal,
+        resumeBeforeRetirement: prepare,
+      });
+      return transition.rollout;
+    },
+    async finish(upgrade) {
+      assert.ok(transition, 'Combined upgrade did not finish its original recovery');
+      const editors = upgrade.workloads.editors.filter((p) => p.uid === transition.proof.originalUid);
+      assert.equal(editors.length, 1, 'Lease loss requires its original accepted editor');
+      assert.equal(editors[0].receipt?.phase, 'passed');
+      assert.ok(editors[0].receipt.heldMs >= 45000, 'Accepted editor must outlive the lease heartbeat');
+      const report = {
+        samples: upgrade.samples,
+        failures: upgrade.failures,
+        failedRequests: upgrade.failedRequests,
+        leaseLoss: { ...transition.proof, after: await recoveryOwners(kube, gate.config.release), editors },
+      };
+      assertHaRecoveryScenario(report, 'leaseLoss', gate.config.images, { beforeImages: previousImages });
+      return report;
+    },
+  };
+}
+
 /** Faults are injected at the transport acknowledgement/CAS boundary of the
  * real disposable Kubernetes API. The production rollout implementation is not
  * replaced, and accepted application work is never force-terminated. */
@@ -226,38 +376,24 @@ export async function verifyHaReleaseRecovery(
         };
         const resources = await recoveryResources(gate, rootDir, values, fault);
         const accepted = new HaReleaseProbes(gate, baseUrl, rootDir);
-        const { send, state } = createHaRecoveryFaultTransport(fault, kube, journal, journalName);
         const options = {
-          ...recoveryOptions(gate, send, values, resources, fault),
+          ...recoveryOptions(gate, kube, values, resources, fault),
           beforeRetirement: async (pod) => {
-            if (fault !== 'leaseLoss' || state.original || !/-ha-backend-0$/.test(pod.name)) return;
+            if (fault !== 'leaseLoss' || accepted.editors.length || !/-ha-backend-0$/.test(pod.name)) return;
             // Reuse the real accepted/paused editor probe, held beyond the
             // 30-second journal heartbeat. Status is never fabricated.
             await accepted.startEditor(pod, pod.name.slice(0, -1) + '1', 45_000);
           },
         };
-        let error;
         phase = `${fault}:injecting`;
-        try {
-          await runHaKubernetesRollout(options);
-        } catch (caught) {
-          error = caught;
-        }
-        assert.ok(error, `${fault} must stop the original runner`);
-        if (!state.injected) throw new Error('recovery fault was not injected', { cause: error });
-        if (fault === 'leaseLoss' && !state.conflictObserved)
-          throw new Error('real API-server CAS conflict must fence the runner', { cause: error });
-        const cm = await journal(),
-          record = JSON.parse(cm.data.record);
-        assert.equal(record.owner.name, state.original);
-        assert.equal(record.owner.beginIssued, true);
-        const pod = JSON.parse((await kube(['get', 'pod', state.original, '-o', 'json'])).stdout);
-        assert.equal(pod.metadata.uid, record.owner.uid, 'unconfirmed runner must not delete the accepted owner');
-        phase = `${fault}:resuming`;
-        const rollout = await runHaKubernetesRollout({
-          ...options,
-          beforeRetirement: undefined,
-          resumeToken: record.token,
+        const transition = await runHaRecoveryTransition({
+          options,
+          fault,
+          kube,
+          journal,
+          journalName,
+          before,
+          baselineJournal,
         });
         phase = `${fault}:settling`;
         await Promise.all(accepted.editors.map((p) => p.completed));
@@ -277,22 +413,10 @@ export async function verifyHaReleaseRecovery(
             `accepted editor hold was ${p.receipt.heldMs}ms; at least 45000ms is required`,
           );
         }
-        assert.equal(state.begins, 1, 'exact-token recovery must observe, not replay, the original begin');
         report[fault] = {
-          passed: true,
-          faultInjected: state.injected,
-          beginAccepted: state.beginAccepted,
-          originalPod: state.original,
-          originalUid: record.owner.uid,
-          protectedOwner: { name: pod.metadata.name, uid: pod.metadata.uid },
-          resumeToken: record.token,
-          baselineJournal: { token: baselineJournal.token, phase: baselineJournal.phase },
-          rollout: { phase: rollout.phase, owner: rollout.owner, token: rollout.token, completed: rollout.completed },
-          before,
+          ...transition.proof,
           after: await recoveryOwners(kube, gate.config.release),
           editors: accepted.editors.map((p) => ({ pod: p.pod, uid: p.uid, receipt: p.receipt })),
-          beginCommands: state.begins,
-          ...(fault === 'leaseLoss' ? { conflictObserved: state.conflictObserved } : {}),
         };
       });
     }

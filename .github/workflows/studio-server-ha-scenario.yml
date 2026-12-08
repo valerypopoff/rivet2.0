@@ -267,8 +267,10 @@ jobs:
               --reference "${IMAGE_NAMESPACE}/release-manifest:manifest-${digest#sha256:}" \
               --output "$RIVET_HA_PREDECESSOR_MANIFEST"
           fi
-          yarn node deploy/studio-server/scripts/kubernetes-ha-release-gate.mjs scenario "$RIVET_HA_SCENARIO"
-        if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
+          scenario="$RIVET_HA_SCENARIO"
+          if [[ "$GITHUB_REF:$scenario" == refs/heads/main:leaseLoss ]]; then scenario=upgradeWithLeaseLoss; fi
+          yarn node deploy/studio-server/scripts/kubernetes-ha-release-gate.mjs scenario "$scenario"
+        if: ${{ env.RIVET_HA_DEFERRED != 'true' && !(github.ref == 'refs/heads/main' && inputs.scenario == 'upgrade') }}
         id: ha-test
       - name: Upload HA Scenario Observations
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
@@ -277,7 +279,7 @@ jobs:
           path: artifacts/kubernetes-ha-release-gate/ha-scenario-report.json
           if-no-files-found: error
           retention-days: 14
-        if: ${{ env.RIVET_HA_DEFERRED != 'true' }}
+        if: ${{ env.RIVET_HA_DEFERRED != 'true' && steps.ha-test.outcome == 'success' }}
         env:
           RIVET_HA_PHASE: candidate
       - name: Stop owned browser runtime
@@ -341,8 +343,12 @@ jobs:
             test "$HA_TEST_OUTCOME" = skipped
             echo 'outcome=deferred' >> "$GITHUB_OUTPUT"
           else
-            test "$HA_TEST_OUTCOME" = success
-            if [[ "$GITHUB_REF:$RIVET_HA_SCENARIO" == refs/heads/main:upgrade ]]; then test "$RETAINED_OUTCOME" = success; fi
+            if [[ "$GITHUB_REF:$RIVET_HA_SCENARIO" == refs/heads/main:upgrade ]]; then
+              test "$HA_TEST_OUTCOME" = skipped
+              test "$RETAINED_OUTCOME" = success
+            else
+              test "$HA_TEST_OUTCOME" = success
+            fi
             if [[ "$RIVET_HA_SCENARIO" == upgrade ]]; then test "$BUDGET_OUTCOME" = success; fi
             echo 'outcome=proved' >> "$GITHUB_OUTPUT"
           fi

@@ -42,7 +42,13 @@ test('reviewed schema expands include workflow events without approving future m
   assert.throws(() => assertProbedSchemaTransition(17, 21), /no reviewed mixed-writer probe/);
 });
 import { ProviderHaReleaseGate, withProviderReadRetry } from './kubernetes-ha-provider-gate.mjs';
-import { createHaRecoveryFaultTransport, verifyHaReleaseRecovery } from './lib/ha-release-recovery-probes.mjs';
+import {
+  createHaRecoveryFaultTransport,
+  verifyHaReleaseRecovery,
+  runHaRecoveryTransition,
+  oncePerHaOwner,
+  createHaUpgradeRecovery,
+} from './lib/ha-release-recovery-probes.mjs';
 import { startHaWorkflowTraffic } from './lib/ha-workflow-traffic.mjs';
 import { parse, parseAllDocuments, stringify } from 'yaml';
 import { publishHaBrowserBaseline, assertHaBrowserWebPods, launchHaBrowser } from './lib/ha-browser-probe.mjs';
@@ -999,6 +1005,110 @@ function recoveryCasFixture() {
     },
   };
 }
+
+test('resuming a controller cannot replay an accepted-work fixture, including an uncertain failure', async () => {
+  const calls = [];
+  const failure = Error('accepted outcome unknown');
+  const prepare = oncePerHaOwner(async (pod) => {
+    calls.push(pod.uid);
+    if (pod.uid === 'old') throw failure;
+  });
+  const a = prepare({ uid: 'old' }),
+    b = prepare({ uid: 'old' });
+  assert.equal(a, b);
+  await assert.rejects(a, (error) => error === failure);
+  await assert.rejects(prepare({ uid: 'old' }), (error) => error === failure);
+  await prepare({ uid: 'next' });
+  assert.deepEqual(calls, ['old', 'next']);
+  assert.throws(() => prepare({ name: 'missing-identity' }), /owner UID/);
+});
+
+test('the no-change journal baseline keeps the installed predecessor schema and images', async () => {
+  const previous = {
+    images: { api: { repository: 'fixture/api', digest: `sha256:${'a'.repeat(64)}` } },
+    database: { managedWorkflowSchema: { version: 23, minimumRollbackCompatibleVersion: 23 } },
+  };
+  const roles = ['backend', 'backend', 'execution', 'execution', 'maintenance'];
+  const reached = Error('baseline values checked before native mutation');
+  const gate = {
+    config: { namespace: 'fixture', release: 'fixture' },
+    kubectl: async (args) => {
+      if (args.includes('pods'))
+        return {
+          stdout: JSON.stringify({
+            items: roles.map((role, index) => ({
+              metadata: {
+                name: `${role}-${index}`,
+                uid: `uid-${index}`,
+                labels: { 'app.kubernetes.io/component': role },
+              },
+              status: { conditions: [{ type: 'Ready', status: 'True' }] },
+              spec: { containers: [{ name: 'backend', image: `fixture/api@${previous.images.api.digest}` }] },
+            })),
+          }),
+        };
+      if (args.includes('configmap')) return { stdout: '' };
+      throw Error('Unexpected native operation');
+    },
+    values: (images, schema) => {
+      assert.equal(images, previous.images);
+      assert.equal(schema, previous.database.managedWorkflowSchema);
+      throw reached;
+    },
+  };
+  await assert.rejects(createHaUpgradeRecovery(gate, 'unused', previous), (error) => error === reached);
+});
+
+test('combined recovery continues the original token once and preserves failed or changed-owner outcomes', async () => {
+  for (const mode of ['success', 'changed-owner', 'changed-token', 'resume-failure', 'replay-begin']) {
+    const f = recoveryCasFixture();
+    let attempts = 0;
+    const prepare = async () => {};
+    const kube = async (args, extra) =>
+      args[0] === 'get'
+        ? { stdout: JSON.stringify({ metadata: { name: 'owner-0', uid: 'original' } }) }
+        : f.kube(args, extra);
+    const runRollout = async (options) => {
+      attempts++;
+      if (attempts === 1) {
+        await options.kube(['exec', 'owner-0', '--begin-only']);
+        try {
+          await options.kube(['replace', '-f', '-'], { input: JSON.stringify(await f.journal()) });
+        } catch (error) {
+          if (mode.startsWith('changed-')) {
+            const object = await f.journal(),
+              record = JSON.parse(object.data.record);
+            if (mode === 'changed-owner') record.owner.uid = 'different';
+            else record.token = 'different';
+            object.data.record = JSON.stringify(record);
+            await f.kube(['replace', '-f', '-'], { input: JSON.stringify(object) });
+          }
+          throw error;
+        }
+      }
+      assert.equal(options.resumeToken, 'operation');
+      assert.equal(options.beforeRetirement, prepare);
+      if (mode === 'resume-failure') throw Error('original resume failure');
+      if (mode === 'replay-begin') await options.kube(['exec', 'owner-0', '--begin-only']);
+      return { token: 'operation', phase: 'complete', owner: null, completed: ['backend'] };
+    };
+    const run = () =>
+      runHaRecoveryTransition({
+        options: { beforeRetirement: prepare },
+        fault: 'leaseLoss',
+        kube,
+        journal: f.journal,
+        journalName: 'journal',
+        before: [],
+        baselineJournal: { token: 'baseline' },
+        resumeBeforeRetirement: prepare,
+        runRollout,
+      });
+    if (mode === 'success') assert.equal((await run()).proof.beginCommands, 1);
+    else await assert.rejects(run);
+    assert.equal(attempts, mode.startsWith('changed-') ? 1 : 2);
+  }
+});
 
 test('lease-loss injection fences the serialized runner write, not a heartbeat racing the injector', async () => {
   const f = recoveryCasFixture();

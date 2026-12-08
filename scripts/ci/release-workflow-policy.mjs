@@ -777,6 +777,15 @@ export function assertEarlyHaPolicy(images, reusable) {
     assert.equal(step(name).env.RIVET_HA_PHASE, 'candidate');
   }
   assert.match(step('Run Managed Kubernetes Gate').if, /inputs.scenario == 'lostAcknowledgement'/);
+  assert.equal(
+    step('Run HA Kubernetes Gate').if,
+    "${{ env.RIVET_HA_DEFERRED != 'true' && !(github.ref == 'refs/heads/main' && inputs.scenario == 'upgrade') }}",
+  );
+  assert.match(step('Run HA Kubernetes Gate').run, /refs\/heads\/main:leaseLoss.*scenario=upgradeWithLeaseLoss/);
+  assert.equal(
+    step('Upload HA Scenario Observations').if,
+    "${{ env.RIVET_HA_DEFERRED != 'true' && steps.ha-test.outcome == 'success' }}",
+  );
   assert.match(step('Run Managed Kubernetes Gate').run, /inputs.run_managed_disruption/);
   const budget = step('Check retained budget through idle upgrade');
   assert.equal(budget.if, "${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' }}");
@@ -797,6 +806,11 @@ export function assertEarlyHaPolicy(images, reusable) {
   assert.match(step('Report completed HA path').run, /test "\$HA_TEST_OUTCOME" = success/);
   assert.ok(names.indexOf('Delete Disposable Kind Cluster') < names.indexOf('Report completed HA path'));
   const assembler = jobs['managed-kubernetes-ha-evidence'];
+  assert.equal(
+    assembler.steps.find((s) => s.name === 'Download normal upgrade observations').if,
+    "${{ github.ref != 'refs/heads/main' }}",
+  );
+  assert.match(assembler.steps.find((s) => s.name === 'Assemble exact HA evidence').run, /upgradeWithLeaseLoss\.json/);
   assert.equal(assembler.if, 'always()');
   assert.deepEqual(needs(assembler), [
     'release-manifest',

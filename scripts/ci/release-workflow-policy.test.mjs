@@ -52,15 +52,19 @@ const checkout = (job) => job.steps.find((s) => s.uses?.startsWith('actions/chec
 // checks the dependency chain, including a skipped ancestor of successful needs.
 const admitsJob = (
   job,
-  { branch = 'main', results, ancestors, cancelled = false, eventName = 'push', inputs = {} },
+  { branch = 'main', results, ancestors, cancelled = false, eventName = 'push', inputs = {}, env = {}, steps = {} },
 ) => {
-  const expression = (job.if ?? 'true').replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.([\w-]+)/g, 'needs["$1"]');
+  const expression = (job.if ?? 'true')
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+    .replace(/\b(needs|steps)\.([\w-]+)/g, '$1["$2"]');
   const explicitStatus = /\b(?:always|cancelled|success|failure)\s*\(/.test(expression);
   return (
     (explicitStatus || ancestors.every((result) => result === 'success')) &&
     new Script(expression).runInNewContext({
       github: { ref: `refs/heads/${branch}`, event_name: eventName },
       inputs,
+      env,
+      steps,
       needs: Object.fromEntries(Object.entries(results).map(([name, result]) => [name, { result }])),
       cancelled: () => cancelled,
       always: () => true,
@@ -120,6 +124,31 @@ test('main cannot be green when qualification validation or image promotion is s
       if (qualification === 'success' && promotion === 'success') assert.doesNotThrow(run);
       else assert.throws(run);
     }
+});
+
+test('main runs compact once and shares full-HA upgrade with lease loss while retaining legacy lanes', () => {
+  const job = workflows.reusable.jobs.scenario;
+  const ha = step(job, 'Run HA Kubernetes Gate');
+  const compact = step(job, 'Prove compact retained lifecycle with the published actor');
+  const upload = step(job, 'Upload HA Scenario Observations');
+  for (const branch of ['main', 'staging'])
+    for (const scenario of ['upgrade', 'leaseLoss', 'lostAcknowledgement'])
+      for (const deferred of ['true', 'false']) {
+        const context = {
+          branch,
+          inputs: { scenario },
+          env: { RIVET_HA_DEFERRED: deferred },
+          results: {},
+          ancestors: ['success'],
+        };
+        assert.equal(admitsJob(ha, context), deferred !== 'true' && !(branch === 'main' && scenario === 'upgrade'));
+        assert.equal(admitsJob(compact, context), deferred !== 'true' && branch === 'main' && scenario === 'upgrade');
+        assert.equal(admitsJob(upload, { ...context, steps: { 'ha-test': { outcome: 'skipped' } } }), false);
+      }
+  assert.match(ha.run, /refs\/heads\/main:leaseLoss.*scenario=upgradeWithLeaseLoss/);
+  const assembler = workflows.images.jobs['managed-kubernetes-ha-evidence'];
+  assert.equal(step(assembler, 'Download normal upgrade observations').if, "${{ github.ref != 'refs/heads/main' }}");
+  assert.match(step(assembler, 'Assemble exact HA evidence').run, /upgradeWithLeaseLoss\.json/);
 });
 
 test('both publication routes require both cleaned proofs and one canonical finalizer', () => {

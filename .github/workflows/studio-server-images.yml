@@ -699,6 +699,7 @@ jobs:
           name: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/studio-server-release-manifest
       - name: Download normal upgrade observations
+        if: ${{ github.ref != 'refs/heads/main' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: studio-server-ha-scenario-upgrade-${{ github.run_id }}-${{ github.run_attempt }}
@@ -724,9 +725,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RIVET_HA_SCENARIO_REPORTS"
-          for scenario in upgrade lostAcknowledgement leaseLoss; do
-            cp "artifacts/ha-assembly/$scenario/ha-scenario-report.json" "$RIVET_HA_SCENARIO_REPORTS/$scenario.json"
-          done
+          cp artifacts/ha-assembly/lostAcknowledgement/ha-scenario-report.json "$RIVET_HA_SCENARIO_REPORTS/lostAcknowledgement.json"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            cp artifacts/ha-assembly/leaseLoss/ha-scenario-report.json "$RIVET_HA_SCENARIO_REPORTS/upgradeWithLeaseLoss.json"
+          else
+            for scenario in upgrade leaseLoss; do
+              cp "artifacts/ha-assembly/$scenario/ha-scenario-report.json" "$RIVET_HA_SCENARIO_REPORTS/$scenario.json"
+            done
+          fi
           if jq -e '.lineage.predecessor != null' "$CANDIDATE_RELEASE_MANIFEST" >/dev/null; then
             digest="$(jq -er '.lineage.predecessor.manifestDigest' "$CANDIDATE_RELEASE_MANIFEST")"
             export RIVET_HA_PREDECESSOR_MANIFEST=artifacts/studio-server-release-manifest/ha-predecessor.json

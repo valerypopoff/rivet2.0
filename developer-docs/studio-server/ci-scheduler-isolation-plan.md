@@ -5187,6 +5187,39 @@ These changes do not alter the already passing lifecycle implementation and do
 not authorize staging, production or a second deployment. P6.4 onward remains
 the separate guarded cloud activation/rollout path.
 
+**Approved CI consolidation:** keep the compact retained journey and combine the
+regional/full-HA upgrade observations with the existing lease-loss experiment.
+The two layouts are not interchangeable: compact proves singleton handoff,
+retained data and idle/reuse; full HA also proves two ready backends, peer
+notifications/debugger, evaluations, maintenance and the oldest supported editor.
+Do not delete those distinct assertions or label compact evidence as full HA.
+
+1. Reuse one real predecessor-to-candidate full-HA transition for the lease-loss
+   fault and all existing full-HA workload/browser assertions. Use the current
+   journal/CAS fault injector and original-token recovery; never restart fixture
+   executions when the controller resumes. Preserve the 45-second accepted
+   editor observation and all original deadlines.
+2. Bind both views to that one transition explicitly. Accept a combined input
+   report only when source/images/chart/run, fixture/owner identities, original
+   token, successful recovery and complete upgrade observations agree. Keep
+   reading historical separate reports. The final HA certificate stays v3;
+   no regional, browser, recording or two-backend assertion is waived.
+3. On main, run the compact journey once and the combined upgrade/lease-loss
+   journey once, in parallel with lost-acknowledgement and packaged actor-loss
+   recovery. Remove only the second full-HA upgrade from the compact job.
+   Preserve non-main and legacy serial diagnostic paths, cleanup and the final
+   canonical-validation/promotion completion checks.
+4. Regress combined success, missing/conflicting views, failed/late recovery,
+   changed original owner/token, fixture mismatch, duplicate fixture commands,
+   missing oldest-browser/workload checks and default/early/non-main workflow
+   selection. Then run the real combined Kubernetes/browser boundary locally
+   and the final immutable pre-push profile before one develop/main campaign.
+
+Measured baseline `48133583525/1`: compact execution 13m38s followed by a separate
+18m08s HA upgrade; total upgrade job 37m38s. Creation itself was 41s. The target
+is removing that sequential duplicate transition, not hiding its time with a
+larger timeout or claiming a speedup before the combined run is measured.
+
 Prepare small local implementation slices: (a) minimal record/capability contract,
 loss classification, the failing control and retirement-proof tests; (b) only
 the required durable checkpoints and shared bounded recovery path, including

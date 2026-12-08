@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createHaProofTiming } from './lib/ha-proof-timing.mjs';
 import {
   HA_PROOF_SCENARIOS,
+  HA_COMBINED_UPGRADE_SCENARIO,
   haProofRunIdentity,
   haScenarioBinding,
   createHaScenarioReport,
@@ -432,6 +433,127 @@ test('parallel evidence keeps all upgrade checks and independent full-roll recov
   }
 });
 
+function combinedFixture(f = fixture()) {
+  const upgrade = f.reports[0].report;
+  const recovery = f.reports[2].report;
+  const proof = recovery.leaseLoss;
+  const owners = (pods) =>
+    pods
+      .filter((p) => p.metadata.labels['app.kubernetes.io/component'] !== 'web')
+      .map((p) => ({
+        name: p.metadata.name,
+        uid: p.metadata.uid,
+        role: p.metadata.labels['app.kubernetes.io/component'],
+        image: p.spec.containers[0].image,
+        ready: true,
+        workload: p.metadata.labels['app.kubernetes.io/component'],
+      }));
+  proof.before = owners(upgrade.before);
+  proof.after = owners(upgrade.after);
+  proof.originalPod = proof.before[0].name;
+  proof.originalUid = proof.before[0].uid;
+  proof.protectedOwner = { name: proof.originalPod, uid: proof.originalUid };
+  upgrade.workloads.editors[0].receipt.heldMs = 45_000;
+  proof.editors = [structuredClone(upgrade.workloads.editors[0])];
+  upgrade.rollout = structuredClone(proof.rollout);
+  recovery.samples = upgrade.samples;
+  const combined = createHaScenarioReport({
+    scenario: HA_COMBINED_UPGRADE_SCENARIO,
+    binding: f.binding,
+    fixture: f.reports[0].fixture,
+    report: { upgrade, recovery },
+  });
+  f.reports = [combined, f.reports[1]];
+  return f;
+}
+
+test('one mixed-HA transition can prove upgrade and lease recovery without weakening either certificate', () => {
+  const f = combinedFixture();
+  assert.equal(assembleHaScenarioEvidence(f.reports, f.candidate, f.binding).protocol, 3);
+  for (const change of [
+    (r) => {
+      r[0].report.upgrade.workloads.oldestBrowser.outputs = false;
+    },
+    (r) => {
+      r[0].report.upgrade.readiness[0].ready = 1;
+    },
+    (r) => {
+      r[0].report.upgrade.workloads.evaluations.pop();
+    },
+    (r) => {
+      r[0].report.upgrade.rollout.token = 'different';
+    },
+    (r) => {
+      r[0].report.upgrade.before[0].metadata.uid = 'different';
+    },
+    (r) => {
+      r[0].report.recovery.leaseLoss.editors[0].receipt.heldMs = 30_000;
+    },
+    (r) => {
+      r[0].report.recovery.leaseLoss.editors[0].receipt.extra = 'different';
+    },
+    (r) => {
+      r[0].report.recovery.samples++;
+    },
+    (r) => {
+      r[0].report.recovery.leaseLoss.beginCommands++;
+    },
+    (r) => {
+      r[0].report.recovery.leaseLoss.conflictObserved = false;
+    },
+    (r) => {
+      r[0].fixture.clusterUid = r[1].fixture.clusterUid;
+    },
+    (r) => {
+      r[0].binding.runId = 'different';
+    },
+    (r) => {
+      r[0].version = 1;
+    },
+    (r) => {
+      r.push(fixture().reports[0]);
+    },
+  ]) {
+    const invalid = structuredClone(f.reports);
+    change(invalid);
+    assert.throws(() => assembleHaScenarioEvidence(invalid, f.candidate, f.binding));
+  }
+});
+
+test('combined mixed-version evidence binds original owners to predecessor images and replacements to candidate images', () => {
+  const f = combinedFixture();
+  const previousImages = Object.fromEntries(
+    Object.entries(images).map(([name, image]) => [name, { ...image, digest: `sha256:${'b'.repeat(64)}` }]),
+  );
+  const previous = promoteStudioServerReleaseManifest(
+    createStudioServerReleaseManifest({
+      rootDir,
+      source: { ...f.candidate.source, sha: 'c'.repeat(40) },
+      images: previousImages,
+      candidateEvidence: { workflow: 'Build Images', runId: '100', runAttempt: 1 },
+    }),
+    { promotionEvidence: { workflow: 'Build Images', runId: '100', runAttempt: 1 } },
+  );
+  f.candidate = createStudioServerReleaseManifest({
+    rootDir,
+    source: f.candidate.source,
+    images,
+    candidateEvidence: f.candidate.evidence.candidate,
+    predecessorRelease: previous,
+  });
+  f.binding = haScenarioBinding(f.candidate, runIdentity, 'mixed', f.binding.browserContract);
+  for (const item of f.reports) item.binding = f.binding;
+  const shared = f.reports[0].report;
+  shared.upgrade.before = structuredClone(shared.upgrade.before);
+  for (const pod of shared.upgrade.before)
+    for (const container of pod.spec.containers)
+      container.image = ref(previousImages[container.name === 'web' ? 'web' : 'api']);
+  for (const pod of shared.recovery.leaseLoss.before) pod.image = ref(previousImages.api);
+  assert.equal(assembleHaScenarioEvidence(f.reports, f.candidate, f.binding).mode, 'mixed');
+  shared.recovery.leaseLoss.before[0].image = ref(images.api);
+  assert.throws(() => assembleHaScenarioEvidence(f.reports, f.candidate, f.binding), /current and ready/);
+});
+
 test('independent recovery setup retains completed-journal reuse without repairing unfinished work', async () => {
   let record = null;
   let owners = [{ uid: 'ordinary-owner' }];
@@ -600,6 +722,16 @@ test('actual assembly CLI creates evidence without Kubernetes or registry access
   const result = cli();
   assert.equal(result.status, 0, result.stderr);
   // test-style: fixture-read: Read only the evidence JSON produced by this test's CLI invocation in its temporary directory.
+  assert.equal(JSON.parse(await fs.readFile(env.RIVET_HA_EVIDENCE_OUTPUT, 'utf8')).protocol, 3);
+  const combined = combinedFixture(structuredClone(f));
+  const combinedDirectory = path.join(dir, 'combined-reports');
+  await fs.mkdir(combinedDirectory);
+  for (const r of combined.reports)
+    await fs.writeFile(path.join(combinedDirectory, `${r.scenario}.json`), JSON.stringify(r));
+  env.RIVET_HA_SCENARIO_REPORTS = combinedDirectory;
+  env.RIVET_HA_EVIDENCE_OUTPUT = path.join(dir, 'combined-evidence.json');
+  const joined = cli();
+  assert.equal(joined.status, 0, joined.stderr);
   assert.equal(JSON.parse(await fs.readFile(env.RIVET_HA_EVIDENCE_OUTPUT, 'utf8')).protocol, 3);
   env.GITHUB_RUN_ATTEMPT = '2';
   env.RIVET_HA_EVIDENCE_OUTPUT += '.wrong-attempt';
