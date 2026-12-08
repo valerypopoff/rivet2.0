@@ -20,6 +20,41 @@ export function selectsPushPath(workflow, file) {
 
 const needs = (job) => [job.needs ?? []].flat();
 
+export function assertRecoveryProofJoin({ images, publisher, recovery, finalizer, reusable }) {
+  for (const [workflow, compact] of [
+    [images, 'managed-kubernetes-ha-evidence'],
+    [publisher, 'validate'],
+  ]) {
+    const join = workflow.jobs['qualification-validation'];
+    assert.deepEqual([...needs(join)].sort(), ['actor-recovery', compact].sort());
+    assert.equal(join.uses, './.github/workflows/studio-server-finalize-tooling.yml');
+    assert.equal(join['continue-on-error'], undefined);
+    assert.doesNotMatch(join.if ?? '', /always\(|failure\(|cancelled\(/);
+    assert.equal(workflow.jobs['actor-recovery'].uses, './.github/workflows/studio-server-actor-recovery.yml');
+  }
+  assert.deepEqual(needs(images.jobs['actor-recovery']), ['qualification-actor', 'release-manifest', 'scan-images']);
+  assert.deepEqual(needs(publisher.jobs['actor-recovery']), ['publish', 'admission']);
+  const steps = finalizer.jobs.finalize.steps;
+  const verify = steps.findIndex((s) => s.name === 'Validate both components and their physical cleanup');
+  assert.ok(verify >= 0);
+  assert.equal(steps[verify].if, undefined);
+  assert.equal(steps[verify]['continue-on-error'], undefined);
+  assert.match(
+    steps[verify].run,
+    /finalize-qualification-tooling\.mjs.*compact\/validation\.json.*actor-recovery\/proof\.json/,
+  );
+  const canonical = 'qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}';
+  const producers = Object.values({ images, publisher, recovery, finalizer, reusable }).flatMap((w) =>
+    Object.values(w.jobs).flatMap((j) => (j.steps ?? []).filter((s) => s.with?.name === canonical)),
+  );
+  assert.equal(producers.length, 1, 'Only the final join may publish canonical tooling validation');
+  assert.ok(steps.indexOf(producers[0]) > verify);
+  const proof = recovery.jobs.recovery.steps.find((s) => s.name === 'Prove actor loss and independent recovery');
+  assert.ok(proof);
+  assert.equal(proof.if, undefined);
+  assert.equal(proof['continue-on-error'], undefined);
+}
+
 export function assertPinnedProviderHelm(workflow) {
   for (const name of ['qualified', 'deploy']) {
     const steps = workflow.jobs[name].steps;
@@ -467,10 +502,11 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
     'managed-kubernetes-evaluation-gate',
   ];
   const promote = imageJobs['promote-images'];
-  assert.deepEqual(needs(promote).toSorted(), [...required, ...optional].sort());
+  assert.deepEqual(needs(promote).toSorted(), [...required, ...optional, 'qualification-validation'].sort());
   const conditions = [
     'always()',
     ...required.map((id) => `needs.${id}.result == 'success'`),
+    "(github.ref != 'refs/heads/main' || needs.qualification-validation.result == 'success')",
     ...optional.map((id) => `(needs.${id}.result == 'success' || needs.${id}.result == 'skipped')`),
     "(github.event_name != 'workflow_dispatch' || inputs.run_managed_kubernetes_capacity_observe != true)",
   ];

@@ -6,51 +6,73 @@ export class PendingGatewayBackendError extends Error {
   }
 }
 
-export async function stagingAccessToken(fetchImpl = fetch) {
+export async function stagingAccessToken(fetchImpl = fetch, { timeoutMs = 10000, signal } = {}) {
+  assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, 'Metadata credential deadline expired');
+  const cutoff = AbortSignal.timeout(Math.min(10000, timeoutMs));
+  signal = signal ? AbortSignal.any([signal, cutoff]) : cutoff;
+  signal.throwIfAborted();
   const response = await fetchImpl(
     'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
     {
       headers: { 'Metadata-Flavor': 'Google' },
-      signal: AbortSignal.timeout(10000),
+      signal,
       redirect: 'error',
     },
   );
   assert.equal(response.status, 200);
   const value = await response.json();
+  signal.throwIfAborted();
   assert.ok(typeof value.access_token === 'string' && value.access_token);
   return value.access_token;
 }
 
-export function stagingCloudReader(settings, { fetchImpl = fetch, token } = {}) {
-  const credentials = token ?? (() => stagingAccessToken(fetchImpl));
+export function stagingCloudReader(
+  settings,
+  { fetchImpl = fetch, token, remainingMs = () => 15000, signal: ownerSignal } = {},
+) {
+  const credentials = token ?? ((timeoutMs, signal) => stagingAccessToken(fetchImpl, { timeoutMs, signal }));
+  const request = async (url, missing = false) => {
+    const budget = Math.min(15000, remainingMs());
+    assert.ok(Number.isSafeInteger(budget) && budget > 0, 'Provider observation deadline expired');
+    const end = performance.now() + budget;
+    const signal = ownerSignal
+      ? AbortSignal.any([ownerSignal, AbortSignal.timeout(budget)])
+      : AbortSignal.timeout(budget);
+    const remaining = () => {
+      signal.throwIfAborted();
+      const ms = Math.ceil(Math.min(end - performance.now(), remainingMs()));
+      assert.ok(ms > 0, 'Provider observation deadline expired');
+      return ms;
+    };
+    const accessToken = await credentials(remaining(), signal);
+    remaining();
+    assert.ok(typeof accessToken === 'string' && accessToken && !/[\r\n]/.test(accessToken));
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${accessToken}` },
+      redirect: 'error',
+      signal,
+    });
+    remaining();
+    if (missing && response.status === 404) {
+      await response.body?.cancel();
+      return null;
+    }
+    assert.equal(response.status, 200, 'Provider absence is not established by an error');
+    const result = await response.json();
+    remaining();
+    return result;
+  };
   const read = async (resource) => {
     assert.ok(
       [settings.projectId, settings.projectNumber].includes(resource.split('/')[1]),
       'Foreign provider resource rejected',
     );
-    const response = await fetchImpl(`https://compute.googleapis.com/compute/v1/${resource}`, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${await credentials()}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(15000),
-    });
-    if (response.status === 404) return null;
-    assert.equal(response.status, 200, 'Provider absence is not established by an error');
-    return response.json();
+    return request(`https://compute.googleapis.com/compute/v1/${resource}`, true);
   };
   return {
     async project() {
-      const response = await fetchImpl(
-        `https://cloudresourcemanager.googleapis.com/v1/projects/${settings.projectId}`,
-        {
-          method: 'GET',
-          headers: { authorization: `Bearer ${await credentials()}` },
-          redirect: 'error',
-          signal: AbortSignal.timeout(15000),
-        },
-      );
-      assert.equal(response.status, 200);
-      const object = await response.json();
+      const object = await request(`https://cloudresourcemanager.googleapis.com/v1/projects/${settings.projectId}`);
       assert.equal(object.projectId, settings.projectId);
       assert.equal(String(object.projectNumber), settings.projectNumber);
       assert.equal(object.lifecycleState, 'ACTIVE');

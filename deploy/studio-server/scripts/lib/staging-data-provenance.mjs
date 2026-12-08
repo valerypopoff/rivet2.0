@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { acknowledgeStagingRecoveryCheckpoint } from './staging-recovery-checkpoint.mjs';
+import { assertStagingBootstrapOrigin } from './staging-bootstrap-origin.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
@@ -662,6 +664,9 @@ async function readAcknowledgedStagingBaseline(record, directory) {
 }
 
 export function stagingDataProvenanceOrigin(object, record) {
+  if (record.operation.recovery && record.retainedApplication?.bootstrap) {
+    assert.equal(assertStagingBootstrapOrigin(record).registryUid, object.metadata.uid);
+  }
   const origin =
     record.dataProvenanceOrigin ??
     (record.retainedApplication?.bootstrap
@@ -760,12 +765,13 @@ export async function captureStagingDataProvenance(
       r.dataProvenance ??= {};
       r.dataProvenance[phase] = { file, sha256: provenanceBytesHash(snapshot), observedAt: snapshot.observedAt };
     });
+    if (phase === 'baseline') await acknowledgeStagingRecoveryCheckpoint(state, directory, file);
     return { outcome: 'captured', phase };
   } catch (error) {
     // A missing receipt already means unavailable. Do not send another write
     // after a failed/uncertain diagnostic write or fail the rollout merely to
     // record that its optional recovery metadata could not be collected.
-    if (required) throw error;
+    if (required || (phase === 'baseline' && state.operation?.recovery)) throw error;
     const ownership = stagingOwnershipDiagnostic(error);
     return { outcome: 'unavailable', phase, ...(ownership ? { ownership } : {}) };
   }

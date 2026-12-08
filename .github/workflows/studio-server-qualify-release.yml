@@ -19,6 +19,10 @@ on:
         description: Deploy after qualification and publication using the protected production environment.
         type: boolean
         default: true
+      qualification_cleanup_deadline:
+        description: Original packet-operator cleanup deadline; cannot extend the existing provider allowance.
+        type: string
+        default: ''
       qualification_only:
         description: 'Run normal staging qualification and cleanup without publishing or deploying. Requires deploy_production=false.'
         type: boolean
@@ -55,6 +59,7 @@ permissions:
 
 env:
   RIVET_APPROVED_RELEASE_DIGEST: ${{ inputs.approved_release_digest }}
+  RIVET_QUALIFICATION_CLEANUP_DEADLINE: ${{ inputs.qualification_cleanup_deadline }}
   RIVET_QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
   RIVET_QUALIFICATION_DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
   QUALIFIED_PUBLICATION_RUN_ID: ${{ inputs.qualified_publication_run_id }}

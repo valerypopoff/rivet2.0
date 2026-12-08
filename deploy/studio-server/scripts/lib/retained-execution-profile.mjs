@@ -161,7 +161,7 @@ async function prepareRetainedTestCapacity(gate, profile) {
 /** Change only the retained application's idle/test floor, under its existing
  * operation owner. Helm never directly reduces replicas: the autoscaler drains
  * accepted work. An uncertain Helm write is observed, never replayed. */
-export async function transitionRetainedExecutionProfile(gate, { idle }) {
+export async function transitionRetainedExecutionProfile(gate, { idle, manifest = gate.operation.candidate }) {
   const operation = gate.operation;
   if (!operation.stagingExecutionProfile) return;
   const profile = executionProfile(operation.stagingExecutionProfile, { staging: true });
@@ -171,7 +171,7 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
   let { record } = await state.read();
   assert.ok(record.closed && record.acceptedWorkSettled && record.phase === 'settled');
   let intent = record.executionProfileTransitions?.idle;
-  const values = await gate.verifyRetainedInstallation(operation.candidate);
+  const values = await gate.verifyRetainedInstallation(manifest);
   assertExecutionProfile(values, profile);
   assert.equal(values.autoscaling.executionController?.enabled, true);
   assert.notEqual(values.autoscaling.executionController.suspended, true);
@@ -223,7 +223,7 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
   // A successful command acknowledgement is not proof that its exact values
   // became the current deployed Helm revision. Check before waiting on a
   // controller that may otherwise still be running the previous policy.
-  const deployed = await gate.verifyRetainedInstallation(operation.candidate);
+  const deployed = await gate.verifyRetainedInstallation(manifest);
   assert.equal(idleValuesDigest(deployed, intent), intent.valuesDigest, 'Retained profile write is not confirmed');
   const policyDigest = autoscalerPolicyDigest({ ...operation.policy, minReplicas: minimum });
   await gate.waitRetainedExecutionProfile({
@@ -234,10 +234,11 @@ export async function transitionRetainedExecutionProfile(gate, { idle }) {
     policyDigest,
     profile,
     after: intent.startedAt,
+    manifest,
   });
   // Controller scaling does not edit Helm's values. Read back an acknowledged
   // write too, so an intervening operator change cannot acquire an idle receipt.
-  const confirmed = await gate.verifyRetainedInstallation(operation.candidate);
+  const confirmed = await gate.verifyRetainedInstallation(manifest);
   assert.equal(
     idleValuesDigest(confirmed, intent),
     intent.valuesDigest,

@@ -187,27 +187,47 @@ async function fixture(t, failedStep) {
               const disk = this.retained.disk;
               assert.equal(args[3], disk.name);
               assert.equal(args[args.indexOf('--zone') + 1], disk.zone.split('/').at(-1));
-              const fields = /^--format=json\(([^)]+)\)$/.exec(args.find(arg => arg.startsWith('--format=')))[1].split(',');
+              const fields = /^--format=json\(([^)]+)\)$/
+                .exec(args.find((arg) => arg.startsWith('--format=')))[1]
+                .split(',');
               return JSON.stringify(Object.fromEntries(Object.entries(disk).filter(([key]) => fields.includes(key))));
             }
             if (args[1] === 'regions') {
               regionalRead('quota');
               if (this.quotaDenied) throw Error('permission denied for compute.regions.get');
-              return JSON.stringify({ name: args[3], selfLink: 'https://www.googleapis.com/compute/v1/projects/' + configuration.staging.projectId + '/regions/' + args[3],
-                quotas: [{ metric: 'CPUS', usage: 41, limit: this.cpuLimit ?? 500 }, { metric: 'SSD_TOTAL_GB', usage: 500, limit: this.ssdLimit ?? 5000 }] });
+              return JSON.stringify({
+                name: args[3],
+                selfLink:
+                  'https://www.googleapis.com/compute/v1/projects/' +
+                  configuration.staging.projectId +
+                  '/regions/' +
+                  args[3],
+                quotas: [
+                  { metric: 'CPUS', usage: 41, limit: this.cpuLimit ?? 500 },
+                  { metric: 'SSD_TOTAL_GB', usage: 500, limit: this.ssdLimit ?? 5000 },
+                ],
+              });
             }
             assert.equal(args[1], 'clusters');
             regionalRead('pool-shapes');
-            return JSON.stringify({ name: args[3], location: args[args.indexOf('--region') + 1],
-              nodePools: [{ config: { machineType: 'e2-standard-4', diskSizeGb: 100, diskType: 'pd-balanced' } }] });
+            return JSON.stringify({
+              name: args[3],
+              location: args[args.indexOf('--region') + 1],
+              nodePools: [{ config: { machineType: 'e2-standard-4', diskSizeGb: 100, diskType: 'pd-balanced' } }],
+            });
           }
           if (args.includes('--kube-context') && args.includes('values')) {
             regionalRead('recovery-request');
-            assert.ok(args.includes('production-context') && args.includes(configuration.production.release) && args.includes('--all'));
-            return this.helmOutput ?? JSON.stringify({legacyRestore:diskFixture(this.recoverySize).legacyRestore});
+            assert.ok(
+              args.includes('production-context') &&
+                args.includes(configuration.production.release) &&
+                args.includes('--all'),
+            );
+            return this.helmOutput ?? JSON.stringify({ legacyRestore: diskFixture(this.recoverySize).legacyRestore });
           }
           if (args.includes('storageclass')) {
-            regionalRead('storage-class'); return JSON.stringify(diskFixture().storageClass);
+            regionalRead('storage-class');
+            return JSON.stringify(diskFixture().storageClass);
           }
           if (args.includes('production-context')) {
             action('production-identity');
@@ -225,8 +245,12 @@ async function fixture(t, failedStep) {
             if (this.missingIsolationPolicy) return '';
             const resource = args[args.indexOf('get') + 1];
             const name = args[args.indexOf('get') + 2];
-            const kind = resource.startsWith('validatingadmissionpolicies.') ? 'ValidatingAdmissionPolicy' : 'ValidatingAdmissionPolicyBinding';
-            const desired = stagingIsolationObjects(configuration.staging).find((p) => p.kind === kind && p.metadata.name === name);
+            const kind = resource.startsWith('validatingadmissionpolicies.')
+              ? 'ValidatingAdmissionPolicy'
+              : 'ValidatingAdmissionPolicyBinding';
+            const desired = stagingIsolationObjects(configuration.staging).find(
+              (p) => p.kind === kind && p.metadata.name === name,
+            );
             return JSON.stringify({ ...desired, metadata: { ...desired.metadata, uid: 'policy-' + name } });
           }
           const ns = args[args.indexOf('--namespace') + 1];
@@ -248,7 +272,10 @@ async function fixture(t, failedStep) {
             if (!allowed(args[at + 1], resource)) throw new Error('forbidden: staging setup permission denied');
             return 'yes';
           }
-          if (args.includes('get') && [this.controlRole.metadata.namespace, this.runnerRole.metadata.namespace].includes(ns)) {
+          if (
+            args.includes('get') &&
+            [this.controlRole.metadata.namespace, this.runnerRole.metadata.namespace].includes(ns)
+          ) {
             assert.ok(
               allowed('get', args[args.indexOf('get') + 1].replace(/^configmap$/, 'configmaps')),
               'Runtime read is not covered by the installed namespace Role',
@@ -567,48 +594,120 @@ test('shared-project preparation enforces isolation and fresh capacity before ta
 });
 
 test('regional planning separates the initial allowance from the full overlap forecast', () => {
-  const now = Date.now(), sourceSha = 'b'.repeat(40), buildRunId = '1001';
+  const now = Date.now(),
+    sourceSha = 'b'.repeat(40),
+    buildRunId = '1001';
   const makeCluster = (name, machineTypes) => ({
-    name, location: 'europe-central2', nodePools: machineTypes.map(machineType => ({config: {machineType, diskType: 'pd-balanced', diskSizeGb: 100}})),
+    name,
+    location: 'europe-central2',
+    nodePools: machineTypes.map((machineType) => ({
+      config: { machineType, diskType: 'pd-balanced', diskSizeGb: 100 },
+    })),
   });
-  const settings = {projectId: 'wartime-storyteller', region: 'europe-central2', clusterUid: 'stage', clusterName: 'stage',
-    productionExclusion: {clusterUid: 'prod'}, policy: {minReplicas: 2, maxReplicas: 7, maxSurgeReplicas: 7}};
-  const production = {clusterName: 'prod', namespaceUid: 'ns', region: settings.region, proxyMinimum: 1};
-  const clusters = {staging: makeCluster('stage', ['e2-standard-2', 'e2-standard-4']), production: makeCluster('prod', ['n2-standard-8'])};
-  const region = {name: settings.region, selfLink: 'https://www.googleapis.com/compute/v1/projects/wartime-storyteller/regions/europe-central2',
-    quotas: [{metric: 'CPUS', limit: 100, usage: 73}, {metric:'N2_CPUS', limit: 80, usage: 44}, {metric:'SSD_TOTAL_GB',limit: 3200,usage: 1500}]};
+  const settings = {
+    projectId: 'wartime-storyteller',
+    region: 'europe-central2',
+    clusterUid: 'stage',
+    clusterName: 'stage',
+    productionExclusion: { clusterUid: 'prod' },
+    policy: { minReplicas: 2, maxReplicas: 7, maxSurgeReplicas: 7 },
+  };
+  const production = { clusterName: 'prod', namespaceUid: 'ns', region: settings.region, proxyMinimum: 1 };
+  const clusters = {
+    staging: makeCluster('stage', ['e2-standard-2', 'e2-standard-4']),
+    production: makeCluster('prod', ['n2-standard-8']),
+  };
+  const region = {
+    name: settings.region,
+    selfLink: 'https://www.googleapis.com/compute/v1/projects/wartime-storyteller/regions/europe-central2',
+    quotas: [
+      { metric: 'CPUS', limit: 100, usage: 73 },
+      { metric: 'N2_CPUS', limit: 80, usage: 44 },
+      { metric: 'SSD_TOTAL_GB', limit: 3200, usage: 1500 },
+    ],
+  };
   const uid = (n) => '00000000-0000-0000-0000-' + String(n).padStart(12, '0');
-  const placement = (machineType, ids = []) => ({machineTypes: [machineType], occupiedNodeUids: ids.map(uid)});
-  const review = {protocol: 1, observedAt: new Date(now).toISOString(),
-    target: {sourceSha, buildRunId, projectId: settings.projectId, region: settings.region, stagingClusterUid:'stage', productionClusterUid:'prod', productionNamespaceUid:'ns'},
-    groups: {stagingExecution: placement('e2-standard-4', [1,2]), stagingServices: placement('e2-standard-2', [3]), actor: placement('e2-standard-4'),
-      replacement: placement('e2-standard-4'),productionExecution: placement('n2-standard-8', [4,5])}, ownedClaimsGiB: 0};
+  const placement = (machineType, ids = []) => ({ machineTypes: [machineType], occupiedNodeUids: ids.map(uid) });
+  const review = {
+    protocol: 1,
+    observedAt: new Date(now).toISOString(),
+    target: {
+      sourceSha,
+      buildRunId,
+      projectId: settings.projectId,
+      region: settings.region,
+      stagingClusterUid: 'stage',
+      productionClusterUid: 'prod',
+      productionNamespaceUid: 'ns',
+    },
+    groups: {
+      stagingExecution: placement('e2-standard-4', [1, 2]),
+      stagingServices: placement('e2-standard-2', [3]),
+      actor: placement('e2-standard-4'),
+      replacement: placement('e2-standard-4'),
+      productionExecution: placement('n2-standard-8', [4, 5]),
+    },
+    ownedClaimsGiB: 0,
+  };
   settings.storageClassName = 'standard-rwo';
-  const args = {settings,production,clusters,region,review,diskInputs:diskFixture(),sourceSha,buildRunId,now};
+  const args = {
+    settings,
+    production,
+    clusters,
+    region,
+    review,
+    diskInputs: diskFixture(),
+    sourceSha,
+    buildRunId,
+    now,
+  };
   const planned = regionalHeadroom(args);
-  assert.deepEqual(planned.planningUpperBound.quotas.map(q => [q.metric,q.additional,q.shortfall]),
-    [['CPUS',66,39],['SSD_TOTAL_GB',1768,68]]);
-  assert.deepEqual(planned.initialProvisioning.quotas.map(q => [q.metric,q.additional,q.shortfall]),
-    [['SSD_TOTAL_GB',168,0],['CPUS',4,0]]);
+  assert.deepEqual(
+    planned.planningUpperBound.quotas.map((q) => [q.metric, q.additional, q.shortfall]),
+    [
+      ['CPUS', 66, 39],
+      ['SSD_TOTAL_GB', 1768, 68],
+    ],
+  );
+  assert.deepEqual(
+    planned.initialProvisioning.quotas.map((q) => [q.metric, q.additional, q.shortfall]),
+    [
+      ['SSD_TOTAL_GB', 168, 0],
+      ['CPUS', 4, 0],
+    ],
+  );
   const smallerActorForecast = structuredClone(review);
   smallerActorForecast.groups.actor.machineTypes = ['e2-standard-2'];
-  assert.deepEqual(regionalHeadroom({...args,review:smallerActorForecast}).initialProvisioning,
-    planned.initialProvisioning);
-  assert.equal(planned.planningUpperBound.hosts.productionExecution,undefined);
+  assert.deepEqual(
+    regionalHeadroom({ ...args, review: smallerActorForecast }).initialProvisioning,
+    planned.initialProvisioning,
+  );
+  assert.equal(planned.planningUpperBound.hosts.productionExecution, undefined);
   const withoutLegacyProduction = structuredClone(review);
   delete withoutLegacyProduction.groups.productionExecution;
-  assert.deepEqual(regionalHeadroom({...args,review:withoutLegacyProduction}),planned);
-  assert.equal(regionalHeadroom({...args,review:undefined}).planningUpperBound.hosts.stagingExecution.additional,14);
+  assert.deepEqual(regionalHeadroom({ ...args, review: withoutLegacyProduction }), planned);
+  assert.equal(
+    regionalHeadroom({ ...args, review: undefined }).planningUpperBound.hosts.stagingExecution.additional,
+    14,
+  );
   const elastic = regionalHeadroom({
     ...args,
     review: undefined,
     clusters: { ...clusters, staging: makeCluster('stage', ['ek-standard-8']) },
   });
-  assert.deepEqual(elastic.initialProvisioning.quotas.map(q => [q.metric,q.additional,q.shortfall]),
-    [['SSD_TOTAL_GB',168,0],['CPUS',8,0]]);
-  assert.throws(() => regionalHeadroom({...args,buildRunId:'2002'}), /different release/);
-  assert.throws(() => regionalHeadroom({...args,now:now+31*60_000}), /stale/);
-  assert.throws(() => regionalHeadroom({...args,region:{...region,quotas:region.quotas.slice(1)}}), /Missing or duplicate/);
+  assert.deepEqual(
+    elastic.initialProvisioning.quotas.map((q) => [q.metric, q.additional, q.shortfall]),
+    [
+      ['SSD_TOTAL_GB', 168, 0],
+      ['CPUS', 8, 0],
+    ],
+  );
+  assert.throws(() => regionalHeadroom({ ...args, buildRunId: '2002' }), /different release/);
+  assert.throws(() => regionalHeadroom({ ...args, now: now + 31 * 60_000 }), /stale/);
+  assert.throws(
+    () => regionalHeadroom({ ...args, region: { ...region, quotas: region.quotas.slice(1) } }),
+    /Missing or duplicate/,
+  );
   review.groups.stagingServices.occupiedNodeUids[0] = uid(1);
   assert.throws(() => regionalHeadroom(args), /credited twice/);
 });
@@ -942,7 +1041,13 @@ test('staging inventory is rechecked under the acquired lock before changing the
 
 test('verified old operations do not block a new worker and startup waits for its first heartbeat', async (t) => {
   const f = await fixture(t);
-  f.registries = [{ data: { record: JSON.stringify({ cleanupVerified: true, phase: 'cleaned', closed: true }) } }];
+  f.registries = [
+    {
+      data: {
+        record: JSON.stringify({ cleanupVerified: true, phase: 'cleaned', closed: true, workers: [], processes: [] }),
+      },
+    },
+  ];
   f.pendingHealthReads = 1;
   await f.prepare();
   assert.equal(f.newHealthReads, 2);

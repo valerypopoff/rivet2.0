@@ -1,4 +1,5 @@
 import { KubernetesResponseError } from './kubernetes-response-error.mjs';
+import assert from 'node:assert/strict';
 import https from 'node:https';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -64,6 +65,7 @@ export function createKubernetesTransport({
   timeoutMs = 10000,
   allowLoopbackHttp = false,
   WebSocketClass,
+  signal: ownerSignal,
 }) {
   const base = new URL(origin);
   if (
@@ -76,6 +78,7 @@ export function createKubernetesTransport({
   )
     throw new Error('Kubernetes transport requires a trusted HTTPS origin.');
   const remaining = (deadline) => {
+    ownerSignal?.throwIfAborted();
     const ms = Math.ceil(deadline - performance.now());
     if (ms <= 0) throw new Error('Kubernetes request deadline exceeded before dispatch.');
     return ms;
@@ -85,6 +88,18 @@ export function createKubernetesTransport({
     ...(base.protocol === 'https:' ? { ca: ca(), rejectUnauthorized: true } : {}),
   });
   return {
+    withTimeout(ms, { signal } = {}) {
+      assert.ok(Number.isFinite(ms) && ms > 0, 'Kubernetes observation deadline expired');
+      return createKubernetesTransport({
+        origin,
+        token,
+        ca,
+        allowLoopbackHttp,
+        WebSocketClass,
+        timeoutMs: Math.min(timeoutMs, Math.ceil(ms)),
+        signal: signal && ownerSignal ? AbortSignal.any([signal, ownerSignal]) : signal ?? ownerSignal,
+      });
+    },
     async json(method, path, body, contentType = 'application/json') {
       const deadline = performance.now() + timeoutMs;
       const requestOnce = () =>
@@ -94,6 +109,7 @@ export function createKubernetesTransport({
           const url = new URL(path, base);
           const options = {
             ...auth,
+            ...(ownerSignal ? { signal: ownerSignal } : {}),
             method,
             headers: {
               ...auth.headers,
@@ -105,30 +121,26 @@ export function createKubernetesTransport({
           // Credentials and payload preparation are synchronous. An elapsed
           // timer cannot interrupt them; never hand a late mutation to HTTP.
           remaining(deadline);
-          const request = (base.protocol === 'https:' ? https : http).request(
-            url,
-            options,
-            (response) => {
-              const chunks = [];
-              let bytes = 0;
-              response.on('data', (chunk) => {
-                if ((bytes += chunk.length) > 4 * 1024 * 1024)
-                  response.destroy(new Error('Kubernetes response exceeds the bounded inventory size.'));
-                else chunks.push(chunk);
-              });
-              response.once('error', reject);
-              response.once('end', () => {
-                if (response.statusCode === 404 && method === 'GET') return resolve(null);
-                if (response.statusCode < 200 || response.statusCode >= 300)
-                  return reject(new KubernetesResponseError(method, response, Buffer.concat(chunks)));
-                try {
-                  resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-                } catch {
-                  reject(new Error('Kubernetes returned a non-JSON response.'));
-                }
-              });
-            },
-          );
+          const request = (base.protocol === 'https:' ? https : http).request(url, options, (response) => {
+            const chunks = [];
+            let bytes = 0;
+            response.on('data', (chunk) => {
+              if ((bytes += chunk.length) > 4 * 1024 * 1024)
+                response.destroy(new Error('Kubernetes response exceeds the bounded inventory size.'));
+              else chunks.push(chunk);
+            });
+            response.once('error', reject);
+            response.once('end', () => {
+              if (response.statusCode === 404 && method === 'GET') return resolve(null);
+              if (response.statusCode < 200 || response.statusCode >= 300)
+                return reject(new KubernetesResponseError(method, response, Buffer.concat(chunks)));
+              try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+              } catch {
+                reject(new Error('Kubernetes returned a non-JSON response.'));
+              }
+            });
+          });
           const timer = setTimeout(
             () => request.destroy(new Error('Kubernetes request deadline exceeded; observe before retrying writes.')),
             Math.max(1, deadline - performance.now()),
@@ -154,6 +166,7 @@ export function createKubernetesTransport({
       command,
       { container = 'api', stdin, maxOutputBytes = 1024 * 1024, onStderr, keepAliveMs = 30000, signal } = {},
     ) {
+      signal = signal && ownerSignal ? AbortSignal.any([signal, ownerSignal]) : signal ?? ownerSignal;
       if (signal !== undefined && !(signal instanceof AbortSignal))
         throw new Error('Kubernetes exec abort signal is invalid.');
       if (signal?.aborted) return Promise.reject(new Error('Kubernetes exec aborted before dispatch.'));

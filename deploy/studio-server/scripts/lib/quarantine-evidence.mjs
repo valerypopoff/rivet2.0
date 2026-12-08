@@ -10,7 +10,9 @@ export async function readQuarantineEvidence({
   signal,
   fetchImpl = fetch,
   withProvenance = false,
+  purpose = 'quarantine-maintenance',
 }) {
+  assert.ok(['quarantine-maintenance', 'recovery-observation'].includes(purpose));
   assert.match(run, /^[1-9][0-9]{0,19}\/[1-9][0-9]{0,5}$/);
   assert.match(bucket, /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/);
   const operationId = 'rivet-q-' + run.replace('/', '-');
@@ -20,7 +22,7 @@ export async function readQuarantineEvidence({
     const response = await fetchImpl(url, {
       signal,
       redirect: 'error',
-      headers: { authorization: 'Bearer ' + token() },
+      headers: { authorization: 'Bearer ' + (await token()) },
     });
     assert.equal(response.status, 200, 'Private staging evidence unavailable');
     const parts = [];
@@ -75,6 +77,11 @@ export async function readQuarantineEvidence({
     );
   }
   const terminal = await object(states.at(-1), states.at(-1).name.split('/').slice(0, -1).join('/'));
+  if (purpose === 'recovery-observation') {
+    assert.equal(terminal.operationId, operationId);
+    assert.equal(terminal.inputHash, archived.operation.inputHash);
+    return { operation: archived.operation, terminal, observationOnly: true };
+  }
   assert.equal(terminal.phase, 'terminal');
   assert.equal(terminal.outcome, 'failed');
   assert.equal(terminal.operationId, operationId);

@@ -5,14 +5,49 @@ December 7 after main qualifications `47690757152` and `47709275630` and focused
 diagnostics `47695090328` and `47698256145` failed, and recovery diagnostic
 `47701810436` passed, then rechecked against the setup,
 input-admission, failure-reporting, data-provenance and production-continuation
-code. This remains the governing six-phase plan. The
-scheduler work, authoritative main qualification, hosted staging qualification
-and protected production preflight passed for the previous tooling. Recovery of
-that failed production attempt is complete. The network/observer prevention
-repair and its new qualification gates now remain. This
-document does not authorize a new run, reset or deployment.
+code. This remains the governing six-phase plan. Completed repairs and their
+evidence remain valid for their exact inputs. The current work is the bounded
+controller-availability and independent-recovery refactor in R6.6, within the
+existing delivery/staging phases. This document does not authorize a new run,
+reset or deployment.
 
-**Current checkpoint — December 8, source `d9717eaf74f6ed1e32681115a7a393a0e4cb0448`:**
+**Current checkpoint — December 8, source `4fa4e2d11b41d0c08a7e7d592721539c20fbd84f`:**
+
+Main [Build Images `48005317381/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/48005317381)
+passed its published-actor lifecycle, HA scenarios, physical cleanup, aggregate
+gate and promotion. The single subsequent staging qualification
+[`48014935829/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/48014935829)
+failed during predecessor installation. At `2026-12-08T08:04:29Z`, Kubernetes
+preempted its exact actor Pod for a system-critical `kube-dns` Pod. Normal
+settlement then failed through that lost actor. Admission was closed; publication
+and production were skipped. The failed qualification remains failed.
+
+The old successful staging run `47896587324/1` and this run both have
+`retainedApplication.bootstrap=true` and the same actor resource requests,
+termination grace and autoscaler eviction annotation. A warm/cold difference or
+reduced actor resources does not explain the failure. In the intervening source
+range, application packages and the Helm chart are unchanged; the coordinator's
+only change adds NetworkPolicy permission. The previously latent runner hazard
+is now demonstrated. The connected main proof runs the actor as a Docker
+container outside Kind, rather than as the hosted Kubernetes Job.
+
+**Active step: [R6.6 — controller availability and independent recovery](#r66-controller-availability-and-independent-recovery-refactor). Implementation in progress; no new source has been delivered or qualified.**
+The current request authorizes completing the local refactor and its gates.
+CI waits for those gates; no deployment or live recovery mutation is authorized.
+Latest preserved observation (`08:21:35Z`): the original actor is absent, its
+exact node is still Ready, and the partial staging installation is not verified
+reusable. Production was last independently checked unchanged at Helm revision
+103, manifest `551c7693...`, with six Ready Pods. These are timestamped observations,
+not fresh admission or complete production acceptance. Refresh them before any
+operational action. The one-attempt staging scope is consumed; its old activation
+window cannot be renewed by editing a receipt.
+
+R6.6 controls the next implementation and validation sequence where older
+checkpoints conflict. Historical results below remain evidence, not instructions
+to repeat completed gates. Existing local/develop/main results must not be
+credited to changed implementation without the applicable final-source checks.
+
+**Historical checkpoint — source `d9717eaf74f6ed1e32681115a7a393a0e4cb0448`:**
 
 The bounded browser/gate repairs passed the final committed-source pre-push
 profile (`artifacts/local-ci/ha-required-source-01`, 13m56s), including all 66
@@ -33,7 +68,7 @@ independently bound to this exact source/run/attempt. Evidence:
 `.data/writer-settlement/d971-main-verified.json`, `d971-upgrade-verified.json`,
 `d971-recovery-verified.json` and `main-d971-passed.json`.
 
-**Active step: R6.4 step 5 / phase 6, prevent the known network/observer recurrence before any new production attempt. The original interrupted rollout cleanup is complete and independently verified. No new deployment is authorized.**
+**Historical active step, superseded by R6.6: R6.4 step 5 / phase 6, prevent the known network/observer recurrence before any new production attempt. The original interrupted rollout cleanup is complete and independently verified.**
 The single approved staging qualification and its independent checks passed on
 December 8 local time (December 7 UTC). It cannot certify the changed controller
 and observer tooling: after the new local/develop/main gates, obtain one fresh,
@@ -4253,13 +4288,818 @@ Record these statuses separately. A new unexplained failure stops advancement,
 preserves the original identities/evidence and returns to the first failed
 boundary; it never authorizes an identical full retry or automatic reset.
 
+### R6.6 controller availability and independent recovery refactor
+
+**Status: implementation in progress, not qualified.** This is the current refinement of phases
+4–6, not a restart of the completed scheduler, recording, ownership or editor
+work. Its purpose is a repeatable route to production with bounded, evidence-based
+recovery when release machinery fails. Correctly rejecting a release is necessary;
+leaving routine controller loss to hours of investigation is not the target.
+
+Implementation checkpoint: five new controls first failed on the expected
+ownership, parent-process, deadline/cancellation and async-token boundaries.
+The foundation repair plus the existing reusable-staging/private-evidence suites
+now passes locally (one existing platform skip). The original-image Kind control
+first stopped on its missing test-CRD approval annotation and removed both owned
+nodes; node-specific image loading and that fixture declaration were corrected.
+The corrected original-image control now proves real preemption and the old
+missing recovery boundary. Independent retained recovery, packaged runtime and
+final-source gates still require their own passing receipts. Local focused
+results are not rollout readiness.
+
+The current local implementation connects durable baseline sealing, early
+independent recovery, a cleanup-only native context, terminal handoff validation
+and conditional global admission finalization. The new janitor image builds with
+the same pinned Helm/kubectl security rebuilds and owned writable scratch. A focused
+141-test run passed 140 tests with one Linux-only host skip; this is not the final
+immutable-source or packaged proof. Source tests cover failed qualification with
+verified predecessor idle, partial-install quarantine, uncertain node exit,
+checkpoint bytes and lost cloud-release replies. An adjacent audit added a hard
+hold while original install/migration Jobs remain active or unconfirmed.
+
+The original-image Kind diagnostic now passes: the compressed exact-manifest
+mirror control `artifacts/refactor-kind-linux/actor-control-e425bc35-29e9-4779-b8bf-e7648b6f45cd/result.json`
+reproduced preemption, the interrupted original install and the old janitor's
+missing independent recovery before expiry in 254609 ms. It verified removal of
+both owned nodes. Its protocol is diagnostic-only and `releaseEligible=false`.
+Earlier, one attempt preserved the
+actual actor's scheduler disruption condition, but its normal 120-second grace
+could not finish after an expensive archive import. A Linux archive cache did
+not resolve that bottleneck. Both attempts removed their exact owned clusters.
+Do not repeat this archive-loading configuration or increase the outer deadline.
+The passing setup uses Kind's documented registry path with exact immutable
+manifests/compressed blobs; local fixture data and diagnostic-only evidence must
+remain explicitly separate from release eligibility.
+
+The maintained controller-boundary fixture must prove one acknowledged-install
+idle outcome and one active-install bounded hold using real native Kubernetes,
+Helm, PostgreSQL and MinIO. Kind substitutes the external GKE frontend only;
+the existing compact lifecycle still proves real application/browser behavior.
+Its two-node cleanup and the existing four-node cleanup remain distinct. New
+tooling publication uses one final v3 join after both component proofs; no new
+canonical validation artifact or main promotion may precede that join. These
+workflow edits have not been run. No CI or deployment is authorized by a local
+component pass.
+
+The maintained implementation now includes the exact native Helm submitted-values
+hash (shared overlay plus overrides), original checkpoint sealing/restoration,
+container-incarnation cleanup fences, named Helm RBAC reads, all Job-child exit
+checks, a coordinator-side conditional admission finalizer, and one terminal
+completion validator for admission/history/maintenance readers. A failed
+qualification remains failed after successful recovery. Unacknowledged original
+fixture execution or active migration Jobs hold settlement and preserve data;
+the first delivery does not infer those executions from actor absence.
+
+`inspect-retained-staging-quarantine.mjs --run RUN/ATTEMPT --recovery-observation`
+uses the original generation-pinned operation/history without requiring a prepare
+receipt or terminal. It reports actor events, completion and current admission
+separately and grants no recovery/reset/reuse authority. The packet's existing
+`observe` mode can use the same implementation through the installed site's
+read-only `staging-recovery-inputs` adapter; unavailable site observation is
+explicitly unconfirmed. Historical maintenance mode keeps its strict prerequisites.
+
+The focused Job fixture binds the exact source, actor/janitor image digests,
+mounted janitor code, application manifest, original registry/Pod/node UIDs,
+one install dispatch and both physical node removals. It includes an abruptly
+killed parent with a surviving detached child. It must complete within the
+unchanged ten-minute proof budget, with a separate two-minute failed-test cleanup
+reserve. It never calls a workflow run. Real PostgreSQL/MinIO row/object bytes
+are checked after loss; the existing compact lifecycle remains responsible for
+application-generated responses, recordings and browser behavior.
+
+An optional staging-only actor placement renders the fixed
+`rivet.dev/qualification-control` selector and matching toleration. Defaults and
+resource requests stay unchanged; no live profile is adopted. The independent
+janitor does not inherit that selector. Actual GKE admission and any changed
+resource/cost review remain P6 gates, after local recovery and CI. The Job's
+`podReplacementPolicy: Failed` is defense in depth; original UID admission is
+still authoritative.
+
+Remaining acceptance work is the maintained packaged Job proof, the final
+immutable-source pre-push profile (including browser shard 4/7), then the existing
+develop/main delivery gates. The original staging operation still needs its
+separate read-only review and guarded closure before a new staging qualification.
+No deployment or live maintenance mutation is part of this local implementation.
+
+#### Design decision and boundaries
+
+Keep the existing three roles: the GitHub coordinator, the per-operation
+Kubernetes actor, and the independent staging janitor. The coordinator dispatches
+and observes; the actor performs the approved phase; the janitor owns independent
+settlement after a proved loss or expiry. Retain one operation registry, the
+existing compare-and-swap cleanup-owner fence, existing application writer
+settlement, and the existing retained cleanup/maintenance code.
+
+Refactor the boundary between these roles. Do not add another recovery service,
+parallel shutdown implementation or generic distributed-workflow engine. Moving
+the entire actor outside Kubernetes is deferred: its Pod/node identities currently
+anchor worker retirement and cleanup authority. Replacing those identities would
+be a separate migration, not a small placement fix. Prove independent recovery
+locally before adopting a new placement profile. If that profile fails admission
+or budget review, stop its adoption; either review the existing admitted profile
+with the proved recovery contract or report the concrete block. Do not turn an
+optional placement improvement into an unbounded architecture migration.
+
+| Boundary | Required resulting behavior | Owning code to change or reuse |
+| --- | --- | --- |
+| Actor observation | Distinguish preemption, terminal exit, replacement, temporary not-Ready and unconfirmed API reads; archive original evidence | `lib/reusable-staging-coordinator.mjs`, `lib/staging-recovery-report.mjs`; one small shared actor-observation helper if extraction reduces duplication |
+| Actor retirement and takeover | One verified writer-exit proof and one cleanup owner, usable by both normal failure and expiry paths | `lib/reusable-staging-cleanup.mjs`, `lib/reusable-staging-state.mjs`, `reusable-staging-janitor.mjs` |
+| Bootstrap and phase durability | Necessary identities and write intents survive loss of the actor's `emptyDir` and the GitHub runner | `lib/reusable-staging-state.mjs`, `lib/retained-staging-application.mjs`, `lib/staging-data-provenance.mjs`, `execute-runtime-qualification.mjs`, existing private-cloud evidence helpers |
+| Accepted work and application writers | Reuse the already refactored real drain/persistence contract; actor absence alone never proves application settlement | `lib/retained-staging-cleanup.mjs`, existing backend retirement/recording integration |
+| Recovery completion and admission | Separate physical cleanup, closed workers, durable terminal handoff, exact cloud-lock release and eligibility for the next selected predecessor | Existing coordinator/janitor, `lib/hosted-staging-setup.mjs`, `lib/retained-staging-application.mjs`, existing private-cloud evidence helpers; one shared completion validator |
+| Actor placement | Separate qualification control work from test workloads, account for admitted resources, and keep the independent janitor schedulable | `stagingActorJob()` in `lib/reusable-staging-coordinator.mjs`, retained settings/package factories, `lib/staging-regional-headroom.mjs` |
+| Actual runtime coverage | Exercise the packaged actor as a Kubernetes Job, its real exec/worker transport and an independent cleanup owner | Existing Kind/toolchain/ownership machinery plus a focused actor-recovery fixture; no second full application qualification |
+| Operator feedback and input selection | Use the existing packet/observer entrypoint for read-only diagnosis and select a supported release graph before expensive work | `scripts/ci/prepare-qualification-packet.mjs`, `scripts/ci/run-packet-qualification.mjs`, `scripts/ci/packet-site-reader.mjs`, existing release compatibility/publication validators |
+
+Paths abbreviated `lib/` in this table are beneath
+`deploy/studio-server/scripts/`. Proposed helper/fixture filenames are implementation
+choices; no new entrypoint in this section exists yet.
+
+Keep the extraction small: a proposed `lib/staging-actor-observation.mjs` owns
+classification/evidence only; retirement and cleanup stay in their existing
+modules. A proposed `verify-staging-actor-recovery.mjs` owns the focused fixture.
+Its small reusable CI job can live in a proposed
+`.github/workflows/studio-server-actor-recovery.yml` called by the two existing
+publication routes. It needs no manual dispatch/release mode of its own.
+
+The intended failure flow is: stop test admission → preserve the failed outcome
+and original evidence → prove original actor exit → claim the existing cleanup
+fence → reconcile outstanding writes by observation → settle all application
+writers/accepted work → run supported owned cleanup → verify disposition
+independently. Recovery never continues the failed qualification or reruns a phase.
+
+**Execution order:** P0's original-operation review is an independent operational
+track. For implementation, first define the smallest supported record/capability
+contract and preserve P1's pre-fix control; implement P2 and prove it in P4 locally;
+then complete packaging, admission-reader and CI integration. Render P3 locally,
+but defer live GKE admission/placement checks until P6, after the required local
+and CI gates and original-operation closure. P5's cheap release-graph check runs
+before expensive work even though its maintained reporting is implemented later.
+The P numbers identify work areas, not permission to run cloud checks out of order.
+
+**Required first delivery:** recover a registered operation after proved actor
+loss, using the original acknowledged identities/evidence, through either verified
+idle plus complete handoff/admission closure, or an explicit safe hold. Include
+both outcomes, shared retirement/deadlines, the real packaged actor/janitor path,
+and the required final-source CI gates. Limit new checkpoint fields to those
+actually consumed by these cases. General archival of every phase body, a generic
+credential/storage layer, actor relocation and placement optimization are outside
+this minimum. Missing evidence still blocks mutation; narrowing the implementation
+does not weaken any existing release, recording or production gate.
+
+#### Adjacent audit: assumptions corrected before implementation
+
+Read-only source review at `4fa4e2d1` and eight isolated local diagnostic controls
+identified the following gaps. Evidence is in
+`artifacts/refactor-adjacent-audit-20261208/counterexamples.test.mjs` (ignored,
+diagnostic only). All eight controls reproduced the current behavior; this is
+not eight repaired regressions or evidence of eight production incidents. The
+controls use the existing HTTP Kubernetes fixture or narrowly stubbed state;
+the Linux descendant case still needs the real packaged-process proof in P4.
+
+| Checked boundary and current evidence | Required correction in this same refactor |
+| --- | --- |
+| Cleanup-owner takeover: `claimCleanup()` accepts the old Pod's absence without inspecting its node. A control accepts a successor while the old node is `Ready=Unknown`. Janitor health-owner takeover makes the same Pod-only assumption. | Apply the shared exit proof to previous cleanup/janitor owners as well as the actor. Record the necessary incarnation/node identities; unavailable evidence blocks takeover. Health publication is not mutation authority. P2.1–3. |
+| Phase-worker death: `registerProviderWorker()` checks only the previous parent PID/start ticks, then closes it and admits another worker. Linux managed commands use detached process groups. The control establishes the missing child proof, not an observed escaped Linux process. | An unacknowledged parent exit cannot prove its command tree stopped. Retire and prove exit of the exact original actor before independent takeover; preserve the unknown outcome. Test abrupt worker death with a surviving real Linux child. P2.1–3 / P4. |
+| Observation bounds: `waitForStagingCleanup()` accepts a true result after its deadline, and even after cancellation was already requested. Both controls reproduce this. | Reuse `pollStagingReadiness()` with pre/post-success checks, cancellation and inherited remaining time for API/cloud/native children; do not add a timer loop. P2.7. |
+| Receipt durability: the registry stores a phase receipt's hash/length, but the body remains under the actor's local `results/phase-receipts/`; the coordinator retrieves it through that same actor. A successor cannot read it from the descriptor alone. Valid receipts reach 31 MiB; diagnostic exports skip files above 2 MiB or totals above 16 MiB. | A closed worker, local file or diagnostic export is not external durability. Acknowledge recovery-critical bodies/checkpoints in the existing registry/private journal and store bounded immutable references. Missing bodies remain uncertain, never replayed. P2.4–5. |
+| Final handoff: physical verification writes `cleanupVerified` before the phase worker stores its terminal receipt. The janitor skips that intermediate record; its control leaves a verify worker open with no receipt. `assertClosedSetupInventory()` and retained predecessor admission also use weaker cleanup flags than the coordinator. | Use one supported completion validator across janitor, coordinator and admission/history readers. Reconcile a lost final acknowledgement from original evidence without rerunning cleanup or inventing a successful worker. P2.11. |
+| Failed qualification versus idle: existing retained cleanup only attempts healthy logical cleanup when `qualificationPassed=true`; otherwise it quarantines. Its healthy result also assumes the candidate manifest. The policy control disproves the earlier assumption that calling this function alone can recover a failed run to idle. | Separate qualification outcome from independently proved cleanup eligibility. Verify the actual installed predecessor/candidate and its supported idle transition; never set qualification passed to unlock cleanup. P2.10. |
+| Packaged recovery capability: today's janitor is Node/Alpine plus `ws`, with no Helm/kubectl/gcloud, a read-only root and no writable scratch. Its package check runs only an empty inventory. The actor's rich retained gate requires capabilities this image does not have. | Extract a restricted cleanup context from the existing implementation; declare and package only its actual dependencies, scratch and grants. Exercise nonempty recovery in the real janitor image. Current metadata-token authentication already works; importing a cloud helper's default `gcloud` token provider would introduce a new packaging error. P2.6 / P4. |
+| Global admission: the coordinator releases the original GCS generation only on its successful final path; the janitor's cloud adapter is read-only. The namespace-cleanup control completes without releasing that separate fence. The generation is already durably saved in the hosted setup receipt. | Reuse that original binding, define one fenced finalizer and reconcile conditional-release uncertainty. Namespace cleanup alone cannot mean the next release is admitted. An intentionally retained fence is an explicit blocked disposition. P2.12 / P5. |
+
+These are three connected responsibilities: prove the old writer stopped,
+recover its original evidence, and finish one guarded cleanup/handoff. Implement
+them in the existing modules. Keep the already-correct cached actor-exit proof,
+metadata authentication and real application-writer settlement; do not replace
+them or add a second orchestrator. Most new permutations are cheap controls;
+only the actual process/container and storage transitions need real dependencies.
+
+The holistic reassessment also checked the proposed interfaces and delivery DAG.
+`privateCloudEvidence()` currently expects a synchronous token, whereas
+`stagingAccessToken()` returns a promise; direct injection is incompatible. An
+isolated, no-network control reproduced this in
+`artifacts/refactor-adjacent-audit-20261208/plan-reassessment-controls.mjs`.
+The existing quarantine reader has useful generation/hash/size checks but requires
+a completed prepare receipt and failed terminal history; it is not an early-loss
+reader. Reuse its bounded object-read primitives, not those phase prerequisites.
+Main and standalone tooling currently emit their canonical validation from the
+compact lifecycle, so the new parallel proof needs an explicit final join and
+promotion dependency. These are plan gaps, not claims of additional cloud failures.
+
+#### Invariants for every phase
+
+- One mutation owner. A heartbeat timeout, not-Ready observation, missing log,
+  expired browser session or API read error cannot authorize takeover.
+- No replay of an uncertain Helm/API/workflow command. A committed write with a
+  lost reply is observed under its original intent; it is not sent again.
+- Actor exit and application writer settlement are different proofs. Retire
+  migration Jobs, accepted executions, recording persistence and maintenance
+  through their existing contracts before declaring storage settled.
+- Preserve recordings, original response evidence, saved edits, backups and
+  synthetic-data provenance. A newly created namespace does not prove empty or
+  exclusively owned storage. An initial snapshot cannot grant itself ownership.
+- A failed qualification stays failed even if recovery returns staging to idle.
+  Report qualification, work settlement, cleanup, reusability and production
+  deployment separately. Settled quarantine is not reusable staging.
+- Physical cleanup, terminal handoff, original global-fence closure and suitability
+  for the next selected release are distinct. No single `cleanupVerified`, closed
+  worker or fresh janitor heartbeat establishes all of them.
+- Keep exact source/image/bundle/operation identities, namespace/registry/Pod/node
+  UIDs, original lock generations and production/shared-resource exclusions.
+- All commands, observations and owned children use the applicable existing
+  deadline and cleanup reserve. No larger outer timeout, force deletion or
+  automatically renewed one-attempt scope.
+- Job policy is defense in depth, not exactly-once execution. An unexpected
+  replacement Pod stays inert: no bundle/worker admission or phase redispatch.
+  Bind authority to the original Job/Pod UIDs and inspect all its child Pods.
+- Existing records remain readable. New cleanup capabilities require an explicit
+  supported record/driver contract; do not rewrite old driver digests, source
+  identities, successful receipts or failed outcomes to admit the refactor.
+
+#### P0. Preserve the current failure and make its recovery review concrete
+
+This operational review and local implementation can proceed independently.
+Do not make local coding wait for an expensive new cloud qualification.
+
+1. Bind the original run `48014935829/1`, actor UID, node UID, registry UID,
+   namespace UID and original cloud lock. Preserve generation-pinned diagnostics,
+   Pod events and the successful/failed actor creation intents. Their hashes,
+   source and timestamps belong in the existing private handoff.
+2. Refresh read-only state before planning a recovery action. Capture original
+   Pod absence and node health through the reviewed proof mechanism while that
+   exact node is available. An unchecked manually assigned boolean is not a
+   retirement receipt. If the node is gone/unreachable, retain the block until
+   existing physical-exit evidence or a separately reviewed proof resolves it.
+3. Identify the interrupted Helm release/revision, acknowledged objects and
+   controller children, running migration/install Jobs, stores and all PVCs,
+   including legacy storage. Observe the actual install outcome. Do not infer
+   absence of work from `prepare=intent` or the lack of a fixture folder.
+   Check whether the historical recovery entrypoint can read this pre-prepare
+   failure. Do not assume a tool requiring `prepare-receipt.json` can recover an
+   operation that never produced it; missing original authority remains a block.
+4. Produce the exact current-operation recovery review: allowed actions,
+   prerequisites, preserved data, ownership, original write reconciliation,
+   deadline and independent closure checks. Preserve the failed operation.
+   Execute only under authorization that covers that concrete review. The new
+   driver must not be installed over this open operation to change its authority.
+
+**Exit:** the original case is preserved and the next safe action is explicit.
+Cloud rollout remains blocked until its required recovery/closure actually passes.
+Preparing this review does not itself establish settlement or permission to reset.
+
+#### P1. Specify loss/exit outcomes and improve the first failure report
+
+First specify the supported new-record fields, original driver/source binding,
+required recovery capabilities, terminal predicates and exact consumers changed.
+Keep the existing operation registry and driver admission; add only the minimum
+versioned capability contract needed by P2. Do not create a general state-machine
+framework. Then build the minimal local failing control described in P4 using
+the current published actor or an immutable pre-fix build. Observe real preemption during a
+held install and the missing independent settlement before the original expiry.
+Preserve that result before changing the contract. P4 then turns this same
+fixture into the final packaged-source regression; do not build a second pilot.
+
+1. Extract only the repeated observation/classification logic from the actor RPC
+   monitor. Keep Job creation, phase dispatch and private artifact transport in
+   the existing coordinator. Avoid a platform-agnostic actor class hierarchy.
+2. Normalize outcomes: exact actor running; temporarily not Ready; confirmed
+   terminal/preempted/evicted/OOM; absent; replaced; and observation unconfirmed.
+   Preserve the original Pod UID and distinguish evidence from a diagnosis.
+3. A not-Ready Pod that is still the original running incarnation is observed
+   within the original phase deadline. Readiness alone must not be converted to
+   process death. A failed read remains unknown. None permits a replacement actor.
+4. Capture Pod metadata/status, container exit reason/code, deletion time,
+   requested/admitted resources, node identity and bounded UID-scoped Events.
+   Record a preemptor UID only when the original Event supplies it. Do not read
+   Secret values, container environments or workflow payloads for diagnostics.
+   Check namespace-scoped Event read permissions through the existing shared
+   RBAC/package factory and isolation policy. Do not expand cluster-wide access
+   merely to resolve a preemptor name outside the owned namespaces.
+5. Seal the bounded report in the existing private evidence path before Job TTL
+   or controller garbage collection removes the original objects. Keep the
+   primary failure if diagnostic collection fails; diagnostics cannot mask it
+   or become cleanup authority. Missing pages/events are marked incomplete.
+6. Preserve existing schemas for historical readers and extend the existing
+   public failure summary with safe cause/phase/disposition fields. It should
+   have named this incident as actor preemption during predecessor installation,
+   with settlement unconfirmed, without a separate investigation script.
+
+**Local regression gate:** preemption Event for the exact UID; unrelated/stale
+Event rejected; OOM/terminal exit; replacement UID; temporary not-Ready followed
+by completion; API failure; absent Pod without node proof; and failure while
+archiving diagnostics. All cases preserve the first failure and issue no replay.
+
+#### P2. Make retirement, durability and independent settlement one contract
+
+1. Refactor `stopExpiredStagingWriter()` into shared identity/exit proof logic
+   plus trigger-specific policy. Retain the existing expiry wrapper/semantics.
+   New operations may additionally admit early settlement after confirmed actor
+   loss; an intact but merely slow/not-Ready actor remains fenced out.
+   Apply the same proof to a former cleanup owner, not just the original actor.
+   A disappeared phase-worker PID is insufficient while its detached children
+   may survive: without acknowledged command-tree closure, retire the exact
+   original actor and prove its exit before admitting independent recovery.
+   Reuse whole-Pod retirement rather than adding another process supervisor.
+2. Use real original-Pod absence/terminal evidence and the existing node/process
+   safety rules. Where the proof requires the node to be Ready, capture and
+   durably acknowledge the proof then; do not demand that a legitimately retired
+   node remain forever. Node/API disappearance by itself is never physical exit.
+   If no supported proof exists, return a precise blocked disposition.
+   Persist the Pod/node/incarnation identities needed for cleanup-owner and
+   janitor-owner retirement when ownership is first acknowledged. Old records
+   lacking sufficient proof remain on their reviewed maintenance path.
+   Retired phase workers retain an unknown/failed outcome and the exit-proof
+   reference; setting a closure flag must not fabricate successful execution.
+3. Extend the existing CAS transition for closing test admission and claiming
+   `cleanupOwner`. Tie early takeover to the original actor/operation and a
+   verified proof reference. Only the current cleanup owner may perform recovery
+   writes. Two janitors, a live/paused previous owner, lost CAS replies and a
+   late coordinator response must not produce two writers.
+   Recheck that authority at each existing guarded mutation boundary, including
+   finalization. Reuse the proof for janitor health-owner turnover without making
+   the health record a separate leadership/mutation fence.
+4. Preserve original phase/write intents and receipt references in the existing
+   durable registry/private journal before mutation. Audit the minimal bootstrap
+   checkpoints: store/namespace CREATE acknowledgements, data-origin evidence,
+   predecessor/chart/values identity, Helm install/upgrade intent and any
+   migration Job identity. Do not create a second journal or dump the whole
+   database before every step.
+   Distinguish worker/command closure from durable body acknowledgement. Inventory
+   the exact checkpoint fields needed by the two P4 outcomes before extending
+   storage. Keep
+   small recovery-critical checkpoints in the registry; use existing immutable
+   private objects for larger bodies with source/operation/phase, hash, length
+   and generation bindings. The coordinator may seal a completed actor receipt
+   and acknowledge its durable reference before a dependent phase proceeds;
+   this does not require giving the actor broad cloud credentials. Archive a
+   larger phase body only when an existing consumer or these recovery cases
+   actually needs it; no new all-phase mirroring requirement. In-phase
+   recovery-critical intents/acknowledgements must already survive actor loss.
+   Loss before body acknowledgement remains explicit uncertainty. Do not store
+   large receipts in ConfigMaps, raise export limits, or credit a hash without
+   the original bytes. Preserve existing size limits and bounded generation-pinned
+   retrieval/hash checks. Prove the largest supported recovery checkpoint fits
+   the packaged janitor's memory; it need not parse every 31 MiB phase result.
+5. Distinguish a bootstrap-origin receipt before install from the application
+   baseline after the API becomes available. Make the minimal recovery-critical
+   checkpoints required at their owning boundary. Keep optional diagnostic
+   snapshots optional; never treat an unavailable diagnostic as authority.
+   Reuse `staging-data-provenance.mjs` and its acknowledged-origin validators.
+   Use the existing store-native inspection path for pre-API observations; do
+   not depend on a backend that has not started or infer empty data from a fresh
+   namespace. Keep this receipt small and separate from a full history snapshot.
+6. The independent janitor must be able to detect proved actor loss and claim
+   supported early recovery without waiting out the full test expiry. Keep
+   expiry as the fallback when GitHub/coordinator observation disappears.
+   Both paths call the same retirement, settlement and cleanup implementation.
+   Extract a restricted recovery context from the existing gate: exact original
+   fixture/store access, supported retirement, cleanup, installation verification
+   and idle-profile transition. It exposes no workflow execution, browser-run,
+   candidate upgrade or replay capability. Do not import the full actor runtime.
+   Inventory each required API, library, native binary, writable path and grant
+   against the actual janitor image/package. Prefer existing native transports;
+   where a supported shared action genuinely needs Helm or another binary,
+   pin/package it and provide bounded owned commands plus minimal owned scratch.
+   Keep the root filesystem read-only and preserve non-root execution. Use the
+   existing metadata credential adapter explicitly for cloud evidence/finalization;
+   the shared helper's default `gcloud` token provider is unavailable here. Await
+   metadata credentials in the existing shared request path by narrowly allowing
+   it to await either a synchronous or asynchronous token provider. Retain current
+   synchronous callers, propagate the inherited budget into metadata acquisition,
+   and reject failure/expiry/cancellation before issuing the cloud request.
+   Test the actual adapter headers with injected synthetic credentials; neither
+   Promise stringification nor a stub that bypasses authentication proves this.
+   Do not add a general token cache or credential framework.
+   Any required grant change must be narrow and separately reviewed through
+   the existing administrator-owned installation path, not self-escalation.
+7. Replace the janitor's bespoke waiter with `pollStagingReadiness()` and pass
+   the inherited remaining budget/cancellation to every API, token, cloud and
+   child-command observation. Reject success returned after expiry/cancellation.
+   Use one wall/monotonic recovery bound within the original cleanup scope;
+   nested waits do not each obtain a new three minutes. Cleanup retains its
+   separately authorized signal/reserve after test admission stops. Cancellation
+   joins owned work and preserves its outcome; no `Promise.race` abandons a read
+   or writer. A late result cannot establish readiness or authorize the next write.
+   Carry the operator scope's actual `cleanupDeadline` into the supported durable
+   admission/operation binding; it currently lives outside the janitor record.
+   At the first authorized recovery claim, persist a recovery cutoff capped by
+   that original bound. Subsequent passes, owner changes and restarts inherit it;
+   neither the driver's lazy one-hour cleanup timer nor a fresh janitor process
+   grants another window. On exhaustion,
+   preserve the hold and report the next review rather than starting fresh writes
+   with another full budget. Do not reuse an aborted test signal as cleanup authority.
+8. Reconcile any pending Helm/API mutation by read-only inspection against its
+   original intent and immutable identities. An already deployed matching
+   revision can supply a reconciled receipt. Pending/failed/mismatched Helm
+   state cannot be called deployed or repaired by repeating the install.
+9. Use the existing writer-settlement implementation for all other writers,
+   including migration Jobs that outlive Helm, API/execution owners, storage
+   maintenance and delayed recording/event writes. Actor absence proves only
+   the actor's processes stopped. Do not add another drain protocol.
+   Admit the actual predecessor's supported retirement capabilities. An older
+   image must not be called through a newer unsupported drain method; missing
+   proof falls back to its reviewed maintenance rules, not a version waiver.
+10. Separate immutable qualification outcome from cleanup eligibility in the
+    existing retained cleanup path. Do not pass `qualificationPassed=true` to
+    recover a failed run. Select the supported result deliberately:
+
+    - When original fixture identities, writer settlement and cleanup prerequisites
+      are complete, invoke the same owned cleanup path and verify clean idle.
+      Bind it to the actually observed/reconciled installed manifest, which may
+      be the predecessor or candidate; do not assume the candidate merely because
+      cleanup is healthy. Use that installation's supported idle transition.
+      Reconstruct only validated access to the original fixture; never execute
+      it again. Preserve its recordings/history. An acknowledged install with
+      verified absence of fixture creation needs no invented fixture or replay.
+    - For partial bootstrap or an uncertain write that cannot be reconciled,
+      settle what can be proved, preserve stores/data and enter a documented
+      quarantine/pending disposition. Generate a complete maintenance review.
+      No automatic namespace reset, Helm status edit, reinstall or rollback is
+      introduced by early takeover.
+
+11. Preserve the qualification failure and finalize a separate recovery result.
+    Extract one completion validator for the coordinator, janitor history skip,
+    hosted setup inventory, retained predecessor admission and read-only status.
+    It checks physical cleanup/disposition, accepted/application writer settlement,
+    exact worker retirement/closure and the durable bound terminal receipt.
+    `cleanupVerified` is only a physical checkpoint. Support a truthful recovery
+    receipt from the current authorized cleanup owner; never invent a successful
+    `verifyCleanup` worker or append a passed qualification to a failed operation.
+    Reconcile crashes between application finish, cleanup verification, final
+    worker acknowledgement and coordinator evidence persistence from the original
+    acknowledged evidence. Do not rerun the cleanup/delete phase to close a record.
+    Keep the predicates ordered: physical disposition → terminal receipt/worker
+    closure → original global-fence closure → next-release admission. Terminal
+    acknowledgement must not require a lock release that itself requires the
+    terminal receipt. A normal verifier may still be running while it records
+    the physical checkpoint; commit its final closed flag/receipt together only
+    after its owned commands join. Expose separate validated statuses, not another
+    mutable aggregate completion boolean.
+12. Complete global admission separately. The original GCS lock generation is
+    already saved in the private hosted setup receipt: bind that existing receipt
+    to the operation/source/owner. Use one shared finalization implementation for
+    normal and independent recovery, authorized by the current cleanup owner's
+    fenced closure or its acknowledged handoff to the coordinator. Require the
+    supported terminal result before the existing exact-generation conditional
+    release. Serialize it against a late coordinator; record its intent/result.
+    A lost DELETE reply requires read-only reconciliation of that exact generation,
+    never a blind repeat or
+    deletion of a successor's lock. Package its narrow cloud capability under P2.6.
+    If release cannot be authorized/proved, report `idle, admission still held`
+    rather than reusable. A missing actor, cleanup claim or quarantine label is
+    not release authority. After closure, use the existing predecessor/lineage
+    validators to report whether this idle installation is eligible for the next
+    selected release; candidate idle ahead of production does not imply a match.
+13. Keep historical operations on their approved reader/driver rules. Test old
+    records with missing new proof fields. Never change an open operation's
+    driver hash to make a new janitor accept it. Installation upgrades wait for
+    verified idle or the separately reviewed maintenance path.
+     Cover completed legacy records, incomplete legacy records, new supported
+     records and unknown future capabilities explicitly. Historical observation
+     does not grant new mutation authority, and a new proof requirement must not
+     make a legitimately completed legacy operation unreadable.
+
+**Local regression gate:** real PostgreSQL/MinIO cases exercise zero foreground
+work while maintenance/persistence is still active, failed drainage, recordings
+that settle late, fully acknowledged cleanup and a partial-bootstrap hold.
+Add only missing cases to the existing real-store suite. Existing settlement,
+ownership/history and absent-project cases must still pass. Independent recovery
+must work with the original actor transport unavailable and must never call its
+failed `prepare`/`upgrade` command again.
+Owner/deadline/receipt/handoff permutations below use cheap tests of these same
+functions. The real-store cases prove storage behavior; they do not substitute
+for the final Alpine janitor or abrupt Linux process-death checks in P4.
+
+#### P3. Render a bounded placement option; adopt it only after recovery proof
+
+1. Render at most one proposed staging-only placement profile through the existing
+   settings and package factories. Use GKE-supported workload separation: a unique owned
+   node-selector key and matching toleration. Separate actor control work from
+   application test workloads. Do not change the production chart or cluster.
+2. Verify that the independent janitor is not constrained to the same actor
+   node or ephemeral volume. Use existing placement facilities and validate
+   schedulability; do not add a second active janitor writer or a new cluster.
+   A whole-cluster/API outage remains a bounded hold, not a guarantee of recovery.
+3. Keep `backoffLimit=0`, pinned images, normal termination grace and finite
+   lifetime. Verify whether the target/pinned test versions support delaying
+   replacement until terminal failure (`podReplacementPolicy: Failed`), and use
+   it when supported and proved by the actual Job fixture. Job settings alone
+   cannot promise no duplicate start. Keep the original UID/worker admission
+   fence authoritative; any unexpected replacement must remain inert and be
+   reported in the owned Job inventory. No automatic phase retry is recovery.
+   Retain the scale-down annotation for its actual purpose. Do not give the
+   actor a system-critical priority, depend on a PDB to prevent preemption, or
+   change DNS/system workload priorities.
+4. Render locally first. During P6 installation admission, server-dry-run the
+   actual profile and compare admitted CPU, memory,
+   storage, taints/affinity and runtime with the reviewed request. Autopilot can
+   modify requests; workload separation/anti-affinity have platform-specific
+   minimums. Do not copy values from another ComputeClass or ignore mutations.
+5. Separate the reports `quotaReady`, `placementAdmitted`, and actual actor
+   readiness. Update regional planning to include the admitted actor profile,
+   system overhead assumptions and additional node/boot-disk cost. Quota and a
+   single free-resource sample do not guarantee future actor survival.
+6. Adopt only within the concrete approved installation scope/cost/deadline. A
+   changed profile requires its real budget review; no blanket quota/resource increase is
+   justified by this incident. The placement mitigation must not be necessary
+   for P2's correct response to a deliberate actor preemption.
+
+**Exit:** one reviewed placement decision: an admitted affordable improvement,
+the explicitly reviewed existing profile with proved independent recovery, or
+a named admission block. P4's local recovery proof precedes live adoption.
+Placement optimization is not required to make recovery correct. Do not promise
+that taints, priority or an isolated node prevent system-Pod preemption, or loop
+through staging attempts to discover settings. This refactor adds no second
+cluster or separate capacity experiment.
+
+#### P4. Prove the missing transition locally, then bind it into CI once
+
+1. Build a focused fixture using `stagingActorJob()` and the actual packaged
+   actor, real Kubernetes exec/worker registration, real Helm and the same
+   retirement/settlement functions. Run the actual packaged janitor through the
+   existing `stagingJanitorObjects()` factory and projected ConfigMap entrypoint,
+   non-root/read-only settings, declared scratch and restricted credentials;
+   do not substitute a host process with the actor's tools. Store/scheduling
+   behavior relevant to the selected case must use real dependencies. Keep GCP
+   routing explicitly out of a local proof; no substitute cloud report may
+   certify GKE. Metadata/GCS HTTP controls prove request/identity handling only;
+   hosted installation admission still proves its actual IAM/network access.
+2. Establish a durable predecessor-install intent and a deterministic observable
+   hold. Preempt the actual actor with an owned higher-priority synthetic Pod,
+   then run the independent cleanup owner. Do not modify cluster DNS or system
+   priority classes. The broken boundary must be demonstrated by the missing
+   independent recovery proof, not by an unrelated timeout.
+3. Isolate all fixture Pods and priority objects by exact operation ownership,
+   node eligibility and UIDs. Default to a small dedicated two-node Kind fixture
+   using the existing pinned toolchain and ownership/cleanup machinery. Do not
+   change the shared four-node HA configuration or risk preempting its unrelated
+   fixture Pods. Place the independent janitor away from the actor's test node
+   and `emptyDir`. This is a boundary test, not another full HA/browser rehearsal.
+4. Verify one original-UID-bound phase dispatch, original write reconciliation,
+   real writer settlement, preserved recording/data checks, the expected idle
+   or quarantine outcome, exact resource cleanup and bounded command settlement.
+   An actor-loss test that merely exits nonzero is insufficient. Judge the
+   exactly-once requirement by original-UID-bound phase admission/dispatch, not
+   an assumption that Kubernetes cannot create another Pod. Any extra owned
+   Job child must stay inert, appear in diagnostics and have its exit/cleanup
+   reconciled before the final proof can pass.
+5. Use a recoverable acknowledged-install case to prove reusable idle, and an
+   uncertain/partial-install case to prove bounded safe quarantine. Negative
+   owner/node/CAS/read-failure cases can remain cheap tests of the same core
+   contract; do not multiply full application bootstraps for every permutation.
+   Add one small packaged Linux command control that abruptly kills a phase
+   parent with an owned detached child still alive. Prove no sibling recovery
+   worker is admitted before exact actor retirement and physical child exit.
+   Preserve the normal acknowledged command-drain path as the positive control.
+6. Expose the maintained build path locally for final-SHA actor/janitor images
+   without publishing, if it does not already support that. Reuse its source
+   export, Dockerfiles, toolchain and caches. A bind-mounted development file,
+   host Ubuntu process or older published actor cannot prove final Alpine bytes.
+   The old published image is only the initial failing control, not the final gate.
+7. Add the same small shared CI job to the existing main/standalone publication
+   paths, after their exact actor is available. Run it independently of the long
+   HA job where possible, with its own owned fixture and strict total budget.
+   Target at most ten incremental minutes including startup, evidence and cleanup;
+   measure this before adopting the gate. Preserve all existing outer deadlines.
+   Its inputs are the current run's scanned immutable tooling publication and
+   candidate/predecessor manifests, not a successful final main run or final
+   tooling-validation artifact. Otherwise the new gate creates a dependency cycle.
+   `Publish qualification images` / main's `qualification-actor` only supplies
+   candidate bytes; availability alone grants no release eligibility.
+8. Bind its proof into the existing tooling validation artifact: exact source,
+   actor and janitor images, mounted code/bundle hashes, operation/cluster/Job/Pod
+   identities, failure injected, single dispatch,
+   settlement, data preservation, disposition and cleanup. Reject missing,
+   skipped, stale, foreign-image or cleanup-incomplete proof for newly produced
+   tooling. Historical readers keep their explicitly supported legacy behavior;
+   do not recertify old artifacts by appending fields manually.
+   Use one small shared aggregation/validation helper at the existing eligibility
+   boundary. The compact lifecycle and focused Job test emit component proofs;
+   exactly one final producer writes `qualification-tooling-validation-*` only
+   after both proofs and their physical cleanup pass. Main promotion must
+   explicitly depend on and validate the recovery proof; standalone final tooling
+   validation must join both components too. A workflow that fails later must
+   not have promoted its candidate before this gate ran. Avoid waiting/polling
+   inside the long HA job or creating two writers for the canonical artifact.
+   New producers declare the stronger contract unconditionally. Historical
+   acceptance is explicit and input-bound, never a caller-selectable downgrade.
+   Keep the implementation in `lib/ci-retained-validation.mjs` and the existing
+   producer/packet readers (`scripts/ci/run-retained-lifecycle.mjs`,
+   `scripts/ci/prepare-qualification-packet.mjs`,
+   `scripts/build-and-publish-qualification-images.mjs`) with their workflow
+   callers. Preserve the existing compact proof's four-node cleanup contract;
+   the new two-node fixture carries its own distinct identity/cleanup proof.
+9. Register required tests in `scripts/ci/rollout-test-suites.mjs`, applicable
+   workflow/result validators and the clean local release profile. Main's existing
+   Docker-actor lifecycle remains valuable; the new Job test closes its specific
+   uncovered boundary. Do not run the whole connected lifecycle a second time.
+   Keep ownership/deadline/receipt/crash/adapter permutations in the required
+   source suite. Run abrupt child death in the Linux package and only the two
+   selected recovery outcomes through the real Job fixture. Reuse the existing
+   real-store settlement suite; do not bootstrap a cluster per matrix row.
+
+**Required test matrix:**
+
+| Case | Required observation / result |
+| --- | --- |
+| Real actor preempted during predecessor install | Failed qualification; exact cause/UID archived; independent recovery runs; no second phase command |
+| Matching deployed Helm revision, reply lost | Observe the original result; no repeated Helm write; supported cleanup can verify idle |
+| Pending/failed install or incomplete inventory | Preserve data; bounded explicit quarantine/review; no synthetic success or reinstall |
+| Actor temporarily not Ready, same live incarnation | Observe within the original deadline; no takeover or phase redispatch |
+| Pod absent but original node/API exit proof unknown | Block mutation and report the missing proof |
+| Two cleanup owners or late original coordinator | Only the successful CAS owner writes; live/paused predecessor fences takeover |
+| Previous cleanup/janitor owner absent on an unknown node | No takeover or mutation from Pod absence alone; previously acknowledged exact exit proof remains usable after legitimate node removal |
+| Phase parent dies while a detached Linux child remains | Unknown phase outcome; no replacement phase in the live actor; exact actor/child retirement before independent cleanup |
+| Receipt descriptor present, original local body lost | No external durability invented; required missing bytes block dependent mutation; an acknowledged immutable body survives original actor loss |
+| Observation returns true at expiry or after cancellation | Reject it before the next mutation; child/API/token/cloud reads share the remaining recovery bound and terminate/join |
+| Janitor restart/owner change after recovery starts | Original scope/cutoff retained; no fresh automatic mutation window or attempt |
+| Async metadata token supplied to the evidence adapter | Actual bounded bridge awaits a resolved credential; error/expiry/cancellation issues no cloud request; synchronous callers still work |
+| Crash after `cleanupVerified`, before final receipt/worker closure | Not completed history; setup/admission readers block; independent finalization reconciles original evidence without rerunning cleanup |
+| Janitor/coordinator lost after cleanup intent or reply | Reconcile the original intent with the same engine; no duplicated delete/unpublish |
+| Application finish/final worker ack/coordinator persistence crash points | One bound recovery terminal receipt; no lost handoff, fabricated successful worker or changed qualification outcome |
+| Failed qualification with fully proved predecessor or candidate install | Cleanup eligibility independent of pass/fail; actual manifest and supported idle profile verified; recordings preserved |
+| Packaged janitor handles a nonempty operation | Real mounted Alpine entrypoint with read-only root and declared scratch; every native tool/credential dependency declared; no workflow-execution/candidate-upgrade capability |
+| Kubernetes creates another child Pod for the Job | Replacement remains inert and receives no phase/bundle authority; original UID stays authoritative; all owned child exits/cleanup verified |
+| Cloud release reply lost or coordinator finishes late | Original intent/generation reconciled by reads; one finalizer; a successor generation is never deleted |
+| Verified idle differs from the next selected predecessor | Report clean idle separately; existing lineage/predecessor admission still rejects reuse for that release |
+| Application maintenance/S3/event write held after actor loss | Settlement remains incomplete until the actual writer completes or its supported retirement proof exists |
+| Original recordings and accepted requests | Preserve original identities; no execution replay; caller evidence and recording evidence remain separate |
+| Old record/driver/new janitor mismatch | Read/diagnose safely; no automatic authority upgrade |
+| Old predecessor lacks a newer retirement capability | Use its supported reviewed proof or hold; no unsupported API call or invented drain success |
+| Foreign namespace, replacement Pod/node, unknown child or changed data | Fail closed and preserve evidence; no cleanup of unrelated resources |
+| Failed diagnostics/upload | Primary cause retained; no cleanup authority fabricated from missing evidence |
+| Parallel component proof missing, skipped, foreign or not cleaned | Canonical tooling validation/promotion blocked; no premature artifact writer, final-main dependency cycle or legacy downgrade |
+
+#### P5. Remove repeated operator investigation and unnecessary release work
+
+1. Enrich the existing packet `observe` path through the installed read-only
+   reader, using P1's report contract. Provide the original actor cause, phase,
+   unsettled boundary, exact journal references and next safe action. Distinguish
+   physical cleanup, terminal handoff, global admission and next-release
+   eligibility using P2's shared validator; do not report a green aggregate from
+   `cleanupVerified` alone. Keep credentials/site bindings private and identity-bound.
+   Replace recurring checkout-specific diagnostic scripts with this maintained path once tested
+   on Windows and Linux; do not create a second deployment entrypoint.
+2. Perform a cheap read-only release-graph check before expensive builds,
+   qualifications or staging resets: selected application inputs/artifacts,
+   installed production predecessor, actual registry publication head, proposed
+   tooling source and current staging disposition. Use the existing compatibility
+   validators, not another changed-path classifier.
+3. Report a concrete supported route: reuse compatible application build plus
+   new tooling qualification; ordinary new main qualification; required reviewed
+   staging recovery; or blocked with a named mismatch. Do not prepare an old-main
+   packet that will necessarily fail publication after a costly staging test.
+4. Preserve valid unchanged evidence. Main `48005317381` remains a successful
+   application-build candidate, but reuse after this refactor still requires the
+   final runtime-input, source, actor-validation and publication-head checks.
+   Do not promise reuse solely because files look operational. Its failed staging
+   run supplies no qualification certificate.
+5. Keep immutable publication and installed-lineage guards. A future manifest-only
+   refresh/stable-application-certificate redesign is a separate follow-up if the
+   existing route still forces substantial redundant work. It must never rewind
+   the publication pointer or copy old qualification evidence onto new tooling.
+6. Set the bounded approval/start window only after the selected route and local
+   prerequisites are ready. Do not consume or renew it while waiting for CI.
+   Static input checks may be reused inside one unchanged invocation; live
+   identities/ownership must still be refreshed before their guarded writes.
+
+#### P6. Deliver and finish the rollout in the existing order
+
+Prepare small local implementation slices: (a) minimal record/capability contract,
+loss classification, the failing control and retirement-proof tests; (b) only
+the required durable checkpoints and shared bounded recovery path, including
+terminal/global-fence handoff; (c) final packaged-Job gate, operator/admission
+and artifact integration, plus any reviewed placement option. Keep unfinished
+early-takeover behavior unavailable to historical operations. These are reviewable local commits, not three separate
+develop/main qualification campaigns. Deliver one coherent final contract only
+after all applicable local gates pass.
+
+1. Review the final diff, relevant checkout-local recurrence notes, docs and
+   backward compatibility. Commit the final implementation locally, then validate
+   that immutable commit with the required pre-push profile:
+
+   ```powershell
+   node scripts/ci/rehearse-source-contracts.mjs --pre-push --base <full-reviewed-base-sha> --sha <full-final-source-sha>
+   ```
+
+   Run the new focused real-Job/packaging gate against that same commit. Add the
+   applicable explicit `--browser-shard 1/7` through `7/7` if the diff changes
+   browser/runtime behavior. Existing unrelated UI journeys need no new campaign.
+2. Do not push or start a focused hosted test until all applicable local gates
+   and exact owned-resource cleanup pass. A source-only pass is insufficient.
+   Independent local checks can run in parallel where their CPU/memory and
+   temporary resources permit; same-operation writes/takeovers remain serialized.
+3. Deliver through develop and wait for its required checks. Then merge to main
+   and select the supported normal or tooling-only route from P5. Validate the
+   exact resulting source/run/attempt and required artifacts. No failed/skipped
+   proof can satisfy the new actor-recovery gate.
+   The main promotion and standalone canonical-validation dependencies in P4
+   must pass before artifacts become eligible; successful image construction
+   or a compact component proof is insufficient.
+   Inspect automatically scheduled runs first. Do not dispatch both full main
+   images and standalone tooling solely to obtain the same proof twice, or
+   interrupt a running attempt's required cleanup to switch routes.
+4. Before changing the cloud installation/driver, require P0's actual original
+   operation closure. Review the staging-only placement/reader/driver changes as
+   one concrete installation update. Never overwrite an active operation's bundle
+   or use new schema rules retroactively. Apply only within its authorized scope.
+   If that old operation cannot meet ordinary cleanup prerequisites, complete
+   its reviewed historical maintenance route separately; do not make deploying
+   this new driver a prerequisite for proving the old operation safe.
+   Rebind the installed reader to the actual latest failed operation and its
+   new closure evidence, not the older successful-operation snapshot in v12.
+   Its real platform/tool bootstrap, identity, capacity adoption and bounded
+   preflight must pass; do not manufacture readiness flags.
+   Perform P3's actual placement/IAM/network admission review here. If adopting
+   its optional profile, bind the real admitted resources/cost to the reviewed
+   installation. If admission requires source/config changes, invalidate the
+   affected proof and revalidate before continuing; do not patch around it live.
+5. Use at most one bounded hosted diagnostic if needed to verify GKE-specific
+   placement/admission and the independent janitor contract after local success.
+   It is a diagnostic, not a release certificate. Do not also start a full staging
+   run to debug the same unproved boundary. No diagnostic is needed if the normal
+   applicable run already provides the exact required evidence.
+6. Only after required gates, original recovery, installation admission and a
+   valid concrete budget/start scope pass, run one full staging qualification.
+   Require original full responses, recordings, browser handoff, settled writers,
+   verified idle/reuse, exact publication and actor/operation/lock closure. A
+   failure stops advancement and returns to its first boundary; no identical retry.
+7. Publish/review the durable observer installation and schema-25 backup/restore
+   bundle through their existing guarded path. Preserve validated backup/values
+   bytes and rebind any changed source/configuration identities truthfully.
+   Regenerate concrete review inputs; do not replace SHA/run-ID strings in old
+   receipts or execute a historical private helper with stale hardcoded guards.
+   Successful staging then permits the existing protected production preflight
+   and same-images continuation under the applicable user authorization.
+8. Verify production acceptance, original accepted work/recordings, network
+   behavior and final closure. Close out temporary predecessor pins and update
+   the existing handoff with actual results. No test or recovery success alone
+   marks the overall rollout complete.
+
+#### Acceptance, budgets and scope limits
+
+- Correctness: zero replayed uncertain mutations, zero fabricated settlement,
+  zero lost original recordings, and a failed qualification never becomes passed
+  through recovery. An unrelated infrastructure outage may still block release.
+  Passing only quarantine cases is insufficient: the acknowledged-install case
+  must independently reach verified reusable idle, and the uncertain case must
+  retain its explicit hold without weakening the same engine's checks.
+  Reusable means the supported terminal handoff and exact original admission
+  fence are closed as well as physical cleanup; eligibility for the next selected
+  release still requires the existing actual-manifest/predecessor checks.
+- Observability target: publish an actionable first cause and missing proof within
+  60 seconds of observing actor loss, or explicitly report diagnostic unavailability
+  within that budget. This is an acceptance target to measure, not a result achieved.
+- Recovery target: with observable infrastructure and supported original receipts,
+  reach verified idle or an evidence-complete safe hold/recovery review within a
+  ten-minute bounded recovery observation. A safe hold is not full cleanup or reuse.
+  GKE physical deletion may remain pending under the existing cleanup window;
+  preserve exact checkpoints rather than increasing a timeout or claiming absence.
+  Prove the bound with late-success/cancellation controls and inherited child
+  timeouts. A ten-minute observation budget does not override the original scope,
+  grant cleanup authority or guarantee that unavailable infrastructure recovers.
+- The focused CI boundary pilot targets ten total incremental minutes, including
+  resource creation/removal and actor image startup. Report local image-build time
+  separately. If the proof cannot fit, remove duplicated setup or reconsider the
+  adoption before making it mandatory; do not skip essential proof or widen the
+  main/portable/source deadlines.
+  Measure the two recovery cases together; use cheap controls for the other
+  permutations. Confirm real image sizes/startup and janitor peak memory before
+  adopting the gate. These budgets remain unproved targets until measured, not
+  reasons to multiply pilots, drop required behavior or raise an outer limit.
+- Record first-pass qualification, time to actionable cause, time to verified reuse
+  and total validation cost in the existing handoff for the next three ordinary
+  candidates. This is follow-up measurement, not three extra hosted campaigns or
+  a prerequisite that delays the first otherwise qualified production release.
+- No application/runtime rewrite, new GCP cluster, global priority change,
+  indefinite capacity reservation, generic automatic reset, broad IAM expansion,
+  new drain mechanism or publication protocol rewrite belongs in this first batch.
+  Lightweight actor images and broader certificate separation stay follow-ups.
+
+Planning references: Kubernetes documents that
+[PDB protection during preemption is best effort](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/).
+GKE documents [workload separation](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-separation)
+and [admission changes/minimum requests for separated workloads](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/autopilot-resource-requests).
+These support the distinction between a placement mitigation and verified recovery;
+none is a guarantee that an actor Pod will survive indefinitely.
+The [Kubernetes Job contract](https://kubernetes.io/docs/concepts/workloads/controllers/job/#handling-pod-and-container-failures)
+also permits duplicate starts; its
+[replacement policy](https://kubernetes.io/docs/concepts/workloads/controllers/job/#delayed-creation-of-replacement-pods)
+is a mitigation, not phase authority. These references were rechecked during the
+holistic reassessment; target-version admission and measured budgets remain
+implementation gates.
+
 ## Scope and stop rules
 
-Keep production chart/scheduling settings, Kubernetes resource requests,
+Keep production chart/scheduling settings and resource requests,
 scaling/storage policy, endpoint execution, concurrency and performance
 requirements unchanged. This repair adds no production request-path work and
 needs no new endpoint benchmark. Preserve all execution, recording, cancellation,
 ownership, cleanup and five-minute request-limit safeguards.
+R6.6 permits only its explicitly reviewed staging-controller placement/admitted
+resource changes within the applicable budget; it does not permit unrelated
+application sizing or a production infrastructure change.
 
 No new GCP cluster, quota increase, desktop repair campaign, additional full
 rehearsal or generic recovery framework is needed for this failure. Unknown

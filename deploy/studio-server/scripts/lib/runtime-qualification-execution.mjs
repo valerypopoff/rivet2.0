@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import {
+  stagingRecoveryAdmission,
+  STAGING_RECOVERY_CONTRACT,
+  STAGING_RECOVERY_MAX_MS,
+} from './staging-recovery-contract.mjs';
 import { overlapQualificationProfile, overlapProfileDigest } from './qualification-overlap-profile.mjs';
 import { createHash } from 'node:crypto';
 import { assertRuntimeUpgradePair } from './runtime-upgrade-qualification.mjs';
@@ -254,6 +259,23 @@ export function qualificationOperation({
     predecessorManifestDigest,
     policyDigest: autoscalerPolicyDigest(normalized),
   };
+  if (approval.recovery) {
+    assert.equal(approval.recovery.contract, STAGING_RECOVERY_CONTRACT);
+    const maximum = Date.parse(input.expiresAt) + 3600000;
+    const requested = approval.recovery.cleanupDeadline ? Date.parse(approval.recovery.cleanupDeadline) : maximum;
+    assert.ok(
+      Number.isFinite(requested) && requested > Date.parse(input.expiresAt),
+      'Original cleanup scope is exhausted',
+    );
+    input.recovery = {
+      contract: STAGING_RECOVERY_CONTRACT,
+      maxRecoveryMs: STAGING_RECOVERY_MAX_MS,
+      cleanupDeadline: new Date(Math.min(maximum, requested)).toISOString(),
+      evidenceBucket: approval.recovery.evidenceBucket,
+      lockGeneration: approval.recovery.lockGeneration,
+    };
+    stagingRecoveryAdmission(input);
+  }
   if (qualificationProxyMinimum(installed) === 1)
     assert.equal(
       input.qualification?.tier,
@@ -623,6 +645,12 @@ export async function executeRuntimeQualification(
     }
     dispatched = true;
     const result = await driver[name](operation, name === 'cleanup' ? { qualificationPassed: !failure } : undefined);
+    if (result.independentRecovery === true) {
+      assert.ok(cleanup && operation.recovery, 'Unexpected independent recovery result');
+      failure ??= Error('Original actor was lost; qualification remains failed after independent recovery');
+      record.failedPhase ??= name;
+      record.failureDetectedAt ??= new Date(now()).toISOString();
+    }
     if (!cleanup) {
       signal?.throwIfAborted();
       assert.ok(now() < time(operation.expiresAt), 'Qualification expired before phase acknowledgement');
@@ -725,7 +753,7 @@ export async function executeRuntimeQualification(
         assert.equal(retained.operationId, operation.operationId);
         if (failure)
           assert.ok(
-            ['quarantined', 'not-acquired'].includes(retained.phase),
+            ['quarantined', 'not-acquired', ...(operation.recovery ? ['idle'] : [])].includes(retained.phase),
             'Rejected qualification must preserve retained staging for recovery',
           );
         if (!failure) {

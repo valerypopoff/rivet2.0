@@ -55,6 +55,12 @@ test('shared staging grants Secrets and exec only through namespace bindings; po
     [
       {
         apiGroups: ['rbac.authorization.k8s.io'],
+        resources: ['roles', 'rolebindings'],
+        resourceNames: ['rivet-qualification-autoscaler'],
+        verbs: ['get'],
+      },
+      {
+        apiGroups: ['rbac.authorization.k8s.io'],
         resources: ['rolebindings'],
         resourceNames: ['rivet-qualification-actor', 'rivet-qualification-janitor-namespaced'],
         verbs: ['get'],

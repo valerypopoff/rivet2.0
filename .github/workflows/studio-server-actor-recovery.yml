@@ -1,0 +1,54 @@
+name: Packaged actor recovery
+on:
+  workflow_call:
+    inputs:
+      application_artifact:
+        type: string
+        required: true
+permissions: { contents: read, actions: read, packages: read }
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-yarn
+        with: { node-version: 24.22.1 }
+      - run: yarn install --immutable --immutable-cache --mode=skip-build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: qualification-image-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/qualification-image-publication
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ inputs.application_artifact }}
+          path: artifacts/application
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
+      - name: Install pinned native tools
+        timeout-minutes: 3
+        env: { KUBECTL_VERSION: v1.36.6, HELM_VERSION: v3.22.1 }
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --max-time 60 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/kind"
+          curl --fail --location --max-time 60 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum -o "$RUNNER_TEMP/kind.sha256"
+          expected="$(awk '{print $1}' "$RUNNER_TEMP/kind.sha256")"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          echo "$expected  $RUNNER_TEMP/kind" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          bash scripts/ci/install-native-provider-tools.sh --github-env
+      - name: Prove actor loss and independent recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: yarn node deploy/studio-server/scripts/verify-staging-actor-recovery.mjs --publication artifacts/qualification-image-publication/publication.json --output artifacts/actor-recovery
+      - name: Preserve bounded recovery evidence
+        if: always()
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: qualification-actor-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/actor-recovery
+          if-no-files-found: error
+          retention-days: 14

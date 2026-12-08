@@ -21,6 +21,47 @@ byte limits remain safety checks, not values raised to fit a test.
 
 For current priorities and evidence, follow the
 [six-phase release plan](ci-scheduler-isolation-plan.md#holistic-direction-reach-a-trustworthy-ci-result-without-widening-the-repair).
+Its current [R6.6 controller/recovery refactor](ci-scheduler-isolation-plan.md#r66-controller-availability-and-independent-recovery-refactor)
+implements the actual Kubernetes-Job failure proof, independent actor-loss settlement
+and bounded recovery disposition. Implementation is in progress and unqualified; the
+existing ownership, non-replay, writer-settlement and production gates remain
+required. Planning does not authorize a staging retry or maintenance mutation.
+
+The supported new installation/operation contract is `actor-loss-recovery-v1`.
+It is limited to retained focused qualification and keeps the original cleanup
+cutoff plus a durable maximum ten-minute recovery window. It does not retrofit
+historical records. Independent recovery must prove the original actor and all
+Job children stopped on their original Ready nodes, claim one container-bound
+cleanup owner, and use the existing accepted-work/storage settlement functions.
+Missing original data, a live install hook, uncertain accepted fixture work,
+changed ownership or an expired bound preserves data and leaves an explicit hold.
+Recovery never marks the failed qualification passed or replays the original phase.
+
+Physical cleanup, terminal worker/receipt handoff and global admission are
+separate results. All new admission/history readers require the shared terminal
+validator. The janitor may return the acknowledged predecessor to idle using its
+native Helm/kubectl cleanup context; it has no install/upgrade/workflow-run entry.
+The coordinator finalizes only the original generation-bound cloud lock after
+clean idle. A lost conditional-delete reply is reconciled by observation; a live
+original generation after uncertainty is held, and a successor is never deleted.
+An absent coordinator can therefore leave verified idle with admission held.
+That is a reported block, not eligibility for a new release.
+
+The maintained quarantine inspector's `--recovery-observation` run mode can read
+an operation before prepare/terminal. It uses generation/hash-bound history and
+GET-only cluster access; it does not grant maintenance authority. Existing packet
+`observe` adds that report when its installed read-only site supplies
+`staging-recovery-inputs` (settings, archived operation/latest state, bounded GET
+and lock-metadata readers); a missing adapter remains explicitly unconfirmed.
+Its adjacent audit also requires the actual nonempty packaged-janitor path,
+previous-owner/child-process exit proof and durable terminal/admission handoff;
+an idle package import or `cleanupVerified` flag alone cannot qualify the
+proposed independent recovery contract.
+The planned Job proof must join the existing compact lifecycle before canonical
+tooling validation and main promotion. Its source/image/code and physical cleanup
+bindings are required; an unexpected replacement Pod must remain unable to receive
+phase work. Live placement checks follow the local/CI gates. These are planned
+requirements, not claims that the current workflows already enforce them.
 Dated diagnostic results below are historical; the contracts remain required,
 but those results do not establish that the current full release path passed.
 

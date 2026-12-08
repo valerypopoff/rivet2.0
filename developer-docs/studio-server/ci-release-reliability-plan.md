@@ -6,7 +6,26 @@ historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
 The current checkpoint is at the top of the
-[governing plan](ci-scheduler-isolation-plan.md). Source `d9717eaf7` passed the
+[governing plan](ci-scheduler-isolation-plan.md). Its current
+[R6.6 refactor plan](ci-scheduler-isolation-plan.md#r66-controller-availability-and-independent-recovery-refactor)
+addresses staging actor preemption and independent recovery. Main
+`48005317381/1` passed at source `4fa4e2d1`; staging `48014935829/1` then failed
+during predecessor installation when a system-critical DNS Pod preempted the
+actor. Admission closed and production was skipped. The refactor is being implemented
+locally and is not qualified; staging reusability is unconfirmed. Earlier checkpoint details
+below are historical where they differ from R6.6. The planning request starts
+no retry, reset or production operation.
+The adjacent audit in R6.6 adds explicit previous-owner exit proof, inherited
+observation bounds, durable receipt bodies, packaged janitor capabilities and
+complete terminal/admission handoff. Eight local controls reproduced current
+gaps or disproved plan assumptions; none establishes an implemented repair.
+The holistic reassessment narrows the first delivery to registered actor-loss
+recovery, orders the local proof before live placement work, and specifies the
+final CI validation/promotion join. Placement remains a separately admitted
+mitigation. General phase archival and new recovery infrastructure are deferred;
+the versioned ownership, terminal handoff and original cleanup bound remain required.
+
+Source `d9717eaf7` passed the
 required final committed-source local profile, both develop workflows, main
 Build and the ordinary full Build Images `47875777921/1`. Its full HA/browser,
 compact retained lifecycle, recovery and cleanup artifacts were independently

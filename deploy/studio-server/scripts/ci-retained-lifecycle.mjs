@@ -479,6 +479,8 @@ export async function installCiRetainedBaseline(gate, manifest, predecessorChart
   await seed.change((r) => {
     r.closed = true;
     r.cleanupVerified = true;
+    r.phase = 'cleaned';
+    r.acceptedWorkSettled = true; // No fixture work is admitted during the baseline install.
   });
   return values;
 }

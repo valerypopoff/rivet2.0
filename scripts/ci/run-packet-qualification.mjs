@@ -109,7 +109,20 @@ export async function runPacketQualification({ mode, directory, read, api, signa
     'Journal must remain in the operation directory',
   );
   const store = journal(operatorDirectory);
-  if (mode === 'observe') return runOperator({ api, store, scope, observeOnly: true, progress });
+  if (mode === 'observe') {
+    const github = await runOperator({ api, store, scope, observeOnly: true, progress });
+    const deadline = createDeadline({ durationMs: 30000, signal, label: 'Read-only staging recovery' });
+    try {
+      const recovery = await deadline.run((ctx) => read('recovery-observation', ctx));
+      assert.equal(recovery?.outcome, 'recovery-observed');
+      assert.equal(recovery.recoveryAuthorized, false);
+      return { ...github, recovery };
+    } catch {
+      return { ...github, recovery: { outcome: 'unconfirmed', recoveryAuthorized: false, nextReleaseEligible: false } };
+    } finally {
+      deadline.dispose();
+    }
+  }
   const capacity = createInstalledCapacityAdapter({ scope, read });
   const inspectTargets = capacity.inspectTargets;
   capacity.inspectTargets = async (ctx) => {

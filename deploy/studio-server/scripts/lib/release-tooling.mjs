@@ -44,6 +44,8 @@ function isApplicationInput(file) {
       '.github/workflows/studio-server-qualify-release.yml',
       '.github/workflows/studio-server-runtime-qualification.yml',
       '.github/workflows/studio-server-publish-qualification-images.yml',
+      '.github/workflows/studio-server-actor-recovery.yml',
+      '.github/workflows/studio-server-finalize-tooling.yml',
       '.github/workflows/studio-server-retained-budget-pilot.yml',
       '.github/workflows/studio-server-source-contracts.yml',
       '.github/workflows/studio-server-verify.yml',

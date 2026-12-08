@@ -9,6 +9,7 @@ import { browserCiEndpoint } from '../ci/verify-browser-environment.mjs';
 import { ACTIONS_QUALIFICATION_MAX_SECONDS } from '../../deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs';
 import {
   assertFastReleasePolicy,
+  assertRecoveryProofJoin,
   assertSharedCallers,
   assertEarlyHaPolicy,
   assertParallelMigrationVerification,
@@ -105,6 +106,7 @@ assert.deepEqual(Object.keys(automaticQualification.on.workflow_dispatch.inputs)
   'tooling_run_id',
   'approved_release_digest',
   'deploy_production',
+  'qualification_cleanup_deadline',
   'qualification_only',
   'sizing_requests',
   'qualified_publication_run_id',
@@ -907,6 +909,13 @@ for (const jobName of ['api-tests', 'web-tests', 'editor-regression', 'deploymen
 }
 
 const images = parseWorkflow('.github/workflows/studio-server-images.yml');
+assertRecoveryProofJoin({
+  images: images.workflow,
+  publisher: qualificationPublisher,
+  recovery: parseWorkflow('.github/workflows/studio-server-actor-recovery.yml').workflow,
+  finalizer: parseWorkflow('.github/workflows/studio-server-finalize-tooling.yml').workflow,
+  reusable: parseWorkflow('.github/workflows/studio-server-ha-scenario.yml').workflow,
+});
 const haWorkflow = parseWorkflow('.github/workflows/studio-server-ha-scenario.yml');
 const haScenario = haWorkflow.workflow.jobs.scenario;
 assertEarlyHaPolicy(images.workflow, haWorkflow.workflow);

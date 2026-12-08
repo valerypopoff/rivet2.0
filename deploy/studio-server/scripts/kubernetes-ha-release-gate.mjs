@@ -1,3 +1,4 @@
+import { applyHaReleaseValues } from './lib/ha-release-values.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,28 +109,7 @@ export class HaReleaseGate extends ManagedReleaseGate {
     };
   }
   async apply(values, name = 'ha-values.json', { waitForReady = true, beforeWrite, chartDirectory = chart } = {}) {
-    const file = path.join(this.config.artifactsDir, name);
-    await fs.mkdir(this.config.artifactsDir, { recursive: true });
-    await fs.writeFile(file, JSON.stringify(values));
-    await beforeWrite?.();
-    await run(this.helmBin, [
-      '--kube-context',
-      this.config.context,
-      'upgrade',
-      '--install',
-      this.config.release,
-      chartDirectory,
-      '-n',
-      this.config.namespace,
-      '-f',
-      overlay,
-      '-f',
-      file,
-      ...(waitForReady ? ['--wait', '--wait-for-jobs'] : []),
-      '--timeout',
-      '600s',
-    ]);
-    return file;
+    return applyHaReleaseValues(this, values, name, { waitForReady, beforeWrite, chartDirectory, overlay });
   }
   async prepare(
     images = this.config.images,

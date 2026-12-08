@@ -4,6 +4,29 @@ Run the existing source/native CI job against a committed revision, with a
 fresh Linux checkout and installation. This is local diagnostic evidence;
 GitHub checks and release qualification still run independently.
 
+For controller/recovery changes, also run the maintained packaged boundary proof
+before CI. Build the actor from the committed SHA with
+`deploy/studio-server/scripts/build-temporary-staging-actor.mjs`, pin its real
+registry digest together with the janitor image and mounted runtime hash, and run:
+
+```powershell
+$env:CANDIDATE_RELEASE_MANIFEST = 'artifacts/application/candidate-release-manifest.json'
+yarn node deploy/studio-server/scripts/verify-staging-actor-recovery.mjs --publication artifacts/qualification-image-publication/publication.json --output artifacts/actor-recovery-local --kind <pinned-kind> --kubectl <pinned-kubectl>
+```
+
+The output directory must be new and directly under `artifacts`. The ten-minute
+proof owns a two-node Kind cluster and has a separate two-minute cleanup reserve.
+It runs the actual actor Job and packaged Alpine janitor with factory RBAC,
+preempts the original actor, proves detached-child retirement, reconciles a real
+Helm install to idle or holds an active hook, and checks original PostgreSQL/MinIO
+data. A loopback registry mirror may supply the same immutable image manifests
+for local preparation; no Docker daemon configuration is changed. Local
+protocol-0 publication/evidence is diagnostic and cannot authorize release.
+External GCP routing/journal credentials are explicitly outside this local proof.
+Both this receipt and the existing compact application/browser lifecycle must
+join before new tooling receives canonical CI validation. Neither substitutes
+for the required immutable pre-push profile below.
+
 The source suite includes real shallow-checkout regressions for all four
 application-reuse fetch consumers. They prove the older application tree is
 initially unavailable, execute each workflow's exact SHA fetch against a local

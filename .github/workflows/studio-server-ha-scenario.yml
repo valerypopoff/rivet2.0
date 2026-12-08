@@ -324,7 +324,7 @@ jobs:
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         timeout-minutes: 1
         with:
-          name: qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          name: qualification-tooling-compact-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/ci-retained-lifecycle/validation.json
           if-no-files-found: error
       - name: Report completed HA path

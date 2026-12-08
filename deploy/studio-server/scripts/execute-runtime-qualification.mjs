@@ -441,6 +441,16 @@ async function prepareExecution() {
       qualificationSuite: settings.qualificationSuite,
       sizingRequests: settings.sizingRequests,
       retainedApplication: settings.retainedApplication,
+      ...(settings.recoveryContract
+        ? {
+            recovery: {
+              contract: settings.recoveryContract,
+              evidenceBucket: settings.evidenceBucket,
+              lockGeneration: process.env.RIVET_QUALIFICATION_LOCK_GENERATION,
+              cleanupDeadline: process.env.RIVET_QUALIFICATION_CLEANUP_DEADLINE || undefined,
+            },
+          }
+        : {}),
       stagingExecutionProfile: settings.executionProfile,
       executionPoolsEnabled: settings.executionPoolsEnabled,
       enabled: process.env.RIVET_AUTOMATED_QUALIFICATION_ENABLED === 'true',
@@ -497,12 +507,15 @@ async function executeReusableQualification({ store, operation, settings, bundle
     await fs.mkdir(privateDirectory, { mode: 0o700 }); // Existing operation is never restarted/replayed.
     await write(path.join(privateDirectory, 'operation.json'), { operation, bundleDigest });
     let sequence = 0;
-    let lastState, actor, firstFailure, failureReceipt;
+    let lastState, actor, firstFailure, failureReceipt, finalizeAdmission;
     let step = 'actor preparation';
     const cloud = process.env.RIVET_QUALIFICATION_EVIDENCE_BUCKET
       ? privateCloudEvidence({
           bucket: process.env.RIVET_QUALIFICATION_EVIDENCE_BUCKET,
           prefix: 'qualification',
+          ...(operation.recovery
+            ? { remainingMs: () => Math.floor(Date.parse(operation.recovery.cleanupDeadline) - Date.now()) }
+            : {}),
         })
       : undefined;
     const owner = Buffer.from(
@@ -532,6 +545,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
           digest: bundleDigest,
           privateDirectory,
           persist,
+          publishCheckpoint: journal && ((name, bytes) => journal.put(name, bytes)),
           onProgress(status) {
             if (status.firstFailure) firstFailure ??= { ...status.firstFailure, phase: status.phase };
             console.log(`[qualification] ${JSON.stringify(status)}`);
@@ -574,6 +588,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
         },
       );
       step = 'actor close';
+      finalizeAdmission = actor?.finalizeAdmission.bind(actor);
       await actor?.close({ cleanupVerified: lastState?.cleanupVerified });
       actor = undefined;
       step = 'result publication';
@@ -587,7 +602,7 @@ async function executeReusableQualification({ store, operation, settings, bundle
       step = 'evidence publication';
       await persist();
       step = 'lock release';
-      if (cloud) await cloud.release(cloudGeneration);
+      if (cloud && !(await finalizeAdmission?.(cloud, owner))) await cloud.release(cloudGeneration);
       // Only success removes the local admission lock, after the cloud release.
       step = 'local lock release';
       closingLock = true;
@@ -599,6 +614,24 @@ async function executeReusableQualification({ store, operation, settings, bundle
           : `Qualified ${operation.candidate.source.sha}; cleanup verified. Production deployment was not started.`,
       );
     } catch (error) {
+      if (
+        cloud &&
+        actor &&
+        lastState?.cleanupVerified &&
+        lastState.retainedDisposition === 'idle' &&
+        operation.recovery
+      ) {
+        try {
+          if (await actor.finalizeAdmission(cloud, owner)) {
+            await persist();
+            closingLock = true;
+            await lock.close();
+            await fs.unlink(path.join(store, 'active.lock'));
+          }
+        } catch {
+          console.warn('Recovery completed, but original global admission closure remains unconfirmed.');
+        }
+      }
       if (operation.retainedApplication) {
         failureReceipt = { step, local: false, archived: false };
         try {

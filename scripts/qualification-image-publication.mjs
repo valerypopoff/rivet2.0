@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { CI_RETAINED_CONTRACT } from '../deploy/studio-server/scripts/lib/ci-retained-validation.mjs';
+import { CI_TOOLING_VALIDATION_CONTRACT } from '../deploy/studio-server/scripts/lib/ci-actor-recovery-validation.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const inputRoot = '/srv/rivet-private/image-publication';
@@ -37,7 +37,12 @@ export function publicationInputs(env) {
   assert.match(env.GITHUB_SHA ?? '', /^[a-f0-9]{40}$/);
   assert.match(env.GITHUB_REPOSITORY ?? '', /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
   for (const key of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT']) assert.match(env[key] ?? '', /^[1-9][0-9]*$/);
-  for (const key of ['ACTOR_ARCHIVE_SHA256', 'JANITOR_ARCHIVE_SHA256', 'MINIO_ARCHIVE_SHA256'])
+  for (const key of [
+    'ACTOR_ARCHIVE_SHA256',
+    'JANITOR_ARCHIVE_SHA256',
+    'MINIO_ARCHIVE_SHA256',
+    'JANITOR_RUNTIME_SHA256',
+  ])
     assert.match(env[key] ?? '', /^[a-f0-9]{64}$/);
   assert.match(env.ACTOR_IMAGE_ID ?? '', /^sha256:[a-f0-9]{64}$/);
   assert.match(env.JANITOR_IMAGE_ID ?? '', /^sha256:[a-f0-9]{64}$/);
@@ -178,7 +183,7 @@ export async function publishQualificationImages(env = process.env, { directory 
   };
   const receipt = {
     protocol: 1,
-    validationContract: CI_RETAINED_CONTRACT,
+    validationContract: CI_TOOLING_VALIDATION_CONTRACT,
     sourceSha: input.sourceSha,
     publishedAt: new Date().toISOString(),
     runId: env.GITHUB_RUN_ID,
@@ -191,6 +196,7 @@ export async function publishQualificationImages(env = process.env, { directory 
       database: assessment.database,
     },
     janitor: {
+      runtimeSha256: env.JANITOR_RUNTIME_SHA256,
       image: await publish(input.janitorImageId, 'qualification-janitor'),
       imageId: input.janitorImageId,
       archiveSha256: input.janitorArchiveSha256,

@@ -366,6 +366,7 @@ async function prepareHostedReleaseWork(
       settings,
       output,
       janitorImage: publication.janitor.image,
+      evidenceBucket: configuration.evidenceBucket,
       googleServiceAccount: configuration.janitorServiceAccount,
     });
     // Initial SA/RBAC/health installation is administrator-owned. CI can update

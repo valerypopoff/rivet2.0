@@ -1,3 +1,4 @@
+import { requestManagedGateJson } from './lib/managed-gate-http.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { rootStructuralMutation } from './lib/structural-fixture-admission.mjs';
 import assert from 'node:assert/strict';
@@ -380,41 +381,7 @@ function getReleaseGateWorkflowValue(result) {
   return value;
 }
 
-async function requestJson(baseUrl, route, options = {}) {
-  const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
-  const response = await fetch(`${baseUrl}${route}`, {
-    ...options,
-    signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
-    headers: {
-      accept: 'application/json',
-      ...(options.body == null ? {} : { 'content-type': 'application/json' }),
-      ...(options.headers ?? {}),
-    },
-  });
-  const text = await response.text();
-  let body = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = text;
-  }
-  if (!response.ok) {
-    const error = new Error(
-      `${options.method ?? 'GET'} ${route} returned ${response.status}: ${typeof body === 'string' ? body.slice(0, 300) : JSON.stringify(body)}`,
-    );
-    error.status = response.status;
-    const server = response.headers.get('server') ?? '';
-    const contentType = response.headers.get('content-type') ?? '';
-    error.httpEvidence = {
-      server: /nginx/i.test(server) ? 'nginx' : /google|gfe/i.test(server) ? 'google' : 'other',
-      format: /html/i.test(contentType) ? 'html' : /json/i.test(contentType) ? 'json' : 'other',
-      bodyBytes: Buffer.byteLength(text),
-      bodySha256: createHash('sha256').update(text).digest('hex'),
-    };
-    throw error;
-  }
-  return body;
-}
+const requestJson = requestManagedGateJson;
 
 async function readPublicationPreconditions(baseUrl, relativePath, headers) {
   const snapshot = await requestJson(

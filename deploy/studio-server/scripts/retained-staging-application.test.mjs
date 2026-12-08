@@ -199,7 +199,7 @@ for (const changed of ['missing access', 'namespace', 'application', 'nonce'])
     const next = f.make('rivet-q-124-1', candidate);
     await assert.rejects(
       next.arm({ ...actor, namespace: next.settings.runnerNamespace }),
-      /not confirmed|differs from installed production/,
+      /not confirmed|differs from installed production|terminal handoff is incomplete/,
     );
     assert.equal((await f.state.application.read()).record.phase, 'idle');
   });

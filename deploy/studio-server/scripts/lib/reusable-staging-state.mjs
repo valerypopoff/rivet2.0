@@ -11,6 +11,13 @@ import { retainedApplicationSettings, RetainedStagingApplication } from './retai
 import { assertStagingTarget } from './staging-target-identity.mjs';
 import { sharedStaging, namespaceAccessBindings } from './shared-staging-access.mjs';
 import { verifyStagingIsolation } from './staging-isolation-policy.mjs';
+import { stagingWriterNode, proveStagingWriterExit, stagingWriterPath } from './staging-actor-observation.mjs';
+import {
+  stagingRecoveryAdmission,
+  stagingRecoveryDeadline,
+  stagingWriterStopped,
+  STAGING_RECOVERY_CONTRACT,
+} from './staging-recovery-contract.mjs';
 
 export const stagingOwner = 'rivet.dev/qualification-operation';
 export const stagingRegistry = 'rivet.dev/qualification-registry';
@@ -27,6 +34,19 @@ export function reusableStagingSettings(value) {
 
 /** Pure shape validation before credential reads; this does not authorize a target. */
 export function stagingSettingsShape(value) {
+  if (value.actorPlacement !== undefined) {
+    assert.deepEqual(Object.keys(value.actorPlacement).sort(), ['key', 'value']);
+    assert.equal(value.actorPlacement.key, 'rivet.dev/qualification-control');
+    dns(value.actorPlacement.value);
+  }
+  if (value.recoveryContract !== undefined) {
+    assert.ok(
+      value.retainedApplication && !value.sizingRequests && !value.developerOverlapProfile,
+      'Unsupported independent recovery scope',
+    );
+    assert.equal(value.recoveryContract, STAGING_RECOVERY_CONTRACT, 'Unsupported staging recovery installation');
+    assert.match(value.evidenceBucket, /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/);
+  }
   if (value.executionProfile) {
     value = { ...value, executionProfile: executionProfile(value.executionProfile, { staging: true }) };
     assert.ok(
@@ -208,6 +228,13 @@ export class ReusableStagingState {
     return next;
   }
   async arm(actor) {
+    const recovery = stagingRecoveryAdmission(this.operation);
+    assert.equal(
+      recovery?.contract,
+      this.settings.recoveryContract,
+      'Operation and installed recovery capabilities differ',
+    );
+    if (recovery) assert.equal(recovery.evidenceBucket, this.settings.evidenceBucket);
     await this.cluster();
     assert.equal(actor.namespace, this.settings.runnerNamespace);
     const pod = await this.api.json('GET', `${namespacePath(actor.namespace)}/pods/${dns(actor.name)}`);
@@ -245,6 +272,13 @@ export class ReusableStagingState {
           namespace: `rivet-staging-${this.operation.operationId}`,
           release: 'rivet-qualification',
           actorNode: { name: node.metadata.name, uid: node.metadata.uid },
+          ...(pod.metadata.ownerReferences?.some((ref) => ref.controller && ref.kind === 'Job')
+            ? {
+                actorJob: pod.metadata.ownerReferences
+                  .filter((ref) => ref.controller && ref.kind === 'Job')
+                  .map(({ name, uid }) => ({ name, uid }))[0],
+              }
+            : {}),
           creationNonce: randomUUID(),
           namespaceUid: null,
           closed: false,
@@ -377,7 +411,56 @@ export class ReusableStagingState {
     await this.namespace();
     if (this.application) await this.application.owned();
   }
-  async claimCleanup(owner, { expired = false } = {}) {
+  async assertCleanupOwner(owner) {
+    const { record } = await this.read();
+    assert.ok(record.closed && record.cleanupOwner?.uid === owner.uid, 'Cleanup owner changed');
+    assert.deepEqual(record.cleanupOwner, owner, 'Cleanup owner identity changed');
+    const pod = await this.api.json('GET', stagingWriterPath(owner));
+    assert.equal(pod?.metadata.uid, owner.uid, 'Cleanup owner Pod changed');
+    assert.ok(!pod.metadata.deletionTimestamp, 'Cleanup owner is terminating');
+    if (this.operation.recovery) {
+      assert.ok(
+        this.cleanupIncarnation && this.cleanupIncarnation === record.cleanupOwnerIncarnation,
+        'Cleanup process incarnation changed',
+      );
+      assert.ok(
+        pod.status?.containerStatuses?.some((c) => c.state?.running && c.containerID === this.cleanupIncarnation),
+        'Cleanup container is no longer running',
+      );
+    }
+    if (record.recovery)
+      assert.ok(
+        Date.now() < stagingRecoveryDeadline(this.operation, record.recovery),
+        'Original recovery deadline expired',
+      );
+    else {
+      const admission = stagingRecoveryAdmission(this.operation);
+      if (admission) assert.ok(Date.now() < Date.parse(admission.cleanupDeadline), 'Original cleanup deadline expired');
+    }
+    return record;
+  }
+  fenceCleanup(owner) {
+    if (this.cleanupFence) {
+      assert.deepEqual(this.cleanupFence, owner);
+      return;
+    }
+    const raw = this.api;
+    this.cleanupFence = structuredClone(owner);
+    const wrap = (client) => ({
+      ...client,
+      ...(client.withTimeout ? { withTimeout: (...args) => wrap(client.withTimeout(...args)) } : {}),
+      json: async (method, ...args) => {
+        if (!['GET', 'HEAD'].includes(method)) await this.assertCleanupOwner(owner);
+        return client.json(method, ...args);
+      },
+      exec: async (...args) => {
+        await this.assertCleanupOwner(owner);
+        return client.exec(...args);
+      },
+    });
+    this.api = wrap(raw);
+  }
+  async claimCleanup(owner, { expired = false, recovering = false } = {}) {
     assert.ok([this.settings.runnerNamespace, this.settings.controlNamespace].includes(owner.namespace));
     const pod = await this.api.json('GET', `${namespacePath(owner.namespace)}/pods/${dns(owner.name)}`);
     assert.equal(pod?.metadata.uid, owner.uid);
@@ -385,14 +468,66 @@ export class ReusableStagingState {
     const { record } = await this.read();
     if (expired) assert.ok(Date.now() >= Date.parse(this.operation.expiresAt));
     const previous = record.cleanupOwner;
+    if (this.operation.recovery && owner.uid !== record.actor.uid)
+      assert.ok(stagingWriterStopped(record), 'Independent cleanup requires the original actor exit proof');
+    let exit;
     if (previous && previous.uid !== owner.uid) {
-      const current = await this.api.json('GET', `${namespacePath(previous.namespace)}/pods/${previous.name}`);
-      assert.ok(!current || current.metadata.uid !== previous.uid, 'A live or paused cleanup owner blocks takeover');
+      let cached = record.cleanupOwnerExit?.writer?.uid === previous.uid ? record.cleanupOwnerExit : undefined;
+      if (
+        !cached &&
+        previous.uid === record.actor.uid &&
+        stagingWriterStopped(record) &&
+        record.writerStopped.protocol === 1
+      )
+        cached = {
+          protocol: 1,
+          kind: record.writerStopped.kind,
+          writer: record.actor,
+          node: record.actorNode,
+          observedAt: record.writerStopped.observedAt,
+        };
+      exit = await proveStagingWriterExit(this.api, previous, record.cleanupOwnerNode, cached);
     }
+    const ownerNode = await stagingWriterNode(this.api, owner);
+    const admission = stagingRecoveryAdmission(this.operation);
+    const incarnation = admission
+      ? pod.status?.containerStatuses?.find((c) => c.state?.running && c.containerID)
+      : undefined;
+    if (admission) assert.ok(incarnation, 'Cleanup container incarnation is unconfirmed');
+    if (admission && previous?.uid === owner.uid && record.cleanupOwnerIncarnation !== incarnation.containerID) {
+      assert.deepEqual(ownerNode, record.cleanupOwnerNode, 'Cleanup Pod node changed');
+      assert.equal(
+        incarnation.lastState?.terminated?.containerID,
+        record.cleanupOwnerIncarnation,
+        'Previous cleanup container exit is unconfirmed',
+      );
+      assert.ok(Number.isFinite(Date.parse(incarnation.lastState.terminated.finishedAt)));
+    }
+    if (record.recovery)
+      assert.ok(
+        Date.now() < stagingRecoveryDeadline(this.operation, record.recovery),
+        'Original recovery deadline expired',
+      );
+    if (admission) assert.ok(Date.now() < Date.parse(admission.cleanupDeadline), 'Original cleanup deadline expired');
     await this.change((r) => {
       assert.equal(r.cleanupOwner?.uid ?? null, previous?.uid ?? null);
       r.closed = true;
       r.cleanupOwner = owner;
+      r.cleanupOwnerNode = ownerNode;
+      if (incarnation) r.cleanupOwnerIncarnation = incarnation.containerID;
+      if (exit) r.cleanupOwnerExit = exit;
+      else if (previous?.uid !== owner.uid) delete r.cleanupOwnerExit;
+      if (recovering && admission && !r.recovery) {
+        const now = Date.now();
+        r.recovery = {
+          contract: admission.contract,
+          startedAt: new Date(now).toISOString(),
+          deadline: new Date(
+            Math.min(now + admission.maxRecoveryMs, Date.parse(admission.cleanupDeadline)),
+          ).toISOString(),
+        };
+      }
     });
+    if (incarnation) this.cleanupIncarnation = incarnation.containerID;
   }
 }

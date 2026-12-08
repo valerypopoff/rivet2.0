@@ -6,7 +6,7 @@ import os from 'node:os';
 import { parse } from 'yaml';
 import {
   ciRetainedBinding,
-  assertCiRetainedValidation,
+  assertCiRetainedComponent,
   assertCiRetainedScenario,
 } from '../../deploy/studio-server/scripts/lib/ci-retained-validation.mjs';
 import { CI_KIND_VERSION } from '../../deploy/studio-server/scripts/lib/ci-kubernetes-toolchain.mjs';
@@ -103,7 +103,7 @@ if (mode === 'settle') {
     assert.equal(cluster.retainedLifecycle.clusterUid, draft.scenario.clusterUid);
     await write(path.join(output, 'pilot-validation.json'), { ...draft, cleanup: cluster, releaseEligible: false });
   } else {
-    const receipt = assertCiRetainedValidation({ ...draft, cleanup: cluster }, publication, candidate);
+    const receipt = assertCiRetainedComponent({ ...draft, cleanup: cluster }, publication, candidate);
     await write(path.join(output, 'validation.json'), receipt);
   }
 } else {

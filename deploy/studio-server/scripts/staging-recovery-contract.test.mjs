@@ -1,0 +1,615 @@
+import assert from 'node:assert/strict';
+// test-style: fixture-read: Reads only this test's owned recovery/checkpoint temporary files.
+import test from 'node:test';
+import { fixture, actor, owner } from './test-fixtures/reusable-staging.mjs';
+import { waitForStagingCleanup } from './reusable-staging-janitor.mjs';
+import { registerProviderWorker } from './qualification/provider-entry.mjs';
+import { privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
+import { runManagedGateCommand, waitForManagedGateCommands } from './lib/managed-gate-command.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { retained } from './test-fixtures/retained-staging.mjs';
+import { ReusableStagingState } from './lib/reusable-staging-state.mjs';
+import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { recoverStagingOperation } from './lib/staging-independent-recovery.mjs';
+import {
+  stagingCleanupStatus,
+  stagingReceiptHash,
+  STAGING_RECOVERY_CONTRACT,
+} from './lib/staging-recovery-contract.mjs';
+import { sealStagingRecoveryCheckpoint, restoreStagingRecoveryCheckpoint } from './lib/staging-recovery-checkpoint.mjs';
+import { finalizeStagingGlobalAdmission } from './lib/staging-global-finalization.mjs';
+import { classifyStagingActor, stagingActorLost } from './lib/staging-actor-observation.mjs';
+import { ciValidationFixture, focusedBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
+import { joinQualificationTooling } from '../../../scripts/ci/finalize-qualification-tooling.mjs';
+import { CI_TOOLING_VALIDATION_CONTRACT, CI_ACTOR_RECOVERY_CONTRACT } from './lib/ci-actor-recovery-validation.mjs';
+import { retireStagingActor } from './lib/reusable-staging-cleanup.mjs';
+import { recoveryCloudFixture } from './fixtures/actor-recovery-cloud.mjs';
+import { getStudioServerReleaseManifestDigest } from './lib/studio-server-release-manifest.mjs';
+import { submittedHaReleaseValues } from './lib/ha-release-values.mjs';
+import { inspectStagingRecovery } from './inspect-retained-staging-quarantine.mjs';
+import { stagingActorJob } from './lib/reusable-staging-coordinator.mjs';
+import { stagingSettingsShape } from './lib/reusable-staging-state.mjs';
+
+test('optional staging control placement renders only the actor and preserves its bounded policy', async (t) => {
+  const f = await recoveryFixture(t);
+  const settings = { ...f.state.settings, actorImage: 'ghcr.io/fixture/actor@sha256:' + 'a'.repeat(64) };
+  const before = stagingActorJob(f.state.operation, settings);
+  const profile = stagingSettingsShape({
+    ...settings,
+    actorPlacement: { key: 'rivet.dev/qualification-control', value: 'staging-controller' },
+  });
+  const proposed = stagingActorJob(f.state.operation, profile);
+  assert.deepEqual(proposed.spec.template.spec.nodeSelector, {
+    'rivet.dev/qualification-control': 'staging-controller',
+  });
+  assert.equal(before.spec.template.spec.nodeSelector, undefined);
+  assert.equal(proposed.spec.backoffLimit, 0);
+  assert.equal(proposed.spec.podReplacementPolicy, 'Failed');
+  assert.equal(proposed.spec.template.spec.terminationGracePeriodSeconds, 120);
+  assert.deepEqual(
+    proposed.spec.template.spec.containers[0].resources,
+    before.spec.template.spec.containers[0].resources,
+  );
+  assert.throws(() =>
+    stagingSettingsShape({ ...settings, actorPlacement: { key: 'kubernetes.io/arch', value: 'amd64' } }),
+  );
+});
+
+test('original recovery can be observed before prepare and terminal without acquiring mutation authority', async (t) => {
+  const f = await recoveryFixture(t);
+  const report = await inspectStagingRecovery({
+    settings: f.state.settings,
+    operation: f.state.operation,
+    terminal: { phase: 'prepare', startedAt: f.state.operation.startedAt },
+    get: async (resource) =>
+      resource.includes('/events?') ? { items: [], metadata: {} } : f.api.json('GET', resource),
+    lockMetadata: async () => ({ generation: '123' }),
+  });
+  assert.equal(report.actorObservation.state, 'absent');
+  assert.equal(report.completion.handoffComplete, false);
+  assert.equal(report.admission.state, 'present');
+  assert.equal(report.recoveryAuthorized, false);
+  assert.equal(report.nextReleaseEligible, false);
+  assert.equal((await f.state.read()).record.recovery, undefined);
+});
+
+test('checkpoint restore rejects foreign bindings and missing or changed original bytes', async (t) => {
+  const f = await recoveryFixture(t),
+    { object, record } = await f.state.read();
+  const bytes = Buffer.from('{"original":"baseline"}'),
+    sha256 = createHash('sha256').update(bytes).digest('hex');
+  const descriptor = {
+    protocol: 1,
+    operationId: f.state.operation.operationId,
+    inputHash: f.state.operation.inputHash,
+    registryUid: object.metadata.uid,
+    namespaceUid: record.namespaceUid,
+    actorUid: record.actor.uid,
+    file: 'staging-data-baseline.json',
+    bytes: bytes.length,
+    sha256,
+    generation: '123',
+  };
+  const evidence = {
+    read: async (_file, options) => {
+      assert.equal(options.sha256, sha256);
+      assert.equal(options.generation, '123');
+      return { bytes };
+    },
+  };
+  for (const key of ['registryUid', 'namespaceUid', 'actorUid', 'sha256', 'generation']) {
+    await f.state.change((r) => {
+      r.dataProvenance = { baseline: { sha256 } };
+      r.recoveryCheckpoints = { [descriptor.file]: { ...descriptor, [key]: 'foreign' } };
+    });
+    await assert.rejects(restoreStagingRecoveryCheckpoint(f.state, evidence, f.directoryRoot));
+  }
+  await f.state.change((r) => {
+    r.recoveryCheckpoints = { [descriptor.file]: descriptor };
+  });
+  await assert.rejects(
+    restoreStagingRecoveryCheckpoint(
+      f.state,
+      {
+        read: async () => {
+          throw Error('missing original');
+        },
+      },
+      f.directoryRoot,
+    ),
+    /missing original/,
+  );
+  await restoreStagingRecoveryCheckpoint(f.state, evidence, f.directoryRoot);
+  assert.deepEqual(await fs.readFile(path.join(f.directoryRoot, descriptor.file)), bytes);
+});
+
+test('Helm intent binds overlay values and explicit overrides as actually submitted', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-intent-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const overlay = path.join(directory, 'overlay.yaml');
+  await fs.writeFile(
+    overlay,
+    'api:\n  replicas: 2\n  resources:\n    requests:\n      cpu: 200m\n    limits:\n      memory: 1Gi\nlist: [old]\n',
+  );
+  assert.deepEqual(
+    await submittedHaReleaseValues({ api: { resources: { requests: { cpu: '500m' } } }, list: ['new'] }, overlay),
+    { api: { replicas: 2, resources: { requests: { cpu: '500m' }, limits: { memory: '1Gi' } } }, list: ['new'] },
+  );
+});
+
+test('real cloud adapter reconciles an actual lost conditional DELETE response', async () => {
+  const ownerBytes = Buffer.from('original-owner'),
+    cloud = await recoveryCloudFixture(ownerBytes, { lostReply: true });
+  try {
+    await cloud.evidence.assertOwner('123', ownerBytes);
+    await assert.rejects(cloud.evidence.release('123'));
+    assert.equal(await cloud.evidence.lockMetadata(), null);
+    assert.equal(cloud.deletes(), 1);
+  } finally {
+    await cloud.close();
+  }
+});
+
+test('an expired recovery cannot claim a fresh mutation window', async (t) => {
+  const f = await recoveryFixture(t);
+  await f.state.change((r) => {
+    r.recovery = {
+      contract: STAGING_RECOVERY_CONTRACT,
+      startedAt: new Date(Date.now() - 5000).toISOString(),
+      deadline: new Date(Date.now() - 1).toISOString(),
+    };
+  });
+  const before = structuredClone((await f.state.read()).record);
+  await assert.rejects(recoverStagingOperation(f.state, owner, { directoryRoot: f.directoryRoot }), /deadline expired/);
+  assert.deepEqual((await f.state.read()).record, before);
+});
+
+test('cleanup admission and bounded API views retain the same physical owner fence', async (t) => {
+  const f = await recoveryFixture(t);
+  await assert.rejects(f.state.claimCleanup(owner, { recovering: true }), /original actor exit proof/);
+  await retireStagingActor(f.state, async (_label, check) => assert.ok(await check()));
+  await f.state.claimCleanup(owner, { recovering: true });
+  f.state.fenceCleanup(owner);
+  const scoped = f.state.api.withTimeout(1000);
+  const pod = f.objects.get(`/api/v1/namespaces/${owner.namespace}/pods/${owner.name}`);
+  pod.status.containerStatuses[0] = { name: 'janitor', containerID: 'container://replacement', state: { running: {} } };
+  await assert.rejects(scoped.json('PUT', '/never-dispatched', {}), /container is no longer running/);
+});
+
+test('a second cleanup-owner retirement never adopts the first owner exit proof', async (t) => {
+  const f = await recoveryFixture(t);
+  await retireStagingActor(f.state, async (_label, check) => assert.ok(await check()));
+  await f.state.claimCleanup(owner, { recovering: true });
+  let previous = owner;
+  for (const index of [2, 3]) {
+    f.objects.delete(`/api/v1/namespaces/${previous.namespace}/pods/${previous.name}`);
+    const next = { namespace: owner.namespace, name: `cleanup-${index}`, uid: `cleanup-uid-${index}` };
+    f.store(`/api/v1/nodes/cleanup-node-${index}`, {
+      metadata: { name: `cleanup-node-${index}`, uid: `node-${index}` },
+      status: { conditions: [{ type: 'Ready', status: 'True' }] },
+    });
+    f.store(`/api/v1/namespaces/${next.namespace}/pods/${next.name}`, {
+      metadata: next,
+      spec: { nodeName: `cleanup-node-${index}` },
+      status: { containerStatuses: [{ name: 'janitor', containerID: `container://${index}`, state: { running: {} } }] },
+    });
+    const state = new ReusableStagingState(f.api, f.state.settings, f.state.operation);
+    await state.claimCleanup(next, { recovering: true });
+    assert.equal((await state.read()).record.cleanupOwner.uid, next.uid);
+    assert.equal((await state.read()).record.cleanupOwnerExit.writer.uid, previous.uid);
+    previous = next;
+  }
+});
+
+test('unknown original fixture work preserves data and cannot become a successful idle recovery', async (t) => {
+  const f = await recoveryFixture(t);
+  await f.state.change((r) => {
+    r.fixtureFolder = { relativePath: r.operation.operationId, namespaceId: 'original-folder' };
+  });
+  let context = 0;
+  await assert.rejects(
+    recoverStagingOperation(f.state, owner, {
+      directoryRoot: f.directoryRoot,
+      createContext: async () => {
+        context++;
+      },
+    }),
+    /fixture command outcome remains unknown/,
+  );
+  const record = (await f.state.read()).record;
+  assert.equal(record.recovery.hold.boundary, 'application-settlement');
+  assert.equal(record.acceptedWorkSettled, undefined);
+  assert.equal(record.fixtureFolderDelete, undefined);
+  assert.equal(record.recoveryReceipt, undefined);
+  assert.equal(context, 0);
+});
+
+test('canonical tooling validation requires both independent proofs and exact cleanup/image/source bindings', () => {
+  const candidate = focusedBrowserFixture().input.manifest;
+  const publication = {
+    protocol: 1,
+    validationContract: CI_TOOLING_VALIDATION_CONTRACT,
+    sourceSha: 'a'.repeat(40),
+    runId: '123',
+    runAttempt: 1,
+    actor: { image: 'ghcr.io/valerypopoff/rivet2.0-studio-server/qualification@sha256:' + 'b'.repeat(64) },
+    janitor: {
+      image: 'ghcr.io/valerypopoff/rivet2.0-studio-server/qualification-janitor@sha256:' + 'c'.repeat(64),
+      runtimeSha256: 'd'.repeat(64),
+    },
+  };
+  const compact = ciValidationFixture(publication, candidate);
+  const cases = ['idle', 'held'].map((disposition, index) => ({
+    disposition,
+    operationId: `rivet-q-${index + 1}-1`,
+    registryUid: `registry-${index}`,
+    namespaceUid: `namespace-${index}`,
+    actorJobUid: `job-${index}`,
+    actorPodUid: `actor-${index}`,
+    actorNodeUid: 'worker-node',
+    cleanupOwnerUid: 'janitor',
+    driverBundleSha256: 'e'.repeat(64),
+    dispatches: 1,
+    qualificationOutcome: 'failed',
+    handoffComplete: disposition === 'idle',
+    holdBoundary: disposition === 'held' ? 'application-settlement' : undefined,
+    originalActorAbsent: true,
+    originalJobAbsent: true,
+    orphanedChildProved: true,
+    replayed: false,
+    recordingsPreserved: true,
+    preemptionReason: 'Preempted',
+    recoveryMs: 1000,
+    receiptSha256: 'f'.repeat(64),
+    originalAdmissionClosed: disposition === 'idle',
+  }));
+  const recovery = {
+    contract: CI_ACTOR_RECOVERY_CONTRACT,
+    outcome: 'passed',
+    sourceSha: publication.sourceSha,
+    publicationDigest: qualificationHash(publication),
+    applicationManifestDigest: getStudioServerReleaseManifestDigest(candidate),
+    elapsedMs: 300000,
+    actorImage: publication.actor.image,
+    janitorImage: publication.janitor.image,
+    janitorRuntimeSha256: publication.janitor.runtimeSha256,
+    driverBundleSha256: qualificationHash(cases.map((c) => c.driverBundleSha256)),
+    runId: '123',
+    runAttempt: 1,
+    cluster: 'rivet-actor-recovery-unit',
+    clusterUid: 'unit-cluster',
+    provider: 'kind-controller-boundary',
+    cases,
+    cleanup: { state: 'removed', ids: ['1'.repeat(64), '2'.repeat(64)], elapsedMs: 1000 },
+  };
+  assert.equal(joinQualificationTooling(compact, recovery, publication, candidate).outcome, 'passed');
+  for (const change of [
+    (r) => {
+      r.outcome = 'skipped';
+    },
+    (r) => {
+      r.sourceSha = '9'.repeat(40);
+    },
+    (r) => {
+      r.applicationManifestDigest = 'sha256:' + '9'.repeat(64);
+    },
+    (r) => {
+      r.elapsedMs = 600001;
+    },
+    (r) => {
+      r.cleanup.elapsedMs = 120001;
+    },
+    (r) => {
+      r.actorImage += 'foreign';
+    },
+    (r) => {
+      r.janitorRuntimeSha256 = '9'.repeat(64);
+    },
+    (r) => {
+      r.cleanup.state = 'owned';
+    },
+    (r) => {
+      r.cleanup.ids.pop();
+    },
+    (r) => {
+      r.cases[0].replayed = true;
+    },
+    (r) => {
+      r.cases[0].dispatches++;
+    },
+    (r) => {
+      r.cases[0].handoffComplete = false;
+    },
+    (r) => {
+      r.cases[1].holdBoundary = 'unknown';
+    },
+  ]) {
+    const changed = structuredClone(recovery);
+    change(changed);
+    assert.throws(() => joinQualificationTooling(compact, changed, publication, candidate));
+  }
+  assert.throws(() => joinQualificationTooling(compact, undefined, publication, candidate));
+  assert.throws(
+    () =>
+      joinQualificationTooling(
+        compact,
+        recovery,
+        { ...publication, validationContract: 'retained-lifecycle-v2' },
+        candidate,
+      ),
+    /downgrade/,
+  );
+});
+
+async function recoveryFixture(t) {
+  const f = await retained(t);
+  const configuration = {
+    ...f.state.settings,
+    recoveryContract: STAGING_RECOVERY_CONTRACT,
+    evidenceBucket: 'local-recovery-fixture',
+  };
+  const { inputHash: _hash, ...input } = f.state.operation;
+  input.recovery = {
+    contract: STAGING_RECOVERY_CONTRACT,
+    maxRecoveryMs: 600000,
+    evidenceBucket: configuration.evidenceBucket,
+    lockGeneration: '123',
+    cleanupDeadline: new Date(Date.parse(input.expiresAt) + 3600000).toISOString(),
+  };
+  const state = new ReusableStagingState(f.api, configuration, { ...input, inputHash: qualificationHash(input) });
+  const health = f.objects.get(
+    `/api/v1/namespaces/${configuration.controlNamespace}/configmaps/rivet-qualification-janitor-health`,
+  );
+  health.data.health = JSON.stringify({
+    ...JSON.parse(health.data.health),
+    recoveryContract: STAGING_RECOVERY_CONTRACT,
+  });
+  f.objects.get(`/api/v1/namespaces/${owner.namespace}/pods/${owner.name}`).status.containerStatuses = [
+    { name: 'janitor', containerID: 'container://janitor-original', state: { running: {} } },
+  ];
+  await state.arm(actor);
+  await state.namespace({ create: true });
+  await state.change((r) => {
+    r.workers.push({ id: 'original-prepare', phase: 'prepare', closed: false });
+  });
+  f.objects.delete(`/api/v1/namespaces/${actor.namespace}/pods/${actor.name}`);
+  const directoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-recovery-test-'));
+  t.after(() => fs.rm(directoryRoot, { recursive: true, force: true }));
+  return { ...f, state, directoryRoot };
+}
+
+test('actor readiness and unrelated preemption do not establish actor loss', () => {
+  const pod = { metadata: { uid: actor.uid }, status: { phase: 'Running', conditions: [] } };
+  assert.equal(
+    stagingActorLost(classifyStagingActor(pod, actor, [{ involvedObject: { uid: 'foreign' }, reason: 'Preempted' }])),
+    false,
+  );
+  pod.status.phase = 'Failed';
+  assert.equal(
+    classifyStagingActor(pod, actor, [{ involvedObject: { uid: actor.uid }, reason: 'Preempted' }]).state,
+    'preempted',
+  );
+  assert.equal(classifyStagingActor({ ...pod, metadata: { uid: 'replacement' } }, actor).state, 'replaced');
+});
+
+for (const healthy of [false, true])
+  test(`independent recovery preserves failed qualification and reaches ${healthy ? 'original predecessor idle' : 'partial-install quarantine'}`, async (t) => {
+    const f = await recoveryFixture(t);
+    let calls = 0;
+    const options = {
+      directoryRoot: f.directoryRoot,
+      createContext: async () => {
+        calls++;
+        if (!healthy) throw Error('Original Helm revision remains pending');
+        return {
+          cleanupManifest: {},
+          providerValues: { release: { production: { manifestDigest: f.state.operation.predecessorManifestDigest } } },
+          reconcileInstallation: async () => {},
+          retainedSecrets: async () => {},
+          loadWorkflowKey: async () => {},
+          verifyProtectedProxyAvailability: async () => {},
+          verifyRetainedInstallation: async () => {},
+          readyPublic: async () => {},
+          releaseStoreProtection: async () => {},
+          close: async () => {},
+        };
+      },
+    };
+    const outcome = await recoverStagingOperation(f.state, owner, options);
+    assert.equal(outcome.handoffComplete, true);
+    assert.equal(outcome.idle, healthy);
+    assert.equal(outcome.disposition, healthy ? 'idle' : 'quarantined');
+    const record = (await f.state.read()).record;
+    assert.equal(record.recoveryReceipt.qualificationOutcome, 'failed');
+    assert.equal(record.workers[0].failed, true);
+    assert.equal(record.workers[0].outcome, 'unknown-no-replay');
+    assert.equal(record.workers[0].retirementHash, stagingReceiptHash(record.writerStopped));
+    assert.equal(record.retainedCleanup.manifestDigest, f.state.operation.predecessorManifestDigest);
+    assert.equal((await recoverStagingOperation(f.state, owner, options)).handoffComplete, true);
+    assert.equal(calls, 1, 'A completed recovery must not repeat cleanup');
+    const physicalOnly = structuredClone(record);
+    delete physicalOnly.recoveryReceipt;
+    assert.equal(stagingCleanupStatus(physicalOnly).handoffComplete, false);
+    const forged = structuredClone(record);
+    forged.writerStopped = true;
+    assert.equal(stagingCleanupStatus(forged).handoffComplete, false);
+  });
+
+test('unknown actor node produces a durable hold without renewing the recovery window', async (t) => {
+  const f = await recoveryFixture(t);
+  f.objects.get('/api/v1/nodes/staging-node').status.conditions[0].status = 'Unknown';
+  await assert.rejects(recoverStagingOperation(f.state, owner, { directoryRoot: f.directoryRoot }), /node state/);
+  const before = (await f.state.read()).record;
+  assert.ok(before.recovery.hold);
+  assert.equal(before.writerStopped, undefined);
+  assert.equal(
+    (await recoverStagingOperation(f.state, owner, { directoryRoot: f.directoryRoot })).hold.reason,
+    'independent-recovery-unconfirmed',
+  );
+  assert.equal((await f.state.read()).record.recovery.deadline, before.recovery.deadline);
+});
+
+test('global finalization reconciles a lost DELETE reply and never deletes a successor generation', async (t) => {
+  const f = await recoveryFixture(t);
+  await recoverStagingOperation(f.state, owner, {
+    directoryRoot: f.directoryRoot,
+    createContext: async () => ({
+      cleanupManifest: {},
+      providerValues: { release: { production: { manifestDigest: f.state.operation.predecessorManifestDigest } } },
+      reconcileInstallation: async () => {},
+      retainedSecrets: async () => {},
+      loadWorkflowKey: async () => {},
+      verifyProtectedProxyAvailability: async () => {},
+      verifyRetainedInstallation: async () => {},
+      readyPublic: async () => {},
+      releaseStoreProtection: async () => {},
+      close: async () => {},
+    }),
+  });
+  let deletes = 0;
+  const cloud = {
+    assertOwner: async (g) => assert.equal(g, '123'),
+    release: async () => {
+      deletes++;
+      throw Error('reply lost');
+    },
+    lockMetadata: async () => ({ generation: '999' }),
+  };
+  assert.equal(
+    (await finalizeStagingGlobalAdmission(f.state, cloud, Buffer.from('original'))).originalAdmissionClosed,
+    true,
+  );
+  await finalizeStagingGlobalAdmission(f.state, cloud, Buffer.from('original'));
+  assert.equal(deletes, 1);
+});
+
+test('checkpoint sealing requires original bytes before durable acknowledgement', async () => {
+  const operation = { operationId: 'rivet-q-1-1', inputHash: 'original' },
+    bytes = Buffer.from('{"original":true}');
+  const checkpoint = {
+    protocol: 1,
+    ...operation,
+    registryUid: 'registry',
+    namespaceUid: 'namespace',
+    actorUid: 'actor',
+    file: 'staging-data-baseline.json',
+    bytes: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+  let uploads = 0,
+    acknowledged = 0;
+  const options = {
+    operation,
+    registryUid: 'registry',
+    actorUid: 'actor',
+    read: async () => bytes,
+    publish: async () => {
+      uploads++;
+      return '123';
+    },
+    acknowledge: async (_c, g) => {
+      assert.equal(g, '123');
+      acknowledged++;
+    },
+  };
+  await assert.rejects(
+    sealStagingRecoveryCheckpoint(checkpoint, { ...options, read: async () => Buffer.from('wrong') }),
+  );
+  assert.equal(uploads, 0);
+  await sealStagingRecoveryCheckpoint(checkpoint, options);
+  assert.equal(uploads, 1);
+  assert.equal(acknowledged, 1);
+});
+
+test('native command timeout is enforced and its owned process is joined', async () => {
+  await assert.rejects(
+    runManagedGateCommand(process.execPath, ['-e', 'setTimeout(()=>process.stdout.write("late"),5000)'], {
+      timeoutMs: 50,
+      capture: true,
+      maxOutputBytes: 1024,
+    }),
+    /timeout|deadline/i,
+  );
+  await waitForManagedGateCommands();
+});
+
+test('janitor rejects readiness returned after its observation deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  await assert.rejects(
+    waitForStagingCleanup('late ready', async () => {
+      t.mock.timers.tick(180001);
+      return true;
+    }),
+    /Janitor blocked/,
+  );
+});
+
+test('janitor cancellation prevents even its first readiness request', async () => {
+  let calls = 0;
+  await assert.rejects(
+    waitForStagingCleanup(
+      'cancelled',
+      async () => {
+        calls++;
+        return true;
+      },
+      () => true,
+    ),
+    /Janitor blocked/,
+  );
+  assert.equal(calls, 0);
+});
+
+test('cleanup takeover requires the previous owner node exit proof', async (t) => {
+  const f = await fixture(t);
+  await f.state.arm(actor);
+  await f.state.claimCleanup(owner);
+  f.objects.delete(`/api/v1/namespaces/${owner.namespace}/pods/${owner.name}`);
+  f.objects.get('/api/v1/nodes/staging-node').status.conditions[0].status = 'Unknown';
+  const next = { ...owner, name: 'next-cleanup', uid: 'next-cleanup-uid' };
+  f.store(`/api/v1/namespaces/${next.namespace}/pods/${next.name}`, {
+    metadata: next,
+    spec: { nodeName: 'next-node' },
+  });
+  f.store('/api/v1/nodes/next-node', {
+    metadata: { name: 'next-node', uid: 'next-node-uid' },
+    status: { conditions: [{ type: 'Ready', status: 'True' }] },
+  });
+  await assert.rejects(f.state.claimCleanup(next), /node|exit proof/i);
+  assert.equal((await f.state.read()).record.cleanupOwner.uid, owner.uid);
+});
+
+test('unacknowledged phase parent disappearance does not close its possible descendants', async () => {
+  const prior = { id: '393:4817884', pid: 393, startTicks: '4817884', phase: 'prepare', closed: false };
+  const record = { actor, workers: [prior] };
+  const state = { read: async () => ({ record }), change: async (fn) => fn(record) };
+  await assert.rejects(
+    registerProviderWorker(state, actor, { id: '500:90000', phase: 'settle', closed: false }, async () => {
+      throw Object.assign(Error('parent gone'), { code: 'ENOENT' });
+    }),
+    /retire|command.tree|unacknowledged/i,
+  );
+  assert.equal(prior.closed, false);
+  assert.equal(record.workers.length, 1);
+});
+
+test('private cloud evidence awaits metadata credentials and preserves synchronous providers', async () => {
+  for (const asynchronous of [false, true]) {
+    let requests = 0;
+    const cloud = privateCloudEvidence({
+      bucket: 'local-recovery-fixture',
+      prefix: 'qualification',
+      token: asynchronous ? async () => 'synthetic-token' : () => 'synthetic-token',
+      fetchImpl: async (_url, options) => {
+        requests++;
+        assert.equal(options.headers.authorization, 'Bearer synthetic-token');
+        return { status: 204 };
+      },
+    });
+    await cloud.release('123');
+    assert.equal(requests, 1);
+  }
+});

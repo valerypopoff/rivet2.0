@@ -4,6 +4,7 @@ import path from 'node:path';
 import { inspectQualificationRelease } from './prepare-qualification-packet.mjs';
 import { createDeadline } from './qualification-capacity-wait.mjs';
 import { assertPreparedRelease } from './qualification-packet-binding.mjs';
+import { inspectStagingRecovery } from '../../deploy/studio-server/scripts/inspect-retained-staging-quarantine.mjs';
 
 const siteActions = [
   'github-credential',
@@ -25,6 +26,11 @@ export async function readQualificationSiteAction({
     path.isAbsolute(directory) && (await fs.realpath(directory)) === directory,
     'Expected the real operation directory',
   );
+  if (action === 'recovery-observation') {
+    const inputs = await site.read('staging-recovery-inputs', { directory, deadline });
+    deadline.check();
+    return inspectStagingRecovery(inputs);
+  }
   if (siteActions.includes(action)) return site.read(action, { directory, deadline });
   assert.ok(['prepare-context', 'proposed-preflight', 'full-preflight'].includes(action), 'Unknown installation read');
   const full = action !== 'prepare-context';

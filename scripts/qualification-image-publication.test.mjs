@@ -24,6 +24,7 @@ const env = {
   ACTOR_ARCHIVE_SHA256: 'c'.repeat(64),
   JANITOR_IMAGE_ID: `sha256:${'e'.repeat(64)}`,
   JANITOR_ARCHIVE_SHA256: 'f'.repeat(64),
+  JANITOR_RUNTIME_SHA256: '1'.repeat(64),
   MINIO_ARCHIVE_SHA256: 'd'.repeat(64),
 };
 

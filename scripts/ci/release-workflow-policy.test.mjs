@@ -11,6 +11,7 @@ import {
 } from './rollout-test-suites.mjs';
 import {
   assertFastReleasePolicy,
+  assertRecoveryProofJoin,
   assertSharedCallers,
   assertParallelMigrationVerification,
   assertPinnedProviderHelm,
@@ -25,6 +26,8 @@ const workflows = Object.fromEntries(
   Object.entries({
     images: 'studio-server-images.yml',
     reusable: 'studio-server-ha-scenario.yml',
+    recovery: 'studio-server-actor-recovery.yml',
+    finalizer: 'studio-server-finalize-tooling.yml',
     verify: 'studio-server-verify.yml',
     work: 'studio-server-verification-jobs.yml',
     publishAction: '../../deploy/studio-server/scripts/actions/publish-qualification-images/action.yml',
@@ -44,6 +47,35 @@ const step = (job, name) => {
 };
 const removeStep = (job, name) => job.steps.splice(job.steps.indexOf(step(job, name)), 1);
 const checkout = (job) => job.steps.find((s) => s.uses?.startsWith('actions/checkout@'));
+
+test('both publication routes require both cleaned proofs and one canonical finalizer', () => {
+  assertRecoveryProofJoin(fixture());
+  for (const change of [
+    (f) => {
+      f.images.jobs['qualification-validation'].needs.pop();
+    },
+    (f) => {
+      f.publisher.jobs['qualification-validation'].needs.pop();
+    },
+    (f) => {
+      f.images.jobs['qualification-validation'].if = 'always()';
+    },
+    (f) => {
+      f.recovery.jobs.recovery.steps.find((s) => s.name === 'Prove actor loss and independent recovery')[
+        'continue-on-error'
+      ] = true;
+    },
+    (f) => {
+      f.publisher.jobs.validate.steps.push({
+        with: { name: 'qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}' },
+      });
+    },
+  ]) {
+    const f = fixture();
+    change(f);
+    assert.throws(() => assertRecoveryProofJoin(f));
+  }
+});
 
 test('the isolated scheduling diagnostic requires source success, stops on cancellation, and preserves the legacy budget lane', () => {
   const measurement = readWorkflowConfiguration(
@@ -571,6 +603,8 @@ test('only guarded callers may invoke shared work, with one source check on each
     ['.github/workflows/studio-server-images.yml', workflows.images],
     ['.github/workflows/studio-server-verification-jobs.yml', workflows.work],
     [ha, workflows.reusable],
+    ['.github/workflows/studio-server-actor-recovery.yml', workflows.recovery],
+    ['.github/workflows/studio-server-finalize-tooling.yml', workflows.finalizer],
     ['.github/workflows/studio-server-verify.yml', workflows.verify],
     ['.github/workflows/studio-server-publish-qualification-images.yml', workflows.publisher],
   ]);

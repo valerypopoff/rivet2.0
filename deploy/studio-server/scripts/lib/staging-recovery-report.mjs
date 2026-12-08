@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { blockingObservationResults } from './qualification-phase-summary.mjs';
 import { providerFailureObservation, publicProviderFailure } from './provider-progress.mjs';
+import { stagingCleanupStatus } from './staging-recovery-contract.mjs';
 
 // Positive observations only. A PVC is not proof of the identity, contents
 // or absence of its backing cloud disk. Never return object specs or Secrets.
@@ -96,7 +97,11 @@ export async function saveStagingFailureReport({
 }
 
 // A diagnostic can describe incomplete evidence. It never grants authority to act.
-export function stagingRecoveryReport(operation, terminal, { record, resources, reportedFailure } = {}) {
+export function stagingRecoveryReport(
+  operation,
+  terminal,
+  { record, resources, reportedFailure, actorObservation } = {},
+) {
   const workerFailures = (record?.workers ?? []).flatMap((w) => {
     const f = providerFailureObservation(w);
     return f ? [{ ...f, phase: w.phase }] : [];
@@ -134,6 +139,18 @@ export function stagingRecoveryReport(operation, terminal, { record, resources, 
     ['idle', 'not-acquired'].includes(terminal.retainedDisposition);
   return {
     firstFailure,
+    ...(actorObservation ? { actorObservation } : {}),
+    ...(record?.operation?.recovery
+      ? {
+          recovery: {
+            ...stagingCleanupStatus(record),
+            deadline: record.recovery?.deadline ?? null,
+            originalAdmissionClosed: record.globalFinalization?.state === 'closed',
+            nextReleaseEligible: false,
+            hold: record.recovery?.hold ?? null,
+          },
+        }
+      : {}),
     ...(operation.requestContinuityProfile && operation.qualification?.tier === 'focused'
       ? { checks: blockingObservationResults(terminal, firstFailure, operation) }
       : {}),

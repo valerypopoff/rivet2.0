@@ -758,6 +758,19 @@ test('operation freezes exact inputs and cannot qualify another installation, bu
   }
 });
 
+test('independent recovery during cleanup cannot turn a lost actor into a qualified release', async () => {
+  const f = fixture(),
+    d = driver(f),
+    states = [];
+  const operation = { ...f.operation, recovery: { contract: 'actor-loss-recovery-v1' } };
+  const cleanup = d.api.cleanup;
+  d.api.cleanup = async (...args) => ({ ...(await cleanup(...args)), independentRecovery: true });
+  await assert.rejects(executeRuntimeQualification(operation, d.api, async (s) => states.push(s), { now: f.now }));
+  assert.equal(states.at(-1).outcome, 'failed');
+  assert.equal(states.at(-1).cleanupVerified, true);
+  assert.equal(states.at(-1).failedPhase, 'cleanup');
+});
+
 test('actual phase sequencing compiles existing publication evidence only after exact cleanup verification', async () => {
   const f = fixture(),
     d = driver(f),

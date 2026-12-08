@@ -6,6 +6,11 @@ import { createHash } from 'node:crypto';
 import { verifyActorSource } from '../../images/qualification/verify-source.mjs';
 import { assertKubectlVersionSkew } from '../lib/temporary-staging-actor.mjs';
 import { readProviderPhaseReceipt } from '../lib/provider-phase-receipt.mjs';
+import {
+  assertRecoveryCheckpoint,
+  recoveryCheckpointAckFile,
+  readRecoveryCheckpointFile,
+} from '../lib/staging-recovery-checkpoint.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const base = '/qualification/private';
@@ -64,6 +69,25 @@ export async function actorMain(mode) {
   }
   assert.match(packet.operationId, /^rivet-q-[1-9][0-9]*-[1-9][0-9]*$/);
   const directory = path.join(base, packet.operationId);
+  if (mode === 'checkpoint' || mode === 'checkpoint-ack') {
+    assert.ok(process.env.POD_UID && packet.actorUid === process.env.POD_UID, 'Checkpoint actor identity changed');
+    const checkpoint = assertRecoveryCheckpoint(packet.checkpoint, packet.operation);
+    assert.equal(checkpoint.actorUid, process.env.POD_UID);
+    assert.equal(checkpoint.operationId, packet.operationId);
+    const results = path.join(directory, 'results');
+    const bytes = await readRecoveryCheckpointFile(results, checkpoint);
+    if (mode === 'checkpoint') return { bytes: bytes.toString('base64') };
+    assert.match(packet.generation, /^[1-9][0-9]*$/);
+    const ack = Buffer.from(JSON.stringify({ checkpoint, generation: packet.generation }));
+    const filename = path.join(results, recoveryCheckpointAckFile(checkpoint));
+    try {
+      await fs.writeFile(filename, ack, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      assert.deepEqual(await fs.readFile(filename), ack);
+    }
+    return { acknowledged: true };
+  }
   if (mode === 'receipt') {
     assert.ok(process.env.POD_UID && packet.actorUid === process.env.POD_UID, 'Receipt actor identity changed');
     const bytes = await readProviderPhaseReceipt(

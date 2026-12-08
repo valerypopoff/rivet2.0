@@ -12,6 +12,7 @@ export async function observeStagingJanitor(read, settings, driverDigest, now = 
   if (
     health.clusterUid !== settings.clusterUid ||
     health.driverDigest !== driverDigest ||
+    (settings.recoveryContract && health.recoveryContract !== settings.recoveryContract) ||
     !fresh() ||
     typeof health.podUid !== 'string' ||
     !health.podUid ||

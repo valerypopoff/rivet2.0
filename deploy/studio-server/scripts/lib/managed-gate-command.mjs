@@ -29,7 +29,11 @@ export async function runManagedGateCommand(program, args, options = {}) {
     retainOnFailure = false,
     maxOutputBytes,
     onOutput,
+    timeoutMs,
   } = options;
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
+    throw new RangeError('Native command deadline is invalid.');
+  const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
   if (
     maxOutputBytes !== undefined &&
     (!capture || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 32 * 1024 * 1024)
@@ -39,8 +43,12 @@ export async function runManagedGateCommand(program, args, options = {}) {
     throw new TypeError('An output observer requires bounded capture.');
   const ownTree = settleTree || maxOutputBytes !== undefined;
   const phaseSignal = scope.getStore();
-  const signal =
-    phaseSignal && commandSignal ? AbortSignal.any([phaseSignal, commandSignal]) : phaseSignal ?? commandSignal;
+  const signals = [
+    phaseSignal,
+    commandSignal,
+    timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs),
+  ].filter(Boolean);
+  const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     // Release workers run on Linux. Give each client its own process group so
@@ -161,6 +169,8 @@ export async function runManagedGateCommand(program, args, options = {}) {
       closed(); // A kill request is not proof of closure.
       if (outputExceeded) return reject(childError);
       if (signal?.aborted) return reject(signal.reason);
+      if (deadline !== undefined && performance.now() >= deadline)
+        return reject(Error('Native command deadline exceeded before success acknowledgement.'));
       if (childError) return reject(childError);
       const exitCode = code ?? 1;
       if (exitCode === 0 || allowFailure) return resolve({ exitCode, stdout, stderr });

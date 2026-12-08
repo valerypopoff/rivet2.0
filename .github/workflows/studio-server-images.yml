@@ -1073,6 +1073,20 @@ jobs:
             artifacts/kubernetes-managed-provider-gate/published-capacity
           if-no-files-found: warn
           retention-days: 90
+  actor-recovery:
+    needs: [qualification-actor, release-manifest, scan-images]
+    if: ${{ github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/studio-server-actor-recovery.yml
+    with:
+      application_artifact: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+
+  qualification-validation:
+    needs: [actor-recovery, managed-kubernetes-ha-evidence]
+    if: ${{ github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/studio-server-finalize-tooling.yml
+    with:
+      application_artifact: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+
   promote-images:
     needs:
       - source-contracts
@@ -1086,6 +1100,7 @@ jobs:
       - managed-kubernetes-provider-gate
       - managed-kubernetes-capacity-gate
       - managed-kubernetes-evaluation-gate
+      - qualification-validation
     runs-on: ubuntu-latest
     timeout-minutes: 20
     if: >-
@@ -1098,6 +1113,7 @@ jobs:
       needs.fast-container-smoke.result == 'success' &&
       needs.managed-kubernetes-release-gate.result == 'success' &&
       needs.managed-kubernetes-ha-evidence.result == 'success' &&
+      (github.ref != 'refs/heads/main' || needs.qualification-validation.result == 'success') &&
       (needs.managed-kubernetes-provider-gate.result == 'success' || needs.managed-kubernetes-provider-gate.result == 'skipped') &&
       (needs.managed-kubernetes-capacity-gate.result == 'success' || needs.managed-kubernetes-capacity-gate.result == 'skipped') &&
       (needs.managed-kubernetes-evaluation-gate.result == 'success' || needs.managed-kubernetes-evaluation-gate.result == 'skipped') &&

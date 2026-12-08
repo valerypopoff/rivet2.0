@@ -16,6 +16,7 @@ import {
   waitForStagingActor,
 } from './lib/reusable-staging-coordinator.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { STAGING_RECOVERY_CONTRACT, stagingReceiptHash } from './lib/staging-recovery-contract.mjs';
 import { providerProgressStep, observeProviderProgress, markProviderFailure } from './lib/provider-progress.mjs';
 import {
   acknowledgeProviderPhase,
@@ -1149,13 +1150,14 @@ test('a lost cleanup status without a durable receipt remains unknown and cannot
   assert.equal(f.state.deleted, false);
 });
 
-test('a failed phase closes only after exact process absence; concurrent workers and denied reads remain fenced', async () => {
+test('unacknowledged phase departure blocks replacement; acknowledged command closure admits settlement', async () => {
   const actor = { uid: 'actor' },
     prior = { id: '123:456', pid: 123, startTicks: '456', phase: 'upgrade', closed: false },
     worker = { id: '124:457', pid: 124, startTicks: '457', phase: 'settle', closed: false };
   const stat = (ticks) => `123 (phase process) ${[...Array(19).fill('0'), ticks].join(' ')}`;
   for (const mode of ['absent', 'reused', 'alive', 'denied', 'raced']) {
     let record = { actor, workers: [structuredClone(prior)] };
+    if (mode === 'raced') record.workers[0].closed = true;
     const state = {
       read: async () => ({ record: structuredClone(record) }),
       change: async (fn) => {
@@ -1171,16 +1173,20 @@ test('a failed phase closes only after exact process absence; concurrent workers
       return stat(['reused', 'raced'].includes(mode) ? '999' : '456');
     };
     const running = registerProviderWorker(state, actor, worker, read);
-    if (['absent', 'reused'].includes(mode)) {
-      await running;
-      assert.equal(record.workers[0].closed, true);
-      assert.deepEqual(record.workers[1], worker);
-    } else {
-      await assert.rejects(running);
-      assert.equal(record.workers[0].closed, false);
-      assert.ok(!record.workers.some((w) => w.id === worker.id));
-    }
+    await assert.rejects(running);
+    assert.equal(record.workers[0].closed, mode === 'raced');
+    assert.ok(!record.workers.some((w) => w.id === worker.id));
   }
+  const record = { actor, workers: [{ ...prior, closed: true }] };
+  await registerProviderWorker(
+    { read: async () => ({ record }), change: async (fn) => fn(record) },
+    actor,
+    worker,
+    async () => {
+      throw Error('Acknowledged command closure needs no PID inference');
+    },
+  );
+  assert.deepEqual(record.workers, [{ ...prior, closed: true }, worker]);
 });
 
 test('source mismatch and actor replacement stop before another remote action', async (t) => {
@@ -1251,4 +1257,83 @@ test('actor loss closes a silent real exec promptly and never replays the phase 
   );
   assert.equal(loss.expectedPodUid, 'actor-pod');
   assert.equal(loss.outcome, 'unknown-no-replay');
+});
+
+test('coordinator observes independent terminal recovery without calling the lost actor again', async (t) => {
+  const { inputHash: _old, ...input } = operation;
+  input.recovery = {
+    contract: STAGING_RECOVERY_CONTRACT,
+    maxRecoveryMs: 600000,
+    evidenceBucket: 'fixture-evidence',
+    lockGeneration: '123',
+    cleanupDeadline: new Date(Date.parse(operation.expiresAt) + 3600000).toISOString(),
+  };
+  const op = { ...input, inputHash: qualificationHash(input) };
+  const f = await fixture(t, op),
+    actor = await f.prepare();
+  await actor.driver.armExpiry();
+  f.state.hangPhase = true;
+  await assert.rejects(actor.driver.prepare());
+  const record = f.state.registry,
+    before = f.state.commands.length;
+  Object.assign(record, {
+    closed: true,
+    phase: 'cleaned',
+    cleanupVerified: true,
+    acceptedWorkSettled: true,
+    inventory: [],
+    processes: [],
+    actorNode: { name: 'original-node', uid: 'original-node-uid' },
+    cleanupOwner: { namespace: settings.controlNamespace, name: 'janitor', uid: 'janitor-uid' },
+    actorJobStopIntent: { name: op.operationId, uid: 'job-uid' },
+    retainedCleanup: { phase: 'idle', operationId: op.operationId, healthy: true, dataCleaned: true },
+    recovery: {
+      contract: STAGING_RECOVERY_CONTRACT,
+      startedAt: new Date().toISOString(),
+      deadline: new Date(Date.now() + 60000).toISOString(),
+    },
+  });
+  record.writerStopped = {
+    protocol: 1,
+    kind: 'absent-on-ready-node',
+    observedAt: new Date().toISOString(),
+    actor: record.actor,
+    node: record.actorNode,
+  };
+  record.workers = [
+    {
+      id: 'original-prepare',
+      phase: 'prepare',
+      closed: true,
+      failed: true,
+      retired: true,
+      retirementHash: stagingReceiptHash(record.writerStopped),
+    },
+  ];
+  const result = {
+    protocol: 1,
+    ...Object.fromEntries(['operationId', 'inputHash', 'projectId', 'projectNumber'].map((key) => [key, op[key]])),
+    inventoryComplete: true,
+    inventoryHash: qualificationHash([]),
+    resources: [],
+    uncertainWrites: 0,
+    retainedApplication: record.retainedCleanup,
+  };
+  record.recoveryReceipt = {
+    contract: STAGING_RECOVERY_CONTRACT,
+    operationId: op.operationId,
+    inputHash: op.inputHash,
+    qualificationOutcome: 'failed',
+    owner: record.cleanupOwner,
+    result,
+    resultHash: stagingReceiptHash(result),
+    writerExitHash: stagingReceiptHash(record.writerStopped),
+  };
+  f.state.job = null;
+  assert.equal((await actor.driver.settle()).independentRecovery, true);
+  await actor.driver.cleanup();
+  assert.deepEqual((await actor.driver.verifyCleanup()).retainedApplication, record.retainedCleanup);
+  await actor.close({ cleanupVerified: true });
+  assert.equal(f.state.commands.length, before);
+  assert.equal(f.state.deletes, 0);
 });

@@ -550,6 +550,23 @@ test('run-mode recovery reads only unambiguous immutable coordinator receipts at
     },
   };
   assert.deepEqual((await readQuarantineEvidence(args)).operation, op);
+  const beforePrepare = objects.splice(2);
+  objects[1].bytes = Buffer.from(JSON.stringify({ phase: 'prepare', operationId }));
+  const observedHash = createHash('sha256').update(objects[1].bytes).digest('hex');
+  objects[1].name = prefix + '000-state.json/' + observedHash;
+  objects[1].size = String(objects[1].bytes.length);
+  downloaded.length = 0;
+  const early = await readQuarantineEvidence({
+    ...args,
+    purpose: 'recovery-observation',
+    token: async () => 'fixture',
+  });
+  assert.equal(early.observationOnly, true);
+  assert.equal(early.terminal.phase, 'prepare');
+  assert.equal(early.prepared, undefined);
+  assert.ok(downloaded.every((name) => !name.includes('prepare-receipt') && !name.includes('setup/')));
+  await assert.rejects(readQuarantineEvidence(args), /terminal/);
+  objects.push(...beforePrepare);
   assert.ok(!downloaded.some((n) => n.includes('actor-export')));
   add(prefix + 'staging-data-baseline.json', { protocol: 1, phase: 'baseline' });
   add(prefix + 'staging-data-settled.json', { protocol: 1, phase: 'settled' });

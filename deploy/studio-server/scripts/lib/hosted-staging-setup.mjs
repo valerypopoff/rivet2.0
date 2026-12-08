@@ -3,26 +3,32 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { stagingOwner } from './reusable-staging-state.mjs';
 import { observeStagingJanitor } from './staging-janitor-health.mjs';
+import { assertStagingHandoffComplete } from './staging-recovery-contract.mjs';
 
 export function setupKubernetes(settings, kubeconfig, run) {
   return (resource, name, namespace = settings.controlNamespace, selector, timeoutMs) => {
-    const output = run('kubectl', [
-      '--kubeconfig',
-      kubeconfig,
-      '--context',
-      settings.context,
-      ...(namespace ? ['--namespace', namespace] : []),
-      'get',
-      resource,
-      ...(name ? [name] : []),
-      ...(selector ? ['-l', selector] : []),
-      // kubectl suppresses the whole empty collection with this flag. Keep
-      // missing named objects nullable, but require a real List for inventory.
-      ...(name ? ['--ignore-not-found'] : []),
-      '-o',
-      'json',
-      '--request-timeout=15s',
-    ], undefined, timeoutMs);
+    const output = run(
+      'kubectl',
+      [
+        '--kubeconfig',
+        kubeconfig,
+        '--context',
+        settings.context,
+        ...(namespace ? ['--namespace', namespace] : []),
+        'get',
+        resource,
+        ...(name ? [name] : []),
+        ...(selector ? ['-l', selector] : []),
+        // kubectl suppresses the whole empty collection with this flag. Keep
+        // missing named objects nullable, but require a real List for inventory.
+        ...(name ? ['--ignore-not-found'] : []),
+        '-o',
+        'json',
+        '--request-timeout=15s',
+      ],
+      undefined,
+      timeoutMs,
+    );
     return output ? JSON.parse(output) : null;
   };
 }
@@ -35,6 +41,7 @@ export function assertClosedSetupInventory(list) {
       record.cleanupVerified === true && record.phase === 'cleaned' && record.closed === true,
       'An existing staging operation needs cleanup; keep its current janitor',
     );
+    assertStagingHandoffComplete(record);
   }
 }
 

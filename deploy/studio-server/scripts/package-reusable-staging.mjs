@@ -19,6 +19,7 @@ import {
 } from './lib/shared-staging-access.mjs';
 import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
 import { stagingCoordinatorControlRole, stagingCoordinatorRunnerRole } from './lib/staging-coordinator-access.mjs';
+import { STAGING_RECOVERY_CONTRACT } from './lib/staging-recovery-contract.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 export function assertStagingJanitorAccount(settings, googleServiceAccount) {
@@ -67,13 +68,26 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
             'persistentvolumes',
             'secrets',
             'configmaps',
+            'serviceaccounts',
           ],
           verbs: ['get', 'list'],
         },
         { apiGroups: [''], resources: ['nodes'], verbs: ['get'] },
         { apiGroups: ['networking.k8s.io'], resources: ['ingresses'], verbs: ['get', 'list'] },
+        { apiGroups: ['networking.k8s.io'], resources: ['networkpolicies'], verbs: ['get', 'list'] },
+        {
+          apiGroups: ['rbac.authorization.k8s.io'],
+          resources: ['roles', 'rolebindings'],
+          resourceNames: ['rivet-qualification-autoscaler'],
+          verbs: ['get'],
+        },
         { apiGroups: ['apps'], resources: ['statefulsets', 'deployments'], verbs: ['get', 'list', 'patch'] },
-        { apiGroups: ['batch'], resources: ['jobs'], verbs: ['get', 'list'] },
+        { apiGroups: ['apps'], resources: ['replicasets'], verbs: ['get', 'list'] },
+        { apiGroups: [''], resources: ['configmaps'], verbs: ['patch'] },
+        { apiGroups: [''], resources: ['secrets'], verbs: ['create', 'update'] },
+        { apiGroups: ['policy'], resources: ['poddisruptionbudgets'], verbs: ['get', 'list', 'patch', 'delete'] },
+        { apiGroups: ['autoscaling'], resources: ['horizontalpodautoscalers'], verbs: ['get', 'list', 'patch'] },
+        { apiGroups: ['batch'], resources: ['jobs'], verbs: ['get', 'list', 'delete'] },
         { apiGroups: ['gateway.networking.k8s.io'], resources: ['gateways', 'httproutes'], verbs: ['get', 'list'] },
         {
           apiGroups: ['networking.gke.io'],
@@ -132,6 +146,9 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
                 command: ['node', '--preserve-symlinks-main', '/qualification/janitor.mjs'],
                 env: [
                   { name: 'RIVET_QUALIFICATION_SETTINGS_FILE', value: '/qualification/settings.json' },
+                  { name: 'RIVET_QUALIFICATION_SOURCE_ROOT', value: '/app' },
+                  { name: 'HOME', value: '/recovery' },
+                  { name: 'TMPDIR', value: '/recovery' },
                   ...['NAME', 'UID'].map((k) => ({
                     name: `POD_${k}`,
                     valueFrom: { fieldRef: { fieldPath: `metadata.${k.toLowerCase()}` } },
@@ -142,11 +159,17 @@ export function stagingJanitorObjects(settings, { image, code, driverDigest, goo
                   allowPrivilegeEscalation: false,
                   capabilities: { drop: ['ALL'] },
                 },
-                resources: { requests: { cpu: '50m', memory: '128Mi' }, limits: { cpu: '250m', memory: '256Mi' } },
-                volumeMounts: [{ name: 'code', mountPath: '/qualification', readOnly: true }],
+                resources: { requests: { cpu: '50m', memory: '128Mi' }, limits: { cpu: '500m', memory: '512Mi' } },
+                volumeMounts: [
+                  { name: 'code', mountPath: '/qualification', readOnly: true },
+                  { name: 'recovery', mountPath: '/recovery' },
+                ],
               },
             ],
-            volumes: [{ name: 'code', configMap: { name: codeName } }],
+            volumes: [
+              { name: 'code', configMap: { name: codeName } },
+              { name: 'recovery', emptyDir: { sizeLimit: '64Mi' } },
+            ],
           },
         },
       },
@@ -308,7 +331,9 @@ export async function buildStagingJanitorRuntime() {
   });
 }
 
-export async function packageReusableStaging({ settings, output, janitorImage, googleServiceAccount }) {
+export async function packageReusableStaging({ settings, output, janitorImage, googleServiceAccount, evidenceBucket }) {
+  if (evidenceBucket && settings.retainedApplication)
+    settings = { ...settings, recoveryContract: STAGING_RECOVERY_CONTRACT, evidenceBucket };
   settings = reusableStagingSettings(settings);
   await fs.mkdir(output, { recursive: false }); // A package is immutable; never replace an existing one.
   const bundle = path.join(output, 'driver');

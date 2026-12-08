@@ -23,6 +23,7 @@ export function stagingCoordinatorRunnerRole(namespace) {
   return coordinatorRole(namespace, [
     { apiGroups: ['batch'], resources: ['jobs'], verbs: ['get', 'list', 'watch', 'create', 'delete'] },
     { apiGroups: [''], resources: ['pods', 'pods/log'], verbs: ['get', 'list', 'watch'] },
+    { apiGroups: [''], resources: ['events'], verbs: ['get', 'list'] },
     { apiGroups: [''], resources: ['pods/exec'], verbs: ['get', 'create'] },
   ]);
 }
@@ -46,6 +47,7 @@ export function assertStagingSetupAccess(settings, kubeconfig, run) {
     ['delete', 'jobs.batch', runner],
     ['get', 'pods', runner],
     ['list', 'pods', runner],
+    ['list', 'events', runner],
     ['get', 'pods', runner, 'exec'],
     ['create', 'pods', runner, 'exec'],
   ]) {

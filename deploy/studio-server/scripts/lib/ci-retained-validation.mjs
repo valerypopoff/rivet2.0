@@ -4,6 +4,7 @@ import { getStudioServerReleaseManifestDigest } from './studio-server-release-ma
 import { assertCiKubernetesToolchain } from './ci-kubernetes-toolchain.mjs';
 import { assertHaBrowserContinuity, assertDistinctHaBrowserRuns } from './ha-browser-compatibility.mjs';
 import { assertRetainedWriterSettlement } from './reusable-staging-cleanup.mjs';
+import { CI_TOOLING_VALIDATION_CONTRACT, assertCiActorRecovery } from './ci-actor-recovery-validation.mjs';
 
 export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v2';
 export const CI_RETAINED_TIMEOUT_MS = 25 * 60000;
@@ -67,7 +68,7 @@ export function assertCiBrowserExecution(browser, predecessorManifestDigest) {
 }
 export function ciRetainedBinding(publication, candidate) {
   assert.equal(publication.protocol, 1);
-  assert.equal(publication.validationContract, CI_RETAINED_CONTRACT);
+  assert.ok([CI_RETAINED_CONTRACT, CI_TOOLING_VALIDATION_CONTRACT].includes(publication.validationContract));
   assert.match(publication.sourceSha, /^[a-f0-9]{40}$/);
   assert.match(publication.runId, /^[1-9][0-9]*$/);
   assert.ok(Number.isSafeInteger(publication.runAttempt) && publication.runAttempt > 0);
@@ -98,6 +99,13 @@ export function ciRetainedBinding(publication, candidate) {
 }
 
 export function assertCiRetainedValidation(receipt, publication, candidate) {
+  assertCiRetainedComponent(receipt, publication, candidate);
+  if (publication.validationContract === CI_TOOLING_VALIDATION_CONTRACT)
+    assertCiActorRecovery(receipt.actorRecovery, publication, candidate);
+  return receipt;
+}
+
+export function assertCiRetainedComponent(receipt, publication, candidate) {
   assert.equal(receipt.protocol, 1);
   assert.deepEqual(receipt.binding, ciRetainedBinding(publication, candidate));
   assert.equal(receipt.outcome, 'passed');

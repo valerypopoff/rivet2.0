@@ -372,6 +372,7 @@ async function operate({
         tooling_run_id: scope.toolingRunId === scope.applicationBuildRunId ? '' : String(scope.toolingRunId),
         ...(Object.hasOwn(scope, 'releasePacketDigest') && {
           approved_release_digest: qualificationReleaseDigest(scope),
+          qualification_cleanup_deadline: scope.cleanupDeadline,
         }),
         deploy_production: 'false',
         production_preflight_only: 'false',

@@ -21,6 +21,23 @@ export async function settleRetainedStaging(state, owner, wait) {
     });
     return [];
   }
+  if (state.operation.recovery) {
+    const { record } = await state.read();
+    const jobs = await state.api.json('GET', `/apis/batch/v1/namespaces/${record.namespace}/jobs?limit=128`);
+    assert.ok(
+      Array.isArray(jobs?.items) && !jobs.metadata?.continue && jobs.items.length <= 128,
+      'Original installation Job inventory is incomplete',
+    );
+    assert.ok(
+      jobs.items.every(
+        (job) =>
+          !job.metadata.deletionTimestamp &&
+          job.status?.conditions?.some((c) => ['Complete', 'Failed'].includes(c.type) && c.status === 'True') &&
+          !(job.status.active > 0),
+      ),
+      'Original installation Job remains active or unconfirmed; preserve staging',
+    );
+  }
   await settleStagingProcesses(state, wait);
   await waitForRetainedAcceptedWork(state, wait);
   await state.change((current) => {
@@ -333,7 +350,12 @@ export async function cleanQuarantinedStagingFixtures({ state, gate, failed, ret
   assert.deepEqual(after.folders, []);
 }
 
-export async function cleanupRetainedStaging(state, gate, owner, { qualificationPassed = false } = {}) {
+export async function cleanupRetainedStaging(
+  state,
+  gate,
+  owner,
+  { qualificationPassed = false, recovery = false } = {},
+) {
   assert.equal(typeof qualificationPassed, 'boolean');
   const { record } = await state.read();
   assert.ok(
@@ -342,15 +364,24 @@ export async function cleanupRetainedStaging(state, gate, owner, { qualification
   if (['not-acquired', 'idle', 'quarantined'].includes(record.retainedCleanup?.phase)) return record.retainedCleanup;
   let healthy = false,
     dataCleaned = false;
-  if (qualificationPassed && record.testPhases?.upgrade?.state === 'acknowledged' && record.fixtureFolder && gate) {
+  const recoverable = recovery && state.operation.recovery && gate?.cleanupManifest;
+  if (
+    (qualificationPassed && record.testPhases?.upgrade?.state === 'acknowledged' && record.fixtureFolder && gate) ||
+    recoverable
+  ) {
     gate.cleanupOwner = owner;
     await gate.retainedSecrets();
     await gate.loadWorkflowKey();
-    await removeOwnedFixtureFolder(state, gate, record);
+    if (record.fixtureFolder) await removeOwnedFixtureFolder(state, gate, record);
+    else
+      assert.ok(
+        !record.fixtureFolderIntent && !record.fixtureCreations,
+        'Unacknowledged fixture creation blocks automatic recovery',
+      );
     dataCleaned = true; // Guarded logical deletion; normal housekeeping owns blob GC.
     await gate.verifyProtectedProxyAvailability();
     if (state.operation.stagingExecutionProfile) await gate.idleRetainedExecutionProfile();
-    else await gate.verifyRetainedInstallation(state.operation.candidate);
+    else await gate.verifyRetainedInstallation(gate.cleanupManifest ?? state.operation.candidate);
     await gate.readyPublic();
     await gate.releaseStoreProtection(owner);
     healthy = true;
@@ -358,7 +389,11 @@ export async function cleanupRetainedStaging(state, gate, owner, { qualification
   const receipt = await state.application.finish({
     healthy,
     dataCleaned,
-    manifestDigest: healthy ? state.operation.candidateManifestDigest : state.operation.predecessorManifestDigest,
+    manifestDigest: healthy
+      ? recoverable
+        ? gate.providerValues.release.production.manifestDigest
+        : state.operation.candidateManifestDigest
+      : state.operation.predecessorManifestDigest,
   });
   await state.change((current) => {
     current.retainedCleanup = receipt;

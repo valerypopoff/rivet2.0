@@ -125,6 +125,18 @@ jobs:
             artifacts/bridge-network/cluster-logs
           if-no-files-found: warn
 
+  actor-recovery:
+    needs: [publish, admission]
+    uses: ./.github/workflows/studio-server-actor-recovery.yml
+    with:
+      application_artifact: retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+
+  qualification-validation:
+    needs: [validate, actor-recovery]
+    uses: ./.github/workflows/studio-server-finalize-tooling.yml
+    with:
+      application_artifact: retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+
   validate:
     needs: [publish, admission, network-policy]
     if: ${{ github.ref == 'refs/heads/main' }}
@@ -200,7 +212,7 @@ jobs:
       - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         timeout-minutes: 1
         with:
-          name: qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          name: qualification-tooling-compact-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/ci-retained-lifecycle/validation.json
           if-no-files-found: error
       - name: Retain bounded failure evidence

@@ -399,6 +399,9 @@ export async function registerProviderWorker(
       if (error.code !== 'ENOENT') throw error;
     }
     assert.ok(!stat || processStartTicks(stat) !== prior.startTicks, 'A prior phase process still exists');
+    assert.fail(
+      'An unacknowledged prior phase requires whole-actor retirement; parent exit does not prove command-tree closure',
+    );
   }
   await state.change((r) => {
     assert.deepEqual(r.actor, actor);
@@ -407,7 +410,6 @@ export async function registerProviderWorker(
       pending,
       'Phase ownership changed during process inspection',
     );
-    for (const prior of r.workers.filter((w) => !w.closed)) prior.closed = true;
     r.workers.push(worker);
   });
 }

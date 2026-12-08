@@ -215,12 +215,26 @@ export function createComputeBackendObserver(
   };
 }
 
-export async function readInstalledProxyTemplate(helmBin, context, namespace, release, name, remainingMs = 30000) {
+export async function readInstalledProxyTemplate(
+  helmBin,
+  context,
+  namespace,
+  release,
+  name,
+  remainingMs = 30000,
+  commandOptions = {},
+) {
   assert.ok(context && namespace && release && name, 'Installed proxy observation requires an exact Helm target');
   const { stdout } = await runManagedGateCommand(
     helmBin,
     ['--kube-context', context, 'get', 'manifest', release, '--namespace', namespace],
-    { capture: true, signal: AbortSignal.timeout(Math.min(30000, remainingMs)) },
+    {
+      capture: true,
+      ...commandOptions,
+      signal: commandOptions.signal
+        ? AbortSignal.any([commandOptions.signal, AbortSignal.timeout(Math.min(30000, remainingMs))])
+        : AbortSignal.timeout(Math.min(30000, remainingMs)),
+    },
   );
   return installedProxyTemplate(parseReleaseResources(stdout), name);
 }

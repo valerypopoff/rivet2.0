@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertStagingHandoffComplete } from './staging-recovery-contract.mjs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { namespaceAccessBindings, sharedStaging } from './shared-staging-access.mjs';
@@ -141,6 +142,7 @@ export class RetainedStagingApplication {
     );
     const receipt = previous && JSON.parse(previous.data.record);
     assert.ok(receipt?.closed && receipt.cleanupVerified, 'Previous retained cleanup acknowledgement is not confirmed');
+    assertStagingHandoffComplete(receipt);
     const message = 'Retained staging differs from installed production; explicit recovery/reseed is required';
     assert.ok(previous.metadata.uid && !previous.metadata.deletionTimestamp, message);
     assert.equal(receipt.operation?.operationId, current.record.lastOperationId, message);

@@ -16,6 +16,49 @@ import { executionSampleCommand } from './lib/execution-autoscaler-kubernetes.mj
 import { elapsed, inspectQuarantineResources, stagingRecoveryReport } from './lib/staging-recovery-report.mjs';
 import { compareQuarantineCatalog } from './lib/staging-quarantine-catalog.mjs';
 import { liveCatalogReaders } from './lib/staging-quarantine-catalog-readers.mjs';
+import { classifyStagingActor, stagingWriterPath } from './lib/staging-actor-observation.mjs';
+import { stagingCleanupStatus } from './lib/staging-recovery-contract.mjs';
+
+/** Read-only original-operation diagnosis also works before a prepare receipt
+ * or terminal exists. It supplies no cleanup, lock-release or reuse authority. */
+export async function inspectStagingRecovery({ settings, operation, terminal, get, lockMetadata }) {
+  const { inputHash, ...input } = operation;
+  assert.equal(qualificationHash(input), inputHash);
+  const state = readOnlyState(settings, operation, get);
+  const { object, record } = await state.read();
+  const pod = await get(stagingWriterPath(record.actor));
+  const events = await get(
+    `/api/v1/namespaces/${record.actor.namespace}/events?fieldSelector=${encodeURIComponent('involvedObject.uid=' + record.actor.uid)}&limit=64`,
+  );
+  assert.ok(
+    Array.isArray(events?.items) && events.items.length <= 64 && !events.metadata?.continue,
+    'Incomplete original actor events',
+  );
+  const actorObservation = classifyStagingActor(pod, record.actor, events.items);
+  const admission = await lockMetadata();
+  const current = await state.read();
+  assert.equal(current.object.metadata.uid, object.metadata.uid);
+  assert.equal(
+    current.object.metadata.resourceVersion,
+    object.metadata.resourceVersion,
+    'Recovery changed while observing; repeat only this read',
+  );
+  return {
+    protocol: 1,
+    operationId: operation.operationId,
+    inputHash,
+    registryUid: object.metadata.uid,
+    namespaceUid: record.namespaceUid ?? null,
+    observedAt: new Date().toISOString(),
+    outcome: 'recovery-observed',
+    ...stagingRecoveryReport(operation, terminal, { record, actorObservation }),
+    completion: stagingCleanupStatus(record),
+    admission: { state: admission ? 'present' : 'absent', generation: admission?.generation ?? null },
+    resetAuthorized: false,
+    recoveryAuthorized: false,
+    nextReleaseEligible: false,
+  };
+}
 
 function readOnlyState(settings, operation, get) {
   return new ReusableStagingState(
@@ -87,6 +130,8 @@ export async function verifyQuarantineControlClosure({
     !object.metadata.deletionTimestamp && record.closed && record.cleanupVerified && record.acceptedWorkSettled,
   );
   assert.equal(record.phase, 'cleaned');
+  if (record.operation.recovery)
+    assert.ok(stagingCleanupStatus(record).handoffComplete, 'Original recovery handoff is incomplete');
   assert.equal(record.retainedApplication.uid, prior.applicationUid);
   assert.equal(record.retainedCleanup.phase, 'quarantined');
   assert.equal(record.namespaceUid, prior.namespaceUid);
@@ -201,6 +246,8 @@ export async function inspectRetainedStagingQuarantine({
   assert.ok(!object.metadata.deletionTimestamp);
   assert.equal(record.phase, 'cleaned');
   for (const key of ['closed', 'cleanupVerified', 'acceptedWorkSettled']) assert.equal(record[key], true);
+  if (record.operation.recovery)
+    assert.ok(stagingCleanupStatus(record).handoffComplete, 'Original recovery handoff is incomplete');
   assert.ok(record.workers.length > 0 && record.workers.every((worker) => worker.closed === true));
   const preparers = record.workers.filter((worker) => worker.phase === 'prepare');
   assert.equal(preparers.length, 1);
@@ -347,6 +394,7 @@ async function main(stage) {
     options: {
       help: { type: 'boolean' },
       'token-stdin': { type: 'boolean' },
+      'recovery-observation': { type: 'boolean' },
       ...Object.fromEntries(keys.map((key) => [key, { type: 'string' }])),
     },
   });
@@ -357,6 +405,8 @@ async function main(stage) {
     );
   assert.ok(
     common.every((key) => values[key]) &&
+      (!values['recovery-observation'] ||
+        (values.run && !values.recheck && !values['verify-control-closure'] && !values['catalog-output'])) &&
       !!values['catalog-output'] === !!values['catalog-session'] &&
       (!values['catalog-output'] ||
         (values.run &&
@@ -392,6 +442,7 @@ async function main(stage) {
       bucket: values.bucket,
       token,
       signal: AbortSignal.timeout(Math.ceil(deadline - performance.now())),
+      ...(values['recovery-observation'] ? { purpose: 'recovery-observation' } : {}),
     });
   } else {
     const archived = await read('operation');
@@ -412,6 +463,16 @@ async function main(stage) {
       fetch(url, { ...options, signal: AbortSignal.any([options.signal, AbortSignal.timeout(remaining())]) }),
   });
   const get = (resource) => api.withTimeout(remaining()).json('GET', resource);
+  if (values['recovery-observation']) {
+    const result = await inspectStagingRecovery({
+      settings,
+      ...evidence,
+      get,
+      lockMetadata: () => cloud.lockMetadata(),
+    });
+    await fs.writeFile(values.output, JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    return { outcome: result.outcome, operationId: result.operationId };
+  }
   const priorInspection = values.recheck ? await read('recheck') : undefined;
   let catalog;
   const result = values['verify-control-closure']

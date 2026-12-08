@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { proxyFixtureProcessCommand } from './staging-proxy-fixture-process.mjs';
 import { PendingGatewayBackendError } from './reusable-staging-cloud.mjs';
+import { classifyStagingActor, stagingActorLost, stagingWriterPath } from './staging-actor-observation.mjs';
+import { stagingRecoveryAdmission } from './staging-recovery-contract.mjs';
 
 const nsPath = (name) => `/api/v1/namespaces/${encodeURIComponent(name)}`;
 const lists = [
@@ -261,8 +263,22 @@ export async function removeStagingExact(state, resource) {
 /** Stop the exact ephemeral Actions runner before expiry takeover. Its absence,
  * not an expired heartbeat, proves that all its phase children stopped. */
 export async function stopExpiredStagingWriter(state, wait) {
+  return retireStagingActor(state, wait, { expired: true });
+}
+
+/** Same physical-exit contract for expiry and supported confirmed actor loss. */
+export async function retireStagingActor(state, wait, { expired = false } = {}) {
   const { record } = await state.read();
-  assert.ok(Date.now() >= Date.parse(state.operation.expiresAt));
+  if (expired) assert.ok(Date.now() >= Date.parse(state.operation.expiresAt));
+  else {
+    const admission = stagingRecoveryAdmission(state.operation);
+    assert.ok(admission && Date.now() < Date.parse(admission.cleanupDeadline), 'Early recovery is not admitted');
+    const current = await state.api.json('GET', stagingWriterPath(record.actor));
+    assert.ok(
+      stagingActorLost(classifyStagingActor(current, record.actor)),
+      'Live/not-Ready actor blocks early recovery',
+    );
+  }
   const actor = record.actor;
   assert.equal(actor.namespace, state.settings.runnerNamespace);
   const apiPath = `${nsPath(actor.namespace)}/pods/${actor.name}`;
@@ -287,6 +303,78 @@ export async function stopExpiredStagingWriter(state, wait) {
   };
   await confirmNode();
   const pod = await state.api.json('GET', apiPath);
+  let jobRetired = false;
+  if (record.actorJob && stagingRecoveryAdmission(state.operation)) {
+    const jobPath = `/apis/batch/v1/namespaces/${actor.namespace}/jobs/${encodeURIComponent(record.actorJob.name)}`;
+    const job = await state.api.json('GET', jobPath);
+    const children = async () => {
+      const list = await state.api.json('GET', `/api/v1/namespaces/${actor.namespace}/pods?limit=512`);
+      assert.ok(
+        Array.isArray(list?.items) && !list.metadata?.continue && list.items.length <= 512,
+        'Actor child inventory is incomplete',
+      );
+      return list.items.filter((child) =>
+        child.metadata.ownerReferences?.some(
+          (ref) => ref.uid === record.actorJob.uid && ref.controller && ref.kind === 'Job',
+        ),
+      );
+    };
+    const readyChildNode = async (child) => {
+      assert.ok(child.spec?.nodeName, 'Unscheduled actor replacement requires inspection');
+      const node = await state.api.json('GET', `/api/v1/nodes/${encodeURIComponent(child.spec.nodeName)}`);
+      assert.ok(
+        node?.metadata.uid && node.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'),
+        'Actor child node exit is unconfirmed',
+      );
+      return { uid: child.metadata.uid, node: { name: node.metadata.name, uid: node.metadata.uid } };
+    };
+    let captured = record.actorJobStopIntent?.children ?? [];
+    if (job) {
+      assert.equal(job.metadata.uid, record.actorJob.uid, 'Actor Job changed');
+      assert.ok(!record.actorJobStopIntent || record.actorJobStopIntent.uid === job.metadata.uid);
+      if (!record.actorJobStopIntent) {
+        captured = await Promise.all((await children()).map(readyChildNode));
+        await state.change((r) => {
+          r.closed = true;
+          r.actorJobStopIntent = { ...record.actorJob, children: captured };
+        });
+        if (!job.metadata.deletionTimestamp)
+          await state.api.json('DELETE', jobPath, {
+            apiVersion: 'v1',
+            kind: 'DeleteOptions',
+            propagationPolicy: 'Foreground',
+            preconditions: { uid: job.metadata.uid },
+          });
+      }
+    } else if (!record.actorJobStopIntent) {
+      assert.equal((await children()).length, 0, 'Absent controller still has unconfirmed actor children');
+      await state.change((r) => {
+        r.closed = true;
+        r.actorJobAbsent = { ...record.actorJob, observedAt: new Date().toISOString() };
+      });
+    }
+    await wait('exact actor Job and all child Pods stopped', async () => {
+      const current = await children(),
+        controller = await state.api.json('GET', jobPath);
+      if (controller)
+        assert.equal(controller.metadata.uid, record.actorJob.uid, 'Actor Job was replaced during retirement');
+      for (const child of current)
+        assert.ok(
+          captured.some((known) => known.uid === child.metadata.uid),
+          'Unexpected actor replacement needs a fresh physical-exit review',
+        );
+      return !current.length && !controller;
+    });
+    for (const known of captured) {
+      const node = await state.api.json('GET', `/api/v1/nodes/${encodeURIComponent(known.node.name)}`);
+      assert.equal(node?.metadata.uid, known.node.uid, 'Original actor child node changed');
+      assert.ok(
+        node.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'),
+        'Actor child node exit is unconfirmed',
+      );
+    }
+    jobRetired = true;
+  }
   if (pod?.metadata.uid === actor.uid) {
     assert.equal(pod.metadata.labels?.['rivet.dev/qualification-runner'], 'true');
     await state.change((r) => {
@@ -295,7 +383,7 @@ export async function stopExpiredStagingWriter(state, wait) {
     });
     // Ordinary grace, no --force/zero-grace shortcut. Accepted graphs run on
     // separate API owners and must still drain below.
-    if (!pod.metadata.deletionTimestamp) await removeStagingExact(state, { uid: actor.uid, apiPath });
+    if (!jobRetired && !pod.metadata.deletionTimestamp) await removeStagingExact(state, { uid: actor.uid, apiPath });
   }
   await wait(
     'exact staging runner exit',
@@ -306,7 +394,13 @@ export async function stopExpiredStagingWriter(state, wait) {
     assert.deepEqual(r.actor, actor);
     assert.deepEqual(r.actorNode, record.actorNode);
     r.closed = true;
-    r.writerStopped = { actor, node: record.actorNode };
+    r.writerStopped = {
+      actor,
+      node: record.actorNode,
+      ...(state.operation.recovery
+        ? { protocol: 1, kind: 'absent-on-ready-node', observedAt: new Date().toISOString() }
+        : {}),
+    };
   });
 }
 

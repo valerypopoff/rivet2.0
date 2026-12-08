@@ -72,6 +72,9 @@ try {
       ACTOR_ARCHIVE_SHA256: await sha('actor'),
       JANITOR_IMAGE_ID: run('docker', ['image', 'inspect', janitor, '--format', '{{.Id}}']),
       JANITOR_ARCHIVE_SHA256: await sha('janitor'),
+      JANITOR_RUNTIME_SHA256: createHash('sha256')
+        .update(await fs.readFile(janitorProgram))
+        .digest('hex'),
       MINIO_ARCHIVE_SHA256: await sha('minio'),
     },
     { directory },

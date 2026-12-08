@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { stagingCleanupStatus } from './lib/staging-recovery-contract.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,6 +175,8 @@ async function main() {
     const { object, record } = await original.read();
     assert.equal(object.metadata.uid, prepared.expiryIdentity);
     assert.ok(record.closed && record.cleanupVerified && record.acceptedWorkSettled);
+    if (record.operation.recovery)
+      assert.ok(stagingCleanupStatus(record).handoffComplete, 'Original recovery handoff is incomplete');
     assert.ok(record.workers.every((w) => w.closed) && record.processes.every((p) => p.state === 'settled'));
     assert.equal(record.retainedCleanup.phase, 'quarantined');
     assert.equal(record.namespaceUid, prepared.retainedApplication.namespaceUid);

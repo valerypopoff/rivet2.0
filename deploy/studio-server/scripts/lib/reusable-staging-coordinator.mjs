@@ -8,13 +8,17 @@ import { createKubernetesTransport, KubernetesExecOutcomeUnknown } from './execu
 import { deploymentGoogleToken } from './private-cloud-evidence.mjs';
 import { qualificationTimeouts, verifyQualificationDriver } from './runtime-qualification-driver.mjs';
 import { verifyTemporaryActorExport } from './temporary-staging-actor.mjs';
-import { assertStagingRecord, stagingRecordPath } from './reusable-staging-state.mjs';
+import { assertStagingRecord, stagingRecordPath, ReusableStagingState } from './reusable-staging-state.mjs';
 import { describeProviderPhaseReceipt } from './provider-phase-receipt.mjs';
 import { observeProviderProgress, providerFailureObservation } from './provider-progress.mjs';
 import { operationToolingSource } from './release-tooling.mjs';
 import { pollStagingReadiness } from './staging-readiness-poll.mjs';
 import { inspectQuarantineResources } from './staging-recovery-report.mjs';
 import { preserveStagingProvenance } from './staging-data-provenance.mjs';
+import { sealStagingRecoveryCheckpoint } from './staging-recovery-checkpoint.mjs';
+import { classifyStagingActor, stagingActorLost } from './staging-actor-observation.mjs';
+import { stagingCleanupStatus, stagingRecoveryDeadline } from './staging-recovery-contract.mjs';
+import { finalizeStagingGlobalAdmission } from './staging-global-finalization.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 class ProviderPhaseFailed extends Error {
@@ -48,13 +52,14 @@ export function coordinatorKubernetes(
   WebSocketClass ??= createRequire(new URL('../../../../packages/studio-server-api/package.json', import.meta.url))(
     'ws',
   );
-  const make = (timeoutMs) => {
+  const make = (timeoutMs, { signal } = {}) => {
     const client = createKubernetesTransport({
       origin: settings.clusterServer,
       token,
       ca: () => (ca ? Buffer.from(ca, 'base64') : undefined),
       WebSocketClass,
       timeoutMs,
+      signal,
     });
     client.withTimeout = make;
     return client;
@@ -123,6 +128,7 @@ export function stagingActorJob(operation, settings) {
     metadata: { name: operation.operationId, namespace: settings.runnerNamespace },
     spec: {
       backoffLimit: 0,
+      podReplacementPolicy: 'Failed',
       activeDeadlineSeconds:
         Math.ceil((Date.parse(operation.expiresAt) - Date.parse(operation.startedAt)) / 1000) + 3600,
       ttlSecondsAfterFinished: 300,
@@ -135,6 +141,19 @@ export function stagingActorJob(operation, settings) {
         },
         spec: {
           serviceAccountName: 'rivet-qualification-actor',
+          ...(settings.actorPlacement
+            ? {
+                nodeSelector: { [settings.actorPlacement.key]: settings.actorPlacement.value },
+                tolerations: [
+                  {
+                    key: settings.actorPlacement.key,
+                    operator: 'Equal',
+                    value: settings.actorPlacement.value,
+                    effect: 'NoSchedule',
+                  },
+                ],
+              }
+            : {}),
           restartPolicy: 'Never',
           terminationGracePeriodSeconds: 120,
           securityContext: { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 },
@@ -184,6 +203,7 @@ export async function prepareStagingActor(
     predecessorChart,
     wait = waitForStagingActor,
     persist = async () => {},
+    publishCheckpoint,
     actorWatchIntervalMs = 5000,
     progressIntervalMs = 30000,
     stallAfterMs = 120000,
@@ -235,6 +255,7 @@ export async function prepareStagingActor(
     { flag: 'wx', mode: 0o600 },
   );
   await persist();
+  let actorLossEvidence;
   async function rpc(command, payload, timeoutMs = 600000, observeCompletion, finishDiagnostics) {
     const deadline = performance.now() + timeoutMs;
     const identityApi = api.withTimeout ? api.withTimeout(Math.min(30000, timeoutMs)) : api;
@@ -262,15 +283,16 @@ export async function prepareStagingActor(
       checking = api
         .json('GET', actorPath)
         .then(async (current) => {
-          if (!finished && (current?.metadata.uid !== pod.metadata.uid || !ready(current))) {
-            actorLoss = 'Exact actor disappeared, was replaced or stopped being ready';
+          const observation = classifyStagingActor(current, { uid: pod.metadata.uid });
+          if (!finished && stagingActorLost(observation)) {
+            actorLoss = observation.state;
             completion?.reject(
               new KubernetesExecOutcomeUnknown(`Actor observation aborted: ${actorLoss}; command outcome is unknown.`),
             );
             signal.abort();
             return;
           }
-          if (!finished && observeCompletion) {
+          if (!finished && observation.state === 'running' && observeCompletion) {
             const outcome = await observeCompletion(deadline);
             if (!finished && outcome?.state === 'succeeded') {
               completion.resolve(outcome.result);
@@ -308,7 +330,12 @@ export async function prepareStagingActor(
         .catch(async (error) => {
           if (!observeCompletion || signal.signal.aborted) throw error;
           const current = await api.json('GET', actorPath);
-          assert.ok(current?.metadata.uid === pod.metadata.uid && ready(current), 'Original actor is no longer ready');
+          assert.ok(
+            current?.metadata.uid === pod.metadata.uid &&
+              !stagingActorLost(classifyStagingActor(current, { uid: pod.metadata.uid })),
+            'Original actor is unavailable',
+          );
+          if (!ready(current) && error instanceof KubernetesExecOutcomeUnknown) return completion.promise;
           const outcome = await observeCompletion(deadline);
           if (outcome?.state === 'succeeded') return outcome.result;
           // A disconnected exec is not evidence that its registered worker
@@ -331,12 +358,36 @@ export async function prepareStagingActor(
       try {
         await checking;
         await finishDiagnostics?.();
-        if (actorLoss)
+        if (actorLoss) {
+          let observation = { state: actorLoss, actorUid: pod.metadata.uid, eventsIncomplete: true };
+          try {
+            const client = api.withTimeout ? api.withTimeout(5000) : api;
+            const current = await client.json('GET', actorPath);
+            const events = await client.json(
+              'GET',
+              `/api/v1/namespaces/${settings.runnerNamespace}/events?fieldSelector=${encodeURIComponent('involvedObject.uid=' + pod.metadata.uid)}&limit=64`,
+            );
+            observation = {
+              ...classifyStagingActor(current, { uid: pod.metadata.uid }, events.items),
+              eventsIncomplete: !!events.metadata?.continue,
+              requestedResources: current?.spec?.containers?.map((c) => ({ name: c.name, resources: c.resources })),
+              node: current?.spec?.nodeName,
+            };
+          } catch {
+            /* Preserve the first failure even if Events have expired. */
+          }
+          actorLossEvidence = observation;
           await fs.writeFile(
             path.join(privateDirectory, `actor-loss-${Date.now()}-${randomUUID()}.json`),
-            JSON.stringify({ expectedPodUid: pod.metadata.uid, reason: actorLoss, outcome: 'unknown-no-replay' }),
+            JSON.stringify({
+              expectedPodUid: pod.metadata.uid,
+              reason: actorLoss,
+              observation,
+              outcome: 'unknown-no-replay',
+            }),
             { flag: 'wx', mode: 0o600 },
           );
+        }
         await fs.writeFile(
           path.join(privateDirectory, `actor-${Date.now()}-${randomUUID()}.log`),
           Buffer.concat(stderr),
@@ -493,6 +544,34 @@ export async function prepareStagingActor(
     const workers = record.workers.filter((w) => w.phase === phase);
     assert.ok(workers.length <= 1, 'Ambiguous phase worker');
     const worker = workers[0];
+    const checkpoint = record.recoveryCheckpoints?.['staging-data-baseline.json'];
+    if (checkpoint && !checkpoint.generation) {
+      assert.equal(typeof publishCheckpoint, 'function', 'Recovery checkpoint publisher is unavailable');
+      const payload = { operationId: operation.operationId, operation, actorUid: pod.metadata.uid, checkpoint };
+      await sealStagingRecoveryCheckpoint(checkpoint, {
+        operation,
+        registryUid,
+        actorUid: pod.metadata.uid,
+        read: async () =>
+          Buffer.from(
+            (
+              await rpc(
+                ['node', actorFile, 'checkpoint'],
+                payload,
+                Math.max(1, Math.min(15000, deadline - performance.now())),
+              )
+            ).bytes,
+            'base64',
+          ),
+        publish: publishCheckpoint,
+        acknowledge: (_value, generation) =>
+          rpc(
+            ['node', actorFile, 'checkpoint-ack'],
+            { ...payload, generation },
+            Math.max(1, Math.min(15000, deadline - performance.now())),
+          ),
+      });
+    }
     await report({ record, worker });
     if (worker?.failed) throw new ProviderPhaseFailed(phase);
     if (phase !== 'verifyCleanup') {
@@ -546,12 +625,54 @@ export async function prepareStagingActor(
     assert.equal(result.protocol, 1);
     return { state: 'succeeded', result };
   };
+  let recovered;
+  const recoveryPhaseResult = (phase, result) => ({
+    ...result,
+    independentRecovery: true,
+    ...(phase === 'settle'
+      ? { writersStopped: true, acceptedWorkSettled: true, inventoryComplete: true, inventory: [] }
+      : phase === 'cleanup'
+        ? { deletionDispatched: false }
+        : {}),
+  });
+  async function independentRecovery() {
+    if (recovered) return recovered;
+    if (!operation.recovery || !registryUid) return;
+    const observation = classifyStagingActor(await api.json('GET', actorPath), { uid: pod.metadata.uid });
+    if (!stagingActorLost(observation)) return;
+    const end = Math.min(Date.now() + operation.recovery.maxRecoveryMs, Date.parse(operation.recovery.cleanupDeadline));
+    recovered = await wait(
+      'independent actor-loss recovery',
+      async (remaining) => {
+        const client = observationApi(remaining);
+        const object = await client.json('GET', stagingRecordPath(settings, operation.operationId));
+        assert.equal(object?.metadata.uid, registryUid);
+        const record = assertStagingRecord(object, operation, settings);
+        if (record.recovery)
+          assert.ok(
+            Date.now() < stagingRecoveryDeadline(operation, record.recovery),
+            'Independent recovery deadline expired',
+          );
+        assert.ok(!record.recovery?.hold, 'Independent recovery is held; inspect the original registry');
+        const status = stagingCleanupStatus(record);
+        if (!status.handoffComplete) return false;
+        assert.ok(record.recoveryReceipt && record.writerStopped, 'Independent handoff has no bound receipt');
+        return record.recoveryReceipt.result;
+      },
+      Math.max(1, end - Date.now()),
+    );
+    return recovered;
+  }
   const driver = Object.fromEntries(
     ['armExpiry', 'prepare', 'upgrade', 'autoscaling', 'settle', 'cleanup', 'verifyCleanup'].map((phase) => [
       phase,
       async (_operation, { qualificationPassed } = {}) => {
         assert.ok(!issued.has(phase), 'Never replay a remote phase');
         issued.add(phase);
+        if (['settle', 'cleanup', 'verifyCleanup'].includes(phase)) {
+          const recovery = await independentRecovery();
+          if (recovery) return recoveryPhaseResult(phase, recovery);
+        }
         await fs.writeFile(
           path.join(privateDirectory, `actor-${phase}-intent.json`),
           JSON.stringify({ phase, uid: pod.metadata.uid }),
@@ -599,6 +720,10 @@ export async function prepareStagingActor(
           await persist();
           return result;
         } catch (error) {
+          if (['settle', 'cleanup', 'verifyCleanup'].includes(phase)) {
+            const recovery = await independentRecovery();
+            if (recovery) return recoveryPhaseResult(phase, recovery);
+          }
           onProgress({ phase, state: 'failed', diagnostic: 'private-state-snapshot' });
           try {
             await snapshot(phase, { ...lastObservation, status: { phase, diagnostic: 'phase-failed' } });
@@ -614,6 +739,12 @@ export async function prepareStagingActor(
   let closing;
   return {
     driver,
+    async finalizeAdmission(cloud, ownerBytes) {
+      if (!operation.recovery) return false;
+      const state = new ReusableStagingState(api, settings, operation);
+      await finalizeStagingGlobalAdmission(state, cloud, ownerBytes);
+      return true;
+    },
     async observeRecovery() {
       if (!registryUid) return {};
       const deadline = performance.now() + 5000;
@@ -630,7 +761,7 @@ export async function prepareStagingActor(
         name: pod.metadata.name,
         uid: pod.metadata.uid,
       });
-      if (!record.namespaceUid) return { record };
+      if (!record.namespaceUid) return { record, actorObservation: actorLossEvidence };
       const exactNamespace = async () => {
         const ns = await get('/api/v1/namespaces/' + record.namespace);
         assert.equal(ns?.metadata.uid, record.namespaceUid);
@@ -640,15 +771,40 @@ export async function prepareStagingActor(
         await exactNamespace();
         const resources = await inspectQuarantineResources(get, record.namespace);
         await exactNamespace();
-        return { record, resources };
+        return { record, resources, actorObservation: actorLossEvidence };
       } catch {
         // The operation journal is still useful. Never substitute a partial or foreign inventory.
-        return { record };
+        return { record, actorObservation: actorLossEvidence };
       }
     },
     close({ cleanupVerified }) {
       if (!cleanupVerified) return; // Independent expiry cleanup owns an uncertain writer.
       return (closing ??= (async () => {
+        if (recovered) {
+          const record = assertStagingRecord(
+            await api.json('GET', stagingRecordPath(settings, operation.operationId)),
+            operation,
+            settings,
+          );
+          assert.ok(
+            stagingCleanupStatus(record).handoffComplete && (record.actorJobStopIntent || record.actorJobAbsent),
+          );
+          assert.equal(
+            await api.json('GET', `${collection}/${operation.operationId}`),
+            null,
+            'Original actor Job still exists',
+          );
+          await fs.writeFile(
+            path.join(privateDirectory, 'actor-export-unavailable.json'),
+            JSON.stringify({
+              reason: 'original-actor-retired',
+              recoveryReceiptHash: hash(Buffer.from(JSON.stringify(record.recoveryReceipt))),
+            }),
+            { flag: 'wx', mode: 0o600 },
+          );
+          await persist();
+          return;
+        }
         let failure;
         try {
           const exported = verifyTemporaryActorExport(

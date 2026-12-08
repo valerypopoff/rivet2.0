@@ -18,18 +18,39 @@ import {
   cleanupRetainedStaging,
   verifyRetainedStagingCleanup,
 } from './lib/retained-staging-cleanup.mjs';
+import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
+import { recoverStagingOperation } from './lib/staging-independent-recovery.mjs';
+import { stagingCleanupStatus } from './lib/staging-recovery-contract.mjs';
+import { stagingWriterNode, proveStagingWriterExit } from './lib/staging-actor-observation.mjs';
+// Export the existing implementations for the packaged controller-boundary
+// fixture; its provider-facing availability checks use Kind's actual route.
+export { RetainedStagingRecoveryContext } from './lib/retained-staging-recovery-context.mjs';
+export { verifyStagingRecoveryCapabilities } from './lib/staging-recovery-capabilities.mjs';
+export { createKubernetesTransport, ReusableStagingState };
 
-export async function waitForStagingCleanup(label, check, isStopping = () => false) {
-  const until = Date.now() + 180000;
-  let result;
-  while (!(result = await check())) {
-    assert.ok(!isStopping() && Date.now() < until, `Janitor blocked: ${label}`);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-  return result;
+export async function waitForStagingCleanup(label, check, isStopping = () => false, options = {}) {
+  const stopped = () => assert.ok(!isStopping(), `Janitor blocked: ${label}`);
+  return pollStagingReadiness(
+    async (remaining) => {
+      stopped();
+      const result = await check(remaining);
+      stopped();
+      return result;
+    },
+    { timeoutMs: 180000, intervalMs: 1000, timeoutMessage: `Janitor blocked: ${label}`, ...options },
+  );
 }
 
-export async function stagingJanitorPass({ api, cloud, settings, owner, wait, now = Date.now }) {
+export async function stagingJanitorPass({
+  api,
+  cloud,
+  settings,
+  owner,
+  wait,
+  now = Date.now,
+  recoveryOptions = {},
+  capabilities,
+}) {
   await cloud.project();
   const cluster = await api.json('GET', '/api/v1/namespaces/kube-system');
   assert.equal(cluster?.metadata.uid, settings.clusterUid);
@@ -44,7 +65,15 @@ export async function stagingJanitorPass({ api, cloud, settings, owner, wait, no
   if (before.podUid && before.podUid !== owner.uid) {
     const old = await api.json('GET', `/api/v1/namespaces/${settings.controlNamespace}/pods/${before.podName}`);
     assert.ok(!old || old.metadata.uid !== before.podUid, 'A live/paused previous janitor blocks takeover');
+    if (settings.recoveryContract)
+      await proveStagingWriterExit(
+        api,
+        { namespace: settings.controlNamespace, name: before.podName, uid: before.podUid },
+        before.node,
+      );
   }
+  if (settings.recoveryContract)
+    assert.equal(capabilities?.contract, settings.recoveryContract, 'Packaged recovery capabilities are unconfirmed');
   await api.json('PUT', healthPath, {
     ...previous,
     data: {
@@ -54,6 +83,9 @@ export async function stagingJanitorPass({ api, cloud, settings, owner, wait, no
         podName: owner.name,
         podUid: owner.uid,
         observedAt: now(),
+        ...(settings.recoveryContract
+          ? { node: await stagingWriterNode(api, owner), recoveryContract: capabilities.contract }
+          : {}),
       }),
     },
   });
@@ -67,7 +99,7 @@ export async function stagingJanitorPass({ api, cloud, settings, owner, wait, no
       const { inputHash, ...input } = operation;
       assert.equal(qualificationHash(input), inputHash, 'Operation input changed');
       assert.ok(record.cleanupVerified === undefined || typeof record.cleanupVerified === 'boolean');
-      if (record.cleanupVerified === true) {
+      if (record.cleanupVerified === true && stagingCleanupStatus(record).handoffComplete) {
         assert.equal(record.closed, true);
         assert.equal(record.phase, 'cleaned');
         continue; // Completed history needs no new driver's cleanup authority.
@@ -77,6 +109,17 @@ export async function stagingJanitorPass({ api, cloud, settings, owner, wait, no
         settings.approvedDriverDigest,
         'Janitor has not approved this driver version',
       );
+      if (operation.recovery && settings.recoveryContract) {
+        const state = new ReusableStagingState(api, settings, operation);
+        assert.ok(state.application, 'Independent recovery requires the retained application contract');
+        const status = await recoverStagingOperation(state, owner, { now, ...recoveryOptions });
+        if (status)
+          outcomes.push({
+            operationId: operation.operationId,
+            status: status.handoffComplete ? `recovered-${status.disposition}` : 'recovery-held',
+          });
+        continue;
+      }
       if (Date.parse(operation.expiresAt) > now()) continue;
       assert.ok(Number.isFinite(Date.parse(operation.expiresAt)));
       const state = new ReusableStagingState(api, settings, operation);
@@ -125,15 +168,30 @@ async function main() {
   const WebSocketClass = createRequire('/app/packages/studio-server-api/package.json')('ws');
   const api = createKubernetesTransport({ origin: settings.inClusterServer ?? settings.clusterServer, WebSocketClass });
   const cloud = stagingCloudReader(settings);
+  const capabilities = settings.recoveryContract
+    ? await (
+        await import('./lib/staging-recovery-capabilities.mjs')
+      ).verifyStagingRecoveryCapabilities({ api, settings })
+    : undefined;
   let stopping = false;
+  const cancellation = new AbortController();
   for (const signal of ['SIGTERM', 'SIGINT'])
     process.once(signal, () => {
       stopping = true;
+      cancellation.abort(Error('Janitor owner is stopping'));
     });
   const wait = (label, check) => waitForStagingCleanup(label, check, () => stopping);
   let previous = '';
   while (!stopping) {
-    const results = await stagingJanitorPass({ api, cloud, settings, owner, wait });
+    const results = await stagingJanitorPass({
+      api,
+      cloud,
+      settings,
+      owner,
+      wait,
+      capabilities,
+      recoveryOptions: { signal: cancellation.signal },
+    });
     const current = JSON.stringify(results);
     if (current !== previous) {
       console.log(current);
