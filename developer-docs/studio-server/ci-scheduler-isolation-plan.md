@@ -4362,7 +4362,7 @@ The focused Job fixture binds the exact source, actor/janitor image digests,
 mounted janitor code, application manifest, original registry/Pod/node UIDs,
 one install dispatch and both physical node removals. It includes an abruptly
 killed parent with a surviving detached child. It must complete within the
-unchanged ten-minute proof budget, with a separate two-minute failed-test cleanup
+thirteen-minute fixture work budget, with a separate two-minute failed-test cleanup
 reserve. It never calls a workflow run. Real PostgreSQL/MinIO row/object bytes
 are checked after loss; the existing compact lifecycle remains responsible for
 application-generated responses, recordings and browser behavior.
@@ -4380,6 +4380,30 @@ immutable-source pre-push profile (including browser shard 4/7), then the existi
 develop/main delivery gates. The original staging operation still needs its
 separate read-only review and guarded closure before a new staging qualification.
 No deployment or live maintenance mutation is part of this local implementation.
+
+Local proof setup exposed three concrete defects before CI. An invalid fixture
+hostname now fails pure settings/package regression before cluster creation.
+A missing local mirror argument now fails preflight, and every exact image
+manifest is checked before allocation. The pinned vendor MinIO image includes
+`sh` but no `find`; its store-origin reader now uses POSIX shell built-ins.
+Three disposable-image controls prove empty data accepted and ordinary/hidden
+original data rejected. The same controls precede Kubernetes in the maintained
+fixture. All three failed owned clusters were removed; no recovery success is
+claimed from those attempts.
+
+The last preparation failure took 337741 ms before actor-loss injection.
+Applying the recovery's ten-minute limit to cold setup plus both normal
+120-second actor retirements left insufficient test time. The fixture now uses
+thirteen minutes of work plus two minutes of cleanup within its original
+eighteen-minute CI job (three minutes remain for runner/tool setup). Each actual
+recovery retains its durable ten-minute maximum and original operation cleanup
+cutoff. No qualification, actor grace, production deadline or CI job limit grew.
+This accounts for measured setup; it does not waive the failed native read.
+
+A separate focused control reproduced a terminal Job/zero-active count with a
+still-running child. Settlement now checks all original Job-child containers,
+including orphan children, before crediting accepted-work settlement. No extra
+delete or job replay is introduced. The new regression first failed, then passed.
 
 #### Design decision and boundaries
 

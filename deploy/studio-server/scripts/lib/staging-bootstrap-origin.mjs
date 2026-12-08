@@ -17,7 +17,11 @@ export const freshPostgresCommand = [
 export const freshMinioCommand = [
   'sh',
   '-ec',
-  'test -d /data; test -z "$(find /data -mindepth 1 -maxdepth 1 ! -name .minio.sys -print -quit)"; printf empty',
+  'test -d "$1"; for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do ' +
+    'if [ "$entry" = "$1/.minio.sys" ]; then test -d "$entry"; test ! -L "$entry"; continue; fi; ' +
+    'if [ -e "$entry" ] || [ -L "$entry" ]; then exit 1; fi; done; printf empty',
+  'staging-store-origin',
+  '/data',
 ];
 
 export async function captureStagingBootstrapOrigin(
@@ -68,7 +72,9 @@ export async function captureStagingBootstrapOrigin(
     assert.equal(rs?.metadata.uid, ref.uid);
     assert.ok(rs.metadata.ownerReferences?.some((r) => r.controller && r.uid === deployment.metadata.uid));
     const path = `${ns}/pods/${pod.metadata.name}`;
-    const output = await state.api.exec(`${path}/exec`, command, { container });
+    const output = await state.api.exec(`${path}/exec`, command, { container }).catch(() => {
+      throw Error(`Bootstrap origin inspection failed in the pinned ${container} image`);
+    });
     assert.equal(output.trim(), container === 'postgres' ? '0' : 'empty', 'New staging stores already contain data');
     const after = await state.api.json('GET', path);
     assert.equal(after?.metadata.uid, pod.metadata.uid);

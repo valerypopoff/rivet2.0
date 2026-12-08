@@ -37,6 +37,26 @@ export async function settleRetainedStaging(state, owner, wait) {
       ),
       'Original installation Job remains active or unconfirmed; preserve staging',
     );
+    const children = await state.api.json('GET', `/api/v1/namespaces/${record.namespace}/pods?limit=512`);
+    assert.ok(
+      Array.isArray(children?.items) && !children.metadata?.continue && children.items.length <= 512,
+      'Original installation Job child inventory is incomplete',
+    );
+    for (const pod of children.items.filter((p) => p.metadata.ownerReferences?.some((o) => o.kind === 'Job'))) {
+      // A Job condition/active count alone can precede its container exit. This
+      // also covers orphan children whose parent was garbage-collected.
+      const stopped = (containers, statuses) =>
+        containers.every((c) => {
+          const status = statuses?.find((s) => s.name === c.name);
+          return status?.state?.terminated && !status.state.running && !status.state.waiting;
+        });
+      assert.ok(
+        ['Succeeded', 'Failed'].includes(pod.status?.phase) &&
+          stopped(pod.spec.containers, pod.status.containerStatuses) &&
+          stopped(pod.spec.initContainers ?? [], pod.status.initContainerStatuses),
+        'Original installation Job child remains active or unconfirmed; preserve staging',
+      );
+    }
   }
   await settleStagingProcesses(state, wait);
   await waitForRetainedAcceptedWork(state, wait);

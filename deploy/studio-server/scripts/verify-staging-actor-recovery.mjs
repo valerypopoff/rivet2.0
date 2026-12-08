@@ -15,16 +15,64 @@ import {
 } from './lib/studio-server-release-manifest.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { stagingCleanupStatus, STAGING_RECOVERY_CONTRACT } from './lib/staging-recovery-contract.mjs';
-import { CI_ACTOR_RECOVERY_CONTRACT, assertCiActorRecovery } from './lib/ci-actor-recovery-validation.mjs';
+import {
+  CI_ACTOR_RECOVERY_CONTRACT,
+  CI_ACTOR_RECOVERY_PROOF_MAX_MS,
+  assertCiActorRecovery,
+} from './lib/ci-actor-recovery-validation.mjs';
 import { finalizeStagingGlobalAdmission } from './lib/staging-global-finalization.mjs';
-import { ReusableStagingState } from './lib/reusable-staging-state.mjs';
+import { ReusableStagingState, reusableStagingSettings } from './lib/reusable-staging-state.mjs';
 import { assertLocalEngine } from '../../../scripts/ci/rehearse-source-contracts.mjs';
 import { installCiKindMetrics } from './lib/ci-kind-target.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { recoveryCloudFixture } from './fixtures/actor-recovery-cloud.mjs';
+import { freshMinioCommand } from './lib/staging-bootstrap-origin.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const controlNamespace = 'rivet-staging-proof-control',
+  runnerNamespace = 'rivet-staging-proof-runner';
+export function actorRecoverySettings(
+  publication,
+  { clusterUid = 'preflight', gatewayUid = 'preflight', index = 0, registrySecret } = {},
+) {
+  assert.ok(index === 0 || index === 1);
+  return reusableStagingSettings({
+    protocol: 1,
+    mode: 'reusable-cluster',
+    projectId: 'isolated-staging',
+    projectNumber: '601520844163',
+    region: 'europe-central2',
+    clusterUid,
+    gatewayUid,
+    clusterServer: 'https://kubernetes.default.svc/',
+    context: 'fixture',
+    controlNamespace,
+    runnerNamespace,
+    gatewayNamespace: controlNamespace,
+    gatewayName: 'fixture-edge',
+    storageClassName: 'standard',
+    domain: 'qualification.example.test',
+    hostname: 'run.qualification.example.test',
+    qualificationSuite: 'focused',
+    trustedClients: ['127.0.0.1/32'],
+    trustedForwardingProxies: ['192.0.2.1/32', '192.0.2.2/32'],
+    actorImage: publication.actor.image,
+    postgresImage: 'postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c',
+    objectStorageImage: publication.minio.image,
+    ...(registrySecret ? { registrySecret } : {}),
+    recoveryContract: STAGING_RECOVERY_CONTRACT,
+    evidenceBucket: 'local-controller-proof',
+    ...(index === 0
+      ? { executionProfile: { minReplicas: 1, maxActiveRunsPerPod: 4, requests: { cpu: '500m', memory: '1Gi' } } }
+      : {}),
+    retainedApplication: {
+      protocol: 1,
+      namespace: `rivet-staging-proof-app-${index}`,
+      recordName: `rivet-staging-proof-record-${index}`,
+    },
+  });
+}
 export async function verifyStagingActorRecovery({
   publicationFile,
   output,
@@ -34,6 +82,12 @@ export async function verifyStagingActorRecovery({
 }) {
   const publication = JSON.parse(await fs.readFile(publicationFile, 'utf8'));
   assert.match(publication.sourceSha, /^[a-f0-9]{40}$/);
+  assert.ok([0, 1].includes(publication.protocol));
+  if (publication.protocol === 0) {
+    assert.equal(publication.releaseEligible, false);
+    assert.ok(mirror, 'Diagnostic local images require an explicit --mirror before cluster creation');
+  }
+  for (const index of [0, 1]) actorRecoverySettings(publication, { index });
   const manifest = JSON.parse(
     await fs.readFile(
       process.env.CANDIDATE_RELEASE_MANIFEST ?? 'artifacts/application/candidate-release-manifest.json',
@@ -41,13 +95,40 @@ export async function verifyStagingActorRecovery({
     ),
   );
   assertReleaseManifestMatchesCurrentChart(manifest, root, { requirePromoted: false });
+  if (mirror) {
+    assert.match(mirror, /^[a-z0-9][a-z0-9-]*:5000$/);
+    const images = [
+      publication.actor.image,
+      publication.janitor.image,
+      publication.minio.image,
+      ...Object.values(manifest.images).map((i) => `${i.repository}@${i.digest}`),
+    ];
+    const checks = await Promise.allSettled(
+      images.map(async (reference) => {
+        const match = /^ghcr\.io\/([^@]+)@(sha256:[a-f0-9]{64})$/.exec(reference);
+        assert.ok(match, 'Unsupported local mirror input');
+        const response = await fetch(`http://${mirror}/v2/${match[1]}/manifests/${match[2]}`, {
+          method: 'HEAD',
+          redirect: 'error',
+          signal: AbortSignal.timeout(20000),
+          headers: {
+            accept:
+              'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json',
+          },
+        });
+        assert.equal(response.status, 200, 'Local mirror is missing an exact proof image');
+        assert.equal(response.headers.get('docker-content-digest'), match[2]);
+      }),
+    );
+    for (const check of checks) if (check.status === 'rejected') throw check.reason;
+  }
   const directory = path.resolve(output);
   assert.equal(path.dirname(directory), path.join(root, 'artifacts'));
   await fs.mkdir(directory, { mode: 0o700 });
   const cluster = `rivet-actor-recovery-${randomUUID().slice(0, 8)}`,
     kubeconfig = path.join(directory, 'kubeconfig');
   const started = Date.now(),
-    end = started + 600000;
+    end = started + CI_ACTOR_RECOVERY_PROOF_MAX_MS;
   let dockerContext;
   const childEnv = { ...process.env };
   delete childEnv.DOCKER_HOST;
@@ -96,6 +177,30 @@ export async function verifyStagingActorRecovery({
     JSON.parse((await run('docker', ['info', '--format', '{{json .}}'])).stdout),
   );
   assert.deepEqual(await ownedNodes(end), []);
+  // Check the actual vendor shell before allocating Kubernetes. No stores or
+  // credentials are reused: --rm owns each disposable container/data volume.
+  for (const prefix of ['', 'printf original > /data/original-recording; ', 'printf original > /data/.unexpected; ']) {
+    const result = await run(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--label',
+        `rivet.actor-proof=${cluster}`,
+        '--entrypoint',
+        freshMinioCommand[0],
+        publication.minio.image,
+        freshMinioCommand[1],
+        prefix + freshMinioCommand[2],
+        ...freshMinioCommand.slice(3),
+      ],
+      { allowFailure: true },
+    );
+    if (!prefix) {
+      assert.equal(result.exitCode, 0, 'Packaged MinIO origin reader is incompatible');
+      assert.equal(result.stdout, 'empty');
+    } else assert.notEqual(result.exitCode, 0, 'Packaged MinIO origin reader ignored existing data');
+  }
   const cgroups = (await run('docker', ['info', '--format', '{{.CgroupVersion}}'])).stdout.trim();
   assert.ok(['1', '2'].includes(cgroups));
   const config = path.join(directory, 'kind.yaml');
@@ -158,8 +263,8 @@ export async function verifyStagingActorRecovery({
           `server = "https://ghcr.io"\n[host."http://${mirror}"]\n  capabilities = ["pull", "resolve"]\n`,
         ]);
     }
-    const control = 'rivet-staging-proof-control',
-      runner = 'rivet-staging-proof-runner';
+    const control = controlNamespace,
+      runner = runnerNamespace;
     for (const namespace of [control, runner])
       await create({ apiVersion: 'v1', kind: 'Namespace', metadata: { name: namespace } });
     await create({
@@ -228,31 +333,6 @@ export async function verifyStagingActorRecovery({
       await create(secret);
       registrySecret = { name, uid: (await read(['get', 'secret', name, '-n', runner])).metadata.uid };
     }
-    const base = {
-      protocol: 1,
-      mode: 'reusable-cluster',
-      projectId: 'isolated-staging',
-      projectNumber: '601520844163',
-      region: 'europe-central2',
-      clusterUid: system.metadata.uid,
-      gatewayUid: gateway.metadata.uid,
-      clusterServer: 'https://kubernetes.default.svc/',
-      context: 'fixture',
-      controlNamespace: control,
-      runnerNamespace: runner,
-      gatewayNamespace: control,
-      gatewayName: 'fixture-edge',
-      storageClassName: 'standard',
-      domain: 'qualification.example.test',
-      hostname: 'qualification.example.test',
-      qualificationSuite: 'focused',
-      trustedClients: ['127.0.0.1/32'],
-      trustedForwardingProxies: ['192.0.2.1/32', '192.0.2.2/32'],
-      actorImage: publication.actor.image,
-      postgresImage: 'postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c',
-      objectStorageImage: publication.minio.image,
-      ...(registrySecret ? { registrySecret } : {}),
-    };
     await create({
       apiVersion: 'v1',
       kind: 'ServiceAccount',
@@ -290,19 +370,12 @@ export async function verifyStagingActorRecovery({
       globalDefault: false,
     });
     for (const [index, disposition] of ['idle', 'held'].entries()) {
-      const settings = {
-        ...base,
-        recoveryContract: STAGING_RECOVERY_CONTRACT,
-        evidenceBucket: 'local-controller-proof',
-        ...(disposition === 'idle'
-          ? { executionProfile: { minReplicas: 1, maxActiveRunsPerPod: 4, requests: { cpu: '500m', memory: '1Gi' } } }
-          : {}),
-        retainedApplication: {
-          protocol: 1,
-          namespace: `rivet-staging-proof-app-${index}`,
-          recordName: `rivet-staging-proof-record-${index}`,
-        },
-      };
+      const settings = actorRecoverySettings(publication, {
+        index,
+        clusterUid: system.metadata.uid,
+        gatewayUid: gateway.metadata.uid,
+        registrySecret,
+      });
       const packageDirectory = path.join(directory, `package-${index}`);
       const packaged = await packageReusableStaging({
         settings,
@@ -673,6 +746,7 @@ export async function verifyStagingActorRecovery({
     assert.ok(!ids.length || current.every((id) => ids.includes(id)), 'Foreign node appeared in the owned proof');
     await run(kind, ['delete', 'cluster', '--name', cluster], {}, cleanupEnd);
     assert.deepEqual(await ownedNodes(cleanupEnd), []);
+    await fs.rm(kubeconfig, { force: true });
     proof.cleanup = { state: 'removed', ids, elapsedMs: Date.now() - (cleanupEnd - 120000) };
     await fs.writeFile(path.join(directory, 'result.json'), JSON.stringify(proof, null, 2));
   }

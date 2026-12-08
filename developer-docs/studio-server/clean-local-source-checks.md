@@ -14,8 +14,10 @@ $env:CANDIDATE_RELEASE_MANIFEST = 'artifacts/application/candidate-release-manif
 yarn node deploy/studio-server/scripts/verify-staging-actor-recovery.mjs --publication artifacts/qualification-image-publication/publication.json --output artifacts/actor-recovery-local --kind <pinned-kind> --kubectl <pinned-kubectl>
 ```
 
-The output directory must be new and directly under `artifacts`. The ten-minute
-proof owns a two-node Kind cluster and has a separate two-minute cleanup reserve.
+The output directory must be new and directly under `artifacts`. The fixture owns
+a two-node Kind cluster, with a thirteen-minute work cap and separate two-minute
+cleanup reserve inside the unchanged eighteen-minute CI job. Each recovery still
+has the original durable ten-minute maximum and original operation cutoff.
 It runs the actual actor Job and packaged Alpine janitor with factory RBAC,
 preempts the original actor, proves detached-child retirement, reconciles a real
 Helm install to idle or holds an active hook, and checks original PostgreSQL/MinIO

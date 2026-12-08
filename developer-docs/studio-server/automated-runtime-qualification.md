@@ -37,6 +37,12 @@ Missing original data, a live install hook, uncertain accepted fixture work,
 changed ownership or an expired bound preserves data and leaves an explicit hold.
 Recovery never marks the failed qualification passed or replays the original phase.
 
+Installation settlement checks both Job conditions and actual child-container
+termination; a terminal Job or zero active count alone is insufficient. Fresh
+MinIO origin inspection uses only the vendor image's shell built-ins, rejects
+hidden or ordinary data and symlinks, and permits only its real metadata directory.
+The native image control runs before the expensive Job fixture.
+
 Physical cleanup, terminal worker/receipt handoff and global admission are
 separate results. All new admission/history readers require the shared terminal
 validator. The janitor may return the acknowledged predecessor to idle using its

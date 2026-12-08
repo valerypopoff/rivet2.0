@@ -32,6 +32,96 @@ import { submittedHaReleaseValues } from './lib/ha-release-values.mjs';
 import { inspectStagingRecovery } from './inspect-retained-staging-quarantine.mjs';
 import { stagingActorJob } from './lib/reusable-staging-coordinator.mjs';
 import { stagingSettingsShape } from './lib/reusable-staging-state.mjs';
+import { actorRecoverySettings, verifyStagingActorRecovery } from './verify-staging-actor-recovery.mjs';
+import { packageReusableStaging } from './package-reusable-staging.mjs';
+import { settleRetainedStaging } from './lib/retained-staging-cleanup.mjs';
+import { freshMinioCommand } from './lib/staging-bootstrap-origin.mjs';
+import { spawnSync } from 'node:child_process';
+
+test(
+  'native MinIO emptiness inspection handles hidden data and metadata without external utilities',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'minio-origin-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const run = () =>
+      spawnSync(freshMinioCommand[0], [...freshMinioCommand.slice(1, -1), directory], { encoding: 'utf8' });
+    await fs.mkdir(path.join(directory, '.minio.sys'));
+    assert.equal(run().stdout, 'empty');
+    for (const file of ['original-recording', '.hidden-recording', '..hidden-recording']) {
+      await fs.writeFile(path.join(directory, file), 'original');
+      assert.notEqual(run().status, 0);
+      await fs.unlink(path.join(directory, file));
+    }
+    await fs.symlink(path.join(directory, 'absent'), path.join(directory, '.dangling-recording'));
+    assert.notEqual(run().status, 0);
+  },
+);
+
+test('a terminal installation Job cannot settle while its original child is still running', async (t) => {
+  const f = await recoveryFixture(t),
+    namespace = f.state.operation.retainedApplication.namespace;
+  await retireStagingActor(f.state, async (_label, check) => assert.ok(await check()), { expired: false });
+  f.objects.set(`/apis/batch/v1/namespaces/${namespace}/jobs/original-hook`, {
+    metadata: { name: 'original-hook', namespace, uid: 'hook-job' },
+    status: { active: 0, conditions: [{ type: 'Failed', status: 'True' }] },
+  });
+  f.objects.set(`/api/v1/namespaces/${namespace}/pods/original-hook-pod`, {
+    metadata: {
+      name: 'original-hook-pod',
+      namespace,
+      uid: 'hook-pod',
+      ownerReferences: [{ kind: 'Job', uid: 'hook-job' }],
+    },
+    spec: { containers: [{ name: 'migration' }] },
+    status: { phase: 'Running', containerStatuses: [{ name: 'migration', state: { running: {} } }] },
+  });
+  await assert.rejects(
+    settleRetainedStaging(f.state, owner, async (_label, check) => assert.ok(await check())),
+    /installation Job child/,
+  );
+  assert.notEqual((await f.state.read()).record.acceptedWorkSettled, true);
+  const child = f.objects.get(`/api/v1/namespaces/${namespace}/pods/original-hook-pod`);
+  child.status.phase = 'Failed';
+  await assert.rejects(
+    settleRetainedStaging(f.state, owner, async (_label, check) => assert.ok(await check())),
+    /installation Job child/,
+  );
+  child.status.containerStatuses[0].state = { terminated: { exitCode: 1 } };
+  await settleRetainedStaging(f.state, owner, async (_label, check) => assert.ok(await check()));
+  assert.equal((await f.state.read()).record.acceptedWorkSettled, true);
+});
+
+test('both controller fixture configurations pass real staging admission before allocating a cluster', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'actor-proof-settings-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const publication = {
+    actor: { image: 'ghcr.io/fixture/actor@sha256:' + 'a'.repeat(64) },
+    minio: { image: 'ghcr.io/fixture/minio@sha256:' + 'b'.repeat(64) },
+  };
+  for (const index of [0, 1]) {
+    const settings = actorRecoverySettings(publication, { index });
+    assert.ok(settings.hostname.endsWith('.' + settings.domain));
+    assert.equal(settings.runnerNamespace, 'rivet-staging-proof-runner');
+    assert.equal(settings.retainedApplication.namespace, `rivet-staging-proof-app-${index}`);
+    await packageReusableStaging({
+      settings,
+      output: path.join(directory, `case-${index}`),
+      janitorImage: 'ghcr.io/fixture/janitor@sha256:' + 'c'.repeat(64),
+      googleServiceAccount: 'fixture@isolated-staging.iam.gserviceaccount.com',
+    });
+  }
+  assert.throws(() => actorRecoverySettings({ ...publication, minio: { image: 'unversioned' } }));
+  const file = path.join(directory, 'local-publication.json');
+  await fs.writeFile(
+    file,
+    JSON.stringify({ ...publication, protocol: 0, releaseEligible: false, sourceSha: 'a'.repeat(40) }),
+  );
+  await assert.rejects(
+    verifyStagingActorRecovery({ publicationFile: file, output: 'never-created' }),
+    /explicit --mirror/,
+  );
+});
 
 test('optional staging control placement renders only the actor and preserves its bounded policy', async (t) => {
   const f = await recoveryFixture(t);
@@ -267,6 +357,7 @@ test('canonical tooling validation requires both independent proofs and exact cl
     originalAdmissionClosed: disposition === 'idle',
   }));
   const recovery = {
+    protocol: 1,
     contract: CI_ACTOR_RECOVERY_CONTRACT,
     outcome: 'passed',
     sourceSha: publication.sourceSha,
@@ -288,6 +379,9 @@ test('canonical tooling validation requires both independent proofs and exact cl
   assert.equal(joinQualificationTooling(compact, recovery, publication, candidate).outcome, 'passed');
   for (const change of [
     (r) => {
+      r.protocol = 0;
+    },
+    (r) => {
       r.outcome = 'skipped';
     },
     (r) => {
@@ -297,7 +391,7 @@ test('canonical tooling validation requires both independent proofs and exact cl
       r.applicationManifestDigest = 'sha256:' + '9'.repeat(64);
     },
     (r) => {
-      r.elapsedMs = 600001;
+      r.elapsedMs = 780001;
     },
     (r) => {
       r.cleanup.elapsedMs = 120001;

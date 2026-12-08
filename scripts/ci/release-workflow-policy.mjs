@@ -21,6 +21,7 @@ export function selectsPushPath(workflow, file) {
 const needs = (job) => [job.needs ?? []].flat();
 
 export function assertRecoveryProofJoin({ images, publisher, recovery, finalizer, reusable }) {
+  assert.equal(recovery.jobs.recovery['timeout-minutes'], 18);
   for (const [workflow, compact] of [
     [images, 'managed-kubernetes-ha-evidence'],
     [publisher, 'validate'],

@@ -4,13 +4,19 @@ import { getStudioServerReleaseManifestDigest } from './studio-server-release-ma
 
 export const CI_TOOLING_VALIDATION_CONTRACT = 'retained-lifecycle-and-actor-recovery-v3';
 export const CI_ACTOR_RECOVERY_CONTRACT = 'packaged-actor-recovery-v1';
+// Includes cold setup and both normal actor retirements inside the existing
+// eighteen-minute CI job, retaining its separate two-minute cleanup reserve.
+export const CI_ACTOR_RECOVERY_PROOF_MAX_MS = 780000;
 export function assertCiActorRecovery(proof, publication, candidate) {
   assert.equal(proof?.contract, CI_ACTOR_RECOVERY_CONTRACT);
+  assert.equal(proof.protocol, publication.protocol);
   assert.equal(proof.outcome, 'passed');
   assert.equal(proof.sourceSha, publication.sourceSha);
   assert.equal(proof.publicationDigest, qualificationHash(publication));
   assert.equal(proof.applicationManifestDigest, getStudioServerReleaseManifestDigest(candidate));
-  assert.ok(Number.isSafeInteger(proof.elapsedMs) && proof.elapsedMs > 0 && proof.elapsedMs <= 600000);
+  assert.ok(
+    Number.isSafeInteger(proof.elapsedMs) && proof.elapsedMs > 0 && proof.elapsedMs <= CI_ACTOR_RECOVERY_PROOF_MAX_MS,
+  );
   assert.equal(proof.actorImage, publication.actor.image);
   assert.equal(proof.janitorImage, publication.janitor.image);
   assert.equal(proof.janitorRuntimeSha256, publication.janitor.runtimeSha256);
