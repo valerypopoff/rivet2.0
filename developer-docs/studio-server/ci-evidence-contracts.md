@@ -108,6 +108,16 @@ The existing workflow admission policy owns required orchestration. Image and
 repository-layout contracts retain their image identity/layout assertions
 without independently prescribing that orchestration again.
 
+Image preparation, manifest and scan commands execute with plain Node before
+workspace installation. Their manifest/evidence imports must remain free of
+workspace packages. `qualification-hash.mjs` owns the existing JSON-byte hash;
+the runtime module re-exports it for compatibility. Do not import the runtime
+driver just to hash an evidence object. The source gate runs the image entry
+modules and manifest digest CLI in child processes with Yarn loading disabled
+and package imports rejected, then validates real component evidence there.
+The regression failed before this separation and covers both proxy reuse and
+the scanner's shared manifest import.
+
 Focused adapter entrypoint (new output directory, local Docker only):
 
 ```powershell

@@ -5,7 +5,7 @@ import {
   STAGING_RECOVERY_MAX_MS,
 } from './staging-recovery-contract.mjs';
 import { overlapQualificationProfile, overlapProfileDigest } from './qualification-overlap-profile.mjs';
-import { createHash } from 'node:crypto';
+import { qualificationHash } from './qualification-hash.mjs';
 import { assertRuntimeUpgradePair } from './runtime-upgrade-qualification.mjs';
 import { autoscalerPolicy, autoscalerPolicyDigest } from './execution-autoscaler.mjs';
 import {
@@ -31,6 +31,8 @@ import { assertOnlineAdoptionObservations } from './online-editor-adoption-recei
 import { assertStagingTarget } from './staging-target-identity.mjs';
 import { assertHaBrowserContinuity } from './ha-browser-compatibility.mjs';
 
+export { qualificationHash };
+
 // The hosted workflow reserves another hour for cleanup and 30 minutes for setup.
 export const ACTIONS_QUALIFICATION_MAX_SECONDS = 4 * 60 * 60;
 export function assertActionsQualificationWindow(seconds) {
@@ -44,7 +46,6 @@ export function assertActionsQualificationWindow(seconds) {
 const requiresOnlineEditorAdoption = (installed) =>
   installed.controlPlaneMode === 'singleton' && installed.qualificationValues?.ha?.executionPools?.enabled === true;
 
-export const qualificationHash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const time = (value) => {
   assert.equal(typeof value, 'string');
   assert.match(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/);

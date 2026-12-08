@@ -5378,6 +5378,26 @@ Correct both and put the actual repository/test-policy CLIs at the front of
 the local source gate, alongside the image contract. Run the complete existing
 style and docs gates before validating and delivering this combined correction.
 
+**December 9 main follow-up:** corrected source `f959c14e9` passed both develop
+workflows (`48164909081`, `48164909339`), including the exact downloaded
+component and writer evidence. Main `48168492717` then failed before proxy
+preparation and API scanning: importing the new integration validator through
+the release manifest imported `runtime-qualification-execution.mjs` only for
+its hash helper, transitively requiring `yaml` in a plain-Node image job.
+The same import failure reproduces locally. This is one shared dependency
+boundary failure, not two image defects; the missing scan artifact is downstream.
+
+The bounded repair extracts the unchanged JSON-byte hash into a dependency-free
+module and preserves the existing runtime export. Source regressions invoke
+the image preparation/OCI/scan modules and actual manifest digest CLI without
+Yarn loading or workspace package imports, and check the original hash bytes.
+Both package-isolation regressions failed before the repair. Require the
+complete source/adjacent manifest/scan checks, final committed non-UI pre-push
+profile and exact-source packaged actor tests before another develop/main
+delivery. Preserve the failed main evidence and let its owned scheduler cleanup
+finish before cancellation. Do not rerun unchanged source, repeat the unaffected
+browser/scheduler journeys, or start a deployment.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),

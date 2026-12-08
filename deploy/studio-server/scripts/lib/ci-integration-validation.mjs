@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { qualificationHash } from './runtime-qualification-execution.mjs';
+import { qualificationHash } from './qualification-hash.mjs';
 import { getStudioServerReleaseManifestDigest } from './studio-server-release-manifest.mjs';
 
 // This proves component integration and packaged tooling, never a deployment.
