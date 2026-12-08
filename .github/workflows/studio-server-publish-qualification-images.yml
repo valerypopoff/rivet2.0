@@ -133,6 +133,7 @@ jobs:
 
   qualification-validation:
     needs: [validate, actor-recovery]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.actor-recovery.result == 'success' && needs.validate.result == 'success' }}
     uses: ./.github/workflows/studio-server-finalize-tooling.yml
     with:
       application_artifact: retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}

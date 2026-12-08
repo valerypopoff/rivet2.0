@@ -30,11 +30,34 @@ export function assertRecoveryProofJoin({ images, publisher, recovery, finalizer
     assert.deepEqual([...needs(join)].sort(), ['actor-recovery', compact].sort());
     assert.equal(join.uses, './.github/workflows/studio-server-finalize-tooling.yml');
     assert.equal(join['continue-on-error'], undefined);
-    assert.doesNotMatch(join.if ?? '', /always\(|failure\(|cancelled\(/);
+    assert.equal(
+      join.if,
+      "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.actor-recovery.result == 'success' && needs." +
+        compact +
+        ".result == 'success' }}",
+      'Proof joins must override implicit ancestor success while requiring both direct proofs',
+    );
     assert.equal(workflow.jobs['actor-recovery'].uses, './.github/workflows/studio-server-actor-recovery.yml');
   }
   assert.deepEqual(needs(images.jobs['actor-recovery']), ['qualification-actor', 'release-manifest', 'scan-images']);
   assert.deepEqual(needs(publisher.jobs['actor-recovery']), ['publish', 'admission']);
+  const complete = images.jobs['release-complete'];
+  assert.ok(complete, 'Main requires a terminal release check');
+  assert.deepEqual(needs(complete), ['qualification-validation', 'promote-images']);
+  assert.equal(
+    complete.if,
+    "${{ always() && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.run_managed_kubernetes_capacity_observe == true) }}",
+  );
+  assert.equal(complete['timeout-minutes'], 1);
+  assert.deepEqual(complete.permissions, {});
+  assert.equal(complete['continue-on-error'], undefined);
+  assert.equal(complete.steps.length, 1);
+  assert.equal(complete.steps[0].if, undefined);
+  assert.equal(complete.steps[0]['continue-on-error'], undefined);
+  assert.deepEqual(complete.steps[0].env, {
+    QUALIFICATION_RESULT: '${{ needs.qualification-validation.result }}',
+    PROMOTION_RESULT: '${{ needs.promote-images.result }}',
+  });
   const steps = finalizer.jobs.finalize.steps;
   const verify = steps.findIndex((s) => s.name === 'Validate both components and their physical cleanup');
   assert.ok(verify >= 0);

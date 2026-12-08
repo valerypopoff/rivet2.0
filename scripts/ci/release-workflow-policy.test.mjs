@@ -48,6 +48,80 @@ const step = (job, name) => {
 const removeStep = (job, name) => job.steps.splice(job.steps.indexOf(step(job, name)), 1);
 const checkout = (job) => job.steps.find((s) => s.uses?.startsWith('actions/checkout@'));
 
+// GitHub implicitly adds success() unless a status function is present. It
+// checks the dependency chain, including a skipped ancestor of successful needs.
+const admitsJob = (
+  job,
+  { branch = 'main', results, ancestors, cancelled = false, eventName = 'push', inputs = {} },
+) => {
+  const expression = (job.if ?? 'true').replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.([\w-]+)/g, 'needs["$1"]');
+  const explicitStatus = /\b(?:always|cancelled|success|failure)\s*\(/.test(expression);
+  return (
+    (explicitStatus || ancestors.every((result) => result === 'success')) &&
+    new Script(expression).runInNewContext({
+      github: { ref: `refs/heads/${branch}`, event_name: eventName },
+      inputs,
+      needs: Object.fromEntries(Object.entries(results).map(([name, result]) => [name, { result }])),
+      cancelled: () => cancelled,
+      always: () => true,
+    })
+  );
+};
+
+test('proof joins survive skipped optional ancestors without accepting unsuccessful component jobs', () => {
+  for (const [workflow, compact] of [
+    [workflows.images, 'managed-kubernetes-ha-evidence'],
+    [workflows.publisher, 'validate'],
+  ]) {
+    const job = workflow.jobs['qualification-validation'];
+    for (const branch of ['main', 'develop', 'staging'])
+      for (const cancelled of [false, true])
+        for (const actor of ['success', 'skipped', 'failure', 'cancelled', ''])
+          for (const retained of ['success', 'skipped', 'failure', 'cancelled', '']) {
+            const allowed = admitsJob(job, {
+              branch,
+              cancelled,
+              results: { 'actor-recovery': actor, [compact]: retained },
+              ancestors: ['success', 'skipped', actor, retained],
+            });
+            assert.equal(allowed, branch === 'main' && !cancelled && actor === 'success' && retained === 'success');
+          }
+  }
+});
+
+test('main cannot be green when qualification validation or image promotion is skipped', () => {
+  const job = workflows.images.jobs['release-complete'];
+  assert.ok(job, 'Main requires a terminal completion check');
+  assert.equal(admitsJob(job, { results: {}, ancestors: ['skipped'] }), true);
+  assert.equal(admitsJob(job, { branch: 'staging', results: {}, ancestors: ['skipped'] }), false);
+  for (const eventName of ['push', 'schedule', 'workflow_dispatch'])
+    for (const observe of [false, true])
+      assert.equal(
+        admitsJob(job, {
+          eventName,
+          inputs: { run_managed_kubernetes_capacity_observe: observe },
+          results: {},
+          ancestors: ['skipped'],
+        }),
+        !(eventName === 'workflow_dispatch' && observe),
+      );
+  const command = job.steps[0].run.match(/^node -e '([^']+)'\s*$/)?.[1];
+  assert.ok(command, 'Exercise the actual dependency-result check');
+  for (const qualification of ['success', 'skipped', 'failure', 'cancelled', ''])
+    for (const promotion of ['success', 'skipped', 'failure', 'cancelled', '']) {
+      const run = () =>
+        new Script(command).runInNewContext({
+          require: (name) => {
+            assert.equal(name, 'node:assert/strict');
+            return assert;
+          },
+          process: { env: { QUALIFICATION_RESULT: qualification, PROMOTION_RESULT: promotion } },
+        });
+      if (qualification === 'success' && promotion === 'success') assert.doesNotThrow(run);
+      else assert.throws(run);
+    }
+});
+
 test('both publication routes require both cleaned proofs and one canonical finalizer', () => {
   assertRecoveryProofJoin(fixture());
   for (const change of [
@@ -59,6 +133,21 @@ test('both publication routes require both cleaned proofs and one canonical fina
     },
     (f) => {
       f.images.jobs['qualification-validation'].if = 'always()';
+    },
+    (f) => {
+      f.images.jobs['qualification-validation'].if = "${{ github.ref == 'refs/heads/main' }}";
+    },
+    (f) => {
+      delete f.publisher.jobs['qualification-validation'].if;
+    },
+    (f) => {
+      delete f.images.jobs['release-complete'];
+    },
+    (f) => {
+      f.images.jobs['release-complete'].steps[0].env.QUALIFICATION_RESULT = 'success';
+    },
+    (f) => {
+      f.images.jobs['release-complete'].steps[0]['continue-on-error'] = true;
     },
     (f) => {
       f.recovery.jobs.recovery.steps.find((s) => s.name === 'Prove actor loss and independent recovery')[

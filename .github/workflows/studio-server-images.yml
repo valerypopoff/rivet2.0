@@ -1082,10 +1082,25 @@ jobs:
 
   qualification-validation:
     needs: [actor-recovery, managed-kubernetes-ha-evidence]
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.actor-recovery.result == 'success' && needs.managed-kubernetes-ha-evidence.result == 'success' }}
     uses: ./.github/workflows/studio-server-finalize-tooling.yml
     with:
       application_artifact: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+
+  release-complete:
+    name: Require complete main qualification and promotion
+    needs: [qualification-validation, promote-images]
+    if: ${{ always() && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.run_managed_kubernetes_capacity_observe == true) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Reject skipped or unsuccessful release gates
+        env:
+          QUALIFICATION_RESULT: ${{ needs.qualification-validation.result }}
+          PROMOTION_RESULT: ${{ needs.promote-images.result }}
+        run: >-
+          node -e 'const assert = require("node:assert/strict"); assert.equal(process.env.QUALIFICATION_RESULT, "success", "Qualification validation must succeed"); assert.equal(process.env.PROMOTION_RESULT, "success", "Image promotion must succeed");'
 
   promote-images:
     needs:

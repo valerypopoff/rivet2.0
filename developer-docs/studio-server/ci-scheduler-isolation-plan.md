@@ -5158,6 +5158,35 @@ cluster or separate capacity experiment.
 
 #### P6. Deliver and finish the rollout in the existing order
 
+**December 8 final CI integration finding:** develop `48129875141/1` and main
+`48133583525/1` at `e684bb28c` concluded green. All three HA scenarios, the
+connected compact lifecycle and the packaged actor recovery passed, with owned
+cluster cleanup. The actor proof is bound to that exact source, publication,
+candidate and janitor runtime, and its original PostgreSQL/MinIO recordings were
+preserved without replay. However, main's final `qualification-validation` and
+`promote-images` jobs were skipped: the optional early-preparation ancestor was
+skipped and GitHub's implicit `success()` propagated through the otherwise
+successful HA assembler. There is no canonical v3 validation artifact or promoted
+release from this run. Green workflow conclusion alone does not close P6.3.
+
+Finish only this bounded integration repair before reopening rollout work:
+
+- Give both canonical proof-join callers an explicit cancellation-aware status
+  condition, retaining successful direct component prerequisites and main scope.
+- Keep one tiny always-evaluated main completion check that fails when canonical
+  validation or promotion is skipped or unsuccessful. It has no cloud access.
+- Regress the recorded skipped-ancestor/successful-direct-needs case, failed,
+  skipped, cancelled and missing component results, non-main/cancelled dispatch,
+  and execution of the terminal job's actual result-check command.
+- Validate the final committed correction under the normal local pre-push rule.
+  The user-approved exception covered only `e684bb28c`; it does not authorize
+  another source. Deliver through develop/main only after applicable gates pass;
+  require actual canonical v3 and promoted artifacts before closing P6.3.
+
+These changes do not alter the already passing lifecycle implementation and do
+not authorize staging, production or a second deployment. P6.4 onward remains
+the separate guarded cloud activation/rollout path.
+
 Prepare small local implementation slices: (a) minimal record/capability contract,
 loss classification, the failing control and retirement-proof tests; (b) only
 the required durable checkpoints and shared bounded recovery path, including
