@@ -968,6 +968,66 @@ as the protected preflight. The original failed qualifications stay failed.
 The active repair follows R6.4 step 5. No deployment has started. Keep the old
 failed attempt and its 373 recordings separate from every new qualification.
 
+**Delivery checkpoint:** source `56b9660ea284d4e3821ca30dfce0fb80c17c92ce`
+passed the immutable full local profile (8m54s), develop Build `47950541932`
+and Verify Studio Server `47950541990`, main Build `47953193503`, and the
+same-source browser prerequisite `47953222209`. The browser's original work
+settled and its browser/cluster cleanup passed. The private Alpine package
+also passes seven cases, including stop-receipt upload failure while joining
+accepted responses. These are prerequisite results, not release qualification.
+
+Tooling publication `47956336669` failed in admission before image construction
+or cluster allocation. Its depth-one checkout lacked the selected application's
+older commit `d9717eaf74f6ed1e32681115a7a393a0e4cb0448`; the compatibility
+check failed at `git ls-tree` with `not a tree object`. The browser evidence
+was not rejected for failed continuity. The full pilot already checks out
+history, and the image-publication action and hosted qualification explicitly
+fetch their selected application commit; this admission consumer omitted that
+preparation. Local tests used a repository containing both commits and did not
+exercise this checkout boundary.
+
+Before another publication: add only the exact authenticated application-commit
+fetch with a one-minute step limit, preserve depth-one checkout, and require the
+fetch after application selection and before compatibility verification. Run
+the real shallow-repository regression and workflow-order/skip/wrong-source
+negatives, then the final immutable local and develop/main gates. The new source
+must obtain its own browser prerequisite and tooling qualification; do not
+rewrite the old evidence or approve the failed publication. Preserve the
+existing application images and all outer deadlines. Evidence is under
+`artifacts/observer-evidence-repair-20261208/` (`publisher-47956336669-admission.log`
+and `shallow-admission-before.log`).
+
+The adjacent source-history audit covers all four exact-application fetch
+consumers: tooling admission, the shared image-publication action, hosted
+qualification selection and final publication selection. Only admission lacked
+the fetch; the real shallow-checkout regression now exercises the actual Git
+arguments from each of those four configurations. It checks source selection,
+SHA validation and ordering, keeps HEAD unchanged and leaves the repository
+shallow. Both retained-pilot checkouts retain their existing full-history
+settings, now protected by negative tests. The later predecessor-chart helper
+already fetches a missing exact predecessor before packaging; the offline
+actor receives that verified chart packet and needs no historical Git objects.
+No broader checkout rewrite or unbounded history download is required.
+
+The read-only real-artifact check also reproduced the missing-tree error in an
+isolated shallow repository, then passed the full existing browser-prerequisite
+validator after fetching the selected application commit. It validated artifact
+`16121815444`, digest
+`sha256:4f5fb4f8a310d9627a1b2f832f6df4b197bdfd1f057d65f3cadff728fec976a5`,
+against the exact candidate and predecessor. No browser/workflow was executed
+again. Receipt: `artifacts/observer-evidence-repair-20261208/real-admission-03/result.json`.
+The first two local harness attempts enabled Git's automatic promisor-object
+fetch, unlike the failed Actions checkout; their negative controls did not
+reproduce the failure. That setup was corrected, not credited as evidence.
+
+The bounded fetch and adjacent regression guards are implemented locally.
+All 33 focused source/admission tests pass, as do workflow-policy, formatting,
+test-style and documentation-link checks. One existing Windows fixture clone
+failed once during parallel local checks; isolated and full traced runs passed.
+Its cause is unconfirmed, so preserve its evidence and require the final clean
+Linux source profile before delivery. Readable, bounded Git command diagnostics
+were added to that fixture; no retry or timeout increase hides a failure.
+
 1. **Bridge permission and route admission (implemented, focused tests pass).**
    Derive destination Services/ports from the original proxy's four actual
    upstreams. Grant only the operation-labelled bridge access to already-isolated
@@ -1035,6 +1095,12 @@ durable-v1`; historical verification remains readable with its old tooling.
    permits it; certify the new actor/tooling normally.
 6. **Hosted gates (pending; no deployment authorization).** Refresh staging
    disposition and the exact private adapter/administrator-owned permissions.
+   Check retained staging against the actual current production predecessor:
+   an idle installation containing the previously tested candidate is not by
+   itself reusable after production never advanced. If the existing predecessor
+   contract rejects it, prepare the existing guarded recovery/reseed procedure
+   and obtain its concrete authorization before mutation; never bypass that
+   contract or discover the mismatch in a new qualification.
    Prepare one budgeted qualification packet for the qualified source and the
    same candidate image identities, then request its concrete start approval.
    Require full responses/recordings, observer evidence, idle/reuse and cleanup.

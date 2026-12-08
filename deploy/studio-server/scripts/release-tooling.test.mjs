@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { verifyActorSource } from '../images/qualification/verify-source.mjs';
 import { selectReleaseInputs } from './lib/release-inputs.mjs';
+import { readWorkflowConfiguration } from '../../../scripts/ci/release-workflow-policy.mjs';
 import {
   isToolingOnlyPath,
   applicationInputDigest,
@@ -135,8 +136,19 @@ test('release selection permits tooling repairs and requires matching applicatio
   );
   const actor = dir + '-actor';
   t.after(() => fs.rm(actor, { recursive: true, force: true }));
-  execFileSync('git', ['clone', '--depth=1', pathToFileURL(dir).href, actor], { stdio: 'pipe' });
-  execFileSync('git', ['config', '--remove-section', 'remote.origin'], { cwd: actor, stdio: 'pipe' });
+  execFileSync('git', ['clone', '--depth=1', pathToFileURL(dir).href, actor], {
+    encoding: 'utf8',
+    stdio: 'pipe',
+    timeout: 15000,
+    windowsHide: true,
+  });
+  execFileSync('git', ['config', '--remove-section', 'remote.origin'], {
+    cwd: actor,
+    encoding: 'utf8',
+    stdio: 'pipe',
+    timeout: 15000,
+    windowsHide: true,
+  });
   await verifyActorSource(actor, tools);
   assert.throws(() => execFileSync('git', ['cat-file', '-e', app], { cwd: actor, stdio: 'pipe' }));
   assert.equal(
@@ -175,6 +187,86 @@ test('release selection permits tooling repairs and requires matching applicatio
       }),
     /Application inputs changed.*package\.json/,
   );
+});
+
+test('all four application-reuse entry points fetch the selected tree in real shallow checkouts', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-admission-tree-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const origin = path.join(directory, 'origin');
+  await fs.mkdir(origin);
+  const git = (cwd, ...args) =>
+    execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: 'pipe',
+      timeout: 15000,
+      windowsHide: true,
+    }).trim();
+  git(origin, 'init');
+  await fs.writeFile(path.join(origin, 'package.json'), '{}');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-m', 'application');
+  const application = git(origin, 'rev-parse', 'HEAD');
+  await fs.mkdir(path.join(origin, 'developer-docs'));
+  await fs.writeFile(path.join(origin, 'developer-docs', 'repair.md'), 'Tooling-only repair');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-m', 'tooling');
+  const tooling = git(origin, 'rev-parse', 'HEAD');
+  const cases = [
+    [
+      '.github/workflows/studio-server-publish-qualification-images.yml',
+      'admission',
+      'Fetch selected application source',
+    ],
+    [
+      'deploy/studio-server/scripts/actions/publish-qualification-images/action.yml',
+      null,
+      'Validate selected application before expensive tooling work',
+      'execute-runtime-qualification.mjs validate-application-reuse',
+    ],
+    [
+      '.github/workflows/studio-server-qualify-release.yml',
+      'built',
+      'Verify exact successful main image build',
+      'execute-runtime-qualification.mjs validate-build',
+    ],
+    [
+      '.github/workflows/studio-server-runtime-qualification.yml',
+      'publish',
+      'Verify successful exact-source main image build',
+      'prepare-runtime-qualification.mjs metadata',
+    ],
+  ];
+  for (const [index, [file, job, name, consumer]] of cases.entries()) {
+    const checkout = path.join(directory, `checkout-${index}`);
+    git(directory, 'clone', '--depth=1', pathToFileURL(origin).href, checkout);
+    assert.equal(git(checkout, 'rev-parse', '--is-shallow-repository'), 'true');
+    assert.throws(() => assertToolingCompatibleSource(checkout, application, tooling), /not a tree object/);
+    const { workflow } = readWorkflowConfiguration(new URL('../../../' + file, import.meta.url));
+    const fetch = (job ? workflow.jobs[job].steps : workflow.runs.steps).find((step) => step.name === name);
+    assert.ok(fetch, `${file} must prepare the older tree before comparing it`);
+    const lines = fetch.run.split('\n').map((line) => line.trim());
+    const line = lines.find((value) => value.startsWith('git fetch '));
+    assert.equal(line, 'git fetch --depth=1 --filter=blob:none --no-tags origin "$app_source"');
+    const selection = lines.findIndex(
+      (value) => value.startsWith('app_source=') && value.includes(index === 0 ? '.source.sha' : '.head_sha'),
+    );
+    const guard = lines.indexOf('[[ "$app_source" =~ ^[a-f0-9]{40}$ ]]');
+    assert.ok(selection >= 0 && selection < guard && guard < lines.indexOf(line));
+    if (consumer) assert.ok(fetch.run.indexOf(consumer) > fetch.run.indexOf(line));
+    const args = line
+      .split(' ')
+      .slice(1)
+      .map((value) => (value === '"$app_source"' ? application : value));
+    git(checkout, ...args);
+    assert.deepEqual(assertToolingCompatibleSource(checkout, application, tooling), {
+      applicationSha: application,
+      toolingSha: tooling,
+      applicationInputsDigest: applicationInputDigest(origin, application),
+    });
+    assert.equal(git(checkout, 'rev-parse', 'HEAD'), tooling, 'Fetching must not change the selected tooling');
+    assert.equal(git(checkout, 'rev-parse', '--is-shallow-repository'), 'true', 'Do not require full history');
+  }
 });
 
 const run = () => ({

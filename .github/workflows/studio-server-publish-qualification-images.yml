@@ -52,6 +52,12 @@ jobs:
         with: { node-version: 24.22.1 }
       - run: yarn install --immutable --immutable-cache --mode=skip-build
       - run: yarn node scripts/ci/verify-retained-prerequisite.mjs application "$APPLICATION_BUILD_RUN_ID" "$CANDIDATE_RELEASE_MANIFEST"
+      - name: Fetch selected application source
+        timeout-minutes: 1
+        run: |
+          app_source="$(jq -er '.source.sha' "$CANDIDATE_RELEASE_MANIFEST")"
+          [[ "$app_source" =~ ^[a-f0-9]{40}$ ]]
+          git fetch --depth=1 --filter=blob:none --no-tags origin "$app_source"
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
       - name: Verify the diagnostic against the actual predecessor

@@ -4,6 +4,15 @@ Run the existing source/native CI job against a committed revision, with a
 fresh Linux checkout and installation. This is local diagnostic evidence;
 GitHub checks and release qualification still run independently.
 
+The source suite includes real shallow-checkout regressions for all four
+application-reuse fetch consumers. They prove the older application tree is
+initially unavailable, execute each workflow's exact SHA fetch against a local
+Git origin, and verify compatibility without changing HEAD or fetching full
+history. Workflow checks require authenticated application selection before
+admission's bounded fetch and comparison afterward. The retained-pilot
+checkouts' full-history setting is also protected. A clean workspace alone does
+not model a depth-one CI checkout containing only the tooling commit.
+
 ## Run
 
 For release/deployment changes, use the required pre-push profile:

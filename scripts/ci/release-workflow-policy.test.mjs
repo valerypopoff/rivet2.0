@@ -98,6 +98,15 @@ test('full manual work retains its browser gate while recovery uses the same pac
   assertRetainedAdmission(measurement, workflows.publisher);
   for (const change of [
     (m) => {
+      checkout(m.jobs['retained-lifecycle-pilot']).with['fetch-depth'] = 1;
+    },
+    (m) => {
+      checkout(m.jobs['retained-focused-pilot']).with['fetch-depth'] = 1;
+    },
+    (m) => {
+      checkout(m.jobs['retained-focused-pilot']).if = 'false';
+    },
+    (m) => {
       step(m.jobs['retained-lifecycle-pilot'], 'Verify the mixed-version browser prerequisite').if = 'false';
     },
     (m) => {
@@ -133,6 +142,28 @@ test('full manual work retains its browser gate while recovery uses the same pac
   publication.jobs.publish.needs = ['source-contracts'];
   assert.throws(() => assertRetainedAdmission(measurement, publication));
   for (const breakProof of [
+    (p) => {
+      removeStep(p.jobs.admission, 'Fetch selected application source');
+    },
+    (p) => {
+      step(p.jobs.admission, 'Fetch selected application source').if = 'false';
+    },
+    (p) => {
+      step(p.jobs.admission, 'Fetch selected application source')['continue-on-error'] = true;
+    },
+    (p) => {
+      delete step(p.jobs.admission, 'Fetch selected application source')['timeout-minutes'];
+    },
+    (p) => {
+      const fetch = step(p.jobs.admission, 'Fetch selected application source');
+      fetch.run = fetch.run.replace('.source.sha', '.lineage.predecessor.sourceSha');
+    },
+    (p) => {
+      const job = p.jobs.admission;
+      const fetch = step(job, 'Fetch selected application source');
+      removeStep(job, 'Fetch selected application source');
+      job.steps.push(fetch);
+    },
     (p) => {
       p.jobs.validate.needs = ['publish', 'admission'];
     },

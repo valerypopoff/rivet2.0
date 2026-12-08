@@ -119,6 +119,12 @@ export function assertSchedulingDiagnostic(measurement) {
 export function assertRetainedAdmission(measurement, publisher) {
   const full = measurement.jobs['retained-lifecycle-pilot'];
   const focused = measurement.jobs['retained-focused-pilot'];
+  for (const job of [full, focused]) {
+    const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout?.with?.['fetch-depth'], 0, 'Retained pilots require their historical source trees');
+    assert.equal(checkout.if, undefined);
+    assert.equal(checkout['continue-on-error'], undefined);
+  }
   const find = (job, name) => {
     const found = job.steps.filter((s) => s.name === name);
     assert.equal(found.length, 1, 'Missing or duplicated ' + name);
@@ -179,6 +185,24 @@ export function assertRetainedAdmission(measurement, publisher) {
   assert.equal(check.if, undefined);
   assert.equal(check['continue-on-error'], undefined);
   assert.match(check.run, /verify-retained-prerequisite\.mjs browser/);
+  const fetch = find(admission, 'Fetch selected application source');
+  assert.equal(fetch.if, undefined);
+  assert.equal(fetch['continue-on-error'], undefined);
+  assert.equal(fetch['timeout-minutes'], 1);
+  assert.equal(
+    fetch.run.trim(),
+    [
+      'app_source="$(jq -er \'.source.sha\' "$CANDIDATE_RELEASE_MANIFEST")"',
+      '[[ "$app_source" =~ ^[a-f0-9]{40}$ ]]',
+      'git fetch --depth=1 --filter=blob:none --no-tags origin "$app_source"',
+    ].join('\n'),
+    'Fetch only the authenticated application commit before reading its tree',
+  );
+  const application = admission.steps.findIndex((step) =>
+    /verify-retained-prerequisite\.mjs application/.test(step.run ?? ''),
+  );
+  assert.ok(application >= 0 && application < admission.steps.indexOf(fetch));
+  assert.ok(admission.steps.indexOf(fetch) < admission.steps.indexOf(check));
   for (const trigger of ['workflow_dispatch', 'workflow_call'])
     assert.equal(publisher.on[trigger].inputs.browser_diagnostic_run_id.required, true);
   assert.deepEqual(needs(publisher.jobs.publish), ['source-contracts', 'admission']);
