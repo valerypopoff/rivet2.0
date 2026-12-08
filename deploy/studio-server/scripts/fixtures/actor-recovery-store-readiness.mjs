@@ -31,8 +31,15 @@ export async function waitForActorRecoveryStores({
         await response.body?.cancel();
         return response.status === 200;
       } catch (error) {
+        const code = error.code ?? error.cause?.code;
         if (
-          ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', '57P03'].includes(error.code ?? error.cause?.code) ||
+          ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', '57P03'].includes(code) ||
+          // pg uses plain Error objects without a code for its own connection
+          // and SELECT deadlines. These are observations, never seed retries.
+          (!code &&
+            error.name === 'Error' &&
+            ['timeout expired', 'Query read timeout'].includes(error.message) &&
+            !signal?.aborted) ||
           (error.name === 'TimeoutError' && !signal?.aborted)
         )
           return false;

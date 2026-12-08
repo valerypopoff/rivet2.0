@@ -37,6 +37,7 @@ import {
   verifyStagingActorRecovery,
   finalizeActorRecoveryProof,
   actorRecoveryDisposition,
+  cleanupActorRecoveryCluster,
 } from './verify-staging-actor-recovery.mjs';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { settleRetainedStaging } from './lib/retained-staging-cleanup.mjs';
@@ -45,6 +46,8 @@ import { spawnSync } from 'node:child_process';
 import { waitForActorRecoveryStores } from './fixtures/actor-recovery-store-readiness.mjs';
 import { renderDependencies } from './kubernetes-managed-release-gate.mjs';
 import { parseAllDocuments } from 'yaml';
+import { createServer as createTcpServer } from 'node:net';
+import { createRequire } from 'node:module';
 
 test('store readiness observes TCP and authenticated reads before the one seed', async () => {
   const pg = parseAllDocuments(renderDependencies('fixture'))
@@ -89,6 +92,271 @@ test('store readiness observes TCP and authenticated reads before the one seed',
     /bad credentials/,
   );
   assert.equal(attempts, 1);
+});
+
+test('store readiness observes the actual pg connection-timeout error without replaying a seed', async (t) => {
+  const clients = new Set();
+  const server = createTcpServer((socket) => {
+    clients.add(socket);
+    socket.on('close', () => clients.delete(socket));
+    socket.on('error', () => {});
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const socket of clients) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const Client = createRequire(new URL('../../../packages/studio-server-api/package.json', import.meta.url))(
+    'pg',
+  ).Client;
+  let attempts = 0,
+    ended = 0,
+    observed;
+  const queries = [];
+  await waitForActorRecoveryStores({
+    postgresUrl: 'postgres://fixture',
+    minioUrl: 'http://fixture',
+    timeoutMs: 2000,
+    createClient: (options) => {
+      attempts++;
+      if (attempts === 1) {
+        const client = new Client({
+          ...options,
+          connectionString: `postgres://fixture:fixture@127.0.0.1:${server.address().port}/fixture`,
+          connectionTimeoutMillis: 50,
+        });
+        const connect = client.connect.bind(client),
+          end = client.end.bind(client);
+        client.connect = async () => {
+          try {
+            await connect();
+          } catch (error) {
+            observed = error;
+            throw error;
+          }
+        };
+        client.end = async () => {
+          ended++;
+          await end();
+        };
+        return client;
+      }
+      return {
+        connect: async () => {},
+        query: async (sql) => queries.push(sql),
+        end: async () => {
+          ended++;
+        },
+      };
+    },
+    fetchImpl: async () => ({ status: 200, body: { cancel: async () => {} } }),
+  });
+  assert.equal(observed.message, 'timeout expired');
+  assert.equal(observed.code, undefined);
+  assert.equal(attempts, 2);
+  assert.equal(ended, 2);
+  assert.deepEqual(queries, ['SELECT 1']);
+});
+
+test('only unclassified pg read deadlines repeat; credential errors with deadline text still fail immediately', async () => {
+  let clients = 0,
+    closed = 0;
+  await waitForActorRecoveryStores({
+    postgresUrl: 'postgres://fixture',
+    minioUrl: 'http://fixture',
+    timeoutMs: 2000,
+    createClient: () => {
+      const first = ++clients === 1;
+      return {
+        connect: async () => {},
+        query: async (sql) => {
+          assert.equal(sql, 'SELECT 1');
+          if (first) throw Error('Query read timeout');
+        },
+        end: async () => {
+          closed++;
+        },
+      };
+    },
+    fetchImpl: async () => ({ status: 200, body: { cancel: async () => {} } }),
+  });
+  assert.equal(clients, 2);
+  assert.equal(closed, 2);
+  const denied = Object.assign(Error('timeout expired'), { cause: { code: '28P01' } });
+  clients = 0;
+  await assert.rejects(
+    waitForActorRecoveryStores({
+      postgresUrl: 'postgres://fixture',
+      minioUrl: 'http://fixture',
+      timeoutMs: 2000,
+      createClient: () => {
+        clients++;
+        return {
+          connect: async () => {
+            throw denied;
+          },
+          end: async () => {},
+        };
+      },
+      fetchImpl: async () => assert.fail('Permanent PostgreSQL failure cannot proceed'),
+    }),
+    (error) => error === denied,
+  );
+  assert.equal(clients, 1);
+});
+
+test('owned cluster cleanup reconciles the original late exits without forcing running nodes or replaying deletion', async () => {
+  const cluster = 'rivet-actor-recovery-aabbccdd',
+    ids = ['a'.repeat(64), 'b'.repeat(64)];
+  const nodes = ids.map((id) => ({
+    id,
+    cluster,
+    state: { Status: 'running', Running: true, Pid: 100, Paused: false, Restarting: false, Dead: false },
+  }));
+  let deletions = 0;
+  const removals = [];
+  const result = await cleanupActorRecoveryCluster({
+    cluster,
+    ids,
+    deadline: Date.now() + 2000,
+    readNodes: async () => structuredClone(nodes),
+    deleteCluster: async () => {
+      deletions++;
+      for (const node of nodes) Object.assign(node.state, { Status: 'exited', Running: false, Pid: 0, ExitCode: 137 });
+      throw Error('could not kill container: did not receive an exit event');
+    },
+    removeStoppedNode: async (id) => {
+      const index = nodes.findIndex((node) => node.id === id);
+      assert.equal(nodes[index].state.Status, 'exited');
+      assert.equal(nodes[index].state.Pid, 0);
+      removals.push(id);
+      nodes.splice(index, 1);
+    },
+  });
+  assert.equal(result.state, 'removed');
+  assert.equal(result.reconciled, true);
+  assert.equal(deletions, 1);
+  assert.deepEqual(removals, ids);
+});
+
+test('owned cleanup rejects foreign nodes, running nodes and late absence without replay or extra time', async () => {
+  const cluster = 'rivet-actor-recovery-aabbccdd',
+    id = 'a'.repeat(64);
+  for (const scenario of [
+    'foreign-id',
+    'foreign-cluster',
+    'running',
+    'live-pid',
+    'paused',
+    'restarting',
+    'late-absence',
+    'late-initial-empty',
+  ]) {
+    let time = Date.now(),
+      deletions = 0,
+      removals = 0,
+      reads = 0;
+    const deadline = time + 1000;
+    const node = {
+      id: scenario === 'foreign-id' ? 'b'.repeat(64) : id,
+      cluster: scenario === 'foreign-cluster' ? 'foreign' : cluster,
+      state: { Status: 'running', Running: true, Pid: 100, Paused: false, Restarting: false, Dead: false },
+    };
+    if (['live-pid', 'paused', 'restarting'].includes(scenario))
+      Object.assign(node.state, {
+        Status: 'exited',
+        Running: false,
+        Pid: scenario === 'live-pid' ? 100 : 0,
+        Paused: scenario === 'paused',
+        Restarting: scenario === 'restarting',
+      });
+    await assert.rejects(
+      cleanupActorRecoveryCluster({
+        cluster,
+        ids: [id],
+        deadline,
+        now: () => time,
+        readNodes: async () => {
+          reads++;
+          if (reads > 1 || scenario === 'late-initial-empty') time = deadline;
+          if (scenario === 'late-initial-empty') return [];
+          return scenario === 'late-absence' && reads > 1 ? [] : [node];
+        },
+        deleteCluster: async () => {
+          deletions++;
+          throw Error('Unconfirmed original deletion');
+        },
+        removeStoppedNode: async () => {
+          removals++;
+        },
+      }),
+    );
+    assert.equal(removals, 0, scenario);
+    assert.equal(deletions, scenario.startsWith('foreign') || scenario === 'late-initial-empty' ? 0 : 1, scenario);
+  }
+});
+
+test('a lost stopped-node removal reply is observed without sending the removal again', async () => {
+  const cluster = 'rivet-actor-recovery-aabbccdd',
+    id = 'a'.repeat(64);
+  let nodes = [
+      {
+        id,
+        cluster,
+        state: { Status: 'exited', Running: false, Pid: 0, Paused: false, Restarting: false, Dead: false },
+      },
+    ],
+    removals = 0;
+  const result = await cleanupActorRecoveryCluster({
+    cluster,
+    ids: [id],
+    deadline: Date.now() + 1000,
+    readNodes: async () => structuredClone(nodes),
+    deleteCluster: async () => {
+      throw Error('Original Kind reply unconfirmed');
+    },
+    removeStoppedNode: async () => {
+      removals++;
+      nodes = [];
+      throw Error('Removal reply lost');
+    },
+  });
+  assert.equal(result.state, 'removed');
+  assert.equal(removals, 1);
+  assert.equal(result.unconfirmedRemoveReplies.length, 1);
+});
+
+test('an uncommitted stopped-node removal is not replayed after an uncertain reply', async () => {
+  const cluster = 'rivet-actor-recovery-aabbccdd',
+    id = 'a'.repeat(64),
+    node = {
+      id,
+      cluster,
+      state: { Status: 'exited', Running: false, Pid: 0, Paused: false, Restarting: false, Dead: false },
+    };
+  let time = Date.now(),
+    removals = 0;
+  const deadline = time + 1000;
+  await assert.rejects(
+    cleanupActorRecoveryCluster({
+      cluster,
+      ids: [id],
+      deadline,
+      now: () => time,
+      readNodes: async () => {
+        if (removals) time = deadline;
+        return [node];
+      },
+      deleteCluster: async () => {
+        throw Error('Original Kind reply unconfirmed');
+      },
+      removeStoppedNode: async () => {
+        removals++;
+        throw Error('Removal outcome unknown');
+      },
+    }),
+  );
+  assert.equal(removals, 1);
 });
 
 test('proof cleanup preserves the original error and still runs when evidence saving fails', async () => {

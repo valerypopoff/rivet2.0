@@ -56,6 +56,15 @@ Both this receipt and the existing compact application/browser lifecycle must
 join before new tooling receives canonical CI validation. Neither substitutes
 for the required immutable pre-push profile below.
 
+The readiness regression uses the real `pg` client against a black-hole TCP
+listener: its own timeout is a plain `Error` without a code. Observe those
+connection/SELECT deadlines within the same fifteen-second cap; authentication
+errors remain immediate failures. Do not repeat a seed to recover readiness.
+Kind cleanup similarly reconciles the original deletion inside its unchanged
+two-minute reserve. Only exact owned exited nodes (PID zero, not paused or
+restarting) may receive one non-force removal. Unknown replies are observed,
+never redispatched; missing inspection or late absence cannot produce a pass.
+
 The source suite includes real shallow-checkout regressions for all four
 application-reuse fetch consumers. They prove the older application tree is
 initially unavailable, execute each workflow's exact SHA fetch against a local

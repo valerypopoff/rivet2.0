@@ -5,7 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { parseAllDocuments } from 'yaml';
-import { runManagedGateCommand } from './lib/managed-gate-command.mjs';
+import { runManagedGateCommand, withManagedGateSignal } from './lib/managed-gate-command.mjs';
+import { pollManagedStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { stagingActorJob } from './lib/reusable-staging-coordinator.mjs';
 import { CI_KIND_NODE_IMAGE } from './lib/ci-kubernetes-toolchain.mjs';
@@ -70,6 +71,106 @@ export async function finalizeActorRecoveryProof({ proof, primary, cleanup, save
   if (errors.length)
     throw new AggregateError(errors, 'Actor recovery proof failed; original failure and cleanup retained');
 }
+export async function cleanupActorRecoveryCluster({
+  cluster,
+  ids,
+  deadline,
+  readNodes,
+  deleteCluster,
+  removeStoppedNode,
+  now = Date.now,
+}) {
+  assert.match(cluster, /^rivet-actor-recovery-[a-f0-9]{8}$/);
+  assert.ok(ids.length <= 2 && new Set(ids).size === ids.length && ids.every((id) => /^[a-f0-9]{64}$/.test(id)));
+  const duration = deadline - now(),
+    started = performance.now();
+  assert.ok(Number.isSafeInteger(duration) && duration > 0 && duration <= 120000, 'Invalid original cleanup deadline');
+  const remaining = () => {
+    const ms = Math.ceil(Math.min(deadline - now(), duration - (performance.now() - started)));
+    assert.ok(ms > 0, 'Original owned-cluster cleanup deadline expired');
+    return ms;
+  };
+  return withManagedGateSignal(AbortSignal.timeout(duration), async () => {
+    const read = async () => {
+      const nodes = await readNodes();
+      if (nodes === null) return null; // An inspect race is not proof of absence.
+      assert.ok(
+        Array.isArray(nodes) &&
+          new Set(nodes.map((n) => n.id)).size === nodes.length &&
+          nodes.every((node) => node.cluster === cluster && ids.includes(node.id)),
+        'Foreign node appeared in the owned proof',
+      );
+      assert.ok(
+        nodes.every(
+          (node) => node.state && typeof node.state.Running === 'boolean' && Number.isSafeInteger(node.state.Pid),
+        ),
+        'Owned node state is incomplete',
+      );
+      return nodes;
+    };
+    const poll = (check) =>
+      pollManagedStagingReadiness(check, {
+        timeoutMs: remaining(),
+        intervalMs: 250,
+        now,
+        timeoutMessage: 'Owned actor recovery cluster cleanup is unconfirmed',
+      });
+    const initial = await poll(async () => {
+      const nodes = await read();
+      return nodes && { nodes };
+    });
+    if (!initial.nodes.length) return { state: 'removed', ids };
+    let initialDeleteFailure;
+    try {
+      remaining();
+      await deleteCluster();
+    } catch (error) {
+      initialDeleteFailure = String(error.message).slice(0, 8192);
+    }
+    const attempted = new Set(),
+      stoppedNodes = [],
+      unconfirmedRemoveReplies = [];
+    await poll(async (active) => {
+      const nodes = await read();
+      if (!nodes) return false;
+      if (!nodes.length) return true;
+      let removed = false;
+      for (const node of nodes) {
+        const state = node.state;
+        if (
+          attempted.has(node.id) ||
+          state.Status !== 'exited' ||
+          state.Running !== false ||
+          state.Pid !== 0 ||
+          state.Paused !== false ||
+          state.Restarting !== false ||
+          state.Dead !== false
+        )
+          continue;
+        active();
+        attempted.add(node.id); // A lost reply permits observation, never a second removal dispatch.
+        stoppedNodes.push({ id: node.id, exitCode: state.ExitCode, finishedAt: state.FinishedAt });
+        try {
+          await removeStoppedNode(node.id);
+        } catch (error) {
+          unconfirmedRemoveReplies.push({ id: node.id, message: String(error.message).slice(0, 8192) });
+        }
+        removed = true;
+      }
+      if (!removed) return false;
+      const after = await read();
+      return after !== null && after.length === 0;
+    });
+    return {
+      state: 'removed',
+      ids,
+      ...(initialDeleteFailure || attempted.size
+        ? { reconciled: true, initialDeleteFailure, stoppedNodes, unconfirmedRemoveReplies }
+        : {}),
+    };
+  });
+}
+
 export function actorRecoverySettings(
   publication,
   { clusterUid = 'preflight', gatewayUid = 'preflight', index = 0, registrySecret } = {},
@@ -788,10 +889,32 @@ export async function verifyStagingActorRecovery({
       cleanup: async () => {
         const current = await ownedNodes(cleanupEnd);
         assert.ok(!ids.length || current.every((id) => ids.includes(id)), 'Foreign node appeared in the owned proof');
-        await run(kind, ['delete', 'cluster', '--name', cluster], {}, cleanupEnd);
-        assert.deepEqual(await ownedNodes(cleanupEnd), []);
+        const removed = await cleanupActorRecoveryCluster({
+          cluster,
+          ids: ids.length ? ids : current,
+          deadline: cleanupEnd,
+          readNodes: async () => {
+            const present = await ownedNodes(cleanupEnd);
+            if (!present.length) return [];
+            const result = await run(
+              'docker',
+              ['inspect', '--format', '[{{json .Id}},{{json .State}},{{json .Config.Labels}}]', ...present],
+              { allowFailure: true },
+              cleanupEnd,
+            );
+            if (result.exitCode) return null;
+            const nodes = result.stdout
+              .trim()
+              .split('\n')
+              .map((line) => JSON.parse(line));
+            assert.equal(nodes.length, present.length, 'Owned node inspection is incomplete');
+            return nodes.map(([id, state, labels]) => ({ id, state, cluster: labels['io.x-k8s.kind.cluster'] }));
+          },
+          deleteCluster: () => run(kind, ['delete', 'cluster', '--name', cluster], {}, cleanupEnd),
+          removeStoppedNode: (id) => run('docker', ['rm', '--volumes', id], {}, cleanupEnd),
+        });
         await fs.rm(kubeconfig, { force: true });
-        return { state: 'removed', ids, elapsedMs: Date.now() - (cleanupEnd - 120000) };
+        return { ...removed, elapsedMs: Date.now() - (cleanupEnd - 120000) };
       },
     });
   }

@@ -4500,6 +4500,36 @@ including duplicate source imports. This checks the checkpoint memory boundary;
 native Helm/Kubernetes command memory and connected recovery still require the
 packaged Job proof. Local evidence remains diagnostic, not release authority.
 
+Proof `098646e34` failed before bootstrap-origin capture or seed dispatch. The
+preserved PostgreSQL log shows its final TCP server starting during readiness;
+the actual `pg` client emitted plain `Error('timeout expired')` without an error
+code. The readiness observer had classified only coded transport failures and
+`TimeoutError`. A real-client black-hole TCP regression reproduced that precise
+interface and failed before the repair. Connection/SELECT deadlines may now
+repeat only those read observations inside the unchanged fifteen-second bound;
+credential errors, including nested codes, still fail immediately. No seed ran
+again and no timeout was enlarged.
+
+The same failed attempt's Kind removal reported missing exit events, while both
+exact nodes subsequently showed exited/137, PID zero and no OOM. Logs were
+preserved and the stopped nodes removed without force; the original failed and
+unconfirmed receipt remains unchanged beside a separate cleanup reconciliation.
+The maintained proof now observes the original cleanup outcome within its same
+two-minute reserve. It never repeats Kind deletion, removes only exact owned
+exited nodes without force, observes lost removal replies without reissuing them,
+and requires fresh absence before success. Foreign/running/restarting/paused
+nodes, incomplete inspection and late results cannot establish cleanup. This
+changes the fixture's recovery from a late local cleanup acknowledgement, not
+application or production recovery authority. End-to-end and immutable local
+gates are still required before CI.
+
+The final focused repair passed the host source suite (1408 passed, ten
+platform/native skips, plus all thirteen observation/shutdown controls) and the
+pinned native suite (199 passed, two platform skips). Formatting passed for the
+changed executable/test files. These are repair checks; the final packaged
+two-outcome recovery proof and immutable clean pre-push/browser profile remain
+open.
+
 #### Design decision and boundaries
 
 Keep the existing three roles: the GitHub coordinator, the per-operation
