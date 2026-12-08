@@ -4479,6 +4479,27 @@ timeout before actor work; saved inventories showed later API recovery, and its
 single unchanged retry reached the demonstrated budget gap. No further identical
 retry is justified by that transient alone. Required gates remain incomplete.
 
+The adjacent receipt review reproduced a candidate-only assumption in lost-finish
+reconciliation and a held recovery that could not acknowledge its already
+completed original finish. Acquisition and independent recovery now share one
+read-only receipt validator. A recovered predecessor or candidate receipt needs
+the original application/namespace/nonce, admitted recovery and typed writer
+exit; ordinary completion retains its candidate requirement. A valid completed
+finish can close the original handoff under the same deadline without repeating
+cleanup. The old hold is archived as `reconciledHold` only at final acknowledgement.
+Missing/foreign proof and expired scopes remain blocked. A final receipt PUT
+whose reply is lost must not add a hold to its already durable complete handoff.
+Regressions intercept the actual transport's bounded views, not just its outer
+method, and cover both lost replies, foreign proof, expiry and no replay.
+
+The maximum checkpoint component measurement loaded the complete current janitor
+runtime plus the unchanged source reader, sealed/restored/parsed 2097152 original
+bytes and rejected an oversized descriptor in a network-disabled Alpine
+container capped at 256 MiB. Peak process RSS was 82243584 bytes (78.4 MiB),
+including duplicate source imports. This checks the checkpoint memory boundary;
+native Helm/Kubernetes command memory and connected recovery still require the
+packaged Job proof. Local evidence remains diagnostic, not release authority.
+
 #### Design decision and boundaries
 
 Keep the existing three roles: the GitHub coordinator, the per-operation

@@ -1111,6 +1111,20 @@ for (const failure of ['none', 'delete-ack', 'finish-ack'])
     );
   });
 
+test('ordinary finish reconciliation still rejects predecessor success without admitted recovery', async (t) => {
+  const f = await retained(t),
+    state = f.state;
+  await state.arm(actor);
+  await state.namespace({ create: true });
+  await state.claimCleanup(actor);
+  await state.change((record) => {
+    record.phase = 'settled';
+    record.acceptedWorkSettled = true;
+  });
+  await state.application.finish({ healthy: true, dataCleaned: true, manifestDigest: previous });
+  await assert.rejects(state.application.reconcileAcquisition(), /manifest is not admitted/);
+});
+
 test('a lost quarantine completion reply is observed without turning the attempt healthy', async (t) => {
   const f = await retained(t),
     state = f.state;

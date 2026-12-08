@@ -39,6 +39,12 @@ to restore. Its source regression requires the original revision-one Helm intent
 matching values/manifest, bound store-native origin and a live normal owned PDB.
 The existing guarded write binds that PDB's UID/version; partial guards, later
 revisions, foreign evidence and uncertain writes remain blocked without replay.
+Lost finish replies use the same original receipt validator in acquisition and
+independent recovery. Require predecessor/candidate identity as appropriate,
+typed writer exit and the unchanged recovery deadline. Reconciliation may close
+an already completed handoff; it must not run cleanup again or create a new
+automatic window. The transport-view regressions also retain the old hold's
+evidence and reject a contradictory hold after a durable final receipt.
 PostgreSQL dependency readiness must use TCP, not the initialization server's
 Unix socket. The actor fixture waits through the actual authenticated SELECT
 and MinIO-health path before its original data seed. A deterministic native

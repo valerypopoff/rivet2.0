@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { assertStagingHandoffComplete } from './staging-recovery-contract.mjs';
+import {
+  assertStagingHandoffComplete,
+  stagingRecoveryAdmission,
+  stagingWriterStopped,
+} from './staging-recovery-contract.mjs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { namespaceAccessBindings, sharedStaging } from './shared-staging-access.mjs';
@@ -9,6 +13,43 @@ import {
   assertStudioServerReleaseManifest,
   getStudioServerReleaseManifestDigest,
 } from './studio-server-release-manifest.mjs';
+
+/** Pure observation of the original finish PUT, shared by acquisition and
+ * independent recovery. It grants no ownership and never repeats that PUT. */
+export function completedRetainedReceipt(current, record, operation) {
+  if (
+    !record.retainedApplication ||
+    !['idle', 'quarantined'].includes(current?.record.phase) ||
+    current.record.lastOperationId !== operation.operationId ||
+    current.record.owner
+  )
+    return null;
+  assert.equal(current.object.metadata.uid, record.retainedApplication.uid);
+  assert.equal(current.record.nonce, record.creationNonce);
+  assert.equal(current.record.namespaceUid, record.namespaceUid);
+  assert.ok(record.closed && record.acceptedWorkSettled);
+  const receipt = current.record.lastReceipt;
+  assert.equal(receipt?.operationId, operation.operationId);
+  assert.equal(typeof receipt.healthy, 'boolean');
+  assert.equal(typeof receipt.dataCleaned, 'boolean');
+  const healthy = receipt.healthy && receipt.dataCleaned;
+  assert.equal(current.record.phase, healthy ? 'idle' : 'quarantined');
+  let recovered = false;
+  if (record.recovery) {
+    const admission = stagingRecoveryAdmission(operation);
+    assert.ok(
+      admission && record.recovery.contract === admission.contract && stagingWriterStopped(record),
+      'Recovered finish lacks the original writer-exit proof',
+    );
+    recovered = true;
+  }
+  const manifests = [healthy ? operation.candidateManifestDigest : operation.predecessorManifestDigest];
+  if (healthy && recovered) manifests.push(operation.predecessorManifestDigest);
+  assert.ok(manifests.includes(receipt.manifestDigest), 'Completed retained receipt manifest is not admitted');
+  if (healthy)
+    assert.equal(current.record.manifestDigest, receipt.manifestDigest, 'Completed application manifest changed');
+  return { ...receipt, namespaceUid: current.record.namespaceUid, phase: current.record.phase };
+}
 
 const applicationIdentity = (manifest) => {
   const { state: _state, evidence, ...application } = assertStudioServerReleaseManifest(manifest);
@@ -213,33 +254,12 @@ export class RetainedStagingApplication {
     const current = await this.read(),
       { object, record } = await this.state.read();
     if (record.retainedApplication) {
-      if (
-        ['idle', 'quarantined'].includes(current?.record.phase) &&
-        current.record.lastOperationId === this.state.operation.operationId &&
-        !current.record.owner
-      ) {
+      const receipt = completedRetainedReceipt(current, record, this.state.operation);
+      if (receipt) {
         // A finish PUT can commit before its reply or per-attempt receipt is
         // saved. Observe that exact completion; never acquire or finish again.
-        assert.equal(current.object.metadata.uid, record.retainedApplication.uid);
-        assert.equal(current.record.nonce, record.creationNonce);
-        assert.equal(current.record.namespaceUid, record.namespaceUid);
-        assert.ok(record.closed && record.acceptedWorkSettled);
-        const receipt = current.record.lastReceipt;
-        assert.equal(receipt?.operationId, this.state.operation.operationId);
-        assert.equal(typeof receipt.healthy, 'boolean');
-        assert.equal(typeof receipt.dataCleaned, 'boolean');
-        const healthy = receipt.healthy && receipt.dataCleaned;
-        assert.equal(current.record.phase, healthy ? 'idle' : 'quarantined');
-        assert.equal(
-          receipt.manifestDigest,
-          healthy ? this.state.operation.candidateManifestDigest : this.state.operation.predecessorManifestDigest,
-        );
         await this.state.change((value) => {
-          value.retainedCleanup = {
-            ...receipt,
-            namespaceUid: current.record.namespaceUid,
-            phase: current.record.phase,
-          };
+          value.retainedCleanup = receipt;
         });
         return true;
       }

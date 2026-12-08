@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { completedRetainedReceipt } from './retained-staging-application.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { classifyStagingActor, stagingActorLost, stagingWriterPath } from './staging-actor-observation.mjs';
@@ -68,7 +69,6 @@ export async function recoverStagingOperation(
     assert.ok(ms > 0, 'Original recovery deadline expired; staging remains held');
     return ms;
   };
-  if (record.recovery.hold) return { ...stagingCleanupStatus(record), hold: record.recovery.hold };
   const originalApi = state.api;
   const recoverySignal = signal
     ? AbortSignal.any([signal, AbortSignal.timeout(remaining())])
@@ -89,6 +89,8 @@ export async function recoverStagingOperation(
   let gate;
   try {
     return await withManagedGateSignal(recoverySignal, async () => {
+      if (record.recovery.hold && !completedRetainedReceipt(await state.application.read(), record, state.operation))
+        return { ...stagingCleanupStatus(record), hold: record.recovery.hold };
       await retireStagingActor(state, wait, { expired: now() >= Date.parse(state.operation.expiresAt) });
       await state.claimCleanup(owner, { recovering: true });
       state.fenceCleanup(owner);
@@ -116,11 +118,7 @@ export async function recoverStagingOperation(
       );
       if (!record.cleanupVerified) {
         const finished = await state.application.read();
-        const acknowledgedFinish =
-          record.acceptedWorkSettled === true &&
-          finished?.record.lastOperationId === state.operation.operationId &&
-          !finished.record.owner &&
-          ['idle', 'quarantined'].includes(finished.record.phase);
+        const acknowledgedFinish = completedRetainedReceipt(finished, record, state.operation);
         if (!acknowledgedFinish) await settleRetainedStaging(state, owner, wait);
         record = (await state.read()).record;
         if (!acknowledgedFinish && record.retainedCleanup?.phase !== 'not-acquired') {
@@ -164,6 +162,10 @@ export async function recoverStagingOperation(
       await state.assertCleanupOwner(owner);
       await state.change((r) => {
         assert.ok(!r.recoveryReceipt, 'Independent recovery receipt is immutable');
+        if (r.recovery.hold) {
+          r.recovery.reconciledHold = { hold: r.recovery.hold, observedAt: new Date(now()).toISOString() };
+          delete r.recovery.hold;
+        }
         r.recoveryReceipt = {
           contract: admission.contract,
           operationId: state.operation.operationId,
@@ -180,11 +182,16 @@ export async function recoverStagingOperation(
       return status;
     });
   } catch (error) {
-    // Never renew a failed automatic attempt on the next polling pass. Registry
-    // CAS uncertainty deliberately prevents this additional acknowledgement too.
-    if (now() < end)
+    // Unknown cleanup stays held. An already durable terminal receipt must not
+    // acquire a contradictory hold; neither case renews the original window.
+    const completed = await state
+      .read()
+      .then(({ record: value }) => stagingCleanupStatus(value).handoffComplete)
+      .catch(() => false);
+    if (now() < end && !completed && !record.recovery.hold)
       await state
         .change((r) => {
+          if (stagingCleanupStatus(r).handoffComplete) return;
           r.recovery.hold ??= {
             reason: 'independent-recovery-unconfirmed',
             boundary: !r.writerStopped

@@ -633,6 +633,173 @@ for (const healthy of [false, true])
     assert.equal(stagingCleanupStatus(forged).handoffComplete, false);
   });
 
+function loseReply(api, matches, message) {
+  let lost = false;
+  const wrap = (client) => ({
+    ...client,
+    ...(client.withTimeout ? { withTimeout: (...args) => wrap(client.withTimeout(...args)) } : {}),
+    json: async (...args) => {
+      const result = await client.json(...args);
+      const [method, url, body] = args;
+      if (!lost && matches(method, url, body)) {
+        lost = true;
+        throw Error(message);
+      }
+      return result;
+    },
+  });
+  return wrap(api);
+}
+
+function recoveryContext(f) {
+  return {
+    cleanupManifest: {},
+    providerValues: { release: { production: { manifestDigest: f.state.operation.predecessorManifestDigest } } },
+    reconcileInstallation: async () => {},
+    retainedSecrets: async () => {},
+    loadWorkflowKey: async () => {},
+    verifyProtectedProxyAvailability: async () => {},
+    verifyRetainedInstallation: async () => {},
+    readyPublic: async () => {},
+    releaseStoreProtection: async () => {},
+    close: async () => {},
+  };
+}
+
+async function lostFinishFixture(t) {
+  const f = await recoveryFixture(t);
+  f.state.api = loseReply(
+    f.state.api,
+    (method, url, body) =>
+      method === 'PUT' && url === f.state.application.path && JSON.parse(body.data.record).phase === 'idle',
+    'original finish acknowledgement lost',
+  );
+  await assert.rejects(
+    recoverStagingOperation(f.state, owner, {
+      directoryRoot: f.directoryRoot,
+      createContext: async () => recoveryContext(f),
+    }),
+    /original finish acknowledgement lost/,
+  );
+  assert.equal((await f.state.application.read()).record.phase, 'idle');
+  assert.ok((await f.state.read()).record.recovery.hold);
+  return f;
+}
+
+test('lost predecessor finish acknowledgement uses the original recovery receipt, not the candidate assumption', async (t) => {
+  const f = await lostFinishFixture(t);
+  assert.notEqual(f.state.operation.predecessorManifestDigest, f.state.operation.candidateManifestDigest);
+  assert.equal(await f.state.application.reconcileAcquisition(), true);
+  assert.equal(
+    (await f.state.read()).record.retainedCleanup.manifestDigest,
+    f.state.operation.predecessorManifestDigest,
+  );
+});
+
+test('a held completed finish is reconciled within its original window without repeating cleanup', async (t) => {
+  const f = await lostFinishFixture(t);
+  const before = (await f.state.read()).record;
+  const deletes = f.requests.filter((r) => r.method === 'DELETE').length;
+  const result = await recoverStagingOperation(f.state, owner, {
+    directoryRoot: f.directoryRoot,
+    createContext: async () => assert.fail('Completed cleanup must not run again'),
+  });
+  assert.equal(result.handoffComplete, true);
+  const after = (await f.state.read()).record;
+  assert.equal(actorRecoveryDisposition(after, 'idle'), after);
+  assert.equal(after.recovery.deadline, before.recovery.deadline);
+  assert.deepEqual(after.recovery.reconciledHold.hold, before.recovery.hold);
+  assert.equal(after.recoveryReceipt.qualificationOutcome, 'failed');
+  assert.equal(f.requests.filter((r) => r.method === 'DELETE').length, deletes);
+  assert.equal(
+    f.requests.filter(
+      (r) =>
+        r.method === 'PUT' &&
+        r.pathname === f.state.application.path &&
+        JSON.parse(r.input.data.record).phase === 'idle',
+    ).length,
+    1,
+  );
+});
+
+test('foreign or unproved finish evidence cannot reopen a held recovery', async (t) => {
+  for (const field of ['application', 'nonce', 'namespace', 'manifest', 'application-manifest', 'writer', 'contract']) {
+    const f = await lostFinishFixture(t);
+    if (field === 'writer' || field === 'contract') {
+      await f.state.change((r) => {
+        if (field === 'writer') r.writerStopped = true;
+        else r.recovery.contract = 'foreign';
+      });
+    } else {
+      const object = f.objects.get(f.state.application.path);
+      const value = JSON.parse(object.data.record);
+      if (field === 'application') object.metadata.uid = 'foreign';
+      if (field === 'nonce') value.nonce = 'foreign';
+      if (field === 'namespace') value.namespaceUid = 'foreign';
+      if (field === 'manifest') value.lastReceipt.manifestDigest = value.manifestDigest = 'sha256:' + 'f'.repeat(64);
+      if (field === 'application-manifest') value.manifestDigest = f.state.operation.candidateManifestDigest;
+      object.data.record = JSON.stringify(value);
+    }
+    const requests = f.requests.length;
+    await assert.rejects(
+      recoverStagingOperation(f.state, owner, {
+        directoryRoot: f.directoryRoot,
+        createContext: async () => assert.fail('Foreign completion must not authorize cleanup'),
+      }),
+    );
+    assert.equal((await f.state.read()).record.recoveryReceipt, undefined, field);
+    assert.equal(
+      f.requests.slice(requests).some((r) => r.method !== 'GET'),
+      false,
+      field,
+    );
+  }
+});
+
+test('a completed finish cannot renew an expired recovery window', async (t) => {
+  const f = await lostFinishFixture(t);
+  const before = (await f.state.read()).record;
+  const requests = f.requests.length;
+  await assert.rejects(
+    recoverStagingOperation(f.state, owner, {
+      directoryRoot: f.directoryRoot,
+      now: () => Date.parse(before.recovery.deadline),
+      createContext: async () => assert.fail('Expired recovery must not resume cleanup'),
+    }),
+    /expired/,
+  );
+  assert.equal(
+    f.requests.slice(requests).some((r) => r.method !== 'GET'),
+    false,
+  );
+  assert.equal((await f.state.read()).record.recovery.deadline, before.recovery.deadline);
+});
+
+test('a lost final receipt reply preserves its durable handoff instead of adding a contradictory hold', async (t) => {
+  const f = await recoveryFixture(t);
+  f.state.api = loseReply(
+    f.state.api,
+    (method, url, body) =>
+      method === 'PUT' &&
+      url.endsWith('/' + f.state.operation.operationId) &&
+      !!JSON.parse(body.data.record).recoveryReceipt,
+    'terminal receipt acknowledgement lost',
+  );
+  let contexts = 0;
+  const options = {
+    directoryRoot: f.directoryRoot,
+    createContext: async () => {
+      contexts++;
+      return recoveryContext(f);
+    },
+  };
+  await assert.rejects(recoverStagingOperation(f.state, owner, options), /terminal receipt acknowledgement lost/);
+  const record = (await f.state.read()).record;
+  assert.equal(actorRecoveryDisposition(record, 'idle'), record);
+  assert.equal((await recoverStagingOperation(f.state, owner, options)).handoffComplete, true);
+  assert.equal(contexts, 1);
+});
+
 test('unknown actor node produces a durable hold without renewing the recovery window', async (t) => {
   const f = await recoveryFixture(t);
   f.objects.get('/api/v1/nodes/staging-node').status.conditions[0].status = 'Unknown';
