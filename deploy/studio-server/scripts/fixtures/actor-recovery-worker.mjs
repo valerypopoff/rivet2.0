@@ -16,6 +16,7 @@ import { CiRetainedKindGate } from '../ci-retained-lifecycle.mjs';
 import { submittedHaReleaseValues } from '../lib/ha-release-values.mjs';
 import { processStartTicks } from '../qualification/provider-proxy-hpa.mjs';
 import { waitForActorRecoveryStores } from './actor-recovery-store-readiness.mjs';
+import { actorRecoveryApplicationValues } from './actor-recovery-values.mjs';
 
 const require = createRequire('/app/packages/studio-server-api/package.json');
 const packet = JSON.parse(await fs.readFile('/fixture/packet.json', 'utf8'));
@@ -226,7 +227,7 @@ if (process.argv[2] === 'orphan-parent') {
       'helm',
     );
     gate.namespaceUid = (await state.read()).record.namespaceUid;
-    values = gate.initialRetainedValues(operation.previous.images);
+    values = actorRecoveryApplicationValues(gate, operation.previous.images);
     chart = '/app/deploy/studio-server/helm';
     overlays.push('-f', `${chart}/overlays/managed-release-gate.yaml`);
   }

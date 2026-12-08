@@ -51,6 +51,18 @@ const wait = async (_label, check) => {
     await new Promise((r) => setTimeout(r, 500));
   }
 };
+function reportFailure(method, error) {
+  // This fixture owns only synthetic credentials/data. Preserve the native call
+  // before the production safety hold catches it, with bounded diagnostic text.
+  console.error(
+    JSON.stringify({
+      method,
+      name: error.name,
+      message: String(error.message).slice(0, 8192),
+      stack: String(error.stack).slice(0, 16384),
+    }),
+  );
+}
 for (;;) {
   const result = await stagingJanitorPass({
     api,
@@ -60,8 +72,40 @@ for (;;) {
     cloud: { project: async () => {} },
     capabilities,
     recoveryOptions: {
-      createContext: (state, cleanupOwner, options) =>
-        new KindRecoveryContext(state, cleanupOwner, options).initialize(),
+      createContext: async (state, cleanupOwner, options) => {
+        let context;
+        try {
+          context = new KindRecoveryContext(state, cleanupOwner, options);
+        } catch (error) {
+          reportFailure('constructor', error);
+          throw error;
+        }
+        for (const method of [
+          'initialize',
+          'reconcileInstallation',
+          'readRetainedHelmRelease',
+          'retainedSecrets',
+          'loadWorkflowKey',
+          'verifyRetainedInstallation',
+          'verifyProtectedProxyAvailability',
+          'idleRetainedExecutionProfile',
+          'apply',
+          'readyPublic',
+          'releaseStoreProtection',
+          'close',
+        ]) {
+          const call = context[method].bind(context);
+          context[method] = async (...args) => {
+            try {
+              return await call(...args);
+            } catch (error) {
+              reportFailure(method, error);
+              throw error;
+            }
+          };
+        }
+        return context.initialize();
+      },
     },
   });
   if (result.length) console.log(JSON.stringify(result));

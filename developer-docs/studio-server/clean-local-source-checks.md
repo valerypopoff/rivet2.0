@@ -25,6 +25,11 @@ data. A loopback registry mirror may supply the same immutable image manifests
 for local preparation; no Docker daemon configuration is changed. Local
 protocol-0 publication/evidence is diagnostic and cannot authorize release.
 External GCP routing/journal credentials are explicitly outside this local proof.
+The controller fixture explicitly enables the same key sign-in as staging;
+the ordinary compact fixture's open UI is incompatible with that contract.
+The native Helm suite checks submitted values and the actual rendered API
+environment before allocating a cluster. Synthetic fixture failures retain the
+bounded native call/error in `janitor.log`, alongside the safe recovery hold.
 PostgreSQL dependency readiness must use TCP, not the initialization server's
 Unix socket. The actor fixture waits through the actual authenticated SELECT
 and MinIO-health path before its original data seed. A deterministic native

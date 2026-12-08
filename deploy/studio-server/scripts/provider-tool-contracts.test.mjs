@@ -36,6 +36,7 @@ import { continuityFixtureProfile } from './fixtures/continuity-provider-facts.m
 import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
+import { actorRecoveryApplicationValues } from './fixtures/actor-recovery-values.mjs';
 
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url));
 const evidence = { workflow: 'Build Images', runId: '123', runAttempt: 1 };
@@ -67,7 +68,12 @@ test('native Helm accepts the actual compact idle and active CI fixture, includi
   for (const [stage, values] of [
     ['idle', gate.initialRetainedValues(previous.images)],
     ['active', gate.values(candidate.images)],
+    ['recovery', actorRecoveryApplicationValues(gate, previous.images)],
   ]) {
+    if (stage === 'recovery') {
+      assert.equal(values.env.RIVET_SERVER_UI_AUTH_MODE, 'key');
+      assert.equal(values.env.RIVET_REQUIRE_UI_GATE_KEY, 'true');
+    }
     const resources = await gate.resources(values, stage);
     const execution = resources.find(
       (r) => r.kind === 'StatefulSet' && r.metadata.labels?.['app.kubernetes.io/component'] === 'execution',
@@ -77,6 +83,13 @@ test('native Helm accepts the actual compact idle and active CI fixture, includi
     );
     assert.equal(execution.spec.template.spec.topologySpreadConstraints[0].minDomains, 2);
     assert.equal(web.spec.template.spec.topologySpreadConstraints[0].minDomains, 1);
+    if (stage === 'recovery') {
+      const env = Object.fromEntries(
+        execution.spec.template.spec.containers.find((c) => c.name === 'api').env.map((e) => [e.name, e.value]),
+      );
+      assert.equal(env.RIVET_SERVER_UI_AUTH_MODE, 'key');
+      assert.equal(env.RIVET_REQUIRE_UI_GATE_KEY, 'true');
+    }
   }
 });
 

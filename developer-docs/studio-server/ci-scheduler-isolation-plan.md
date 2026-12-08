@@ -4430,6 +4430,29 @@ evidence saving fails. Focused controls cover these cases. Unexpected terminal
 quarantine or hold also fails observation immediately rather than consuming the
 whole proof deadline. Another full attempt waits for these focused/local gates.
 
+Exact-source proof `6356c0d12` passed data setup, installed the real application,
+injected actor loss, proved original writer exit and settled accepted work, then
+entered a `cleanup-handoff` hold. Both nodes were removed and the original
+failure survived cleanup. No idle/reuse result is claimed. The private registry
+named only the coarse boundary and omitted the native exception; local fixture
+instrumentation now preserves the exact restricted-context call for diagnosis.
+The diagnostic reuses the same pinned images/driver and all original safety
+checks; it is not a release qualification or permission to bypass the hold.
+
+The instrumented diagnostic confirmed `loadWorkflowKey()` received HTTP 403.
+The actual installed backend/execution Pods had `RIVET_SERVER_UI_AUTH_MODE=none`
+and `RIVET_REQUIRE_UI_GATE_KEY=false`: the new controller fixture inherited the
+older compact browser fixture's deliberately open UI. Recovery correctly used
+the retained-staging key sign-in contract, which that installation disabled.
+This is a fixture-authentication mismatch, not evidence of failed writer exit
+or a reason to weaken application authentication. The controller fixture now
+explicitly uses key authentication. A cheap native Helm regression first failed
+against the inherited values and now checks both submitted values and the real
+rendered API environment. Bounded fixture-only call diagnostics remain enabled.
+The failed diagnostic's two nodes were removed; its receipt stays failed.
+The final exact-source recovery proof and immutable pre-push/browser profile
+remain required before CI; no new recovery pass is claimed from this repair.
+
 #### Design decision and boundaries
 
 Keep the existing three roles: the GitHub coordinator, the per-operation
@@ -4804,10 +4827,10 @@ archiving diagnostics. All cases preserve the first failure and issue no replay.
     records with missing new proof fields. Never change an open operation's
     driver hash to make a new janitor accept it. Installation upgrades wait for
     verified idle or the separately reviewed maintenance path.
-     Cover completed legacy records, incomplete legacy records, new supported
-     records and unknown future capabilities explicitly. Historical observation
-     does not grant new mutation authority, and a new proof requirement must not
-     make a legitimately completed legacy operation unreadable.
+    Cover completed legacy records, incomplete legacy records, new supported
+    records and unknown future capabilities explicitly. Historical observation
+    does not grant new mutation authority, and a new proof requirement must not
+    make a legitimately completed legacy operation unreadable.
 
 **Local regression gate:** real PostgreSQL/MinIO cases exercise zero foreground
 work while maintenance/persistence is still active, failed drainage, recordings
@@ -5035,6 +5058,7 @@ after all applicable local gates pass.
    Run the new focused real-Job/packaging gate against that same commit. Add the
    applicable explicit `--browser-shard 1/7` through `7/7` if the diff changes
    browser/runtime behavior. Existing unrelated UI journeys need no new campaign.
+
 2. Do not push or start a focused hosted test until all applicable local gates
    and exact owned-resource cleanup pass. A source-only pass is insufficient.
    Independent local checks can run in parallel where their CPU/memory and
