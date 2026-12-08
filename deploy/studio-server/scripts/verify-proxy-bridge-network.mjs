@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
+import { stringify } from 'yaml';
 import { runManagedGateCommand } from './lib/managed-gate-command.mjs';
 import { CI_KIND_NODE_IMAGE, CI_KIND_VERSION } from './lib/ci-kubernetes-toolchain.mjs';
 import { planProxyBridgeAccess } from './lib/proxy-bridge-access.mjs';
@@ -94,17 +95,28 @@ export async function verifyProxyBridgeNetwork({
   const cgroupVersion = (await call(docker, ['info', '--format', '{{.CgroupVersion}}'])).stdout.trim();
   assert.ok(['1', '2'].includes(cgroupVersion));
   evidence.cgroupVersion = cgroupVersion;
+  const schedulerOnly = !selected.includes('network');
+  const etcdDirectory = '/tmp/rivet-scheduler-etcd';
+  const patches = [];
   // Docker Desktop's existing cgroup-v1 engine needs the documented kubelet
   // compatibility setting. It is scoped to this disposable test, not the
   // shared CI configuration or a production workload.
+  if (cgroupVersion === '1')
+    patches.push('kind: KubeletConfiguration\napiVersion: kubelet.config.k8s.io/v1beta1\nfailCgroupV1: false\n');
+  // Scheduling has no durable-data claim. Kind's /tmp is tmpfs: use it for
+  // this disposable control plane without disabling etcd's sync semantics.
+  if (schedulerOnly)
+    patches.push(
+      `kind: ClusterConfiguration\napiVersion: kubeadm.k8s.io/v1beta4\netcd:\n  local:\n    dataDir: ${etcdDirectory}\n`,
+    );
   await fs.writeFile(
     config,
-    'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\n' +
-      (cgroupVersion === '1'
-        ? 'kubeadmConfigPatches:\n- |\n  kind: KubeletConfiguration\n  apiVersion: kubelet.config.k8s.io/v1beta1\n  failCgroupV1: false\n'
-        : '') +
-      'nodes:\n- role: control-plane\n' +
-      (selected.includes('network') ? '- role: worker\n' : ''),
+    stringify({
+      kind: 'Cluster',
+      apiVersion: 'kind.x-k8s.io/v1alpha4',
+      kubeadmConfigPatches: patches,
+      nodes: [{ role: 'control-plane' }, ...(schedulerOnly ? [] : [{ role: 'worker' }])],
+    }),
   );
   let creationAttempted = false,
     primary;
@@ -125,6 +137,23 @@ export async function verifyProxyBridgeNetwork({
       '120s',
       '--retain',
     ]);
+    if (schedulerOnly) {
+      const nodes = await ownedNodes(deadline);
+      assert.equal(nodes.length, 1, 'Scheduler fixture requires its one owned control plane');
+      const pods = JSON.parse(
+        (await k(['-n', 'kube-system', 'get', 'pods', '-l', 'component=etcd', '-o', 'json'])).stdout,
+      ).items;
+      assert.equal(pods.length, 1);
+      assert.ok(
+        pods[0].spec.containers[0].command.includes(`--data-dir=${etcdDirectory}`),
+        'The actual etcd Pod must use the disposable data directory',
+      );
+      const filesystem = (
+        await call(docker, ['exec', nodes[0], 'findmnt', '-n', '-o', 'FSTYPE', '-T', etcdDirectory])
+      ).stdout.trim();
+      assert.equal(filesystem, 'tmpfs', 'Scheduler data must not depend on host disk flush latency');
+      evidence.etcdStorage = { directory: etcdDirectory, filesystem, disposable: true };
+    }
     evidence.timings.setupMs = Date.now() - startedAt;
     const checksStartedAt = Date.now();
     if (selected.includes('scheduling')) {

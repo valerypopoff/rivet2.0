@@ -31,6 +31,11 @@ manifest or an application process cannot establish this scheduler decision.
 This is not a claim that code review could never find it. The test earns its
 place by exercising that specific Kubernetes behavior only when its inputs
 change, with setup/check/cleanup timings recorded in `result.json`.
+Its disposable etcd data uses Kind's memory-backed `/tmp`, in local runs and
+CI alike. The driver verifies the actual etcd command and filesystem before
+testing. This avoids host disk flush stalls while preserving etcd sync,
+scheduler behavior and the original observation/cleanup deadlines; no Rivet
+data or durability test uses this setting.
 
 The oldest-browser asset publisher now deletes only its acknowledged Pod UID.
 Image and asset preparation finishes before either browser accepts its original

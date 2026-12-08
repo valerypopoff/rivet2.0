@@ -5346,6 +5346,12 @@ Fixture and physical-node cleanup passed. Run one isolated scheduler diagnostic
 without the concurrent build; preserve the original observation/cleanup limits.
 Do not treat a stale Unschedulable sample as a pass or change application code
 for this local control-plane stall. Any repeat requires fresh diagnosis.
+The isolated retry reproduced the stall, including a nine-second etcd WAL sync;
+concurrent builds were not its sole cause. The bounded fixture repair moves
+only scheduler-test etcd data to Kind's existing tmpfs, applied identically in
+local runs and CI. Verify the live data-directory argument and filesystem,
+then require all six cases and exact cleanup before final-source validation.
+Application storage, sync semantics, deadlines and staging values are unchanged.
 
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
