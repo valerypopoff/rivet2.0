@@ -30,6 +30,10 @@ the ordinary compact fixture's open UI is incompatible with that contract.
 The native Helm suite checks submitted values and the actual rendered API
 environment before allocating a cluster. Synthetic fixture failures retain the
 bounded native call/error in `janitor.log`, alongside the safe recovery hold.
+The cleanup-only Helm command must suppress chart hooks, omit `--install` and
+retain original release history. The source regression checks the actual shared
+command arguments; native rendering confirms the migration hooks it suppresses.
+Ordinary upgrades continue to run their normal hooks.
 PostgreSQL dependency readiness must use TCP, not the initialization server's
 Unix socket. The actor fixture waits through the actual authenticated SELECT
 and MinIO-health path before its original data seed. A deterministic native

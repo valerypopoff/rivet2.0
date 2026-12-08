@@ -23,37 +23,42 @@ export async function submittedHaReleaseValues(values, overlay) {
   return merge(parse(await fs.readFile(overlay, 'utf8')), JSON.parse(JSON.stringify(values)));
 }
 
-/** One Helm-values write implementation for the normal and cleanup-only gates. */
-export async function applyHaReleaseValues(
-  gate,
-  values,
-  name,
-  { chartDirectory, overlay, waitForReady = true, beforeWrite, allowInstall = true },
+export function haReleaseValuesArguments(
+  config,
+  file,
+  { chartDirectory, overlay, waitForReady = true, allowInstall = true },
 ) {
+  return [
+    '--kube-context',
+    config.context,
+    'upgrade',
+    ...(allowInstall ? ['--install'] : []),
+    config.release,
+    chartDirectory,
+    '-n',
+    config.namespace,
+    '-f',
+    overlay,
+    '-f',
+    file,
+    ...(waitForReady ? ['--wait', '--wait-for-jobs'] : []),
+    // The cleanup-only path changes the idle floor of an existing release.
+    // It must neither rerun schema/bootstrap hooks nor prune original evidence.
+    ...(!allowInstall ? ['--no-hooks', '--history-max', '0'] : []),
+    '--timeout',
+    '600s',
+  ];
+}
+
+/** One Helm-values write implementation for the normal and cleanup-only gates. */
+export async function applyHaReleaseValues(gate, values, name, options) {
   const file = path.join(gate.config.artifactsDir, name);
   await fs.mkdir(gate.config.artifactsDir, { recursive: true });
   await fs.writeFile(file, JSON.stringify(values));
-  await beforeWrite?.();
+  await options.beforeWrite?.();
   await runManagedGateCommand(
     gate.helmBin,
-    [
-      '--kube-context',
-      gate.config.context,
-      'upgrade',
-      ...(allowInstall ? ['--install'] : []),
-      gate.config.release,
-      chartDirectory,
-      '-n',
-      gate.config.namespace,
-      '-f',
-      overlay,
-      '-f',
-      file,
-      ...(waitForReady ? ['--wait', '--wait-for-jobs'] : []),
-      ...(!allowInstall ? ['--history-max', '0'] : []),
-      '--timeout',
-      '600s',
-    ],
+    haReleaseValuesArguments(gate.config, file, options),
     gate.retainedCommandOptions,
   );
   return file;

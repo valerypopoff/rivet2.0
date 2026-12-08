@@ -4453,6 +4453,16 @@ The failed diagnostic's two nodes were removed; its receipt stays failed.
 The final exact-source recovery proof and immutable pre-push/browser profile
 remain required before CI; no new recovery pass is claimed from this repair.
 
+Reviewing the next cleanup-only write found a second bounded gap before another
+cluster attempt: `helm upgrade` still enabled the chart's real pre-upgrade
+schema/bootstrap hooks. A focused command-contract regression reproduced the
+missing suppression. Recovery now passes `--no-hooks` as well as omitting
+`--install` and retaining all original Helm history. Ordinary upgrades retain
+their migration hooks. Native Helm rendering confirms those hooks exist in the
+actual fixture chart; the regression exercises the command arguments used by
+the shared writer. This local finding is not a claim that a migration was replayed
+in the failed diagnostic, which stopped earlier at authentication.
+
 #### Design decision and boundaries
 
 Keep the existing three roles: the GitHub coordinator, the per-operation

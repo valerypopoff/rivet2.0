@@ -28,7 +28,7 @@ import { CI_TOOLING_VALIDATION_CONTRACT, CI_ACTOR_RECOVERY_CONTRACT } from './li
 import { retireStagingActor } from './lib/reusable-staging-cleanup.mjs';
 import { recoveryCloudFixture } from './fixtures/actor-recovery-cloud.mjs';
 import { getStudioServerReleaseManifestDigest } from './lib/studio-server-release-manifest.mjs';
-import { submittedHaReleaseValues } from './lib/ha-release-values.mjs';
+import { submittedHaReleaseValues, haReleaseValuesArguments } from './lib/ha-release-values.mjs';
 import { inspectStagingRecovery } from './inspect-retained-staging-quarantine.mjs';
 import { stagingActorJob } from './lib/reusable-staging-coordinator.mjs';
 import { stagingSettingsShape } from './lib/reusable-staging-state.mjs';
@@ -315,6 +315,18 @@ test('Helm intent binds overlay values and explicit overrides as actually submit
     await submittedHaReleaseValues({ api: { resources: { requests: { cpu: '500m' } } }, list: ['new'] }, overlay),
     { api: { replicas: 2, resources: { requests: { cpu: '500m' }, limits: { memory: '1Gi' } } }, list: ['new'] },
   );
+});
+
+test('cleanup-only Helm cannot install, rerun migration hooks or prune original release history', () => {
+  const config = { context: 'original', release: 'rivet-qualification', namespace: 'owned' };
+  const options = { chartDirectory: 'original-chart', overlay: 'original-overlay' };
+  const normal = haReleaseValuesArguments(config, 'values.json', options);
+  assert.ok(normal.includes('--install'));
+  assert.ok(!normal.includes('--no-hooks'));
+  const cleanup = haReleaseValuesArguments(config, 'values.json', { ...options, allowInstall: false });
+  assert.ok(!cleanup.includes('--install'));
+  assert.ok(cleanup.includes('--no-hooks'), 'Recovery must not rerun the chart pre-upgrade migration hooks');
+  assert.equal(cleanup[cleanup.indexOf('--history-max') + 1], '0');
 });
 
 test('real cloud adapter reconciles an actual lost conditional DELETE response', async () => {

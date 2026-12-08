@@ -89,6 +89,10 @@ test('native Helm accepts the actual compact idle and active CI fixture, includi
       );
       assert.equal(env.RIVET_SERVER_UI_AUTH_MODE, 'key');
       assert.equal(env.RIVET_REQUIRE_UI_GATE_KEY, 'true');
+      assert.ok(
+        resources.some((r) => r.kind === 'Job' && r.metadata.annotations?.['helm.sh/hook']?.includes('pre-upgrade')),
+        'The real chart has upgrade hooks; cleanup must explicitly suppress their execution',
+      );
     }
   }
 });
