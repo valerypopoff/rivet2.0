@@ -9,6 +9,23 @@ The current required gates and evidence ownership are described in
 profile below remains mandatory. The actor build now runs its packaged lifecycle
 and recovery regressions directly; scheduling changes select the focused
 adapter fixture. NetworkPolicy acceptance belongs to the actual GKE dataplane.
+
+When the actor or its bundled dependencies change, also run the existing local
+actor command against the final commit:
+
+```powershell
+node deploy/studio-server/scripts/build-temporary-staging-actor.mjs <full-final-sha> rivet-local/qualification:<short-sha>
+```
+
+Its CLI now requires a fresh vulnerability-database scan of the exact built
+image archive after packaged tests. It prints the retained assessment directory
+and fails on any High/Critical finding. The source/image binding is recorded
+beside the assessment; the temporary archive and private scan cache are removed.
+The programmatic build function remains build-only because CI's publication
+path already performs that same scan. Do not add a second CI scan or treat a
+build/runtime-test pass as a security scan. These local records remain diagnostic
+evidence, not a release certificate.
+
 Full Kind actor-preemption and retained lifecycle
 journeys below are explicit diagnostics, not mandatory every-candidate gates.
 

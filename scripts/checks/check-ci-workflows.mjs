@@ -1269,7 +1269,7 @@ for (const [label, stage] of [
 assert.ok(actorDockerfile.includes(`FROM --platform=$BUILDPLATFORM ${esbuildCompilerImage} AS esbuild-security`));
 assert.ok(actorDockerfile.includes(`FROM ${runtimeNodeImage}`));
 const actorPackageInstall = actorDockerfile.match(/^RUN apk add --no-cache[^\n]*/m)?.[0] ?? '';
-for (const floor of ['libxslt>=1.1.43-r4', 'libxml2>=2.13.9-r5', 'libfontenc>=1.1.10-r0']) {
+for (const floor of ['libxslt>=1.1.43-r4', 'libxml2>=2.13.9-r5', 'libfontenc>=1.1.10-r0', 'sqlite-libs>=3.54.1-r0']) {
   assert.ok(actorPackageInstall.includes(`'${floor}'`), `Qualification toolchain must install ${floor}.`);
 }
 assert.match(actorDockerfile, /COPY source\/deploy\/studio-server\/images\/lib\/rebuild-esbuild\.sh/);

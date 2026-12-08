@@ -5422,6 +5422,25 @@ approved release. With green develop and main Build, run the ordinary main
 image qualification once at the new source, with the same predecessor and no
 cloud/deployment flags. No new deployment is authorized.
 
+**December 9 actor security follow-up:** source `940142eb9` passed both develop
+workflows, main Build, all application image builds/scans, smoke, scheduler
+cleanup and all component-integration tests in main run `48185717237`. That run
+is still ineligible: actor publication correctly stopped on three High findings
+in cached `sqlite-libs` 3.53.4-r0 (CVE-2026-119373, CVE-2026-119374 and
+CVE-2026-119379). The actor's actual Alpine 3.24 repository offers 3.54.1-r0.
+The prior local actor checks built and ran the image but omitted this fresh OS
+scan; that is a separate validation gap, not a reason to suppress findings.
+
+Require `sqlite-libs>=3.54.1-r0` in the actor's APK layer and source policy.
+Keep application images and unrelated packages unchanged. Make the existing
+local actor CLI perform the same archive scanner with a fresh database after
+the build, retain sanitized findings and source/image binding, and remove only
+its own temporary archive/cache. The CI publication path already scans and must
+not gain a duplicate scan. Reproduce the old image's findings locally, require
+the final committed actor to pass packaged tests and the fresh scan, and run the
+normal pre-push profile before another develop/main delivery. No vulnerability
+exception, staging reset or deployment is authorized by this repair.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),

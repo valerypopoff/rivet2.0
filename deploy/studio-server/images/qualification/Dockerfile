@@ -23,7 +23,7 @@ COPY source/deploy/studio-server/images/lib/remove-package-manager-windows-globs
 COPY source/deploy/studio-server/images/lib/pin-package-manager-tar.mjs /opt/rivet/pin-package-manager-tar.mjs
 COPY source/deploy/studio-server/images/lib/package-manager-tar-consumers.mjs /opt/rivet/package-manager-tar-consumers.mjs
 # Require patched packages even when the pinned base or cached layer is older.
-RUN apk add --no-cache 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' 'git>=2.54.1-r0' 'git-init-template>=2.54.1-r0' chromium ffmpeg openssl util-linux curl ca-certificates bash 'libxslt>=1.1.43-r4' 'libxml2>=2.13.9-r5' 'libfontenc>=1.1.10-r0' && corepack enable && \
+RUN apk add --no-cache 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' 'git>=2.54.1-r0' 'git-init-template>=2.54.1-r0' chromium ffmpeg openssl util-linux curl ca-certificates bash 'libxslt>=1.1.43-r4' 'libxml2>=2.13.9-r5' 'libfontenc>=1.1.10-r0' 'sqlite-libs>=3.54.1-r0' && corepack enable && \
     npm install -g npm@11.21.1 && \
     npm install --prefix /tmp/rivet-npm-security --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact tar@8.0.4 undici@6.29.1 && \
     node /opt/rivet/pin-package-manager-tar.mjs npm && \

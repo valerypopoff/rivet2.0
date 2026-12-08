@@ -118,6 +118,13 @@ and package imports rejected, then validates real component evidence there.
 The regression failed before this separation and covers both proxy reuse and
 the scanner's shared manifest import.
 
+The local actor CLI also runs the publication scanner on the exact built image,
+using a fresh private vulnerability database. Its archive hash and sanitized
+assessment stay available after temporary archive/cache cleanup. Runtime tests
+alone cannot detect a newly disclosed OS-package issue or a vulnerable cached
+APK layer. Known fixed package floors must be explicit in the actor Dockerfile
+and the source policy, while the live scan remains required before publication.
+
 The local source gate also exercises latest-admission marker observation with
 a held asynchronous write. File creation alone is not readiness: the observer
 must read the complete marker while the original run remains active. The real
