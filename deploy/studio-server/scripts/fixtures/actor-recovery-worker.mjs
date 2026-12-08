@@ -15,7 +15,7 @@ import { registerProviderWorker } from '../qualification/provider-entry.mjs';
 import { CiRetainedKindGate } from '../ci-retained-lifecycle.mjs';
 import { submittedHaReleaseValues } from '../lib/ha-release-values.mjs';
 import { processStartTicks } from '../qualification/provider-proxy-hpa.mjs';
-import { waitForActorRecoveryStores } from './actor-recovery-store-readiness.mjs';
+import { prepareActorRecoveryStores } from './actor-recovery-store-readiness.mjs';
 import { actorRecoveryApplicationValues } from './actor-recovery-values.mjs';
 
 const require = createRequire('/app/packages/studio-server-api/package.json');
@@ -148,7 +148,8 @@ if (process.argv[2] === 'orphan-parent') {
   await k(['create', '-f', '-'], { input: JSON.stringify({ apiVersion: 'v1', kind: 'List', items: objects }) });
   for (const name of ['postgres', 'minio'])
     await k(['-n', ns.metadata.name, 'rollout', 'status', `deployment/release-gate-${name}`, '--timeout=120s']);
-  await waitForActorRecoveryStores({
+  await prepareActorRecoveryStores({
+    state,
     postgresUrl: pgUrl,
     minioUrl: `http://release-gate-minio.${ns.metadata.name}.svc.cluster.local:9000`,
   });

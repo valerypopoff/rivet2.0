@@ -90,6 +90,13 @@ test('both singleton stores must have observed healthy zero-eviction budgets bef
   assert.deepEqual(f.deletes, stagingStoreNames);
   assert.equal(f.record.storeDisruptionGuards.phase, 'released');
 });
+test('missing store-protection acknowledgement blocks release with an actionable assertion', async () => {
+  const f = fixture();
+  f.settle();
+  await assert.rejects(releaseStagingStores(f.state, owner), /Staging store protection was not acknowledged/);
+  assert.deepEqual(f.deletes, []);
+});
+
 test('foreign replacement or uncertain budget deletion prevents clean idle without repeating a write', async () => {
   const f = fixture(),
     [first, second] = stagingStoreNames;

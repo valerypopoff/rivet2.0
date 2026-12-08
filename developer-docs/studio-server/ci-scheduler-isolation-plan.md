@@ -4530,6 +4530,27 @@ changed executable/test files. These are repair checks; the final packaged
 two-outcome recovery proof and immutable clean pre-push/browser profile remain
 open.
 
+The subsequent exact-source `3f84f600a` proof first stopped during metrics
+fixture creation with an etcd request timeout, before any actor/application ran;
+both nodes were removed in 3339 ms. A single unchanged attempt, after a fresh
+local storage observation, captured live etcd logs including a nine-second
+fdatasync. It reached real actor preemption, writer settlement and a verified
+idle execution-profile transition, then held at store-protection release. The
+fixture had skipped `protectStagingStores()`, which the real provider runs before
+every predecessor installation. The recovery correctly refused to finish, but
+its missing record produced an unhelpful TypeError. This is a fixture omission,
+not permission to skip production protection. Both nodes were removed in 7615 ms.
+
+Use the same production protection helper in fixture store preparation before
+origin capture, seed and installation; retain its actual PDB ownership/status
+checks. A cheap HTTP-transport regression exercises that preparation and checks
+both acknowledged guard identities. Missing protection must report an explicit
+assertion and allow no deletion. Both regressions failed on the old behavior.
+The existing protection/release owner, replacement and uncertain-delete tests
+remain required. Complete the corrected packaged two-case proof, then run the
+immutable clean profile once; do not restart a hosted campaign or broaden this
+repair into another architecture audit.
+
 #### Design decision and boundaries
 
 Keep the existing three roles: the GitHub coordinator, the per-operation

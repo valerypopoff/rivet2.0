@@ -65,6 +65,13 @@ two-minute reserve. Only exact owned exited nodes (PID zero, not paused or
 restarting) may receive one non-force removal. Unknown replies are observed,
 never redispatched; missing inspection or late absence cannot produce a pass.
 
+The actor fixture must also acknowledge the production store disruption guards
+before origin capture, seeding or Helm installation. Use the same protection
+helper and verify both live PDB identities/status; store priority alone does not
+supply that receipt. Missing protection blocks idle completion with an explicit
+assertion. The source regression exercises the fixture preparation through the
+Kubernetes HTTP transport before another expensive Job proof.
+
 The source suite includes real shallow-checkout regressions for all four
 application-reuse fetch consumers. They prove the older application tree is
 initially unavailable, execute each workflow's exact SHA fetch against a local

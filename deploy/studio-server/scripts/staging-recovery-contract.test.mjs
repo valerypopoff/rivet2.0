@@ -43,7 +43,7 @@ import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { settleRetainedStaging } from './lib/retained-staging-cleanup.mjs';
 import { freshMinioCommand } from './lib/staging-bootstrap-origin.mjs';
 import { spawnSync } from 'node:child_process';
-import { waitForActorRecoveryStores } from './fixtures/actor-recovery-store-readiness.mjs';
+import { waitForActorRecoveryStores, prepareActorRecoveryStores } from './fixtures/actor-recovery-store-readiness.mjs';
 import { renderDependencies } from './kubernetes-managed-release-gate.mjs';
 import { parseAllDocuments } from 'yaml';
 import { createServer as createTcpServer } from 'node:net';
@@ -203,6 +203,50 @@ test('only unclassified pg read deadlines repeat; credential errors with deadlin
     (error) => error === denied,
   );
   assert.equal(clients, 1);
+});
+
+test('actor store preparation acknowledges the real production disruption guards before installation', async (t) => {
+  const f = await retained(t);
+  await f.state.arm(actor);
+  const namespace = (await f.state.namespace({ create: true })).metadata.name;
+  for (const object of parseAllDocuments(renderDependencies(namespace)).map((d) => d.toJS())) {
+    if (object.kind === 'Deployment') {
+      object.spec.template.spec.volumes = [
+        { name: 'data', persistentVolumeClaim: { claimName: object.metadata.name } },
+      ];
+      f.store(`/apis/apps/v1/namespaces/${namespace}/deployments/${object.metadata.name}`, object);
+    }
+  }
+  const originalJson = f.state.api.json.bind(f.state.api);
+  f.state.api.json = async (method, resource, body) => {
+    if (method === 'POST' && body?.kind === 'PodDisruptionBudget') {
+      body = structuredClone(body);
+      body.metadata.generation = 1;
+      body.status = {
+        observedGeneration: 1,
+        expectedPods: 1,
+        currentHealthy: 1,
+        desiredHealthy: 1,
+        disruptionsAllowed: 0,
+      };
+    }
+    return originalJson(method, resource, body);
+  };
+  await prepareActorRecoveryStores({
+    state: f.state,
+    postgresUrl: 'fixture',
+    minioUrl: 'http://fixture',
+    createClient: () => ({ connect: async () => {}, query: async () => {}, end: async () => {} }),
+    fetchImpl: async () => new Response('', { status: 200 }),
+  });
+  const guards = (await f.state.read()).record.storeDisruptionGuards;
+  assert.equal(guards?.phase, 'held', 'The fixture omitted production store protection');
+  assert.equal(Object.keys(guards.guards).length, 2);
+  for (const [name, binding] of Object.entries(guards.guards)) {
+    const budget = f.objects.get(`/apis/policy/v1/namespaces/${namespace}/poddisruptionbudgets/${name}`);
+    assert.equal(budget.metadata.uid, binding.uid);
+    assert.equal(budget.metadata.ownerReferences[0].uid, binding.deploymentUid);
+  }
 });
 
 test('owned cluster cleanup reconciles the original late exits without forcing running nodes or replaying deletion', async () => {

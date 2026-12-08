@@ -1,7 +1,15 @@
 import { createRequire } from 'node:module';
 import { pollManagedStagingReadiness } from '../lib/staging-readiness-poll.mjs';
+import { protectStagingStores } from '../lib/staging-store-budgets.mjs';
 
 const require = createRequire(new URL('../../../../packages/studio-server-api/package.json', import.meta.url));
+
+export async function prepareActorRecoveryStores({ state, ...options }) {
+  await waitForActorRecoveryStores(options);
+  await protectStagingStores(state, (label, check, timeoutMs) =>
+    pollManagedStagingReadiness(check, { timeoutMs, intervalMs: 1000, signal: options.signal, timeoutMessage: label }),
+  );
+}
 
 // Observe the same TCP/authentication path the original seed will use. Only
 // SELECT/health GETs may repeat here; the seed is dispatched once afterward.

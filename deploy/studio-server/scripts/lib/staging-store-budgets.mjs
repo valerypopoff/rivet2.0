@@ -105,6 +105,7 @@ export async function releaseStagingStores(state, owner) {
   await state.application.owned();
   const ns = (await state.namespace()).metadata.name;
   assert.equal(ns, record.namespace);
+  assert.ok(held, 'Staging store protection was not acknowledged');
   const url = (name) => collection(ns) + '/' + name;
   if (held.phase === 'held') {
     await verifyStoreOwners(state, ns, held.guards);
