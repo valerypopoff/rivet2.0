@@ -11,7 +11,16 @@ controller-availability and independent-recovery refactor in R6.6, within the
 existing delivery/staging phases. This document does not authorize a new run,
 reset or deployment.
 
-**Current checkpoint — December 8, source `4fa4e2d11b41d0c08a7e7d592721539c20fbd84f`:**
+**Current checkpoint — December 9:** the user authorized implementation of the
+[evidence-sized CI design](#december-9-evidence-sized-ci-review), with local gates
+before CI and no deployment. The unpublished combined Kind journey was restored
+to its prior version; the useful finalizer repair is retained. The implementation
+and coverage map are in [CI integration and staging acceptance](ci-evidence-contracts.md).
+Component evidence and staging acceptance now have distinct contracts, including
+the oldest supported browser and staged schema proof. Local validation is in
+progress; no successful final-SHA gate, new CI result or deployment is claimed.
+
+**Historical checkpoint — December 8, source `4fa4e2d11b41d0c08a7e7d592721539c20fbd84f`:**
 
 Main [Build Images `48005317381/1`](https://github.com/valerypopoff/rivet2.0/actions/runs/48005317381)
 passed its published-actor lifecycle, HA scenarios, physical cleanup, aggregate
@@ -31,9 +40,14 @@ only change adds NetworkPolicy permission. The previously latent runner hazard
 is now demonstrated. The connected main proof runs the actor as a Docker
 container outside Kind, rather than as the hosted Kubernetes Job.
 
-**Active step: [R6.6 — controller availability and independent recovery](#r66-controller-availability-and-independent-recovery-refactor). Implementation in progress; no new source has been delivered or qualified.**
-The current request authorizes completing the local refactor and its gates.
-CI waits for those gates; no deployment or live recovery mutation is authorized.
+**Active step: [R6.6 evidence-sized CI review](#december-9-evidence-sized-ci-review).**
+Source `e684bb28c` was delivered through develop/main; its component proofs
+passed, but canonical validation and promotion were skipped. The finalizer
+repair `36838dca1` and subsequent consolidation `ecd9ae93a` are local, unpublished
+commits. The former passed its complete local profile; the latter has focused
+regressions but its final local profile was stopped at the user's request and
+its real combined Kubernetes/browser path was not run. Neither is a qualified
+release. Do not restart that campaign merely because it was previously planned.
 Latest preserved observation (`08:21:35Z`): the original actor is absent, its
 exact node is still Ready, and the partial staging installation is not verified
 reusable. Production was last independently checked unchanged at Helm revision
@@ -5187,7 +5201,7 @@ These changes do not alter the already passing lifecycle implementation and do
 not authorize staging, production or a second deployment. P6.4 onward remains
 the separate guarded cloud activation/rollout path.
 
-**Approved CI consolidation:** keep the compact retained journey and combine the
+**Earlier CI consolidation, superseded pending the December 9 review:** keep the compact retained journey and combine the
 regional/full-HA upgrade observations with the existing lease-loss experiment.
 The two layouts are not interchangeable: compact proves singleton handoff,
 retained data and idle/reuse; full HA also proves two ready backends, peer
@@ -5219,6 +5233,110 @@ Measured baseline `48133583525/1`: compact execution 13m38s followed by a separa
 18m08s HA upgrade; total upgrade job 37m38s. Creation itself was 41s. The target
 is removing that sequential duplicate transition, not hiding its time with a
 larger timeout or claiming a speedup before the combined run is measured.
+
+#### December 9 evidence-sized CI review
+
+The user's colleague correctly distinguishes needing an integration test from
+needing a Kubernetes cluster for that test. The previous four general arguments
+(installation, continuity, recovery and idle/reuse) do not justify the complete
+Kind suite. This repository uses Kind, not Minikube; that naming difference does
+not change the criticism. Code review is useful, but no honest assessment can
+prove a particular bug was impossible to catch in review. Require an executable
+bad-version/fixed-version control instead of claiming review is incapable.
+
+The next design must justify the smallest necessary real dependency for each
+requirement. A passing large test and a possible production failure are not
+enough. Prefer deterministic barriers at the actual operation boundary, real
+application processes/images, PostgreSQL/MinIO and browser transport as needed.
+Do not replace meaningful dependencies with mocks merely to remove Kind.
+
+Current evidence and decisions:
+
+| Requirement or regression | What is actually dependent on Kubernetes? | Existing evidence / cheaper coverage | Decision |
+| --- | --- | --- | --- |
+| Complete response, paused-run resume, saved edit and recording persistence | Application execution and transport are not inherently Kubernetes-dependent | Existing compiled-process/writer tests use real PostgreSQL/MinIO; browser controls can stop at accepted run, save, resume and reconnect boundaries | Make process/transport integration tests the primary regression gate; keep actual rollout acceptance in staging |
+| Late S3/DB writes or maintenance after zero active workflows | No cluster is needed for the application writer-settlement contract | `writer-settlement-process.integration.ts` starts the actual compiled server; `writer-settlement.integration.ts` and the existing lifecycle helpers cover held writes and drainage | Extend/reuse these tests, including failing controls; do not pay for a full Helm installation to verify application settlement |
+| Lost acknowledgement, lease/CAS conflict, actor exit, held recovery | Most journal/ownership decisions and failure interleavings are ordinary integration boundaries | Existing recovery tests cover original-token reuse, changed owners, deadlines, unknown writes and immutable failed outcomes | Keep deterministic recovery tests; separate only the Kubernetes adapter contract from the application recovery algorithm |
+| Alpine command support or detached-child exit | Packaged Linux process behavior is required; Kubernetes is not required for every command/process case | Real Alpine/process controls caught these gaps and run independently of a cluster | Keep packaged-runtime/process tests; do not use a full cluster as their first verifier |
+| Skipped final CI validation / missing `gate.pods()` method | Neither needs a cluster | Workflow-condition and real gate-interface regressions reproduce these mistakes | Keep the finalizer repair and cheap regressions; no full qualification campaign is needed just to diagnose these boundaries |
+| `nodeTaintsPolicy`, hard spread and `minDomains` scheduling | An actual scheduler is required to verify placement semantics; rendered YAML alone cannot show placement | `verify-ha-scheduling.mjs` has six positive/negative cases. Its artificial Nodes run no application Pods; the historical cross-fixture eligibility bug was a test defect, not proof of production capacity trouble | Candidate for a focused scheduling-only check on relevant changes, not a full Rivet rollout on every change |
+| Real preemption, Pod/container terminal status, Job-child termination, RBAC and garbage collection | These are Kubernetes adapter/controller/kubelet behaviors, not just a failed application request | The original-image control reproduced preemption and missing recovery; the new real Job proof passed. Its full Helm/PG/MinIO recovery portion is broader than the irreducible adapter contract | Retain as a candidate narrow adapter test for controller/image/RBAC changes; first demonstrate why cheaper process/API controls cannot prove the same observation |
+| Bridge NetworkPolicy enforcement | Creating/inspecting a policy is not enforcing it; an actual enforcing dataplane is necessary for this claim | The existing bridge probe checks allowed and forbidden real traffic with small HTTP fixtures, not the complete Rivet application | Candidate focused check on policy changes; it cannot qualify GKE networking and should not require a full application rollout |
+| Helm and cloud installation, GKE admission, Gateway/NEG, storage and capacity | The target cluster/provider matters | Kind uses synthetic zones, local-path storage, test edges and test values; it does not exercise the target provider | Keep one staging acceptance against the actual predecessor, images and reviewed production-relevant values |
+
+No measured evidence currently shows that running the entire Kind suite on every
+application candidate lowers total time-to-production or recovery cost. The
+observed `48133583525/1` upgrade job took 37m38s: 13m38s compact execution followed
+by an 18m08s separate HA upgrade. Cluster creation itself took 41s. These are one
+run's measurements, not a prediction of the speedup from removing the suite.
+
+Proceed in this order:
+
+1. Freeze the unpublished consolidation. Preserve `ecd9ae93a`, its local tests,
+   the stopped-profile receipt and all earlier evidence; do not push, rewrite
+   historical receipts or spend another native/CI run to complete that design.
+   Its shared-fault/upgrade report adds coupling and has not demonstrated a net
+   benefit. Treat the finalizer repair separately: green CI must not conceal
+   required skipped stages in any replacement design.
+2. Map each current certificate assertion to a named requirement, owning
+   application/adapter function, deterministic regression and remaining
+   deployment assertion. Include oldest-browser support, two-backend topology,
+   notifications/debugger, evaluation ownership, recordings, cleanup and reuse.
+   Do not silently claim that a singleton test proves a two-backend guarantee.
+3. Reuse the existing clean Linux/process/store/browser harness. For each moved
+   requirement specify the exact barrier: accepted before response, mutation
+   applied before acknowledgement, lease replacement before conditional write,
+   held recording persistence, owner exit before successor admission, or first
+   browser run complete before save/reconnect/second run. A known-bad version
+   must fail; the repair must pass without a larger timeout or replay. Review
+   detects architectural omissions; these controls verify actual runtime
+   composition and the interleavings chosen by the test.
+4. Admit a Kubernetes test only with an evidence card: exact relevant change,
+   the real Kubernetes behavior under test, failing/fixed control, why the
+   existing cheaper tests do not cover that behavior, and measured total cost
+   including setup, cleanup and investigation. Use existing pinned tools and
+   one focused measurement, not a new framework or benchmark campaign. For API
+   validation/CAS/RBAC, consider an API-only fixture before a full cluster; do
+   not pretend an API-only fixture has scheduler, kubelet or garbage collection.
+   Scheduling, actual container termination and dataplane enforcement may still
+   warrant narrow cluster checks. None is automatically an every-candidate gate.
+5. Design the evidence transition before removing jobs. Current main promotion,
+   tooling v3 validation and staging selection consume these proofs. CI should
+   establish build integrity and the approved component/adapter contracts;
+   staging should establish actual deployment behavior. Ensure staging can
+   admit the exact candidate without requiring a staging result in advance.
+   Production must still require the successful staging proof for those same
+   image digests. Do not emit the existing stronger certificate from weaker
+   observations, or create a green workflow whose required artifacts are absent.
+6. Implement only the replacement tests and evidence/consumer changes required
+   by that map. Keep immutable source/image/predecessor bindings, non-replay,
+   ownership fences, bounded cleanup and production preflight. Reuse existing
+   path classification if conditional adapter gates are justified; do not add a
+   second independent changed-file policy. Remove displaced journeys only once
+   their replacement coverage and fail-closed consumers pass together.
+7. Validate the final committed source under the repository's required local
+   profile, then deliver one coherent develop/main change. Inspect both runtime
+   evidence and final artifacts rather than the workflow's green label alone.
+   Once separately authorized and reusable, staging runs one actual update.
+   Compare total candidate-to-qualified-release time, actionable failure time,
+   recovery-to-reuse time and maintenance effort. Do not optimize CI duration by
+   merely moving equivalent avoidable debugging into staging.
+
+The implemented direction is deterministic application integration tests plus
+real staging acceptance. On December 9 the user approved implementation and
+asked again that the colleague's advice be applied fully. The only selected
+automatic Kind check is now the real scheduler test; kube-router-based policy
+testing remains a manual diagnostic because it does not establish target GKE
+dataplane behavior. Its attempted local image pull never reached network
+testing; exact cleanup was verified. The new contract and remaining validation
+gates are in [CI integration and staging acceptance](ci-evidence-contracts.md).
+No cloud mutation or deployment is authorized by this work.
+
+Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
+[Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
+[preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),
+[Pod termination](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/),
+[NetworkPolicy enforcement](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
 
 Prepare small local implementation slices: (a) minimal record/capability contract,
 loss classification, the failing control and retirement-proof tests; (b) only

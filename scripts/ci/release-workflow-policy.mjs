@@ -20,27 +20,38 @@ export function selectsPushPath(workflow, file) {
 
 const needs = (job) => [job.needs ?? []].flat();
 
-export function assertRecoveryProofJoin({ images, publisher, recovery, finalizer, reusable }) {
-  assert.equal(recovery.jobs.recovery['timeout-minutes'], 18);
-  for (const [workflow, compact] of [
-    [images, 'managed-kubernetes-ha-evidence'],
-    [publisher, 'validate'],
+export function assertRecoveryProofJoin({ images, publisher, finalizer, adapters }) {
+  assertKubernetesAdapterPolicy(
+    adapters ??
+      readWorkflowConfiguration(
+        new URL('../../.github/workflows/studio-server-kubernetes-adapters.yml', import.meta.url),
+      ).workflow,
+  );
+  for (const [workflow, required] of [
+    [images, ['qualification-actor', 'verify-repository', 'kubernetes-adapters', 'release-manifest']],
+    [publisher, ['publish', 'admission', 'verify-repository', 'kubernetes-adapters']],
   ]) {
     const join = workflow.jobs['qualification-validation'];
-    assert.deepEqual([...needs(join)].sort(), ['actor-recovery', compact].sort());
+    assert.deepEqual(needs(join), required);
     assert.equal(join.uses, './.github/workflows/studio-server-finalize-tooling.yml');
     assert.equal(join['continue-on-error'], undefined);
     assert.equal(
       join.if,
-      "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.actor-recovery.result == 'success' && needs." +
-        compact +
-        ".result == 'success' }}",
-      'Proof joins must override implicit ancestor success while requiring both direct proofs',
+      "${{ !cancelled() && github.ref == 'refs/heads/main' && " +
+        required.map((id) => `needs.${id}.result == 'success'`).join(' && ') +
+        ' }}',
     );
-    assert.equal(workflow.jobs['actor-recovery'].uses, './.github/workflows/studio-server-actor-recovery.yml');
+    assert.equal(
+      workflow.jobs['actor-recovery'],
+      undefined,
+      'Full actor recovery is a diagnostic, not a candidate gate',
+    );
+    assert.equal(
+      workflow.jobs['kubernetes-adapters'].uses,
+      './.github/workflows/studio-server-kubernetes-adapters.yml',
+    );
+    assert.deepEqual(needs(workflow.jobs['kubernetes-adapters']), ['source-contracts']);
   }
-  assert.deepEqual(needs(images.jobs['actor-recovery']), ['qualification-actor', 'release-manifest', 'scan-images']);
-  assert.deepEqual(needs(publisher.jobs['actor-recovery']), ['publish', 'admission']);
   const complete = images.jobs['release-complete'];
   assert.ok(complete, 'Main requires a terminal release check');
   assert.deepEqual(needs(complete), ['qualification-validation', 'promote-images']);
@@ -59,24 +70,42 @@ export function assertRecoveryProofJoin({ images, publisher, recovery, finalizer
     PROMOTION_RESULT: '${{ needs.promote-images.result }}',
   });
   const steps = finalizer.jobs.finalize.steps;
-  const verify = steps.findIndex((s) => s.name === 'Validate both components and their physical cleanup');
+  const verify = steps.findIndex((s) => s.name === 'Validate component integration and packaged lifecycle');
   assert.ok(verify >= 0);
   assert.equal(steps[verify].if, undefined);
   assert.equal(steps[verify]['continue-on-error'], undefined);
-  assert.match(
-    steps[verify].run,
-    /finalize-qualification-tooling\.mjs.*compact\/validation\.json.*actor-recovery\/proof\.json/,
+  assert.match(steps[verify].run, /finalize-qualification-tooling\.mjs.*integration\/integration\.json/);
+  const upload = steps.findIndex(
+    (s) => s.with?.name === 'qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}',
   );
-  const canonical = 'qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}';
-  const producers = Object.values({ images, publisher, recovery, finalizer, reusable }).flatMap((w) =>
-    Object.values(w.jobs).flatMap((j) => (j.steps ?? []).filter((s) => s.with?.name === canonical)),
-  );
-  assert.equal(producers.length, 1, 'Only the final join may publish canonical tooling validation');
-  assert.ok(steps.indexOf(producers[0]) > verify);
-  const proof = recovery.jobs.recovery.steps.find((s) => s.name === 'Prove actor loss and independent recovery');
-  assert.ok(proof);
-  assert.equal(proof.if, undefined);
-  assert.equal(proof['continue-on-error'], undefined);
+  assert.ok(upload > verify);
+  assert.equal(steps[upload].with['if-no-files-found'], 'error');
+  assert.equal(steps[upload].if, undefined);
+  assert.equal(publisher.jobs.complete.if, "${{ always() && github.ref == 'refs/heads/main' }}");
+  assert.equal(publisher.jobs.complete.needs, 'qualification-validation');
+}
+
+export function assertKubernetesAdapterPolicy(workflow) {
+  const { select, adapters, verify } = workflow.jobs;
+  assert.deepEqual(Object.keys(workflow.jobs), ['select', 'adapters', 'verify']);
+  assert.equal(select.steps.at(-1).run, 'node scripts/ci/ci-change-policy.mjs');
+  assert.equal(adapters.if, "${{ needs.select.outputs.scheduling == 'true' }}");
+  assert.equal(adapters['continue-on-error'], undefined);
+  assert.deepEqual(needs(adapters), ['select']);
+  const check = adapters.steps.find((s) => s.name === 'Verify only selected real adapters and cleanup');
+  assert.equal(check.if, undefined);
+  assert.equal(check['continue-on-error'], undefined);
+  assert.match(check.run, /--checks scheduling --output artifacts\/kubernetes-adapters/);
+  assert.doesNotMatch(check.run, /--checks\s+(?:network|\$)/);
+  assert.equal(verify.if, '${{ always() }}');
+  assert.deepEqual(needs(verify), ['select', 'adapters']);
+  assert.deepEqual(verify.steps[0].env, {
+    SELECT: '${{ needs.select.result }}',
+    SCHEDULING: '${{ needs.select.outputs.scheduling }}',
+    RESULT: '${{ needs.adapters.result }}',
+  });
+  assert.equal(verify.steps[0].if, undefined);
+  assert.equal(verify.steps[0]['continue-on-error'], undefined);
 }
 
 export function assertPinnedProviderHelm(workflow) {
@@ -240,10 +269,7 @@ export function assertRetainedAdmission(measurement, publisher) {
     JSON.stringify(admission),
     /workspace.*build|build-temporary-staging-actor|ha-kind-cluster|qualified-release/,
   );
-  const check = find(admission, 'Verify the diagnostic against the actual predecessor');
-  assert.equal(check.if, undefined);
-  assert.equal(check['continue-on-error'], undefined);
-  assert.match(check.run, /verify-retained-prerequisite\.mjs browser/);
+  assert.ok(admission.steps.some((s) => s.name === 'Read the exact predecessor'));
   const fetch = find(admission, 'Fetch selected application source');
   assert.equal(fetch.if, undefined);
   assert.equal(fetch['continue-on-error'], undefined);
@@ -255,33 +281,19 @@ export function assertRetainedAdmission(measurement, publisher) {
       '[[ "$app_source" =~ ^[a-f0-9]{40}$ ]]',
       'git fetch --depth=1 --filter=blob:none --no-tags origin "$app_source"',
     ].join('\n'),
-    'Fetch only the authenticated application commit before reading its tree',
   );
-  const application = admission.steps.findIndex((step) =>
-    /verify-retained-prerequisite\.mjs application/.test(step.run ?? ''),
-  );
-  assert.ok(application >= 0 && application < admission.steps.indexOf(fetch));
-  assert.ok(admission.steps.indexOf(fetch) < admission.steps.indexOf(check));
-  for (const trigger of ['workflow_dispatch', 'workflow_call'])
-    assert.equal(publisher.on[trigger].inputs.browser_diagnostic_run_id.required, true);
+  assert.ok(admission.steps.indexOf(fetch) < admission.steps.indexOf(find(admission, 'Read the exact predecessor')));
+  const compatible = find(admission, 'Verify tooling matches the selected application');
+  assert.ok(admission.steps.indexOf(compatible) > admission.steps.indexOf(fetch));
+  assert.equal(compatible.if, undefined);
+  assert.equal(compatible['continue-on-error'], undefined);
+  assert.match(compatible.run, /assertToolingCompatibleSource.*CANDIDATE_RELEASE_MANIFEST.*GITHUB_SHA/);
   assert.deepEqual(needs(publisher.jobs.publish), ['source-contracts', 'admission']);
-  assert.deepEqual(needs(publisher.jobs.validate), ['publish', 'admission', 'network-policy']);
-  const network = publisher.jobs['network-policy'];
-  assert.deepEqual(needs(network), ['admission']);
-  assert.equal(network.if, mainOnly);
-  assert.equal(network['timeout-minutes'], 18);
-  assert.equal(network['continue-on-error'], undefined);
-  const networkProof = find(network, 'Verify enforced bridge access and owned cleanup');
-  assert.equal(
-    networkProof.run,
-    'node deploy/studio-server/scripts/verify-proxy-bridge-network.mjs --output artifacts/bridge-network',
-  );
-  assert.equal(networkProof.if, undefined);
-  assert.equal(networkProof['continue-on-error'], undefined);
-  assert.equal(networkProof['timeout-minutes'], 14);
-  const frozen = 'retained-application-inputs-${{ github.run_id }}-${{ github.run_attempt }}';
-  assert.equal(admission.steps.at(-1).with.name, frozen);
-  assert.ok(publisher.jobs.validate.steps.some((s) => s.with?.name === frozen));
+  assert.equal(publisher.on.workflow_dispatch.inputs.application_build_run_id.required, true);
+  assert.equal(publisher.on.workflow_call.inputs.application_build_run_id.required, true);
+  assert.equal(publisher.jobs['verify-repository'].uses, verificationBody);
+  assert.deepEqual(needs(publisher.jobs['verify-repository']), ['source-contracts']);
+  assert.equal(publisher.jobs['verify-repository'].if, undefined);
 }
 
 // GitHub also accepts owner/repo/path@ref. Resolve it for discovery, then
@@ -293,7 +305,14 @@ function repositoryUse(uses) {
 
 export function assertSharedCallers(configurations) {
   const expected = new Map([
-    [verificationBody, ['studio-server-images.yml#verify-repository', 'studio-server-verify.yml#full-verification']],
+    [
+      verificationBody,
+      [
+        'studio-server-images.yml#verify-repository',
+        'studio-server-publish-qualification-images.yml#verify-repository',
+        'studio-server-verify.yml#full-verification',
+      ],
+    ],
     [
       publishActionPath,
       ['studio-server-images.yml#qualification-actor', 'studio-server-publish-qualification-images.yml#publish'],
@@ -490,25 +509,8 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
   }
   assert.equal(publisher.jobs.publish.steps[1].with.application_build_run_id, '${{ inputs.application_build_run_id }}');
   assert.equal(imageJobs['qualification-actor'].steps[1].with.application_build_run_id, undefined);
-  const validation = publisher.jobs.validate;
-  assert.deepEqual(needs(validation), ['publish', 'admission', 'network-policy']);
-  assert.deepEqual(validation.permissions, { contents: 'read', actions: 'read', packages: 'read' });
-  assert.equal(validation['timeout-minutes'], 45);
   assert.equal(publisher.on.workflow_dispatch.inputs.application_build_run_id.required, true);
   assert.equal(publisher.on.workflow_call.inputs.application_build_run_id.required, true);
-  const validationNames = validation.steps.map((s) => s.name);
-  assert.ok(
-    validationNames.indexOf('Execute the published actor lifecycle') <
-      validationNames.indexOf('Settle the exact proof actor'),
-  );
-  assert.ok(
-    validationNames.indexOf('Settle the exact proof actor') < validationNames.indexOf('Remove the exact owned cluster'),
-  );
-  assert.ok(
-    validationNames.indexOf('Remove the exact owned cluster') <
-      validationNames.indexOf('Finalize only after physical cleanup'),
-  );
-  for (const s of validation.steps) assert.equal(s['continue-on-error'], undefined);
 
   const required = [
     'source-contracts',
@@ -517,8 +519,7 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
     'release-manifest',
     'scan-images',
     'fast-container-smoke',
-    'managed-kubernetes-release-gate',
-    'managed-kubernetes-ha-evidence',
+    'kubernetes-adapters',
   ];
   const optional = [
     'managed-kubernetes-provider-gate',
@@ -604,11 +605,10 @@ export function assertFastReleasePolicy(configuration) {
   assert.equal(receipt.if, undefined);
   assert.equal(receipt['continue-on-error'], undefined);
   assert.ok(publishAction.runs.steps.some((s) => s.uses === './.github/actions/build-cache-runtime'));
-  const kind = images.jobs['managed-kubernetes-release-gate'];
-  depends(kind, 'scan-images');
-  assert.ok(!needs(kind).includes('qualification-actor'), 'Kind must not wait for unrelated actor compilation');
-  assert.equal(kind.strategy['max-parallel'], 2);
-  assert.equal(kind.strategy['fail-fast'], false);
+  const adapters = images.jobs['kubernetes-adapters'];
+  assert.deepEqual(needs(adapters), ['source-contracts']);
+  assert.equal(adapters.if, undefined);
+  assert.equal(adapters['continue-on-error'], undefined);
   assert.deepEqual(Object.keys(source.on), ['workflow_call']);
   assert.deepEqual(source.permissions, { contents: 'read' });
   assert.deepEqual(Object.keys(source.jobs), ['source'], 'The source workflow must remain one self-contained job');
@@ -663,177 +663,20 @@ export function assertFastReleasePolicy(configuration) {
   assert.ok(steps.indexOf(nativeTools) < steps.indexOf(native));
 }
 
-export function assertEarlyHaPolicy(images, reusable) {
-  const jobs = images.jobs;
-  const early = jobs['managed-kubernetes-early-upgrade'];
-  const late = jobs['managed-kubernetes-upgrade'];
-  const recovery = jobs['managed-kubernetes-release-gate'];
-  const native = ['build-and-push', 'release-manifest', 'scan-images'];
-  assert.deepEqual(needs(early), ['source-contracts']);
-  assert.equal(early.if, '${{ ' + earlyHaRequested + ' }}');
-  assert.equal(recovery.if, undefined);
-  assert.deepEqual(needs(recovery), native);
-  assert.deepEqual(recovery.strategy, {
-    'fail-fast': false,
-    'max-parallel': 2,
-    matrix: { scenario: ['lostAcknowledgement', 'leaseLoss'] },
-  });
-  assert.deepEqual(needs(late), [...native, 'managed-kubernetes-early-upgrade', 'qualification-actor']);
-  assert.equal(
-    late.if.replace(/\s+/g, ' '),
-    "${{ !cancelled() && needs.build-and-push.result == 'success' && needs.release-manifest.result == 'success' && needs.scan-images.result == 'success' && (github.ref != 'refs/heads/main' || needs.qualification-actor.result == 'success') && " +
-      '((!(' +
-      earlyHaRequested +
-      ") && needs.managed-kubernetes-early-upgrade.result == 'skipped') || (" +
-      earlyHaRequested +
-      " && needs.managed-kubernetes-early-upgrade.result == 'success' && needs.managed-kubernetes-early-upgrade.outputs.outcome == 'deferred')) }}",
-  );
-  assert.equal(images.on.workflow_dispatch.inputs.early_ha_preparation.default, false);
-  const ref = './.github/workflows/studio-server-ha-scenario.yml';
-  for (const [job, mode, scenario] of [
-    [early, 'early', 'upgrade'],
-    [late, 'after-gates', 'upgrade'],
-    [recovery, 'after-gates', '${{ matrix.scenario }}'],
-  ]) {
-    assert.equal(job.uses, ref);
-    assert.deepEqual(job.permissions, { actions: 'read', contents: 'read', packages: 'read' });
-    assert.deepEqual(job.with, {
-      scenario,
-      mode,
-      run_managed_disruption:
-        "${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_managed_kubernetes_disruption == true) }}",
-    });
-    assert.equal(job['continue-on-error'], undefined);
-    for (const key of ['steps', 'secrets', 'concurrency', 'env', 'timeout-minutes', 'runs-on'])
-      assert.equal(job[key], undefined);
-  }
-  assert.deepEqual(Object.keys(reusable.on), ['workflow_call']);
-  assert.deepEqual(reusable.permissions, early.permissions);
-  assert.equal(reusable.concurrency, undefined);
-  assert.equal(reusable.on.workflow_call.outputs.outcome.value, '${{ jobs.scenario.outputs.outcome }}');
-  const job = reusable.jobs.scenario;
-  assert.equal(job['timeout-minutes'], "${{ inputs.mode == 'early' && 95 || 75 }}");
-  assert.equal(job.defaults.run.shell, 'node scripts/ci/ha-scenario-run.mjs {0}');
-  assert.equal(job.env.IMAGE_NAMESPACE, 'ghcr.io/valerypopoff/rivet2.0-studio-server');
-  assert.equal(job.env.RIVET_HA_MODE, '${{ inputs.mode }}');
-  const step = (name) => {
-    const found = job.steps.filter((s) => s.name === name);
-    assert.equal(found.length, 1, name);
-    return found[0];
-  };
-  for (const s of job.steps) assert.equal(s['continue-on-error'], undefined);
-  const admit = step('Admit exact-run candidate');
-  assert.equal(admit.if, "${{ inputs.mode == 'early' && env.RIVET_HA_DEFERRED != 'true' }}");
-  assert.equal(admit.run, 'node scripts/ci/ha-candidate-admission.mjs wait');
-  assert.equal(admit.env.RIVET_HA_PHASE, 'admission');
-  assert.equal(step('Create Disposable Kind Cluster').id, 'kind-cluster');
-  assert.equal(step('Delete Disposable Kind Cluster').if, "${{ always() && steps.kind-cluster.outcome != 'skipped' }}");
-  assert.match(step('Start bounded HA preparation').run, /date \+%s%3N\) \+ 600000/);
-  assert.equal(
-    step('Download admitted candidate release manifest').with['artifact-ids'],
-    '${{ steps.admission.outputs.artifact_id }}',
-  );
-  assert.equal(step('Download admitted candidate release manifest').with['merge-multiple'], true);
-  assert.equal(
-    step('Download candidate release manifest').if,
-    "${{ inputs.mode == 'after-gates' && env.RIVET_HA_DEFERRED != 'true' }}",
-  );
-  assert.equal(
-    step('Validate candidate before use').run,
-    'yarn node scripts/ci/ha-candidate-admission.mjs validate "$CANDIDATE_RELEASE_MANIFEST"',
-  );
-  assert.equal(step('Validate candidate before use').if, "${{ env.RIVET_HA_DEFERRED != 'true' }}");
-  assert.equal(step('Validate candidate before use').env.RIVET_HA_PHASE, 'candidate');
-  const names = job.steps.map((s) => s.name);
-  assert.ok(
-    names.indexOf('Prove compact retained lifecycle with the published actor') <
-      names.indexOf('Settle the compact proof actor'),
-  );
-  assert.ok(names.indexOf('Settle the compact proof actor') < names.indexOf('Run HA Kubernetes Gate'));
-  assert.ok(
-    names.indexOf('Delete Disposable Kind Cluster') <
-      names.indexOf('Finalize compact lifecycle after physical cleanup'),
-  );
-  assert.equal(step('Settle the compact proof actor').env.RIVET_HA_PHASE, 'cleanup');
-  for (const [a, b] of [
-    ['Create Disposable Kind Cluster', 'Admit exact-run candidate'],
-    ['Verify hard-spread scheduling with tainted nodes', 'Admit exact-run candidate'],
-    ['Admit exact-run candidate', 'Validate candidate before use'],
-    ['Admit exact-run candidate', 'Check retained budget through idle upgrade'],
-    ['Check retained budget through idle upgrade', 'Run HA Kubernetes Gate'],
-    ['Validate candidate before use', 'Resolve Candidate Image Digests'],
-    ['Resolve Candidate Image Digests', 'Run HA Kubernetes Gate'],
-  ])
-    assert.ok(names.indexOf(a) < names.indexOf(b), `${a} must precede ${b}`);
-  for (const name of [
-    'Resolve manifest-bound predecessor API image',
-    'Resolve Candidate Image Digests',
-    'Run Managed Kubernetes Gate',
-    'Run HA Kubernetes Gate',
-    'Check retained budget through idle upgrade',
-    'Upload HA Scenario Observations',
-  ]) {
-    assert.match(step(name).if, /env\.RIVET_HA_DEFERRED != 'true'/);
-    assert.equal(step(name).env.RIVET_HA_PHASE, 'candidate');
-  }
-  assert.match(step('Run Managed Kubernetes Gate').if, /inputs.scenario == 'lostAcknowledgement'/);
-  assert.equal(
-    step('Run HA Kubernetes Gate').if,
-    "${{ env.RIVET_HA_DEFERRED != 'true' && !(github.ref == 'refs/heads/main' && inputs.scenario == 'upgrade') }}",
-  );
-  assert.match(step('Run HA Kubernetes Gate').run, /refs\/heads\/main:leaseLoss.*scenario=upgradeWithLeaseLoss/);
-  assert.equal(
-    step('Upload HA Scenario Observations').if,
-    "${{ env.RIVET_HA_DEFERRED != 'true' && steps.ha-test.outcome == 'success' }}",
-  );
-  assert.match(step('Run Managed Kubernetes Gate').run, /inputs.run_managed_disruption/);
-  const budget = step('Check retained budget through idle upgrade');
-  assert.equal(budget.if, "${{ env.RIVET_HA_DEFERRED != 'true' && inputs.scenario == 'upgrade' }}");
-  assert.equal(budget['timeout-minutes'], 2);
-  assert.match(budget.run, /kind-retained-budget\.mjs "\$RIVET_HA_CONTEXT"/);
-  assert.match(step('Report completed HA path').run, /test "\$BUDGET_OUTCOME" = success/);
-  assert.equal(step('Report completed HA path').env.BUDGET_OUTCOME, '${{ steps.idle-budget.outcome }}');
-  for (const name of [
-    'Stop owned browser runtime',
-    'Delete Disposable Kind Cluster',
-    'Upload Managed Kubernetes Gate Artifacts',
-  ]) {
-    assert.match(step(name).if, /always\(\)/);
-    assert.equal(step(name).env.RIVET_HA_PHASE, 'cleanup');
-    assert.equal(step(name)['timeout-minutes'], 5);
-  }
-  assert.equal(step('Report completed HA path').if, undefined);
-  assert.match(step('Report completed HA path').run, /test "\$HA_TEST_OUTCOME" = success/);
-  assert.ok(names.indexOf('Delete Disposable Kind Cluster') < names.indexOf('Report completed HA path'));
-  const assembler = jobs['managed-kubernetes-ha-evidence'];
-  assert.equal(
-    assembler.steps.find((s) => s.name === 'Download normal upgrade observations').if,
-    "${{ github.ref != 'refs/heads/main' }}",
-  );
-  assert.match(assembler.steps.find((s) => s.name === 'Assemble exact HA evidence').run, /upgradeWithLeaseLoss\.json/);
-  assert.equal(assembler.if, 'always()');
-  assert.deepEqual(needs(assembler), [
-    'release-manifest',
-    'managed-kubernetes-release-gate',
+export function assertEarlyHaPolicy(images) {
+  for (const id of [
     'managed-kubernetes-early-upgrade',
     'managed-kubernetes-upgrade',
-  ]);
-  const check = assembler.steps.find((s) => s.name === 'Require every HA scenario and its cleanup');
-  assert.equal(check.run, 'node scripts/ci/ha-candidate-admission.mjs check-results');
-  assert.equal(check.env.HA_EARLY_ENABLED, '${{ ' + earlyHaRequested + " && 'true' || 'false' }}");
-  for (const [key, value] of Object.entries({
-    HA_EARLY_RESULT: 'managed-kubernetes-early-upgrade.result',
-    HA_EARLY_OUTCOME: 'managed-kubernetes-early-upgrade.outputs.outcome',
-    HA_LATE_RESULT: 'managed-kubernetes-upgrade.result',
-    HA_LATE_OUTCOME: 'managed-kubernetes-upgrade.outputs.outcome',
-    HA_RECOVERY_RESULT: 'managed-kubernetes-release-gate.result',
-  }))
-    assert.equal(check.env[key], '${{ needs.' + value + ' }}');
-  assert.equal(check.if, undefined);
-  assert.equal(check['continue-on-error'], undefined);
-  const install = assembler.steps.findIndex((s) => s.name === 'Install Workspace Dependencies');
-  assert.ok(assembler.steps.indexOf(check) < install, 'Check HA outcomes before installing workspace dependencies');
-  assert.ok(install < assembler.steps.findIndex((s) => s.name === 'Assemble exact HA evidence'));
-  for (const entry of ['.github/workflows/studio-server-ha-scenario.yml', 'scripts/ci/ha-*.mjs'])
-    assert.ok(images.on.push.paths.includes(entry));
+    'managed-kubernetes-release-gate',
+    'managed-kubernetes-ha-evidence',
+  ])
+    assert.equal(images.jobs[id], undefined, 'Broad cluster journeys are retired from the candidate path');
+  const promotion = images.jobs['promote-images'];
+  const download = promotion.steps.find((s) => s.name === 'Download component integration evidence');
+  assert.equal(download.with.name, 'qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}');
+  assert.equal(download.if, "${{ github.ref == 'refs/heads/main' }}");
+  assert.equal(download['continue-on-error'], undefined);
+  const attest = promotion.steps.find((s) => s.name === 'Attest promoted release manifest');
+  assert.match(attest.run, /--integration-evidence artifacts\/component-integration\/validation\.json/);
+  assert.doesNotMatch(attest.run, /--ha-evidence/);
 }

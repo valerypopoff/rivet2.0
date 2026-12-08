@@ -5,6 +5,7 @@ import { assertCiKubernetesToolchain } from './ci-kubernetes-toolchain.mjs';
 import { assertHaBrowserContinuity, assertDistinctHaBrowserRuns } from './ha-browser-compatibility.mjs';
 import { assertRetainedWriterSettlement } from './reusable-staging-cleanup.mjs';
 import { CI_TOOLING_VALIDATION_CONTRACT, assertCiActorRecovery } from './ci-actor-recovery-validation.mjs';
+import { CI_INTEGRATION_CONTRACT, assertCiIntegrationValidation } from './ci-integration-validation.mjs';
 
 export const CI_RETAINED_CONTRACT = 'retained-lifecycle-v2';
 export const CI_RETAINED_TIMEOUT_MS = 25 * 60000;
@@ -99,6 +100,8 @@ export function ciRetainedBinding(publication, candidate) {
 }
 
 export function assertCiRetainedValidation(receipt, publication, candidate) {
+  if (publication.validationContract === CI_INTEGRATION_CONTRACT)
+    return assertCiIntegrationValidation(receipt, publication, candidate);
   assertCiRetainedComponent(receipt, publication, candidate);
   if (publication.validationContract === CI_TOOLING_VALIDATION_CONTRACT)
     assertCiActorRecovery(receipt.actorRecovery, publication, candidate);

@@ -27,6 +27,7 @@ const workflows = Object.fromEntries(
     images: 'studio-server-images.yml',
     reusable: 'studio-server-ha-scenario.yml',
     recovery: 'studio-server-actor-recovery.yml',
+    adapters: 'studio-server-kubernetes-adapters.yml',
     finalizer: 'studio-server-finalize-tooling.yml',
     verify: 'studio-server-verify.yml',
     work: 'studio-server-verification-jobs.yml',
@@ -52,19 +53,15 @@ const checkout = (job) => job.steps.find((s) => s.uses?.startsWith('actions/chec
 // checks the dependency chain, including a skipped ancestor of successful needs.
 const admitsJob = (
   job,
-  { branch = 'main', results, ancestors, cancelled = false, eventName = 'push', inputs = {}, env = {}, steps = {} },
+  { branch = 'main', results, ancestors, cancelled = false, eventName = 'push', inputs = {} },
 ) => {
-  const expression = (job.if ?? 'true')
-    .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
-    .replace(/\b(needs|steps)\.([\w-]+)/g, '$1["$2"]');
+  const expression = (job.if ?? 'true').replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/needs\.([\w-]+)/g, 'needs["$1"]');
   const explicitStatus = /\b(?:always|cancelled|success|failure)\s*\(/.test(expression);
   return (
     (explicitStatus || ancestors.every((result) => result === 'success')) &&
     new Script(expression).runInNewContext({
       github: { ref: `refs/heads/${branch}`, event_name: eventName },
       inputs,
-      env,
-      steps,
       needs: Object.fromEntries(Object.entries(results).map(([name, result]) => [name, { result }])),
       cancelled: () => cancelled,
       always: () => true,
@@ -72,24 +69,16 @@ const admitsJob = (
   );
 };
 
-test('proof joins survive skipped optional ancestors without accepting unsuccessful component jobs', () => {
-  for (const [workflow, compact] of [
-    [workflows.images, 'managed-kubernetes-ha-evidence'],
-    [workflows.publisher, 'validate'],
-  ]) {
+test('component joins survive skipped ancestors but reject each failed, skipped or cancelled prerequisite', () => {
+  for (const workflow of [workflows.images, workflows.publisher]) {
     const job = workflow.jobs['qualification-validation'];
-    for (const branch of ['main', 'develop', 'staging'])
-      for (const cancelled of [false, true])
-        for (const actor of ['success', 'skipped', 'failure', 'cancelled', ''])
-          for (const retained of ['success', 'skipped', 'failure', 'cancelled', '']) {
-            const allowed = admitsJob(job, {
-              branch,
-              cancelled,
-              results: { 'actor-recovery': actor, [compact]: retained },
-              ancestors: ['success', 'skipped', actor, retained],
-            });
-            assert.equal(allowed, branch === 'main' && !cancelled && actor === 'success' && retained === 'success');
-          }
+    const good = Object.fromEntries(job.needs.map((k) => [k, 'success']));
+    assert.equal(admitsJob(job, { results: good, ancestors: ['skipped'] }), true);
+    for (const name of job.needs)
+      for (const result of ['skipped', 'failure', 'cancelled', ''])
+        assert.equal(admitsJob(job, { results: { ...good, [name]: result }, ancestors: ['skipped'] }), false);
+    assert.equal(admitsJob(job, { results: good, ancestors: [], cancelled: true }), false);
+    assert.equal(admitsJob(job, { results: good, ancestors: [], branch: 'develop' }), false);
   }
 });
 
@@ -126,29 +115,20 @@ test('main cannot be green when qualification validation or image promotion is s
     }
 });
 
-test('main runs compact once and shares full-HA upgrade with lease loss while retaining legacy lanes', () => {
-  const job = workflows.reusable.jobs.scenario;
-  const ha = step(job, 'Run HA Kubernetes Gate');
-  const compact = step(job, 'Prove compact retained lifecycle with the published actor');
-  const upload = step(job, 'Upload HA Scenario Observations');
-  for (const branch of ['main', 'staging'])
-    for (const scenario of ['upgrade', 'leaseLoss', 'lostAcknowledgement'])
-      for (const deferred of ['true', 'false']) {
-        const context = {
-          branch,
-          inputs: { scenario },
-          env: { RIVET_HA_DEFERRED: deferred },
-          results: {},
-          ancestors: ['success'],
-        };
-        assert.equal(admitsJob(ha, context), deferred !== 'true' && !(branch === 'main' && scenario === 'upgrade'));
-        assert.equal(admitsJob(compact, context), deferred !== 'true' && branch === 'main' && scenario === 'upgrade');
-        assert.equal(admitsJob(upload, { ...context, steps: { 'ha-test': { outcome: 'skipped' } } }), false);
-      }
-  assert.match(ha.run, /refs\/heads\/main:leaseLoss.*scenario=upgradeWithLeaseLoss/);
-  const assembler = workflows.images.jobs['managed-kubernetes-ha-evidence'];
-  assert.equal(step(assembler, 'Download normal upgrade observations').if, "${{ github.ref != 'refs/heads/main' }}");
-  assert.match(step(assembler, 'Assemble exact HA evidence').run, /upgradeWithLeaseLoss\.json/);
+test('selected scheduler failures cannot turn into success or an accepted skip', () => {
+  const command = workflows.adapters.jobs.verify.steps[0].run.match(/node -e '([^']+)'/)?.[1];
+  assert.ok(command);
+  for (const selected of ['true', 'false', '', 'maybe'])
+    for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
+      const run = () =>
+        new Script(command).runInNewContext({
+          require: () => assert,
+          process: { env: { SELECT: 'success', SCHEDULING: selected, RESULT: result } },
+        });
+      if ((selected === 'true' && result === 'success') || (selected === 'false' && result === 'skipped'))
+        assert.doesNotThrow(run);
+      else assert.throws(run);
+    }
 });
 
 test('both publication routes require both cleaned proofs and one canonical finalizer', () => {
@@ -179,14 +159,9 @@ test('both publication routes require both cleaned proofs and one canonical fina
       f.images.jobs['release-complete'].steps[0]['continue-on-error'] = true;
     },
     (f) => {
-      f.recovery.jobs.recovery.steps.find((s) => s.name === 'Prove actor loss and independent recovery')[
-        'continue-on-error'
-      ] = true;
-    },
-    (f) => {
-      f.publisher.jobs.validate.steps.push({
-        with: { name: 'qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}' },
-      });
+      f.finalizer.jobs.finalize.steps.find(
+        (s) => s.name === 'Validate component integration and packaged lifecycle',
+      ).if = 'false';
     },
   ]) {
     const f = fixture();
@@ -315,13 +290,7 @@ test('full manual work retains its browser gate while recovery uses the same pac
       job.steps.push(fetch);
     },
     (p) => {
-      p.jobs.validate.needs = ['publish', 'admission'];
-    },
-    (p) => {
-      p.jobs['network-policy']['continue-on-error'] = true;
-    },
-    (p) => {
-      step(p.jobs['network-policy'], 'Verify enforced bridge access and owned cleanup').if = 'false';
+      p.jobs['verify-repository'].needs = [];
     },
   ]) {
     const changed = structuredClone(workflows.publisher);
@@ -443,87 +412,25 @@ test('application build inputs and mandatory evidence select verification and re
     assert.equal(selectsPushPath(workflows.images, file), false, file);
 });
 
-test('the actual early HA DAG retains native fallback, complete proof and explicit cleanup', () => {
-  const { images, reusable } = fixture();
-  assert.doesNotThrow(() => assertEarlyHaPolicy(images, reusable));
-  for (const mutate of [
-    (w, r) => {
-      w.jobs['managed-kubernetes-early-upgrade'].needs = ['changes'];
-    },
-    (w, r) => {
-      w.jobs['managed-kubernetes-upgrade'].if = 'always()';
-    },
-    (w, r) => {
-      w.jobs['managed-kubernetes-upgrade'].needs.pop();
-    },
-    (w, r) => {
-      w.jobs['managed-kubernetes-release-gate'].strategy.matrix.scenario.pop();
-    },
-    (w, r) => {
-      w.jobs['managed-kubernetes-early-upgrade'].with.run_managed_disruption = false;
-    },
-    (w, r) => {
-      w.jobs['managed-kubernetes-upgrade'].secrets = 'inherit';
-    },
-    (w, r) => {
-      r.jobs.scenario.env.IMAGE_NAMESPACE = 'other';
-    },
-    (w, r) => {
-      r.jobs.scenario.defaults.run.shell = 'bash';
-    },
-    (w, r) => {
-      const steps = r.jobs.scenario.steps;
-      const [budget] = steps.splice(
-        steps.findIndex((s) => s.name === 'Check retained budget through idle upgrade'),
-        1,
-      );
-      steps.push(budget);
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.find((s) => s.name === 'Admit exact-run candidate').if = 'true';
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.find((s) => s.name === 'Admit exact-run candidate').env.RIVET_HA_PHASE = 'prepare';
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.find((s) => s.name === 'Delete Disposable Kind Cluster').if = 'success()';
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.find((s) => s.name === 'Delete Disposable Kind Cluster').if = '${{ always() }}';
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.find((s) => s.name === 'Run HA Kubernetes Gate').env.RIVET_HA_PHASE = 'prepare';
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.find((s) => s.name === 'Validate candidate before use')['continue-on-error'] = true;
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.find((s) => s.name === 'Download admitted candidate release manifest').with[
-        'artifact-ids'
-      ] = 'old';
-    },
-    (w, r) => {
-      r.jobs.scenario.steps.reverse();
-    },
-    (w, r) => {
-      r.concurrency = { group: 'build-images' };
-    },
-    (w, r) => {
-      w.jobs['managed-kubernetes-ha-evidence'].steps.find(
-        (s) => s.name === 'Require every HA scenario and its cleanup',
-      ).run = 'echo OK';
+test('candidate CI has no broad cluster journey or unearned HA certificate', () => {
+  assertEarlyHaPolicy(workflows.images);
+  for (const change of [
+    (w) => {
+      w.jobs['managed-kubernetes-upgrade'] = {};
     },
     (w) => {
-      const job = w.jobs['managed-kubernetes-ha-evidence'];
-      const check = step(job, 'Require every HA scenario and its cleanup');
-      removeStep(job, check.name);
-      job.steps.splice(job.steps.indexOf(step(job, 'Install Workspace Dependencies')) + 1, 0, check);
+      step(w.jobs['promote-images'], 'Download component integration evidence').if = 'false';
+    },
+    (w) => {
+      step(w.jobs['promote-images'], 'Download component integration evidence').with.name = 'latest';
+    },
+    (w) => {
+      step(w.jobs['promote-images'], 'Attest promoted release manifest').run += '\n --ha-evidence fake.json';
     },
   ]) {
-    const w = structuredClone(images),
-      r = structuredClone(reusable);
-    mutate(w, r);
-    assert.throws(() => assertEarlyHaPolicy(w, r), String(mutate));
+    const altered = structuredClone(workflows.images);
+    change(altered);
+    assert.throws(() => assertEarlyHaPolicy(altered));
   }
 });
 
@@ -657,7 +564,9 @@ test('critical-path timing runs at the last verification job and cannot change i
     [workflows.verify.jobs.verify, '${{ !cancelled() }}'],
     [workflows.work.jobs.verify, '${{ !cancelled() && inputs.report_critical_path }}'],
   ]) {
-    const [decision, fetch, report] = gate.steps;
+    const decision = gate.steps[0];
+    const fetch = gate.steps.find((s) => s.id === 'timing_checkout');
+    const report = gate.steps.find((s) => /Report .*verification critical path/.test(s.name ?? ''));
     assert.equal(decision['continue-on-error'], undefined);
     assert.match(fetch.uses, /^actions\/checkout@[a-f0-9]{40}$/);
     assert.equal(fetch.if, condition);
@@ -722,6 +631,7 @@ test('only guarded callers may invoke shared work, with one source check on each
     ['.github/workflows/studio-server-verification-jobs.yml', workflows.work],
     [ha, workflows.reusable],
     ['.github/workflows/studio-server-actor-recovery.yml', workflows.recovery],
+    ['.github/workflows/studio-server-kubernetes-adapters.yml', workflows.adapters],
     ['.github/workflows/studio-server-finalize-tooling.yml', workflows.finalizer],
     ['.github/workflows/studio-server-verify.yml', workflows.verify],
     ['.github/workflows/studio-server-publish-qualification-images.yml', workflows.publisher],
@@ -733,7 +643,9 @@ test('only guarded callers may invoke shared work, with one source check on each
   ])
     assert.throws(() => assertSharedCallers(new Map([...owners, ['other/action.yml', extra]])), /Unexpected callers/);
   const nested = structuredClone(owners);
-  nested.get(ha).jobs.unnecessary = { uses: './.github/workflows/studio-server-publish-qualification-images.yml' };
+  nested.get('.github/workflows/studio-server-kubernetes-adapters.yml').jobs.unnecessary = {
+    uses: './.github/workflows/studio-server-source-contracts.yml',
+  };
   assert.throws(() => assertSharedCallers(nested), /Exactly one direct source check/);
   const crossRevision = structuredClone(owners);
   crossRevision.get('.github/workflows/studio-server-images.yml').jobs['source-contracts'].uses =
@@ -808,7 +720,7 @@ test('failed, skipped or cancelled prerequisites cannot be bypassed by permissiv
   for (const condition of ['always()', 'failure()', 'cancelled()']) {
     for (const [workflow, job] of [
       ['images', 'build-and-push'],
-      ['images', 'managed-kubernetes-release-gate'],
+      ['images', 'kubernetes-adapters'],
       ['verify', 'full-verification'],
     ]) {
       const f = fixture();
@@ -851,7 +763,7 @@ test('removing source/scan barriers, losing cleanup or reserializing expensive w
     (f) => (f.images.jobs['build-and-push']['continue-on-error'] = true),
     (f) => (f.publisher.jobs.publish.needs = []),
     (f) => (step(f.publishAction.runs, 'Configure cache builder with classic-store output').with.driver = 'docker'),
-    (f) => (f.images.jobs['managed-kubernetes-release-gate'].needs = []),
+    (f) => (f.images.jobs['kubernetes-adapters'].needs = []),
     (f) => (f.images.jobs['build-and-push'].needs = ['source-contracts', 'verify-repository']),
     (f) => delete step(f.verify.jobs.verify, 'Require the classified verification result').env.SOURCE_RESULT,
   ]) {

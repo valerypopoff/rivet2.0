@@ -57,6 +57,7 @@ export const defaultApiTestFiles = [
   'src/tests/latest-debugger-channels-ha.test.ts',
   'src/tests/latest-debugger-hardening.test.ts',
   'src/tests/latest-debugger-policy.test.ts',
+  'src/tests/lifecycle-boundaries.test.ts',
   'src/tests/latest-workflow-remote-debugger.test.ts',
   'src/tests/legacy-restore-internal-http.test.ts',
   'src/tests/legacy-restore-receive-deadline.test.ts',

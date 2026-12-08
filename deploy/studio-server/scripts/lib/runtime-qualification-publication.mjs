@@ -11,6 +11,7 @@ import {
 } from './ha-release-evidence.mjs';
 import { autoscalerPolicy, autoscalerPolicyDigest } from './execution-autoscaler.mjs';
 import { assertSchemaCompatibilityEvidence } from './schema-compatibility-probe.mjs';
+import { assertIntegrationReleaseEvidence } from './ci-integration-validation.mjs';
 
 /** Publication consumes an existing successful main build; it never rebuilds
  * images, runs GCP tests, or turns a local functional report into a certificate.
@@ -116,7 +117,7 @@ export function assertRuntimeQualificationArtifacts({
     assert.ok(isDeepStrictEqual(candidate[key], promoted[key]), `Build artifact mismatch: ${key}`);
   assert.equal(promoted.evidence.promotion.runId, build.runId);
   assert.equal(promoted.evidence.promotion.runAttempt, build.runAttempt);
-  assert.ok(promoted.evidence.ha, 'Ordinary HA qualification must already have passed');
+  if (!promoted.evidence.ha) assertIntegrationReleaseEvidence(promoted.evidence.integration, promoted);
   const from = candidate.lineage?.predecessor?.managedWorkflowSchemaVersion;
   const schema = candidate.database.managedWorkflowSchema;
   assert.ok(Number.isSafeInteger(from) && from > 0, 'Runtime qualification requires a known predecessor schema');
@@ -124,8 +125,12 @@ export function assertRuntimeQualificationArtifacts({
     from >= schema.minimumRollbackCompatibleVersion,
     'The predecessor schema requires a maintenance cutover for this image pair.',
   );
-  if (from !== schema.version)
-    assertSchemaCompatibilityEvidence(promoted.evidence.ha.schemaCompatibility, candidate, from);
+  if (from !== schema.version) {
+    // Old build certificates carry this proof. Component-only CI moves the
+    // actual old/new storage probe into the isolated staging upgrade.
+    if (promoted.evidence.ha)
+      assertSchemaCompatibilityEvidence(promoted.evidence.ha.schemaCompatibility, candidate, from);
+  }
   assert.ok(
     !promoted.evidence.runtimeControl && !promoted.evidence.runtimeAutoscaling,
     'This build is already qualified; inspect the existing publication instead of replacing it',
@@ -167,6 +172,16 @@ export function prepareRuntimeQualification(input) {
   assert.equal(c.protocol, a.protocol);
   if (c.protocol === 2) assert.deepEqual(c.temporaryEnvironment, a.temporaryEnvironment);
   const runtimeControl = assertRuntimeControlEvidence(c.evidence, candidate, 'compact');
+  if (!promoted.evidence.ha) {
+    assert.ok(runtimeControl.browserCompatibility, 'Component-only CI requires actual staging browser compatibility');
+    assert.ok(runtimeControl.qualification, 'Component-only CI requires the guarded staging qualification');
+    if (candidate.lineage.predecessor.managedWorkflowSchemaVersion !== candidate.database.managedWorkflowSchema.version)
+      assertSchemaCompatibilityEvidence(
+        runtimeControl.schemaCompatibility,
+        candidate,
+        candidate.lineage.predecessor.managedWorkflowSchemaVersion,
+      );
+  }
   if (runtimeControl.protocol === 1)
     assert.ok(
       runtimeControl.edgeProfiles.includes('regional'),
@@ -213,7 +228,8 @@ export function prepareRuntimeQualification(input) {
       ...candidate,
       evidence: {
         ...candidate.evidence,
-        ha: promoted.evidence.ha,
+        ...(promoted.evidence.ha ? { ha: promoted.evidence.ha } : {}),
+        ...(promoted.evidence.integration ? { integration: promoted.evidence.integration } : {}),
         runtimeControl,
         runtimeAutoscaling,
       },

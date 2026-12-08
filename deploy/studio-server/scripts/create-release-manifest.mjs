@@ -39,6 +39,7 @@ function parseArgs(argv) {
             '--run-attempt',
             '--current',
             '--ha-evidence',
+            '--integration-evidence',
             '--runtime-control-evidence',
             '--runtime-autoscaling-evidence',
           ])
@@ -195,6 +196,12 @@ function main() {
     const inputPath = repositoryPath(options, '--input');
     const currentPath = optionalRepositoryPath(options, '--current');
     let candidate = readManifest(inputPath);
+    const integrationEvidencePath = optionalRepositoryPath(options, '--integration-evidence');
+    if (integrationEvidencePath)
+      candidate = assertStudioServerReleaseManifest({
+        ...candidate,
+        evidence: { ...candidate.evidence, integration: JSON.parse(fs.readFileSync(integrationEvidencePath, 'utf8')) },
+      });
     const haEvidencePath = optionalRepositoryPath(options, '--ha-evidence');
     if (haEvidencePath)
       candidate = assertStudioServerReleaseManifest({

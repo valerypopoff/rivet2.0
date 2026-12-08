@@ -8,7 +8,23 @@ import { pathToFileURL } from 'node:url';
 
 import { classifyChangedPaths, listChangedPaths, ensureDiffCommits } from './ci-change-policy.mjs';
 
-// These are classifier outputs. Build Images selects pushes in its workflow and requires Kind on every run.
+// Build Images always verifies the application; only relevant changes need the real scheduler.
+test('only scheduler or chart changes select the thin cluster check', () => {
+  for (const file of [
+    'packages/studio-server-api/src/serve.ts',
+    'packages/app/src/hooks/useRemoteExecutor.ts',
+    'package.json',
+    'yarn.lock',
+    'deploy/studio-server/scripts/lib/proxy-bridge-access.mjs',
+  ])
+    assert.equal(classifyChangedPaths([file]).kubernetesScheduling, false, file);
+  for (const file of [
+    'deploy/studio-server/helm/templates/proxy.yaml',
+    'deploy/studio-server/scripts/verify-ha-scheduling.mjs',
+    'deploy/studio-server/scripts/lib/ha-scheduling-fixture.mjs',
+  ])
+    assert.equal(classifyChangedPaths([file]).kubernetesScheduling, true, file);
+});
 test('early HA inputs retain their Studio Server, image and Kubernetes classifications', () => {
   for (const file of [
     '.github/workflows/studio-server-ha-scenario.yml',
@@ -131,6 +147,7 @@ test('Studio Server application changes do not trigger desktop or npm releases',
     desktop: false,
     npm: false,
     fullKubernetes: false,
+    kubernetesScheduling: false,
   });
 });
 
@@ -141,6 +158,7 @@ test('shared runtime changes trigger every dependent deliverable', () => {
     desktop: true,
     npm: true,
     fullKubernetes: false,
+    kubernetesScheduling: false,
   });
 });
 
@@ -151,6 +169,7 @@ test('desktop application changes trigger its hosted and desktop consumers', () 
     desktop: true,
     npm: false,
     fullKubernetes: false,
+    kubernetesScheduling: false,
   });
 });
 
@@ -161,6 +180,7 @@ test('public documentation changes trigger only the desktop documentation releas
     desktop: true,
     npm: false,
     fullKubernetes: false,
+    kubernetesScheduling: false,
   });
 });
 
@@ -190,6 +210,7 @@ test('publishable CLI changes trigger npm without rebuilding desktop or Studio S
     desktop: false,
     npm: true,
     fullKubernetes: false,
+    kubernetesScheduling: false,
   });
 });
 
@@ -200,5 +221,6 @@ test('developer documentation does not launch release workflows', () => {
     desktop: false,
     npm: false,
     fullKubernetes: false,
+    kubernetesScheduling: false,
   });
 });

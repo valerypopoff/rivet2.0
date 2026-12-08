@@ -109,7 +109,16 @@ jobs:
       - name: Verify compiled API storage writer settlement
         if: matrix.shard == 0
         timeout-minutes: 2
-        run: yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/tests/writer-settlement-process.integration.js
+        run: |
+          mkdir -p artifacts/integration
+          yarn workspace @valerypopoff/rivet-studio-server-api exec node dist/studio-server-api/src/tests/writer-settlement-process.integration.js --report="${{ github.workspace }}/artifacts/integration/writer-settlement.json"
+      - name: Retain compiled writer result
+        if: matrix.shard == 0
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: writer-settlement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/integration/writer-settlement.json
+          if-no-files-found: error
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "API tests ${{ matrix.label }}/4"
@@ -484,6 +493,26 @@ jobs:
           for result in "$BUILD_RESULT" "$API_RESULT" "$WEB_RESULT" "$EDITOR_REGRESSION_RESULT" "$HOST_RESULT" "$REPOSITORY_RESULT" "$DEPLOYMENT_COMMAND_RESULT" "$DEPLOYMENT_RESULT"; do
             test "$result" = success || exit 1
           done
+      - name: Check out integration receipt validator
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-yarn
+        with: { node-version: 24.22.1 }
+      - run: yarn install --immutable --immutable-cache --mode=skip-build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: writer-settlement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/integration
+      - name: Bind the completed component integration gates
+        env:
+          INTEGRATION_JOB_RESULTS: >-
+            {"build":"${{ needs.build-studio-server.result }}","api":"${{ needs.api-tests.result }}","web":"${{ needs.web-tests.result }}","browser":"${{ needs.editor-regression.result }}","host":"${{ needs.host-compatibility.result }}","repository":"${{ needs.repository-contracts.result }}","deploymentCommand":"${{ needs.deployment-command-tests.result }}","deployment":"${{ needs.deployment-contracts.result }}"}
+        run: yarn node scripts/ci/record-integration-run.mjs artifacts/integration/writer-settlement.json artifacts/integration/integration.json
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: component-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/integration/integration.json
+          if-no-files-found: error
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         id: timing_checkout
         if: ${{ !cancelled() && inputs.report_critical_path }}

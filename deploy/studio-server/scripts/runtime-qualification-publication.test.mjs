@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ciValidationFixture } from './test-fixtures/ci-retained-validation.mjs';
+import { integrationFixture, compactBrowserFixture } from './test-fixtures/ci-integration-validation.mjs';
 import {
   createStudioServerReleaseManifest,
   promoteStudioServerReleaseManifest,
@@ -18,7 +19,11 @@ import {
   HA_AUTOSCALING_CHECKS,
   HA_ORDINARY_RUNTIME_CHECKS,
   HA_COOPERATIVE_AUTOSCALING_CHECKS,
+  HA_PROVIDER_OVERLAP_CHECKS,
+  assertHaUpgradeEvidence,
+  selectHaBrowserContract,
 } from './lib/ha-release-evidence.mjs';
+import { overlapProfileDigest } from './lib/qualification-overlap-profile.mjs';
 import { autoscalerPolicy, autoscalerPolicyDigest } from './lib/execution-autoscaler.mjs';
 import { applicationInputDigest, toolingPublicationIdentity } from './lib/release-tooling.mjs';
 import { qualificationReleaseDigest } from './lib/qualification-release-binding.mjs';
@@ -266,6 +271,87 @@ test('ordinary compact publication does not invent adoption checks and still req
   assert.ok(!result.candidate.evidence.runtimeControl.checks.includes('reverse-control-transfer'));
   f.control.evidence.autoscalerPolicyDigest = 'f'.repeat(64);
   assert.throws(() => prepareRuntimeQualification(f), /policy differs/);
+});
+
+test('component CI admits staging, while only its observed compact upgrade can admit production', () => {
+  const f = fixture();
+  delete f.promoted.evidence.ha;
+  f.promoted.evidence.integration = integrationFixture(f.candidate).receipt;
+  const profile = {
+    protocol: 1,
+    poolMaxPerApiPod: 9,
+    maxConnections: 200,
+    reservedConnections: 30,
+    backendResources: {
+      requests: { cpu: '750m', memory: '1536Mi', 'ephemeral-storage': '256Mi' },
+      limits: { memory: '3Gi', 'ephemeral-storage': '2Gi' },
+    },
+  };
+  const qualification = {
+    protocol: 2,
+    tier: 'full',
+    safetyDigest: 'a'.repeat(64),
+    configurationDigest: 'b'.repeat(64),
+  };
+  f.safetyDigest = qualification.safetyDigest;
+  Object.assign(f.control.evidence, {
+    protocol: 3,
+    purpose: 'ordinary-upgrade',
+    controlPlaneMode: 'singleton-overlap',
+    edgeProfiles: ['compact'],
+    predecessorManifestDigest: f.candidate.lineage.predecessor.manifestDigest,
+    autoscalerPolicyDigest: autoscalerPolicyDigest(f.autoscaling.policy),
+    checks: [...HA_ORDINARY_RUNTIME_CHECKS],
+    developerOverlap: {
+      protocol: 2,
+      sourceMode: 'singleton-overlap',
+      sourcePool: 9,
+      profile,
+      profileDigest: overlapProfileDigest(profile),
+      checks: [...HA_PROVIDER_OVERLAP_CHECKS],
+    },
+    browserCompatibility: compactBrowserFixture(f.candidate),
+    qualification,
+  });
+  Object.assign(f.autoscaling.evidence, { protocol: 2, checks: [...HA_COOPERATIVE_AUTOSCALING_CHECKS], qualification });
+  const result = prepareRuntimeQualification(f);
+  assert.equal(result.candidate.evidence.ha, undefined, 'Compact staging must not issue a full-HA certificate');
+  assert.doesNotThrow(() => assertHaUpgradeEvidence(result.candidate, null));
+  assert.deepEqual(
+    selectHaBrowserContract(result.candidate, result.candidate),
+    f.control.evidence.browserCompatibility.browserContract,
+    'Keep the oldest supported baseline across releases',
+  );
+  for (const alter of [
+    (x) => {
+      delete x.control.evidence.browserCompatibility;
+    },
+    (x) => {
+      delete x.control.evidence.browserCompatibility.oldest;
+    },
+    (x) => {
+      x.control.evidence.browserCompatibility.oldest.savedByCandidate = false;
+    },
+    (x) => {
+      x.control.evidence.browserCompatibility.oldest.acceptedRun.sentRuns = 2;
+    },
+    (x) => {
+      x.control.evidence.browserCompatibility.oldest.acceptedRun.sentResumes = 0;
+    },
+    (x) => {
+      x.control.evidence.browserCompatibility.oldest.recordingIds = ['same', 'same'];
+    },
+    (x) => {
+      x.control.evidence.browserCompatibility.oldest.image.digest = 'sha256:' + 'e'.repeat(64);
+    },
+    (x) => {
+      x.control.evidence.browserCompatibility.oldest.iframeReloads = 1;
+    },
+  ]) {
+    const changed = structuredClone(f);
+    alter(changed);
+    assert.throws(() => prepareRuntimeQualification(changed), String(alter));
+  }
 });
 
 test('qualification publication requires the exact successful main image-build run, never a fork or PR', () => {

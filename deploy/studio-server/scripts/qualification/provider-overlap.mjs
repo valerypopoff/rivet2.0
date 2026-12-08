@@ -5,7 +5,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
-import { startHaBrowserProbe } from '../lib/ha-browser-probe.mjs';
+import { startHaBrowserProbe, publishHaBrowserBaseline } from '../lib/ha-browser-probe.mjs';
+import { selectHaBrowserContract } from '../lib/ha-release-evidence.mjs';
 import { runHaKubernetesControlTopology } from '../lib/ha-kubernetes-control-topology.mjs';
 import { onlineEditorSettlementValues, runKubernetesOnlineEditorAdoption } from '../lib/online-editor-kubernetes.mjs';
 import { openOnlineEditorRestoreGuard } from '../lib/online-editor-restore-guard.mjs';
@@ -279,23 +280,82 @@ export async function rollWithHandoverInterruption(gate, images, probes, { wait 
   return result;
 }
 
+/** Both supported browser generations share the actual staged transition.
+ * Start once before retirement; finish the saved edit/new run after replacement. */
+export async function startProviderBrowsers(
+  gate,
+  probes,
+  previous,
+  candidate,
+  { startBrowser = startHaBrowserProbe, publishBaseline = publishHaBrowserBaseline } = {},
+) {
+  const before = await gate.pods();
+  const browserContract = selectHaBrowserContract(candidate, previous);
+  const browser = await startBrowser(gate, gate.config.baseUrl, root, {
+    template: probes.template,
+    label: 'provider-predecessor',
+    transition: { previous, candidate },
+  });
+  let oldest;
+  try {
+    const baseline = await publishBaseline(gate, browserContract.baseline.image);
+    oldest = await startBrowser(gate, gate.config.baseUrl, root, {
+      template: probes.template,
+      label: 'provider-oldest-browser',
+      build: baseline.build,
+      transition: { previous, candidate },
+    });
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+  let resumeWork, finished;
+  return {
+    resume() {
+      return (resumeWork ??= Promise.all([
+        browser.resumeAfterFrontendReplacement([]),
+        oldest.resumeAfterFrontendReplacement([]),
+      ]));
+    },
+    finish() {
+      return (finished ??= (async () => {
+        assert.ok(resumeWork, 'The staged transition must resume the original accepted browser runs');
+        await resumeWork;
+        const options = { frontendReplacement: !isDeepStrictEqual(previous.images.web, candidate.images.web) };
+        const [predecessor, baseline] = await Promise.all([
+          browser.finish(before, options),
+          oldest.finish(before, options),
+        ]);
+        return {
+          protocol: 1,
+          browserContract,
+          predecessor,
+          oldest: { ...baseline, image: browserContract.baseline.image },
+        };
+      })());
+    },
+    close: () => Promise.all([browser.close(), oldest.close()]),
+  };
+}
+
 export async function startProviderOverlapProbe(
   gate,
   probes,
   previous,
   candidate,
-  { startBrowser = startHaBrowserProbe, wait = until, startTraffic = startHaDeveloperTraffic } = {},
+  {
+    startBrowser = startHaBrowserProbe,
+    wait = until,
+    startTraffic = startHaDeveloperTraffic,
+    publishBaseline = publishHaBrowserBaseline,
+  } = {},
 ) {
   const before = await gate.pods();
   const original = before.find((p) => role(p) === 'backend');
   assert.ok(original && ready(original));
   const disk = await maintenanceDisk(gate, original);
   probes.overlapBundle = await prepareOverlapBundle(gate, probes.template);
-  const browser = await startBrowser(gate, gate.config.baseUrl, root, {
-    template: probes.template,
-    label: 'provider-backend-overlap',
-    transition: { previous, candidate },
-  });
+  const browsers = await startProviderBrowsers(gate, probes, previous, candidate, { startBrowser, publishBaseline });
   const traffic = startTraffic(gate, gate.config.baseUrl);
   const transfers = new Map();
   let running = true,
@@ -315,7 +375,7 @@ export async function startProviderOverlapProbe(
       if (!resumed && backends.some((p) => p.metadata.uid === original.metadata.uid)) {
         const current = await status(gate, { name: original.metadata.name, uid: original.metadata.uid });
         if (current.state === 'draining') {
-          await browser.resumeAfterFrontendReplacement([]);
+          await browsers.resume();
           resumed = true;
         }
       }
@@ -382,9 +442,7 @@ export async function startProviderOverlapProbe(
         assert.equal(p.receipt?.phase, 'passed');
       }
       assert.equal(resumed, true);
-      const receipt = await browser.finish(before, {
-        frontendReplacement: !isDeepStrictEqual(previous.images.web, candidate.images.web),
-      });
+      const browserCompatibility = await browsers.finish();
       await wait('one hundred authenticated developer requests', async () => {
         checkpoint();
         return traffic.report.samples >= 100;
@@ -411,14 +469,15 @@ export async function startProviderOverlapProbe(
         finalBackendCount: 1,
         finalOwnerCount: 1,
         editorRuns: probes.editors.map((p) => ({ uid: p.uid, receipt: p.receipt })),
-        browser: receipt,
+        browser: browserCompatibility.predecessor,
+        browserCompatibility,
         developerTraffic: traffic.report,
       };
     },
     async close() {
       running = false;
       await Promise.all([observe, traffic.stop()]);
-      await browser.close();
+      await browsers.close();
       checkpoint();
     },
   };

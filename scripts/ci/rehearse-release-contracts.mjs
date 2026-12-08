@@ -19,6 +19,7 @@ export const storageLifecycleTestFiles = Object.freeze([
   'src/tests/workflow-storage-services.test.ts',
   'src/tests/managed-maintenance.test.ts',
   'src/tests/process-retirement.test.ts',
+  'src/tests/lifecycle-boundaries.test.ts',
   'src/tests/workflow-events.test.ts',
   'src/tests/web-app-action-coordinator.test.ts',
 ]);

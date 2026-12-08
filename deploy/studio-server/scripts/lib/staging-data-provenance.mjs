@@ -7,6 +7,7 @@ import { assertStagingBootstrapOrigin } from './staging-bootstrap-origin.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
+import { selectHaBrowserContract } from './ha-release-evidence.mjs';
 import {
   checkedRetainedDataHistory,
   retainedDataHistoryFromProof,
@@ -256,6 +257,86 @@ export function assertStagingDataProvenance(snapshot, record, baseline) {
   return proveStagingDataProvenance(snapshot, record, baseline, baseline);
 }
 
+export function assertStagingBrowserAssets(record, storagePrefix) {
+  const value = record.browserAssetProvenance;
+  if (value === undefined) return [];
+  const { seal, ...proof } = value;
+  assert.equal(seal, qualificationHash(proof), 'Browser asset acknowledgement changed');
+  assert.equal(proof.protocol, 1);
+  assert.equal(proof.operationId, record.operation.operationId);
+  assert.equal(proof.namespaceUid, record.namespaceUid);
+  assert.ok(
+    typeof proof.storagePrefix === 'string' &&
+      proof.storagePrefix.endsWith('/') &&
+      proof.storagePrefix
+        .split('/')
+        .slice(0, -1)
+        .every((p) => p && p !== '.' && p !== '..'),
+  );
+  if (storagePrefix !== undefined) assert.equal(proof.storagePrefix, storagePrefix);
+  assert.deepEqual(
+    proof.image,
+    selectHaBrowserContract(record.operation.candidate, record.operation.previous).baseline.image,
+  );
+  assert.ok(
+    proof.publisherUid && Array.isArray(proof.assets) && proof.assets.length > 0 && proof.assets.length <= 4097,
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(value)) <= 512 * 1024, 'Browser asset receipt exceeds its bound');
+  assert.equal(new Set(proof.assets.map((a) => a.key)).size, proof.assets.length);
+  const installation = createHash('sha256').update(`${record.namespace}/${record.release}`).digest('hex');
+  for (const asset of proof.assets) {
+    assert.ok(typeof asset.key === 'string' && asset.key.endsWith('.gz'));
+    assert.ok(
+      asset.key.startsWith(`${proof.storagePrefix}web-assets/${installation}/`),
+      'Foreign browser asset installation',
+    );
+    assert.match(asset.key.split('/').at(-1), /^[a-f0-9]{64}\.gz$/);
+    assert.match(asset.etag, /^"[a-f0-9]{32}"$/);
+    assert.ok(Number.isSafeInteger(asset.size) && asset.size > 0);
+  }
+  return proof.assets;
+}
+
+/** A short, sealed acknowledgement of bytes read from the exact immutable
+ * publisher image. Unknown assets remain forbidden, including during recovery. */
+export async function acknowledgeStagingBrowserAssets(state, publisher) {
+  await state.application.owned();
+  const { record } = await state.read();
+  const endpoint = `/api/v1/namespaces/${record.namespace}/pods/${publisher.name}`;
+  const before = await state.api.json('GET', endpoint);
+  const check = (pod) => {
+    assert.equal(pod?.metadata.uid, publisher.uid);
+    assert.equal(pod.metadata.labels?.['rivet.dev/browser-publisher'], publisher.owner);
+    assert.equal(pod.spec.containers[0].image, imageReference(publisher.image));
+    assert.ok(!pod.metadata.deletionTimestamp);
+    const status = pod.status.containerStatuses.find((s) => s.name === 'web');
+    assert.ok(status?.state?.running && status.containerID);
+    return status.containerID;
+  };
+  const container = check(before);
+  const raw = await state.api.exec(`${endpoint}/exec`, ['node', '-e', stagingWebAssetScript()], { container: 'web' });
+  assert.ok(Buffer.byteLength(raw) <= 512 * 1024, 'Browser asset metadata exceeds its bound');
+  assert.equal(check(await state.api.json('GET', endpoint)), container, 'Publisher restarted during asset observation');
+  const proof = {
+    protocol: 1,
+    operationId: record.operation.operationId,
+    namespaceUid: record.namespaceUid,
+    storagePrefix:
+      before.spec.containers[0].env?.find((e) => e.name === 'RIVET_DEPLOYMENT_STORAGE_PREFIX')?.value || 'workflows/',
+    image: publisher.image,
+    publisherUid: publisher.uid,
+    assets: JSON.parse(raw),
+  };
+  const value = { ...proof, seal: qualificationHash(proof) };
+  assertStagingBrowserAssets({ ...record, browserAssetProvenance: value });
+  await state.change((current) => {
+    assert.equal(current.namespaceUid, record.namespaceUid);
+    assert.equal(current.operation.operationId, record.operation.operationId);
+    assert.equal(current.browserAssetProvenance, undefined, 'Browser publication must not be replayed');
+    current.browserAssetProvenance = value;
+  });
+}
+
 function proveStagingDataProvenance(snapshot, record, baseline, configurationBaseline) {
   assert.equal(snapshot.protocol, 1);
   assert.equal(snapshot.operationId, record.operation.operationId);
@@ -365,7 +446,10 @@ function proveStagingDataProvenance(snapshot, record, baseline, configurationBas
   // belong to the fresh installation (or its independently verified idle predecessor).
   const exports = creations.filter((c) => c.kind === 'export').map((c) => c.receipt.id);
   const assets = new Map((snapshot.webAssets ?? []).map((o) => [o.key, o]));
-  const baselineAssets = new Map((acknowledgedBaseline ? baseline.webAssets ?? [] : []).map((o) => [o.key, o]));
+  const browserAssets = assertStagingBrowserAssets(record, snapshot.storagePrefix);
+  const baselineAssets = new Map(
+    [...(acknowledgedBaseline ? baseline.webAssets ?? [] : []), ...browserAssets].map((o) => [o.key, o]),
+  );
   for (const object of snapshot.objects) {
     assert.ok(
       typeof object.key === 'string' &&

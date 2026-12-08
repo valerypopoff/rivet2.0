@@ -10,7 +10,12 @@ import {
 } from './lib/qualification-overlap-profile.mjs';
 import { assertOrdinaryRuntimeResources } from './lib/ha-release-evidence.mjs';
 import { autoscalerPolicyDigest } from './lib/execution-autoscaler.mjs';
-import { rollWithHandoverInterruption, startProviderOverlapProbe } from './qualification/provider-overlap.mjs';
+import {
+  rollWithHandoverInterruption,
+  startProviderOverlapProbe,
+  startProviderBrowsers,
+} from './qualification/provider-overlap.mjs';
+import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { prepareOverlapBundle } from './qualification/overlap-bundle-fixture.mjs';
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
@@ -24,6 +29,79 @@ const profile = () => ({
     requests: { cpu: '750m', memory: '1536Mi', 'ephemeral-storage': '256Mi' },
     limits: { memory: '3Gi', 'ephemeral-storage': '2Gi' },
   },
+});
+
+test('staging browser pair joins one resume and validates after replacement without replay', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  const calls = [],
+    closed = [],
+    resumed = [];
+  let replaced = false;
+  const pair = await startProviderBrowsers(
+    { config: { baseUrl: 'http://fixture' }, pods: async () => ['original'] },
+    { template: 'fixture' },
+    previous,
+    candidate,
+    {
+      publishBaseline: async (_gate, image) => {
+        assert.deepEqual(image, candidate.images.web);
+        return { build: 'a'.repeat(64) };
+      },
+      startBrowser: async (_g, _b, _r, options) => {
+        calls.push(options.label);
+        return {
+          resumeAfterFrontendReplacement: async () => {
+            resumed.push(options.label);
+          },
+          finish: async (before) => {
+            assert.equal(replaced, true);
+            assert.deepEqual(before, ['original']);
+            return { passed: true };
+          },
+          close: async () => {
+            closed.push(options.label);
+          },
+        };
+      },
+    },
+  );
+  await Promise.all([pair.resume(), pair.resume()]);
+  assert.equal(resumed.length, 2, 'Each of two accepted runs receives one resume');
+  replaced = true;
+  const [a, b] = await Promise.all([pair.finish(), pair.finish()]);
+  assert.equal(a, b, 'Repeated observation must not execute more runs');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(a.oldest.image, candidate.images.web);
+  await pair.close();
+  assert.equal(closed.length, 2);
+});
+
+test('failure opening the oldest browser closes the original observer', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  let opened = 0,
+    closed = 0;
+  await assert.rejects(
+    startProviderBrowsers(
+      { config: { baseUrl: 'http://fixture' }, pods: async () => [] },
+      { template: 'fixture' },
+      previous,
+      candidate,
+      {
+        publishBaseline: async () => ({ build: 'a'.repeat(64) }),
+        startBrowser: async () => {
+          if (opened++) throw Error('oldest client failed');
+          return {
+            close: async () => {
+              closed++;
+            },
+          };
+        },
+      },
+    ),
+    /oldest client failed/,
+  );
+  assert.equal(opened, 2);
+  assert.equal(closed, 1);
 });
 
 test('explicit overlap target retains seven workers/200 connections; actual Helm rejects the old ten-connection pool', () => {
@@ -353,8 +431,8 @@ test('bundle observer fixture uses final saved IDs and guarded non-retrying writ
   const observer = await startProviderOverlapProbe(
     gate,
     probes,
-    { images: { web: 'old' } },
-    { images: { web: 'new' } },
+    { source: { sha: 'a'.repeat(40) }, images: { web: { repository: 'web', digest: 'sha256:' + 'a'.repeat(64) } } },
+    { source: { sha: 'b'.repeat(40) }, images: { web: { repository: 'web', digest: 'sha256:' + 'b'.repeat(64) } } },
     {
       wait,
       startTraffic: () => ({
@@ -363,6 +441,7 @@ test('bundle observer fixture uses final saved IDs and guarded non-retrying writ
           stopped = true;
         },
       }),
+      publishBaseline: async (image) => ({ ...image, build: 'a'.repeat(64) }),
       startBrowser: async () => ({
         resumeAfterFrontendReplacement: async () => {},
         finish: async (_before, options) => {

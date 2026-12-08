@@ -21,7 +21,7 @@ import {
   assertStudioServerReleaseInstalledPredecessor,
 } from './lib/studio-server-release-manifest.mjs';
 import { selectHaBrowserContract, HA_BROWSER_CONTRACT } from './lib/ha-release-evidence.mjs';
-import { verifyHaReleaseRecovery, createHaUpgradeRecovery } from './lib/ha-release-recovery-probes.mjs';
+import { verifyHaReleaseRecovery } from './lib/ha-release-recovery-probes.mjs';
 import { startHaWorkflowTraffic } from './lib/ha-workflow-traffic.mjs';
 import { settleHaProbeResources } from './lib/ha-browser-actions.mjs';
 import {
@@ -36,7 +36,6 @@ import { assertHaWorkspaceSpace } from './lib/ha-workspace.mjs';
 import { materializeHaBaselineChart } from './lib/ha-baseline-chart.mjs';
 import {
   HA_PROOF_SCENARIOS,
-  HA_COMBINED_UPGRADE_SCENARIO,
   haProofRunIdentity,
   haScenarioBinding,
   createHaScenarioReport,
@@ -215,8 +214,8 @@ export class HaReleaseGate extends ManagedReleaseGate {
   async assertProofContext() {
     await this.assertLocalContext();
   }
-  async roll(baseUrl, images = this.config.images, browserContract = null, transition, options) {
-    return runHaReleaseRollout(this, baseUrl, images, browserContract, transition, options);
+  async roll(baseUrl, images = this.config.images, browserContract = null, transition) {
+    return runHaReleaseRollout(this, baseUrl, images, browserContract, transition);
   }
 }
 
@@ -245,7 +244,6 @@ export async function runHaReleaseRollout(
   images = gate.config.images,
   browserContract = null,
   transition,
-  { runRollout = runHaKubernetesRollout, editorHoldMs = 25_000 } = {},
 ) {
   await gate.assertProofContext();
   if (browserContract && !transition) throw Error('Certified HA browser proof requires its verified release pair');
@@ -296,7 +294,7 @@ export async function runHaReleaseRollout(
       return d.toJSON();
     })
     .filter(Boolean);
-  const probes = new HaReleaseProbes(gate, baseUrl, rootDir, { editorHoldMs });
+  const probes = new HaReleaseProbes(gate, baseUrl, rootDir);
   await measureHaPhase(gate, 'workload-fixtures', () => probes.prepare());
   const baselineReference = before
     .find((p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'web')
@@ -353,7 +351,7 @@ export async function runHaReleaseRollout(
     })();
     const kubectl = (args, extra = {}) =>
       gate.kubectl(['-n', gate.config.namespace, '--request-timeout=30s', ...args], { capture: true, ...extra });
-    rollout = await runRollout({
+    rollout = await runHaKubernetesRollout({
       measure: (name, action) => measureHaPhase(gate, name, action),
       safety: createDeploymentSafety({
         mode: 'rolling',
@@ -471,14 +469,13 @@ export async function runHaReleaseRollout(
 /** Same runner for parallel CI and serial local comparison. Every scenario
  * starts in a fresh namespace; recovery never inherits an implicit prior roll. */
 export async function runHaProofScenario(gate, { scenario, candidate, previous, mode, browserContract, runIdentity }) {
-  const combined = scenario === HA_COMBINED_UPGRADE_SCENARIO;
-  if (!HA_PROOF_SCENARIOS.includes(scenario) && !combined) throw Error('Choose a known HA proof scenario.');
+  if (!HA_PROOF_SCENARIOS.includes(scenario)) throw Error('Choose a known HA proof scenario.');
   const binding = haScenarioBinding(candidate, runIdentity, mode, browserContract);
   gate.proofTiming = createHaProofTiming({ artifact: (name, text) => gate.artifact(name, text) });
   try {
     // Recovery faults historically run on the already-updated candidate, not
     // against the predecessor. Preserve that boundary explicitly.
-    const baseline = (scenario === 'upgrade' || combined) && mode === 'mixed' ? previous : candidate;
+    const baseline = scenario === 'upgrade' && mode === 'mixed' ? previous : candidate;
     const baselineChart =
       baseline === previous
         ? await materializeHaBaselineChart({ rootDir, artifactsDir: gate.config.artifactsDir, manifest: previous })
@@ -493,28 +490,14 @@ export async function runHaProofScenario(gate, { scenario, candidate, previous, 
       namespaceUid: await identity(gate.config.namespace),
       clusterUid: await identity('kube-system'),
     };
-    let report;
-    if (combined) {
-      const recovery = await createHaUpgradeRecovery(gate, rootDir, baseline);
-      const upgrade = await measureHaPhase(gate, 'upgrade-with-lease-loss', () =>
-        gate.roll(
-          prepared.baseUrl,
-          candidate.images,
-          browserContract,
-          { previous: baseline, candidate },
-          { runRollout: recovery.run, editorHoldMs: 45_000 },
-        ),
-      );
-      report = { upgrade, recovery: await recovery.finish(upgrade) };
-    } else
-      report =
-        scenario === 'upgrade'
-          ? await measureHaPhase(gate, 'full-upgrade', () =>
-              gate.roll(prepared.baseUrl, candidate.images, browserContract, { previous: baseline, candidate }),
-            )
-          : await measureHaPhase(gate, 'full-recovery', () =>
-              verifyHaReleaseRecovery(gate, prepared.baseUrl, rootDir, { faults: [scenario] }),
-            );
+    const report =
+      scenario === 'upgrade'
+        ? await measureHaPhase(gate, 'full-upgrade', () =>
+            gate.roll(prepared.baseUrl, candidate.images, browserContract, { previous: baseline, candidate }),
+          )
+        : await measureHaPhase(gate, 'full-recovery', () =>
+            verifyHaReleaseRecovery(gate, prepared.baseUrl, rootDir, { faults: [scenario] }),
+          );
     if (
       fixture.namespaceUid !== (await identity(gate.config.namespace)) ||
       fixture.clusterUid !== (await identity('kube-system'))
@@ -549,13 +532,9 @@ async function loadCertification(config, env = process.env) {
 
 export async function assembleHaProofFiles({ directory, candidate, binding, output }) {
   const files = await fs.readdir(directory);
-  const expected = (
-    files.includes(`${HA_COMBINED_UPGRADE_SCENARIO}.json`)
-      ? [HA_COMBINED_UPGRADE_SCENARIO, 'lostAcknowledgement']
-      : HA_PROOF_SCENARIOS
-  ).map((s) => `${s}.json`);
+  const expected = HA_PROOF_SCENARIOS.map((s) => `${s}.json`);
   if (files.length !== expected.length || !expected.every((f) => files.includes(f)))
-    throw Error('HA assembly requires exactly the three separate or two combined named scenario files.');
+    throw Error('HA assembly requires exactly the three named scenario files.');
   const reports = await Promise.all(
     expected.map(async (name) => {
       const file = path.join(directory, name);

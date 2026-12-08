@@ -22,15 +22,38 @@ export async function prepareNetworkProofDirectory(
   return directory;
 }
 
-export async function verifyProxyBridgeNetwork({ kind = 'kind', kubectl = 'kubectl', docker = 'docker', output }) {
+export async function verifyProxyBridgeNetwork({
+  kind = 'kind',
+  kubectl = 'kubectl',
+  docker = 'docker',
+  output,
+  checks = 'network',
+}) {
+  const selected = checks.split(',');
+  assert.ok(
+    selected.length &&
+      new Set(selected).size === selected.length &&
+      selected.every((c) => ['network', 'scheduling'].includes(c)),
+    'Unknown or duplicate adapter check',
+  );
   const token = randomUUID(),
     cluster = `rivet-netpol-${token.slice(0, 8)}`,
     namespace = 'bridge-fixture';
   const directory = await prepareNetworkProofDirectory(output);
   const kubeconfig = path.join(directory, 'kubeconfig'),
     config = path.join(directory, 'kind.yaml');
-  const deadline = Date.now() + 600_000,
-    evidence = { token, cluster, checks: [], passed: false, cleanup: false };
+  const startedAt = Date.now();
+  const deadline = startedAt + 600_000,
+    evidence = {
+      token,
+      cluster,
+      selectedChecks: selected,
+      checks: [],
+      passed: false,
+      cleanup: false,
+      timings: {},
+      scope: selected.includes('network') ? 'network-policy-diagnostic' : 'scheduler-only',
+    };
   evidence.sourceDigests = {};
   for (const relative of [
     './verify-proxy-bridge-network.mjs',
@@ -80,7 +103,8 @@ export async function verifyProxyBridgeNetwork({ kind = 'kind', kubectl = 'kubec
       (cgroupVersion === '1'
         ? 'kubeadmConfigPatches:\n- |\n  kind: KubeletConfiguration\n  apiVersion: kubelet.config.k8s.io/v1beta1\n  failCgroupV1: false\n'
         : '') +
-      'nodes:\n- role: control-plane\n- role: worker\n',
+      'nodes:\n- role: control-plane\n' +
+      (selected.includes('network') ? '- role: worker\n' : ''),
   );
   let creationAttempted = false,
     primary;
@@ -101,200 +125,221 @@ export async function verifyProxyBridgeNetwork({ kind = 'kind', kubectl = 'kubec
       '120s',
       '--retain',
     ]);
-    const manifest = await fs.readFile(new URL('./fixtures/kind-network-policy.yaml', import.meta.url));
-    assert.equal(
-      createHash('sha256').update(manifest).digest('hex'),
-      '52b6fe61579c4cb420c1aad618d1f39cb4fd6bb7d25d7def89b56db867204fb1',
-    );
-    await k(['create', '-f', '-'], { input: manifest });
-    await k(['-n', 'kube-system', 'rollout', 'status', 'daemonset/kube-router', '--timeout=120s']);
-    const image = 'node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5';
-    for (const ns of [namespace, 'foreign-fixture'])
-      await create({
-        apiVersion: 'v1',
-        kind: 'Namespace',
-        metadata: { name: ns, labels: { 'rivet.dev/network-proof': token } },
-      });
-    const identity = { 'app.kubernetes.io/name': 'rivet', 'app.kubernetes.io/instance': 'rivet' };
-    const source = {
-      ...identity,
-      'app.kubernetes.io/instance': 'rivet-pc-fixture',
-      'app.kubernetes.io/component': 'proxy-bridge',
-      'rivet.dev/continuity-operation': token,
-    };
-    const server = `require('http').createServer((q,s)=>{s.setHeader('content-type','application/json');s.end(JSON.stringify({hostedMode:true,apiBaseUrl:'/api'}))}).listen(Number(process.argv[1]),'0.0.0.0')`;
-    for (const [component, ports] of [
-      [
-        'backend',
-        [
-          ['api-http', 8080],
-          ['executor-http', 21889],
-          ['unapproved', 9090],
-        ],
-      ],
-      ['web', [['web-http', 3000]]],
-      ['execution', [['execution-http', 21890]]],
-    ]) {
-      await create({
-        apiVersion: 'v1',
-        kind: 'Pod',
-        metadata: { name: component, namespace, labels: { ...identity, 'app.kubernetes.io/component': component } },
-        spec: {
-          nodeName: `${cluster}-worker`,
-          containers: ports.map(([name, port]) => ({
-            name,
-            image,
-            command: ['node', '-e', server, String(port)],
-            ports: [{ name, containerPort: port }],
-          })),
-        },
-      });
-    }
-    for (const [name, ns, labels] of [
-      ['bridge', namespace, source],
-      ['wrong-token', namespace, { ...source, 'rivet.dev/continuity-operation': 'foreign' }],
-      ['foreign-namespace', 'foreign-fixture', source],
-    ])
-      await create({
-        apiVersion: 'v1',
-        kind: 'Pod',
-        metadata: { name, namespace: ns, labels },
-        spec: {
-          nodeName: `${cluster}-control-plane`,
-          containers: [{ name: 'probe', image, command: ['node', '-e', 'setInterval(()=>{},3600000)'] }],
-        },
-      });
-    for (const ns of [namespace, 'foreign-fixture'])
-      await k(['-n', ns, 'wait', '--for=condition=Ready', 'pods', '--all', '--timeout=180s']);
-    const env = [],
-      services = [];
-    for (const [role, component, port, targetPort] of [
-      ['API', 'backend', 8080, 'api-http'],
-      ['WEB', 'web', 3000, 'web-http'],
-      ['EXECUTION', 'execution', 21890, 'execution-http'],
-      ['EXECUTOR', 'backend', 21889, 'executor-http'],
-    ]) {
-      const name = role.toLowerCase();
-      await create({
-        apiVersion: 'v1',
-        kind: 'Service',
-        metadata: { name, namespace },
-        spec: { selector: { ...identity, 'app.kubernetes.io/component': component }, ports: [{ port, targetPort }] },
-      });
-      services.push(JSON.parse((await k(['-n', namespace, 'get', 'service', name, '-o', 'json'])).stdout));
-      env.push(
-        { name: `RIVET_${role}_UPSTREAM_HOST`, value: `${name}.${namespace}.svc.cluster.local` },
-        { name: `RIVET_${role}_UPSTREAM_PORT`, value: String(port) },
-      );
-    }
-    const isolation = {
-      apiVersion: 'networking.k8s.io/v1',
-      kind: 'NetworkPolicy',
-      metadata: { name: 'private-control-web', namespace },
-      spec: {
-        podSelector: {
-          matchLabels: identity,
-          matchExpressions: [{ key: 'app.kubernetes.io/component', operator: 'In', values: ['backend', 'web'] }],
-        },
-        policyTypes: ['Ingress'],
-        ingress: [
-          {
-            from: [{ podSelector: { matchLabels: identity } }],
-            ports: [8080, 21889, 21890, 3000].map((port) => ({ port, protocol: 'TCP' })),
+    evidence.timings.setupMs = Date.now() - startedAt;
+    const checksStartedAt = Date.now();
+    if (selected.includes('scheduling')) {
+      await call(
+        process.execPath,
+        ['.yarn/releases/yarn-4.17.1.cjs', 'node', 'deploy/studio-server/scripts/verify-ha-scheduling.mjs'],
+        {
+          env: {
+            ...process.env,
+            KUBECONFIG: kubeconfig,
+            RIVET_HA_SCHEDULING_CONTEXT: `kind-${cluster}`,
+            RIVET_HA_SCHEDULING_ARTIFACTS: path.join(directory, 'scheduling'),
+            RIVET_K8S_KUBECTL_BIN: kubectl,
           },
-        ],
-      },
-    };
-    const podIP = {};
-    for (const name of ['backend', 'web', 'execution'])
-      podIP[name] = JSON.parse((await k(['-n', namespace, 'get', 'pod', name, '-o', 'json'])).stdout).status.podIP;
-    const reachable = async (pod, component, port, ns = namespace) => {
-      const script = `fetch(${JSON.stringify(`http://${podIP[component]}:${port}/`)},{signal:AbortSignal.timeout(1200)}).then(r=>{if(r.status!==200)process.exitCode=2},()=>{process.exitCode=3})`;
-      const result = await k(['-n', ns, 'exec', pod, '--', 'node', '-e', script], { allowFailure: true });
-      assert.ok([0, 3].includes(result.exitCode), 'Probe command failed instead of observing connectivity');
-      return result.exitCode === 0;
-    };
-    // Negative observations must be stable; a temporarily pending policy does
-    // not prove enforcement. Execution remains a positive liveness control.
-    const check = async (label, test) => {
-      await test();
-      evidence.checks.push(label);
-      console.log(label);
-    };
-    await check('all destination servers are reachable before isolation', async () => {
-      for (const [component, port] of [
-        ['backend', 8080],
-        ['backend', 21889],
-        ['web', 3000],
-        ['execution', 21890],
-      ])
-        assert.equal(await reachable('bridge', component, port), true);
-    });
-    await create(isolation);
-    const enforcingDeadline = Math.min(deadline, Date.now() + 30_000);
-    while ((await reachable('bridge', 'backend', 8080)) || (await reachable('bridge', 'web', 3000))) {
-      assert.ok(Date.now() < enforcingDeadline, 'Network isolation was not enforced');
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    await check('execution stays reachable while API and web are blocked', async () => {
-      for (let i = 0; i < 3; i++) {
-        assert.equal(await reachable('bridge', 'execution', 21890), true);
-        assert.equal(await reachable('bridge', 'backend', 8080), false);
-        assert.equal(await reachable('bridge', 'web', 3000), false);
-      }
-    });
-    const policies = JSON.parse((await k(['-n', namespace, 'get', 'networkpolicy', '-o', 'json'])).stdout).items;
-    const access = planProxyBridgeAccess({
-      namespace,
-      release: 'rivet',
-      services,
-      policies,
-      baseline: {
-        deployment: {
-          spec: { template: { metadata: { labels: identity }, spec: { containers: [{ name: 'proxy', env }] } } },
         },
-      },
-      bridge: {
-        name: 'rivet-pc-fixture',
-        entries: [
-          {
-            desired: {
-              kind: 'Service',
-              metadata: {
-                name: 'rivet-pc-fixture',
-                namespace,
-                labels: source,
-                annotations: { 'rivet.dev/continuity-operation': token },
+      );
+      evidence.checks.push('six real scheduler placement cases and owned fixture cleanup');
+    }
+    if (selected.includes('network')) {
+      const manifest = await fs.readFile(new URL('./fixtures/kind-network-policy.yaml', import.meta.url));
+      assert.equal(
+        createHash('sha256').update(manifest).digest('hex'),
+        '52b6fe61579c4cb420c1aad618d1f39cb4fd6bb7d25d7def89b56db867204fb1',
+      );
+      await k(['create', '-f', '-'], { input: manifest });
+      await k(['-n', 'kube-system', 'rollout', 'status', 'daemonset/kube-router', '--timeout=120s']);
+      const image = 'node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5';
+      for (const ns of [namespace, 'foreign-fixture'])
+        await create({
+          apiVersion: 'v1',
+          kind: 'Namespace',
+          metadata: { name: ns, labels: { 'rivet.dev/network-proof': token } },
+        });
+      const identity = { 'app.kubernetes.io/name': 'rivet', 'app.kubernetes.io/instance': 'rivet' };
+      const source = {
+        ...identity,
+        'app.kubernetes.io/instance': 'rivet-pc-fixture',
+        'app.kubernetes.io/component': 'proxy-bridge',
+        'rivet.dev/continuity-operation': token,
+      };
+      const server = `require('http').createServer((q,s)=>{s.setHeader('content-type','application/json');s.end(JSON.stringify({hostedMode:true,apiBaseUrl:'/api'}))}).listen(Number(process.argv[1]),'0.0.0.0')`;
+      for (const [component, ports] of [
+        [
+          'backend',
+          [
+            ['api-http', 8080],
+            ['executor-http', 21889],
+            ['unapproved', 9090],
+          ],
+        ],
+        ['web', [['web-http', 3000]]],
+        ['execution', [['execution-http', 21890]]],
+      ]) {
+        await create({
+          apiVersion: 'v1',
+          kind: 'Pod',
+          metadata: { name: component, namespace, labels: { ...identity, 'app.kubernetes.io/component': component } },
+          spec: {
+            nodeName: `${cluster}-worker`,
+            containers: ports.map(([name, port]) => ({
+              name,
+              image,
+              command: ['node', '-e', server, String(port)],
+              ports: [{ name, containerPort: port }],
+            })),
+          },
+        });
+      }
+      for (const [name, ns, labels] of [
+        ['bridge', namespace, source],
+        ['wrong-token', namespace, { ...source, 'rivet.dev/continuity-operation': 'foreign' }],
+        ['foreign-namespace', 'foreign-fixture', source],
+      ])
+        await create({
+          apiVersion: 'v1',
+          kind: 'Pod',
+          metadata: { name, namespace: ns, labels },
+          spec: {
+            nodeName: `${cluster}-control-plane`,
+            containers: [{ name: 'probe', image, command: ['node', '-e', 'setInterval(()=>{},3600000)'] }],
+          },
+        });
+      for (const ns of [namespace, 'foreign-fixture'])
+        await k(['-n', ns, 'wait', '--for=condition=Ready', 'pods', '--all', '--timeout=180s']);
+      const env = [],
+        services = [];
+      for (const [role, component, port, targetPort] of [
+        ['API', 'backend', 8080, 'api-http'],
+        ['WEB', 'web', 3000, 'web-http'],
+        ['EXECUTION', 'execution', 21890, 'execution-http'],
+        ['EXECUTOR', 'backend', 21889, 'executor-http'],
+      ]) {
+        const name = role.toLowerCase();
+        await create({
+          apiVersion: 'v1',
+          kind: 'Service',
+          metadata: { name, namespace },
+          spec: { selector: { ...identity, 'app.kubernetes.io/component': component }, ports: [{ port, targetPort }] },
+        });
+        services.push(JSON.parse((await k(['-n', namespace, 'get', 'service', name, '-o', 'json'])).stdout));
+        env.push(
+          { name: `RIVET_${role}_UPSTREAM_HOST`, value: `${name}.${namespace}.svc.cluster.local` },
+          { name: `RIVET_${role}_UPSTREAM_PORT`, value: String(port) },
+        );
+      }
+      const isolation = {
+        apiVersion: 'networking.k8s.io/v1',
+        kind: 'NetworkPolicy',
+        metadata: { name: 'private-control-web', namespace },
+        spec: {
+          podSelector: {
+            matchLabels: identity,
+            matchExpressions: [{ key: 'app.kubernetes.io/component', operator: 'In', values: ['backend', 'web'] }],
+          },
+          policyTypes: ['Ingress'],
+          ingress: [
+            {
+              from: [{ podSelector: { matchLabels: identity } }],
+              ports: [8080, 21889, 21890, 3000].map((port) => ({ port, protocol: 'TCP' })),
+            },
+          ],
+        },
+      };
+      const podIP = {};
+      for (const name of ['backend', 'web', 'execution'])
+        podIP[name] = JSON.parse((await k(['-n', namespace, 'get', 'pod', name, '-o', 'json'])).stdout).status.podIP;
+      const reachable = async (pod, component, port, ns = namespace) => {
+        const script = `fetch(${JSON.stringify(`http://${podIP[component]}:${port}/`)},{signal:AbortSignal.timeout(1200)}).then(r=>{if(r.status!==200)process.exitCode=2},()=>{process.exitCode=3})`;
+        const result = await k(['-n', ns, 'exec', pod, '--', 'node', '-e', script], { allowFailure: true });
+        assert.ok([0, 3].includes(result.exitCode), 'Probe command failed instead of observing connectivity');
+        return result.exitCode === 0;
+      };
+      // Negative observations must be stable; a temporarily pending policy does
+      // not prove enforcement. Execution remains a positive liveness control.
+      const check = async (label, test) => {
+        await test();
+        evidence.checks.push(label);
+        console.log(label);
+      };
+      await check('all destination servers are reachable before isolation', async () => {
+        for (const [component, port] of [
+          ['backend', 8080],
+          ['backend', 21889],
+          ['web', 3000],
+          ['execution', 21890],
+        ])
+          assert.equal(await reachable('bridge', component, port), true);
+      });
+      await create(isolation);
+      const enforcingDeadline = Math.min(deadline, Date.now() + 30_000);
+      while ((await reachable('bridge', 'backend', 8080)) || (await reachable('bridge', 'web', 3000))) {
+        assert.ok(Date.now() < enforcingDeadline, 'Network isolation was not enforced');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      await check('execution stays reachable while API and web are blocked', async () => {
+        for (let i = 0; i < 3; i++) {
+          assert.equal(await reachable('bridge', 'execution', 21890), true);
+          assert.equal(await reachable('bridge', 'backend', 8080), false);
+          assert.equal(await reachable('bridge', 'web', 3000), false);
+        }
+      });
+      const policies = JSON.parse((await k(['-n', namespace, 'get', 'networkpolicy', '-o', 'json'])).stdout).items;
+      const access = planProxyBridgeAccess({
+        namespace,
+        release: 'rivet',
+        services,
+        policies,
+        baseline: {
+          deployment: {
+            spec: { template: { metadata: { labels: identity }, spec: { containers: [{ name: 'proxy', env }] } } },
+          },
+        },
+        bridge: {
+          name: 'rivet-pc-fixture',
+          entries: [
+            {
+              desired: {
+                kind: 'Service',
+                metadata: {
+                  name: 'rivet-pc-fixture',
+                  namespace,
+                  labels: source,
+                  annotations: { 'rivet.dev/continuity-operation': token },
+                },
               },
             },
-          },
-          { desired: { kind: 'Deployment', spec: { template: { metadata: { labels: source } } } } },
-        ],
-      },
-    });
-    for (const policy of access.policies) await create(policy);
-    await check('owned bridge reaches all required ports', async () => {
-      const grantDeadline = Math.min(deadline, Date.now() + 30_000);
-      for (const [component, port] of [
-        ['backend', 8080],
-        ['backend', 21889],
-        ['web', 3000],
-        ['execution', 21890],
-      ]) {
-        while (!(await reachable('bridge', component, port))) {
-          assert.ok(Date.now() < grantDeadline, 'Owned bridge permission was not enforced');
-          await new Promise((resolve) => setTimeout(resolve, 250));
+            { desired: { kind: 'Deployment', spec: { template: { metadata: { labels: source } } } } },
+          ],
+        },
+      });
+      for (const policy of access.policies) await create(policy);
+      await check('owned bridge reaches all required ports', async () => {
+        const grantDeadline = Math.min(deadline, Date.now() + 30_000);
+        for (const [component, port] of [
+          ['backend', 8080],
+          ['backend', 21889],
+          ['web', 3000],
+          ['execution', 21890],
+        ]) {
+          while (!(await reachable('bridge', component, port))) {
+            assert.ok(Date.now() < grantDeadline, 'Owned bridge permission was not enforced');
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
         }
-      }
-    });
-    await check('foreign token namespace and port remain blocked', async () => {
-      for (let i = 0; i < 3; i++) {
-        assert.equal(await reachable('wrong-token', 'backend', 8080), false);
-        assert.equal(await reachable('foreign-namespace', 'web', 3000, 'foreign-fixture'), false);
-        assert.equal(await reachable('bridge', 'backend', 9090), false);
-      }
-    });
+      });
+      await check('foreign token namespace and port remain blocked', async () => {
+        for (let i = 0; i < 3; i++) {
+          assert.equal(await reachable('wrong-token', 'backend', 8080), false);
+          assert.equal(await reachable('foreign-namespace', 'web', 3000, 'foreign-fixture'), false);
+          assert.equal(await reachable('bridge', 'backend', 9090), false);
+        }
+      });
+    }
     evidence.passed = true;
+    evidence.timings.checksMs = Date.now() - checksStartedAt;
   } catch (error) {
     primary = error;
     evidence.error = error.message;
@@ -312,6 +357,7 @@ export async function verifyProxyBridgeNetwork({ kind = 'kind', kubectl = 'kubec
     }
   } finally {
     if (creationAttempted) {
+      const cleanupStartedAt = Date.now();
       const cleanupDeadline = Date.now() + 180_000;
       try {
         // Unique name was observed absent before create; all remaining nodes
@@ -347,7 +393,9 @@ export async function verifyProxyBridgeNetwork({ kind = 'kind', kubectl = 'kubec
       } catch (error) {
         primary = new AggregateError([primary, error].filter(Boolean), 'Network proof cleanup is unconfirmed');
       }
+      evidence.timings.cleanupMs = Date.now() - cleanupStartedAt;
     }
+    evidence.timings.totalMs = Date.now() - startedAt;
     await fs.writeFile(path.join(directory, 'result.json'), JSON.stringify(evidence, null, 2));
   }
   if (primary) throw primary;
@@ -358,7 +406,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2),
     options = {};
   for (let i = 0; i < args.length; i += 2) {
-    assert.ok(['--kind', '--kubectl', '--docker', '--output'].includes(args[i]) && args[i + 1]);
+    assert.ok(['--kind', '--kubectl', '--docker', '--output', '--checks'].includes(args[i]) && args[i + 1]);
     options[args[i].slice(2)] = args[i + 1];
   }
   assert.ok(options.output, '--output is required and must be new');

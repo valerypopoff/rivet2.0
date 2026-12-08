@@ -18,12 +18,60 @@ import {
   preserveRetainedDataHistory,
   provenanceBytesHash,
   stagingDataProvenanceOrigin,
+  acknowledgeStagingBrowserAssets,
+  assertStagingBrowserAssets,
 } from './lib/staging-data-provenance.mjs';
+import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { checkedRetainedDataHistory, retainedDataHistoryFromProof } from './lib/retained-data-history.mjs';
 import { removeOwnedFixtureFolder } from './lib/retained-staging-cleanup.mjs';
 import { stagingArtifactIdentity, stagingOwnershipDiagnostic } from './lib/staging-object-ownership.mjs';
 import { ciRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+
+test('oldest-browser asset ownership is bound to the actual publisher, image, installation and bytes', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  const installation = createHash('sha256').update('fixture/rivet').digest('hex');
+  const assets = [
+    { key: `workflows/web-assets/${installation}/${'a'.repeat(64)}.gz`, size: 12, etag: '"' + 'b'.repeat(32) + '"' },
+  ];
+  const record = {
+    namespace: 'fixture',
+    namespaceUid: 'ns',
+    release: 'rivet',
+    operation: { operationId: 'operation', previous, candidate },
+  };
+  const publisher = { name: 'publisher', uid: 'publisher-uid', owner: 'owner', image: candidate.images.web };
+  const pod = {
+    metadata: { uid: publisher.uid, labels: { 'rivet.dev/browser-publisher': publisher.owner } },
+    spec: { containers: [{ name: 'web', image: `${publisher.image.repository}@${publisher.image.digest}` }] },
+    status: { containerStatuses: [{ name: 'web', containerID: 'container', state: { running: {} } }] },
+  };
+  const state = {
+    application: { owned: async () => {} },
+    read: async () => ({ record }),
+    api: { json: async () => pod, exec: async () => JSON.stringify(assets) },
+    change: async (change) => change(record),
+  };
+  await acknowledgeStagingBrowserAssets(state, publisher);
+  assert.deepEqual(assertStagingBrowserAssets(record, 'workflows/'), assets);
+  for (const change of [
+    (r) => {
+      r.browserAssetProvenance.assets[0].etag = 'changed';
+    },
+    (r) => {
+      r.namespaceUid = 'replacement';
+    },
+    (r) => {
+      r.operation.candidate.images.web.digest = 'sha256:' + 'e'.repeat(64);
+    },
+  ]) {
+    const altered = structuredClone(record);
+    change(altered);
+    assert.throws(() => assertStagingBrowserAssets(altered, 'workflows/'));
+  }
+  assert.throws(() => assertStagingBrowserAssets(record, 'other-prefix/'));
+  await assert.rejects(acknowledgeStagingBrowserAssets(state, publisher), /not be replayed/);
+});
 
 test('unavailable recovery metadata cannot fail a rollout or issue a fallback journal write', async () => {
   const state = {

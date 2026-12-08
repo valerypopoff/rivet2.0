@@ -276,7 +276,7 @@ test('real Helm render keeps seven owners, live autoscalers and installed schema
 });
 
 // This crosses real HTTP plus the rollout/probe adapter boundary, not real
-// Kubernetes. The local cluster command remains the separate continuity proof.
+// Kubernetes. Staging owns the actual image/topology transition.
 for (const scenario of [
   'pass',
   '502',
@@ -310,6 +310,13 @@ for (const scenario of [
 ]) {
   test(`ordinary observation keeps a single truthful window: ${scenario}`, async (t) => {
     const { previous, candidate } = pair();
+    const browserCalls = [];
+    if (['pass', 'aborted'].includes(scenario))
+      t.after(() => {
+        assert.equal(browserCalls[0], 'start');
+        assert.equal(browserCalls.at(-1), 'close');
+        assert.equal(browserCalls.includes('finish'), scenario === 'pass');
+      });
     const overlap = scenario.startsWith('overlap'),
       focused = scenario.startsWith('focused'),
       variant = focused
@@ -581,6 +588,26 @@ for (const scenario of [
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       // Force the checkpoint to see a real 502 before the observer's next tick.
       sampleIntervalMs: ['502', 'cohort-failure'].includes(variant) ? 500 : 5,
+      ...(['pass', 'aborted'].includes(scenario)
+        ? {
+            startBrowserContinuity: async () => {
+              browserCalls.push('start');
+              return {
+                resume: async () => {
+                  browserCalls.push('resume');
+                },
+                finish: async () => {
+                  assert.equal(rollCompleted, true, 'Post-save run must wait for actual replacement');
+                  browserCalls.push('finish');
+                  return { observed: true };
+                },
+                close: async () => {
+                  browserCalls.push('close');
+                },
+              };
+            },
+          }
+        : {}),
       ...(overlap
         ? {
             prepareDeveloperOverlap: async () => {

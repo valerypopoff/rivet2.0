@@ -91,6 +91,22 @@ const fullKubernetesPrefixes = [
   'packages/studio-server-api/src/tests/kubernetes-',
 ];
 
+// Real scheduler placement cannot be established by a process test.
+// App/browser/storage changes do not select it. NetworkPolicy acceptance
+// belongs to the target dataplane, not a different CNI installed only in CI.
+const adapterCommon = [
+  '.github/workflows/studio-server-kubernetes-adapters.yml',
+  'scripts/ci/ci-change-policy.',
+  'deploy/studio-server/scripts/lib/ci-kubernetes-toolchain.',
+  'deploy/studio-server/scripts/verify-proxy-bridge-network.',
+];
+const schedulingPaths = [
+  ...adapterCommon,
+  'deploy/studio-server/helm/',
+  'deploy/studio-server/scripts/verify-ha-scheduling.',
+  'deploy/studio-server/scripts/lib/ha-scheduling-fixture.',
+];
+
 function matches(pathName, prefixes) {
   return rootDependencyFiles.has(pathName) || prefixes.some((prefix) => pathName.startsWith(prefix));
 }
@@ -107,6 +123,7 @@ export function classifyChangedPaths(changedPaths) {
     desktop: normalized.some((pathName) => matches(pathName, desktopPrefixes)),
     npm: normalized.some((pathName) => matches(pathName, npmPrefixes)),
     fullKubernetes: normalized.some((pathName) => matches(pathName, fullKubernetesPrefixes)),
+    kubernetesScheduling: normalized.some((pathName) => schedulingPaths.some((prefix) => pathName.startsWith(prefix))),
   };
 }
 
@@ -186,7 +203,14 @@ function main() {
   if (!runEverything) ensureDiffCommits(range[0], range[1]);
   const changedPaths = runEverything ? [] : listChangedPaths(range[0], range[1]);
   const classification = runEverything
-    ? { studioServer: true, studioImages: true, desktop: true, npm: true, fullKubernetes: true }
+    ? {
+        studioServer: true,
+        studioImages: true,
+        desktop: true,
+        npm: true,
+        fullKubernetes: true,
+        kubernetesScheduling: true,
+      }
     : classifyChangedPaths(changedPaths);
 
   for (const [name, value] of Object.entries(classification)) {

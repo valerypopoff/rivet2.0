@@ -129,6 +129,7 @@ export async function runOrdinaryRuntimeUpgrade({
   sampleIntervalMs = 500,
   startDeveloperOverlap,
   prepareDeveloperOverlap,
+  startBrowserContinuity,
 }) {
   signal?.throwIfAborted();
   assertRuntimeUpgradePair(previous, candidate);
@@ -189,6 +190,7 @@ export async function runOrdinaryRuntimeUpgrade({
   let workflow, web;
   let observing = true,
     developer,
+    browsers,
     observationFailure,
     failure,
     firstFailureDiagnostics,
@@ -313,6 +315,7 @@ export async function runOrdinaryRuntimeUpgrade({
     });
     await gate.continuityProbes?.prepare(probes.template);
     if (startDeveloperOverlap) developer = await startDeveloperOverlap(probes);
+    else if (startBrowserContinuity) browsers = await startBrowserContinuity(probes);
     checkpoint();
     phase = focused ? 'ordinary-runtime-upgrade' : 'ordinary-seven-to-seven-upgrade';
     const callbacks = {
@@ -326,11 +329,12 @@ export async function runOrdinaryRuntimeUpgrade({
       afterWithdrawalAcknowledged: (pod, status) => gate.continuityProbes?.observeExecutionWithdrawal(pod, status),
       // Keep synthetic background work from taking the last slot while public
       // traffic still routes to this owner. Admission remains open until fencing.
-      afterRoutingWithdrawal: (pod, { parallelPool = false } = {}) =>
-        mayStartSyntheticWork() &&
-        (parallelPool ? /-ha-execution(?:-next)?-\d+$/ : /-ha-execution(?:-next)?-[01]$/).test(pod.name)
-          ? probes.beforeRetirement(pod)
-          : undefined,
+      afterRoutingWithdrawal: async (pod, { parallelPool = false } = {}) => {
+        if (!mayStartSyntheticWork()) return;
+        if (/-ha-(?:backend|execution)(?:-next)?-\d+$/.test(pod.name)) await browsers?.resume();
+        if ((parallelPool ? /-ha-execution(?:-next)?-\d+$/ : /-ha-execution(?:-next)?-[01]$/).test(pod.name))
+          await probes.beforeRetirement(pod);
+      },
       afterWithdrawal: (pod) =>
         /-ha-execution(?:-next)?-\d+$/.test(pod.name) ? probes.afterWithdrawal(pod) : undefined,
     };
@@ -340,10 +344,17 @@ export async function runOrdinaryRuntimeUpgrade({
       if (rolled?.executionPools !== undefined) report.outcomes.executionPools = rolled.executionPools;
       if (rolled?.executionPool) report.outcomes.executionPool = rolled.executionPool;
     }
+    checkpoint(); // Never start post-save browser work after a failed/aborted rollout.
     if (developer) {
       report.outcomes.developerOverlap = await developer.finish();
+      report.outcomes.browserCompatibility = report.outcomes.developerOverlap.browserCompatibility;
       await developer.close();
       developer = undefined;
+    }
+    if (browsers) {
+      report.outcomes.browserCompatibility = await browsers.finish();
+      await browsers.close();
+      browsers = undefined;
     }
     report.phases.push(focused ? 'bounded-capacity-mixed-image-upgrade' : 'exact-seven-to-seven-mixed-image-upgrade');
     if (previous.database.managedWorkflowSchema.version !== candidate.database.managedWorkflowSchema.version) {
@@ -413,6 +424,13 @@ export async function runOrdinaryRuntimeUpgrade({
     if (developer) {
       try {
         await developer.close();
+      } catch (e) {
+        failure ??= e;
+      }
+    }
+    if (browsers) {
+      try {
+        await browsers.close();
       } catch (e) {
         failure ??= e;
       }

@@ -15,6 +15,7 @@ export const rolloutSourceTests = [
   'scripts/ci/browser-runtime.test.mjs',
   'deploy/studio-server/scripts/ha-browser-actions.test.mjs',
   'deploy/studio-server/scripts/ci-retained-lifecycle.test.mjs',
+  'deploy/studio-server/scripts/ci-integration-validation.test.mjs',
   'deploy/studio-server/scripts/ci-retained-recovery.test.mjs',
   'deploy/studio-server/scripts/retained-workflow-traffic.test.mjs',
   'deploy/studio-server/scripts/ci-actor-lifecycle.test.mjs',

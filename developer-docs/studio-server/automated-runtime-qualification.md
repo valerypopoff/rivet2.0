@@ -1,5 +1,12 @@
 # Automated release qualification
 
+The current CI/staging split is defined in
+[CI integration and staging acceptance](ci-evidence-contracts.md). New
+`component-integration-v4` evidence qualifies the build for staging; only the
+guarded staged image transition, browser/schema observations, clean idle and
+protected preflight can authorize production. Historical full-Kind receipts
+below retain their original meaning and are not emitted by the new path.
+
 Release-sensitive changes use the [clean local pre-push profile](clean-local-source-checks.md)
 before delivery. It includes real retained-data and Linux process transitions;
 source/native checks alone do not cover those boundaries. UI-affecting changes

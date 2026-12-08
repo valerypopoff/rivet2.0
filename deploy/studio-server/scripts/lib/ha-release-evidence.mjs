@@ -8,7 +8,8 @@ import { assertExecutionPoolEvidence } from './execution-pool-evidence.mjs';
 import { assertQualificationPlan } from './release-qualification-policy.mjs';
 import { assertContinuityUpgrade, assertRequestContinuityEvidence } from './request-continuity.mjs';
 import { assertSchemaCompatibilityEvidence } from './schema-compatibility-probe.mjs';
-import { assertHaBrowserContinuity } from './ha-browser-compatibility.mjs';
+import { assertHaBrowserContinuity, assertDistinctHaBrowserRuns } from './ha-browser-compatibility.mjs';
+import { assertIntegrationReleaseEvidence } from './ci-integration-validation.mjs';
 import {
   overlapQualificationProfile,
   overlapProfileDigest,
@@ -246,6 +247,20 @@ export function assertRuntimeControlEvidence(value, release, expectedEdgeProfile
     protocol: value.protocol,
     ...(qualification ? { qualification } : {}),
     ...(requestContinuity ? { requestContinuity } : {}),
+    ...(value.browserCompatibility
+      ? {
+          browserCompatibility: assertCompactBrowserCompatibility(value.browserCompatibility, release),
+        }
+      : {}),
+    ...(value.schemaCompatibility
+      ? {
+          schemaCompatibility: assertSchemaCompatibilityEvidence(
+            value.schemaCompatibility,
+            release,
+            release.lineage.predecessor.managedWorkflowSchemaVersion,
+          ),
+        }
+      : {}),
     ...(value.executionPools ? { executionPools: true } : {}),
     ...(value.executionPool ? { executionPool: assertExecutionPoolEvidence(value.executionPool) } : {}),
     ...(ordinary
@@ -306,9 +321,49 @@ export function selectHaBrowserContract(candidate, previous) {
   const prior = previous?.evidence?.ha;
   if (prior?.protocol === 3 && prior.browserContract?.protocol === HA_BROWSER_CONTRACT)
     return structuredClone(assertBrowserContract(prior.browserContract));
+  const staged = previous?.evidence?.runtimeControl?.browserCompatibility?.browserContract;
+  if (staged?.protocol === HA_BROWSER_CONTRACT) return structuredClone(assertBrowserContract(staged));
   return { protocol: HA_BROWSER_CONTRACT, baseline: { sourceSha: candidate.source.sha, image: candidate.images.web } };
 }
-const browserWorkflowPassed = (value, predecessorManifestDigest) => {
+
+export function assertCompactBrowserCompatibility(value, release) {
+  if (value?.protocol !== 1) throw Error('Missing compact staging browser proof');
+  const contract = assertBrowserContract(value.browserContract);
+  const frontendReplacement = !equal(release.images.web, release.lineage.predecessor.images.web);
+  if (
+    contract.protocol !== HA_BROWSER_CONTRACT ||
+    !browserWorkflowPassed(value.predecessor, release.lineage.predecessor.manifestDigest, frontendReplacement) ||
+    !browserWorkflowPassed(value.oldest, release.lineage.predecessor.manifestDigest, frontendReplacement) ||
+    !equal(value.oldest.image, contract.baseline.image)
+  )
+    throw Error('Staging must verify original and oldest supported browsers, their recordings and saved edits');
+  for (const browser of [value.predecessor, value.oldest]) {
+    const first = browser.acceptedRun,
+      next = browser.postSaveRun;
+    for (const run of [first, next]) {
+      if (
+        !run ||
+        run.sentRuns !== 1 ||
+        !Number.isFinite(run.acceptedAt) ||
+        !Number.isFinite(run.completedAt) ||
+        run.completedAt < run.acceptedAt ||
+        run.error
+      )
+        throw Error('Staging browser run did not complete once');
+    }
+    if (
+      first.sentResumes !== 1 ||
+      !Number.isFinite(first.resumeClick?.at) ||
+      !Number.isFinite(first.resumedAt) ||
+      first.resumedAt < first.resumeClick.at ||
+      first.completedAt < first.resumedAt
+    )
+      throw Error('Staging browser resume is unconfirmed');
+    assertDistinctHaBrowserRuns(first, next);
+  }
+  return structuredClone(value);
+}
+const browserWorkflowPassed = (value, predecessorManifestDigest, frontendReplacement = true) => {
   try {
     assertHaBrowserContinuity(value, predecessorManifestDigest);
   } catch {
@@ -316,16 +371,10 @@ const browserWorkflowPassed = (value, predecessorManifestDigest) => {
   }
   return (
     value?.passed === true &&
-    [
-      'lazyScreen',
-      'pinnedEditor',
-      'oldWebPodsRemoved',
-      'unsavedEdit',
-      'savedByCandidate',
-      'newRun',
-      'outputs',
-      'recordingOpened',
-    ].every((k) => value[k] === true) &&
+    ['lazyScreen', 'pinnedEditor', 'unsavedEdit', 'savedByCandidate', 'newRun', 'outputs', 'recordingOpened'].every(
+      (k) => value[k] === true,
+    ) &&
+    value.oldWebPodsRemoved === frontendReplacement &&
     /^[a-f0-9]{64}$/.test(value.originalBuild ?? '') &&
     /^[a-f0-9]{64}$/.test(value.candidateBuild ?? '') &&
     Array.isArray(value.recordingIds) &&
@@ -575,8 +624,28 @@ export function assertHaReleaseEvidence(value, release) {
 
 export function assertHaUpgradeEvidence(manifest, installed) {
   assertContinuityUpgrade(manifest, installed);
-  const evidence = assertHaReleaseEvidence(manifest.evidence?.ha, manifest);
-  if (evidence.protocol !== 3)
+  const compact = !manifest.evidence?.ha;
+  let evidence;
+  if (compact) {
+    assertIntegrationReleaseEvidence(manifest.evidence?.integration, manifest);
+    const runtime = assertRuntimeControlEvidence(manifest.evidence?.runtimeControl, manifest, 'compact');
+    if (![2, 3, 5].includes(runtime.protocol) || !runtime.qualification || !runtime.browserCompatibility)
+      throw Error('Component CI requires actual guarded compact staging qualification before deployment');
+    if (manifest.lineage.predecessor.managedWorkflowSchemaVersion !== manifest.database.managedWorkflowSchema.version)
+      assertSchemaCompatibilityEvidence(
+        runtime.schemaCompatibility,
+        manifest,
+        manifest.lineage.predecessor.managedWorkflowSchemaVersion,
+      );
+    evidence = {
+      mode: 'mixed',
+      browserContract: runtime.browserCompatibility.browserContract,
+      predecessorSourceSha: runtime.predecessorSourceSha,
+      predecessorImages: runtime.predecessorImages,
+      ...(runtime.schemaCompatibility ? { schemaCompatibility: runtime.schemaCompatibility } : {}),
+    };
+  } else evidence = assertHaReleaseEvidence(manifest.evidence.ha, manifest);
+  if (!compact && evidence.protocol !== 3)
     throw new Error(
       'Browser-continuous HA requires a v3 release certificate. Use a maintenance cutover for legacy HA.',
     );

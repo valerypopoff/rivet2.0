@@ -1003,8 +1003,7 @@ assertIncludesAll(
     'release-manifest',
     'scan-images',
     'fast-container-smoke',
-    'managed-kubernetes-release-gate',
-    'managed-kubernetes-ha-evidence',
+    'kubernetes-adapters',
     'promote-images',
   ],
   'Image jobs',
@@ -1354,11 +1353,6 @@ assert.ok(
     .replaceAll('\r\n', '\n')
     .includes(`version=${esbuildVersion}\n`),
 );
-assert.deepEqual(
-  asArray(imageJobs['managed-kubernetes-release-gate'].needs),
-  ['build-and-push', 'release-manifest', 'scan-images'],
-  'The Kubernetes compatibility gate must consume the same manifest-bound predecessor that the candidate records.',
-);
 assert.deepEqual(asArray(imageJobs['managed-kubernetes-provider-gate'].needs), ['build-and-push']);
 const branchFreshness = findStep(
   imageJobs['promote-images'],
@@ -1440,14 +1434,9 @@ assert.match(
   'The HA gate imports workspace dependencies and must run with Yarn PnP resolution, not bare node.',
 );
 assert.doesNotMatch(haGate.run, /:production|allow-missing/);
-assert.equal(
-  findStep(imageJobs['managed-kubernetes-ha-evidence'], 'Upload HA Release Evidence', 'Managed Kubernetes release gate')
-    .with['if-no-files-found'],
-  'error',
-);
 assert.match(
   findStep(imageJobs['promote-images'], 'Attest promoted release manifest', 'Image promotion job').run,
-  /--ha-evidence artifacts\/studio-server-ha-evidence\/ha-evidence\.json/,
+  /--integration-evidence artifacts\/component-integration\/validation\.json/,
 );
 const promotionSteps = imageJobs['promote-images'].steps.map((step) => step.name);
 assert.ok(
@@ -1515,36 +1504,6 @@ assert.match(findStep(proofMatrix, 'Delete Disposable Kind Cluster', 'HA matrix'
 assert.equal(
   findStep(proofMatrix, 'Upload HA Scenario Observations', 'HA matrix').with.name,
   'studio-server-ha-scenario-${{ inputs.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}',
-);
-const assembly = imageJobs['managed-kubernetes-ha-evidence'];
-assert.equal(assembly.name, 'managed-kubernetes-release-gate', 'Keep the stable required-check identity.');
-assert.match(assembly.if, /always\(\)/, 'The required aggregate check must fail, not skip, after a scenario failure.');
-assert.match(
-  findStep(assembly, 'Require every HA scenario and its cleanup', 'HA assembler').run,
-  /ha-candidate-admission\.mjs check-results/,
-);
-assert.deepEqual(assembly.needs, [
-  'release-manifest',
-  'managed-kubernetes-release-gate',
-  'managed-kubernetes-early-upgrade',
-  'managed-kubernetes-upgrade',
-]);
-const reportDownloads = assembly.steps.filter((step) =>
-  String(step.with?.name).startsWith('studio-server-ha-scenario-'),
-);
-assert.deepEqual(
-  reportDownloads.map((step) => step.with.name),
-  ['upgrade', 'lostAcknowledgement', 'leaseLoss'].map(
-    (s) => `studio-server-ha-scenario-${s}-\${{ github.run_id }}-\${{ github.run_attempt }}`,
-  ),
-);
-assert.ok(
-  reportDownloads.every((step) => !step.with.pattern && !step.with['run-id']),
-  'HA assembly uses exact current-run artifacts, never latest/pattern lookup.',
-);
-assert.match(
-  findStep(assembly, 'Assemble exact HA evidence', 'HA assembler').run,
-  /yarn node .*kubernetes-ha-release-gate\.mjs assemble/,
 );
 assert.deepEqual(
   findStep(proofMatrix, 'Upload Managed Kubernetes Gate Artifacts', 'HA diagnostics').with.path.trim().split(/\s+/),

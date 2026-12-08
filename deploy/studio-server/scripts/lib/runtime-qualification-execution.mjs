@@ -17,6 +17,7 @@ import {
   ordinaryRuntimeReplicaBounds,
   qualificationProxyMinimum,
   qualificationExecutionBaseline,
+  assertCompactBrowserCompatibility,
 } from './ha-release-evidence.mjs';
 import { getStudioServerReleaseManifestDigest } from './studio-server-release-manifest.mjs';
 import { assertRequestContinuityProfile, requestContinuityProfile } from './request-continuity.mjs';
@@ -492,6 +493,8 @@ export function assertOrdinaryProviderReport(report, operation, observeCheck) {
     assert.deepEqual(observed.developerTraffic.failures, []);
   }
   assert.equal(report.storageIdentityPreserved, true);
+  if (report.outcomes.browserCompatibility)
+    assertCompactBrowserCompatibility(report.outcomes.browserCompatibility, operation.candidate);
   if (operation.executionPools)
     assert.equal(report.outcomes.executionPools, true, 'Paired execution layout was not observed');
   if (report.outcomes.executionPool) assert.equal(operation.executionPools, true);
@@ -827,6 +830,12 @@ export async function executeRuntimeQualification(
     control: declaration(facts.upgrade, {
       ...common,
       ...(operation.requestContinuityProfile ? { requestContinuity: continuityEvidence } : {}),
+      ...(facts.upgrade.outcomes.browserCompatibility
+        ? {
+            browserCompatibility: facts.upgrade.outcomes.browserCompatibility,
+          }
+        : {}),
+      ...(facts.upgrade.schemaCompatibility ? { schemaCompatibility: facts.upgrade.schemaCompatibility } : {}),
       ...(operation.executionPools ? { executionPools: true } : {}),
       ...(executionPoolEvidence ? { executionPool: executionPoolEvidence } : {}),
       protocol: operation.qualification?.tier === 'focused' ? 5 : operation.developerOverlapProfile ? 3 : 2,

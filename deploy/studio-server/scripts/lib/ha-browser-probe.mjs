@@ -216,7 +216,8 @@ export async function publishHaBrowserBaseline(gate, image) {
   ).items;
   const template = pods.find((p) => p.status.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'));
   assert.ok(template, 'a ready web template is required for baseline publication');
-  const name = `browser-baseline-${randomUUID().slice(0, 8)}`;
+  const owner = randomUUID();
+  const name = `browser-baseline-${owner.slice(0, 8)}`;
   const container = template.spec.containers.find((c) => c.name === 'web');
   // This publisher never joins a Service or receives user work. Do not inherit
   // serving-pod edge-drain hooks, which can outlast its bounded cleanup wait.
@@ -224,7 +225,7 @@ export async function publishHaBrowserBaseline(gate, image) {
   const pod = {
     apiVersion: 'v1',
     kind: 'Pod',
-    metadata: { name },
+    metadata: { name, labels: { 'rivet.dev/browser-publisher': owner } },
     spec: {
       restartPolicy: 'Never',
       securityContext: template.spec.securityContext,
@@ -233,9 +234,23 @@ export async function publishHaBrowserBaseline(gate, image) {
       containers: [{ ...publisherContainer, image: `${image.repository}@${image.digest}` }],
     },
   };
+  let uid, published, failure;
+  const observe = async () => {
+    const current = JSON.parse((await kube(['get', 'pod', name, '-o', 'json'])).stdout);
+    assert.equal(current.metadata.uid, uid, 'Browser publisher UID changed');
+    assert.equal(current.metadata.labels?.['rivet.dev/browser-publisher'], owner);
+    assert.equal(current.spec.containers[0].image, `${image.repository}@${image.digest}`);
+    return current;
+  };
   try {
-    await kube(['create', '-f', '-'], { input: JSON.stringify(pod) });
+    const created = JSON.parse(
+      (await kube(['create', '-f', '-', '-o', 'json'], { input: JSON.stringify(pod) })).stdout,
+    );
+    assert.equal(created.metadata.name, name);
+    assert.ok(created.metadata.uid, 'Browser publisher creation was not acknowledged');
+    uid = created.metadata.uid;
     await kube(['wait', '--for=condition=Ready', `pod/${name}`, '--timeout=180s']);
+    await observe();
     const result = await kube([
       'exec',
       name,
@@ -249,10 +264,26 @@ export async function publishHaBrowserBaseline(gate, image) {
     ]);
     const build = result.stdout.trim();
     assert.match(build, /^[a-f0-9]{64}$/);
-    return { ...image, build };
+    await gate.recordBrowserAssets?.({ name, uid, owner, image });
+    published = { ...image, build };
+  } catch (error) {
+    failure = error;
   } finally {
-    await kube(['delete', 'pod', name, '--ignore-not-found', '--wait=true', '--timeout=60s']);
+    // Never delete an unacknowledged create or a same-name replacement.
+    if (uid) {
+      try {
+        await observe();
+        await kube(['delete', '--raw', `/api/v1/namespaces/${gate.config.namespace}/pods/${name}`, '-f', '-'], {
+          input: JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } }),
+        });
+        await kube(['wait', '--for=delete', `pod/${name}`, '--timeout=60s']);
+      } catch (cleanup) {
+        failure = failure ? new AggregateError([failure, cleanup], 'Browser publication and cleanup failed') : cleanup;
+      }
+    }
   }
+  if (failure) throw failure;
+  return published;
 }
 
 /** Resolve exactly the dependencies used by the host-side HA browser probe. */

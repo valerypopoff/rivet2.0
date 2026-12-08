@@ -4,6 +4,7 @@ import path from 'node:path';
 import { assertImageOrigins } from './component-image-origin.mjs';
 import { releaseToolingSource } from './release-tooling.mjs';
 import { recordingStorageContract, assertRecordingStorageUpgrade } from './recording-storage-contract.mjs';
+import { assertIntegrationReleaseEvidence } from './ci-integration-validation.mjs';
 import {
   assertHaReleaseEvidence,
   assertRuntimeControlEvidence,
@@ -293,6 +294,8 @@ export function assertStudioServerReleaseManifest(manifest, { requirePromoted = 
   if (manifest.recordingStorage !== undefined)
     normalized.recordingStorage = recordingStorageContract(manifest.recordingStorage);
   if (evidence.ha) normalized.evidence.ha = assertHaReleaseEvidence(evidence.ha, normalized);
+  if (evidence.integration)
+    normalized.evidence.integration = assertIntegrationReleaseEvidence(evidence.integration, normalized);
   if (evidence.runtimeControl)
     normalized.evidence.runtimeControl = assertRuntimeControlEvidence(evidence.runtimeControl, normalized);
   if (evidence.runtimeAutoscaling)
@@ -518,7 +521,11 @@ function releaseValuesFor({ manifest, chart, images, compatibility, migrationJob
         manifestDigest: getStudioServerReleaseManifestDigest(manifest, { requirePromoted: true }),
         sourceSha: manifest.source.sha,
         ...(manifest.recordingStorage ? { recordingStorage: manifest.recordingStorage } : {}),
-        ...(manifest.evidence.ha?.protocol === 3 ? { browserContract: manifest.evidence.ha.browserContract } : {}),
+        ...(manifest.evidence.ha?.protocol === 3
+          ? { browserContract: manifest.evidence.ha.browserContract }
+          : manifest.evidence.runtimeControl?.browserCompatibility
+            ? { browserContract: manifest.evidence.runtimeControl.browserCompatibility.browserContract }
+            : {}),
         verification: {
           workflow: manifest.evidence.promotion.workflow,
           runId: manifest.evidence.promotion.runId,

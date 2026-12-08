@@ -4,8 +4,15 @@ Run the existing source/native CI job against a committed revision, with a
 fresh Linux checkout and installation. This is local diagnostic evidence;
 GitHub checks and release qualification still run independently.
 
-For controller/recovery changes, also run the maintained packaged boundary proof
-before CI. Build the actor from the committed SHA with
+The current required gates and evidence ownership are described in
+[CI integration and staging acceptance](ci-evidence-contracts.md). The clean
+profile below remains mandatory. The actor build now runs its packaged lifecycle
+and recovery regressions directly; scheduling changes select the focused
+adapter fixture. NetworkPolicy acceptance belongs to the actual GKE dataplane.
+Full Kind actor-preemption and retained lifecycle
+journeys below are explicit diagnostics, not mandatory every-candidate gates.
+
+For an explicitly selected controller/preemption diagnostic, build the actor from the committed SHA with
 `deploy/studio-server/scripts/build-temporary-staging-actor.mjs`, pin its real
 registry digest together with the janitor image and mounted runtime hash, and run:
 
@@ -52,9 +59,10 @@ initialization-hold control reproduced the early-ready window and passed with
 the new reader. Only read-only readiness observations may retry. The proof saves
 its original error before cleanup and reports secondary cleanup/evidence errors
 without replacing that cause; an unconfirmed cleanup cannot produce `proof.json`.
-Both this receipt and the existing compact application/browser lifecycle must
-join before new tooling receives canonical CI validation. Neither substitutes
-for the required immutable pre-push profile below.
+These historical controller/compact receipts retain their v3 meaning. New
+canonical tooling validation uses the explicit component-integration-v4 contract;
+neither a diagnostic nor source-only verification substitutes for the required
+immutable pre-push profile below.
 
 The readiness regression uses the real `pg` client against a black-hole TCP
 listener: its own timeout is a plain `Error` without a code. Observe those

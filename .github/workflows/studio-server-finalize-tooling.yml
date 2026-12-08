@@ -1,4 +1,4 @@
-name: Join qualification tooling proofs
+name: Bind component integration to qualification tooling
 on:
   workflow_call:
     inputs:
@@ -26,14 +26,10 @@ jobs:
           path: artifacts/application
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qualification-tooling-compact-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/compact
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: qualification-actor-recovery-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/actor-recovery
-      - name: Validate both components and their physical cleanup
-        run: yarn node scripts/ci/finalize-qualification-tooling.mjs artifacts/qualification-image-publication/publication.json artifacts/application/candidate-release-manifest.json artifacts/compact/validation.json artifacts/actor-recovery/proof.json artifacts/qualification-tooling/validation.json
+          name: component-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/integration
+      - name: Validate component integration and packaged lifecycle
+        run: yarn node scripts/ci/finalize-qualification-tooling.mjs artifacts/qualification-image-publication/publication.json artifacts/application/candidate-release-manifest.json artifacts/integration/integration.json artifacts/qualification-tooling/validation.json
       - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
           name: qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}

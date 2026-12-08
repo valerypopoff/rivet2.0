@@ -36,8 +36,7 @@ function until(description, check, timeoutMs = 180_000) {
 /** Disposable fixture observations, not production retirement policy. Every
  * receipt is tied to an actual accepted operation and the retiring pod UID. */
 export class HaReleaseProbes {
-  constructor(gate, baseUrl, rootDir, { editorHoldMs = 25_000 } = {}) {
-    assert.ok(Number.isSafeInteger(editorHoldMs) && editorHoldMs >= 25_000 && editorHoldMs <= 45_000);
+  constructor(gate, baseUrl, rootDir) {
     this.gate = gate;
     this.baseUrl = baseUrl;
     this.rootDir = rootDir;
@@ -46,7 +45,6 @@ export class HaReleaseProbes {
     this.evaluations = [];
     this.background = [];
     this.withdrawn = [];
-    this.editorHoldMs = editorHoldMs;
   }
   request(route, options) {
     return this.gate.requestWorkflow(this.baseUrl, route, options);
@@ -232,7 +230,7 @@ export class HaReleaseProbes {
         { input: source },
       );
       this.notifications.push({ pod: pod.name, uid: pod.uid, receipt: JSON.parse(result.stdout.trim()) });
-      await this.startEditor(pod, pod.name.slice(0, -1) + (match[1] === '0' ? '1' : '0'), this.editorHoldMs);
+      await this.startEditor(pod, pod.name.slice(0, -1) + (match[1] === '0' ? '1' : '0'));
       const runId = `ha-${randomUUID()}`;
       const submission = createHostedEvaluationSubmission({ runId, label: runId });
       submission.projectContents = createHostedEvaluationFixtureContents(this.template, {

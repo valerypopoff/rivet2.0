@@ -6,7 +6,10 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { CI_TOOLING_VALIDATION_CONTRACT } from '../deploy/studio-server/scripts/lib/ci-actor-recovery-validation.mjs';
+import {
+  CI_INTEGRATION_CONTRACT,
+  assertPackagedLifecycle,
+} from '../deploy/studio-server/scripts/lib/ci-integration-validation.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const inputRoot = '/srv/rivet-private/image-publication';
@@ -183,7 +186,23 @@ export async function publishQualificationImages(env = process.env, { directory 
   };
   const receipt = {
     protocol: 1,
-    validationContract: CI_TOOLING_VALIDATION_CONTRACT,
+    validationContract: CI_INTEGRATION_CONTRACT,
+    packagedLifecycle: assertPackagedLifecycle(
+      JSON.parse(
+        run('docker', [
+          'run',
+          '--rm',
+          '--pull=never',
+          '--network=none',
+          '--entrypoint',
+          'node',
+          input.actorImageId,
+          '-e',
+          'process.stdout.write(require("node:fs").readFileSync("/app/artifacts/packaged-lifecycle.json"))',
+        ]),
+      ),
+      input.sourceSha,
+    ),
     sourceSha: input.sourceSha,
     publishedAt: new Date().toISOString(),
     runId: env.GITHUB_RUN_ID,

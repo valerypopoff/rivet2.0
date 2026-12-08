@@ -50,6 +50,7 @@ import {
 import { readRetainedClaim } from '../lib/staging-disk-observation.mjs';
 import { protectStagingStores, verifyStagingStores, releaseStagingStores } from '../lib/staging-store-budgets.mjs';
 import { qualificationExecutionBaseline } from '../lib/ha-release-evidence.mjs';
+import { acknowledgeStagingBrowserAssets } from '../lib/staging-data-provenance.mjs';
 import { applyExecutionProfile, assertExecutionProfile } from '../lib/execution-profile.mjs';
 import { transitionRetainedExecutionProfile } from '../lib/retained-execution-profile.mjs';
 import { autoscalerPolicyFromConfig } from '../lib/execution-autoscaler.mjs';
@@ -152,6 +153,10 @@ export class ReusableProviderGate extends RuntimeControlLocalGate {
   }
   async assertLocalContext() {
     await this.assertProofContext();
+  }
+
+  async recordBrowserAssets(publisher) {
+    if (this.state.application) await acknowledgeStagingBrowserAssets(this.state, publisher);
   }
   async verifySharedPrerequisites() {
     return inspectStagingPrerequisites(this.state);

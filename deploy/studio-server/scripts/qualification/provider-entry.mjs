@@ -25,7 +25,7 @@ import { startHaWebAppTraffic } from '../lib/ha-workflow-traffic.mjs';
 import { startQualificationWorkflowTraffic } from '../lib/retained-workflow-traffic.mjs';
 import { waitForManagedGateCommands } from '../kubernetes-managed-release-gate.mjs';
 import { withManagedGateSignal } from '../lib/managed-gate-command.mjs';
-import { adoptProviderOverlap, startProviderOverlapProbe } from './provider-overlap.mjs';
+import { adoptProviderOverlap, startProviderOverlapProbe, startProviderBrowsers } from './provider-overlap.mjs';
 import { verifyActorSource } from '../../images/qualification/verify-source.mjs';
 import { applicationInputDigest, operationToolingSource } from '../lib/release-tooling.mjs';
 import { ProviderRequestContinuity } from './provider-request-continuity.mjs';
@@ -219,6 +219,8 @@ export async function executeProviderPhase({
             probes,
             baseUrl: gate.config.baseUrl,
             until: wait,
+            startBrowserContinuity: (ownedProbes) =>
+              startProviderBrowsers(gate, ownedProbes, operation.previous, operation.candidate),
             ...(operation.developerOverlapProfile
               ? {
                   prepareDeveloperOverlap: (checkpoint) => adoptProviderOverlap(gate, checkpoint),
