@@ -104,6 +104,38 @@ test('failure opening the oldest browser closes the original observer', async ()
   assert.equal(closed, 1);
 });
 
+test('baseline preparation finishes before either browser accepts a workflow', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  let release,
+    opened = 0;
+  const prepared = new Promise((resolve) => {
+    release = resolve;
+  });
+  const work = startProviderBrowsers(
+    { config: { baseUrl: 'http://fixture' }, pods: async () => [] },
+    { template: 'fixture' },
+    previous,
+    candidate,
+    {
+      publishBaseline: async () => {
+        await prepared;
+        return { build: 'a'.repeat(64) };
+      },
+      startBrowser: async () => {
+        opened++;
+        return { close: async () => {} };
+      },
+    },
+  );
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(opened, 0, 'Image/asset preparation must not consume accepted-work lifetime');
+  } finally {
+    release();
+    await (await work).close();
+  }
+});
+
 test('explicit overlap target retains seven workers/200 connections; actual Helm rejects the old ten-connection pool', () => {
   const original = {
     postgres: { maxConnections: 200, reservedConnections: 30, poolMaxPerApiPod: 10 },

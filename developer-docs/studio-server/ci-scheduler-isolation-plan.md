@@ -5332,11 +5332,34 @@ testing; exact cleanup was verified. The new contract and remaining validation
 gates are in [CI integration and staging acceptance](ci-evidence-contracts.md).
 No cloud mutation or deployment is authorized by this work.
 
+Final local review found and fixed one browser-fixture ordering defect: prepare
+the oldest image/assets before either browser accepts its original workflow.
+The new regression fails against the earlier order and passes after the repair.
+The earlier clean Linux run passed source/native and real PostgreSQL/MinIO writer
+settlement, but was stopped after this source correction; it is not a final-SHA
+pass. Run the complete immutable profile again against the corrected commit.
+
+The first scheduler-only run stopped on an API read during its unchanged
+20-second negative observation. Its saved etcd logs show slow ReadIndex/range
+operations and API deadline errors while the separate clean build was running.
+Fixture and physical-node cleanup passed. Run one isolated scheduler diagnostic
+without the concurrent build; preserve the original observation/cleanup limits.
+Do not treat a stale Unschedulable sample as a pass or change application code
+for this local control-plane stall. Any repeat requires fresh diagnosis.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),
 [Pod termination](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/),
 [NetworkPolicy enforcement](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
+
+#### Historical preemption-refactor execution checklist
+
+The checklist below records the earlier preemption refactor. Its mandatory
+full Kubernetes Job gate and compact-proof restrictions are superseded by the
+December 9 evidence contract and delivery order above. Recovery, ownership,
+non-replay, actual staging acceptance and protected production admission remain
+required; the removed full Kind campaigns are optional diagnostics.
 
 Prepare small local implementation slices: (a) minimal record/capability contract,
 loss classification, the failing control and retirement-proof tests; (b) only

@@ -291,6 +291,7 @@ export async function startProviderBrowsers(
 ) {
   const before = await gate.pods();
   const browserContract = selectHaBrowserContract(candidate, previous);
+  const baseline = await publishBaseline(gate, browserContract.baseline.image);
   const browser = await startBrowser(gate, gate.config.baseUrl, root, {
     template: probes.template,
     label: 'provider-predecessor',
@@ -298,7 +299,6 @@ export async function startProviderBrowsers(
   });
   let oldest;
   try {
-    const baseline = await publishBaseline(gate, browserContract.baseline.image);
     oldest = await startBrowser(gate, gate.config.baseUrl, root, {
       template: probes.template,
       label: 'provider-oldest-browser',
