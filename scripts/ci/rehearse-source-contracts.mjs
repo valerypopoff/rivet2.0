@@ -70,6 +70,43 @@ export function makeDeadline(milliseconds, { signal, now = () => performance.now
   };
 }
 
+export function localCheckConcurrency(engine) {
+  return Number.isSafeInteger(engine.cpus) &&
+    Number.isSafeInteger(engine.memory) &&
+    engine.cpus >= 8 &&
+    engine.memory >= 18 * 1024 ** 3
+    ? 2
+    : 1;
+}
+
+// Independent work owns independent cleanup time. Always join running checks
+// before their shared immutable snapshot or output directories can be removed.
+export async function runLocalChecks(checks, { concurrency = 1, signal, now = () => performance.now() } = {}) {
+  assert.ok(concurrency === 1 || concurrency === 2);
+  assert.ok(checks.length <= 2);
+  signal?.throwIfAborted();
+  const run = async (check) => {
+    signal?.throwIfAborted();
+    let cleanup;
+    const getCleanupDeadline = () => (cleanup ??= makeDeadline(limits.cleanup, { now }));
+    signal?.addEventListener('abort', getCleanupDeadline, { once: true });
+    try {
+      await check(getCleanupDeadline);
+      signal?.throwIfAborted();
+    } finally {
+      signal?.removeEventListener('abort', getCleanupDeadline);
+    }
+  };
+  if (concurrency === 1) {
+    for (const check of checks) await run(check);
+    return;
+  }
+  const results = await Promise.allSettled(checks.map(run));
+  const failures = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Independent local checks failed');
+}
+
 // Git receives no host GIT_*, NODE_OPTIONS, cloud, or shell-startup overrides.
 // The Docker client still needs the local user's context directory. None of
 // this client environment is forwarded into the test container.
@@ -771,42 +808,48 @@ export async function runLocal({
     }
     assertSuccessfulResult(state.container, state.job, state.source);
     stopJobClock();
-    if (prePush) {
-      cleanupDeadline = undefined;
-      const { runProcessPhase } = await import('./rehearse-release-contracts.mjs');
-      state.process = await runProcessPhase({
-        docker,
-        snapshot,
-        source: state.source,
-        output,
-        image: state.wrapper.image,
-        signal,
-        getCleanupDeadline,
+    const checks = [];
+    if (prePush)
+      checks.push(async (getCleanupDeadline) => {
+        const { runProcessPhase } = await import('./rehearse-release-contracts.mjs');
+        state.process = await runProcessPhase({
+          docker,
+          snapshot,
+          source: state.source,
+          output,
+          image: state.wrapper.image,
+          signal,
+          getCleanupDeadline,
+        });
+        assert.equal(state.process.outcome, 'passed', state.process.failure ?? state.process.cleanup?.error);
       });
-      assert.equal(state.process.outcome, 'passed', state.process.failure ?? state.process.cleanup?.error);
-    }
-    if (browserShard !== undefined || prePush) {
-      cleanupDeadline = undefined;
-      const { runBrowserPhase } = await import('./rehearse-browser-contracts.mjs');
-      const host = await runBrowserPhase({
-        snapshot,
-        source: state.source,
-        output,
-        context,
-        shard: browserShard,
-        signal,
-        getCleanupDeadline,
-        managedData: prePush,
+    if (browserShard !== undefined || prePush)
+      checks.push(async (getCleanupDeadline) => {
+        const { runBrowserPhase } = await import('./rehearse-browser-contracts.mjs');
+        const host = await runBrowserPhase({
+          snapshot,
+          source: state.source,
+          output,
+          context,
+          shard: browserShard,
+          signal,
+          getCleanupDeadline,
+          managedData: prePush,
+        });
+        if (browserShard !== undefined) state.browser = host;
+        else state.managedDataHost = host;
+        if (prePush) state.managedData = host.managedData;
+        assert.equal(host.outcome, 'passed', host.failure ?? host.cleanup.error);
       });
-      if (browserShard !== undefined) state.browser = host;
-      else state.managedDataHost = host;
-      if (prePush) state.managedData = host.managedData;
-      assert.equal(host.outcome, 'passed', host.failure ?? host.cleanup.error);
-    }
+    cleanupDeadline = undefined;
+    state.checkConcurrency = checks.length > 1 ? localCheckConcurrency(state.engine) : 1;
+    save();
+    await runLocalChecks(checks, { concurrency: state.checkConcurrency, signal });
     if (prePush) (await import('./rehearse-release-contracts.mjs')).assertPrePushResult(state);
     state.outcome = 'passed';
   } catch (error) {
     state.failure = String(error.message ?? error);
+    if (error instanceof AggregateError) state.failures = error.errors.map((cause) => String(cause.message ?? cause));
   } finally {
     for (const stop of watchers) stop();
     signal?.removeEventListener('abort', getCleanupDeadline);

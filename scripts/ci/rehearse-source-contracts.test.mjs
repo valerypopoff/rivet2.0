@@ -18,6 +18,8 @@ import {
   executePhases,
   limits,
   makeDeadline,
+  localCheckConcurrency,
+  runLocalChecks,
   ownershipLabel,
   resourceFacts,
   readJsonArtifact,
@@ -35,6 +37,157 @@ const sha = 'a'.repeat(40),
 const runId = '12345678-1234-1234-1234-123456789abc';
 const success = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
 const fixture = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-local-source-'));
+
+test('independent local checks overlap only with sufficient engine headroom', () => {
+  assert.equal(localCheckConcurrency({ cpus: 14, memory: 20976496640 }), 2);
+  assert.equal(localCheckConcurrency({ cpus: 8, memory: 18 * 1024 ** 3 }), 2);
+  for (const engine of [
+    { cpus: 4, memory: 16 * 1024 ** 3 },
+    { cpus: 7, memory: 64 * 1024 ** 3 },
+    { cpus: 14, memory: 17 * 1024 ** 3 },
+    {},
+    { cpus: Infinity, memory: Infinity },
+  ])
+    assert.equal(localCheckConcurrency(engine), 1);
+});
+
+test('parallel checks start together and retain separate cleanup clocks', async () => {
+  let firstStarted,
+    secondStarted,
+    release,
+    now = 0;
+  const first = new Promise((resolve) => {
+    firstStarted = resolve;
+  });
+  const second = new Promise((resolve) => {
+    secondStarted = resolve;
+  });
+  const finish = new Promise((resolve) => {
+    release = resolve;
+  });
+  const work = runLocalChecks(
+    [
+      async (cleanup) => {
+        const clock = cleanup();
+        firstStarted();
+        await second;
+        now = 61_000;
+        assert.throws(() => clock.remaining(), /expired/);
+        await finish;
+      },
+      async (cleanup) => {
+        secondStarted();
+        await first;
+        await finish;
+        assert.equal(cleanup().remaining(), 60_000);
+      },
+    ],
+    { concurrency: 2, now: () => now },
+  );
+  await Promise.all([first, second]);
+  release();
+  await work;
+});
+
+test('a failed parallel check waits for its sibling cleanup before rejecting', async () => {
+  const failure = Error('first check failed');
+  let release,
+    settled = false,
+    cleaned = false;
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const work = runLocalChecks(
+    [
+      async () => {
+        throw failure;
+      },
+      async (cleanup) => {
+        await hold;
+        assert.equal(cleanup().remaining() > 0, true);
+        cleaned = true;
+      },
+    ],
+    { concurrency: 2 },
+  );
+  const checked = assert.rejects(work, (error) => error === failure && cleaned);
+  work.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  release();
+  await checked;
+});
+
+test('parallel failures retain both errors, while serial checks stop before starting more work', async () => {
+  const failures = [Error('process'), Error('browser')];
+  await assert.rejects(
+    runLocalChecks(
+      failures.map((error) => async () => {
+        throw error;
+      }),
+      { concurrency: 2 },
+    ),
+    (error) => error instanceof AggregateError && error.errors.every((e, i) => e === failures[i]),
+  );
+  let started = false;
+  await assert.rejects(
+    runLocalChecks([
+      async () => {
+        throw failures[0];
+      },
+      async () => {
+        started = true;
+      },
+    ]),
+    (error) => error === failures[0],
+  );
+  assert.equal(started, false);
+});
+
+test('cancellation starts each cleanup deadline immediately and cannot become success', async () => {
+  const controller = new AbortController();
+  let now = 0,
+    started = 0,
+    release;
+  const hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const work = runLocalChecks(
+    [0, 1].map(() => async (cleanup) => {
+      started++;
+      await hold;
+      assert.throws(() => cleanup().remaining(), /expired/);
+    }),
+    { concurrency: 2, signal: controller.signal, now: () => now },
+  );
+  assert.equal(started, 2);
+  controller.abort(Error('stop checks'));
+  now = 61_000;
+  release();
+  await assert.rejects(
+    work,
+    (error) => error instanceof AggregateError && error.errors.every((e) => /stop checks/.test(e.message)),
+  );
+  await assert.rejects(
+    runLocalChecks(
+      [
+        async () => {
+          started++;
+        },
+      ],
+      { signal: controller.signal },
+    ),
+    /stop checks/,
+  );
+  assert.equal(started, 2);
+});
 
 test('local result readers reject oversized, malformed and non-regular artifacts', () => {
   const directory = fixture();

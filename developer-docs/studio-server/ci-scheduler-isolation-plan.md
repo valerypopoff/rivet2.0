@@ -5353,6 +5353,13 @@ local runs and CI. Verify the live data-directory argument and filesystem,
 then require all six cases and exact cleanup before final-source validation.
 Application storage, sync semantics, deadlines and staging values are unchanged.
 
+For the user's local feedback-time request, keep source/native checks first,
+then overlap the independent compiled-process and browser/managed-data checks
+on engines with sufficient CPU/memory. Retain separate fixture identities and
+cleanup clocks, await both checks even on failure, and keep a serial fallback.
+Measure the final committed profile; do not claim a speedup from an unfinished
+run or remove required browser files to shorten it.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),

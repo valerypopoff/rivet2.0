@@ -121,6 +121,14 @@ admission. The focused development entry is
 The report includes the compared base, changed
 paths, declared stages, results and cleanup evidence.
 
+After the fail-fast source/native gate, the independent compiled-process and
+browser/managed-data checks run concurrently on engines with at least eight
+CPUs and 18 GiB; smaller engines retain serial execution. They keep separate
+checkouts, fixtures, reports and cleanup deadlines. A failed check still joins
+the other check's bounded completion/cleanup before the shared source snapshot
+can be removed. `summary.json` records `checkConcurrency`; no stage, selected
+browser file, test worker limit or timeout is removed to obtain this overlap.
+
 If the range changes UI/runtime dependencies or the browser runner, also pass
 an explicit applicable `--browser-shard 1/7` through `7/7`. The command rejects
 an omitted browser selection for those paths. Range inspection treats renames

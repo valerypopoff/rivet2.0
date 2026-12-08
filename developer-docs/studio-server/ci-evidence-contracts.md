@@ -94,6 +94,12 @@ The authoritative local command remains:
 node scripts/ci/rehearse-source-contracts.mjs --pre-push --base <full-base-sha> --sha <full-final-sha> --browser-shard <applicable-shard>
 ```
 
+The source/native gate remains first. On a sufficiently provisioned engine,
+compiled-process and browser/managed-data verification then overlap, with
+independent cleanup clocks and both results required. The serial fallback
+preserves the same checks on smaller engines. Compare measured wall time from
+the final successful profile rather than assuming host RAM alone determines it.
+
 Focused adapter entrypoint (new output directory, local Docker only):
 
 ```powershell
