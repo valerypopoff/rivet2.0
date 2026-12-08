@@ -6,6 +6,14 @@ const { values } = parseArgs({ options: { 'native-provider': { type: 'boolean' }
 const commands = values['native-provider']
   ? [['--test', ...nativeProviderTests]]
   : [
+      [
+        '.yarn/releases/yarn-4.17.1.cjs',
+        'workspace',
+        '@valerypopoff/rivet-studio-server-api',
+        'run',
+        'test:files',
+        'src/tests/proxy-image-contract.test.ts',
+      ],
       ['--test', ...rolloutSourceTests],
       [
         '--test',

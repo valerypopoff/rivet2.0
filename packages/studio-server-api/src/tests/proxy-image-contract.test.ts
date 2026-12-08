@@ -864,7 +864,9 @@ void test('CI and production launchers publish and run the Studio Server image s
   assert.match(imageBuildWorkflow, /continue-on-error: true/);
   assert.match(imageBuildWorkflow, /steps\.build\.outcome == 'failure'/);
   assert.match(imageBuildWorkflow, /docker buildx imagetools create/);
-  assert.match(imageBuildWorkflow, /uses: \.\/\.github\/workflows\/studio-server-ha-scenario\.yml/);
+  // Normal publication joins component evidence; full HA scenarios remain
+  // optional diagnostics and are not the normal image-publication contract.
+  assert.match(imageBuildWorkflow, /uses: \.\/\.github\/workflows\/studio-server-finalize-tooling\.yml/);
   assert.match(haScenarioWorkflow, /gate_script=studio-server:verify:kubernetes:managed-live/);
   assert.match(haScenarioWorkflow, /gate_script=studio-server:verify:kubernetes:managed-disruption/);
   assert.ok(imageBuildWorkflow.includes("type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}"));
