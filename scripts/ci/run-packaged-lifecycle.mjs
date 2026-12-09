@@ -8,6 +8,7 @@ const sourceSha = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEA
 assert.match(sourceSha, /^[a-f0-9]{40}$/);
 const files = [
   'deploy/studio-server/scripts/fast-rollout-failure.test.mjs',
+  'deploy/studio-server/scripts/command-tree-settlement.test.mjs',
   'deploy/studio-server/images/api/maintenance-lock.test.mjs',
   'deploy/studio-server/images/api/housekeeping-supervisor.test.mjs',
   'deploy/studio-server/scripts/ci-retained-recovery.test.mjs',
@@ -24,6 +25,11 @@ process.stdout.write(result.stdout ?? '');
 process.stderr.write(result.stderr ?? '');
 assert.ifError(result.error);
 assert.equal(result.status, 0, 'Packaged lifecycle regressions failed');
+assert.match(
+  result.stdout,
+  /a short kill delay does not shorten settlement, which stays within the original command deadline/,
+  'Packaged lifecycle output is missing command-tree settlement coverage',
+);
 const counts = {};
 for (const key of ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) {
   const matches = [...result.stdout.matchAll(new RegExp(`^# ${key} (\\d+)$`, 'gm'))];

@@ -21,6 +21,15 @@ with owned browser cleanup. The original shard finished 73 passed / 2 failed;
 that failed profile remains failed. The correction changes fixture setup only,
 and requires a new immutable-source profile before CI.
 
+The actor's independent packaged test manifest now also requires the settlement
+suite and checks for its output witness. The source/housekeeping manifest alone
+was insufficient. This packaging-registration delta changes no application or
+browser files; it needs the final-SHA pre-push profile and a fresh actor build/scan.
+After the full browser profile on `d41d31b50` passes, an incremental pre-push range
+may use that validated ancestor as base, retaining its browser evidence and
+requiring all source/native/process/real-store stages for the final SHA. Verify
+the application/browser trees are unchanged across that incremental range.
+
 The stricter policy now distinguishes annotated test-fixture code copied as
 bundle input from implementation text. Existing data-only helpers document their
 project/manifest/certificate reads; benchmark provenance fingerprints the compiled
