@@ -48,7 +48,7 @@ export async function collectLocalFixtureDiagnostics({
           : error?.name === 'TimeoutError'
             ? 'DIAGNOSTIC_COMMAND_TIMEOUT'
             : 'DIAGNOSTIC_FAILED';
-    const code = reason === 'DIAGNOSTIC_FAILED' ? (error?.code ?? reason) : reason;
+    const code = reason === 'DIAGNOSTIC_FAILED' ? error?.code ?? reason : reason;
     report.errors.push({
       role,
       stage,
