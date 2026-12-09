@@ -5,6 +5,7 @@ import { executionSampleCommand, KubernetesExecOutcomeUnknown } from './executio
 import { settleStagingProcesses } from './reusable-staging-cleanup.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { preserveRetainedDataHistory } from './staging-data-provenance.mjs';
+import { retainedStagingReuseEvidence } from './retained-staging-reuse.mjs';
 
 export async function settleRetainedStaging(state, owner, wait) {
   await state.claimCleanup(owner);
@@ -422,8 +423,20 @@ export async function cleanupRetainedStaging(
 }
 
 export async function verifyRetainedStagingCleanup(state) {
-  const { record } = await state.read(),
+  const { object, record } = await state.read(),
     current = await state.application.read();
+  if (current?.record.reuseCompletion && current.record.lastOperationId === state.operation.operationId) {
+    retainedStagingReuseEvidence(object, current, { requireProvenance: true });
+    // Later reuse is a different result. Do not rewrite the failed receipt or
+    // invalidate the original-record hash bound by the maintenance journal.
+    return {
+      inventoryComplete: true,
+      inventoryHash: qualificationHash(record.inventory ?? []),
+      resources: [],
+      uncertainWrites: 0,
+      retainedApplication: record.retainedCleanup,
+    };
+  }
   if (record.retainedCleanup?.phase === 'not-acquired') {
     assert.equal(await state.application.reconcileAcquisition(), false);
     assert.ok(record.closed && record.acceptedWorkSettled);

@@ -27,6 +27,47 @@ import {
 const previous = 'sha256:' + 'a'.repeat(64),
   candidate = 'sha256:' + 'b'.repeat(64);
 
+for (const fault of ['missing origin', 'incomplete namespace history', 'phase-only idle'])
+  test(`retained reuse rejects ${fault} before acquiring the application`, async (t) => {
+    const f = await retained(t);
+    await f.state.arm(actor);
+    const ns = await f.state.namespace({ create: true });
+    const original = await f.state.read();
+    await f.state.change((r) => {
+      r.dataProvenanceOrigin = {
+        namespaceUid: ns.metadata.uid,
+        registryUid: original.object.metadata.uid,
+        operationId: r.operation.operationId,
+      };
+      r.fixtureNamespaceReceiptIds = [];
+      r.closed = true;
+      r.phase = 'cleaned';
+      r.cleanupVerified = true;
+      if (fault === 'missing origin') delete r.dataProvenanceOrigin;
+      if (fault === 'incomplete namespace history') r.fixtureNamespaceReceiptIds = Array(10001).fill('old');
+    });
+    await f.state.application.finish({
+      healthy: fault !== 'phase-only idle',
+      dataCleaned: true,
+      manifestDigest: candidate,
+    });
+    const current = await f.state.application.read();
+    if (fault === 'phase-only idle') {
+      current.record.phase = 'idle';
+      current.record.manifestDigest = candidate;
+      f.objects.get(f.state.application.path).data.record = JSON.stringify(current.record);
+    }
+    const next = f.make('rivet-q-124-1', candidate);
+    next.operation.recovery = { contract: 'actor-loss-recovery-v1' };
+    const before = f.requests.length;
+    await assert.rejects(
+      next.application.matchingPredecessor(await next.application.read()),
+      /origin|namespace receipt history|idle.*receipt/i,
+    );
+    assert.ok(f.requests.slice(before).every((r) => r.method === 'GET'));
+    assert.equal((await f.state.application.read()).record.owner, undefined);
+  });
+
 // Publication/acknowledgement tests below begin after the independent history
 // preservation boundary. Its producer and failure cases have their own tests.
 function acknowledgedEmptyHistory(record) {

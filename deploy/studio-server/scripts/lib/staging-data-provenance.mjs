@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { acknowledgeStagingRecoveryCheckpoint } from './staging-recovery-checkpoint.mjs';
-import { assertStagingBootstrapOrigin } from './staging-bootstrap-origin.mjs';
+import { stagingDataProvenanceOrigin } from './staging-bootstrap-origin.mjs';
+export { stagingDataProvenanceOrigin } from './staging-bootstrap-origin.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
@@ -118,6 +119,7 @@ export async function stagingDataMetadata(historyOwners = []) {
             'project_id',
             'root_project_id',
             'revision_id',
+            'current_draft_revision_id',
             'slug',
             'namespace_id',
             'relative_path',
@@ -129,6 +131,10 @@ export async function stagingDataMetadata(historyOwners = []) {
             'expires_at',
           ])
             if (row[field] !== undefined) metadata[field] = row[field];
+          if (tablename === 'workflow_revisions')
+            metadata.treeNeedsBackfill = ['stats_graph_count', 'stats_total_node_count', 'stats_web_app_count'].some(
+              (field) => row[field] === null || row[field] === undefined,
+            );
           metadata.objects = Object.entries(row)
             .filter(([k, v]) => typeof v === 'string' && (k.endsWith('_blob_key') || k === 'object_key'))
             .map(([, v]) => prefix + v.replace(/^\/+/, '').replace(/\\/g, '/'));
@@ -368,11 +374,22 @@ function proveStagingDataProvenance(snapshot, record, baseline, configurationBas
   const retainedObjects = new Set();
   const presentObjects = new Set(snapshot.objects.map((object) => object.key));
   assert.ok(projects.size && Object.keys(snapshot.tables).length <= 128);
-  assert.deepEqual(
-    new Set(snapshot.tables.workflows?.map((r) => r.workflow_id)),
-    projects,
-    'Project inventory is incomplete',
-  );
+  const presentProjects = new Set(snapshot.tables.workflows?.map((r) => r.workflow_id));
+  const expectedProjects = new Set(projects);
+  for (const creation of creations.filter((c) => c.kind === 'project')) {
+    if (presentProjects.has(creation.receipt.id)) continue;
+    const deletion = record.fixtureProjectWrites?.[`${creation.receipt.id}:delete`];
+    if (
+      deletion?.route === '/api/workflows/namespace/mutate' &&
+      deletion.body?.command?.kind === 'delete' &&
+      deletion.body.command.itemType === 'project' &&
+      deletion.body.command.relativePath === creation.receipt.relativePath &&
+      deletion.body.expectedSource?.id === creation.receipt.id &&
+      deletion.body.expectedSource.revisionId === creation.receipt.revisionId
+    )
+      expectedProjects.delete(creation.receipt.id);
+  }
+  assert.deepEqual(presentProjects, expectedProjects, 'Project inventory is incomplete');
   assert.ok(Array.isArray(snapshot.objects) && snapshot.objects.length <= 20000);
   assert.equal(
     new Set(snapshot.objects.map((o) => o.key)).size,
@@ -745,26 +762,6 @@ async function readAcknowledgedStagingBaseline(record, directory) {
   assert.equal(baseline.operationId, record.operation.operationId, 'Baseline operation changed');
   assert.equal(baseline.namespaceUid, record.namespaceUid, 'Baseline namespace changed');
   return baseline;
-}
-
-export function stagingDataProvenanceOrigin(object, record) {
-  if (record.operation.recovery && record.retainedApplication?.bootstrap) {
-    assert.equal(assertStagingBootstrapOrigin(record).registryUid, object.metadata.uid);
-  }
-  const origin =
-    record.dataProvenanceOrigin ??
-    (record.retainedApplication?.bootstrap
-      ? {
-          namespaceUid: record.namespaceUid,
-          registryUid: object.metadata.uid,
-          operationId: record.operation.operationId,
-        }
-      : null);
-  assert.ok(
-    origin && origin.namespaceUid === record.namespaceUid && origin.registryUid && origin.operationId,
-    'Legacy installation has no complete origin',
-  );
-  return origin;
 }
 
 /** Preserve only the ownership information that normal unpublication removes.

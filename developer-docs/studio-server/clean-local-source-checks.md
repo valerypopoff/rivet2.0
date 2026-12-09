@@ -4,6 +4,15 @@ Run the existing source/native CI job against a committed revision, with a
 fresh Linux checkout and installation. This is local diagnostic evidence;
 GitHub checks and release qualification still run independently.
 
+The retained-reuse repair adds `retained-staging-reuse.test.mjs` and
+`staging-bootstrap-origin.test.mjs` to source and packaged lifecycle coverage.
+They exercise the shared next-owner contract, preserved failed receipts,
+native-origin acknowledgement, lost recovery replies and independent guard
+deletions. The existing `retained-data-provenance.integration.ts` also exercises
+legacy recovery and the next owner against real PostgreSQL/MinIO, preserving
+recording bytes. Select a browser shard with the pre-push profile to run that
+existing managed-data lane; source-only tests do not replace it.
+
 The current required gates and evidence ownership are described in
 [CI integration and staging acceptance](ci-evidence-contracts.md). The clean
 profile below remains mandatory. The actor build now runs its packaged lifecycle

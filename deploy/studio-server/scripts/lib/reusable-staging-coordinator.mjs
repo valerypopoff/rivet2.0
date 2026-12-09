@@ -38,13 +38,14 @@ export async function waitForStagingActor(label, check, timeoutMs = 600000) {
  * in-cluster service-account paths, reviewed bundle and sanitized operation. */
 export function coordinatorKubernetes(
   settings,
-  { kubeconfig = process.env.KUBECONFIG, token = deploymentGoogleToken, WebSocketClass } = {},
+  { kubeconfig = process.env.KUBECONFIG, token = deploymentGoogleToken, WebSocketClass, configTimeoutMs = 30000 } = {},
 ) {
+  assert.ok(Number.isSafeInteger(configTimeoutMs) && configTimeoutMs > 0 && configTimeoutMs <= 30000);
   const config = JSON.parse(
     execFileSync(
       process.env.RIVET_K8S_KUBECTL_BIN || 'kubectl',
       ['--kubeconfig', kubeconfig, '--context', settings.context, 'config', 'view', '--minify', '--raw', '-o', 'json'],
-      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 30000 },
+      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: configTimeoutMs },
     ),
   );
   assert.equal(new URL(config.clusters[0].cluster.server).origin, new URL(settings.clusterServer).origin);

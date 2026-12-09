@@ -6,6 +6,12 @@ import { createRequire } from 'node:module';
 import { ReusableProviderGate, root, until } from './provider-gate.mjs';
 import { FixtureJournal } from './fixture-journal.mjs';
 import { captureStagingDataProvenance } from '../lib/staging-data-provenance.mjs';
+import { assertRetainedPreparationOrigin } from '../lib/retained-staging-reuse.mjs';
+import {
+  retainedStagingOriginProof,
+  readStagingOriginStores,
+  assertStagingOriginStores,
+} from '../lib/staging-bootstrap-origin.mjs';
 import { runProviderAutoscaling } from './provider-autoscaling.mjs';
 import { runProviderProxyHpa, processStartTicks } from './provider-proxy-hpa.mjs';
 import { createKubernetesTransport } from '../lib/execution-autoscaler-kubernetes.mjs';
@@ -146,6 +152,12 @@ export async function executeProviderPhase({
     await step('namespace', () => state.namespace({ create: true }));
     const images = operation.sizingRequests ? operation.candidate.images : operation.previous.images;
     const reuse = state.application && !(await state.read()).record.retainedApplication.bootstrap;
+    if (reuse && operation.recovery)
+      await step('provenance-origin', async () => {
+        const { object, record } = await state.read();
+        assertRetainedPreparationOrigin(object, record);
+        assertStagingOriginStores(retainedStagingOriginProof(record), await readStagingOriginStores(state));
+      });
     const disks = operation.staging?.dataDisks;
     const initialManifest = operation.sizingRequests ? operation.candidate : gate.currentManifest ?? operation.previous;
     let bootstrapChart, bootstrapNeg;
@@ -188,7 +200,8 @@ export async function executeProviderPhase({
     // including when OAuth settings survived a retained run. A lost response is
     // retained as an uncertain phase, not retried.
     const seed = await step('persistence', () => gate.exercisePersistence(gate.config.baseUrl));
-    if (state.application) await captureStagingDataProvenance(state, privateDirectory, 'baseline');
+    if (state.application)
+      await step('provenance-baseline', () => captureStagingDataProvenance(state, privateDirectory, 'baseline'));
     await gate.artifact('ha-persisted-state.json', JSON.stringify(seed));
     const { object } = await state.read();
     result = {

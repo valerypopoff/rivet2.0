@@ -18,6 +18,8 @@ export const providerSteps = Object.freeze({
   frontend: 'public load-balancer health and authenticated routing',
   'owned-fixture-folder': 'isolated retained-application fixture folder',
   persistence: 'fixture data and recording preparation',
+  'provenance-origin': 'retained origin and physical storage eligibility',
+  'provenance-baseline': 'acknowledged fixture provenance snapshot',
   oauth: 'synthetic application authentication',
   inventory: 'complete owned-resource inventory',
   authentication: 'existing fixture authentication',

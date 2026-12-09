@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 // Read-only, store-native observations before the application/migrations start.
 export const freshPostgresCommand = [
@@ -101,6 +104,12 @@ export async function captureStagingBootstrapOrigin(
   await state.change((r) => {
     assert.ok(!r.bootstrapOrigin && !r.installationIntent);
     r.bootstrapOrigin = origin;
+    r.dataProvenanceOrigin = {
+      namespaceUid: origin.namespaceUid,
+      registryUid: origin.registryUid,
+      operationId: origin.operationId,
+    };
+    r.dataProvenanceOriginProof = nativeStagingOriginProof(r, object.metadata.uid);
   });
 }
 
@@ -114,4 +123,115 @@ export function assertStagingBootstrapOrigin(record) {
   for (const s of origin.stores)
     assert.ok(s.empty === true && s.claimUid && s.volumeUid && s.deploymentUid && s.podUid && s.containerId);
   return origin;
+}
+
+export function stagingDataProvenanceOrigin(object, record) {
+  if (record.operation.recovery && record.retainedApplication?.bootstrap)
+    assert.equal(assertStagingBootstrapOrigin(record).registryUid, object.metadata.uid);
+  const origin =
+    record.dataProvenanceOrigin ??
+    (record.retainedApplication?.bootstrap
+      ? {
+          namespaceUid: record.namespaceUid,
+          registryUid: object.metadata.uid,
+          operationId: record.operation.operationId,
+        }
+      : null);
+  assert.ok(
+    origin &&
+      origin.namespaceUid === record.namespaceUid &&
+      typeof origin.registryUid === 'string' &&
+      origin.registryUid &&
+      typeof origin.operationId === 'string' &&
+      origin.operationId,
+    'Legacy installation has no complete origin',
+  );
+  return structuredClone(origin);
+}
+
+export function nativeStagingOriginProof(record, registryUid) {
+  const native = assertStagingBootstrapOrigin(record);
+  assert.equal(native.registryUid, registryUid, 'Native origin registry differs');
+  assert.ok(record.retainedApplication?.uid && record.creationNonce, 'Native origin application binding is missing');
+  return {
+    protocol: 1,
+    kind: 'native-bootstrap',
+    origin: { namespaceUid: native.namespaceUid, registryUid, operationId: native.operationId },
+    applicationUid: record.retainedApplication.uid,
+    applicationNonce: record.creationNonce,
+    native: structuredClone(native),
+    evidenceHash: hash(native),
+  };
+}
+
+/** Validate a portable acknowledged origin; a legacy three-field fallback is
+ * not proof. Import receipts are produced only by the reviewed maintenance path.
+ */
+export function retainedStagingOriginProof(record, applicationProof) {
+  const proof =
+    record.dataProvenanceOriginProof ??
+    applicationProof ??
+    (record.retainedApplication?.bootstrap && record.bootstrapOrigin
+      ? nativeStagingOriginProof(record, record.bootstrapOrigin.registryUid)
+      : null);
+  assert.ok(proof, 'Retained data origin has no acknowledged proof; explicit legacy migration is required');
+  assert.equal(proof.protocol, 1);
+  assert.equal(proof.origin?.namespaceUid, record.namespaceUid, 'Origin proof namespace changed');
+  assert.equal(proof.applicationUid, record.retainedApplication?.uid, 'Origin proof application changed');
+  assert.equal(proof.applicationNonce, record.creationNonce, 'Origin proof application nonce changed');
+  if (record.dataProvenanceOrigin)
+    assert.deepEqual(proof.origin, record.dataProvenanceOrigin, 'Origin proof lineage changed');
+  if (proof.kind === 'native-bootstrap') {
+    assertStagingBootstrapOrigin({
+      operation: { operationId: proof.origin.operationId },
+      namespaceUid: record.namespaceUid,
+      bootstrapOrigin: proof.native,
+    });
+    assert.equal(proof.native.registryUid, proof.origin.registryUid);
+    assert.equal(proof.evidenceHash, hash(proof.native), 'Native origin evidence changed');
+  } else {
+    assert.equal(proof.kind, 'reviewed-legacy-import');
+    const evidence = proof.evidence;
+    assert.equal(evidence.namespaceUid, record.namespaceUid);
+    assert.deepEqual(evidence.origin, proof.origin);
+    assert.equal(evidence.applicationUid, proof.applicationUid);
+    assert.equal(evidence.applicationNonce, proof.applicationNonce);
+    for (const key of ['originalRecordHash', 'snapshotHash', 'ownershipHash', 'planHash'])
+      assert.match(evidence[key] ?? '', /^[a-f0-9]{64}$/, 'Invalid imported origin evidence');
+    assertStagingOriginStores(proof, evidence.stores);
+    assert.equal(proof.evidenceHash, hash(evidence), 'Imported origin evidence changed');
+  }
+  return structuredClone(proof);
+}
+
+/** Stable storage identity, independent of Pod scheduling and controller restarts. */
+export async function readStagingOriginStores(state) {
+  const { record } = await state.read();
+  assert.equal((await state.namespace()).metadata.uid, record.namespaceUid);
+  const stores = [];
+  for (const name of ['release-gate-minio', 'release-gate-postgres']) {
+    const claim = await state.api.json('GET', `/api/v1/namespaces/${record.namespace}/persistentvolumeclaims/${name}`);
+    assert.ok(claim?.metadata.uid && !claim.metadata.deletionTimestamp && claim.status?.phase === 'Bound');
+    const volume = await state.api.json('GET', `/api/v1/persistentvolumes/${claim.spec.volumeName}`);
+    assert.ok(volume?.metadata.uid && !volume.metadata.deletionTimestamp);
+    assert.equal(volume.spec.claimRef?.uid, claim.metadata.uid);
+    assert.equal(volume.spec.claimRef?.namespace, record.namespace);
+    stores.push({ name, claimUid: claim.metadata.uid, volumeUid: volume.metadata.uid });
+  }
+  return stores;
+}
+
+export function assertStagingOriginStores(proof, stores) {
+  const expected = proof.kind === 'native-bootstrap' ? proof.native.stores : proof.evidence.stores;
+  for (const items of [stores, expected]) {
+    assert.ok(Array.isArray(items) && items.length === 2, 'Both retained stores must be identified');
+    assert.deepEqual(items.map((s) => s.name).sort(), ['release-gate-minio', 'release-gate-postgres']);
+    for (const s of items)
+      assert.ok(typeof s.claimUid === 'string' && s.claimUid && typeof s.volumeUid === 'string' && s.volumeUid);
+  }
+  const identities = (items) =>
+    items
+      .map(({ name, claimUid, volumeUid }) => ({ name, claimUid, volumeUid }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(identities(stores), identities(expected), 'Retained origin physical stores changed');
 }

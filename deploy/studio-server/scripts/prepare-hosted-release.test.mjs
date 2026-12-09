@@ -13,6 +13,47 @@ import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
 import { regionalHeadroom } from './lib/staging-regional-headroom.mjs';
 import { diskFixture, retainedClaimFixture } from './test-fixtures/staging-disks.mjs';
 import { setupKubernetes, assertClosedSetupInventory } from './lib/hosted-staging-setup.mjs';
+import { nativeStagingOriginProof } from './lib/staging-bootstrap-origin.mjs';
+
+function addRetainedReuseEvidence(fixture) {
+  const current = JSON.parse(fixture.configmap.data.record);
+  const operationId = 'rivet-q-100-1';
+  const previous = {
+    operation: { operationId },
+    phase: 'cleaned',
+    closed: true,
+    cleanupVerified: true,
+    workers: [],
+    namespaceUid: current.namespaceUid,
+    creationNonce: current.nonce,
+    retainedApplication: { uid: fixture.configmap.metadata.uid, nonce: current.nonce, bootstrap: true },
+    bootstrapOrigin: {
+      protocol: 1,
+      operationId,
+      namespaceUid: current.namespaceUid,
+      registryUid: 'old-registry',
+      observedAt: new Date().toISOString(),
+      stores: ['release-gate-minio', 'release-gate-postgres'].map((name) => ({
+        name,
+        empty: true,
+        claimUid: name + '-claim',
+        volumeUid: name + '-volume',
+        deploymentUid: name + '-deployment',
+        podUid: name + '-pod',
+        containerId: name + '-container',
+      })),
+    },
+  };
+  previous.dataProvenanceOrigin = { namespaceUid: current.namespaceUid, registryUid: 'old-registry', operationId };
+  previous.dataProvenanceOriginProof = nativeStagingOriginProof(previous, 'old-registry');
+  current.lastOperationId = operationId;
+  current.lastReceipt = { operationId, healthy: true, dataCleaned: true };
+  fixture.configmap.data.record = JSON.stringify(current);
+  fixture.previous = {
+    metadata: { name: operationId, uid: 'old-registry' },
+    data: { record: JSON.stringify(previous) },
+  };
+}
 
 const setupCause = (error) => (error.cause instanceof AggregateError ? error.cause.errors[0] : error.cause ?? error);
 
@@ -63,6 +104,42 @@ test('hosted sizing rejects production-enabled input before credentials or share
   await assert.rejects(f.prepare(), (e) => /deployment disabled/.test(setupCause(e).message));
   assert.deepEqual(f.events, []);
 });
+
+for (const fault of ['quarantined', 'missing-origin', 'incomplete-history'])
+  test(`hosted preparation rejects ${fault} before capacity checks or shared writes`, async (t) => {
+    const f = await fixture(t),
+      s = f.configuration.staging;
+    Object.assign(s, {
+      qualificationSuite: 'focused',
+      hostname: 'retained.' + s.domain,
+      retainedApplication: {
+        protocol: 1,
+        namespace: 'rivet-staging-persistent',
+        recordName: 'rivet-staging-application',
+      },
+    });
+    f.retained = retainedClaimFixture(s);
+    addRetainedReuseEvidence(f.retained);
+    if (fault === 'quarantined') {
+      const r = JSON.parse(f.retained.configmap.data.record);
+      r.phase = 'quarantined';
+      f.retained.configmap.data.record = JSON.stringify(r);
+    } else {
+      const r = JSON.parse(f.retained.previous.data.record);
+      if (fault === 'missing-origin') {
+        delete r.bootstrapOrigin;
+        delete r.dataProvenanceOrigin;
+        delete r.dataProvenanceOriginProof;
+      } else r.fixtureNamespaceReceiptIds = null;
+      f.retained.previous.data.record = JSON.stringify(r);
+    }
+    await assert.rejects(f.prepare(), (e) => {
+      assert.match(e.message, /retained-reuse-contract/);
+      return true;
+    });
+    for (const step of ['pool-shapes', 'quota', 'acquire', 'upload', 'create-code', 'apply'])
+      assert.ok(!f.events.includes(step), `Rejected reuse must not reach ${step}`);
+  });
 
 // test-style: fixture-read: checks only generated private job configuration and packages.
 async function fixture(t, failedStep) {
@@ -291,6 +368,11 @@ async function fixture(t, failedStep) {
               return JSON.stringify(obj);
             }
           }
+          if (args.includes('get') && args.includes('configmap')) {
+            const name = args[args.indexOf('get') + 2];
+            if (name === configuration.staging.retainedApplication?.recordName) return '';
+            if (name === this.retained?.previous?.metadata.name) return JSON.stringify(this.retained.previous);
+          }
           const step =
             bin === 'gcloud'
               ? 'credentials'
@@ -500,6 +582,7 @@ test('shared-project preparation enforces isolation and fresh capacity before ta
           },
         });
         f.retained = retainedClaimFixture(s);
+        addRetainedReuseEvidence(f.retained);
         f.environment.BUILD_RUN_ID = '1001';
         f.environment.RIVET_QUALIFICATION_REGION_REVIEW = JSON.stringify({
           protocol: 1,

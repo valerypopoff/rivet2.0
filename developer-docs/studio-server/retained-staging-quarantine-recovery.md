@@ -2,6 +2,57 @@
 
 Use this procedure when a focused staging upgrade failed after it created fixtures. Its original result stays failed. Reusing the installation requires a separate recovery decision. The ordinary [cleanup-only and empty-bootstrap procedures](automated-runtime-qualification.md#explicit-cleanup-only-recovery) cover different cases.
 
+## Partial preparation and legacy origin import
+
+A failed preparation without an acknowledged baseline cannot use the destructive
+reset below or a successful-upgrade cleanup receipt. Use
+`deploy/studio-server/scripts/maintain-retained-staging-reuse.mjs` for the explicit
+in-place import. It preserves the failed registry, recordings and storage; it
+can unpublish/delete only the original acknowledged fixture and restore its idle
+profile and temporary store guards. It cannot install an application or execute
+a workflow.
+
+1. Run `--mode inspect --operation rivet-q-RUN-ATTEMPT
+   --bootstrap-operation rivet-q-ORIGINAL-ATTEMPT --settings SETTINGS
+   --kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`.
+   Optionally supply `--writer-proof FILE` with the canonical earlier
+   `proveStagingWriterExit` observation. Current actor absence is still required;
+   the original Ready node need not survive indefinitely. Inspection checks the
+   original identities, native PostgreSQL/MinIO ownership projection, accepted
+   work and exclusive lock. It writes a private plan and `.snapshot.json`.
+2. Review the exact plan hash, original bootstrap/application/namespace and
+   PVC/PV identities, fixture IDs, retained history, image manifest and actions.
+   A legacy three-field origin is identity history, not proof of initially empty
+   stores. This path records a **reviewed legacy import**, never a fabricated
+   `bootstrapOrigin` or missing prepare/baseline acknowledgement.
+3. Obtain a separate approval file with `approved:true`, `planHash`, `startsAt`,
+   `expiresAt`, `preserveAllRecordings:true`, `newDeployment:false`. Its window
+   cannot exceed twenty minutes. Do not reuse a qualification's consumed
+   approval or silently extend its cleanup deadline. Execute with the same
+   target flags, `--mode execute --plan PLAN --snapshot SNAPSHOT
+   --approval APPROVAL --output NEW_RESULT.json`.
+   Execution also requires the clean Git commit recorded by inspection. A plan
+   made during development is diagnostic; regenerate it from the final validated
+   commit. Use `--token-stdin` to supply a bounded credential on stdin when needed.
+4. On interruption, inspect the journal and rerun the same command inside that
+   original approval window. The journal retains each mutation intent. Only an
+   observed result or a never-issued next action can advance; an unknown result
+   cannot be replayed. A new window requires a separately reviewed decision.
+5. Run `--mode verify --plan PLAN` with the same target flags and a fresh output
+   path. Keep full production health and next-release installed permissions,
+   worker capabilities and protected preflight checks in the release packet.
+   This maintenance result is not a staging qualification or production approval.
+
+Recovery writes a separate control-namespace completion journal. While that
+completion is active, the application record uses protocol 2 so older readers
+refuse it. The shared reuse validator binds its journal UID/hash, original failed
+record, application nonce, namespace, manifest, origin and bounded retained
+history. It accepts the record only after the original lock is confirmed absent.
+The next normal finish clears the active completion reference; the independent
+journal and original failure remain audit history. Publish compatible tooling
+before activating this format. No historical private per-run adapter is an
+alternative admission contract.
+
 ### Use the same procedure for every failed upgrade
 
 Keep the failed run, original lock and both closed admission switches in place. Select the independently approved staging settings, kubeconfig, context and evidence bucket. Allocate a fresh access-restricted directory for the receipts. The normal entry point takes the GitHub run and attempt. It does not need a copy of the actor archive or a script edited for this installation.

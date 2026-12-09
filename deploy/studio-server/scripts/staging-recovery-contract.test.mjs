@@ -42,7 +42,7 @@ import {
 } from './verify-staging-actor-recovery.mjs';
 import { packageReusableStaging } from './package-reusable-staging.mjs';
 import { settleRetainedStaging } from './lib/retained-staging-cleanup.mjs';
-import { freshMinioCommand } from './lib/staging-bootstrap-origin.mjs';
+import { freshMinioCommand, nativeStagingOriginProof } from './lib/staging-bootstrap-origin.mjs';
 import { spawnSync } from 'node:child_process';
 import { waitForActorRecoveryStores, prepareActorRecoveryStores } from './fixtures/actor-recovery-store-readiness.mjs';
 import { renderDependencies } from './kubernetes-managed-release-gate.mjs';
@@ -891,7 +891,32 @@ async function recoveryFixture(t) {
   ];
   await state.arm(actor);
   await state.namespace({ create: true });
+  const registry = await state.read();
   await state.change((r) => {
+    // This recovery fixture models an acknowledged fresh installation. An
+    // early legacy failure without that evidence has a separate hold below.
+    r.bootstrapOrigin = {
+      protocol: 1,
+      operationId: r.operation.operationId,
+      registryUid: registry.object.metadata.uid,
+      namespaceUid: r.namespaceUid,
+      observedAt: new Date().toISOString(),
+      stores: ['release-gate-minio', 'release-gate-postgres'].map((name) => ({
+        name,
+        empty: true,
+        claimUid: name + '-claim',
+        volumeUid: name + '-volume',
+        deploymentUid: name + '-deployment',
+        podUid: name + '-pod',
+        containerId: name + '-container',
+      })),
+    };
+    r.dataProvenanceOrigin = {
+      namespaceUid: r.namespaceUid,
+      registryUid: registry.object.metadata.uid,
+      operationId: r.operation.operationId,
+    };
+    r.dataProvenanceOriginProof = nativeStagingOriginProof(r, registry.object.metadata.uid);
     r.workers.push({ id: 'original-prepare', phase: 'prepare', closed: false });
   });
   f.objects.delete(`/api/v1/namespaces/${actor.namespace}/pods/${actor.name}`);
@@ -899,6 +924,24 @@ async function recoveryFixture(t) {
   t.after(() => fs.rm(directoryRoot, { recursive: true, force: true }));
   return { ...f, state, directoryRoot };
 }
+
+test('independent recovery cannot declare idle without an acknowledged data origin', async (t) => {
+  const f = await recoveryFixture(t);
+  await f.state.change((r) => {
+    delete r.bootstrapOrigin;
+    delete r.dataProvenanceOrigin;
+    delete r.dataProvenanceOriginProof;
+  });
+  await assert.rejects(
+    recoverStagingOperation(f.state, owner, {
+      directoryRoot: f.directoryRoot,
+      createContext: async () => recoveryContext(f),
+    }),
+    /origin/i,
+  );
+  assert.notEqual((await f.state.application.read()).record.phase, 'idle');
+  assert.equal(stagingCleanupStatus((await f.state.read()).record).idle, false);
+});
 
 test('actor readiness and unrelated preemption do not establish actor loss', () => {
   const pod = { metadata: { uid: actor.uid }, status: { phase: 'Running', conditions: [] } };

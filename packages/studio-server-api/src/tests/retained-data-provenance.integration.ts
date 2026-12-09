@@ -61,6 +61,19 @@ const { actor } = await import(
 const { verifyResetData, resetDataDifference } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-maintenance.mjs')).href
 );
+const { planRetainedReuse, executeRetainedReuse } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-reuse-maintenance.mjs'))
+    .href
+);
+const { maintenanceJournal } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/maintain-retained-staging.mjs')).href
+);
+const { qualificationHash } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs')).href
+);
+const { assertRetainedPreparationOrigin } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-reuse.mjs')).href
+);
 const token = randomUUID();
 const network = `rivet-provenance-${token}`;
 const readerName = `rivet-provenance-reader-${token}`;
@@ -724,16 +737,111 @@ try {
   const thirdSnapshot = await readState(third);
   assertStagingDataProvenance(thirdSnapshot, thirdRecord, thirdSnapshot);
   assert.equal(thirdSnapshot.tables.web_app_action_runs.length, 2);
+  const foreignRecordingId = randomUUID();
   await pool.query(
     `INSERT INTO workflow_recordings SELECT
     (jsonb_populate_record(NULL::workflow_recordings, to_jsonb(r) || jsonb_build_object('recording_id',$2::text))).*
     FROM workflow_recordings r WHERE recording_id=$1`,
-    [handle.id, randomUUID()],
+    [handle.id, foreignRecordingId],
   );
   const foreign = await readState(third);
   assert.throws(
     () => assertStagingDataProvenance(foreign, thirdRecord, thirdSnapshot),
     /Foreign workflow_recordings row/,
+  );
+  // The actual failed-bootstrap/partial-prepare transition, through native
+  // PostgreSQL/MinIO inventory, original fixture cleanup and the real next claim.
+  await pool.query('DELETE FROM workflow_recordings WHERE recording_id=$1', [foreignRecordingId]);
+  const thirdDraft = await nextBackend.listWorkflowProjectWebApps(thirdProject.relativePath);
+  await third.change((value: any) => {
+    value.closed = true;
+    value.acceptedWorkSettled = true;
+    value.phase = 'cleaned';
+    value.cleanupVerified = true;
+    value.testPhases = { prepare: { state: 'intent' } };
+    value.workers = [{ id: 'partial-prepare', phase: 'prepare', closed: true, failed: true }];
+    value.fixtureCreations[0].receipt.revisionId = thirdDraft.draftRevisionId;
+    value.retainedCleanup = { phase: 'quarantined', healthy: false, dataCleaned: false };
+  });
+  await third.application.finish({ healthy: false, dataCleaned: false, manifestDigest: 'sha256:' + 'b'.repeat(64) });
+  const failed = await third.read();
+  const hashFailed = qualificationHash(failed.record);
+  const importSnapshot = await readState(third);
+  const writerExit = {
+    protocol: 1,
+    kind: 'absent-on-ready-node',
+    writer: failed.record.actor,
+    node: failed.record.actorNode,
+    observedAt: new Date().toISOString(),
+  };
+  const stores = ['release-gate-minio', 'release-gate-postgres'].map((name) => ({
+    name,
+    claimUid: name + '-fixture',
+    volumeUid: name + '-fixture-volume',
+  }));
+  const bootstrap = (await state.read()).object;
+  const plan = planRetainedReuse({
+    original: failed,
+    current: await third.application.read(),
+    bootstrap,
+    snapshot: importSnapshot,
+    stores,
+    writerExit,
+    lockGeneration: '123',
+  });
+  const journal = await maintenanceJournal(registry.api, third.settings.controlNamespace, plan, { create: true });
+  let locked = true;
+  const restored = await executeRetainedReuse({
+    plan,
+    original: third,
+    application: third.application,
+    bootstrap,
+    beforeSnapshot: importSnapshot,
+    journal,
+    gate: cleanupGate,
+    approval: {
+      approved: true,
+      planHash: qualificationHash(plan),
+      preserveAllRecordings: true,
+      newDeployment: false,
+      startsAt: new Date(Date.now() - 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+    },
+    readData: readState,
+    readStores: async () => stores,
+    assertOriginal: async () => assert.equal(qualificationHash((await third.read()).record), hashFailed),
+    assertWriterExit: async () => {},
+    assertLock: async () => assert.ok(locked),
+    releaseLock: async () => {
+      locked = false;
+    },
+    assertLockReleased: async () => assert.equal(locked, false),
+    restoreIdle: async () => {},
+    releaseGuards: async () => {},
+    verifyReady: async () => {},
+  });
+  assert.equal(restored.outcome, 'reusable');
+  assert.equal(qualificationHash((await third.read()).record), hashFailed, 'Recovery must preserve the failed record');
+  const fourth = registry.make('rivet-q-126-1', 'sha256:' + 'b'.repeat(64));
+  await fourth.arm(actor);
+  assertRetainedPreparationOrigin((await fourth.read()).object, (await fourth.read()).record);
+  const fourthFolder = await nextBackend.createWorkflowFolderItem(fourth.operation.operationId, '');
+  const fourthProject = await nextBackend.createWorkflowProjectItem(fourthFolder.relativePath, 'Recovered');
+  await fourth.change((value: any) => {
+    value.fixtureFolder = fourthFolder;
+    value.fixtureCreations = [{ kind: 'project', requestId: randomUUID(), receipt: fourthProject }];
+  });
+  const recoveredData = await readState(fourth);
+  assertStagingDataProvenance(recoveredData, (await fourth.read()).record, recoveredData);
+  assert.equal(recoveredData.tables.workflow_recordings.length, volumeRuns);
+  assert.deepEqual(
+    await (
+      await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + recordingKey }))
+    ).Body!.transformToByteArray(),
+    originalBytes,
+  );
+  console.log(
+    JSON.stringify({ stage: 'legacy-import-next-admission', outcome: 'passed', preservedRecordings: volumeRuns }),
   );
   console.log(
     JSON.stringify({

@@ -12,6 +12,8 @@ const files = [
   'deploy/studio-server/images/api/housekeeping-supervisor.test.mjs',
   'deploy/studio-server/scripts/ci-retained-recovery.test.mjs',
   'deploy/studio-server/scripts/staging-recovery-contract.test.mjs',
+  'deploy/studio-server/scripts/retained-staging-reuse.test.mjs',
+  'deploy/studio-server/scripts/staging-bootstrap-origin.test.mjs',
 ];
 const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...files], {
   encoding: 'utf8',

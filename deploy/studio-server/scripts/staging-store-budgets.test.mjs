@@ -112,13 +112,35 @@ test('foreign replacement or uncertain budget deletion prevents clean idle witho
   assert.deepEqual(f.deletes, []);
   f.budgets.get(second).metadata.uid = old;
   const request = f.state.api.json;
+  let lost = false;
   f.state.api.json = async (...args) => {
     const response = await request(...args);
-    if (args[0] === 'DELETE') throw Error('lost acknowledgement');
+    if (args[0] === 'DELETE' && !lost) {
+      lost = true;
+      throw Error('lost acknowledgement');
+    }
     return response;
   };
   await assert.rejects(releaseStagingStores(f.state, owner), /lost acknowledgement/);
-  await assert.rejects(releaseStagingStores(f.state, owner), /unconfirmed/);
-  assert.deepEqual(f.deletes, [first]);
-  assert.equal(f.budgets.has(second), true);
+  await releaseStagingStores(f.state, owner);
+  assert.deepEqual(f.deletes, [first, second], 'Continue only the never-issued deletion after observing the first');
+  assert.equal(f.budgets.has(second), false);
+});
+
+test('an issued guard deletion still present never receives a duplicate request', async () => {
+  const f = fixture();
+  await protectStagingStores(f.state, verified);
+  f.settle();
+  const request = f.state.api.json;
+  let calls = 0;
+  f.state.api.json = async (...args) => {
+    if (args[0] === 'DELETE') {
+      calls++;
+      throw Error('unknown outcome');
+    }
+    return request(...args);
+  };
+  await assert.rejects(releaseStagingStores(f.state, owner), /unknown outcome/);
+  await assert.rejects(releaseStagingStores(f.state, owner), /observe without replay/);
+  assert.equal(calls, 1);
 });

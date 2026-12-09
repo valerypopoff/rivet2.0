@@ -119,16 +119,30 @@ export async function releaseStagingStores(state, owner) {
     await state.change((r) => {
       assert.equal(r.cleanupOwner.uid, owner.uid);
       assert.deepEqual(r.storeDisruptionGuards, held);
-      r.storeDisruptionGuards = { ...held, phase: 'releasing', preconditions };
+      r.storeDisruptionGuards = { ...held, phase: 'releasing', preconditions, deleteIssued: {} };
     });
+  } else assert.ok(['releasing', 'released'].includes(held.phase));
+  const pending = (await state.read()).record.storeDisruptionGuards;
+  if (pending.phase === 'releasing' && pending.deleteIssued) {
     for (const name of stagingStoreNames) {
+      const current = await state.api.json('GET', url(name));
+      if (!current) {
+        assert.ok(pending.deleteIssued[name], 'Store guard disappeared before its deletion intent');
+        continue;
+      }
+      assert.ok(!pending.deleteIssued[name], 'Store guard delete is uncertain; observe without replay');
+      assert.equal(current.metadata.uid, pending.preconditions[name].uid);
+      assert.equal(current.metadata.resourceVersion, pending.preconditions[name].resourceVersion);
+      await state.change((r) => {
+        r.storeDisruptionGuards.deleteIssued[name] = true;
+      });
       await state.api.json('DELETE', url(name), {
         apiVersion: 'v1',
         kind: 'DeleteOptions',
-        preconditions: preconditions[name],
+        preconditions: pending.preconditions[name],
       });
     }
-  } else assert.ok(['releasing', 'released'].includes(held.phase));
+  }
   for (const name of stagingStoreNames)
     assert.equal(
       await state.api.json('GET', url(name)),

@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { retained } from './test-fixtures/retained-staging.mjs';
+import { actor } from './test-fixtures/reusable-staging.mjs';
+import { maintenanceJournal } from './maintain-retained-staging.mjs';
+import { planRetainedReuse, executeRetainedReuse } from './lib/retained-staging-reuse-maintenance.mjs';
+import { completedRetainedReceipt } from './lib/retained-staging-application.mjs';
+import { assertRetainedPreparationOrigin } from './lib/retained-staging-reuse.mjs';
+import { qualificationHash as hash } from './lib/runtime-qualification-execution.mjs';
+import { assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
+import { fixtureNamespaceReceiptIds } from './lib/fixture-namespace-receipts.mjs';
+import { executeProviderPhase } from './qualification/provider-entry.mjs';
+import { verifyRetainedStagingCleanup } from './lib/retained-staging-cleanup.mjs';
+import { providerProgressStep } from './lib/provider-progress.mjs';
+
+async function failedFixture(t, failure) {
+  const f = await retained(t),
+    state = f.state;
+  await state.arm(actor);
+  await state.namespace({ create: true });
+  const folder = { relativePath: state.operation.operationId, namespaceId: 'folder' };
+  const project = { id: 'project', relativePath: folder.relativePath + '/fixture', revisionId: 'revision' };
+  await state.change((r) => {
+    r.closed = true;
+    r.phase = 'cleaned';
+    r.cleanupVerified = true;
+    r.acceptedWorkSettled = true;
+    r.workers = [{ id: 'prepare', phase: 'prepare', closed: true, failed: true }];
+    r.processes = [];
+    r.testPhases = { prepare: { state: 'intent' } };
+    r.retainedApplication.bootstrap = false;
+    r.fixtureFolder = folder;
+    r.fixtureCreations = [{ kind: 'project', requestId: 'request', receipt: project }];
+    r.retainedCleanup = { phase: 'quarantined', healthy: false, dataCleaned: false };
+  });
+  await state.application.change((r) => {
+    r.manifestDigest = state.operation.predecessorManifestDigest;
+  });
+  await state.application.finish({
+    healthy: false,
+    dataCleaned: false,
+    manifestDigest: state.operation.predecessorManifestDigest,
+  });
+  const original = await state.read(),
+    current = await state.application.read();
+  const snapshot = {
+    protocol: 1,
+    operationId: state.operation.operationId,
+    namespaceUid: original.record.namespaceUid,
+    tables: {
+      workflows: [
+        {
+          hash: 'a'.repeat(64),
+          workflow_id: project.id,
+          current_draft_revision_id: 'revision',
+          objects: ['project.json'],
+        },
+      ],
+      workflow_revisions: [
+        {
+          hash: 'e'.repeat(64),
+          workflow_id: project.id,
+          revision_id: 'revision',
+          treeNeedsBackfill: false,
+          objects: [],
+        },
+      ],
+      workflow_folders: [{ hash: 'b'.repeat(64), namespace_id: folder.namespaceId, objects: [] }],
+      workflow_recordings: [
+        {
+          hash: 'c'.repeat(64),
+          identity: 'd'.repeat(64),
+          workflow_id: project.id,
+          recording_id: 'original-run',
+          objects: ['recording.json'],
+        },
+      ],
+    },
+    objects: [
+      { key: 'project.json', size: 1, etag: 'project' },
+      { key: 'recording.json', size: 2, etag: 'recording' },
+    ],
+  };
+  const stores = ['release-gate-minio', 'release-gate-postgres'].map((name) => ({
+    name,
+    claimUid: name + '-pvc',
+    volumeUid: name + '-pv',
+  }));
+  const bootstrap = structuredClone(original.object);
+  bootstrap.metadata.uid = 'original-bootstrap-registry';
+  const bootstrapRecord = structuredClone(original.record);
+  bootstrapRecord.retainedApplication.bootstrap = true;
+  bootstrapRecord.operation.operationId = 'rivet-q-120-1';
+  bootstrap.data.record = JSON.stringify(bootstrapRecord);
+  const writerExit = {
+    protocol: 1,
+    kind: 'absent-on-ready-node',
+    writer: original.record.actor,
+    node: original.record.actorNode,
+    observedAt: new Date().toISOString(),
+  };
+  const plan = planRetainedReuse({ original, current, bootstrap, snapshot, stores, writerExit, lockGeneration: '123' });
+  const journal = await maintenanceJournal(f.api, state.settings.controlNamespace, plan, { create: true });
+  const calls = [];
+  let liveFolder = true,
+    liveProject = true,
+    lock = true,
+    injected = false;
+  const maybeFail = (stage) => {
+    if (failure === stage && !injected) {
+      injected = true;
+      throw Error('lost ' + stage);
+    }
+  };
+  const gate = {
+    config: { baseUrl: 'https://staging.invalid' },
+    requestWorkflow: async (_base, route, options = {}) => {
+      if (route.endsWith('/tree'))
+        return {
+          projects: [],
+          folders: liveFolder ? [{ ...folder, folders: [], projects: liveProject ? [project] : [] }] : [],
+        };
+      if (route.includes('/web-apps?'))
+        return {
+          projectId: project.id,
+          draftRevisionId: project.revisionId,
+          publicationVersion: 'v1',
+          webApps: [],
+          project: { settings: { status: 'unpublished' } },
+        };
+      const body = JSON.parse(options.body);
+      calls.push(body.command.itemType);
+      if (body.command.itemType === 'project') liveProject = false;
+      else {
+        liveFolder = false;
+        maybeFail('folder');
+      }
+      return {};
+    },
+  };
+  const changeApp = state.application.change.bind(state.application);
+  state.application.change = async (...args) => {
+    const result = await changeApp(...args);
+    maybeFail('application');
+    return result;
+  };
+  const approval = {
+    approved: true,
+    planHash: hash(plan),
+    startsAt: new Date(Date.now() - 1000).toISOString(),
+    expiresAt: new Date(Date.now() + 600000).toISOString(),
+    preserveAllRecordings: true,
+    newDeployment: false,
+  };
+  const input = {
+    plan,
+    approval,
+    journal,
+    original: state,
+    application: state.application,
+    beforeSnapshot: snapshot,
+    bootstrap,
+    gate,
+    readData: async () => {
+      const s = structuredClone(snapshot);
+      if (!liveProject) s.tables.workflows = [];
+      if (!liveProject) s.tables.workflow_revisions = [];
+      if (!liveFolder) s.tables.workflow_folders = [];
+      return s;
+    },
+    readStores: async () => stores,
+    assertOriginal: async () => assert.equal(hash((await state.read()).record), hash(original.record)),
+    assertWriterExit: async (p) => assert.deepEqual(p, writerExit),
+    assertLock: async () => assert.ok(lock),
+    assertLockReleased: async () => assert.equal(lock, false),
+    releaseLock: async () => {
+      calls.push('lock');
+      lock = false;
+      maybeFail('lock');
+    },
+    restoreIdle: async () => {
+      calls.push('idle');
+    },
+    releaseGuards: async () => {
+      calls.push('guards');
+    },
+    verifyReady: async () => {
+      maybeFail('readiness');
+    },
+  };
+  return { ...f, original, plan, input, calls, snapshot };
+}
+
+for (const failure of [undefined, 'folder', 'readiness', 'application', 'lock'])
+  test(`failed bootstrap -> partial prepare -> supported recovery -> real next admission (${failure ?? 'ordinary'})`, async (t) => {
+    const f = await failedFixture(t, failure);
+    const originalHash = hash(f.original.record);
+    if (failure) await assert.rejects(executeRetainedReuse(f.input), /lost /);
+    const result = await executeRetainedReuse(f.input);
+    assert.equal(result.outcome, 'reusable');
+    assert.equal(result.qualificationPassed, false);
+    assert.equal(hash((await f.state.read()).record), originalHash);
+    assert.deepEqual(f.calls, ['project', 'folder', 'idle', 'guards', 'lock']);
+    const current = await f.state.application.read();
+    assert.equal(current.record.protocol, 2);
+    assert.equal(completedRetainedReceipt(current, f.original.record, f.state.operation).phase, 'quarantined');
+    assert.equal((await verifyRetainedStagingCleanup(f.state)).retainedApplication.phase, 'quarantined');
+    assert.equal(await f.state.application.reconcileAcquisition(), true);
+    assert.equal(hash((await f.state.read()).record), originalHash);
+    const next = f.make('rivet-q-124-1');
+    next.operation.recovery = { contract: 'actor-loss-recovery-v1' };
+    const inherited = await next.application.matchingPredecessor(current);
+    assert.equal(inherited.dataProvenanceOrigin.registryUid, 'original-bootstrap-registry');
+    const nextRecord = {
+      ...f.original.record,
+      operation: next.operation,
+      fixtureCreations: [{ kind: 'project', receipt: { id: 'next-project' } }],
+      fixtureFolder: undefined,
+      dataProvenanceOrigin: inherited.dataProvenanceOrigin,
+      dataProvenanceOriginProof: inherited.dataProvenanceOriginProof,
+      inheritedNamespaceReceiptIds: inherited.namespaceReceiptIds,
+      retainedDataHistory: inherited.retainedDataHistory,
+      retainedDataHistorySeal: inherited.retainedDataHistorySeal,
+    };
+    assertRetainedPreparationOrigin({ metadata: { uid: 'next-registry' } }, nextRecord);
+    const data = await f.input.readData();
+    data.operationId = next.operation.operationId;
+    data.tables.workflows = [{ hash: 'e'.repeat(64), workflow_id: 'next-project', objects: [] }];
+    assertStagingDataProvenance(data, nextRecord, data);
+    assert.equal(data.tables.workflow_recordings.length, 1);
+    assert.throws(() => assert.equal(current.record.protocol, 1), 'Old readers must fail closed');
+  });
+
+test('missing origin is reported before provider capacity changes or fixture writes', async (t) => {
+  const f = await failedFixture(t);
+  const record = {
+    ...f.original.record,
+    retainedApplication: { ...f.original.record.retainedApplication, bootstrap: false },
+  };
+  record.workers = [{ id: 'prepare', phase: 'prepare', closed: false }];
+  record.testPhases = {};
+  const calls = [];
+  const state = {
+    application: {},
+    operation: { recovery: {} },
+    read: async () => ({ record, object: f.original.object }),
+    admission: async () => {},
+    namespace: async () => {},
+    change: async (fn) => fn(record),
+  };
+  await assert.rejects(
+    executeProviderPhase({
+      phase: 'prepare',
+      state,
+      operation: { recovery: {}, previous: { images: {} } },
+      gate: { config: {}, verifySharedPrerequisites: async () => {} },
+      step: async (name, action) => {
+        calls.push(name);
+        return providerProgressStep(state, 'prepare', 'prepare', Date.now() + 60000)(name, action);
+      },
+    }),
+    /origin/,
+  );
+  assert.equal(calls.at(-1), 'provenance-origin');
+  assert.equal(record.workers[0].progress.step, 'provenance-origin');
+});
+
+test('unavailable namespace receipt history is not an empty history', () => {
+  assert.deepEqual(fixtureNamespaceReceiptIds({}), []);
+  for (const value of [null, {}, 'unknown', Array(10001).fill('id')])
+    assert.equal(fixtureNamespaceReceiptIds({ fixtureNamespaceReceiptIds: value }), null);
+});
+
+for (const fault of ['history', 'store', 'writer', 'snapshot', 'expired'])
+  test(`recovery rejects ${fault} before fixture or application writes`, async (t) => {
+    const f = await failedFixture(t);
+    if (fault === 'history') {
+      f.plan.retainedDataHistory.objects.push('foreign');
+      f.input.approval.planHash = hash(f.plan); // A hash alone must not confer ownership.
+    }
+    if (fault === 'store') f.input.readStores = async () => [{ name: 'replacement' }];
+    if (fault === 'writer')
+      f.input.assertWriterExit = async () => {
+        throw Error('Writer returned');
+      };
+    if (fault === 'snapshot') f.input.beforeSnapshot = { ...f.snapshot, namespaceUid: 'foreign' };
+    if (fault === 'expired') f.input.approval.expiresAt = new Date(Date.now() - 1).toISOString();
+    await assert.rejects(executeRetainedReuse(f.input));
+    assert.deepEqual(f.calls, []);
+    assert.equal(hash((await f.state.read()).record), hash(f.original.record));
+    assert.equal((await f.state.application.read()).record.phase, 'quarantined');
+  });
+
+test('completion cannot be reused after its journal, operation or evidence changes', async (t) => {
+  const f = await failedFixture(t);
+  await executeRetainedReuse(f.input);
+  const next = f.make('rivet-q-124-1');
+  const current = await next.application.read();
+  for (const alter of [
+    (c) => {
+      c.record.lastOperationId = 'rivet-q-999-1';
+    },
+    (c) => {
+      c.completion.metadata.uid = 'replacement';
+    },
+    (c) => {
+      const r = JSON.parse(c.completion.data.record);
+      r.phase = 'prepared';
+      c.completion.data.record = JSON.stringify(r);
+    },
+    (c) => {
+      const r = JSON.parse(c.completion.data.record);
+      r.reuseCompletion.originProof.origin.registryUid = 'foreign';
+      c.completion.data.record = JSON.stringify(r);
+    },
+  ]) {
+    const changed = structuredClone(current);
+    alter(changed);
+    const before = f.requests.length;
+    await assert.rejects(next.application.matchingPredecessor(changed));
+    assert.ok(f.requests.slice(before).every((r) => r.method === 'GET'));
+  }
+});

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import {
-  assertStagingHandoffComplete,
-  stagingRecoveryAdmission,
-  stagingWriterStopped,
-} from './staging-recovery-contract.mjs';
+import { stagingRecoveryAdmission, stagingWriterStopped } from './staging-recovery-contract.mjs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { namespaceAccessBindings, sharedStaging } from './shared-staging-access.mjs';
-import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
 import { checkedRetainedDataHistory } from './retained-data-history.mjs';
+import {
+  retainedStagingReuseEvidence,
+  retainedReuseCompletion,
+  assertRetainedPreparationOrigin,
+} from './retained-staging-reuse.mjs';
 import {
   assertStudioServerReleaseManifest,
   getStudioServerReleaseManifestDigest,
@@ -33,7 +33,8 @@ export function completedRetainedReceipt(current, record, operation) {
   assert.equal(typeof receipt.healthy, 'boolean');
   assert.equal(typeof receipt.dataCleaned, 'boolean');
   const healthy = receipt.healthy && receipt.dataCleaned;
-  assert.equal(current.record.phase, healthy ? 'idle' : 'quarantined');
+  const completion = retainedReuseCompletion(current, record);
+  assert.equal(current.record.phase, healthy || completion ? 'idle' : 'quarantined');
   let recovered = false;
   if (record.recovery) {
     const admission = stagingRecoveryAdmission(operation);
@@ -48,7 +49,7 @@ export function completedRetainedReceipt(current, record, operation) {
   assert.ok(manifests.includes(receipt.manifestDigest), 'Completed retained receipt manifest is not admitted');
   if (healthy)
     assert.equal(current.record.manifestDigest, receipt.manifestDigest, 'Completed application manifest changed');
-  return { ...receipt, namespaceUid: current.record.namespaceUid, phase: current.record.phase };
+  return { ...receipt, namespaceUid: current.record.namespaceUid, phase: healthy ? 'idle' : 'quarantined' };
 }
 
 const applicationIdentity = (manifest) => {
@@ -83,12 +84,20 @@ export class RetainedStagingApplication {
     if (!object) return null;
     assert.ok(object.metadata.uid && !object.metadata.deletionTimestamp);
     const record = JSON.parse(object.data.record);
-    assert.equal(record.protocol, 1);
+    assert.ok([1, 2].includes(record.protocol), 'Unsupported retained staging record protocol');
+    assert.equal(record.protocol === 2, !!record.reuseCompletion, 'Versioned reuse completion is missing or ambiguous');
     assert.equal(record.clusterUid, this.state.settings.clusterUid);
     assert.equal(record.projectNumber, this.state.settings.projectNumber);
     assert.equal(record.namespace, this.settings.namespace);
     assert.ok(record.nonce);
-    return { object, record };
+    if (record.reuseCompletion) assert.match(record.reuseCompletion.journalName, /^rivet-maintenance-[a-f0-9]{24}$/);
+    const completion = record.reuseCompletion
+      ? await this.state.api.json(
+          'GET',
+          `/api/v1/namespaces/${this.state.settings.controlNamespace}/configmaps/${record.reuseCompletion.journalName}`,
+        )
+      : undefined;
+    return { object, record, completion };
   }
   async change(transform, expected) {
     const { object, record } = await this.read();
@@ -105,6 +114,19 @@ export class RetainedStagingApplication {
     const result = await this.state.api.json('PUT', this.path, { ...object, data: { record: JSON.stringify(next) } });
     assert.equal(result.metadata.uid, object.metadata.uid);
     return next;
+  }
+  async verifyReuseContract() {
+    const current = await this.read();
+    if (!current) return { bootstrap: true };
+    assert.ok(
+      current.record.phase === 'idle' && !current.record.owner,
+      'Retained staging must complete recovery before preparation',
+    );
+    const previous = await this.state.api.json(
+      'GET',
+      `/api/v1/namespaces/${this.state.settings.controlNamespace}/configmaps/${current.record.lastOperationId}`,
+    );
+    return { bootstrap: false, ...retainedStagingReuseEvidence(previous, current, { requireProvenance: true }) };
   }
   async acquire(registryUid) {
     const state = this.state,
@@ -170,6 +192,8 @@ export class RetainedStagingApplication {
       record.retainedApplication = identity;
       if (predecessor.namespaceAccess) record.namespaceAccess = predecessor.namespaceAccess;
       if (predecessor.dataProvenanceOrigin) record.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
+      if (predecessor.dataProvenanceOriginProof)
+        record.dataProvenanceOriginProof = predecessor.dataProvenanceOriginProof;
       if (predecessor.namespaceReceiptIds) record.inheritedNamespaceReceiptIds = predecessor.namespaceReceiptIds;
       inheritRetainedHistory(record, predecessor);
     });
@@ -182,29 +206,8 @@ export class RetainedStagingApplication {
       `/api/v1/namespaces/${settings.controlNamespace}/configmaps/${current.record.lastOperationId}`,
     );
     const receipt = previous && JSON.parse(previous.data.record);
-    assert.ok(receipt?.closed && receipt.cleanupVerified, 'Previous retained cleanup acknowledgement is not confirmed');
-    assertStagingHandoffComplete(receipt);
     const message = 'Retained staging differs from installed production; explicit recovery/reseed is required';
-    assert.ok(previous.metadata.uid && !previous.metadata.deletionTimestamp, message);
-    assert.equal(receipt.operation?.operationId, current.record.lastOperationId, message);
-    assert.equal(receipt.retainedApplication?.uid, current.object.metadata.uid, message);
-    assert.equal(receipt.retainedApplication.nonce, current.record.nonce, message);
-    assert.equal(receipt.namespaceUid, current.record.namespaceUid, message);
-    assert.equal(receipt.creationNonce, current.record.nonce, message);
-    const result = { namespaceReceiptIds: fixtureNamespaceReceiptIds(receipt) };
-    const history = checkedRetainedDataHistory(receipt);
-    if (history) {
-      if (history.capturedByOperationId !== undefined)
-        assert.equal(
-          history.capturedByOperationId,
-          receipt.operation.operationId,
-          'Previous operation did not capture its retained history',
-        );
-      result.retainedDataHistory = history;
-      result.retainedDataHistorySeal = receipt.retainedDataHistorySeal;
-    }
-    if (receipt.dataProvenanceOrigin?.namespaceUid === current.record.namespaceUid)
-      result.dataProvenanceOrigin = receipt.dataProvenanceOrigin;
+    const result = retainedStagingReuseEvidence(previous, current, { requireProvenance: !!operation.recovery });
     if (sharedStaging(settings)) {
       // The namespace and its bindings outlive an attempt. Inherit only the
       // exact CREATE acknowledgements of the verified previous owner. namespace()
@@ -256,6 +259,7 @@ export class RetainedStagingApplication {
     if (record.retainedApplication) {
       const receipt = completedRetainedReceipt(current, record, this.state.operation);
       if (receipt) {
+        if (current.record.reuseCompletion) return true; // Preserve the sealed original failure after later maintenance.
         // A finish PUT can commit before its reply or per-attempt receipt is
         // saved. Observe that exact completion; never acquire or finish again.
         await this.state.change((value) => {
@@ -293,6 +297,8 @@ export class RetainedStagingApplication {
       };
       if (predecessor.namespaceAccess) value.namespaceAccess = predecessor.namespaceAccess;
       if (predecessor.dataProvenanceOrigin) value.dataProvenanceOrigin = predecessor.dataProvenanceOrigin;
+      if (predecessor.dataProvenanceOriginProof)
+        value.dataProvenanceOriginProof = predecessor.dataProvenanceOriginProof;
       if (predecessor.namespaceReceiptIds) value.inheritedNamespaceReceiptIds = predecessor.namespaceReceiptIds;
       inheritRetainedHistory(value, predecessor);
     });
@@ -308,10 +314,17 @@ export class RetainedStagingApplication {
   }
   async finish({ healthy, dataCleaned, manifestDigest }) {
     const current = await this.owned();
+    const { object, record: operationRecord } = await this.state.read();
+    if (healthy && dataCleaned && this.state.operation.recovery)
+      assertRetainedPreparationOrigin(object, operationRecord);
     const result = await this.change((record) => {
       record.phase = healthy && dataCleaned ? 'idle' : 'quarantined';
       record.lastOperationId = this.state.operation.operationId;
       record.lastReceipt = { healthy, dataCleaned, manifestDigest, operationId: this.state.operation.operationId };
+      record.protocol = 1;
+      delete record.reuseCompletion;
+      if (operationRecord.dataProvenanceOriginProof)
+        record.dataProvenanceOriginProof = structuredClone(operationRecord.dataProvenanceOriginProof);
       if (healthy && dataCleaned) record.manifestDigest = manifestDigest;
       delete record.owner;
     }, current.object);

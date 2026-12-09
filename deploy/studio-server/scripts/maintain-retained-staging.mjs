@@ -23,11 +23,13 @@ import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { operationToolingSource } from './lib/release-tooling.mjs';
 import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 import { executionSampleCommand } from './lib/execution-autoscaler-kubernetes.mjs';
+import { RETAINED_REUSE } from './lib/retained-staging-reuse.mjs';
 
 const help =
   'Staging-only maintenance: --mode inspect|execute|verify --run RUN/ATTEMPT --settings FILE --kubeconfig FILE --bucket BUCKET --baseline FILE --settled FILE --output NEW_FILE [--plan FILE --approval FILE --token-stdin]. Inspect is strictly read-only. Execute requires separate, exact scoped deletion approval. No rollout is started.';
 
 export async function maintenanceJournal(api, controlNamespace, plan, { create = false } = {}) {
+  assert.ok([RETAINED_RESET, RETAINED_REUSE].includes(plan.scope.kind ?? plan.kind));
   assert.match(plan.scope.release, /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
   const name =
     'rivet-maintenance-' +
@@ -44,7 +46,7 @@ export async function maintenanceJournal(api, controlNamespace, plan, { create =
       metadata: { name, namespace: controlNamespace },
       data: {
         record: JSON.stringify({
-          maintenanceKind: RETAINED_RESET,
+          maintenanceKind: plan.scope.kind ?? plan.kind,
           scope: plan.scope,
           planDigest: qualificationHash(plan),
           namespace: plan.scope.namespace,

@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseAllDocuments } from 'yaml';
 import { packageReusableStaging, assertStagingJanitorAccount } from './package-reusable-staging.mjs';
 import { privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
+import { RetainedStagingApplication } from './lib/retained-staging-application.mjs';
 import { assertActionsQualificationWindow } from './lib/runtime-qualification-execution.mjs';
 import { waitForStagingJanitor, observeStagingJanitor } from './lib/staging-janitor-health.mjs';
 import { stagingOwner, stagingSettingsShape } from './lib/reusable-staging-state.mjs';
@@ -270,6 +271,26 @@ async function prepareHostedReleaseWork(
     const system = read('namespace', 'kube-system', null);
     assert.equal(system?.metadata?.uid, s.clusterUid, 'Staging context points to another cluster');
     assert.ok(!system.metadata.deletionTimestamp, 'Staging cluster identity is terminating');
+    if (settings.retainedApplication) {
+      phase.name = 'retained-reuse-contract';
+      const deadline = monotonicNow() + 60000;
+      const application = new RetainedStagingApplication({
+        settings,
+        operation: { retainedApplication: settings.retainedApplication },
+        api: {
+          json: async (method, resource) => {
+            assert.equal(method, 'GET');
+            const match = resource.match(/^\/api\/v1\/namespaces\/([^/]+)\/configmaps\/([^/]+)$/);
+            assert.ok(match, 'Reuse admission only reads existing control records');
+            assert.equal(match[1], settings.controlNamespace);
+            const remaining = Math.min(15000, Math.floor(deadline - monotonicNow()));
+            assert.ok(remaining > 0, 'Retained reuse admission deadline expired');
+            return read('configmap', match[2], match[1], undefined, remaining);
+          },
+        },
+      });
+      await application.verifyReuseContract();
+    }
     await verifyStagingIsolation(settings, async (resource) => {
       const parts = resource.split('/');
       return read(`${parts.at(-2)}.admissionregistration.k8s.io`, parts.at(-1), null);

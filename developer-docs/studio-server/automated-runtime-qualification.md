@@ -1697,10 +1697,23 @@ explicit operator inspection rather than reinstalling the application. Require
 the exact closed, cleanup-verified operation, absent actor, unchanged application,
 namespace and Secret UIDs, the predecessor's Helm manifest and image digests,
 Ready workloads, authenticated public reads and an empty project tree. Record a
-private recovery intent, then compare-and-swap only the retained application's
-idle state and verified predecessor manifest. Preserve the failed attempt and its
-unhealthy cleanup receipt. Any fixture write, identity mismatch or unknown write
-requires its own investigation; it is not this empty-bootstrap recovery case.
+private recovery intent. A phase-only change to `idle` is insufficient: require
+the shared next-owner origin/history contract and a supported, separately bound
+recovery completion. Preserve the failed attempt and its unhealthy cleanup
+receipt. Any fixture write, identity mismatch or unknown write requires its own
+investigation; it is not this empty-bootstrap recovery case. A partial preparation
+with a missing historical origin uses the explicit
+[legacy import procedure](retained-staging-quarantine-recovery.md#partial-preparation-and-legacy-origin-import).
+
+New native bootstraps persist the origin and its store proof in the same registry
+acknowledgement, before fixture creation. Retained preparation validates origin,
+complete namespace history and unchanged PVC/PV identities before capacity or
+fixture writes. The later `provenance-baseline` observation stays separate from
+the cheap `provenance-origin` eligibility step. An unavailable or overflowed
+namespace history is not an empty history; existing size limits still apply.
+Hosted preparation uses the same reuse validator before regional capacity
+checks, taking the cloud lock or updating the cleanup worker. Recovery also
+checks that reading the legacy tree cannot trigger a statistics backfill.
 
 Retained staging is restricted to the focused suite, excludes sizing/developer
 overlap, and needs an explicit ongoing-resource allowance before activation.
