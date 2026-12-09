@@ -2227,6 +2227,29 @@ version. It checks npm before publishing each package and skips package versions
 that are already present in the registry, so re-running the same main-branch
 workflow does not turn an already-published package into a hard failure.
 
+### Prepared release versions (2026-12-10)
+
+The [package review](PACKAGES.md#version-update-2026-12-10--editor-interactions-and-decision-ai-fixes)
+compares each track with its own last actual bump through `36322b338`.
+App `2.42.0` adds Comment click-through and held-B Databus previews. Studio
+Server `1.49.0` adds collapsible Workflow events panels and carries compatible
+recording, PostgreSQL-session and editor handoff fixes. Core/Node/CLI/Evaluations
+use patch version `2.36.3` for the Decision AI fixes under npm lockstep.
+App Executor `2.25.2` follows the compatible bundled runtime changes; Docs stays
+at `2.34.0` because its package has not changed.
+
+Desktop Tauri/Cargo versions are synchronized to App, and the CLI Docker
+fallback is aligned with the public npm family. Run `yarn verify:desktop-version`,
+`yarn check:npm-publish-versions`, `yarn check:pnp:fresh`, and
+`yarn studio-server:verify:repo-structure` for version consistency. Release
+publication, live advisory audits and deployment qualification remain separate
+from this metadata update. Schema and Helm chart versions are unchanged.
+
+Local validation passed the immutable cached install, version guards, PnP
+freshness, manifest formatting and documentation links. The headless hosted
+dialogs smoke test passed, including General Settings. The dependency lockfile
+and tracked PnP loaders are unchanged.
+
 ### Prepared release versions (2026-12-04)
 
 The [package review](PACKAGES.md#version-update-2026-12-04--combine-events-and-debugger-fixes)

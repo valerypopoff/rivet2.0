@@ -376,7 +376,7 @@ test('Serialization hooks and disappearing question image fields cannot replace 
   assert.equal(calls, 0);
 });
 
-test('State preparation ignores removed node timeout values', async () => {
+test('Removed node timeout values stay inert during State preparation and optional diagnostics', async () => {
   const originalNow = Date.now;
   const originalFetch = globalThis.fetch;
   let now = 1000;
@@ -396,15 +396,19 @@ test('State preparation ignores removed node timeout values', async () => {
     });
   };
   const state: DataValue = { type: 'image', value: native() };
-  const node = ClassifierEvaluateNodeImpl.create();
   try {
-    Object.assign(node.data, { provider: 'openai', timeoutMs: 100 });
-    const result = await new ClassifierEvaluateNodeImpl(node).process(
-      { state, question1: { type: 'object[]', value: questions } },
-      context,
-    );
-    assert.equal(result.answers?.type, 'object');
-    assert.equal(calls, 1);
+    for (const outputRequestBody of [false, true]) {
+      const node = ClassifierEvaluateNodeImpl.create();
+      Object.assign(node.data, { provider: 'openai', timeoutMs: 100, outputRequestBody });
+      const before = calls;
+      const result = await new ClassifierEvaluateNodeImpl(node).process(
+        { state, question1: { type: 'object[]', value: questions } },
+        context,
+      );
+      assert.equal(result.answers?.type, 'object');
+      assert.equal(result.requestBody?.type, outputRequestBody ? 'object' : undefined);
+      assert.equal(calls, before + 1);
+    }
   } finally {
     Date.now = originalNow;
     globalThis.fetch = originalFetch;

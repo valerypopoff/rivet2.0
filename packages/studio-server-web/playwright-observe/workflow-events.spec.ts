@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Download } from '@playwright/test';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
+import type { CombineQuery } from '../../studio-server-shared/workflow-events-combine';
 import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { installProjectSettingsRoutes, createProjectSettingsRouteTrackers } from './helpers/projectSettingsObserve';
 import { ensureHaBrowserActionsVisible } from '../../../deploy/studio-server/scripts/lib/ha-browser-probe.mjs';
@@ -81,14 +82,17 @@ async function toggleColumns(page: Page, labels: string[]) {
   await select.press('Escape');
 }
 
-async function chooseEventOption(page: Page, label: string, option: string) {
-  await page
+function eventSelectControl(page: Page, label: string) {
+  return page
     .locator('.workflow-event-select')
     .filter({
       has: page.getByRole('combobox', { name: label, exact: true }),
     })
-    .locator('.workflow-event-select__control')
-    .click();
+    .locator('.workflow-event-select__control');
+}
+
+async function chooseEventOption(page: Page, label: string, option: string) {
+  await eventSelectControl(page, label).click();
   await page.locator('.workflow-event-select__menu').getByText(option, { exact: true }).click();
 }
 
@@ -841,6 +845,177 @@ async function setupMockCombine(page: Page) {
     r.fulfill({ headers: { etag: '"empty"' }, json: { queries: [] } }),
   );
 }
+
+test('Workflow events sections fold independently without clearing drafts or running queries', async ({ page }) => {
+  await setupMockCombine(page);
+  let queries = 0;
+  await page.route('**/api/workflow-events/query', (route) => {
+    queries++;
+    return route.fulfill({ json: result() });
+  });
+  await open(page);
+  const modal = page.getByTestId('workflow-events-modal');
+  await expect(modal.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+  const initialQueries = queries;
+  const eventName = modal.getByLabel('Event name', { exact: true });
+  const customPath = modal.getByLabel('Data field path', { exact: true });
+  await eventName.fill('retained_event');
+  await customPath.fill('customer.id');
+  const conditions = modal.getByRole('region', { name: 'Conditions', exact: true });
+  await conditions.getByRole('button', { name: '+ Rule', exact: true }).click();
+
+  for (const [name, content] of [
+    ['Filters', eventName],
+    ['Custom fields', customPath],
+    ['Conditions', conditions.getByRole('button', { name: '+ Rule', exact: true })],
+  ] as const) {
+    const toggle = modal.getByRole('button', { name, exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(content).toBeVisible();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(content).toBeHidden();
+    await expect(modal.getByRole('heading', { name, exact: true })).toBeVisible();
+  }
+  const filtersToggle = modal.getByRole('button', { name: 'Filters', exact: true });
+  const customToggle = modal.getByRole('button', { name: 'Custom fields', exact: true });
+  await filtersToggle.focus();
+  await page.keyboard.press('Tab');
+  await expect(customToggle).toBeFocused();
+  await filtersToggle.press('Enter');
+  await expect(filtersToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(filtersToggle).toBeFocused();
+  await expect(eventName).toHaveValue('retained_event');
+  await customToggle.press('Space');
+  await expect(customToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(customPath).toHaveValue('customer.id');
+  await modal.getByRole('button', { name: 'Conditions', exact: true }).click();
+  await expect(conditions.getByRole('combobox', { name: 'Field', exact: true })).toHaveCount(1);
+
+  await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
+  const base = modal.getByRole('region', { name: 'Source 1', exact: true });
+  await expect(base.getByRole('heading', { level: 3 })).toHaveText('Base source: Source 1');
+  await base.getByLabel('Event name', { exact: true }).fill('base_event');
+  await base.getByLabel('Data path', { exact: true }).fill('unfinished.path');
+  const additional = modal.getByRole('region', { name: 'Source 2', exact: true });
+  await additional.getByLabel('Source name').fill(' ');
+  await expect(additional.getByRole('heading', { level: 3 })).toHaveText('Additional source: Source 2');
+  await additional.getByLabel('Source name').fill('Payments');
+  await expect(additional.getByRole('heading', { level: 3 })).toHaveText('Additional source: Payments');
+
+  const matchControl = eventSelectControl(page, 'Match on');
+  await matchControl.click();
+  const menu = page.locator('.workflow-event-select__menu');
+  await expect(menu).toBeVisible();
+  for (const [region, content] of [
+    ['Match on', matchControl],
+    ['Source 1', base.getByLabel('Event name', { exact: true })],
+    ['Source 2', additional.getByLabel('Source name')],
+    ['Columns', modal.getByRole('button', { name: 'Add column', exact: true })],
+    [
+      'Result conditions',
+      modal.getByRole('region', { name: 'Result conditions' }).getByRole('button', { name: '+ Rule', exact: true }),
+    ],
+  ] as const) {
+    const toggle = modal
+      .getByRole('region', { name: region, exact: true })
+      .getByRole('heading', { level: 3 })
+      .getByRole('button');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(content).toBeHidden();
+    await expect(menu).toBeHidden();
+    await toggle.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(content).toBeVisible();
+  }
+  await expect(base.getByLabel('Event name', { exact: true })).toHaveValue('base_event');
+  await expect(base.getByLabel('Data path', { exact: true })).toHaveValue('unfinished.path');
+
+  await modal.getByRole('button', { name: 'Add source', exact: true }).click();
+  const third = modal.getByRole('region', { name: 'Source 3', exact: true });
+  const sourceName = 'Shipments ' + 'W'.repeat(90);
+  await third.getByLabel('Source name').fill(sourceName);
+  await third.getByLabel('Data path', { exact: true }).fill('delivery.id');
+  await third.getByRole('heading', { level: 3 }).getByRole('button').click();
+  await additional.getByRole('button', { name: 'Remove source', exact: true }).click();
+  const moved = modal.getByRole('region', { name: 'Source 2', exact: true });
+  const movedToggle = moved.getByRole('heading', { level: 3 }).getByRole('button');
+  await expect(movedToggle).toHaveText('Additional source: ' + sourceName);
+  await expect(movedToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(moved.getByLabel('Data path', { exact: true })).toBeHidden();
+  expect(await moved.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await movedToggle.press('Enter');
+  await expect(moved.getByLabel('Data path', { exact: true })).toHaveValue('delivery.id');
+  expect(queries).toBe(initialQueries);
+});
+
+test('removing a field used by folded result conditions blocks Combine until the field is restored', async ({
+  page,
+}) => {
+  await setupMockCombine(page);
+  const queries: CombineQuery[] = [];
+  await page.route('**/api/workflow-events/query', (route) => {
+    const query = route.request().postDataJSON();
+    if (query.mode !== 'combine') return route.fulfill({ json: result() });
+    queries.push(query);
+    return route.fulfill({
+      json: { mode: 'combine', queriedAt: new Date().toISOString(), invalidKeys: [0, 0], rows: [] },
+    });
+  });
+  await open(page);
+  const modal = page.getByTestId('workflow-events-modal');
+  await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
+  for (const name of ['Source 1', 'Source 2'])
+    await modal.getByRole('region', { name, exact: true }).getByLabel('Event name', { exact: true }).fill('parts');
+  const base = modal.getByRole('region', { name: 'Source 1', exact: true });
+  await base.getByLabel('Data path', { exact: true }).fill('amount');
+  await chooseEventOption(page, 'Data type for Source 1', 'number');
+  await base.getByRole('button', { name: 'Add field', exact: true }).click();
+  const conditions = modal.getByRole('region', { name: 'Result conditions', exact: true });
+  await conditions.getByRole('button', { name: '+ Rule', exact: true }).click();
+  await chooseEventOption(page, 'Field', 'Source 1 · amount');
+  await chooseEventOption(page, 'Operator', 'greater than');
+  await conditions.getByTitle('Value', { exact: true }).fill('100');
+  const run = modal.getByRole('button', { name: 'Run query', exact: true });
+  await run.click();
+  await expect.poll(() => queries.length).toBe(1);
+  await expect(run).toBeEnabled();
+
+  await conditions.getByRole('heading', { level: 3 }).getByRole('button').click();
+  await base.getByRole('button', { name: 'Remove amount', exact: true }).click();
+  await run.click();
+  await expect(modal.getByRole('alert')).toContainText('Choose a current source and field');
+  expect(queries).toHaveLength(1);
+  await base.getByLabel('Data path', { exact: true }).fill('amount');
+  await base.getByRole('button', { name: 'Add field', exact: true }).click();
+  await run.click();
+  await expect.poll(() => queries.length).toBe(2);
+  expect(queries[1]!.filter).toEqual(queries[0]!.filter);
+});
+
+test('switching event views with an open selector leaves Escape usable after reopening', async ({ page }) => {
+  await setupMockCombine(page);
+  await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: result() }));
+  await open(page);
+  const modal = page.getByTestId('workflow-events-modal');
+  const menu = page.locator('.workflow-event-select__menu');
+  await modal.getByRole('combobox', { name: 'Columns', exact: true }).click();
+  await expect(menu).toBeVisible();
+  await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
+  await expect(menu).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+  await expect(modal.getByRole('region', { name: 'Source 1', exact: true })).toBeVisible();
+  await eventSelectControl(page, 'Match on').click();
+  await expect(menu).toBeVisible();
+  await modal.getByRole('button', { name: 'Events', exact: true }).click();
+  await expect(menu).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+});
 
 test('a closed Combine export cannot download or repopulate rows after reopening', async ({ page }) => {
   await setupMockCombine(page);

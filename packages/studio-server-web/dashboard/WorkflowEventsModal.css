@@ -79,13 +79,44 @@
   background: #252629;
 }
 .workflow-events-panel > h3 {
-  margin: 0 0 12px;
+  margin: 0;
   font-size: 14px;
 }
-.workflow-events-panel > .workflow-events-controls {
+.workflow-events-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.workflow-events-section-toggle:focus-visible {
+  outline: 2px solid #5aa9ff;
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+.workflow-events-section-toggle svg {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+}
+.workflow-events-section-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.workflow-events-panel-content {
+  margin-top: 12px;
+}
+.workflow-events-panel-content > .workflow-events-controls {
   margin: 0;
 }
-.workflow-events-panel > .workflow-events-controls + .workflow-events-controls {
+.workflow-events-panel-content > .workflow-events-controls + .workflow-events-controls {
   margin-top: 12px;
 }
 .workflow-events-filters,
@@ -241,7 +272,7 @@
 .workflow-events .queryBuilder {
   margin: 0;
 }
-.workflow-events .workflow-events-conditions > .queryBuilder > .ruleGroup {
+.workflow-events .workflow-events-conditions > .workflow-events-panel-content > .queryBuilder > .ruleGroup {
   padding: 0;
   border: 0;
   background: transparent;

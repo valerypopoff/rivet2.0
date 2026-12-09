@@ -7,6 +7,16 @@ Branch targeting, signing and protected deployment safeguards remain unchanged.
 
 ## December 7 editor scheduling correction
 
+The later Comment interaction test was measured locally on the combined server
+and CI source tree `3e6ef8a5fed39523ea88d506cacaafb2ab64ae2c`. Three serial
+headless runs used Playwright 1.62.1 and the pinned Linux Chromium 151.0.7922.34
+against the fresh production build. All passed without retries: 5,594, 5,222 and
+5,724 ms of case work. Its timing-table row records the slowest observation,
+5.724 seconds, with per-row local provenance and the report hash. The existing
+20-second scheduling weight remains conservative. Build and preview startup
+time are excluded, matching the table's case-work metric. This is a local
+measurement, not a fabricated observation in the December 7 hosted runs.
+
 Main Build Images `47797310798/1`, source `d0c2e9bab`, stopped editor shard 4/6
 at the unchanged 12-minute test deadline after 98 of 103 tests passed. The
 same source completed all 103 on develop `47794066256/1` in 9m45s. The failed

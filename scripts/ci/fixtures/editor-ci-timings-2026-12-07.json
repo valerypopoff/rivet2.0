@@ -12,7 +12,7 @@
       "complete": false
     }
   ],
-  "method": "Sum the slowest passing observation for each case across the same-source runs. Complete develop supplies cases not reached before main shard 4 was cancelled. Durations are case work, not elapsed time.",
+  "method": "Sum the slowest passing observation for each case across the same-source runs. Complete develop supplies cases not reached before main shard 4 was cancelled. Durations are case work, not elapsed time. Rows with local measurement metadata use that row's recorded source and observations instead of the historical hosted runs above.",
   "specs": [
     {
       "file": "bundle-comparison.spec.ts",
@@ -33,6 +33,20 @@
       "file": "bundle-project-connections.spec.ts",
       "caseCount": 4,
       "caseWorkSeconds": 35.208
+    },
+    {
+      "file": "comment-node-interaction.spec.ts",
+      "caseCount": 1,
+      "caseWorkSeconds": 5.724,
+      "measurement": {
+        "kind": "local",
+        "sourceTree": "3e6ef8a5fed39523ea88d506cacaafb2ab64ae2c",
+        "repetitions": 3,
+        "durationsMs": [5594, 5222, 5724],
+        "playwright": "1.62.1",
+        "chromium": "151.0.7922.34",
+        "reportSha256": "d395157dd8f7f33851b0e24195a23405252dcc6258a34948496acef162c7e698"
+      }
     },
     {
       "file": "cross-project-subgraph-loading.spec.ts",

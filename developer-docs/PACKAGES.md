@@ -2,6 +2,27 @@
 
 > Detailed package-by-package reference for the current monorepo.
 
+## Version update 2026-12-10 — editor interactions and Decision AI fixes
+
+Review covers changes through `36322b338`. App, the public npm family, and all
+five Studio Server packages last changed version in `c274a569f`. App Executor
+and Docs last changed version in `992e8987b`. Each track is compared with its
+own actual version change, including compatible bundled runtime updates.
+
+| Packages | Version | Reason |
+| --- | --- | --- |
+| Editor app | `2.41.2` → `2.42.0` | Adds physical-key B Databus connection previews and Comment body click-through. Includes input-lock/key-release safeguards and recovery of idle editor executor handoffs. |
+| Core, Node, CLI, Evaluations | `2.36.2` → `2.36.3` | Core fixes Decision AI State preparation for undefined values while preserving validation, resource budgets and evidence safety. Node has retained-executor fixture changes, with no package-local runtime changes. All four follow public npm lockstep and carry the compatible Core fix. CLI and Evaluations have no package-local changes. |
+| All five Studio Server packages | `1.48.1` → `1.49.0` | Web adds independently collapsible Workflow events panels and includes the shared editor improvements. API fixes borrowed PostgreSQL recording-operator settlement, lost-lock session fencing and restore/cleanup boundaries. Other web changes cover retained browser diagnostics and reliable executor envelope decoding. Bootstrap, executor and shared have no package-local changes and follow Server product lockstep. |
+| App Executor | `2.25.1` → `2.25.2` | Rebuilds with bundled Core/Node updates, including Decision AI State fixes and the intervening DOMPurify security update. No package-local source changes since its own last bump. |
+| Docs | unchanged at `2.34.0` | No changes under `packages/docs` since its last bump; developer-documentation changes do not require a Docs package release. |
+
+Tauri/Cargo metadata follows App `2.42.0`; the CLI Docker fallback follows the
+public npm version `2.36.3`. Existing `workspace:^` dependency ranges remain
+valid. No schema, migration, Helm chart, dependency or lockfile change is
+required. These are prepared package versions; publication and deployment
+retain their separate validation and authorization requirements.
+
 ## Version update 2026-12-04 — Combine events and debugger fixes
 
 Review covers changes through `ff02261c1`. Most tracks last changed version

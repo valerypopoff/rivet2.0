@@ -13,6 +13,24 @@ not authorize a new run, reset or deployment.
 
 ### Latest checkpoint: December 9 staging recovery
 
+December 10 server delivery: integrate the user's local server/editor commits
+through `bb0f596b5` with delivered CI repairs at `fed89c495`, preserving both
+histories. The merge has no conflicts. Check the merged versions, classifier
+regressions and browser-test registration before develop delivery; require both
+develop workflows before advancing to main. These application changes select
+both main Build and Build Images. Require their complete successful results
+before staging admission; no recovery or deployment is implied by the merge.
+
+The merged timing guard found that the newly registered Comment spec was absent
+from its independent case-work table. A focused three-repeat browser run passed
+on the combined source, measured a maximum of 5.724 seconds, and confirmed owned
+browser removal. Its table entry retains local source/report provenance while
+preserving the 20-second scheduling estimate. Rerun the timing and repository
+checks before committing and synchronizing both develop references.
+The fresh combined production build, all three Comment observations, all 20
+timing/registration checks, repository policy and formatting passed. The prior
+277 classifier regressions also passed on these unchanged classifier files.
+
 December 10 local-delivery follow-up: the successful immutable pre-push check
 for `7c6c5e977` was followed by a failed ad hoc audit launcher after the shared
 checkout switched to older `develop` at `d16f98659`. The tested snapshot remains

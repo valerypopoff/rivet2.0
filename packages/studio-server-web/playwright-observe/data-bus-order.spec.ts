@@ -1,6 +1,117 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import type { WorkflowProjectItem } from '../dashboard/types';
+import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
+
+test('holding physical B reveals every Databus channel and clears on release or lost focus', async ({ page }) => {
+  await seedHostedEditorProject(page, {
+    graphId: 'bus-preview-graph',
+    projectId: 'bus-preview-project',
+    projectPath: '/workflows/Bus Preview.rivet-project',
+    title: 'Bus Preview',
+    loaded: true,
+    graph: {
+      nodes: [
+        ...[1, 2].map((i) => ({
+          id: `provider-${i}`,
+          type: 'number',
+          title: `Provider ${i}`,
+          data: { value: i },
+          visualData: { x: 100 + i * 250, y: 200, width: 200 },
+        })),
+        { id: 'bus-preview', type: 'dataBus', title: 'Bus', data: {}, visualData: { x: 0, y: 0 } },
+      ],
+      connections: [1, 2].map((i) => ({
+        outputNodeId: `provider-${i}`,
+        outputId: 'value',
+        inputNodeId: 'bus-preview',
+        inputId: `input${i}`,
+      })),
+    },
+  });
+  await mockHostedEditorBootstrap(page);
+  await page.goto('/');
+  await authenticateIfNeeded(page);
+  await waitForDashboardReady(page);
+  const editor = page.frameLocator('iframe.dashboard-editor-frame');
+  await expect(editor.locator('.data-bus-channel')).toHaveCount(2);
+  const highlighted = editor.locator('.data-bus-channel.highlighted');
+  const overlay = editor.locator('.data-bus-hover-wire-overlay');
+  await editor.locator('.node-canvas').click({ position: { x: 700, y: 100 } });
+  await page.keyboard.down('b');
+  await expect(overlay).toBeVisible();
+  await expect(highlighted).toHaveCount(2);
+  await expect(overlay.locator('.wire')).toHaveCount(2);
+  await page.keyboard.up('b');
+  await expect(overlay).toHaveCount(0);
+  // A child control can consume keyup; releasing B must still end the preview.
+  await editor.locator('body').evaluate((body) => {
+    body.addEventListener('keyup', (event) => event.stopPropagation(), { once: true });
+  });
+  await page.keyboard.down('b');
+  await expect(overlay).toBeVisible();
+  await page.keyboard.up('b');
+  await expect(overlay).toHaveCount(0);
+  await editor.locator('body').evaluate((body) => body.setAttribute('inert', ''));
+  await editor.locator('body').dispatchEvent('keydown', { key: 'и', code: 'KeyB' });
+  await expect(overlay).toHaveCount(0);
+  await editor.locator('body').evaluate((body) => body.removeAttribute('inert'));
+  await page.keyboard.down('b');
+  await expect(overlay).toBeVisible();
+  await editor.locator('body').evaluate((body) => {
+    const host = document.createElement('div');
+    host.id = 'shadow-input-fixture';
+    const input = document.createElement('input');
+    host.attachShadow({ mode: 'open' }).append(input);
+    body.append(host);
+    input.focus();
+  });
+  await expect(overlay).toHaveCount(0);
+  await page.keyboard.up('b');
+  await page.keyboard.press('b');
+  await expect(overlay).toHaveCount(0);
+  await editor.locator('#shadow-input-fixture').evaluate((host) => host.remove());
+  await editor.locator('.data-bus-channel-label').first().hover();
+  await expect(highlighted).toHaveCount(1);
+  await page.keyboard.down('b');
+  await expect(highlighted).toHaveCount(2);
+  await page.keyboard.up('b');
+  await expect(highlighted).toHaveCount(1);
+  await editor.locator('.node-canvas').hover({ position: { x: 700, y: 100 } });
+  await expect(overlay).toHaveCount(0);
+  for (const key of ['и', 'B']) {
+    await editor
+      .locator('body')
+      .evaluate(
+        (body, key) => body.dispatchEvent(new KeyboardEvent('keydown', { key, code: 'KeyB', bubbles: true })),
+        key,
+      );
+    await expect(overlay).toBeVisible();
+    await editor
+      .locator('body')
+      .evaluate((body) => body.dispatchEvent(new KeyboardEvent('keyup', { key: 'и', code: 'KeyB', bubbles: true })));
+    await expect(overlay).toHaveCount(0);
+  }
+  await page.keyboard.down('b');
+  await expect(overlay).toBeVisible();
+  await editor.locator('body').evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(overlay).toHaveCount(0);
+  await page.keyboard.up('b');
+  await editor
+    .locator('body')
+    .evaluate((body) => body.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyN', bubbles: true })));
+  await expect(overlay).toHaveCount(0);
+  await page.keyboard.down('b');
+  await expect(overlay).toBeVisible();
+  await page.keyboard.press(`${modifier}+f`);
+  const search = editor.locator('.search input[placeholder="Search..."]');
+  await expect(search).toBeFocused();
+  await expect(overlay).toHaveCount(0);
+  await page.keyboard.up('b');
+  await search.press('b');
+  await expect(search).toHaveValue('b');
+  await expect(overlay).toHaveCount(0);
+});
 
 const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
 

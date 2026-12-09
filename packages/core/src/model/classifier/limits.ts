@@ -114,7 +114,7 @@ export class ClassifierValueBudget {
 
   inspect(
     value: unknown,
-    json?: { label: string; allowUndefinedProperties?: boolean; copy?: boolean },
+    json?: { label: string; allowUndefinedProperties?: boolean; copy?: boolean; normalizeUndefined?: boolean },
   ): { value: unknown; bytes: number } {
     const startBytes = this.bytes;
     const path = new Set<object>();
@@ -149,7 +149,8 @@ export class ClassifierValueBudget {
       if (path.has(item)) throw new Error('Decision AI input contains a circular reference.');
       path.add(item);
       this.add(2);
-      const copy = json?.copy ? (Array.isArray(item) ? [] : {}) : undefined;
+      // Normalization always detaches the input, including when only validation was requested.
+      const copy = json?.copy || json?.normalizeUndefined ? (Array.isArray(item) ? [] : {}) : undefined;
       if (Array.isArray(item)) {
         if (item.length > CLASSIFIER_LIMITS.values)
           throw new ClassifierResourceLimitError('Decision AI input has too many expanded values.');
@@ -161,7 +162,10 @@ export class ClassifierValueBudget {
             visit(undefined, depth + 1);
             continue;
           }
-          const entry = visit(descriptor.value, depth + 1);
+          const entry = visit(
+            descriptor.value === undefined && json?.normalizeUndefined ? null : descriptor.value,
+            depth + 1,
+          );
           if (copy) (copy as unknown[]).push(entry);
         }
       } else {
@@ -181,9 +185,11 @@ export class ClassifierValueBudget {
           }
           let entry: unknown;
           if (descriptor.value === undefined && json) {
-            if (!(depth === 0 && json.allowUndefinedProperties)) throw invalid();
+            if (!(json.normalizeUndefined || (depth === 0 && json.allowUndefinedProperties)))
+              throw new Error(`${json.label} is not JSON-compatible: undefined object properties are not supported.`);
             this.value(depth + 1);
             this.add(5);
+            if (json.normalizeUndefined) continue;
             // Typed template values distinguish a missing value from an absent property.
             // JSON.stringify will still omit optional undefined fields on the wire.
           } else {

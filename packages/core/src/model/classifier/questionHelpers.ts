@@ -13,7 +13,6 @@ import type { ClassifierEntry, ClassifierEntryEditorType, ClassifierQuestionDefi
 import { assertClassifierEntry, classifierDataProperty } from './json.js';
 import type { ClassifierQuestionPreparation } from './preparation.js';
 import { checkClassifierJsonWork } from './limits.js';
-import { normalizeClassifierState } from './state.js';
 export { assertClassifierEntry, assertClassifierInstructions } from './json.js';
 
 export type ClassifierQuestionBaseData = {
@@ -45,7 +44,7 @@ export function getQuestionInstructionsInput(
 ): Pick<ClassifierQuestionDefinition, 'instructions' | 'instructionsMessages'> {
   const input = classifierDataProperty(inputs, 'instructions', 'Instructions') as DataValue | undefined;
   if (!input) throw new Error('Instructions input is required.');
-  const normalized = normalizeClassifierState(input, preparation.check);
+  const normalized = preparation.normalizeInstructions(input);
   if (
     normalized.stateMessages &&
     (input.type !== 'string[]' ||

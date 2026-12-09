@@ -119,6 +119,7 @@ import {
   parseFiniteStyleNumber,
 } from './nodeCanvas/nodeCanvasResizeModel.js';
 import { DataBusRail } from './nodeCanvas/DataBusRail.js';
+import { useDataBusConnectionPreview } from '../hooks/useDataBusConnectionPreview.js';
 import { getNodeCanvasShortcutPolicy } from './nodeCanvas/nodeCanvasShortcutPolicy.js';
 import {
   createDataBusTopology,
@@ -203,7 +204,7 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
   const [subGraphPortRearrangeTarget, setSubGraphPortRearrangeTarget] = useAtom(subGraphPortRearrangeTargetState);
   const [variadicPortRearrangeTarget, setVariadicPortRearrangeTarget] = useAtom(variadicPortRearrangeTargetState);
   const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
-  const [hoveredDataBusChannelKeys, setHoveredDataBusChannelKeys] = useState<readonly string[]>([]);
+  const [pointerHoveredDataBusChannelKeys, setPointerHoveredDataBusChannelKeys] = useState<readonly string[]>([]);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0, canvasStartX: 0, canvasStartY: 0 });
   const [contextMenuDisabled, setContextMenuDisabled] = useState(true);
   const canvasRootRef = useRef<HTMLDivElement>(null);
@@ -352,14 +353,19 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
           }),
     [canvasEffectiveNodesById, disableConnections, previewConnections],
   );
+  const previewAllDataBusConnections = useDataBusConnectionPreview(shortcutPolicy.canvasCommandsEnabled);
+  const hoveredDataBusChannelKeys = useMemo(
+    () => (previewAllDataBusConnections ? [...dataBusTopology.activeChannelKeys] : pointerHoveredDataBusChannelKeys),
+    [dataBusTopology.activeChannelKeys, pointerHoveredDataBusChannelKeys, previewAllDataBusConnections],
+  );
   useEffect(() => {
-    setHoveredDataBusChannelKeys((currentKeys) => {
+    setPointerHoveredDataBusChannelKeys((currentKeys) => {
       const nextKeys = currentKeys.filter((key) => dataBusTopology.activeChannelKeys.has(key));
       return nextKeys.length === currentKeys.length ? currentKeys : nextKeys;
     });
   }, [dataBusTopology.activeChannelKeys]);
   useEffect(() => {
-    setHoveredDataBusChannelKeys([]);
+    setPointerHoveredDataBusChannelKeys([]);
   }, [selectedGraphMetadata?.id]);
 
   useEffect(() => {
@@ -1063,7 +1069,7 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
       onResizeFinish,
       onWireEndDrag: disableConnections ? undefined : onWireEndDrag,
       onWireStartDrag: disableConnections ? undefined : onWireStartDrag,
-      onDataBusChannelHoverChange: setHoveredDataBusChannelKeys,
+      onDataBusChannelHoverChange: setPointerHoveredDataBusChannelKeys,
       onDataBusChannelsReorder: disableGraphCommands || graphReadOnly ? undefined : reorderDataBusChannels,
     }),
     [

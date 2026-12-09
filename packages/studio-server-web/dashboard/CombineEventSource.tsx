@@ -3,6 +3,7 @@ import Button from '@atlaskit/button';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import type { CombineSelector } from '../../studio-server-shared/workflow-events-combine';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
+import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { EventConditions } from './EventConditions';
 import { parseEventDataPath } from './workflowEventsQuery';
 import { sourceFields, type CombineDraft } from './workflowEventsCombineDraft';
@@ -64,8 +65,11 @@ export function CombineEventSource({
   const fields = sourceFields(s),
     opts = fields.map((f) => ({ value: f.name, label: f.label }));
   return (
-    <section className="workflow-events-panel workflow-events-conditions" aria-label={'Source ' + (index + 1)}>
-      <h3>{index ? 'Additional source' : 'Base source'}</h3>
+    <WorkflowEventsSection
+      title={`${index ? 'Additional source' : 'Base source'}: ${s.label.trim() || `Source ${index + 1}`}`}
+      label={'Source ' + (index + 1)}
+      className="workflow-events-conditions"
+    >
       <div className="workflow-events-controls">
         <label>
           Source name
@@ -235,6 +239,6 @@ export function CombineEventSource({
         query={s.conditions}
         onChange={(conditions) => set({ conditions })}
       />
-    </section>
+    </WorkflowEventsSection>
   );
 }

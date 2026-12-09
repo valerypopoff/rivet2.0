@@ -12,15 +12,11 @@ function isShortcutControl(element: EventTarget | null, owner: Document, blockTe
   );
 }
 
-/** Dialogs and host locks always own input; callers may opt into text-entry shortcuts. */
-export function isEditorShortcutEventBlocked(
-  event: KeyboardEvent | ClipboardEvent,
-  owner: Document,
-  blockTextEntry = true,
-): boolean {
+/** Shared admission for keyboard, clipboard and focus events; dialogs and host locks always own input. */
+export function isEditorShortcutEventBlocked(event: Event, owner: Document, blockTextEntry = true): boolean {
   return (
     event.defaultPrevented ||
-    ('isComposing' in event && event.isComposing) ||
+    ('isComposing' in event && event.isComposing === true) ||
     isEditorInputLocked(owner) ||
     isShortcutControl(owner.activeElement, owner, blockTextEntry) ||
     event.composedPath().some((target) => isShortcutControl(target, owner, blockTextEntry))

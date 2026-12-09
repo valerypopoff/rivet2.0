@@ -19,9 +19,28 @@ import {
   classifierProfileResponseTimeout,
   type ClassifierProfileValue,
 } from './profile.js';
-import type { ClassifierState } from './state.js';
+import { prepareClassifierState, type ClassifierState } from './state.js';
 import type { ClassifierQuestionDefinition } from './types.js';
 import { getProfileDisplayName } from '../AgentResponseTracePresentation.js';
+import { ClassifierValueBudget, classifierPreparationCheck } from './limits.js';
+import { classifierArrayValues } from './json.js';
+import { prepareClassifierQuestion } from './questions.js';
+
+/** A candidate owns its arguments; it cannot mutate evidence retained for fallback. */
+function snapshotProfileEvidence(
+  state: ClassifierState,
+  questions: readonly ClassifierQuestionDefinition[],
+  budget: ClassifierValueBudget,
+): ClassifierState & { questions: ClassifierQuestionDefinition[] } {
+  const prepared = prepareClassifierState(state, budget);
+  const copiedQuestions: ClassifierQuestionDefinition[] = [];
+  for (const question of classifierArrayValues(questions, 'Questions'))
+    copiedQuestions.push(prepareClassifierQuestion(question, budget));
+  return {
+    ...(prepared.kind === 'json' ? { state: prepared.value } : { state: '', stateMessages: prepared.messages }),
+    questions: copiedQuestions,
+  };
+}
 
 export function classifierProfileSummary(
   profiles: readonly ClassifierProfileValue[],
@@ -236,14 +255,19 @@ export async function runClassifierProfiles(input: {
         ? Math.min(classifierProfileResponseTimeout(profile.configuration), remainingMs)
         : remainingMs;
       if (timeoutMs <= 0) throw new ClassifierProviderError('Decision AI overall deadline expired.', 'timeout');
+      const candidateDeadline = Math.min(deadline, Date.now() + timeoutMs);
+      const evidence = snapshotProfileEvidence(
+        input.state,
+        input.questions,
+        new ClassifierValueBudget(classifierPreparationCheck(context.signal, candidateDeadline)),
+      );
       const result = await provider.evaluate({
-        ...input.state,
-        questions: input.questions,
+        ...evidence,
         apiKey: profile.credential.value,
         tokenPricing: profile.configuration.tokenPricing,
         model,
         ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
-        deadline: input.deadline,
+        deadline: Number.isFinite(candidateDeadline) ? candidateDeadline : undefined,
         signal: context.signal,
         retryOnNon200: input.retryOnNon200,
         retryOnNon200RepeatTimes: input.retryOnNon200RepeatTimes,

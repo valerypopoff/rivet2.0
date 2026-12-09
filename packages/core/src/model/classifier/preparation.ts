@@ -1,5 +1,7 @@
 import type { InterpolationGuard } from '../../utils/interpolation.js';
 import type { InternalProcessContext } from '../ProcessContext.js';
+import type { DataValue } from '../DataValue.js';
+import { normalizeClassifierState, type ClassifierState } from './state.js';
 import {
   ClassifierValueBudget,
   classifierPreparationCheck,
@@ -31,6 +33,11 @@ export class ClassifierQuestionPreparation implements InterpolationGuard {
   }
 
   prepareValue = (value: unknown): unknown => this.inspect(value, true);
+
+  /** Charge raw message/image preparation before its projection can discard fields. */
+  normalizeInstructions(input: DataValue): ClassifierState {
+    return normalizeClassifierState(input, this.budget, 'strict');
+  }
 
   private inspect(value: unknown, copy: boolean): unknown {
     if (value === undefined) {
