@@ -6,12 +6,78 @@ diagnostics `47695090328` and `47698256145` failed, and recovery diagnostic
 `47701810436` passed, then rechecked against the setup,
 input-admission, failure-reporting, data-provenance and production-continuation
 code. This remains the governing six-phase plan. Completed repairs and their
-evidence remain valid for their exact inputs. The current work is the bounded
-controller-availability and independent-recovery refactor in R6.6, within the
-existing delivery/staging phases. This document does not authorize a new run,
-reset or deployment.
+evidence remain valid for their exact inputs. R6.6 retains the bounded
+controller-availability and independent-recovery implementation history; the
+latest checkpoint below governs the remaining staging work. This document does
+not authorize a new run, reset or deployment.
 
-**Current checkpoint — December 9:** the user authorized implementation of the
+### Latest checkpoint: December 9 staging recovery
+
+Source `1c438061daf1c87156b201439b4e9738dd56bae8` passed both develop gates
+and main Build/Build Images; authoritative main build `48372969628` passed in
+21m55s. No staging qualification or production deployment has started for it.
+This checkpoint supersedes older delivery statuses retained below.
+
+Staging remains quarantined after operation `rivet-q-48271827506-1`. Its first
+in-place recovery inspection stopped because the original node was absent and
+the invocation omitted an existing exit receipt. Read-only Google Cloud checks
+confirmed that VM `5414293371897552833` in `europe-central2-c` completed deletion
+at `2026-12-09T10:46:29.273446Z`; the current exact-name inventory is empty. The
+original operation's saved `WRITER-EXIT.private.json` contains the already
+supported `absent-on-ready-node` observation, bound to the exact writer and node
+UIDs, from before node retirement. A provider-specific takeover contract is
+unnecessary for this installation.
+
+The bounded repair accepts that saved receipt envelope at the maintained CLI
+boundary and points missing-node diagnostics at prior evidence. The proof
+contract, fresh original-Pod absence check, recording preservation, recovery
+approval window and qualification gates remain required. The new deterministic
+controls cover bare/wrapped receipts after node loss, a live or changed writer,
+changed node, invalid authority and malformed envelopes. Two controls failed
+before the reader repair. After repair, six recovery/lifecycle suites passed
+253 cases with two existing Linux/optional skips; repository policy, test style
+and structure checks passed. The first wider batch selected a stale host Helm
+path; the unchanged tests passed with the existing pinned native tools.
+
+At `2026-12-09T19:26:27.721Z`, the repaired reader accepted the real saved
+receipt in a read-only check of the exact live staging cluster, original registry,
+writer/node identities and fresh original-Pod absence. Evidence is under
+`artifacts/local-validation-staging-writer-proof-20261209` and the private
+`worker-node-deletion-48271827506-20261209` rollout directory.
+
+The subsequent maintained full read-only inspection passed at
+`2026-12-09T19:31:17.944Z` in 26.656s, with the saved receipt supplied explicitly.
+It checked the lock, accepted work, native stores and retained data, then wrote a
+private plan and snapshot inventorying six workflow-recording rows and 83 object
+storage objects. The plan hash is
+`1de6478e84605f41a3c75166aacfabf7d1fc13d75fb3e9d5f442a42bc612373c`.
+It records `toolingSource.clean:false`, so it remains diagnostic. The failed
+installation and lock were preserved; successful inspection is not recovery or
+staging reusability.
+
+The following code review found and repaired two adjacent validation gaps:
+incomplete/misrouted Pod responses could be mistaken for original-writer absence,
+and a bare observation time could be accepted through `Date.parse` coercion.
+Only explicit absence or a complete Pod identity is now accepted; valid
+replacement Pod identities remain supported. Saved-file envelope checks run
+before Git, credential and Kubernetes setup. Negative controls require the
+expected rejection boundary, rather than accepting any thrown error. The
+review controls reproduced these gaps before repair. Seven recovery/lifecycle
+suites subsequently passed 295 cases with two existing platform/optional skips.
+Repository policy, test-style, formatting and structure checks also passed.
+The two Git-dependent checks initially hit the sandbox account's ownership
+guard; both passed under the normal checkout owner without a Git policy change.
+Evidence: `artifacts/local-validation-staging-writer-review-20261209`.
+
+Next prepare a clean validated source commit and regenerate the read-only plan
+from that exact source; review its fresh lock, accepted-work, store and data
+evidence before a bounded recovery approval. The repair remains local and
+uncommitted. No CI, recovery execution, qualification or deployment was started
+under the review authorization. Keep the final-commit local gate before any
+future push and the existing clean-source/approval checks before recovery
+execution. Preserve unrelated working-tree changes.
+
+**Earlier checkpoint — December 9 (superseded above):** the user authorized implementation of the
 [evidence-sized CI design](#december-9-evidence-sized-ci-review), with local gates
 before CI and no deployment. The unpublished combined Kind journey was restored
 to its prior version; the useful finalizer repair is retained. The implementation

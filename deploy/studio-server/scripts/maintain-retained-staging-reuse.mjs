@@ -38,6 +38,22 @@ async function readJson(file) {
   return JSON.parse(await fs.readFile(file, 'utf8'));
 }
 
+export async function readRetainedWriterProof(file) {
+  const input = await readJson(file);
+  assert.ok(input && typeof input === 'object' && !Array.isArray(input), 'Invalid saved writer proof');
+  if (!Object.hasOwn(input, 'proof')) return input;
+  assert.deepEqual(Object.keys(input).sort(), ['at', 'proof'], 'Invalid saved writer receipt envelope');
+  assert.ok(
+    input.proof && typeof input.proof === 'object' && !Array.isArray(input.proof),
+    'Invalid saved writer receipt proof',
+  );
+  assert.ok(
+    typeof input.at === 'string' && input.at === input.proof.observedAt,
+    'Invalid saved writer receipt observation time',
+  );
+  return input.proof;
+}
+
 function maintenanceSource() {
   const cwd = fileURLToPath(new URL('../../../', import.meta.url));
   const run = (args) =>
@@ -85,6 +101,9 @@ export async function maintainRetainedReuse(values) {
   assert.equal(values.bucket, settings.evidenceBucket, 'Recovery bucket differs from the protected installation');
   const plan = values.plan ? await readJson(values.plan) : null;
   const approval = values.approval ? await readJson(values.approval) : null;
+  const previousExit = values['writer-proof']
+    ? await readRetainedWriterProof(values['writer-proof'])
+    : plan?.writerExit;
   const toolingSource = maintenanceSource();
   if (values.mode === 'execute') {
     assertReuseApproval(approval, plan);
@@ -135,7 +154,6 @@ export async function maintainRetainedReuse(values) {
   const lockOwner = Buffer.from(
     JSON.stringify({ operationId: operation.operationId, sourceSha: operationToolingSource(operation) }),
   );
-  const previousExit = values['writer-proof'] ? await readJson(values['writer-proof']) : plan?.writerExit;
   const writerExit = await proveStagingWriterExit(api, initial.record.actor, initial.record.actorNode, previousExit);
   const assertOriginal = async () => {
     assert.equal((await original.read()).object.metadata.uid, initial.object.metadata.uid);

@@ -16,10 +16,24 @@ a workflow.
    --bootstrap-operation rivet-q-ORIGINAL-ATTEMPT --settings SETTINGS
    --kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`.
    Optionally supply `--writer-proof FILE` with the canonical earlier
-   `proveStagingWriterExit` observation. Current actor absence is still required;
+   `proveStagingWriterExit` observation. The file may contain the bare observation
+   or the saved `WRITER-EXIT.private.json` receipt `{ "at": ..., "proof": ... }`.
+   The receipt time must match `proof.observedAt`; extra envelope fields are
+   rejected. The saved file is validated before source inspection, credentials
+   or cluster setup. Locate and check the original operation's saved receipt before
+   adding a new proof mechanism. Both formats retain exact writer and node
+   identity checks. Current actor absence is still required;
    the original Ready node need not survive indefinitely. Inspection checks the
    original identities, native PostgreSQL/MinIO ownership projection, accepted
    work and exclusive lock. It writes a private plan and `.snapshot.json`.
+   Missing Pods/Nodes, an empty Compute inventory or a deletion request alone do
+   not replace that canonical observation. Google Cloud deletion verification is
+   corroborating evidence, not a new supported `writerExit` kind.
+   Only an explicit missing-Pod response establishes absence. A present response
+   must identify the requested Pod name/namespace and contain a nonempty string
+   UID; an incomplete or misrouted response blocks recovery. A valid replacement
+   UID does not revive the original writer. Saved observation times must be
+   strings with valid dates, for both bare and wrapped receipts.
 2. Review the exact plan hash, original bootstrap/application/namespace and
    PVC/PV identities, fixture IDs, retained history, image manifest and actions.
    A legacy three-field origin is identity history, not proof of initially empty

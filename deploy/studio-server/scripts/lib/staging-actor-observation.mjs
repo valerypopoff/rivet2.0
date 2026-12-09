@@ -64,6 +64,11 @@ export async function stagingWriterNode(api, writer) {
 /** A missing API object on an unreachable node is not physical process exit. */
 export async function proveStagingWriterExit(api, writer, node, previous) {
   const pod = await api.json('GET', stagingWriterPath(writer));
+  if (pod !== null) {
+    assert.equal(pod?.metadata?.name, writer.name, 'Writer Pod observation name is not confirmed');
+    assert.equal(pod?.metadata?.namespace, writer.namespace, 'Writer Pod observation namespace is not confirmed');
+    assert.ok(typeof pod.metadata.uid === 'string' && pod.metadata.uid, 'Writer Pod observation UID is not confirmed');
+  }
   assert.notEqual(
     pod?.metadata.uid,
     writer.uid,
@@ -71,15 +76,22 @@ export async function proveStagingWriterExit(api, writer, node, previous) {
   );
   assert.ok(node?.name && node.uid, 'Writer node exit proof is missing');
   if (previous) {
-    assert.equal(previous.protocol, 1);
+    assert.equal(previous.protocol, 1, 'Verified writer proof protocol changed');
     assert.deepEqual(previous.writer, writer, 'Verified writer identity changed');
     assert.deepEqual(previous.node, node, 'Verified writer node changed');
-    assert.equal(previous.kind, 'absent-on-ready-node');
-    assert.ok(Number.isFinite(Date.parse(previous.observedAt)));
+    assert.equal(previous.kind, 'absent-on-ready-node', 'Verified writer proof kind changed');
+    assert.ok(
+      typeof previous.observedAt === 'string' && Number.isFinite(Date.parse(previous.observedAt)),
+      'Verified writer observation time is invalid',
+    );
     return previous;
   }
   const current = await api.json('GET', `/api/v1/nodes/${encodeURIComponent(node.name)}`);
-  assert.equal(current?.metadata.uid, node.uid, 'Original writer node is not confirmed');
+  assert.equal(
+    current?.metadata.uid,
+    node.uid,
+    'Original writer node is not confirmed; supply its previously saved writer-exit observation when available',
+  );
   assert.ok(
     current.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'),
     'Unknown writer node state blocks takeover',

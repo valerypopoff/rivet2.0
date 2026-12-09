@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { retained } from './test-fixtures/retained-staging.mjs';
-import { actor } from './test-fixtures/reusable-staging.mjs';
+import { actor, settings as stagingSettings } from './test-fixtures/reusable-staging.mjs';
 import { maintenanceJournal } from './maintain-retained-staging.mjs';
 import { planRetainedReuse, executeRetainedReuse } from './lib/retained-staging-reuse-maintenance.mjs';
 import { completedRetainedReceipt } from './lib/retained-staging-application.mjs';
@@ -12,6 +15,188 @@ import { fixtureNamespaceReceiptIds } from './lib/fixture-namespace-receipts.mjs
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { verifyRetainedStagingCleanup } from './lib/retained-staging-cleanup.mjs';
 import { providerProgressStep } from './lib/provider-progress.mjs';
+import { maintainRetainedReuse, readRetainedWriterProof } from './maintain-retained-staging-reuse.mjs';
+import { proveStagingWriterExit, stagingWriterPath } from './lib/staging-actor-observation.mjs';
+
+async function writerProofFile(t, contents) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-writer-proof-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'WRITER-EXIT.private.json');
+  await fs.writeFile(file, JSON.stringify(contents), { mode: 0o600 });
+  return file;
+}
+
+const savedWriterProof = () => ({
+  protocol: 1,
+  kind: 'absent-on-ready-node',
+  writer: { namespace: 'rivet-staging-runners', name: 'original-writer', uid: 'original-writer-uid' },
+  node: { name: 'original-node', uid: 'original-node-uid' },
+  observedAt: '2026-12-09T10:28:42.037Z',
+});
+
+for (const wrapped of [false, true])
+  test(`saved writer proof ${wrapped ? 'receipt' : 'object'} survives node deletion with a fresh Pod check`, async (t) => {
+    const proof = savedWriterProof();
+    const file = await writerProofFile(t, wrapped ? { at: proof.observedAt, proof } : proof);
+    const calls = [];
+    let currentPod = null;
+    const api = {
+      json: async (method, resource) => {
+        calls.push({ method, resource });
+        assert.equal(method, 'GET');
+        assert.equal(resource, stagingWriterPath(proof.writer), 'A saved exit must not depend on a surviving node');
+        return currentPod;
+      },
+    };
+    const input = await readRetainedWriterProof(file);
+    assert.deepEqual(await proveStagingWriterExit(api, proof.writer, proof.node, input), proof);
+    assert.equal(calls.length, 1);
+    currentPod = { metadata: { ...proof.writer } };
+    await assert.rejects(proveStagingWriterExit(api, proof.writer, proof.node, input), /live or paused cleanup owner/);
+    currentPod.metadata.uid = 'replacement-writer';
+    assert.deepEqual(await proveStagingWriterExit(api, proof.writer, proof.node, input), proof);
+    assert.equal(calls.length, 3);
+  });
+
+test('saved writer receipts cannot change writer, node or proof authority', async (t) => {
+  const proof = savedWriterProof();
+  const api = {
+    json: async (method, resource) => {
+      assert.equal(method, 'GET');
+      assert.equal(resource, stagingWriterPath(proof.writer));
+      return null;
+    },
+  };
+  for (const [alter, message] of [
+    [
+      (p) => {
+        p.writer.uid = 'another-writer';
+      },
+      /Verified writer identity changed/,
+    ],
+    [
+      (p) => {
+        p.node.uid = 'another-node';
+      },
+      /Verified writer node changed/,
+    ],
+    [
+      (p) => {
+        p.kind = 'deleted-in-google-cloud';
+      },
+      /Verified writer proof kind changed/,
+    ],
+    [
+      (p) => {
+        p.protocol = 2;
+      },
+      /Verified writer proof protocol changed/,
+    ],
+    [
+      (p) => {
+        p.observedAt = 'unknown';
+      },
+      /Verified writer observation time is invalid/,
+    ],
+  ]) {
+    const changed = structuredClone(proof);
+    alter(changed);
+    const file = await writerProofFile(t, { at: changed.observedAt, proof: changed });
+    const input = await readRetainedWriterProof(file);
+    assert.deepEqual(input, changed, 'Normalize the saved receipt before testing proof authority');
+    await assert.rejects(proveStagingWriterExit(api, proof.writer, proof.node, input), message);
+  }
+});
+
+test('saved writer exit rejects incomplete and misrouted Pod observations', async () => {
+  const proof = savedWriterProof();
+  for (const [pod, message] of [
+    [undefined, /Writer Pod observation name is not confirmed/],
+    [{}, /Writer Pod observation name is not confirmed/],
+    [{ metadata: { ...proof.writer, name: 'unrelated-pod' } }, /Writer Pod observation name is not confirmed/],
+    [
+      { metadata: { ...proof.writer, namespace: 'unrelated-namespace' } },
+      /Writer Pod observation namespace is not confirmed/,
+    ],
+    [{ metadata: { ...proof.writer, uid: undefined } }, /Writer Pod observation UID is not confirmed/],
+    [{ metadata: { ...proof.writer, uid: '' } }, /Writer Pod observation UID is not confirmed/],
+  ]) {
+    let reads = 0;
+    const api = {
+      json: async (method, resource) => {
+        reads++;
+        assert.equal(method, 'GET');
+        assert.equal(resource, stagingWriterPath(proof.writer));
+        return pod;
+      },
+    };
+    await assert.rejects(proveStagingWriterExit(api, proof.writer, proof.node, proof), message);
+    assert.equal(reads, 1);
+  }
+});
+
+test('a bare saved writer proof requires an observation time string', async () => {
+  const proof = savedWriterProof();
+  proof.observedAt = 0; // Date.parse coerces this to a valid date; the canonical receipt is a string.
+  const api = { json: async () => null };
+  await assert.rejects(
+    proveStagingWriterExit(api, proof.writer, proof.node, proof),
+    /Verified writer observation time is invalid/,
+  );
+});
+
+test('malformed saved writer input fails before credentials or Kubernetes setup', async (t) => {
+  const proof = savedWriterProof();
+  const file = await writerProofFile(t, { at: 'different-observation', proof });
+  const directory = path.dirname(file);
+  const settingsFile = path.join(directory, 'settings.json');
+  await fs.writeFile(settingsFile, JSON.stringify({ ...stagingSettings(), evidenceBucket: 'fixture-evidence' }));
+  await assert.rejects(
+    maintainRetainedReuse({
+      mode: 'inspect',
+      operation: 'rivet-q-123-1',
+      'bootstrap-operation': 'rivet-q-120-1',
+      settings: settingsFile,
+      bucket: 'fixture-evidence',
+      'writer-proof': file,
+      kubeconfig: path.join(directory, 'unavailable.kubeconfig'),
+      output: path.join(directory, 'must-not-be-created.json'),
+    }),
+    /Invalid saved writer receipt observation time/,
+  );
+  await assert.rejects(fs.stat(path.join(directory, 'must-not-be-created.json')), { code: 'ENOENT' });
+});
+
+test('writer proof file rejects malformed or ambiguous receipt envelopes', async (t) => {
+  const proof = savedWriterProof();
+  for (const input of [
+    null,
+    [],
+    { at: proof.observedAt, proof: null },
+    { at: 'another-observation', proof },
+    { at: proof.observedAt, proof, protocol: 1, writer: proof.writer },
+  ]) {
+    const file = await writerProofFile(t, input);
+    await assert.rejects(readRetainedWriterProof(file), /Invalid saved writer/);
+  }
+});
+
+test('a missing node without an earlier exit proof never authorizes recovery', async () => {
+  const proof = savedWriterProof();
+  const calls = [];
+  const api = {
+    json: async (method, resource) => {
+      assert.equal(method, 'GET');
+      calls.push(resource);
+      return null;
+    },
+  };
+  await assert.rejects(
+    proveStagingWriterExit(api, proof.writer, proof.node),
+    /Original writer node is not confirmed; supply its previously saved writer-exit observation/,
+  );
+  assert.deepEqual(calls, [stagingWriterPath(proof.writer), '/api/v1/nodes/' + proof.node.name]);
+});
 
 async function failedFixture(t, failure) {
   const f = await retained(t),
