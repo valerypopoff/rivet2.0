@@ -5484,11 +5484,14 @@ run the real-Git regression in both caller modes. Require the full policy/source
 checks and final-commit pre-push profile with browser shard `7/7` before pushing.
 No application, image dependency, Kubernetes or recovery behavior changes are
 needed. Earlier packaged-image receipts retain their original source identity.
-After required develop and main Build gates pass, obtain one new authoritative
-Build Images result. This workflow-only repair does not match its automatic push
-filter, so use the existing ordinary dispatch once if no run exists, with the
-original predecessor digest and every cloud/deployment flag false. Do not make
-an unrelated application change or ignore the failed post-job step to advance.
+After required develop gates pass, deliver the exact source to main. Run main
+Build and Build Images concurrently, matching an ordinary automatic image push;
+both must finish successfully before the release is accepted. This workflow-only
+repair does not match the image workflow's automatic push filter, so use the
+existing ordinary dispatch once if no run exists. Bind the dispatch to the same
+main commit and observed main Build, reject a failed/cancelled Build, preserve the
+original predecessor digest and set every cloud/deployment flag false. Do not
+make an unrelated application change or ignore the failed post-job step to advance.
 
 The first local `857c1b430` profile passed both real-Git lifetime controls on
 Linux, then correctly rejected the changed shared workflow's old browser-adapter
