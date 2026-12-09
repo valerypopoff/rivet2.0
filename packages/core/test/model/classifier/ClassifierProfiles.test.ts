@@ -15,6 +15,8 @@ import {
   getClassifierProvider,
   calculateClassifierUsageCost,
   classifierErrorMessage,
+  classifierProviders,
+  type ClassifierProvider,
 } from '../../../src/model/classifier/providers.js';
 import {
   ClassifierProfileExhaustedError,
@@ -657,19 +659,34 @@ void test('Decision AI run has no overall timeout editor or new-node timeout def
   }
 });
 
-void test('Every classifier provider has inline/profile request, answer and cost parity', async () => {
-  for (const provider of ['jev', 'liquid', 'openai', 'openrouter', 'perplexity']) {
-    globalThis.fetch = async () => reply(provider);
+void test('Every classifier provider has inline/profile normalized State, diagnostics and cost parity', async () => {
+  for (const { id: provider } of classifierProviders) {
+    const requests: Record<string, unknown>[] = [];
+    globalThis.fetch = async (_url, options) => {
+      requests.push(JSON.parse(options!.body as string));
+      return reply(provider);
+    };
+    const state = { type: 'object' as const, value: { keep: 'evidence', missing: undefined, nested: [undefined, 1] } };
     const node = ClassifierEvaluateNodeImpl.create();
-    Object.assign(node.data, { provider, outputRequestBody: true, outputResponseBody: true });
+    Object.assign(node.data, { provider, outputRequestBody: true, outputResponseBody: true, outputUsage: true });
     const inline = await new ClassifierEvaluateNodeImpl(node).process(
       {
-        state: { type: 'string', value: 'Shared evidence' },
+        state,
         question1: { type: 'object', value: question },
       },
       context({ settings: { classifierProviders: { [provider]: { apiKey: 'private-key' } } } }),
     );
-    const fromProfile = await evaluate([profile(provider)]);
+    const fromProfile = await evaluate([profile(provider)], context(), { state }, { outputUsage: true });
+    assert.equal(requests.length, 2, provider);
+    for (const [index, outputs] of [inline, fromProfile].entries()) {
+      const request = requests[index]!;
+      const sentState = provider === 'openai' ? JSON.parse(request.input as string) : request.state;
+      assert.deepEqual(sentState, { keep: 'evidence', nested: [null, 1] }, provider);
+      assert.deepEqual(outputs.requestBody!.value, request);
+      const usage = outputs.usage!.value as Record<string, unknown>;
+      if (outputs.cost!.type === 'number') assert.equal(usage.totalCost, outputs.cost!.value);
+      else assert.equal(Object.hasOwn(usage, 'totalCost'), false);
+    }
     for (const port of ['answers', 'usage', 'cost', 'requestBody', 'responseBody'])
       assert.deepEqual(fromProfile[port], inline[port]);
     assert.match(fromProfile.classifierProfileSummary!.value as string, /succeeded/);
@@ -1110,7 +1127,7 @@ void test('A health permit arriving after cancellation is released without makin
   assert.equal(store.list()[0]!.failureCount, 0);
 });
 
-void test('Shared malformed questions fail before health/HTTP, and evidence is snapshotted across fallback', async () => {
+void test('Shared malformed questions fail before health or HTTP', async () => {
   let calls = 0;
   globalThis.fetch = async () => {
     calls++;
@@ -1125,23 +1142,81 @@ void test('Shared malformed questions fail before health/HTTP, and evidence is s
   );
   assert.equal(calls, 0);
   assert.equal(store.list().length, 0);
+});
+
+void test('Upstream mutations cannot change normalized evidence across fallback', async () => {
   const mutableQuestion = { ...question };
-  const mutableState = { caption: 'original' };
+  const mutableState = {
+    caption: 'original',
+    optional: undefined as string | undefined,
+    items: [undefined] as unknown[],
+  };
+  const requests: Record<string, any>[] = [];
   globalThis.fetch = async (url, options) => {
+    requests.push(JSON.parse(options!.body as string));
     if (!String(url).includes('liquid')) {
       mutableQuestion.instructions = 'changed';
       mutableState.caption = 'changed';
+      mutableState.optional = 'added after dispatch';
+      mutableState.items[0] = 'changed';
       return new Response('', { status: 401 });
     }
-    const body = JSON.parse(options!.body as string);
-    assert.equal(body.state.caption, 'original');
-    assert.equal(body.questions.q.instructions, 'Check state');
     return reply('liquid');
   };
   await evaluate([profile('jev'), profile('liquid')], context(), {
     state: { type: 'object', value: mutableState },
     question1: { type: 'object', value: mutableQuestion },
   });
+  assert.equal(requests.length, 2);
+  for (const body of requests) {
+    assert.deepEqual(body.state, { caption: 'original', items: [null] });
+    assert.equal(body.questions.q.instructions, 'Check state');
+  }
+});
+
+void test('A failing custom candidate cannot rewrite evidence for later profiles', async () => {
+  const custom: ClassifierProvider = {
+    id: 'mutating-profile-fixture',
+    label: 'Mutating fixture',
+    defaultModel: 'fixture',
+    browserExecutionSupported: false,
+    credentialNames: { programmaticName: 'fixture', environmentVariableName: 'FIXTURE' },
+    evaluate: async (args) => {
+      if (args.stateMessages) args.stateMessages[0]!.parts[0] = { type: 'text', text: 'rewritten caption' };
+      else (args.state as { details: { caption: string } }).details.caption = 'rewritten state';
+      args.questions[0]!.questionId = 'rewritten-id';
+      (args.questions[0]!.instructions as { details: { text: string } }).details.text = 'rewritten instructions';
+      throw new Error('Candidate failed after modifying its arguments');
+    },
+  };
+  const registry = classifierProviders as ClassifierProvider[];
+  registry.push(custom);
+  try {
+    for (const multimodal of [false, true]) {
+      const requests: Record<string, any>[] = [];
+      globalThis.fetch = async (_url, options) => {
+        requests.push(JSON.parse(options!.body as string));
+        return reply('jev');
+      };
+      const result = await evaluate([profile(custom.id), profile('jev')], context(), {
+        state: multimodal
+          ? { type: 'chat-message', value: { type: 'user', message: 'original caption' } }
+          : { type: 'object', value: { details: { caption: 'original state' } } },
+        question1: { type: 'object', value: { ...question, instructions: { details: { text: 'Check state' } } } },
+      });
+      assert.deepEqual((result.answers!.value as Record<string, unknown>).q, { type: 'noul', noul: 0.8 });
+      assert.equal(requests.length, 1);
+      assert.deepEqual(
+        requests[0]!.state,
+        multimodal ? 'original caption' : { details: { caption: 'original state' } },
+      );
+      assert.deepEqual(requests[0]!.questions, {
+        q: { type: 'noul', instructions: { details: { text: 'Check state' } } },
+      });
+    }
+  } finally {
+    registry.splice(registry.indexOf(custom), 1);
+  }
 });
 
 void test('Interrupted response receipt advances fallback and suspends the route, unlike malformed JSON', async () => {

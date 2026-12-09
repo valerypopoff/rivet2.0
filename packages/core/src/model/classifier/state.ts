@@ -28,6 +28,18 @@ const nativeImage = (value: unknown) =>
 const message = (value: unknown): value is Record<string, unknown> =>
   record(value) && 'type' in value && 'message' in value;
 
+type JsonStateMode = 'normalize' | 'strict';
+
+/** State uses JSON's undefined handling; reused Question input parsing keeps strict JSON. */
+function snapshotJsonState(
+  value: unknown,
+  budget: ClassifierValueBudget,
+  jsonMode: JsonStateMode = 'normalize',
+): ClassifierState['state'] {
+  return budget.inspect(value, { label: 'State', copy: true, normalizeUndefined: jsonMode === 'normalize' })
+    .value as ClassifierState['state'];
+}
+
 /** Graph and direct provider calls converge here; no caller can bypass preparation. */
 export function prepareClassifierState(
   input: ClassifierState & { stateInput?: DataValue },
@@ -41,7 +53,7 @@ export function prepareClassifierState(
   if (input.stateMessages === undefined) {
     if (typeof input.state !== 'string' && !record(input.state) && !Array.isArray(input.state))
       throw new Error('State must be text, a JSON object or an array.');
-    return { kind: 'json', value: snapshotClassifierJson(input.state, 'State', budget) as ClassifierState['state'] };
+    return { kind: 'json', value: snapshotJsonState(input.state, budget) };
   }
   if (input.state !== '')
     throw new Error('Structured State and multimodal State messages cannot be supplied together.');
@@ -50,20 +62,24 @@ export function prepareClassifierState(
   return { kind: 'messages', messages: messages as ClassifierStateMessage[], images };
 }
 
-/** Standalone compatibility helper uses the same preparation, not a separate validator. */
+/** Normalize a Rivet input with the caller's cumulative budget and selected JSON policy. */
 export function normalizeClassifierState(
   input: DataValue | undefined,
-  check?: ClassifierPreparationCheck,
-  maxBytes?: number,
+  budget: ClassifierValueBudget = new ClassifierValueBudget(),
+  jsonMode: JsonStateMode = 'normalize',
 ): ClassifierState {
   const state =
     input === undefined
-      ? { kind: 'json' as const, value: '' }
-      : prepareRivetState(input, new ClassifierValueBudget(check, maxBytes));
+      ? { kind: 'json' as const, value: snapshotJsonState('', budget, jsonMode) }
+      : prepareRivetState(input, budget, jsonMode);
   return state.kind === 'json' ? { state: state.value } : { state: '', stateMessages: state.messages };
 }
 
-function prepareRivetState(input: DataValue, budget: ClassifierValueBudget): PreparedClassifierState {
+function prepareRivetState(
+  input: DataValue,
+  budget: ClassifierValueBudget,
+  jsonMode: JsonStateMode = 'normalize',
+): PreparedClassifierState {
   const check = budget.check;
   if (input === null || typeof input !== 'object' || Array.isArray(input))
     throw new Error('State input must contain a Rivet data value.');
@@ -93,7 +109,7 @@ function prepareRivetState(input: DataValue, budget: ClassifierValueBudget): Pre
     throw new Error('State scalar input must not contain an array.');
   // Explicit structured evidence needs just one validating/copying traversal.
   if (type === 'object' || type === 'object[]')
-    return { kind: 'json', value: snapshotClassifierJson(value, 'State', budget) as ClassifierState['state'] };
+    return { kind: 'json', value: snapshotJsonState(value, budget, jsonMode) };
 
   // Ambiguous/multimodal inputs must be bounded before image inspection/encoding.
   budget.inspect(value);
@@ -121,10 +137,7 @@ function prepareRivetState(input: DataValue, budget: ClassifierValueBudget): Pre
     // Text is already detached. Ambiguous JSON additionally needs plain-data validation.
     return {
       kind: 'json',
-      value:
-        typeof value === 'string'
-          ? value
-          : (snapshotClassifierJson(value, 'State', new ClassifierValueBudget(check)) as ClassifierState['state']),
+      value: typeof value === 'string' ? value : snapshotJsonState(value, new ClassifierValueBudget(check), jsonMode),
     };
   }
 

@@ -881,9 +881,10 @@ First-party providers expose `evaluateInput` for graph-owned Rivet State wrapper
 and `evaluate` for existing provider arguments; both reference the same runner.
 The node uses the former when available. Custom descriptors that implement only
 `evaluate` still receive the existing normalized `state`/`stateMessages` shape.
-Their resource preflight remains node-owned and uses one cumulative budget for
-Model, normalized State and all active Question ports; only the shared runner path
-can remove that redundant walk. The node checks its original deadline after any
+Their preparation remains node-owned and uses one cumulative budget for Model,
+original State preparation and all active Question ports. Pass that budget into
+State normalization; recounting only the normalized result loses the work and
+bytes charged for omitted fields. The node checks its original deadline after any
 provider returns, even with diagnostics disabled. Custom providers remain
 responsible for bounding asynchronous waits and honoring the passed signal/deadline.
 Do not add trusted-input flags, private-brand registries or validation bypasses.
@@ -1100,7 +1101,50 @@ Successful responses use a byte-limited stream reader, never `Response.json()`. 
 
 Every successful evaluation computes base estimated USD cost independently of `outputUsage` and emits numeric `cost` for GraphProcessor's existing accumulator. `outputUsage` still controls only the optional `Usage.totalCost` projection. Unsafe token counts or unavailable pricing exclude Cost rather than fabricate zero; actual zero-token evaluations emit zero. Graph totals remain the existing sum of available numeric costs, not a guarantee that unpriced activity was free. Retries without successful usage do not manufacture charges; cost reflects the final successful response, not an authoritative provider invoice. Caught failures exclude Cost alongside other normal outputs. Normal, split, mixed-provider and subgraph tests prove exactly-once accumulation, including a retry and both Usage settings.
 
-`classifier/json.ts` is the shared JSON-data validator/snapshot API for structured State, instructions and criteria. It inspects own property descriptors rather than executing getters or array iterators: reject accessors, sparse arrays, non-plain objects, cycles and callable/accessor `toJSON` hooks before serialization. Ordinary string-valued JSON fields named `toJSON` remain valid. `classifier/questions.ts` applies one question-shape contract at the shared preparation boundary; required fields must be own and enumerable so they cannot disappear from the request snapshot. Optional undefined envelope properties (such as absent Noul criteria) remain supported, but undefined structured values do not. Question batch flattening uses array indices, rejects holes/accessors/cycles, and never runs custom iterators. Providers build an ordinary array of individually prepared questions, preventing a batch-level serialization hook from dropping questions. `ClassifierInputSnapshot.test.ts` covers these rules through every registered provider and the real Evaluate node, including zero-HTTP rejection and valid JSON preservation.
+`classifier/json.ts` supplies strict snapshots for instructions, criteria and
+multimodal messages over the descriptor-based `ClassifierValueBudget` walker.
+Reject accessors, sparse arrays, non-plain objects, cycles and callable/accessor
+`toJSON` hooks without invoking them. String-valued `toJSON` fields remain data.
+Question fields must be own and enumerable. Optional undefined envelope fields
+(such as absent Noul criteria) remain supported; undefined structured entries
+fail with a diagnostic identifying that value. Question batches use indexed
+array reads and individually prepared definitions, so custom iterators and
+batch-level serialization hooks cannot drop evidence.
+
+Structured State alone opts into `normalizeUndefined` through `snapshotJsonState`
+in `classifier/state.ts`: omit enumerable own undefined object properties
+recursively, and replace explicit undefined array elements with `null`. Thus
+`{ keep: 1, missing: undefined, items: [undefined] }` becomes
+`{ keep: 1, items: [null] }`. Other JSON values and special property names retain
+their values. The validating/copying walk detaches upstream data without mutation
+or a stringify/parse round-trip. This applies to `object`/`object[]`, JSON inferred
+from `any`/`any[]`, inline/profile execution and direct provider calls. Multimodal
+snapshots stay strict. Question Instructions reuse parsing through
+`ClassifierQuestionPreparation.normalizeInstructions`, which selects strict JSON
+and shares the Question budget with Criteria.
+
+All existing safety, byte, depth, expanded-value and cancellation checks remain.
+Omitted fields, discarded message metadata and repeated references still consume
+conservative byte/work budgets. Profile and legacy custom-provider execution pass
+their cumulative budget into State normalization; recounting only the smaller
+normalized result would lose those charges. Missing State charges its empty
+string. Each attempted profile receives a separate validated State/Question
+snapshot under its deadline and cancellation check, protecting later candidates
+from a failed custom provider's mutations, including nested JSON and message parts.
+
+Keep regression ownership focused: `ClassifierStateUndefined.test.ts` covers
+wrappers, immutability, strict Question inputs, State limits and direct-provider
+object/array wire bodies. `ClassifierProfiles.test.ts` combines normalized State,
+exact diagnostics and cost in one registry-driven inline/profile parity check;
+do not multiply it by wrappers already covered locally. It also keeps upstream
+mutation and candidate mutation as distinct fallback cases.
+`ClassifierExecutionPreparation.test.ts` covers the legacy provider budget,
+`ClassifierPreparation.test.ts` covers cumulative Instructions/Criteria budgets,
+and `ClassifierInputSnapshot.test.ts` checks strict boundaries through the registry.
+Keep byte and value limits distinct. Assert captured wire bodies after stubbed
+requests finish so assertion failures cannot become transport retries. One
+State/diagnostics test covers ignored legacy node timeouts; active provider and
+profile deadlines retain their separate tests.
 
 Root JSON State must be a string, object or array in graph **and direct provider**
 calls. Null, undefined, boolean and number roots fail shared preparation, before

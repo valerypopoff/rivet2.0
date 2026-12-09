@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ClassifierQuestionNodeImpl, type InternalProcessContext } from '../../../src/index.js';
 import { assertClassifierJson } from '../../../src/model/classifier/json.js';
+import { CLASSIFIER_LIMITS } from '../../../src/model/classifier/limits.js';
 
 test('Question JSON validation returns the same UTF-8 budget it enforces', () => {
   const value = { text: 'Unicode \u4e16\u754c, quotes " and newline\n', nested: [true, null, 12.5] };
@@ -43,15 +44,44 @@ test('Question preparation shares one expanded-work budget across active inputs 
     useNoulFalseCriteriaInput: true,
   });
   const entry = (size: number) => ({ type: 'object' as const, value: { items: Array(size).fill(false) } });
-  await assert.rejects(
-    impl.process({ instructions: entry(60_000), criteriaTrue: entry(60_000), criteriaFalse: entry(1) }, context),
-    /too many expanded values/,
-  );
-  const inputs = { instructions: entry(20_000), criteriaTrue: entry(20_000), criteriaFalse: entry(20_000) };
+  const inputs = { instructions: entry(30_000), criteriaTrue: entry(30_000), criteriaFalse: entry(1) };
   const first = await impl.process(inputs, context);
+  await assert.rejects(impl.process({ ...inputs, criteriaFalse: entry(30_000) }, context), /too many expanded values/);
   const second = await impl.process(inputs, context);
   assert.deepEqual(second, first);
-  assert.equal((first.question!.value as any).instructions.items.length, 20_000);
+  assert.equal((first.question!.value as any).instructions.items.length, 30_000);
+});
+
+test('Question message normalization retains discarded metadata in the cumulative preparation budget', async () => {
+  const { impl, context } = fixture({ useInstructionsInput: true, useCriteriaInput: true });
+  const inputs = {
+    instructions: {
+      type: 'chat-message' as const,
+      value: { type: 'user' as const, message: 'caption', metadata: Array(60_000).fill(false) },
+    },
+    criteria: { type: 'object' as const, value: { true: Array(45_000).fill('criterion'), false: 'no' } },
+  };
+  await assert.rejects(impl.process(inputs, context), /too many expanded values/);
+  const valid = await impl.process(
+    { ...inputs, instructions: { ...inputs.instructions, value: { ...inputs.instructions.value, metadata: [] } } },
+    context,
+  );
+  assert.equal((valid.question!.value as any).instructionsMessages[0].parts[0].text, 'caption');
+});
+
+test('Discarded message metadata still shares the Question byte limit with criteria', async () => {
+  const { impl, context } = fixture({ useInstructionsInput: true, useCriteriaInput: true });
+  const text = 'x'.repeat(CLASSIFIER_LIMITS.requestBytes / 2);
+  await assert.rejects(
+    impl.process(
+      {
+        instructions: { type: 'chat-message', value: { type: 'user', message: 'caption', metadata: text } },
+        criteria: { type: 'object', value: { true: text, false: 'no' } },
+      },
+      context,
+    ),
+    /resource limit/,
+  );
 });
 
 test('Question cancellation prevents interpolation and stops after a global resolver aborts', async () => {

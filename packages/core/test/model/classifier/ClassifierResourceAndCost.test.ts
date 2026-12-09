@@ -19,7 +19,11 @@ import {
   createApiCompatibleClassifierProvider,
   getClassifierProvider,
 } from '../../../src/model/classifier/providers.js';
-import { assertClassifierResourceLimits, CLASSIFIER_LIMITS } from '../../../src/model/classifier/limits.js';
+import {
+  assertClassifierResourceLimits,
+  CLASSIFIER_LIMITS,
+  ClassifierValueBudget,
+} from '../../../src/model/classifier/limits.js';
 import { normalizeClassifierState } from '../../../src/model/classifier/state.js';
 import { assertClassifierInstructions } from '../../../src/model/classifier/json.js';
 import { nativeClassifierImage, classifierImageFromText } from '../../../src/model/classifier/images.js';
@@ -50,7 +54,7 @@ const reply = (provider: string, tokens = 1_000_000) => ({
   usage: { input_tokens: tokens, output_tokens: 0 },
 });
 
-test('Every provider rejects oversized text, expanded references, deep JSON and excessive questions before HTTP', async () => {
+test('Shared provider preparation rejects oversized text, expanded references, deep JSON and excessive questions before HTTP', async () => {
   let calls = 0;
   globalThis.fetch = async () => {
     calls++;
@@ -111,14 +115,13 @@ test('Resource limits count UTF-8 escaping and base64 expansion before allocatin
     () =>
       normalizeClassifierState(
         { type: 'image', value: { data: new Uint8Array(4_000_000), mediaType: 'image/png' } },
-        undefined,
-        getClassifierProvider('liquid').maxRequestBytes,
+        new ClassifierValueBudget(undefined, getClassifierProvider('liquid').maxRequestBytes),
       ),
     /resource limit/,
   );
 });
 
-test('Question root kinds remain strict while nested JSON values survive every provider', async () => {
+test('Shared question preparation keeps root kinds strict while preserving nested JSON', async () => {
   for (const id of ['jev', 'liquid', 'openai']) {
     let calls = 0;
     const fetchImplementation: typeof fetch = async () => {
@@ -170,9 +173,12 @@ test('Preparation checks run inside traversal and stop cancellation/deadline wor
   let checks = 0;
   assert.throws(
     () =>
-      normalizeClassifierState({ type: 'string', value: 'x'.repeat(50_000) }, () => {
-        if (++checks === 3) throw new Error('Preparation deadline reached');
-      }),
+      normalizeClassifierState(
+        { type: 'string', value: 'x'.repeat(50_000) },
+        new ClassifierValueBudget(() => {
+          if (++checks === 3) throw new Error('Preparation deadline reached');
+        }),
+      ),
     /deadline reached/,
   );
 });

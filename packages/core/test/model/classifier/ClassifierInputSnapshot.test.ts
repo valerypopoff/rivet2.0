@@ -49,6 +49,7 @@ test('Multimodal State rejects message/image accessors without executing or losi
     { type: 'chat-message', value: Object.create({ type: 'user', message: 'inherited' }) },
     { type: 'image', value: Object.create(image) },
   );
+  for (const state of fixtures) assert.throws(() => normalizeClassifierState(state), /own data properties/);
   const original = globalThis.fetch;
   globalThis.fetch = async () => {
     calls++;
@@ -59,7 +60,6 @@ test('Multimodal State rejects message/image accessors without executing or losi
       const node = ClassifierEvaluateNodeImpl.create();
       node.data.provider = provider;
       for (const state of fixtures) {
-        assert.throws(() => normalizeClassifierState(state), /own data properties/);
         await assert.rejects(
           new ClassifierEvaluateNodeImpl(node).process(
             { state, question1: { type: 'object', value: question() } },
@@ -167,6 +167,8 @@ test('Questions reject serialization hooks, accessors, sparse arrays and disappe
     { ...question(), type: 'score', criteria: hook(['low', 'high']) },
     { ...question(), type: 'score', criteria: ['low', , 'high'] },
     { ...question(), instructions: new Date() },
+    { ...question(), instructions: { missing: undefined } },
+    { ...question(), instructions: [undefined] },
     getter,
     hiddenId,
     hiddenCriteria,
@@ -192,7 +194,7 @@ test('Questions reject serialization hooks, accessors, sparse arrays and disappe
             signal: context.signal,
             timeoutMs: 1000,
           }),
-          /serialization hooks|data properties|plain JSON|enumerable/,
+          /serialization hooks|data properties|plain JSON|enumerable|JSON-compatible/,
         );
         await assert.rejects(
           new ClassifierEvaluateNodeImpl(node).process(
@@ -201,7 +203,7 @@ test('Questions reject serialization hooks, accessors, sparse arrays and disappe
             },
             context,
           ),
-          /serialization hooks|data properties|plain JSON|enumerable/,
+          /serialization hooks|data properties|plain JSON|enumerable|JSON-compatible/,
         );
       }
     }
@@ -232,8 +234,13 @@ test('Question array flattening rejects holes, getters and cycles without callin
   assert.equal(reads, 0);
 });
 
-test('Structured State and entries reject getters without invoking them and validate array indices, not custom iterators', () => {
+test('Structured State rejects getters before HTTP and reads array indices rather than custom iterators', async () => {
   let reads = 0;
+  let calls = 0;
+  const fetchImplementation: typeof fetch = async () => {
+    calls++;
+    throw new Error('Unexpected HTTP');
+  };
   const state = Object.defineProperty({}, 'text', {
     enumerable: true,
     get() {
@@ -250,20 +257,34 @@ test('Structured State and entries reject getters without invoking them and vali
   for (const value of [state, hook]) {
     assert.throws(() => normalizeClassifierState({ type: 'object', value }), /data properties|serialization hooks/);
     assert.throws(() => assertClassifierEntry(value, 'Instructions'), /data properties|serialization hooks/);
+    await assert.rejects(
+      getClassifierProvider('jev').evaluate({
+        apiKey: 'test',
+        model: 'jev-latest',
+        state: value,
+        questions: [question()],
+        signal: context.signal,
+        fetchImplementation,
+      }),
+      /data properties|serialization hooks/,
+    );
   }
-  const array = [undefined];
+  const array: unknown[] = [undefined];
   array[Symbol.iterator] = function* () {
     yield 'fake valid value';
+    return undefined;
   };
-  assert.throws(() => normalizeClassifierState({ type: 'object[]', value: array }), /JSON-compatible/);
+  assert.deepEqual(normalizeClassifierState({ type: 'object[]', value: array } as DataValue), { state: [null] });
   assert.throws(() => assertClassifierEntry(['first', , 'last'], 'Criteria'), /sparse arrays/);
   assert.equal(reads, 0);
+  assert.equal(calls, 0);
 });
 
 test('Optional undefined criteria and JSON data named toJSON remain valid and stable on every provider', async () => {
   for (const { id } of classifierProviders) {
     const provider = getClassifierProvider(id);
     let calls = 0;
+    let request: Record<string, any> | undefined;
     const instructions = { toJSON: 'text', check: ['one', 'two'] };
     const batch = [{ ...question(), criteria: undefined, instructions }];
     batch[Symbol.iterator] = () => {
@@ -279,10 +300,7 @@ test('Optional undefined criteria and JSON data named toJSON remain valid and st
       timeoutMs: 1000,
       fetchImplementation: async (_url, options) => {
         calls++;
-        const request = JSON.parse(options!.body as string);
-        const sent = id === 'openai' ? request.questions[0] : request.questions.q;
-        assert.equal('criteria' in sent, false);
-        assert.deepEqual(sent.instructions, id === 'openai' ? JSON.stringify(instructions) : instructions);
+        request = JSON.parse(options!.body as string);
         return Response.json(
           id === 'openai'
             ? {
@@ -299,6 +317,10 @@ test('Optional undefined criteria and JSON data named toJSON remain valid and st
       },
     });
     assert.equal(calls, 1);
+    assert.ok(request);
+    const sent = id === 'openai' ? request.questions[0] : request.questions.q;
+    assert.equal('criteria' in sent, false);
+    assert.deepEqual(sent.instructions, id === 'openai' ? JSON.stringify(instructions) : instructions);
     assert.ok(result.response.answers.q);
   }
 });

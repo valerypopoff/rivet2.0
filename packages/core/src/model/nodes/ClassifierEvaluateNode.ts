@@ -398,13 +398,10 @@ export class ClassifierEvaluateNodeImpl extends NodeImpl<ClassifierEvaluateNode>
     const stateInput = classifierInputDataValue(inputs, 'state');
     // First-party providers prepare the Rivet wrapper at their common boundary.
     // Existing custom descriptors still receive the legacy normalized State contract.
-    const state = provider.evaluateInput
-      ? { state: '', stateInput }
-      : normalizeClassifierState(stateInput, checkPreparation, provider.maxRequestBytes);
     const legacyBudget = provider.evaluateInput
       ? undefined
       : new ClassifierValueBudget(checkPreparation, provider.maxRequestBytes);
-    legacyBudget?.inspect(state);
+    const state = legacyBudget ? normalizeClassifierState(stateInput, legacyBudget) : { state: '', stateInput };
     const modelValue = this.data.useModelInput
       ? classifierInputDataValue(inputs, 'model')?.value
       : getStaticModel(this.data.model, provider.defaultModel);
@@ -534,9 +531,8 @@ export class ClassifierEvaluateNodeImpl extends NodeImpl<ClassifierEvaluateNode>
       throw new Error(
         'The separate Images input has been removed. Connect images or an assembled user message to State.',
       );
-    const state = normalizeClassifierState(classifierInputDataValue(inputs, 'state'), check);
     const budget = new ClassifierValueBudget(check);
-    budget.inspect(state);
+    const state = normalizeClassifierState(classifierInputDataValue(inputs, 'state'), budget);
     const values: ClassifierQuestionDefinition[] = [];
     const work = { values: 0 };
     for (const port of Object.keys(inputs)
