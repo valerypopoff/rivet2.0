@@ -7,6 +7,7 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/staging-recovery-contract.test.mjs',
   'scripts/ci/editor-test-shards.test.mjs',
   'scripts/ci/rehearse-source-contracts.test.mjs',
+  'scripts/ci/validate-commit.test.mjs',
   'scripts/ci/rehearse-browser-contracts.test.mjs',
   'scripts/ci/rehearse-release-contracts.test.mjs',
   'scripts/ci/local-command.test.mjs',

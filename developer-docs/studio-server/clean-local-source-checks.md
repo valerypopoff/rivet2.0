@@ -1,5 +1,49 @@
 # Clean local source checks
 
+## One checkout for validation and audits
+
+Use plain Node 24 to validate a committed revision without depending on the
+ordinary working tree after bootstrap:
+
+```powershell
+node scripts/ci/validate-commit.mjs --sha FULL_SOURCE_SHA --base FULL_BASE_SHA
+```
+
+The launcher uses only Node built-ins and local Git until it creates a fresh
+detached worktree under the user's `.codex/worktrees` directory. It then imports
+the runner from that exact commit. The commit must contain the launcher; there
+is no fallback to tools from another checkout. `--repository PATH` selects the
+source repository, and `--worktree-root PATH` selects an explicit worktree root.
+Use `--browser-shard N/7` when the existing pre-push selector requires it, and
+`--context NAME` to select the existing local Docker context. Do not launch via
+Yarn or ambient Node preloads: their loader can belong to the changing checkout.
+Bootstrap and identity checks use the same explicit Git line-ending settings
+as the existing clean profile, with global/system Git configuration disabled.
+An ambient `core.autocrlf` must not make different stages disagree about the
+same checkout's cleanliness.
+
+The fixed sequence is the existing pre-push profile, an immutable skip-build
+installation for the isolated audit environment, `security:audit`, and the
+current Rust audit/exception policy plus the configured no-fetch audit. The
+profile retains its existing deadlines, parallelism, fixture ownership and
+cleanup. The launcher checks the detached commit, tree and clean tracked state
+before and after each stage. Results and command logs live under that worktree's
+`artifacts/local-ci`; the selected SHA and tree are recorded in `summary.json`.
+
+An ordinary branch switch cannot change the runner, late imports, lockfiles or
+audits. A changed validation checkout, mismatched profile receipt or failed step
+stops further work. The launcher never pushes, dispatches CI, recovers staging
+or deploys. Promotion continues through the existing exact-SHA workflow after
+all required results pass; this local summary is not release authorization.
+
+The worktree is retained on both success and failure. Archive its results and
+remove only that worktree with normal Git tooling after review; no global prune
+or forced checkout cleanup is part of this launcher. The focused regressions
+are `scripts/ci/validate-commit.test.mjs`, registered in the source suite. Their
+Git fixtures cover branch switches before late imports, dirty/changed source,
+wrong receipts, failed stages, CRLF configuration and ambient loader rejection without Docker,
+registry calls or cloud credentials.
+
 December 9 source-acquisition simplification: develop Verify Studio Server
 [`48357423913`](https://github.com/valerypopoff/rivet2.0/actions/runs/48357423913)
 failed before tests on `0d88959d1`. Its initial blobless fetch succeeded, but

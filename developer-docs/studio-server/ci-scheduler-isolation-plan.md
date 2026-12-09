@@ -13,6 +13,16 @@ not authorize a new run, reset or deployment.
 
 ### Latest checkpoint: December 9 staging recovery
 
+December 10 local-delivery follow-up: the successful immutable pre-push check
+for `7c6c5e977` was followed by a failed ad hoc audit launcher after the shared
+checkout switched to older `develop` at `d16f98659`. The tested snapshot remains
+valid for its original inputs, but the audit never started and nothing was
+pushed. The minimal repair is `scripts/ci/validate-commit.mjs`: bootstrap a
+dedicated detached checkout, then run the existing profile and audits entirely
+from it. It contains no promotion or deployment logic. The implementation and
+local Git regressions are being validated; do not treat them as a passed final
+source gate. See the owning clean-local-source-checks document for its contract.
+
 Source `1c438061daf1c87156b201439b4e9738dd56bae8` passed both develop gates
 and main Build/Build Images; authoritative main build `48372969628` passed in
 21m55s. No staging qualification or production deployment has started for it.
