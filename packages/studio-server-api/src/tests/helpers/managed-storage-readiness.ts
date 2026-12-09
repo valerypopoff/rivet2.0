@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Client, type ClientConfig } from 'pg';
 
 type ReadinessClient = {
-  connect(): Promise<void>;
+  connect(): Promise<unknown>;
   query(text: string): Promise<unknown>;
   end(): Promise<void>;
   on?(event: 'error', listener: (error: Error) => void): unknown;

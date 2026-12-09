@@ -41,6 +41,9 @@ the enclosing owned container is the cleanup boundary. The writer's ten-second
 CREATE timeout is unchanged.
 The compiled writer fixture records that one CREATE's outcome and elapsed time
 on success or failure, alongside its existing process result and failure evidence.
+Its readiness adapter accepts the installed driver's connection result without
+depending on its value. Focused tsx tests transpile only; the fresh tsc build is
+required to catch driver-interface type mismatches before process execution.
 
 Failure diagnostics run only against exact owned fixture containers before their
 removal. They retain operational PostgreSQL log lines, exit/OOM state and aggregate
