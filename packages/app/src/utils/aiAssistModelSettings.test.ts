@@ -13,12 +13,14 @@ test('AI assist provider/model helpers split the stored model value for settings
   assert.equal(getAiAssistProviderFromModel('openai:gpt-4.1'), 'openai');
   assert.equal(getAiAssistProviderFromModel('anthropic:claude-sonnet-4-20250514'), 'anthropic');
   assert.equal(getAiAssistProviderFromModel('google:gemini-2.5-flash'), 'google');
+  assert.equal(getAiAssistProviderFromModel('openrouter:openrouter/auto'), 'openrouter');
   assert.equal(getAiAssistProviderFromModel('custom'), 'custom');
   assert.equal(getAiAssistProviderFromModel('unknown-model'), 'anthropic');
 
   assert.equal(getDefaultAiAssistModelForProvider('openai'), 'openai:gpt-5');
   assert.equal(getDefaultAiAssistModelForProvider('anthropic'), 'anthropic:claude-sonnet-4-20250514');
   assert.equal(getDefaultAiAssistModelForProvider('google'), 'google:gemini-2.5-flash');
+  assert.equal(getDefaultAiAssistModelForProvider('openrouter'), 'openrouter:openrouter/auto');
   assert.equal(getDefaultAiAssistModelForProvider('custom'), 'custom');
 });
 
@@ -26,6 +28,7 @@ test('AI assist model picker filters labels by selected provider', () => {
   const openAiOptions = getAiAssistModelOptionsForProvider('openai');
   const anthropicOptions = getAiAssistModelOptionsForProvider('anthropic');
   const googleOptions = getAiAssistModelOptionsForProvider('google');
+  const openRouterOptions = getAiAssistModelOptionsForProvider('openrouter');
 
   assert.ok(openAiOptions.some((option) => option.value === 'openai:gpt-5'));
   assert.ok(openAiOptions.some((option) => option.value === 'openai:o4-mini'));
@@ -36,6 +39,10 @@ test('AI assist model picker filters labels by selected provider', () => {
     'Claude Sonnet 4',
   );
   assert.equal(googleOptions.find((option) => option.value === 'google:gemini-2.5-flash')?.label, 'Gemini 2.5 Flash');
+  assert.equal(
+    openRouterOptions.find((option) => option.value === 'openrouter:openrouter/auto')?.label,
+    'OpenRouter Auto',
+  );
   assert.deepEqual(getAiAssistModelOptionsForProvider('custom'), []);
   assert.equal(
     getAiAssistModelOptionForProvider('openai:o4-mini', 'anthropic')?.value,
@@ -78,6 +85,17 @@ test('AI assist built-in provider keeps fetched or unknown selected model visibl
   assert.equal(resolved.provider, 'openai');
   assert.equal(resolved.model, 'gpt-new-from-provider-catalog');
   assert.equal(resolved.displayName, 'gpt-new-from-provider-catalog');
+
+  const resolvedOpenRouter = resolveAiAssistModelSettings({
+    customModel: '',
+    customProviderBaseURL: '',
+    selectedModel: 'openrouter:anthropic/claude-sonnet-4.5',
+  });
+
+  assert.equal(resolvedOpenRouter.generatorBranch, 'openai');
+  assert.equal(resolvedOpenRouter.provider, 'openrouter');
+  assert.equal(resolvedOpenRouter.model, 'anthropic/claude-sonnet-4.5');
+  assert.equal(resolvedOpenRouter.displayName, 'anthropic/claude-sonnet-4.5');
 });
 
 test('AI assist custom provider reports missing URL or model configuration', () => {

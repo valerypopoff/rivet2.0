@@ -26,11 +26,12 @@ function mergeProviderOptions(
 export function applyLLMChatV2ParallelToolCallProviderOptions(params: {
   provider: ChatV2Provider;
   useToolCalling: boolean | undefined;
+  hasTools?: boolean | undefined;
   parallelToolCalls: boolean | undefined;
   customProviderApi?: CustomProviderApi | undefined;
   providerOptions: ChatV2ProviderOptions | undefined;
 }): ChatV2ProviderOptions | undefined {
-  const { provider, useToolCalling, parallelToolCalls, providerOptions } = params;
+  const { provider, useToolCalling, hasTools = true, parallelToolCalls, providerOptions } = params;
 
   if (!useToolCalling) {
     return providerOptions;
@@ -38,7 +39,13 @@ export function applyLLMChatV2ParallelToolCallProviderOptions(params: {
 
   switch (provider) {
     case 'openrouter':
-      return mergeProviderOptions(providerOptions, provider, { parallel_tool_calls: !!parallelToolCalls });
+      // OpenRouter runs with provider.require_parameters=true, and many routed
+      // endpoints do not declare parallel_tool_calls in supported_parameters.
+      // Only send it when tools are actually attached and parallel tool calls
+      // are explicitly enabled.
+      return hasTools && parallelToolCalls
+        ? mergeProviderOptions(providerOptions, provider, { parallel_tool_calls: true })
+        : providerOptions;
     case 'openai':
       return mergeProviderOptions(providerOptions, provider, {
         parallelToolCalls: !!parallelToolCalls,
