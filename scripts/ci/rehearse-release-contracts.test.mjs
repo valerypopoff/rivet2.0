@@ -429,7 +429,7 @@ test('fixture cleanup verifies labels and image identity before removing only ow
   }
 });
 
-for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-cleanup-failure'])
+for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-cleanup-failure', 'foreign-report'])
   test(`a ${fault} preserves the failed process and closes owned fixtures`, async () => {
     const output = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-process-evidence-'));
     const image = 'sha256:' + 'f'.repeat(64),
@@ -476,6 +476,7 @@ for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-
             fault === 'malformed-report'
               ? '{'
               : JSON.stringify({
+                  source: { sha: fault === 'foreign-report' ? 'f'.repeat(40) : sha, tree: base },
                   outcome: 'failed',
                   failure: 'database-create: Query read timeout (unknown)',
                 }),
@@ -532,7 +533,7 @@ for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-
       assert.equal(result.outcome, 'failed');
       assert.match(
         result.failure,
-        fault === 'malformed-report'
+        ['malformed-report', 'foreign-report'].includes(fault)
           ? /Source job container exited 1/
           : /database-create: Query read timeout \(unknown\)/,
       );

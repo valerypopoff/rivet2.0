@@ -55,7 +55,9 @@ function fixture(t, mode = 'switch-original') {
       if (mode === 'dirty') fs.appendFileSync(path.join(root,'source.txt'), 'changed');
       const tree = git(['rev-parse','HEAD^{tree}']);
       if (mode === 'head-changed') git(['checkout','--detach',${JSON.stringify(base)}]);
-      return {outcome: mode === 'profile-failed' ? 'failed' : 'passed', source:{
+      if (mode === 'profile-failed-evidence') fs.mkdirSync(path.join(options.output.slice(0, -'-profile'.length), 'summary.json.tmp'));
+      return {outcome: mode.startsWith('profile-failed') ? 'failed' : 'passed',
+        ...(['profile-failed-detail','profile-failed-evidence'].includes(mode) ? {failure:'Original profile command failure'} : {}), source:{
         sha: mode === 'wrong-receipt' ? ${JSON.stringify(base)} : options.sha, tree }};
     }
   `,
@@ -73,6 +75,13 @@ function fixture(t, mode = 'switch-original') {
       assert.equal(helper.identity, 'selected commit');
       assert.ok(path.resolve(options.cwd).startsWith(path.resolve(root)));
       fs.appendFileSync(path.join(root,'artifacts','calls.jsonl'), JSON.stringify({program,args,cwd:options.cwd})+'\\n');
+      if (options.log) fs.writeFileSync(options.log, 'output before completion\\n');
+      if (${JSON.stringify(mode)}.startsWith('audit-evidence-') && args.includes('security:audit')) {
+        fs.mkdirSync(path.join(path.dirname(options.log), 'summary.json.tmp'));
+        if (${JSON.stringify(mode)} === 'audit-evidence-failure') throw Error('Original audit failure');
+      }
+      if (${JSON.stringify(mode)} === 'audit-throws' && args.includes('security:audit'))
+        throw Error('Simulated audit timeout');
       return {exitCode:${mode === 'audit-failed' ? "args.includes('security:audit') ? 3 : 0" : mode === 'install-failed' ? "args.includes('install') ? 3 : 0" : '0'},stdout:'{}',stderr:''};
     }
   `,
@@ -113,13 +122,78 @@ test('branch switching cannot change the runner, late audit helpers or selected 
   assert.ok(calls.every((call) => !call.args.some((arg) => /push|workflow_dispatch/.test(arg))));
 });
 
+test('a sparse ordinary checkout cannot omit files from the validation checkout', async (t) => {
+  const f = fixture(t);
+  f.git('config', 'core.sparseCheckout', 'true');
+  fs.writeFileSync(path.join(f.repository, '.git/info/sparse-checkout'), '/source.txt\n');
+  f.git('read-tree', '-mu', 'HEAD');
+  assert.equal(fs.existsSync(path.join(f.repository, 'scripts/ci/local-command.mjs')), false);
+  const result = await validateCommit(f);
+  assert.equal(result.outcome, 'passed');
+  assert.equal(fs.existsSync(path.join(result.checkout, 'scripts/ci/local-command.mjs')), true);
+  assert.equal(f.git('config', 'core.sparseCheckout'), 'true');
+});
+
+for (const [mode, message] of [
+  ['audit-evidence-failure', /Original audit failure/],
+  ['audit-evidence-only', /EISDIR/],
+  ['profile-failed-evidence', /Original profile command failure/],
+])
+  test(`${mode} fails validation without masking errors or retaining signal handlers`, async (t) => {
+    const f = fixture(t, mode);
+    const selected = prepareCheckout(f);
+    const worker = await import(pathToFileURL(path.join(selected.checkout, 'scripts/ci/validate-commit.mjs')).href);
+    const before = ['SIGINT', 'SIGTERM'].map((signal) => process.listenerCount(signal));
+    await assert.rejects(worker.runValidation(selected), message);
+    assert.deepEqual(
+      ['SIGINT', 'SIGTERM'].map((signal) => process.listenerCount(signal)),
+      before,
+    );
+    const root = path.join(selected.checkout, 'artifacts/local-ci');
+    const directory = fs.readdirSync(root).find((name) => !name.endsWith('-profile'));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, directory, 'summary.json'), 'utf8')).outcome, 'failed');
+    const calls = path.join(selected.checkout, 'artifacts/calls.jsonl');
+    if (mode === 'profile-failed-evidence') assert.equal(fs.existsSync(calls), false);
+    else assert.equal(fs.readFileSync(calls, 'utf8').trim().split('\n').length, 2);
+  });
+
+test('failure to persist the final passed summary rejects and releases signal handlers', async (t) => {
+  const f = fixture(t);
+  const selected = prepareCheckout(f);
+  const worker = await import(pathToFileURL(path.join(selected.checkout, 'scripts/ci/validate-commit.mjs')).href);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (
+      path.dirname(to).startsWith(path.join(selected.checkout, 'artifacts', 'local-ci') + path.sep) &&
+      path.basename(to) === 'summary.json' &&
+      JSON.parse(fs.readFileSync(from, 'utf8')).outcome === 'passed'
+    )
+      throw Error('Final summary persistence failed');
+    return rename(from, to);
+  });
+  const before = ['SIGINT', 'SIGTERM'].map((signal) => process.listenerCount(signal));
+  await assert.rejects(worker.runValidation(selected), /Final summary persistence failed/);
+  assert.deepEqual(
+    ['SIGINT', 'SIGTERM'].map((signal) => process.listenerCount(signal)),
+    before,
+  );
+  const root = path.join(selected.checkout, 'artifacts/local-ci');
+  const directory = fs.readdirSync(root).find((name) => !name.endsWith('-profile'));
+  const summary = JSON.parse(fs.readFileSync(path.join(root, directory, 'summary.json'), 'utf8'));
+  assert.equal(summary.outcome, 'failed');
+  assert.equal(summary.steps.length, 4);
+  assert.ok(summary.steps.every((step) => step.status === 'passed'));
+});
+
 for (const [mode, message] of [
   ['dirty', /Validation checkout is dirty/],
   ['head-changed', /Validation checkout commit changed/],
   ['wrong-receipt', /Pre-push profile tested another source/],
   ['profile-failed', /Pre-push profile failed/],
+  ['profile-failed-detail', /Original profile command failure/],
   ['audit-failed', /npm-audit failed/],
   ['install-failed', /audit-dependencies failed/],
+  ['audit-throws', /Simulated audit timeout/],
 ])
   test(`${mode} stops validation and retains its checkout and failure evidence`, async (t) => {
     const f = fixture(t, mode);
@@ -133,9 +207,14 @@ for (const [mode, message] of [
     assert.equal(result.steps.at(-1).status, 'failed');
     assert.equal(fs.existsSync(selected.checkout), true);
     const trace = path.join(selected.checkout, 'artifacts/calls.jsonl');
-    assert.equal(fs.existsSync(trace), ['audit-failed', 'install-failed'].includes(mode));
+    assert.equal(fs.existsSync(trace), ['audit-failed', 'install-failed', 'audit-throws'].includes(mode));
     if (fs.existsSync(trace))
-      assert.equal(fs.readFileSync(trace, 'utf8').trim().split('\n').length, mode === 'audit-failed' ? 2 : 1);
+      assert.equal(fs.readFileSync(trace, 'utf8').trim().split('\n').length, mode === 'install-failed' ? 1 : 2);
+    if (mode === 'audit-throws')
+      assert.equal(
+        fs.readFileSync(path.join(artifacts, directory, 'npm-audit.log'), 'utf8'),
+        'output before completion\n',
+      );
   });
 
 test('the bootstrap rejects symbolic revisions before creating a checkout', (t) => {
@@ -158,28 +237,32 @@ test('checkout bytes stay consistent when the repository enables automatic CRLF 
   );
 });
 
-test('CLI refuses ambient Node loaders before preparing a checkout', (t) => {
-  const f = fixture(t);
-  const result = spawnSync(
-    process.execPath,
-    [
-      fileURLToPath(new URL('./validate-commit.mjs', import.meta.url)),
-      '--repository',
-      f.repository,
-      '--sha',
-      f.sha,
-      '--base',
-      f.base,
-      '--worktree-root',
-      f.worktreeRoot,
-    ],
-    {
-      env: { ...process.env, NODE_OPTIONS: '--no-warnings' },
-      encoding: 'utf8',
-      timeout: 10000,
-    },
-  );
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /Start the launcher with plain Node/);
-  assert.equal(fs.existsSync(f.worktreeRoot), false);
-});
+for (const [variable, value] of [
+  ['NODE_OPTIONS', '--no-warnings'],
+  ['NODE_PATH', os.tmpdir()],
+])
+  test(`CLI refuses ${variable} before preparing a checkout`, (t) => {
+    const f = fixture(t);
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./validate-commit.mjs', import.meta.url)),
+        '--repository',
+        f.repository,
+        '--sha',
+        f.sha,
+        '--base',
+        f.base,
+        '--worktree-root',
+        f.worktreeRoot,
+      ],
+      {
+        env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '', [variable]: value },
+        encoding: 'utf8',
+        timeout: 10000,
+      },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Start the launcher with plain Node/);
+    assert.equal(fs.existsSync(f.worktreeRoot), false);
+  });

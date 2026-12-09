@@ -188,25 +188,47 @@ export function readJsonArtifact(file, maximumBytes = 128 * 1024) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
+// Describe only error messages and their causes, never arbitrary error properties.
+export function failureMessage(error, seen = new Set()) {
+  if (seen.has(error)) return '';
+  seen.add(error);
+  const nested = error instanceof AggregateError ? error.errors : error?.cause === undefined ? [] : [error.cause];
+  return [String(error?.message ?? error), ...nested.map((cause) => failureMessage(cause, seen))]
+    .filter(Boolean)
+    .join('\n');
+}
+
+// Use only after work has stopped. Progress writes must still throw to stop work.
+export function saveFinalResult(state, save) {
+  try {
+    save();
+  } catch (error) {
+    state.outcome = 'failed';
+    state.persistenceError = failureMessage(error);
+    state.failure ??= `Cannot preserve local result: ${state.persistenceError}`;
+    console.error(`Cannot preserve local result: ${state.persistenceError}`);
+  }
+}
+
 export async function executePhases(phases, { state, deadline, save = () => {} }) {
   for (const { name, cap, run } of phases) {
     const phase = { name, status: 'running', startedAt: new Date().toISOString() };
     const started = performance.now();
     state.phases.push(phase);
-    save();
     try {
+      save();
       const phaseCap = typeof cap === 'function' ? cap() : cap;
       const phaseDeadline = makeDeadline(deadline.remaining(phaseCap), { signal: deadline.signal(phaseCap) });
       await run(phaseDeadline);
       phase.status = 'passed';
     } catch (error) {
       phase.status = 'failed';
-      phase.error = String(error.message ?? error);
+      phase.error = failureMessage(error);
       throw error;
     } finally {
       phase.durationMs = Math.round(performance.now() - started);
-      save();
     }
+    save();
   }
 }
 
@@ -394,12 +416,12 @@ async function runInside() {
     );
     state.outcome = 'passed';
   } catch (error) {
-    state.failure = String(error.message ?? error);
+    state.failure = failureMessage(error);
     console.error(state.failure);
-    process.exitCode = 1;
   } finally {
-    save();
+    saveFinalResult(state, save);
   }
+  if (state.outcome !== 'passed') process.exitCode = 1;
 }
 
 export function containerArguments({ runId, image, snapshot, result, sha, tree, remaining, checkoutRemaining }) {
@@ -479,7 +501,7 @@ export async function cleanupContainers({ docker, runId, image, deadline, create
     assert.deepEqual(await list(), [], 'Owned containers remain after cleanup');
     result.confirmed = true;
   } catch (error) {
-    result.error = String(error.message ?? error);
+    result.error = failureMessage(error);
   }
   return result;
 }
@@ -510,13 +532,13 @@ export async function runContainer({
     try {
       onLog(run.stdout + run.stderr);
     } catch (error) {
-      result.logError = String(error.message ?? error);
+      result.logError = failureMessage(error);
     }
     if (run.exitCode !== 0) throw new Error(`Source job container exited ${run.exitCode}`);
     if (result.logError) throw new Error(`Cannot preserve source job log: ${result.logError}`);
     result.outcome = 'passed';
   } catch (error) {
-    result.failure = String(error.message ?? error);
+    result.failure = failureMessage(error);
   } finally {
     const cleanupDeadline = getCleanupDeadline?.() ?? makeDeadline(cleanupMs);
     // A lost attach reply must not lose the original phase's diagnostics.
@@ -525,7 +547,7 @@ export async function runContainer({
         const logs = await docker(['logs', '--tail', '20000', result.containerId], cleanupDeadline);
         onLog(logs.stdout + logs.stderr);
       } catch (error) {
-        result.logError = String(error.message ?? error);
+        result.logError = failureMessage(error);
       }
     }
     result.cleanup = attempted
@@ -538,7 +560,10 @@ export async function runContainer({
           uncertainCreate,
         })
       : { confirmed: true, removed: [] };
-    if (!result.cleanup.confirmed) result.outcome = 'failed';
+    if (!result.cleanup.confirmed) {
+      result.outcome = 'failed';
+      result.failure ??= result.cleanup.error ?? 'Container cleanup is unconfirmed';
+    }
   }
   return result;
 }
@@ -587,6 +612,10 @@ export async function prepareToolImage({ buildContext, docker, deadline, onLog =
 }
 
 export function assertSuccessfulResult(container, job, source) {
+  if (job?.source?.sha === source.sha && job.source.tree === source.tree && job.outcome === 'failed')
+    assert.fail(
+      [job.failure ?? 'Source job failed', container.failure, container.cleanup?.error].filter(Boolean).join('\n'),
+    );
   assert.equal(container.outcome, 'passed', container.failure ?? container.cleanup.error);
   assert.equal(container.cleanup.confirmed, true, 'Container cleanup is not confirmed');
   assert.equal(container.cleanup.state?.Status, 'exited', 'Container has not exited');
@@ -792,7 +821,7 @@ export async function runLocal({
       try {
         state.job = readJsonArtifact(resultFile);
       } catch (error) {
-        state.resultError = String(error.message ?? error);
+        state.resultError = failureMessage(error);
       }
     }
     assertSuccessfulResult(state.container, state.job, state.source);
@@ -837,8 +866,8 @@ export async function runLocal({
     if (prePush) (await import('./rehearse-release-contracts.mjs')).assertPrePushResult(state);
     state.outcome = 'passed';
   } catch (error) {
-    state.failure = String(error.message ?? error);
-    if (error instanceof AggregateError) state.failures = error.errors.map((cause) => String(cause.message ?? cause));
+    state.failure = failureMessage(error);
+    if (error instanceof AggregateError) state.failures = error.errors.map((cause) => failureMessage(cause));
   } finally {
     for (const stop of watchers) stop();
     signal?.removeEventListener('abort', getCleanupDeadline);
@@ -887,11 +916,12 @@ export async function runLocal({
       }
       state.filesCleanup.confirmed = true;
     } catch (error) {
-      state.filesCleanup.error = String(error.message ?? error);
+      state.filesCleanup.error = failureMessage(error);
+      state.failure ??= state.filesCleanup.error;
       state.outcome = 'failed';
     }
     state.durationMs = Math.round(performance.now() - started);
-    save();
+    saveFinalResult(state, save);
   }
   console.log(`${state.outcome}: ${path.join(output, 'summary.json')}`);
   return state;

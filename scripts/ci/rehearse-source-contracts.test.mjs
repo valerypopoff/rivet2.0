@@ -16,14 +16,17 @@ import {
   clientEnvironment,
   containerArguments,
   executePhases,
+  failureMessage,
   limits,
   makeDeadline,
   localCheckConcurrency,
   runLocalChecks,
+  runLocal,
   ownershipLabel,
   prepareToolImage,
   resourceFacts,
   readJsonArtifact,
+  saveFinalResult,
   runContainer,
   supportedContracts,
 } from './rehearse-source-contracts.mjs';
@@ -205,7 +208,12 @@ test('parallel failures retain both errors, while serial checks stop before star
       }),
       { concurrency: 2 },
     ),
-    (error) => error instanceof AggregateError && error.errors.every((e, i) => e === failures[i]),
+    (error) => {
+      assert.ok(error instanceof AggregateError && error.errors.every((e, i) => e === failures[i]));
+      assert.match(failureMessage(error), /process/);
+      assert.match(failureMessage(error), /browser/);
+      return true;
+    },
   );
   let started = false;
   await assert.rejects(
@@ -471,6 +479,163 @@ test('a phase timeout cancels its command without advancing to the next phase', 
   );
 });
 
+test('a failed phase keeps its original error without attempting a masking completion save', async () => {
+  const original = Error('Original phase failure');
+  const state = { phases: [] };
+  let saves = 0;
+  await assert.rejects(
+    executePhases(
+      [
+        {
+          name: 'first',
+          run: async () => {
+            throw original;
+          },
+        },
+        { name: 'next', run: () => assert.fail('must not advance after failure') },
+      ],
+      {
+        state,
+        deadline: makeDeadline(1000),
+        save: () => {
+          if (++saves > 1) throw Error('Secondary completion-save failure');
+        },
+      },
+    ),
+    (error) => error === original,
+  );
+  assert.equal(saves, 1);
+  assert.equal(state.phases[0].status, 'failed');
+  assert.equal(state.phases[0].error, original.message);
+  assert.ok(Number.isFinite(state.phases[0].durationMs));
+});
+
+for (const failAt of [1, 2])
+  test(`phase persistence failure at write ${failAt} stops later work`, async () => {
+    const state = { phases: [] };
+    const failure = Error('Cannot write phase progress');
+    const calls = [];
+    let saves = 0;
+    await assert.rejects(
+      executePhases(
+        ['first', 'next'].map((name) => ({ name, run: async () => calls.push(name) })),
+        {
+          state,
+          deadline: makeDeadline(1000),
+          save: () => {
+            if (++saves === failAt) throw failure;
+          },
+        },
+      ),
+      (error) => error === failure,
+    );
+    assert.equal(saves, failAt);
+    assert.deepEqual(calls, failAt === 1 ? [] : ['first']);
+    assert.equal(state.phases.length, 1);
+  });
+
+test('failure descriptions retain nested originals without looping or inspecting unrelated data', () => {
+  const original = Error('Original database failure');
+  const wrapped = Error('Command failed', { cause: original });
+  wrapped.credentials = 'must not appear';
+  const failure = new AggregateError([wrapped, Error('Cleanup failed')], 'Local checks failed');
+  failure.errors.push(failure);
+  assert.equal(
+    failureMessage(failure),
+    'Local checks failed\nCommand failed\nOriginal database failure\nCleanup failed',
+  );
+  assert.equal(failureMessage(null), 'null');
+  assert.equal(failureMessage('plain failure'), 'plain failure');
+});
+
+test('final persistence preserves the primary failure and reports its own error separately', () => {
+  const state = { outcome: 'failed', failure: 'Original phase failure' };
+  assert.doesNotThrow(() =>
+    saveFinalResult(state, () => {
+      throw Error('Result disk unavailable');
+    }),
+  );
+  assert.equal(state.outcome, 'failed');
+  assert.equal(state.failure, 'Original phase failure');
+  assert.equal(state.persistenceError, 'Result disk unavailable');
+});
+
+test('final persistence failure cannot certify otherwise successful work', () => {
+  const state = { outcome: 'passed' };
+  saveFinalResult(state, () => {
+    throw Error('Result disk unavailable');
+  });
+  assert.equal(state.outcome, 'failed');
+  assert.equal(state.failure, 'Cannot preserve local result: Result disk unavailable');
+});
+
+test('successful final persistence keeps the original result unchanged', () => {
+  for (const outcome of ['passed', 'failed']) {
+    const state = { outcome };
+    let saved;
+    saveFinalResult(state, () => {
+      saved = structuredClone(state);
+    });
+    assert.deepEqual(state, { outcome });
+    assert.deepEqual(saved, state);
+  }
+});
+
+for (const fault of ['summary', 'cleanup', 'cleanup-and-summary'])
+  test(`the real local profile preserves its original failure through ${fault} failure`, async (t) => {
+    const artifacts = path.join(root, 'artifacts', 'local-ci');
+    const output = path.join(artifacts, `test-inner-save-${crypto.randomUUID()}`);
+    t.after(() => {
+      if (!fs.existsSync(output)) return;
+      assert.equal(fs.realpathSync(path.dirname(output)), fs.realpathSync(artifacts));
+      assert.equal(fs.lstatSync(output).isSymbolicLink(), false);
+      fs.rmSync(output, { recursive: true, force: true });
+    });
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (
+        fault.includes('summary') &&
+        to === path.join(output, 'summary.json') &&
+        JSON.parse(fs.readFileSync(from, 'utf8')).filesCleanup
+      )
+        throw Error('Final summary unavailable');
+      return rename(from, to);
+    });
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (file, ...args) => {
+      if (fault.includes('cleanup') && file === path.join(output, 'no-hooks'))
+        throw Error('Cleanup observation failed');
+      return lstat(file, ...args);
+    });
+    // An all-zero object ID cannot resolve: preparation stops before any Docker call.
+    const result = await runLocal({ sha: '0'.repeat(40), output });
+    assert.equal(result.outcome, 'failed');
+    assert.match(result.failure, /^Git failed:/);
+    assert.equal(result.persistenceError, fault.includes('summary') ? 'Final summary unavailable' : undefined);
+    assert.equal(result.filesCleanup.confirmed, !fault.includes('cleanup'));
+    if (fault.includes('cleanup')) assert.equal(result.filesCleanup.error, 'Cleanup observation failed');
+    assert.equal(result.phases.length, 1);
+    assert.equal(result.phases[0].error, result.failure);
+  });
+
+test('source acceptance preserves its matching child failure ahead of exit and cleanup errors', () => {
+  const container = {
+    outcome: 'failed',
+    failure: 'Source job container exited 1',
+    cleanup: { confirmed: false, error: 'Secondary cleanup failure' },
+  };
+  const job = { source: { sha, tree }, outcome: 'failed', failure: 'Original native phase failure' };
+  assert.throws(() => assertSuccessfulResult(container, job, { sha, tree }), /Original native phase failure/);
+  assert.throws(() => assertSuccessfulResult(container, job, { sha, tree }), /Secondary cleanup failure/);
+  assert.throws(() => assertSuccessfulResult(container, job, { sha, tree }), /Source job container exited 1/);
+  for (const source of [{ sha: 'e'.repeat(40), tree }, { sha, tree: 'e'.repeat(40) }, undefined]) {
+    assert.throws(
+      () => assertSuccessfulResult(container, { ...job, source }, { sha, tree }),
+      (error) => /Source job container exited 1/.test(error.message) && !/Original native/.test(error.message),
+    );
+  }
+});
+
 test('acceptance requires matching source, every phase, process exit and cleanup', () => {
   const container = {
     outcome: 'passed',
@@ -589,6 +754,15 @@ for (const [name, options] of [
     assert.equal(calls.filter(([command]) => command === 'start').length, options.createError ? 0 : 1);
     if (options.startError) assert.equal(log, 'preserved original failure');
   });
+
+test('cleanup failure remains the primary cause when container execution succeeded', async () => {
+  const { docker } = fakeDocker({ removalError: true });
+  const result = await runContainer({ docker, args: ['create'], runId, image, deadline: makeDeadline(1000) });
+  assert.equal(result.outcome, 'failed');
+  assert.equal(result.cleanup.confirmed, false);
+  assert.equal(result.failure, result.cleanup.error);
+  assert.match(result.failure, /Owned container removal failed/);
+});
 
 test('cleanup preserves the original error and refuses foreign containers', async () => {
   for (const option of [{ removalError: true }, { foreign: true }]) {

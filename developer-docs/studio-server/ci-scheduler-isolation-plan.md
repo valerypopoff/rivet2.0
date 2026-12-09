@@ -23,6 +23,52 @@ from it. It contains no promotion or deployment logic. The implementation and
 local Git regressions are being validated; do not treat them as a passed final
 source gate. See the owning clean-local-source-checks document for its contract.
 
+The initial implementation subsequently passed its complete local launcher on
+`c176c8716` in 9m19s. A further code review found two bounded gaps: command
+exceptions could lose partial audit output, and `NODE_PATH` was not rejected
+alongside Node preloads. The review now uses the existing streaming command log
+instead of duplicate success-only stdout/stderr files, keeps the raw Rust JSON
+for the existing policy validator, and rejects both ambient module mechanisms.
+The focused review regressions and native logging/cancellation tests passed;
+these later local changes still need the exact-commit pre-push gate before any
+future push. The earlier complete profile remains evidence for `c176c8716` only.
+
+A second local review reproduced two more boundaries: inherited sparse checkout
+could silently omit files from the dedicated worktree, and a summary-write error
+could hide the primary failure and skip signal-handler removal. Checkout creation
+now explicitly requests a complete tree without changing host settings. Failure
+handling preserves the original cause, releases signal handlers, and rejects a
+run whose final passed summary cannot be persisted. All 16 launcher regressions,
+repository policy, test-style, structure and scoped formatting checks passed.
+The final committed-source gate remains required before delivery.
+
+The adjacent inner-profile repair uses one final-result writer for the existing
+source, process and browser runners. It preserves the primary failure, reports
+evidence-write errors separately and rejects missing final evidence. Phase
+progress writes remain fail-fast; failed-phase final persistence belongs to the
+caller after its existing cleanup. The outer launcher retains the profile's
+failure message. All 68 affected local runner tests passed; two existing opt-in
+Docker campaigns were skipped. The real-profile regression preserves a Git
+preparation failure through a failed final write and confirms owned cleanup.
+Repository policy, test-style, structure and scoped formatting checks passed.
+These focused results do not replace a final-SHA profile or CI result.
+
+The end-to-end error review also preserves nested/simultaneous failures when
+serializing results, carries source-bound child failures through container exit
+checks, and retains transport/cleanup context. A foreign-source report cannot
+supply the failure attributed to this run. Cleanup becomes primary only without
+an earlier failure. Regressions cover combined cleanup/final-write failure and
+the outer launcher's own failing summary writer. All 75 local runner tests passed
+with two existing opt-in Docker campaigns skipped. Repository policy, formatting,
+test-style and structure checks passed. The final committed-source gate is pending;
+no CI or cloud operation accompanied this review.
+
+Final local validation uses the reviewed commit, validated ancestor
+`c176c8716f96c367b64c85415e0e1f135c502288` as base, and browser shard `7/7`
+because the shared browser runner changed. The SHA-bound receipt in the dedicated
+validation worktree records the final outcome; the focused counts above remain
+historical. This validation does not push, dispatch CI or execute recovery.
+
 Source `1c438061daf1c87156b201439b4e9738dd56bae8` passed both develop gates
 and main Build/Build Images; authoritative main build `48372969628` passed in
 21m55s. No staging qualification or production deployment has started for it.

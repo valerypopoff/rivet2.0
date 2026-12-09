@@ -17,9 +17,11 @@ import {
   cleanupContainers,
   clientEnvironment,
   executePhases,
+  failureMessage,
   makeDeadline,
   ownershipLabel,
   readJsonArtifact,
+  saveFinalResult,
 } from './rehearse-source-contracts.mjs';
 
 export const browserLimits = Object.freeze({
@@ -422,7 +424,7 @@ export async function runBrowserPhase({
     );
     state.outcome = 'passed';
   } catch (error) {
-    state.failure = String(error.message ?? error);
+    state.failure = failureMessage(error);
   } finally {
     expired.removeEventListener('abort', getCleanupDeadline);
     state.cleanup = creationAttempted
@@ -435,6 +437,10 @@ export async function runBrowserPhase({
           uncertainCreate,
         })
       : { confirmed: true, removed: [] };
+    if (!state.cleanup.confirmed) {
+      state.outcome = 'failed';
+      state.failure ??= state.cleanup.error ?? 'Browser container cleanup is unconfirmed';
+    }
     if (managedData) {
       state.managedCleanup = await cleanupTransitionFixtures({
         docker,
@@ -442,11 +448,13 @@ export async function runBrowserPhase({
         images: Object.values(state.managedImages ?? {}),
         deadline: getCleanupDeadline(),
       });
-      if (!state.managedCleanup.confirmed) state.outcome = 'failed';
+      if (!state.managedCleanup.confirmed) {
+        state.outcome = 'failed';
+        state.failure ??= state.managedCleanup.error ?? 'Managed fixture cleanup is unconfirmed';
+      }
     }
-    if (!state.cleanup.confirmed) state.outcome = 'failed';
     state.durationMs = Math.round(performance.now() - started);
-    save();
+    saveFinalResult(state, save);
   }
   return state;
 }

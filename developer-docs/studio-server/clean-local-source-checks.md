@@ -16,11 +16,15 @@ is no fallback to tools from another checkout. `--repository PATH` selects the
 source repository, and `--worktree-root PATH` selects an explicit worktree root.
 Use `--browser-shard N/7` when the existing pre-push selector requires it, and
 `--context NAME` to select the existing local Docker context. Do not launch via
-Yarn or ambient Node preloads: their loader can belong to the changing checkout.
+Yarn, ambient Node preloads or `NODE_PATH`: their loader or module search path
+can belong to another checkout.
 Bootstrap and identity checks use the same explicit Git line-ending settings
 as the existing clean profile, with global/system Git configuration disabled.
 An ambient `core.autocrlf` must not make different stages disagree about the
 same checkout's cleanliness.
+Checkout creation explicitly disables sparse checkout for that command, so a
+sparse ordinary checkout still produces a complete validation worktree without
+changing the ordinary checkout's settings.
 
 The fixed sequence is the existing pre-push profile, an immutable skip-build
 installation for the isolated audit environment, `security:audit`, and the
@@ -29,6 +33,27 @@ profile retains its existing deadlines, parallelism, fixture ownership and
 cleanup. The launcher checks the detached commit, tree and clean tracked state
 before and after each stage. Results and command logs live under that worktree's
 `artifacts/local-ci`; the selected SHA and tree are recorded in `summary.json`.
+Each audit command streams its combined output into its `.log` file while it
+runs, preserving diagnostics on cancellation, timeout or process failure.
+The Rust validator receives the separate `rust-audit.json` stdout artifact;
+the existing policy remains the single authority for parsing that report.
+Failure to persist the summary fails validation. If a command already failed,
+that original failure remains primary and the persistence error is reported
+separately. Signal handlers are released even when saving the final summary fails.
+The inner source, process and browser runners share `saveFinalResult` for this
+terminal write: it records a separate persistence error and returns a failed
+outcome while preserving the original failure. Progress writes still stop work
+immediately if they fail. Failed phases leave their final write to the caller,
+so a completion write in `finally` cannot mask the phase error. The launcher
+surfaces the profile's failure message.
+Failure text retains nested and simultaneous causes without serializing arbitrary
+error properties. A failed container's detailed result is attributed only when
+its source commit and tree match; transport and cleanup errors remain visible.
+Cleanup supplies the primary failure only when no earlier failure exists.
+The inner-profile regressions in `scripts/ci/rehearse-source-contracts.test.mjs`
+cover simultaneous command/evidence failure, fatal progress writes, missing final
+evidence, nested causes, source-bound child errors and the real pre-Docker
+preparation/cleanup path. They add no Docker campaign, retry or timeout increase.
 
 An ordinary branch switch cannot change the runner, late imports, lockfiles or
 audits. A changed validation checkout, mismatched profile receipt or failed step
@@ -41,8 +66,8 @@ remove only that worktree with normal Git tooling after review; no global prune
 or forced checkout cleanup is part of this launcher. The focused regressions
 are `scripts/ci/validate-commit.test.mjs`, registered in the source suite. Their
 Git fixtures cover branch switches before late imports, dirty/changed source,
-wrong receipts, failed stages, CRLF configuration and ambient loader rejection without Docker,
-registry calls or cloud credentials.
+wrong receipts, failed stages, sparse/CRLF configuration, summary-write failures
+and ambient loader rejection without Docker, registry calls or cloud credentials.
 The CRLF regression compares a text-data fixture; bundled launcher code is
 executed as fixture input rather than inspected for implementation text.
 

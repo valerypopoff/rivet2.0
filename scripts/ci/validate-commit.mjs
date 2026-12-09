@@ -33,6 +33,8 @@ function git(directory, args) {
       '-c',
       'core.autocrlf=false',
       '-c',
+      'core.sparseCheckout=false',
+      '-c',
       'core.fsmonitor=false',
       '-c',
       'core.attributesFile=',
@@ -114,6 +116,7 @@ export async function runValidation({ checkout, sha, tree, base, browserShard, c
   const cancel = () => controller.abort(Error('Local validation cancelled'));
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
+  let failure;
   try {
     const profile = await import('./rehearse-source-contracts.mjs');
     const { runLocalCommand } = await import('./local-command.mjs');
@@ -132,8 +135,8 @@ export async function runValidation({ checkout, sha, tree, base, browserShard, c
       assertCheckout(checkout, sha, tree);
       const record = { name, status: 'running', startedAt: new Date().toISOString() };
       state.steps.push(record);
-      save();
       try {
+        save();
         await action();
         controller.signal.throwIfAborted();
         assertCheckout(checkout, sha, tree);
@@ -144,13 +147,11 @@ export async function runValidation({ checkout, sha, tree, base, browserShard, c
         throw error;
       } finally {
         record.finishedAt = new Date().toISOString();
-        save();
       }
+      save();
     };
     const command = async (name, program, args, { cwd = checkout, timeoutMs = 120000, accepted = [0] } = {}) => {
-      const result = await runCommand(program, args, { cwd, timeoutMs });
-      fs.writeFileSync(path.join(directory, `${name}.stdout.log`), result.stdout, { mode: 0o600 });
-      fs.writeFileSync(path.join(directory, `${name}.stderr.log`), result.stderr, { mode: 0o600 });
+      const result = await runCommand(program, args, { cwd, timeoutMs, log: path.join(directory, `${name}.log`) });
       assert.ok(accepted.includes(result.exitCode), `${name} failed (exit ${result.exitCode}); see ${directory}`);
       return result;
     };
@@ -164,7 +165,7 @@ export async function runValidation({ checkout, sha, tree, base, browserShard, c
         output: profileDirectory,
         signal: controller.signal,
       });
-      assert.equal(result.outcome, 'passed', 'Pre-push profile failed');
+      assert.equal(result.outcome, 'passed', result.failure ?? 'Pre-push profile failed');
       assert.deepEqual(result.source, { sha, tree }, 'Pre-push profile tested another source');
     });
     await step('audit-dependencies', () =>
@@ -190,8 +191,8 @@ export async function runValidation({ checkout, sha, tree, base, browserShard, c
         ['audit', '--json', '--file', path.join(checkout, 'packages/app/src-tauri/Cargo.lock')],
         { accepted: [0, 1] },
       );
-      const report = path.join(directory, 'rust-audit.stdout.log');
-      JSON.parse(audit.stdout); // A failed/partial tool response is not an audit report.
+      const report = path.join(directory, 'rust-audit.json');
+      fs.writeFileSync(report, audit.stdout, { mode: 0o600 });
       await command('rust-policy', process.execPath, [
         path.join(checkout, 'scripts/checks/check-rust-audit-exceptions.mjs'),
         '--audit-report',
@@ -205,19 +206,28 @@ export async function runValidation({ checkout, sha, tree, base, browserShard, c
     state.outcome = 'passed';
     return state;
   } catch (error) {
+    failure = error;
     state.error = error.message;
     throw error;
   } finally {
     state.finishedAt = new Date().toISOString();
-    save();
-    process.removeListener('SIGINT', cancel);
-    process.removeListener('SIGTERM', cancel);
-    console.log(`${state.outcome}: ${path.join(directory, 'summary.json')}`);
+    try {
+      save();
+    } catch (error) {
+      state.outcome = 'failed';
+      if (!failure) throw error;
+      console.error(`Cannot save validation summary: ${error.message}`);
+    } finally {
+      process.removeListener('SIGINT', cancel);
+      process.removeListener('SIGTERM', cancel);
+      console.log(`${state.outcome}: ${path.join(directory, 'summary.json')}`);
+    }
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  assert.equal(process.env.NODE_OPTIONS ?? '', '', 'Start the launcher with plain Node, without NODE_OPTIONS');
+  for (const name of ['NODE_OPTIONS', 'NODE_PATH'])
+    assert.equal(process.env[name] ?? '', '', `Start the launcher with plain Node, without ${name}`);
   assert.ok(
     !process.execArgv.some((arg) => /^(--(require|import|loader|experimental-loader)(=|$)|-r)/.test(arg)),
     'Start the launcher without preloaded modules',

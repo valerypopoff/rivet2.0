@@ -9,9 +9,11 @@ import {
   checkoutSource,
   containerArguments,
   executePhases,
+  failureMessage,
   makeDeadline,
   readJsonArtifact,
   runContainer,
+  saveFinalResult,
 } from './rehearse-source-contracts.mjs';
 
 export const transitionOwnerLabel = 'com.rivet.local-transition.run';
@@ -266,7 +268,7 @@ export function assertWriterProcessReport(report) {
 }
 
 export function assertProcessStages(result) {
-  assert.equal(result?.outcome, 'passed');
+  assert.equal(result?.outcome, 'passed', result?.failure ?? 'Linux process job failed');
   assert.deepEqual(
     result.phases?.map((phase) => [phase.name, phase.status]),
     [
@@ -348,7 +350,7 @@ export async function cleanupTransitionFixtures({ docker, runId, images, deadlin
     assert.deepEqual(await list('network'), []);
     result.confirmed = true;
   } catch (error) {
-    result.error = String(error.message ?? error);
+    result.error = failureMessage(error);
   }
   return result;
 }
@@ -490,13 +492,19 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
               try {
                 state.result = readJsonArtifact(file);
               } catch (error) {
-                state.resultError = String(error.message ?? error);
+                state.resultError = failureMessage(error);
               }
             }
+            const reportedFailure =
+              state.result?.source?.sha === source.sha &&
+              state.result.source.tree === source.tree &&
+              state.result.outcome === 'failed'
+                ? state.result.failure
+                : undefined;
             assert.equal(
               state.container.outcome,
               'passed',
-              state.result?.failure ?? state.container.failure ?? state.container.cleanup?.error,
+              [reportedFailure, state.container.failure, state.container.cleanup?.error].filter(Boolean).join('\n'),
             );
             assert.ok(state.result, state.resultError ?? 'Missing Linux process result');
             assert.deepEqual(state.result.source, source);
@@ -509,7 +517,7 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
     );
     state.outcome = 'passed';
   } catch (error) {
-    state.failure = String(error.message ?? error);
+    state.failure = failureMessage(error);
     try {
       save();
       const cleanup = getCleanupDeadline();
@@ -521,7 +529,7 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
         run: (args, ms) => docker(args, makeDeadline(ms), { maxOutputBytes: 128 * 1024, killAfterMs: 100 }),
       });
     } catch (diagnosticError) {
-      state.diagnosticFailure = String(diagnosticError.message ?? diagnosticError);
+      state.diagnosticFailure = failureMessage(diagnosticError);
     }
   } finally {
     expiry.removeEventListener('abort', getCleanupDeadline);
@@ -532,13 +540,11 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
       deadline: getCleanupDeadline(),
       uncertainNetwork: state.uncertainNetwork,
     });
-    if (!state.cleanup.confirmed) state.outcome = 'failed';
-    try {
-      save();
-    } catch (error) {
+    if (!state.cleanup.confirmed) {
       state.outcome = 'failed';
-      state.failure ??= `Cannot preserve process evidence: ${error.message}`;
+      state.failure ??= state.cleanup.error ?? 'Process fixture cleanup is unconfirmed';
     }
+    saveFinalResult(state, save);
   }
   return state;
 }
@@ -751,9 +757,9 @@ export async function runProcessInside() {
     );
     state.outcome = 'passed';
   } catch (error) {
-    state.failure = String(error.message ?? error);
+    state.failure = failureMessage(error);
   } finally {
-    save();
+    saveFinalResult(state, save);
   }
   if (state.outcome !== 'passed') process.exitCode = 1;
 }
