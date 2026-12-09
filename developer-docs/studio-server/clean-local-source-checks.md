@@ -59,13 +59,13 @@ output/termination bounds. Diagnostic data lives in the existing logs/result fil
 Readiness expiry also retains its last phase and error as context. The socket
 regression observes final live connections rather than reusing an earlier close.
 
-These December 9 corrections and regressions are implemented but have not yet
-completed their final committed validation. Focused source/API checks passed.
+The December 9 fixture corrections require the focused source/API controls and
+the final committed clean profile; a focused pass alone is insufficient.
 The assembled tool-context import regression also guards new launcher imports:
 the diagnostics module must be copied and hashed into the actual Linux wrapper,
 not merely available in the developer checkout.
-The historical CREATE timeout's underlying cause remains unknown;
-the saved failure lacked server diagnostics. Follow the bounded focused diagnosis
+The historical CREATE timeout's underlying cause is not recoverable from its
+saved failure alone, which lacked server diagnostics. Follow the bounded focused diagnosis
 in the operational plan before the final profile. For this validation, run the
 actor build/scan and complete profile without overlap, while keeping the profile's
 existing independent-lane parallelism. This is diagnostic containment, not a
