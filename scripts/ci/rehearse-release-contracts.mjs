@@ -22,6 +22,7 @@ export const storageLifecycleTestFiles = Object.freeze([
   'src/tests/managed-storage-readiness.test.ts',
   'src/tests/managed-fixture-cleanup-failure.test.ts',
   'src/tests/managed-fixture-lifecycle.test.ts',
+  'src/tests/managed-history-cleanup-native.test.ts',
   'src/tests/managed-fixture-unsettled.test.ts',
   'src/tests/writer-fixture-database.test.ts',
   'src/tests/process-retirement.test.ts',
@@ -227,7 +228,28 @@ export function assertStorageLifecycleTests(log) {
     'suite cleanup deadline retains a late acquisition and blocks another owner',
   ])
     assert.ok(log.includes(witness), `Missing storage lifecycle test: ${witness}`);
+  assertNativeCleanupWitnesses(log);
   return { ...result, files: [...storageLifecycleTestFiles] };
+}
+
+function assertNativeCleanupWitnesses(log) {
+  for (const witness of [
+    'native Linux cleanup after slow inspection preserves its original allowance',
+    'native Linux cleanup after cancellation preserves its original allowance',
+    'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
+  ])
+    assert.ok(log.includes(witness), `Missing native cleanup test: ${witness}`);
+}
+
+export function assertCompiledStorageTests(log) {
+  const result = assertCompleteTests(log, 'Compiled readiness and native cleanup tests');
+  for (const witness of [
+    'late storage readiness cannot pass and closes its client',
+    'a readiness cleanup error does not replace the original query failure',
+  ])
+    assert.ok(log.includes(witness), `Missing compiled readiness test: ${witness}`);
+  assertNativeCleanupWitnesses(log);
+  return result;
 }
 
 export function assertWriterProcessReport(report) {
@@ -544,7 +566,7 @@ export async function runProcessInside() {
       cwd: work,
       env,
       log: log && path.join('/result', log),
-      signal: time.signal(),
+      phaseDeadline: time,
       maxOutputBytes: 16 * 1024 * 1024,
       allowFailure: true,
     });
@@ -629,7 +651,7 @@ export async function runProcessInside() {
                 'storage-lifecycle-tests.tap',
               ),
             );
-            state.compiledReadiness = assertCompleteTests(
+            state.compiledReadiness = assertCompiledStorageTests(
               await yarn(
                 [
                   'workspace',
@@ -639,11 +661,11 @@ export async function runProcessInside() {
                   '--test',
                   '--test-reporter=tap',
                   'dist/studio-server-api/src/tests/managed-storage-readiness.test.js',
+                  'dist/studio-server-api/src/tests/managed-history-cleanup-native.test.js',
                 ],
                 time,
                 'compiled-readiness.tap',
               ),
-              'Compiled readiness tests',
             );
           },
         },

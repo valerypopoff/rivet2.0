@@ -1,92 +1,83 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { checkReadinessTypes, readinessTypeFailures, readinessTypeRoot } from './check-readiness-types.mjs';
+import { readinessTypeFixture, shared, actor, peer } from './readiness-type-fixtures.mjs';
 
-const shared = '../../deploy/studio-server/scripts/fixtures/storage-readiness.mjs';
-const actor = '../../deploy/studio-server/scripts/fixtures/actor-recovery-store-readiness.mjs';
-const peer = '../../deploy/studio-server/scripts/test-fixtures/readiness-peer.mjs';
-const read = (file) => fs.readFileSync(path.resolve(readinessTypeRoot, file), 'utf8');
-const replaceText = (source, before, after, file) => {
-  const start = source.indexOf(before);
-  assert.ok(start >= 0, `Missing type-control target in ${file}`);
-  assert.equal(source.indexOf(before, start + before.length), -1, `Ambiguous type-control target in ${file}`);
-  return source.replace(before, after);
-};
-const replace = (file, before, after) => replaceText(read(file), before, after, file);
+const checkInputs = (inputs) => checkReadinessTypes(inputs, { isolated: true });
 
 test('readiness source bodies and declaration consumers satisfy the same contract', { timeout: 60000 }, () => {
   assert.deepEqual(readinessTypeFailures(checkReadinessTypes()), []);
 });
 
-test(
-  'type gate diagnoses the injected producer, signal, actor and peer faults at their exact locations',
-  { timeout: 60000 },
-  () => {
-    const controls = [
-      { file: shared, before: 'stream: () => socket,', after: 'stream: () => undefined,', code: 2322 },
-      { file: shared, before: 'signal: AbortSignal.any([active, timeout]),', after: 'signal: undefined,', code: 2322 },
-      { file: actor, before: '    timeoutMs,', after: "    timeoutMs: 'unbounded',", code: 2322 },
-      {
-        file: peer,
-        before: 'queries.push(pending.subarray(5, length - 1).toString());',
-        after: 'queries.push(1);',
-        code: 2345,
-      },
-    ];
-    const sources = new Map();
-    for (const { file, before, after } of controls)
-      sources.set(file, replaceText(sources.get(file) ?? read(file), before, after, file));
-    const result = checkReadinessTypes(sources);
-    for (const { file, after, code } of controls) {
-      const target = path.resolve(readinessTypeRoot, file).replaceAll('\\', '/').toLowerCase();
-      const needle = after.trim();
-      const start = sources.get(file).indexOf(needle);
-      assert.ok(start >= 0);
-      assert.equal(sources.get(file).indexOf(needle, start + needle.length), -1);
-      assert.ok(
-        result.diagnostics.some(
-          (error) =>
-            error.file?.fileName.replaceAll('\\', '/').toLowerCase() === target &&
-            error.code === code &&
-            error.start >= start &&
-            error.start < start + needle.length,
-        ),
-        `Expected TS${code} at the injected fault in ${file}: ${needle}\n${readinessTypeFailures(result).join('\n')}`,
-      );
-    }
-  },
-);
+test('owned compiler inputs satisfy the same gate before fault injection', () => {
+  assert.deepEqual(readinessTypeFailures(checkInputs(readinessTypeFixture().inputs())), []);
+});
 
-test(
-  'declarations cannot hide an absent export, unchecked return or disabled JavaScript checking',
-  { timeout: 60000 },
-  () => {
-    const result = checkReadinessTypes(
-      new Map([
-        [
-          shared,
-          replace(
-            shared,
-            'export async function waitForFixtureStorage(',
-            'export async function missingImplementation(',
-          ),
-        ],
-        [actor, replace(actor, '@returns {Promise<void>}', '@returns {Promise<any>}')],
-        [peer, replace(peer, '// @ts-check', '// @ts-nocheck')],
-      ]),
+test('owned compiler inputs tolerate layout changes and cannot silently fall back to repository files', () => {
+  const fixture = readinessTypeFixture();
+  for (const [file, source] of fixture.sources) fixture.sources.set(file, '// fixture layout variation\n\n' + source);
+  assert.deepEqual(readinessTypeFailures(checkInputs(fixture.inputs())), []);
+  fixture.sources.delete(shared);
+  assert.throws(() => fixture.inputs(), /Missing owned compiler input/);
+});
+
+test('virtual compiler imports cannot fall back to existing repository implementations', () => {
+  const fixture = readinessTypeFixture();
+  const adapter = 'src/tests/helpers/managed-storage-readiness.ts';
+  fixture.sources.set(
+    adapter,
+    fixture.sources.get(adapter) +
+      '\nimport { createDeferred } from "./managed-backend-harness.js"; void createDeferred;',
+  );
+  const result = checkInputs(fixture.inputs());
+  assert.ok(
+    result.diagnostics.some(
+      (error) => error.code === 2307 && error.file?.fileName.replaceAll('\\', '/').endsWith(adapter),
+    ),
+  );
+  assert.throws(() => readinessTypeFixture('mistyped-fault'), /Unknown readiness type fault/);
+});
+
+for (const [fault, file, code, expression] of [
+  ['factory', shared, 2322, 'const config'],
+  ['signal', shared, 2322, 'const cancellation'],
+  ['actor', actor, 2322, 'const timeout'],
+  ['peer', peer, 2345, '1'],
+])
+  test(`type gate diagnoses the owned ${fault} fault at its expression`, () => {
+    const fixture = readinessTypeFixture(fault);
+    const result = checkInputs(fixture.inputs());
+    const target = path.resolve(readinessTypeRoot, file).replaceAll('\\', '/').toLowerCase();
+    const source = fixture.sources.get(file);
+    const start = source.indexOf(expression);
+    assert.ok(start >= 0);
+    assert.ok(
+      result.diagnostics.some(
+        (error) =>
+          error.code === code &&
+          error.file?.fileName.replaceAll('\\', '/').toLowerCase() === target &&
+          error.start >= start &&
+          error.start < source.indexOf('\n', start),
+      ),
+      readinessTypeFailures(result).join('\n'),
     );
-    assert.ok(result.contractErrors.includes('Missing implementation/declaration export: waitForFixtureStorage'));
-    assert.ok(result.contractErrors.includes('Unchecked exported signature: waitForActorRecoveryStores'));
-    assert.ok(result.contractErrors.includes(`Unchecked readiness implementation: ${peer}`));
-  },
-);
+  });
 
-test('type gate refuses a configuration that omits the producer root', { timeout: 60000 }, () => {
-  const config = JSON.parse(read('tsconfig.readiness.json'));
-  config.files = config.files.filter((file) => file !== peer);
-  const result = checkReadinessTypes(new Map([['tsconfig.readiness.json', JSON.stringify(config)]]));
+for (const [fault, expected] of [
+  ['export', 'Missing implementation/declaration export: waitForFixtureStorage'],
+  ['return', 'Unchecked exported signature: waitForActorRecoveryStores'],
+  ['unchecked', `Unchecked readiness implementation: ${peer}`],
+])
+  test(`owned ${fault} input cannot hide a contract failure`, () => {
+    const result = checkInputs(readinessTypeFixture(fault).inputs());
+    assert.ok(result.contractErrors.includes(expected), readinessTypeFailures(result).join('\n'));
+  });
+
+test('type gate refuses a configuration that omits the producer root', () => {
+  const fixture = readinessTypeFixture();
+  fixture.config.files = fixture.config.files.filter((file) => file !== peer);
+  const result = checkInputs(fixture.inputs());
   assert.ok(result.contractErrors.includes(`Missing readiness source root: ${peer}`));
 });
 
@@ -99,9 +90,8 @@ test('type gate rejects semantic, strict-mode and emit bypasses before construct
     ['strictNullChecks', false, 'Readiness strict option cannot be disabled: strictNullChecks'],
     ['strictFunctionTypes', false, 'Readiness strict option cannot be disabled: strictFunctionTypes'],
   ]) {
-    const config = JSON.parse(read('tsconfig.readiness.json'));
-    config.compilerOptions[option] = value;
-    const result = checkReadinessTypes(new Map([['tsconfig.readiness.json', JSON.stringify(config)]]));
-    assert.ok(result.contractErrors.includes(expected), `${option} must not produce a successful type gate`);
+    const fixture = readinessTypeFixture();
+    fixture.config.compilerOptions[option] = value;
+    assert.ok(checkInputs(fixture.inputs()).contractErrors.includes(expected));
   }
 });

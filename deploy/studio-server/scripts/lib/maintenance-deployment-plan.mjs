@@ -506,6 +506,7 @@ export async function executeMaintenanceBackupAdapter(
     spawnProcess = spawn,
     platform = process.platform,
     signalProcess = process.kill,
+    now = () => performance.now(),
   },
 ) {
   if (![timeoutMs, shutdownTimeoutMs].every((value) => Number.isFinite(value) && value > 0 && value <= maxTimerMs))
@@ -513,6 +514,7 @@ export async function executeMaintenanceBackupAdapter(
   const output = await fs.open(path.join(directory, 'adapter-private.log'), 'wx', 0o600);
   try {
     await new Promise((resolve, reject) => {
+      const executionEnd = now() + timeoutMs;
       const windowsJob = platform === 'win32';
       const child = (windowsJob ? spawnOwnedWindowsCommand : spawnProcess)(
         process.execPath,
@@ -534,6 +536,7 @@ export async function executeMaintenanceBackupAdapter(
       let helper;
       let helperClosed = false;
       let shutdownTimer;
+      let shutdownEnd;
       const finish = (error) => {
         if (settled) return;
         settled = true;
@@ -569,9 +572,11 @@ export async function executeMaintenanceBackupAdapter(
           ),
         );
       };
-      const timer = setTimeout(() => {
+      const beginShutdown = () => {
+        if (timedOut || settled) return;
         timedOut = true;
-        shutdownTimer = setTimeout(unconfirmed, shutdownTimeoutMs);
+        shutdownEnd = executionEnd + shutdownTimeoutMs;
+        shutdownTimer = setTimeout(unconfirmed, Math.max(0, shutdownEnd - now()));
         if (windowsJob) {
           // The process tree entered its kernel job before any adapter code ran.
           // EOF requests termination; owner exit zero proves job active-count 0.
@@ -587,7 +592,7 @@ export async function executeMaintenanceBackupAdapter(
           spawnProcess,
           platform,
           signalProcess,
-          isSettled: () => settled,
+          isSettled: () => settled || now() >= shutdownEnd,
           onHelper: (value) => {
             helper = value;
             helperClosed = false;
@@ -597,11 +602,13 @@ export async function executeMaintenanceBackupAdapter(
           },
         }).then((confirmed) => {
           if (settled) return;
+          if (now() >= shutdownEnd) return unconfirmed();
           treeStopped = confirmed;
           if (!confirmed) unconfirmed();
           else if (childClosed) failed();
         }, unconfirmed);
-      }, timeoutMs);
+      };
+      const timer = setTimeout(beginShutdown, Math.max(0, executionEnd - now()));
       child.once('error', (error) => {
         if (timedOut) unconfirmed();
         else finish(error);
@@ -611,7 +618,9 @@ export async function executeMaintenanceBackupAdapter(
       });
       child.once('close', (code) => {
         childClosed = true;
+        if (!timedOut && now() >= executionEnd) beginShutdown();
         if (timedOut) {
+          if (now() >= shutdownEnd) return unconfirmed();
           if (windowsJob) {
             if (code === 0) failed();
             else unconfirmed();

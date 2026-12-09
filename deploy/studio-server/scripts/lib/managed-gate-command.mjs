@@ -16,7 +16,33 @@ export async function waitForManagedGateCommands() {
   await Promise.all([...active]);
 }
 
-export async function runManagedGateCommand(program, args, options = {}) {
+// Keep the command/ownership implementation shared by the real runner and
+// deterministic boundary tests; adapters never replace the default runtime.
+export function createManagedGateCommand({
+  spawnProcess = spawn,
+  platform = process.platform,
+  signalProcess = process.kill,
+  settleCommandTree = settleOwnedCommandTree,
+  now = () => performance.now(),
+} = {}) {
+  return (program, args, options = {}) =>
+    executeManagedGateCommand(program, args, options, {
+      spawnProcess,
+      platform,
+      signalProcess,
+      settleCommandTree,
+      now,
+    });
+}
+
+export const runManagedGateCommand = createManagedGateCommand();
+
+async function executeManagedGateCommand(
+  program,
+  args,
+  options,
+  { spawnProcess, platform, signalProcess, settleCommandTree, now },
+) {
   const {
     cwd = rootDir,
     input,
@@ -29,11 +55,14 @@ export async function runManagedGateCommand(program, args, options = {}) {
     retainOnFailure = false,
     maxOutputBytes,
     onOutput,
+    onSettlement,
     timeoutMs,
   } = options;
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
     throw new RangeError('Native command deadline is invalid.');
-  const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
+  if (!Number.isSafeInteger(killAfterMs) || killAfterMs < 0 || killAfterMs > 2147483647)
+    throw new RangeError('Native command kill delay is invalid.');
+  const deadline = timeoutMs === undefined ? undefined : now() + timeoutMs;
   if (
     maxOutputBytes !== undefined &&
     (!capture || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 32 * 1024 * 1024)
@@ -41,6 +70,8 @@ export async function runManagedGateCommand(program, args, options = {}) {
     throw new RangeError('Native command output bound is invalid.');
   if (onOutput !== undefined && (typeof onOutput !== 'function' || !capture || maxOutputBytes === undefined))
     throw new TypeError('An output observer requires bounded capture.');
+  if (onSettlement !== undefined && typeof onSettlement !== 'function')
+    throw new TypeError('A settlement observer must be a function.');
   const ownTree = settleTree || maxOutputBytes !== undefined;
   const phaseSignal = scope.getStore();
   const signals = [
@@ -53,8 +84,8 @@ export async function runManagedGateCommand(program, args, options = {}) {
   return new Promise((resolve, reject) => {
     // Release workers run on Linux. Give each client its own process group so
     // cancellation also reaches auth helpers that inherited its output pipes.
-    const processGroup = process.platform !== 'win32';
-    const windowsJob = ownTree && process.platform === 'win32';
+    const processGroup = platform !== 'win32';
+    const windowsJob = ownTree && platform === 'win32';
     if (windowsJob) {
       // Spread Windows environments lose process.env's case-insensitive lookup.
       const pathKey = Object.keys(env)
@@ -73,8 +104,8 @@ export async function runManagedGateCommand(program, args, options = {}) {
       stdio: capture ? ['pipe', 'pipe', 'pipe'] : input == null ? 'inherit' : ['pipe', 'inherit', 'inherit'],
     };
     const child = windowsJob
-      ? spawnOwnedWindowsCommand(program, args, { ...spawnOptions, retainOnFailure })
-      : spawn(program, args, spawnOptions);
+      ? spawnOwnedWindowsCommand(program, args, { ...spawnOptions, retainOnFailure, spawnProcess })
+      : spawnProcess(program, args, spawnOptions);
     let stdout = '',
       stderr = '',
       childError,
@@ -91,7 +122,7 @@ export async function runManagedGateCommand(program, args, options = {}) {
     active.add(closure);
     const terminate = (signal) => {
       try {
-        if (processGroup && child.pid) process.kill(-child.pid, signal);
+        if (processGroup && child.pid) signalProcess(-child.pid, signal);
         else child.kill(signal);
       } catch (error) {
         if (error.code !== 'ESRCH') {
@@ -135,24 +166,40 @@ export async function runManagedGateCommand(program, args, options = {}) {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     child.once('error', (error) => {
-      childError = error;
+      childError ??= error;
     });
-    let settlement;
+    let settlement, treeDiagnostic;
     const settle = (code) => {
       if (
         ownTree &&
         processGroup &&
         child.pid &&
         !(retainOnFailure && code !== 0 && !signal?.aborted && !outputExceeded)
-      )
-        settlement ??= settleOwnedCommandTree(child, killAfterMs).then(
+      ) {
+        // Only the settlement implementation allocates its five-second ceiling
+        // within the absolute command deadline. killAfterMs controls escalation.
+        settlement ??= settleCommandTree(child, 5000, {
+          platform,
+          signalProcess,
+          spawnProcess,
+          now,
+          deadline,
+          onDiagnostic: (value) => {
+            treeDiagnostic = value;
+          },
+        }).then(
           (confirmed) => {
-            if (!confirmed) childError ??= Error('Owned release process-tree shutdown is unconfirmed.');
+            if (!confirmed)
+              childError ??= Object.assign(Error('Owned release process-tree shutdown is unconfirmed.'), {
+                code: 'RIVET_COMMAND_TREE_UNCONFIRMED',
+                commandTree: treeDiagnostic,
+              });
           },
           (error) => {
             childError ??= error;
           },
         );
+      }
       return settlement;
     };
     // Descendants may keep the output pipes open after the CLI exits. Waiting
@@ -167,18 +214,29 @@ export async function runManagedGateCommand(program, args, options = {}) {
       if (ownTree && processGroup) await settle(code);
       active.delete(closure);
       closed(); // A kill request is not proof of closure.
+      // Diagnostics belong to this command, not to a possibly shared/frozen
+      // cancellation Error. Observers cannot turn a failed proof into success.
+      let observerError;
+      try {
+        if (treeDiagnostic) onSettlement?.(treeDiagnostic);
+      } catch (error) {
+        observerError =
+          error instanceof Error ? error : new Error('Native command settlement observer failed.', { cause: error });
+      }
       if (outputExceeded) return reject(childError);
       if (signal?.aborted) return reject(signal.reason);
-      if (deadline !== undefined && performance.now() >= deadline)
+      if (deadline !== undefined && now() >= deadline)
         return reject(Error('Native command deadline exceeded before success acknowledgement.'));
       if (childError) return reject(childError);
       const exitCode = code ?? 1;
-      if (exitCode === 0 || allowFailure) return resolve({ exitCode, stdout, stderr });
-      reject(
-        new Error(
-          `Command failed with exit code ${exitCode}: ${[program, ...args].join(' ')}${stderr ? `\n${stderr}` : ''}`,
-        ),
-      );
+      if (exitCode !== 0 && !allowFailure)
+        return reject(
+          new Error(
+            `Command failed with exit code ${exitCode}: ${[program, ...args].join(' ')}${stderr ? `\n${stderr}` : ''}`,
+          ),
+        );
+      if (observerError !== undefined) return reject(observerError);
+      resolve({ exitCode, stdout, stderr });
     });
   });
 }

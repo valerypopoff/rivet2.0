@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 import { parseDocument } from 'yaml';
 import { imagePlatforms, nginxImage, runtimeNodeImage, esbuildCompilerImage } from '../ci/scan-container-images.mjs';
 import { browserCiEndpoint } from '../ci/verify-browser-environment.mjs';
+import { assertRepositoryPolicyRegistration } from '../ci/repository-policy.mjs';
+import { rolloutSourceCommands } from '../ci/verify-rollout-source.mjs';
 import { ACTIONS_QUALIFICATION_MAX_SECONDS } from '../../deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs';
 import {
   assertFastReleasePolicy,
@@ -19,6 +21,10 @@ import {
 } from '../ci/release-workflow-policy.mjs';
 
 const rootDir = process.cwd();
+assertRepositoryPolicyRegistration(
+  JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')).scripts['test:style'],
+  rolloutSourceCommands(),
+);
 
 function read(relativePath) {
   return fs.readFileSync(path.join(rootDir, relativePath), 'utf8');

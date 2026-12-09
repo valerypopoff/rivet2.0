@@ -194,6 +194,35 @@ Packages without a `test` script are not included.
 
 #### Test Guardrails
 
+Both root `test:style` and the early local/CI source gate run the shared
+`scripts/ci/verify-repository-policy.mjs` command. Its policy list is defined once
+in `scripts/ci/repository-policy.mjs`; failures stop the list immediately. New
+cheap repository checks belong there, not in a root-only command chain.
+Build-dependent checks remain in root `test:style`. Complete that command before
+runtime tests which consume Core output, because its asset checks rebuild Core.
+The shared check must be the first command in an unmasked `&&` chain. An
+independent regression lists every required policy so dropping an entry from
+the shared list cannot silently remove coverage from both callers. Commands
+use the existing owned-process runner, with a two-minute total allowance and
+a one-minute per-command cap, inside the unchanged outer validation limits.
+
+The source-read guard uses the installed TypeScript parser (run it through Yarn).
+It ignores source-code examples in strings/comments, recognizes filesystem-read
+aliases/computed calls and follows local test-support modules. A fixture-read
+annotation is not authorization to inspect a known implementation path. The
+existing repo-contract helper has a frozen legacy consumer set; new tests cannot
+inherit that debt. This is a bounded static authoring guard, not a general-purpose
+JavaScript data-flow or filesystem security boundary.
+Fixture annotations apply only to reads in their own file; they do not authorize
+helper reads. A direct legacy test allowance also cannot authorize a new helper.
+Compiler fault tests must use test-owned compiler inputs; keep an independent
+positive check against actual implementation/declaration roots. Do not move
+source reads into a helper or add an exemption to disguise implementation-text
+assertions. Require the expected diagnostic at the intentionally faulty input.
+Negative compiler cases isolate imports to their owned inputs and the compiler's
+standard library; missing test dependencies cannot fall back to repository files.
+
+
 When adding or cleaning tests, use behavior-level tests at the owning helper, domain model, runtime API, or rendered-component seam. New tests that read production `.ts` or `.tsx` files and assert exact source text fail `yarn test:style`; do not grow the migration allowlist to make a new test pass. The App's former TSX/CSS source-text queue has been removed: output paging and sidebar behavior now have pure presentation tests plus narrow hosted-browser coverage. Each remaining static owner guard must name an irreducibly static contract and avoid duplicating behavior already covered by owner tests. When a browser test can observe a visual contract through computed style, geometry, or interaction, use that test and remove the matching CSS-source assertion; source formatting must not become an accidental product contract.
 When a retained source-shape guard covers a formatted expression or call, match the required semantic arguments while allowing normal whitespace and multiline formatting; do not make Prettier-compatible layout changes fail the suite.
 `packages/app-executor/bin/executorHost.test.mts` is an approved static-entrypoint guard: importing its startup path would bind the executor socket server, so it verifies the host/standalone bootstrap boundary from source. Keep that one exception listed in `scripts/checks/source-reading-test-allowlist.mjs`; migrate any other test to an observable helper instead. A test that must parse a checked-in serialized fixture or published documentation asset, rather than implementation source, may use one local `// test-style: fixture-read: <reason>` comment. That exception is not for TSX, CSS, imports, or source ordering assertions.

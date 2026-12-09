@@ -33,29 +33,76 @@ export function spawnOwnedWindowsCommand(
 }
 
 /** Bound inspector/helper settlement; false is uncertainty, never success. */
-export async function settleOwnedCommandTree(child, timeoutMs = 5000) {
+export async function settleOwnedCommandTree(
+  child,
+  timeoutMs = 5000,
+  {
+    platform = process.platform,
+    signalProcess = process.kill,
+    spawnProcess = spawn,
+    inspectLinuxGroup = inspectLinuxProcessGroup,
+    now = () => performance.now(),
+    deadline,
+    onDiagnostic,
+  } = {},
+) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)
+    throw new RangeError('Invalid command-tree settlement budget.');
+  if (deadline !== undefined && !Number.isFinite(deadline))
+    throw new RangeError('Invalid command-tree settlement deadline.');
+  const started = now();
+  const allocatedMs =
+    deadline === undefined ? timeoutMs : Math.max(0, Math.min(timeoutMs, Math.floor(deadline - started)));
+  const end = started + allocatedMs;
   let expired = false,
-    timeout;
+    timeout,
+    observation = { reason: 'inspection-not-started' };
+  const isSettled = () => expired || now() >= end;
+  const onObservation = (value) => {
+    if (!expired) observation = value;
+  };
   const helpers = new Set();
   try {
-    return await Promise.race([
+    const stopped = await Promise.race([
       stopOwnedCommandTree(child, {
-        spawnProcess: spawn,
-        platform: process.platform,
-        signalProcess: process.kill,
-        isSettled: () => expired,
+        spawnProcess,
+        platform,
+        signalProcess,
+        inspectLinuxGroup,
+        isSettled,
+        onObservation,
         onHelper: (helper) => {
           helpers.add(helper);
           helper.once('close', () => helpers.delete(helper));
         },
-      }).catch(() => false),
+      }).catch(() => {
+        onObservation({ reason: 'inspection-failed' });
+        return false;
+      }),
       new Promise((resolve) => {
         timeout = setTimeout(() => {
           expired = true;
           resolve(false);
-        }, timeoutMs);
+        }, allocatedMs);
       }),
     ]);
+    // Timer delivery can lag behind a busy event loop. A late true result is
+    // not evidence that shutdown completed within the original allowance.
+    const finished = now();
+    const timedOut = expired || finished >= end;
+    const confirmed = stopped && !timedOut;
+    onDiagnostic?.(
+      Object.freeze({
+        confirmed,
+        platform,
+        allocatedMs,
+        elapsedMs: Math.max(0, finished - started),
+        reason: timedOut ? 'settlement-timeout' : confirmed ? 'settled' : observation.reason,
+        lastObservation: observation.reason,
+        ...(observation.errorCode ? { errorCode: observation.errorCode } : {}),
+      }),
+    );
+    return confirmed;
   } finally {
     expired = true;
     clearTimeout(timeout);
@@ -77,14 +124,32 @@ export function tryKill(child) {
 
 export async function stopOwnedCommandTree(
   child,
-  { spawnProcess, platform, onHelper, signalProcess, isSettled, inspectLinuxGroup = inspectLinuxProcessGroup },
+  {
+    spawnProcess,
+    platform,
+    onHelper,
+    signalProcess,
+    isSettled,
+    inspectLinuxGroup = inspectLinuxProcessGroup,
+    onObservation = () => {},
+  },
 ) {
-  if (!Number.isInteger(child.pid) || child.pid <= 0) return false;
+  if (!Number.isInteger(child.pid) || child.pid <= 0) {
+    onObservation({ reason: 'invalid-process' });
+    return false;
+  }
   if (platform !== 'win32') {
     try {
       signalProcess(-child.pid, 'SIGKILL');
     } catch (error) {
-      if (error.code !== 'ESRCH') return false;
+      // The kernel's group lookup is authoritative. Once the owned group is
+      // absent, unrelated procfs permissions and churn cannot invalidate exit.
+      if (error.code === 'ESRCH') {
+        onObservation({ reason: 'group-absent' });
+        return !isSettled();
+      }
+      onObservation({ reason: 'signal-failed', ...safeSystemError(error) });
+      return false;
     }
     // Delivery is asynchronous. Parent closure does not prove that every child
     // has left the kernel (a paused child can even retain a listening socket).
@@ -93,9 +158,12 @@ export async function stopOwnedCommandTree(
     while (!isSettled()) {
       const stopped =
         platform === 'linux'
-          ? await inspectLinuxGroup(child.pid, { isSettled })
+          ? await inspectLinuxGroup(child.pid, { isSettled, onObservation })
           : await inspectAdapterGroup(child.pid, { spawnProcess, onHelper });
-      if (stopped !== false) return stopped === true;
+      if (platform !== 'linux')
+        onObservation({ reason: stopped === null ? 'adapter-unreadable' : stopped ? 'group-stopped' : 'live-group' });
+      if (stopped !== false) return stopped === true && !isSettled();
+      if (isSettled()) return false;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     return false;
@@ -111,12 +179,14 @@ export async function stopOwnedCommandTree(
     });
     onHelper(taskkill);
     taskkill.once('error', () => {
+      onObservation({ reason: 'adapter-unreadable' });
       tryKill(child);
       resolve(false);
     });
     taskkill.once('close', (code) => {
+      onObservation({ reason: code === 0 ? 'group-stopped' : 'adapter-failed' });
       if (code !== 0) tryKill(child);
-      resolve(code === 0);
+      resolve(code === 0 && !isSettled());
     });
   });
 }
@@ -125,12 +195,19 @@ export async function stopOwnedCommandTree(
  * of assuming the GNU/BSD ps command line or hiding an unreadable process. */
 export async function inspectLinuxProcessGroup(
   group,
-  { list = readdir, read = readFile, isSettled = () => false } = {},
+  { list = readdir, read = readFile, isSettled = () => false, onObservation = () => {} } = {},
 ) {
-  if (!Number.isSafeInteger(group) || group <= 0) return null;
+  if (!Number.isSafeInteger(group) || group <= 0) {
+    onObservation({ reason: 'invalid-process' });
+    return null;
+  }
   try {
+    onObservation({ reason: 'process-table-scan' });
     const entries = await list('/proc');
-    if (entries.length > 65536) return null;
+    if (entries.length > 65536) {
+      onObservation({ reason: 'process-table-limit' });
+      return null;
+    }
     for (const entry of entries) {
       if (isSettled()) return null;
       if (!/^[1-9][0-9]*$/.test(entry)) continue;
@@ -139,7 +216,8 @@ export async function inspectLinuxProcessGroup(
         stat = await read(`/proc/${entry}/stat`, 'utf8');
       } catch (error) {
         if (['ENOENT', 'ESRCH'].includes(error.code)) continue;
-        throw error;
+        onObservation({ reason: 'process-stat-unreadable', ...safeSystemError(error) });
+        return null;
       }
       const end = stat.lastIndexOf(')');
       const fields = stat
@@ -152,14 +230,29 @@ export async function inspectLinuxProcessGroup(
         fields.length < 20 ||
         !/^[A-Za-z]$/.test(fields[0]) ||
         !/^\d+$/.test(fields[2])
-      )
+      ) {
+        onObservation({ reason: 'process-stat-malformed' });
         return null;
-      if (Number(fields[2]) === group && !/^[ZX]$/.test(fields[0])) return false;
+      }
+      if (Number(fields[2]) === group && !/^[ZX]$/.test(fields[0])) {
+        onObservation({ reason: 'live-group' });
+        return false;
+      }
     }
-    return isSettled() ? null : true;
-  } catch {
+    if (isSettled()) return null;
+    onObservation({ reason: 'group-stopped' });
+    return true;
+  } catch (error) {
+    onObservation({ reason: 'process-list-unreadable', ...safeSystemError(error) });
     return null;
   }
+}
+
+function safeSystemError(error) {
+  // Never include command arguments, process names, paths or arbitrary messages.
+  return ['EACCES', 'EPERM', 'EIO', 'ENOENT', 'ESRCH', 'EMFILE', 'ENFILE'].includes(error?.code)
+    ? { errorCode: error.code }
+    : {};
 }
 
 function inspectAdapterGroup(group, { spawnProcess, onHelper }) {

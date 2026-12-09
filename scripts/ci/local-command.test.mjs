@@ -9,6 +9,7 @@ import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/ma
 import { retained } from '../../deploy/studio-server/scripts/test-fixtures/retained-staging.mjs';
 import { actor } from '../../deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs';
 import { fileURLToPath } from 'node:url';
+import { makeDeadline } from './rehearse-source-contracts.mjs';
 
 if (process.platform === 'win32') {
   for (const scenario of ['acknowledged', 'lost-ack', 'cancelled', 'expired', 'in-flight-timeout']) {
@@ -67,7 +68,8 @@ test('a native fixture command leaves its local Kubernetes control plane respons
   const f = await retained(t);
   await f.state.arm(actor);
   await f.state.namespace({ create: true });
-  const release = logs(t) + '.release';
+  const log = logs(t);
+  const release = log + '.release';
   const ready = Promise.withResolvers();
   let text = '';
   const running = runLocalCommand(
@@ -79,6 +81,7 @@ test('a native fixture command leaves its local Kubernetes control plane respons
     ],
     {
       timeoutMs: 10000,
+      log,
       maxOutputBytes: 4096,
       onOutput: (chunk) => {
         text += chunk;
@@ -112,19 +115,62 @@ test('an output overflow still fails and never writes beyond its combined limit'
   assert.ok(fs.statSync(log).size <= 1024);
 });
 
-test('a failed output observer stops its owned command and preserves that error', async () => {
+test('a failed output observer stops its owned command and preserves that error with or without logging', async (t) => {
   const failure = new Error('fixture log write failed');
-  await assert.rejects(
-    runManagedGateCommand(process.execPath, ['-e', "process.stdout.write('ready');setInterval(()=>{},1000)"], {
-      maxOutputBytes: 1024,
-      signal: AbortSignal.timeout(5000),
-      onOutput() {
-        throw failure;
-      },
-    }),
-    (error) => error === failure,
-  );
+  for (const log of [undefined, logs(t)])
+    await assert.rejects(
+      runLocalCommand(process.execPath, ['-e', "process.stdout.write('ready');setInterval(()=>{},1000)"], {
+        log,
+        maxOutputBytes: 1024,
+        signal: AbortSignal.timeout(5000),
+        onOutput() {
+          throw failure;
+        },
+      }),
+      (error) => error === failure,
+    );
   await assert.rejects(runManagedGateCommand(process.execPath, ['-e', ''], { onOutput() {} }), /bounded capture/);
+});
+
+test('a logged command rejects an invalid output observer before opening its log or starting a process', async (t) => {
+  const log = logs(t);
+  await assert.rejects(
+    runLocalCommand('must-not-start', [], { log, onOutput: 42 }),
+    /output observer must be a function/,
+  );
+  assert.equal(fs.existsSync(log), false);
+});
+
+test(
+  'the enclosing phase rejects a late successful command before its timeout callback runs',
+  { timeout: 15000 },
+  async (t) => {
+    let now = 0;
+    const log = logs(t);
+    const phaseDeadline = makeDeadline(10000, { now: () => now });
+    await assert.rejects(
+      runLocalCommand(process.execPath, ['-e', "process.stdout.write('done')"], {
+        log,
+        phaseDeadline,
+        maxOutputBytes: 1024,
+        onOutput: () => {
+          now = 10000;
+        },
+      }),
+      /Local source check deadline expired/,
+    );
+    // test-style: fixture-read: output of the owned command above.
+    assert.equal(fs.readFileSync(log, 'utf8'), 'done');
+  },
+);
+
+test('an expired phase creates neither a log nor a child', async (t) => {
+  let now = 0;
+  const phaseDeadline = makeDeadline(10, { now: () => now });
+  now = 10;
+  const log = logs(t);
+  await assert.rejects(runLocalCommand('must-not-start', [], { log, phaseDeadline }), /deadline expired/);
+  assert.equal(fs.existsSync(log), false);
 });
 
 test('a cancelled local command preserves its partial output and original rejection', { timeout: 15000 }, async (t) => {

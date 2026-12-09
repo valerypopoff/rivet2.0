@@ -270,3 +270,4 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpath
     process.exitCode = report.outcome === 'passed' ? 0 : 1;
   }
 }
+// test-style: fixture-read: Read the owned runtime's mounted CA certificate and service-account token, never implementation text.

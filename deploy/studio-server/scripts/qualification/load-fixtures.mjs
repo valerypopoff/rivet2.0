@@ -171,3 +171,4 @@ export async function settleOwnedBackground(gate, accepted, timeoutMs = 1800000)
     );
   return true;
 }
+// test-style: fixture-read: Load the serialized managed-release-gate.rivet-project fixture.

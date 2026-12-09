@@ -30,6 +30,7 @@ import {
 } from './rehearse-source-contracts.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
 import { rolloutSourceCommands } from './verify-rollout-source.mjs';
+import { assertRepositoryPolicyRegistration, repositoryPolicyEntry } from './repository-policy.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const sha = 'a'.repeat(40),
@@ -42,7 +43,8 @@ const fixture = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-local-source-
 
 test('shared source gate checks readiness implementations before runtime work and registers its negative controls', () => {
   const commands = rolloutSourceCommands();
-  assert.deepEqual(commands[0], [
+  assert.deepEqual(commands[0], [repositoryPolicyEntry]);
+  assert.deepEqual(commands[1], [
     '.yarn/releases/yarn-4.17.1.cjs',
     'workspace',
     '@valerypopoff/rivet-studio-server-api',
@@ -53,6 +55,12 @@ test('shared source gate checks readiness implementations before runtime work an
   assert.equal(commands.filter((args) => args.includes('scripts/check-readiness-types.mjs')).length, 1);
   assert.ok(commands.some((args) => args.includes('packages/studio-server-api/scripts/readiness-types.test.mjs')));
   assert.ok(!rolloutSourceCommands(true).some((args) => args.includes('scripts/check-readiness-types.mjs')));
+});
+
+test('root and local source validation share the mandatory repository policy', () => {
+  // test-style: fixture-read: package.json is the serialized command contract.
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assertRepositoryPolicyRegistration(pkg.scripts['test:style'], rolloutSourceCommands());
 });
 
 test('assembled tool context imports its actual source and process launchers without checkout dependencies', async () => {

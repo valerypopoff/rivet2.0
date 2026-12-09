@@ -2,6 +2,23 @@ import assert from 'node:assert/strict';
 
 const diagnosticLimitMs = 5000;
 const cleanupReserveMs = 15000;
+const diagnosticCodes = new Set([
+  'DIAGNOSTIC_DEADLINE',
+  'DIAGNOSTIC_COMMAND_EXIT',
+  'DIAGNOSTIC_COMMAND_TIMEOUT',
+  'ERR_ASSERTION',
+]);
+const processReasons = new Set([
+  'settlement-timeout',
+  'process-stat-unreadable',
+  'process-stat-malformed',
+  'process-list-unreadable',
+  'process-table-limit',
+  'signal-failed',
+  'adapter-unreadable',
+  'adapter-failed',
+  'inspection-failed',
+]);
 const query = `SET statement_timeout='1000ms';
 SELECT json_build_object(
   'writerDatabaseExists', EXISTS(SELECT 1 FROM pg_database WHERE datname='rivet_writer'),
@@ -41,6 +58,7 @@ export async function collectLocalFixtureDiagnostics({
     // Retain fixed operational reasons so command failure is not misreported as
     // an ownership mismatch merely because it happened during the inspect step.
     const reason =
+      error?.code === 'RIVET_COMMAND_TREE_UNCONFIRMED' ||
       error?.message === 'Owned release process-tree shutdown is unconfirmed.'
         ? 'DIAGNOSTIC_PROCESS_TREE'
         : error?.message === 'Native command deadline exceeded before success acknowledgement.'
@@ -48,21 +66,40 @@ export async function collectLocalFixtureDiagnostics({
           : error?.name === 'TimeoutError'
             ? 'DIAGNOSTIC_COMMAND_TIMEOUT'
             : 'DIAGNOSTIC_FAILED';
-    const code = reason === 'DIAGNOSTIC_FAILED' ? error?.code ?? reason : reason;
+    const code = reason === 'DIAGNOSTIC_FAILED' && diagnosticCodes.has(error?.code) ? error.code : reason;
+    const tree = error?.commandTree;
+    const commandTree =
+      tree?.confirmed === false && processReasons.has(tree.reason)
+        ? {
+            reason: tree.reason,
+            ...(Number.isFinite(tree.allocatedMs) && tree.allocatedMs >= 0 ? { allocatedMs: tree.allocatedMs } : {}),
+            ...(Number.isFinite(tree.elapsedMs) && tree.elapsedMs >= 0 ? { elapsedMs: tree.elapsedMs } : {}),
+          }
+        : undefined;
     report.errors.push({
       role,
       stage,
-      name: error?.name ?? 'Error',
+      name: ['Error', 'AssertionError', 'TypeError', 'SyntaxError', 'AbortError', 'TimeoutError'].includes(error?.name)
+        ? error.name
+        : 'Error',
       code,
-      ...(Number.isInteger(error?.exitCode) ? { exitCode: error.exitCode } : {}),
+      ...(Number.isSafeInteger(error?.exitCode) ? { exitCode: error.exitCode } : {}),
+      ...(commandTree ? { commandTree } : {}),
     });
     if (code === 'DIAGNOSTIC_DEADLINE') report.truncated = true;
   };
   const command = async (args) => {
-    const ms = Math.floor(Math.min(2000, end - now(), remaining() - cleanupReserveMs));
+    const started = now();
+    const ms = Math.floor(Math.min(2000, end - started, remaining() - cleanupReserveMs));
     if (ms <= 0) throw Object.assign(Error('Diagnostic allowance exhausted'), { code: 'DIAGNOSTIC_DEADLINE' });
     const result = await run(args, ms);
-    if (now() >= end) throw Object.assign(Error('Diagnostic allowance exhausted'), { code: 'DIAGNOSTIC_DEADLINE' });
+    const completed = now();
+    if (completed >= end || remaining() <= cleanupReserveMs)
+      throw Object.assign(Error('Diagnostic allowance exhausted'), { code: 'DIAGNOSTIC_DEADLINE' });
+    if (completed >= started + ms)
+      throw Object.assign(Error('Diagnostic command acknowledgement arrived late'), {
+        code: 'DIAGNOSTIC_COMMAND_TIMEOUT',
+      });
     if (result.exitCode !== 0)
       throw Object.assign(Error('Fixture diagnostic command failed'), {
         code: 'DIAGNOSTIC_COMMAND_EXIT',

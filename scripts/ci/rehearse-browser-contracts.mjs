@@ -168,7 +168,7 @@ export async function runBrowserPhase({
       cwd: work,
       env,
       log: log && path.join(artifacts, log),
-      signal: time.signal(),
+      phaseDeadline: time,
       maxOutputBytes: 16 * 1024 * 1024,
       allowFailure: true,
     });

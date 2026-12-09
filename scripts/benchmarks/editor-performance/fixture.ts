@@ -3,6 +3,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
+// test-style: fixture-read: Fingerprint the resolved compiled Core artifact for benchmark provenance, without asserting implementation text.
 import { createHash } from 'node:crypto';
 import { repoRoot } from './support.mjs';
 

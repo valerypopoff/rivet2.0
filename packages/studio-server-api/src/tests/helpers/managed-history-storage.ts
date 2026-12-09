@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runtimeTestRepo } from './runtime-test-entry.js';
 import { waitForManagedStorage } from './managed-storage-readiness.js';
+import type { CommandTreeDiagnostic } from '../../../../../deploy/studio-server/scripts/lib/owned-command-tree.mjs';
 
 const images = {
   postgres: 'postgres:16.8-alpine',
@@ -18,6 +19,7 @@ type CommandOptions = {
   signal?: AbortSignal;
   killAfterMs?: number;
   allowFailure?: boolean;
+  onSettlement?: (diagnostic: CommandTreeDiagnostic) => void;
 };
 type HistoryStorageOptions = {
   signal?: AbortSignal;
@@ -40,7 +42,13 @@ type CleanupFailure = {
   elapsedMs: number;
   remainingMs: number;
   observationAborted: boolean;
-  reason: 'cleanup-deadline' | 'command-timeout' | 'observation-cancellation' | 'operation-failed';
+  reason:
+    | 'cleanup-deadline'
+    | 'command-timeout'
+    | 'observation-cancellation'
+    | 'process-tree-unconfirmed'
+    | 'operation-failed';
+  commandTree?: CommandTreeDiagnostic;
 };
 
 /** Optional enclosing local-gate owner; never grants access to an existing service. */
@@ -72,12 +80,19 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
   const cleanupFailures: CleanupFailure[] = [];
   const cleanupExpired = () =>
     Object.assign(Error('History fixture cleanup deadline expired'), { code: 'HISTORY_CLEANUP_DEADLINE' });
-  const withinCleanup = async <T>(launch: Launch, operation: CleanupOperation, action: (ms: number) => Promise<T>) => {
+  const withinCleanup = async <T>(
+    launch: Launch,
+    operation: CleanupOperation,
+    action: (ms: number, onSettlement: (diagnostic: CommandTreeDiagnostic) => void) => Promise<T>,
+  ) => {
     const started = performance.now();
     const allocatedMs = Math.floor(cleanupRemaining());
+    let commandTree: CommandTreeDiagnostic | undefined;
     try {
       if (allocatedMs <= 0) throw cleanupExpired();
-      const result = await action(allocatedMs);
+      const result = await action(allocatedMs, (diagnostic) => {
+        if (!diagnostic.confirmed) commandTree = diagnostic;
+      });
       if (cleanupRemaining() <= 0) throw cleanupExpired();
       return result;
     } catch (error) {
@@ -90,6 +105,7 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
         elapsedMs: Math.max(0, performance.now() - started),
         remainingMs: Math.floor(cleanupRemaining()),
         observationAborted: signal?.aborted ?? false,
+        ...(commandTree ? { commandTree } : {}),
         reason:
           details?.code === 'HISTORY_CLEANUP_DEADLINE'
             ? 'cleanup-deadline'
@@ -99,12 +115,20 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
                   (error instanceof Error &&
                     error.message === 'Native command deadline exceeded before success acknowledgement.')
                 ? 'command-timeout'
-                : 'operation-failed',
+                : commandTree
+                  ? 'process-tree-unconfirmed'
+                  : 'operation-failed',
       });
       throw error;
     }
   };
-  const command = (args: string[], timeoutMs: number, cleanup = false, allowFailure = false) => {
+  const command = (
+    args: string[],
+    timeoutMs: number,
+    cleanup = false,
+    allowFailure = false,
+    onSettlement?: (diagnostic: CommandTreeDiagnostic) => void,
+  ) => {
     if (!cleanup) signal?.throwIfAborted();
     if (timeoutMs <= 0) throw Error('History fixture command deadline expired');
     const action = async () => {
@@ -112,7 +136,7 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
       const result = await run('docker', args, {
         timeoutMs: Math.max(1, Math.floor(timeoutMs)),
         maxOutputBytes: cleanup ? 128 * 1024 : 3 * 1024 * 1024,
-        ...(cleanup ? { killAfterMs: 100 } : { signal }),
+        ...(cleanup ? { killAfterMs: 100, onSettlement } : { signal }),
         allowFailure,
       });
       if (!allowFailure && result.exitCode !== 0)
@@ -123,8 +147,14 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
   };
   const docker = async (...args: string[]) => (await command(args, 120000)).stdout.trim();
   const inspect = (launch: Launch, operation: CleanupOperation) =>
-    withinCleanup(launch, operation, async (ms) => {
-      const result = await command(['inspect', '--type', 'container', launch.id ?? launch.name], ms, true, true);
+    withinCleanup(launch, operation, async (ms, onSettlement) => {
+      const result = await command(
+        ['inspect', '--type', 'container', launch.id ?? launch.name],
+        ms,
+        true,
+        true,
+        onSettlement,
+      );
       if (result.exitCode !== 0) {
         if (/No such (object|container)/i.test(result.stderr)) return null;
         throw Error('Could not observe the owned history fixture');
@@ -179,7 +209,9 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
             throw Error('History fixture launch remains unconfirmed after bounded reconciliation');
           });
         }
-        await withinCleanup(launch, 'remove', (ms) => command(['rm', '-f', '-v', launch.id!], ms, true));
+        await withinCleanup(launch, 'remove', (ms, onSettlement) =>
+          command(['rm', '-f', '-v', launch.id!], ms, true, false, onSettlement),
+        );
         await inspect(launch, 'absence');
       } catch (error) {
         failures.push(error);

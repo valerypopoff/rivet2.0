@@ -30,7 +30,7 @@ test('acknowledged storage cleanup uses its remaining deadline instead of the vi
   const f = await createHistoryStorageFixture();
   t.after(() => f.close());
   const storage = await f.start();
-  let now = performance.now();
+  let now = 10000;
   t.mock.method(performance, 'now', () => now);
   const allocations: number[] = [];
   f.intercept = async (args, options, next) => {
@@ -53,7 +53,7 @@ test('acknowledged storage cleanup uses its remaining deadline instead of the vi
 test('unknown launch visibility starts after a missing observation without truncating the next command', async (t) => {
   const f = await createHistoryStorageFixture({ lostLaunch: true, hiddenReads: 1 });
   t.after(() => f.close());
-  let now = performance.now();
+  let now = 10000;
   t.mock.method(performance, 'now', () => now);
   f.intercept = async (args, options, next) => {
     if (args[0] === 'inspect' && !args.includes('--format')) {
@@ -87,7 +87,7 @@ test(
     const f = await createHistoryStorageFixture();
     t.after(() => f.close());
     const storage = await f.start();
-    let now = performance.now();
+    let now = 10000;
     t.mock.method(performance, 'now', () => now);
     const entered = createDeferred<void>();
     const resume = createDeferred<void>();
@@ -119,39 +119,45 @@ test(
   },
 );
 
-for (const visible of [true, false])
-  test(`a late ${visible ? 'ownership' : 'absence'} read cannot authorize cleanup and retains bounded context`, async (t) => {
-    const f = await createHistoryStorageFixture();
-    t.after(() => f.close());
-    const storage = await f.start();
-    if (!visible) f.objects.clear();
-    let now = performance.now();
-    const end = now + 2000;
-    t.mock.method(performance, 'now', () => now);
-    f.calls.length = 0;
-    f.intercept = async (_args, _options, next) => {
-      now = end + 1;
-      return next();
-    };
-    await assert.rejects(storage.close({ deadline: end }), (error: unknown) => {
-      assert.ok(error instanceof AggregateError);
-      const context = (error as AggregateError & { cleanup: Array<Record<string, unknown>> }).cleanup;
-      assert.equal(context.length, 2);
-      assert.equal(context[0].operation, 'identity');
-      assert.equal(context[0].reason, 'cleanup-deadline');
-      assert.equal(context[0].allocatedMs, 2000);
-      return true;
+for (const [clock, initialNow, allocatedMs] of [
+  ['integer', 10000, 2000],
+  ['fractional', 2500.006, 1999],
+] as const)
+  for (const visible of [true, false])
+    test(`a late ${visible ? 'ownership' : 'absence'} read cannot authorize cleanup (${clock} clock)`, async (t) => {
+      const f = await createHistoryStorageFixture();
+      t.after(() => f.close());
+      const storage = await f.start();
+      if (!visible) f.objects.clear();
+      let now: number = initialNow;
+      const end = now + 2000;
+      t.mock.method(performance, 'now', () => now);
+      f.calls.length = 0;
+      f.intercept = async (_args, _options, next) => {
+        now = end + 1;
+        return next();
+      };
+      await assert.rejects(storage.close({ deadline: end }), (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        const context = (error as AggregateError & { cleanup: Array<Record<string, unknown>> }).cleanup;
+        assert.equal(context.length, 2);
+        assert.equal(context[0].operation, 'identity');
+        assert.equal(context[0].reason, 'cleanup-deadline');
+        assert.equal(context[0].allocatedMs, allocatedMs);
+        assert.equal(context[0].remainingMs, 0);
+        assert.equal(context[1].allocatedMs, 0);
+        return true;
+      });
+      assert.equal(f.calls.length, 1);
+      assert.equal(f.removals, 0);
     });
-    assert.equal(f.calls.length, 1);
-    assert.equal(f.removals, 0);
-  });
 
 for (const operation of ['remove', 'absence'] as const)
   test(`a late ${operation} acknowledgement cannot complete storage cleanup`, async (t) => {
     const f = await createHistoryStorageFixture();
     t.after(() => f.close());
     const storage = await f.start();
-    let now = performance.now();
+    let now = 10000;
     const end = now + 2000;
     t.mock.method(performance, 'now', () => now);
     f.calls.length = 0;
@@ -174,6 +180,26 @@ for (const operation of ['remove', 'absence'] as const)
     assert.equal(f.removals, 1);
     assert.equal(f.calls.length, operation === 'remove' ? 2 : 3);
   });
+
+test('a sub-millisecond cleanup allowance never dispatches or rounds up a native command', async (t) => {
+  const f = await createHistoryStorageFixture();
+  t.after(() => f.close());
+  const storage = await f.start();
+  const now = 10000.25;
+  t.mock.method(performance, 'now', () => now);
+  f.calls.length = 0;
+  const closing = storage.close({ deadline: now + 0.5 });
+  await assert.rejects(closing, (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    const context = (error as AggregateError & { cleanup: Array<Record<string, unknown>> }).cleanup;
+    assert.equal(context.length, 2);
+    assert.ok(context.every((entry) => entry.allocatedMs === 0 && entry.reason === 'cleanup-deadline'));
+    return true;
+  });
+  assert.equal(storage.close({ deadline: now + 60000 }), closing);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.removals, 0);
+});
 
 for (const origin of ['command', 'observation'] as const)
   test(`cleanup ${origin} timeout context keeps the exact error while allowing independent owned cleanup`, async (t) => {

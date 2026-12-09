@@ -3,51 +3,39 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sourceReadingTestAllowlist } from './source-reading-test-allowlist.mjs';
+import { isTestFile, isTestSupport, reviewTestSources } from './test-style-policy.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
-const testFilePattern = /\.(?:test|spec)\.(?:cjs|cts|js|jsx|mjs|mts|ts|tsx)$/;
-const focusedTestPattern = /\b(?:context|describe|it|suite|test)\.only\b/;
-const skippedTestPattern = /\b(?:context|describe|it|suite|test)\.skip\b/;
-const sourceReadPattern = /\breadFile(?:Sync)?\s*\(/;
 // A fixture-read exception is intentionally local and reviewable. It is only
 // for black-box serialized projects, test-owned generated artifacts, or published
 // documentation assets; never use it to assert production implementation text.
-const fixtureReadExceptionPattern = /^\s*\/\/\s*test-style:\s*fixture-read:\s*\S.+$/m;
 
-function getCandidateTestFiles() {
+function getCandidateSources() {
   return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {
     cwd: repoRoot,
     encoding: 'utf8',
   })
     .split(/\r?\n/)
-    .filter((file) => testFilePattern.test(file.replaceAll('\\', '/')));
+    .filter((file) => isTestFile(file.replaceAll('\\', '/')) || isTestSupport(file.replaceAll('\\', '/')));
 }
 
-const focusedTests = [];
-const skippedTests = [];
-const sourceReadingTests = [];
+const sources = new Map();
 
-for (const file of getCandidateTestFiles()) {
+for (const file of getCandidateSources()) {
   const absolutePath = join(repoRoot, file);
   if (!existsSync(absolutePath)) {
     continue;
   }
 
-  const source = readFileSync(absolutePath, 'utf8');
-  const normalizedFile = file.replaceAll('\\', '/');
-
-  if (focusedTestPattern.test(source)) {
-    focusedTests.push(normalizedFile);
-  }
-
-  if (sourceReadPattern.test(source) && !fixtureReadExceptionPattern.test(source)) {
-    sourceReadingTests.push(normalizedFile);
-  }
-
-  if (skippedTestPattern.test(source)) {
-    skippedTests.push(normalizedFile);
-  }
+  sources.set(file.replaceAll('\\', '/'), readFileSync(absolutePath, 'utf8'));
 }
+const {
+  focused: focusedTests,
+  skipped: skippedTests,
+  sourceReading: sourceReadingTests,
+  violations: newSourceReadingTests,
+  stale: staleSourceReadingAllowlist,
+} = reviewTestSources(sources, sourceReadingTestAllowlist);
 
 if (focusedTests.length > 0) {
   console.error('Focused tests are not allowed. Remove .only from:');
@@ -58,11 +46,6 @@ if (focusedTests.length > 0) {
 } else {
   console.log('No committed focused tests found.');
 }
-
-const newSourceReadingTests = sourceReadingTests.filter((file) => !sourceReadingTestAllowlist.has(file));
-const staleSourceReadingAllowlist = [...sourceReadingTestAllowlist].filter(
-  (file) => !sourceReadingTests.includes(file),
-);
 
 if (newSourceReadingTests.length > 0) {
   console.error('New source-reading tests are not allowed:');

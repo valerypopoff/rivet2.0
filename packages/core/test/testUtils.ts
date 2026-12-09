@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+// test-style: fixture-read: Deserialize serialized Rivet project fixtures for behavioral tests.
 import { deserializeProject } from '../src/utils/serialization/serialization.js';
 import type { ProcessContext } from '../src/model/ProcessContext.js';
 import type { Project } from '../src/model/Project.js';

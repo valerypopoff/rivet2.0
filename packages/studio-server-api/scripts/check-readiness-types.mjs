@@ -32,10 +32,13 @@ function javascriptCheckingEnabled(source, options) {
 }
 
 // This checks source bodies as roots even when .d.mts files satisfy imports.
-// Test controls replace text in memory; no checkout or runtime resource is changed.
-export function checkReadinessTypes(sourceOverrides = new Map()) {
+// Test-owned compiler inputs can isolate reads to their map and TypeScript's
+// standard library. Normal admission still checks the actual repository sources.
+export function checkReadinessTypes(sourceOverrides = new Map(), { isolated = false } = {}) {
   const overrides = new Map([...sourceOverrides].map(([file, text]) => [canonical(absolute(file)), text]));
-  const readFile = (file) => overrides.get(canonical(file)) ?? ts.sys.readFile(file);
+  const libraryRoot = canonical(path.dirname(ts.getDefaultLibFilePath({}))) + path.sep;
+  const mayRead = (file) => !isolated || overrides.has(canonical(file)) || canonical(file).startsWith(libraryRoot);
+  const readFile = (file) => overrides.get(canonical(file)) ?? (mayRead(file) ? ts.sys.readFile(file) : undefined);
   const config = ts.readConfigFile(configPath, readFile);
   if (config.error) return { diagnostics: [config.error], contractErrors: [], files: [] };
   const parsed = ts.parseJsonConfigFileContent(config.config, { ...ts.sys, readFile }, readinessTypeRoot);
@@ -53,15 +56,21 @@ export function checkReadinessTypes(sourceOverrides = new Map()) {
 
   const host = ts.createCompilerHost(parsed.options);
   const getSourceFile = host.getSourceFile.bind(host);
+  const fileExists = host.fileExists.bind(host);
+  host.fileExists = (file) => overrides.has(canonical(file)) || (mayRead(file) && fileExists(file));
+  host.readFile = readFile;
   host.getSourceFile = (file, languageVersion, ...args) => {
-    const source = getSourceFile(file, languageVersion, ...args);
     const replacement = overrides.get(canonical(file));
-    return source && replacement !== undefined
-      ? ts.updateSourceFile(source, replacement, {
-          span: { start: 0, length: source.text.length },
-          newLength: replacement.length,
-        })
-      : source;
+    if (!mayRead(file)) return undefined;
+    return replacement === undefined
+      ? getSourceFile(file, languageVersion, ...args)
+      : ts.createSourceFile(
+          file,
+          replacement,
+          languageVersion,
+          true,
+          /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+        );
   };
   const program = ts.createProgram(parsed.fileNames, parsed.options, host);
   const checker = program.getTypeChecker();

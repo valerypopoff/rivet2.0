@@ -56,3 +56,4 @@ export async function removeDependencyTestFixtures(root) {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   for (const root of process.argv.slice(2)) await removeDependencyTestFixtures(path.resolve(root));
 }
+// test-style: fixture-read: Read dependency package.json metadata; tests supply disposable package trees.

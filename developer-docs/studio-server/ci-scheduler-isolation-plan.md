@@ -17,8 +17,75 @@ before CI and no deployment. The unpublished combined Kind journey was restored
 to its prior version; the useful finalizer repair is retained. The implementation
 and coverage map are in [CI integration and staging acceptance](ci-evidence-contracts.md).
 Component evidence and staging acceptance now have distinct contracts, including
-the oldest supported browser and staged schema proof. Local validation is in
-progress; no successful final-SHA gate, new CI result or deployment is claimed.
+the oldest supported browser and staged schema proof. The stopped validation
+status and latest unvalidated changes are recorded immediately below; historical
+successful checks do not certify this changed working tree.
+
+### December 9 develop failure follow-up
+
+Both develop runs for `b3c6cc05a` completed unsuccessfully. Build
+[`48339164700`](https://github.com/valerypopoff/rivet2.0/actions/runs/48339164700)
+rejected the readiness compiler test's source reads. The
+[policy/compiler repair](clean-local-source-checks.md) is implemented but
+unvalidated. Verify Studio Server
+[`48339164769`](https://github.com/valerypopoff/rivet2.0/actions/runs/48339164769)
+also failed independently: API shard 1/4 passed 421 of 425 cases. Two deadline
+assertions saw `1999` rather than `2000`; two async-workflow cases failed in MinIO
+cleanup because native process-group settlement was unconfirmed. The process
+and storage-writer steps after that shard did not run.
+
+The follow-up repair is implemented, **not yet tested**:
+
+- Exact-budget tests use an integer synthetic clock. Separate fractional and
+  sub-millisecond cases require downward allocation and rejection of late
+  replies; no cleanup deadline or ownership requirement is relaxed.
+- `killAfterMs` controls escalation only. Native settlement retains the existing
+  five-second ceiling, clipped to the original command's remaining allowance.
+  An exhausted allowance still sends the owned kill but cannot certify exit.
+- Per-command diagnostics distinguish inspection timeout, live groups, unreadable
+  or malformed procfs, and signalling failure. Safe codes/timings accompany the
+  original error; shared or frozen cancellation reasons are not modified.
+- Deterministic controls and the real Linux child/procfs/storage-helper boundary
+  are registered in local source and compiled coverage. Synthetic Docker replies
+  isolate this native boundary; the existing real cold PostgreSQL/MinIO stage
+  remains required. No additional Kubernetes rehearsal is introduced.
+
+The subsequent code review keeps deadline allocation in the settlement helper,
+removing duplicate budget arithmetic from the command runner. An `ESRCH` result
+from signalling the exact owned group proves that group is already absent and
+does not trigger a scan of unrelated processes; permission errors still fail.
+The native regression now retains a real descendant until the owned group is
+killed, so this shortcut cannot bypass its delayed/unreadable inspection cases.
+Setup and cleanup share that test's absolute deadline and cancellation scope.
+Diagnostic callback failures cannot mask a nonzero command exit, the original
+cancellation reason or a failed shutdown proof. Added controls cover these
+boundaries and fractional settlement budgets. This review remains unvalidated.
+
+The adjacent-boundary audit additionally tightens these gaps found in code:
+
+- Direct maintenance-adapter shutdown consumers now check elapsed execution and
+  shutdown deadlines even when a timer callback is late. The shared tree observer
+  also rejects late success for direct callers. No timeout restarts its grace.
+- Local source, browser and process commands share the existing local runner's
+  phase-deadline admission. It checks before dispatch and after completion, so
+  callback scheduling alone cannot turn an expired phase into a pass.
+- Logging composes with the caller's output observer instead of discarding it;
+  later child errors cannot overwrite the first output/observer failure.
+- Diagnostic reads reject late acknowledgements and preserve the cleanup
+  reserve, with fixed error metadata and safe process-settlement detail.
+- Compiled storage admission requires both readiness and native-cleanup
+  witnesses. Cleanup-only output cannot stand in for the original readiness gate.
+
+Each correction has a regression in the existing owning suite. These changes
+are implemented but have not run local checks; no CI or deployment was started.
+
+Next, only after authorization: run focused policy/compiler, API type/deadline,
+native-settlement and registration checks; complete root `test:style` before
+concurrent runtime consumers; then run the final committed-source pre-push and
+packaged gates. Require the native cleanup witnesses in both source and compiled
+logs, followed by actual cold-store cleanup. Only then push to develop and require
+both complete workflow gates before main. The current instruction stops before
+local checks: no new pass, commit, CI run or deployment is claimed.
 
 **Historical checkpoint — December 8, source `4fa4e2d11b41d0c08a7e7d592721539c20fbd84f`:**
 

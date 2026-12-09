@@ -1,8 +1,106 @@
 # Clean local source checks
 
+December 9 validation follow-up: the shared repository policy and its 19
+regressions, API TypeScript check, 13 compiler controls and complete root
+`test:style` passed locally. The focused API suite passed 54 cases. The native
+selection passed 118 cases, failed one authored fractional-clock input and
+skipped two platform/optional cases; after correcting the input to use the actual
+deadline addition, all 18 settlement controls passed. The skips do not replace
+required Linux/Docker coverage. Evidence: `artifacts/local-validation-8f5a7fb8`.
+Final committed-source and packaged-image validation remain pending.
+
+The stricter policy now distinguishes annotated test-fixture code copied as
+bundle input from implementation text. Existing data-only helpers document their
+project/manifest/certificate reads; benchmark provenance fingerprints the compiled
+Core artifact. Four exact type-only dependencies between API test adapters and
+the shared deployment readiness/settlement contracts were reviewed in the import
+boundary registry. No source-reading migration allowance was added.
+
 Run the existing source/native CI job against a committed revision, with a
 fresh Linux checkout and installation. This is local diagnostic evidence;
 GitHub checks and release qualification still run independently.
+
+The December 9 Build failure on b3c6cc05a exposed a missing repository-wide policy
+gate: the source profile ran the Studio Server suite guard but omitted the root
+source-reading guard. The correction is implemented and **not yet validated**.
+Root `test:style` and local/CI source verification now invoke
+`scripts/ci/verify-repository-policy.mjs` with the same fail-closed list of cheap
+repository checks. Registration checks reject a missing, substituted, duplicated
+or failure-masked invocation, and reject root-only copies of those checks.
+The root call must run first, without shell operators that can skip or mask it.
+Regressions independently retain the complete required list. The existing owned
+runner bounds policy commands and confirms child-process settlement.
+This covers policy, file-tree/import boundaries, documentation links, source
+architecture, workflow/entrypoint contracts, package versions and PnP state.
+
+Compiler negative controls now use explicit, test-owned in-memory source/config
+inputs rather than loading and editing implementation text. The positive test
+still checks the actual readiness implementation, API adapter and declarations.
+The compiler host isolates negative cases to that in-memory map and TypeScript's
+standard library; missing imports cannot borrow actual repository files. Root test
+policy parses actual code, recognizes read aliases and computed calls, follows
+test-helper imports and does not let a fixture annotation authorize an explicit
+implementation-file read. Existing indirect legacy readers keep a fixed consumer
+boundary; the current repair adds no source-reading allowance for the new tests.
+Neither fixture annotations nor direct legacy allowances inherit into helpers.
+
+When validation is authorized, run the shared policy and its regressions first,
+then the readiness type/regression gates. Also finish the **complete** root
+`yarn test:style` invocation: the prior failed run stopped before its later checks.
+Run that invocation before App/API runtime tests, with no overlapping consumers
+of compiled Core output; its Graph Builder checks rebuild Core. Do not insert
+the whole command into the build-free source lane or concurrent process/browser
+lanes. Then validate the final committed SHA with the required pre-push profile
+and applicable packaged gates. Earlier local receipts do not certify this revision.
+The user requested implementation and a stop: no new checks, commit, push, CI run
+or deployment accompanied this repair.
+
+The additional failure in develop Verify Studio Server `48339164769` requires
+the deadline/Linux cleanup follow-up as well; policy success alone is insufficient.
+Integer synthetic clocks remove accidental fractional assumptions. Explicit
+fractional and sub-millisecond regressions retain downward budget allocation,
+late-reply rejection and no deletion after an uncertain ownership read.
+
+Native command escalation and exit verification use separate budgets. The
+100-ms cleanup kill delay does not limit process-group inspection; inspection
+uses at most five seconds and never exceeds the original remaining command
+allowance. Zero allowance cannot certify exit, and a delayed event-loop callback
+cannot convert late evidence into success. Diagnostics carry only bounded timing,
+fixed reason/code fields and the original cause, without process names or paths.
+The storage helper captures them per command, including when the primary error
+is a shared or immutable cancellation reason.
+
+`command-tree-settlement.test.mjs` runs in the source and packaged suites.
+`managed-history-cleanup-native.test.ts` executes actual Linux children and procfs
+through the storage cleanup helper, covering a deliberately delayed inspection,
+cancelled observation and unreadable proof without replay. It is required in the
+Linux lifecycle source suite and the compiled API pass; their validators reject
+missing or skipped witnesses. The existing real cold PostgreSQL/MinIO phase
+still supplies actual Docker coverage. These additions are implemented but unrun.
+
+The source review consolidates settlement allocation in one helper and accepts
+only the kernel's exact owned-group `ESRCH` result as the fast absence path.
+Denied signals and unreadable process tables still fail. Native regression
+commands leave a real descendant for the group kill/inspection, rather than
+accidentally testing only this fast path. Setup and cleanup consume one absolute
+test allowance. Diagnostic callback exceptions retain precedence of the actual
+command failure/cancellation; a callback failure also rejects an otherwise
+successful command. These review changes have not been validated.
+
+The adjacent audit also binds local source/browser/process commands to their
+enclosing phase deadline through `runLocalCommand`. Its pre-dispatch and
+post-completion checks complement cancellation: a late timer cannot admit a
+late success. Log persistence and caller output observation run together.
+The first command/output failure remains primary when a later child error arrives.
+
+Direct maintenance adapter callers now enforce both execution and shutdown
+deadlines by clock observation, retaining the original shutdown grace. Diagnostic
+reads enforce their own allowance and the cleanup reserve after completion,
+and publish only fixed error metadata and bounded settlement detail. The compiled
+gate now requires the existing readiness witnesses as well as the three native
+cleanup witnesses. Run the updated local-command, command-tree, maintenance,
+diagnostics and registration regressions before the final profile. All these
+adjacent repairs remain unvalidated.
 
 The retained-reuse repair adds `retained-staging-reuse.test.mjs` and
 `staging-bootstrap-origin.test.mjs` to source and packaged lifecycle coverage.

@@ -15,6 +15,7 @@ import {
   assertWriterProcessReport,
   assertWorkerTests,
   assertStorageLifecycleTests,
+  assertCompiledStorageTests,
   storageLifecycleTestFiles,
   assertPrePushResult,
   cleanupTransitionFixtures,
@@ -118,18 +119,22 @@ test('local lifecycle coverage requires the failing shutdown boundary and comple
     'cancellation before child readiness waits for exit and preserves its reason',
     'restart transfers cancellation to only the replacement process',
     'suite cleanup deadline retains a late acquisition and blocks another owner',
-    '# tests 9',
-    '# pass 9',
+    'native Linux cleanup after slow inspection preserves its original allowance',
+    'native Linux cleanup after cancellation preserves its original allowance',
+    'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
+    '# tests 12',
+    '# pass 12',
     '# fail 0',
     '# cancelled 0',
     '# skipped 0',
     '# todo 0',
     '',
   ].join('\n');
-  assert.equal(assertStorageLifecycleTests(tap).passed, 9);
+  assert.equal(assertStorageLifecycleTests(tap).passed, 12);
   assert.ok(storageLifecycleTestFiles.includes('src/tests/managed-operations.test.ts'));
+  assert.ok(storageLifecycleTestFiles.includes('src/tests/managed-history-cleanup-native.test.ts'));
   for (const invalid of [
-    tap.replace('# pass 9', '# pass 8'),
+    tap.replace('# pass 12', '# pass 11'),
     tap.replace('# skipped 0', '# skipped 1'),
     tap.replace('backend drain keeps evidence alive until held accepted work finishes', 'another test'),
     tap.replace(
@@ -138,10 +143,43 @@ test('local lifecycle coverage requires the failing shutdown boundary and comple
     ),
     tap.replace('cancellation before child readiness waits for exit and preserves its reason', 'another test'),
     tap.replace('restart transfers cancellation to only the replacement process', 'another test'),
+    tap.replace('native Linux cleanup after slow inspection preserves its original allowance', 'another test'),
+    tap.replace('native Linux cleanup after cancellation preserves its original allowance', 'another test'),
+    tap.replace(
+      'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
+      'another test',
+    ),
     '',
   ]) {
     assert.throws(() => assertStorageLifecycleTests(invalid));
   }
+});
+
+test('compiled storage coverage requires actual native cleanup cases without missing or skipped results', () => {
+  const witnesses = [
+    'late storage readiness cannot pass and closes its client',
+    'a readiness cleanup error does not replace the original query failure',
+    'native Linux cleanup after slow inspection preserves its original allowance',
+    'native Linux cleanup after cancellation preserves its original allowance',
+    'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
+  ];
+  const tap = [...witnesses, '# tests 5', '# pass 5', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0'].join(
+    '\n',
+  );
+  assert.equal(assertCompiledStorageTests(tap).passed, 5);
+  for (const witness of witnesses) assert.throws(() => assertCompiledStorageTests(tap.replace(witness, 'other')));
+  assert.throws(() => assertCompiledStorageTests(tap.replace('# skipped 0', '# skipped 1')));
+  assert.throws(() => assertCompiledStorageTests(tap.replace('# cancelled 0', '# cancelled 1')));
+  const cleanupOnly = [
+    ...witnesses.slice(2),
+    '# tests 3',
+    '# pass 3',
+    '# fail 0',
+    '# cancelled 0',
+    '# skipped 0',
+    '# todo 0',
+  ].join('\n');
+  assert.throws(() => assertCompiledStorageTests(cleanupOnly), /Missing compiled readiness test/);
 });
 
 test('writer process evidence requires the compiled Linux runtime and confirmed settlement and exit', () => {

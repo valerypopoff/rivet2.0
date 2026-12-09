@@ -1016,6 +1016,76 @@ test('POSIX ps shutdown fails closed when group inspection fails or hangs', { ti
   }
 });
 
+test(
+  'timed-out adapter cannot accept a successful exit before its delayed timeout callback runs',
+  { timeout: 5000 },
+  async (t) => {
+    const state = await fixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const spawned = Promise.withResolvers();
+    const adapter = simulatedChild(12345);
+    let now = 0;
+    const running = executeMaintenanceBackupAdapter('fixture.mjs', 'request', 'receipt', {
+      directory: state.artifactsDir,
+      timeoutMs: 1000,
+      shutdownTimeoutMs: 100,
+      platform: 'linux',
+      now: () => now,
+      spawnProcess: () => {
+        spawned.resolve();
+        return adapter;
+      },
+      signalProcess: () => {
+        throw Object.assign(Error('already absent'), { code: 'ESRCH' });
+      },
+    });
+    const rejected = assert.rejects(running, /did not complete successfully/);
+    await spawned.promise;
+    now = 1000;
+    adapter.emit('close', 0);
+    await rejected;
+  },
+);
+
+test(
+  'shutdown proof rejects a late POSIX observation even before the shutdown timer fires',
+  { timeout: 5000 },
+  async (t) => {
+    const state = await fixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const spawned = Promise.withResolvers();
+    const inspecting = Promise.withResolvers();
+    const adapter = simulatedChild(12345);
+    const probe = simulatedChild(12346);
+    let now = 0;
+    const running = executeMaintenanceBackupAdapter('fixture.mjs', 'request', 'receipt', {
+      directory: state.artifactsDir,
+      timeoutMs: 1000,
+      shutdownTimeoutMs: 100,
+      platform: 'darwin',
+      now: () => now,
+      spawnProcess: (program) => {
+        if (program === 'ps') {
+          inspecting.resolve();
+          return probe;
+        }
+        spawned.resolve();
+        return adapter;
+      },
+      signalProcess: () => adapter.emit('close', null),
+    });
+    const rejected = assert.rejects(running, /process-tree shutdown is unconfirmed/);
+    await spawned.promise;
+    now = 1000;
+    t.mock.timers.tick(1000);
+    await inspecting.promise;
+    now = 1100;
+    probe.stdout.emit('data', Buffer.from('99999 S\n'));
+    probe.emit('close', 0);
+    await rejected;
+  },
+);
+
 test('overflowing backup or shutdown deadlines fail before spawning or creating checkpoint files', async (t) => {
   for (const durations of [{ timeoutMs: 2_147_483_648 }, { timeoutMs: 10, shutdownTimeoutMs: 2_147_483_648 }]) {
     const state = await fixture(t);

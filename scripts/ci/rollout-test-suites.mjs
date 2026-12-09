@@ -1,6 +1,8 @@
 // Each standalone command owns its complete list. The guarded CI lane can credit
 // only full-file runs, never the name-filtered checks in verify-rollout-source.
 export const rolloutSourceTests = [
+  'scripts/checks/test-style-policy.test.mjs',
+  'scripts/ci/repository-policy.test.mjs',
   'packages/studio-server-api/scripts/readiness-types.test.mjs',
   'deploy/studio-server/scripts/staging-recovery-contract.test.mjs',
   'scripts/ci/editor-test-shards.test.mjs',
@@ -38,6 +40,7 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/ha-background-probe.test.mjs',
   'deploy/studio-server/scripts/ha-runner-space.test.mjs',
   'deploy/studio-server/scripts/fast-rollout-failure.test.mjs',
+  'deploy/studio-server/scripts/command-tree-settlement.test.mjs',
   'deploy/studio-server/scripts/candidate-image-smoke.test.mjs',
   'deploy/studio-server/scripts/ha-rolling-upgrade.test.mjs',
   'deploy/studio-server/scripts/online-editor-adoption.test.mjs',
@@ -158,6 +161,7 @@ const kubernetesTests = [
   'deploy/studio-server/scripts/runtime-upgrade-qualification.test.mjs',
   'deploy/studio-server/scripts/runtime-qualification-execution.test.mjs',
   'deploy/studio-server/scripts/fast-rollout-failure.test.mjs',
+  'deploy/studio-server/scripts/command-tree-settlement.test.mjs',
   'deploy/studio-server/scripts/prepare-hosted-release.test.mjs',
   'deploy/studio-server/scripts/release-qualification-policy.test.mjs',
   'deploy/studio-server/scripts/reusable-staging.test.mjs',

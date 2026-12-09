@@ -89,6 +89,7 @@ export const defaultApiTestFiles = [
   'src/tests/managed-fixture-lifecycle.test.ts',
   'src/tests/managed-fixture-unsettled.test.ts',
   'src/tests/managed-health.test.ts',
+  'src/tests/managed-history-cleanup-native.test.ts',
   'src/tests/managed-maintenance.test.ts',
   'src/tests/managed-mappers.test.ts',
   'src/tests/managed-operations.test.ts',

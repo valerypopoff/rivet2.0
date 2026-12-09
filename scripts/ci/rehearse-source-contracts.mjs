@@ -6,7 +6,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
+import { runLocalCommand } from './local-command.mjs';
 
 const scriptFile = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(scriptFile), '../..');
@@ -299,10 +299,10 @@ async function runInside() {
     ),
   );
   const command = async (program, args, phaseDeadline, capture = false) => {
-    const result = await runManagedGateCommand(program, args, {
+    const result = await runLocalCommand(program, args, {
       cwd: work,
       env: environment,
-      signal: phaseDeadline.signal(),
+      phaseDeadline,
       capture,
       settleTree: true,
       allowFailure: true,
@@ -666,10 +666,10 @@ export async function runLocal({
   console.log(`Local source check: ${output}`);
   const environment = clientEnvironment();
   const command = (program, args, deadline, cwd = repositoryRoot, maximum = 8 * 1024 * 1024, killAfterMs = 5000) =>
-    runManagedGateCommand(program, args, {
+    runLocalCommand(program, args, {
       cwd,
       env: environment,
-      signal: deadline.signal(),
+      phaseDeadline: deadline,
       maxOutputBytes: maximum,
       killAfterMs,
       allowFailure: true,

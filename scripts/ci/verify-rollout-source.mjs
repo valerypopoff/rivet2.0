@@ -3,11 +3,13 @@ import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { nativeProviderTests, rolloutSourceTests } from './rollout-test-suites.mjs';
+import { repositoryPolicyEntry } from './repository-policy.mjs';
 
 export function rolloutSourceCommands(nativeProvider = false) {
   return nativeProvider
     ? [['--test', ...nativeProviderTests]]
     : [
+        [repositoryPolicyEntry],
         [
           '.yarn/releases/yarn-4.17.1.cjs',
           'workspace',
@@ -45,8 +47,6 @@ export function rolloutSourceCommands(nativeProvider = false) {
           'shutdown proof|timed-out adapter',
           'deploy/studio-server/scripts/maintenance-deployment-plan.test.mjs',
         ],
-        ['scripts/checks/check-ci-workflows.mjs'],
-        ['scripts/checks/check-rollout-entrypoints.mjs'],
       ];
 }
 

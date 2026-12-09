@@ -220,3 +220,83 @@ test('a per-command timeout leaves the remaining diagnostic allowance available 
   assert.equal(report.truncated, false);
   assert.match(report.containers[0].operationalLog, /database system is starting up/);
 });
+
+test('a late identity reply cannot authorize diagnostics even when the total window remains open', async () => {
+  let now = 0;
+  const commands = [];
+  const report = await collectLocalFixtureDiagnostics({
+    containers: [container],
+    ownerLabel,
+    ownerId,
+    now: () => now,
+    run: async (args, ms) => {
+      commands.push(args[0]);
+      now += ms;
+      return {
+        exitCode: 0,
+        stderr: '',
+        stdout: [container.id, container.image, ownerId, { Running: true }]
+          .map((value) => JSON.stringify(value))
+          .join('\n'),
+      };
+    },
+  });
+  assert.deepEqual(commands, ['inspect']);
+  assert.equal(report.containers.length, 0);
+  assert.equal(report.errors[0].code, 'DIAGNOSTIC_COMMAND_TIMEOUT');
+  assert.equal(report.truncated, false);
+});
+
+test('diagnostics stop when an in-flight read consumes the reserved cleanup allowance', async () => {
+  let available = 20000;
+  const report = await collectLocalFixtureDiagnostics({
+    containers: [container],
+    ownerLabel,
+    ownerId,
+    now: () => 0,
+    remaining: () => available,
+    run: async () => {
+      available = 15000;
+      return {
+        exitCode: 0,
+        stderr: '',
+        stdout: [container.id, container.image, ownerId, {}].map((value) => JSON.stringify(value)).join('\n'),
+      };
+    },
+  });
+  assert.equal(report.containers.length, 0);
+  assert.equal(report.truncated, true);
+  assert.equal(report.errors[0].code, 'DIAGNOSTIC_DEADLINE');
+});
+
+test('structured process failures retain safe timing while arbitrary error metadata is not published', async () => {
+  for (const structured of [false, true]) {
+    const error = Object.assign(Error('private message'), {
+      name: 'private error name',
+      code: structured ? 'RIVET_COMMAND_TREE_UNCONFIRMED' : 'private-code',
+      commandTree: {
+        confirmed: false,
+        reason: 'process-stat-unreadable',
+        allocatedMs: 2000,
+        elapsedMs: 5,
+        command: 'private command',
+        processName: 'private process',
+      },
+    });
+    const report = await collectLocalFixtureDiagnostics({
+      containers: [container],
+      ownerLabel,
+      ownerId,
+      run: async () => {
+        throw error;
+      },
+    });
+    assert.equal(report.errors[0].code, structured ? 'DIAGNOSTIC_PROCESS_TREE' : 'DIAGNOSTIC_FAILED');
+    assert.deepEqual(report.errors[0].commandTree, {
+      reason: 'process-stat-unreadable',
+      allocatedMs: 2000,
+      elapsedMs: 5,
+    });
+    assert.doesNotMatch(JSON.stringify(report), /private/);
+  }
+});
