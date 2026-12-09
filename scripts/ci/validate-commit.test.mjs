@@ -148,10 +148,7 @@ test('checkout bytes stay consistent when the repository enables automatic CRLF 
   const f = fixture(t);
   f.git('config', 'core.autocrlf', 'true');
   const selected = prepareCheckout(f);
-  assert.equal(
-    fs.readFileSync(path.join(selected.checkout, 'scripts/ci/late-helper.mjs'), 'utf8').includes('\r\n'),
-    false,
-  );
+  assert.equal(fs.readFileSync(path.join(selected.checkout, 'source.txt'), 'utf8'), 'original\n');
   assert.equal(
     execFileSync('git', ['-c', 'core.autocrlf=false', 'status', '--porcelain'], {
       cwd: selected.checkout,

@@ -43,6 +43,8 @@ are `scripts/ci/validate-commit.test.mjs`, registered in the source suite. Their
 Git fixtures cover branch switches before late imports, dirty/changed source,
 wrong receipts, failed stages, CRLF configuration and ambient loader rejection without Docker,
 registry calls or cloud credentials.
+The CRLF regression compares a text-data fixture; bundled launcher code is
+executed as fixture input rather than inspected for implementation text.
 
 December 9 source-acquisition simplification: develop Verify Studio Server
 [`48357423913`](https://github.com/valerypopoff/rivet2.0/actions/runs/48357423913)
