@@ -12,6 +12,9 @@ deletions. The existing `retained-data-provenance.integration.ts` also exercises
 legacy recovery and the next owner against real PostgreSQL/MinIO, preserving
 recording bytes. Select a browser shard with the pre-push profile to run that
 existing managed-data lane; source-only tests do not replace it.
+Its baseline capture is explicitly required so the original exception reaches
+the test log. An optional `unavailable` result must not hide the failing boundary
+behind a later outcome-comparison assertion.
 
 The current required gates and evidence ownership are described in
 [CI integration and staging acceptance](ci-evidence-contracts.md). The clean

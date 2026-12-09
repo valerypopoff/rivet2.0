@@ -502,7 +502,7 @@ try {
   const before = await readState();
   console.log(JSON.stringify({ stage: 'before-first-capture', retiredObjects: retired.length, liveReferences: 0 }));
   assertStagingDataProvenance(before, record, before);
-  assert.deepEqual(await captureStagingDataProvenance(state, directory, 'baseline', readState), {
+  assert.deepEqual(await captureStagingDataProvenance(state, directory, 'baseline', readState, { required: true }), {
     outcome: 'captured',
     phase: 'baseline',
   });
