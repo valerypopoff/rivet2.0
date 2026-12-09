@@ -15,10 +15,64 @@ const { runLocalCommand } = await import(
 const { throwFixtureErrors } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-fixture-diagnostics.mjs')).href
 );
+const { withManagedGateSignal } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/managed-gate-command.mjs')).href
+);
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-cold-storage-'));
 const script = path.join(root, 'hold-init.sh');
 const cancellation = new AbortController();
+const observationEnd = performance.now() + 30000;
 const timer = setTimeout(() => cancellation.abort(Error('Cold fixture observation deadline exceeded')), 30000);
+let cleanupEnd: number | undefined;
+const remaining = (cleanup: boolean) => {
+  if (!cleanup) cancellation.signal.throwIfAborted();
+  const end = cleanup ? (cleanupEnd ??= performance.now() + 60000) : observationEnd;
+  const ms = Math.floor(end - performance.now());
+  if (ms <= 0)
+    throw Error(cleanup ? 'Cold fixture cleanup deadline exceeded' : 'Cold fixture observation deadline exceeded');
+  return ms;
+};
+const coldCommand = async (operation: 'identity' | 'logs' | 'release' | 'absence', args: string[]) => {
+  const cleanup = operation === 'absence';
+  const started = performance.now();
+  let allocatedMs = 0;
+  try {
+    allocatedMs = remaining(cleanup);
+    const action = () =>
+      runLocalCommand('docker', args, {
+        timeoutMs: allocatedMs,
+        maxOutputBytes: operation === 'release' || cleanup ? 4096 : 128 * 1024,
+        allowFailure: cleanup,
+        ...(cleanup ? {} : { signal: cancellation.signal }),
+      });
+    const result = cleanup ? await withManagedGateSignal(undefined, action) : await action();
+    remaining(cleanup);
+    return result;
+  } catch (error) {
+    const deadline = cleanup ? cleanupEnd : observationEnd;
+    console.error(
+      JSON.stringify({
+        stage: 'cold-fixture-command',
+        operation,
+        allocatedMs,
+        elapsedMs: performance.now() - started,
+        remainingMs: Math.max(0, Math.floor((deadline ?? performance.now()) - performance.now())),
+        observationAborted: cancellation.signal.aborted,
+        reason:
+          !cleanup && cancellation.signal.aborted && error === cancellation.signal.reason
+            ? 'observation-cancellation'
+            : deadline !== undefined && performance.now() >= deadline
+              ? 'phase-deadline'
+              : (error as { name?: unknown })?.name === 'TimeoutError' ||
+                  (error instanceof Error &&
+                    error.message === 'Native command deadline exceeded before success acknowledgement.')
+                ? 'command-timeout'
+                : 'operation-failed',
+      }),
+    );
+    throw error;
+  }
+};
 const probe = createDeferred<void>();
 let postgresId = '',
   ownerId = '',
@@ -82,39 +136,26 @@ try {
     }),
   ]);
   assert.equal(ready, false);
-  const observed = await runLocalCommand('docker', ['inspect', '--type', 'container', postgresId], {
-    timeoutMs: 2000,
-    maxOutputBytes: 128 * 1024,
-    signal: cancellation.signal,
-  });
+  const observed = await coldCommand('identity', ['inspect', '--type', 'container', postgresId]);
   const [container] = JSON.parse(observed.stdout);
   assert.equal(container.Id, postgresId);
   assert.equal(container.Config.Labels['com.rivet.local-history.run'], ownerId);
   for (;;) {
-    const log = await runLocalCommand('docker', ['logs', '--tail', '60', postgresId], {
-      timeoutMs: 2000,
-      maxOutputBytes: 128 * 1024,
-      signal: cancellation.signal,
-    });
+    const log = await coldCommand('logs', ['logs', '--tail', '60', postgresId]);
     if (/RIVET_FIXTURE_INIT_HELD/.test(log.stdout + log.stderr)) break;
     await delay(100, undefined, { signal: cancellation.signal });
   }
   assert.equal(ready, false);
   firstProbeWhileHeld = true;
   // One controlled release of this exact owned fixture; never a replayed seed.
-  await runLocalCommand('docker', ['exec', postgresId, 'sh', '-ec', ': > /tmp/rivet-release-init'], {
-    timeoutMs: 2000,
-    maxOutputBytes: 4096,
-    signal: cancellation.signal,
-  });
+  await coldCommand('release', ['exec', postgresId, 'sh', '-ec', ': > /tmp/rivet-release-init']);
   storage = await startup;
-  await storage.close();
+  remaining(false);
+  clearTimeout(timer);
+  cleanupEnd ??= performance.now() + 60000;
+  await storage.close({ deadline: cleanupEnd });
   for (const id of storage.containerIds) {
-    const result = await runLocalCommand('docker', ['inspect', '--type', 'container', id], {
-      timeoutMs: 2000,
-      maxOutputBytes: 4096,
-      allowFailure: true,
-    });
+    const result = await coldCommand('absence', ['inspect', '--type', 'container', id]);
     assert.notEqual(result.exitCode, 0, 'Cold fixture container survived cleanup');
     assert.match(result.stderr, /No such (object|container)/i);
   }
@@ -134,7 +175,8 @@ try {
   clearTimeout(timer);
   try {
     storage ??= await startup;
-    await storage?.close();
+    cleanupEnd ??= performance.now() + 60000;
+    await storage?.close({ deadline: cleanupEnd });
   } catch (error) {
     if (error !== primary) secondary.push(error);
   }

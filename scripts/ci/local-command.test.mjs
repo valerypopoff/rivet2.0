@@ -8,6 +8,36 @@ import { runLocalCommand } from './local-command.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
 import { retained } from '../../deploy/studio-server/scripts/test-fixtures/retained-staging.mjs';
 import { actor } from '../../deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs';
+import { fileURLToPath } from 'node:url';
+
+if (process.platform === 'win32') {
+  for (const scenario of ['acknowledged', 'lost-ack', 'cancelled', 'expired', 'in-flight-timeout']) {
+    test(`Windows owned fixture cleanup: ${scenario}`, { timeout: 15000 }, async (t) => {
+      const root = fileURLToPath(new URL('../../', import.meta.url));
+      const result = await runLocalCommand(
+        process.execPath,
+        [
+          path.join(root, '.yarn/releases/yarn-4.17.1.cjs'),
+          'workspace',
+          '@valerypopoff/rivet-studio-server-api',
+          'exec',
+          'tsx',
+          'src/tests/managed-history-cleanup.windows.ts',
+          scenario,
+        ],
+        { timeoutMs: 12000, killAfterMs: 100, signal: t.signal, maxOutputBytes: 128 * 1024 },
+      );
+      const reports = result.stdout
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('{'))
+        .map((line) => JSON.parse(line));
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0].scenario, scenario);
+      assert.equal(reports[0].platform, 'win32');
+      assert.equal(reports[0].passed, true);
+    });
+  }
+}
 
 function logs(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-command-log-'));

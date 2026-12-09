@@ -31,6 +31,17 @@ type Launch = {
   id?: string;
   acknowledged: boolean;
 };
+type CleanupOperation = 'identity' | 'visibility' | 'remove' | 'absence';
+type CleanupFailure = {
+  role: Launch['role'];
+  operation: CleanupOperation;
+  acknowledged: boolean;
+  allocatedMs: number;
+  elapsedMs: number;
+  remainingMs: number;
+  observationAborted: boolean;
+  reason: 'cleanup-deadline' | 'command-timeout' | 'observation-cancellation' | 'operation-failed';
+};
 
 /** Optional enclosing local-gate owner; never grants access to an existing service. */
 export function managedHistoryDockerLabels(): string[] {
@@ -58,6 +69,41 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
   const enclosingLabels = managedHistoryDockerLabels();
   let cleanupEnd: number | undefined;
   const cleanupRemaining = () => Math.max(0, (cleanupEnd ??= performance.now() + 60000) - performance.now());
+  const cleanupFailures: CleanupFailure[] = [];
+  const cleanupExpired = () =>
+    Object.assign(Error('History fixture cleanup deadline expired'), { code: 'HISTORY_CLEANUP_DEADLINE' });
+  const withinCleanup = async <T>(launch: Launch, operation: CleanupOperation, action: (ms: number) => Promise<T>) => {
+    const started = performance.now();
+    const allocatedMs = Math.floor(cleanupRemaining());
+    try {
+      if (allocatedMs <= 0) throw cleanupExpired();
+      const result = await action(allocatedMs);
+      if (cleanupRemaining() <= 0) throw cleanupExpired();
+      return result;
+    } catch (error) {
+      const details = error as { code?: unknown; name?: unknown } | null | undefined;
+      cleanupFailures.push({
+        role: launch.role,
+        operation,
+        acknowledged: launch.acknowledged,
+        allocatedMs,
+        elapsedMs: Math.max(0, performance.now() - started),
+        remainingMs: Math.floor(cleanupRemaining()),
+        observationAborted: signal?.aborted ?? false,
+        reason:
+          details?.code === 'HISTORY_CLEANUP_DEADLINE'
+            ? 'cleanup-deadline'
+            : signal?.aborted && error === signal.reason
+              ? 'observation-cancellation'
+              : details?.name === 'TimeoutError' ||
+                  (error instanceof Error &&
+                    error.message === 'Native command deadline exceeded before success acknowledgement.')
+                ? 'command-timeout'
+                : 'operation-failed',
+      });
+      throw error;
+    }
+  };
   const command = (args: string[], timeoutMs: number, cleanup = false, allowFailure = false) => {
     if (!cleanup) signal?.throwIfAborted();
     if (timeoutMs <= 0) throw Error('History fixture command deadline expired');
@@ -76,32 +122,28 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
     return cleanup ? withManagedGateSignal(undefined, action) : action();
   };
   const docker = async (...args: string[]) => (await command(args, 120000)).stdout.trim();
-  const inspect = async (launch: Launch, limit = 2000) => {
-    if (cleanupRemaining() <= 0) throw Error('History fixture cleanup deadline expired');
-    const result = await command(
-      ['inspect', '--type', 'container', launch.id ?? launch.name],
-      Math.min(limit, cleanupRemaining()),
-      true,
-      true,
-    );
-    if (result.exitCode !== 0) {
-      if (/No such (object|container)/i.test(result.stderr)) return null;
-      throw Error('Could not observe the owned history fixture');
-    }
-    const objects = JSON.parse(result.stdout);
-    const observed = objects.length === 1 ? objects[0] : null;
-    if (
-      !observed ||
-      !/^[a-f0-9]{64}$/.test(observed.Id) ||
-      observed.Name !== '/' + launch.name ||
-      observed.Image !== launch.image ||
-      observed.Config?.Labels?.[ownerLabel] !== ownerId ||
-      (launch.id && observed.Id !== launch.id)
-    )
-      throw Error('History fixture ownership changed; refusing removal');
-    launch.id = observed.Id;
-    return observed;
-  };
+  const inspect = (launch: Launch, operation: CleanupOperation) =>
+    withinCleanup(launch, operation, async (ms) => {
+      const result = await command(['inspect', '--type', 'container', launch.id ?? launch.name], ms, true, true);
+      if (result.exitCode !== 0) {
+        if (/No such (object|container)/i.test(result.stderr)) return null;
+        throw Error('Could not observe the owned history fixture');
+      }
+      const objects = JSON.parse(result.stdout);
+      const observed = objects.length === 1 ? objects[0] : null;
+      if (
+        !observed ||
+        !/^[a-f0-9]{64}$/.test(observed.Id) ||
+        observed.Name !== '/' + launch.name ||
+        observed.Image !== launch.image ||
+        observed.Config?.Labels?.[ownerLabel] !== ownerId ||
+        (launch.id && observed.Id !== launch.id)
+      )
+        throw Error('History fixture ownership changed; refusing removal');
+      launch.id = observed.Id;
+      if (operation === 'absence') throw Error('History fixture removal is unconfirmed');
+      return observed;
+    });
   const diagnose = () =>
     withManagedGateSignal(undefined, () =>
       collectLocalFixtureDiagnostics({
@@ -120,23 +162,34 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
       try {
         // One missing read after a lost reply cannot establish non-creation.
         // Reconcile the exact pre-recorded name; never resend docker run.
-        const visibilityEnd = Math.min(performance.now() + 1000, performance.now() + cleanupRemaining());
-        let observed = await inspect(launch, Math.max(1, visibilityEnd - performance.now()));
-        while (!observed && !launch.acknowledged && performance.now() < visibilityEnd) {
-          await delay(Math.min(50, Math.max(1, visibilityEnd - performance.now())));
-          observed = await inspect(launch, Math.max(1, visibilityEnd - performance.now()));
+        let observed = await inspect(launch, 'identity');
+        if (!observed && !launch.acknowledged) {
+          // This window admits additional observations. It does not shorten
+          // a native command's launcher/target/settlement allowance.
+          const visibilityEnd = Math.min(performance.now() + 1000, cleanupEnd!);
+          while (!observed && performance.now() < visibilityEnd) {
+            await delay(Math.min(50, visibilityEnd - performance.now()));
+            if (performance.now() >= visibilityEnd) break;
+            observed = await inspect(launch, 'visibility');
+          }
         }
         if (!observed) {
           if (launch.acknowledged) continue;
-          throw Error('History fixture launch remains unconfirmed after bounded reconciliation');
+          await withinCleanup(launch, 'visibility', async () => {
+            throw Error('History fixture launch remains unconfirmed after bounded reconciliation');
+          });
         }
-        await command(['rm', '-f', '-v', launch.id!], cleanupRemaining(), true);
-        if (await inspect(launch)) throw Error('History fixture removal is unconfirmed');
+        await withinCleanup(launch, 'remove', (ms) => command(['rm', '-f', '-v', launch.id!], ms, true));
+        await inspect(launch, 'absence');
       } catch (error) {
         failures.push(error);
       }
     }
-    if (failures.length) throw new AggregateError(failures, 'Could not remove all history test containers.');
+    if (failures.length)
+      throw Object.assign(
+        new AggregateError(failures, 'Could not remove all history test containers.', { cause: failures[0] }),
+        { cleanup: cleanupFailures },
+      );
   });
   const close = ({ deadline }: { deadline?: number } = {}) => {
     if (deadline !== undefined) {

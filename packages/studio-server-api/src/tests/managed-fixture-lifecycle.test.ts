@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { EventEmitter, getEventListeners } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -13,10 +15,241 @@ import {
 import { startAsyncWorkflowProcess } from './helpers/workflow-async-process.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
 import { managedFixtureRuntime } from './helpers/managed-fixture-runtime.js';
+import { createHistoryStorageFixture } from './helpers/history-storage-test-fixture.js';
+import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
 // test-style: fixture-read: Stat only the temporary roots reported by these owned fixtures.
+
+const { withManagedGateSignal, managedGateSignal } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/managed-gate-command.mjs')).href
+);
 
 const imageId = 'sha256:' + 'a'.repeat(64);
 const containerId = 'b'.repeat(64);
+
+test('acknowledged storage cleanup uses its remaining deadline instead of the visibility window', async (t) => {
+  const f = await createHistoryStorageFixture();
+  t.after(() => f.close());
+  const storage = await f.start();
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  const allocations: number[] = [];
+  f.intercept = async (args, options, next) => {
+    assert.ok(options.timeoutMs > 1000 && options.timeoutMs <= 60000);
+    allocations.push(options.timeoutMs);
+    assert.equal(options.signal, undefined);
+    assert.equal(managedGateSignal(), undefined);
+    now += 1200; // Model a legitimate native envelope, without sleeping.
+    return next();
+  };
+  const closing = storage.close();
+  assert.equal(storage.close(), closing);
+  await closing;
+  assert.equal(f.launches, 2);
+  assert.equal(f.removals, 2);
+  assert.equal(f.objects.size, 0);
+  assert.deepEqual(allocations, [60000, 58800, 57600, 56400, 55200, 54000]);
+});
+
+test('unknown launch visibility starts after a missing observation without truncating the next command', async (t) => {
+  const f = await createHistoryStorageFixture({ lostLaunch: true, hiddenReads: 1 });
+  t.after(() => f.close());
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  f.intercept = async (args, options, next) => {
+    if (args[0] === 'inspect' && !args.includes('--format')) {
+      assert.ok(options.timeoutMs > 1000);
+      now += 1200;
+    }
+    return next();
+  };
+  await assert.rejects(f.start(), (error) => error === f.original);
+  assert.equal(f.launches, 1);
+  assert.equal(f.removals, 1);
+});
+
+test('expired storage cleanup dispatches no command and repeated close does not restart the deadline', async (t) => {
+  const f = await createHistoryStorageFixture();
+  t.after(() => f.close());
+  const storage = await f.start();
+  f.calls.length = 0;
+  const closing = storage.close({ deadline: performance.now() - 1 });
+  await assert.rejects(closing, AggregateError);
+  assert.equal(storage.close(), closing);
+  await assert.rejects(storage.close(), AggregateError);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.removals, 0);
+});
+
+test(
+  'an earlier joined deadline fences an in-flight reply and later close cannot extend it',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await createHistoryStorageFixture();
+    t.after(() => f.close());
+    const storage = await f.start();
+    let now = performance.now();
+    t.mock.method(performance, 'now', () => now);
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    f.calls.length = 0;
+    f.intercept = async (_args, options, next) => {
+      assert.equal(options.timeoutMs, 5000);
+      entered.resolve();
+      await resume.promise;
+      now += 1500;
+      return next();
+    };
+    const closing = storage.close({ deadline: now + 5000 });
+    try {
+      await Promise.race([
+        entered.promise,
+        closing.then(() => {
+          throw Error('Cleanup finished without reaching the held observation');
+        }),
+      ]);
+      assert.equal(storage.close({ deadline: now + 1000 }), closing);
+    } finally {
+      resume.resolve();
+    }
+    await assert.rejects(closing, AggregateError);
+    assert.equal(storage.close({ deadline: now + 60000 }), closing);
+    await assert.rejects(storage.close(), AggregateError);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.removals, 0);
+  },
+);
+
+for (const visible of [true, false])
+  test(`a late ${visible ? 'ownership' : 'absence'} read cannot authorize cleanup and retains bounded context`, async (t) => {
+    const f = await createHistoryStorageFixture();
+    t.after(() => f.close());
+    const storage = await f.start();
+    if (!visible) f.objects.clear();
+    let now = performance.now();
+    const end = now + 2000;
+    t.mock.method(performance, 'now', () => now);
+    f.calls.length = 0;
+    f.intercept = async (_args, _options, next) => {
+      now = end + 1;
+      return next();
+    };
+    await assert.rejects(storage.close({ deadline: end }), (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      const context = (error as AggregateError & { cleanup: Array<Record<string, unknown>> }).cleanup;
+      assert.equal(context.length, 2);
+      assert.equal(context[0].operation, 'identity');
+      assert.equal(context[0].reason, 'cleanup-deadline');
+      assert.equal(context[0].allocatedMs, 2000);
+      return true;
+    });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.removals, 0);
+  });
+
+for (const operation of ['remove', 'absence'] as const)
+  test(`a late ${operation} acknowledgement cannot complete storage cleanup`, async (t) => {
+    const f = await createHistoryStorageFixture();
+    t.after(() => f.close());
+    const storage = await f.start();
+    let now = performance.now();
+    const end = now + 2000;
+    t.mock.method(performance, 'now', () => now);
+    f.calls.length = 0;
+    f.intercept = async (args, _options, next) => {
+      const reply = await next();
+      if (
+        (operation === 'remove' && args[0] === 'rm') ||
+        (operation === 'absence' && args[0] === 'inspect' && reply.exitCode !== 0)
+      )
+        now = end + 1;
+      return reply;
+    };
+    await assert.rejects(storage.close({ deadline: end }), (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      const context = (error as AggregateError & { cleanup: Array<Record<string, unknown>> }).cleanup;
+      assert.equal(context[0].operation, operation);
+      assert.equal(context[0].reason, 'cleanup-deadline');
+      return true;
+    });
+    assert.equal(f.removals, 1);
+    assert.equal(f.calls.length, operation === 'remove' ? 2 : 3);
+  });
+
+for (const origin of ['command', 'observation'] as const)
+  test(`cleanup ${origin} timeout context keeps the exact error while allowing independent owned cleanup`, async (t) => {
+    const f = await createHistoryStorageFixture();
+    t.after(() => f.close());
+    const controller = new AbortController();
+    const storage = await f.start(controller.signal);
+    const failure = new DOMException('private-command-content', 'TimeoutError');
+    if (origin === 'observation') controller.abort(failure);
+    let failed = false;
+    f.intercept = async (args, _options, next) => {
+      if (args[0] === 'inspect' && !failed) {
+        failed = true;
+        throw failure;
+      }
+      return next();
+    };
+    await assert.rejects(storage.close(), (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors[0], failure);
+      assert.equal(error.cause, failure);
+      const context = (error as AggregateError & { cleanup: Array<Record<string, unknown>> }).cleanup;
+      assert.equal(context[0].operation, 'identity');
+      assert.equal(context[0].reason, origin === 'command' ? 'command-timeout' : 'observation-cancellation');
+      assert.equal(context[0].observationAborted, origin === 'observation');
+      assert.equal(context[0].role, 'minio');
+      assert.doesNotMatch(JSON.stringify(context), /private-command-content/);
+      return true;
+    });
+    assert.equal(f.removals, 1);
+  });
+
+test('storage cleanup preserves an uncertain removal cause without replaying it or leaking diagnostic contents', async (t) => {
+  const f = await createHistoryStorageFixture();
+  t.after(() => f.close());
+  const storage = await f.start();
+  const failure = Error('private-command-content');
+  let failed = false;
+  f.intercept = async (args, _options, next) => {
+    const reply = await next();
+    if (args[0] === 'rm' && !failed) {
+      failed = true;
+      throw failure;
+    }
+    return reply;
+  };
+  const closing = storage.close();
+  await assert.rejects(closing, (error: unknown) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.errors[0], failure);
+    assert.equal(error.cause, failure);
+    assert.doesNotMatch(
+      JSON.stringify((error as AggregateError & { cleanup: unknown }).cleanup),
+      /private-command-content|postgres:\/\//,
+    );
+    return true;
+  });
+  assert.equal(storage.close(), closing);
+  await assert.rejects(closing);
+  assert.equal(f.removals, 2);
+});
+
+test('cancelled observation does not cancel independent storage cleanup', async (t) => {
+  const f = await createHistoryStorageFixture();
+  t.after(() => f.close());
+  const controller = new AbortController();
+  const storage = await f.start(controller.signal);
+  controller.abort(Error('observation ended'));
+  f.intercept = async (_args, options, next) => {
+    assert.equal(options.signal, undefined);
+    assert.equal(managedGateSignal(), undefined);
+    return next();
+  };
+  await withManagedGateSignal(controller.signal, () => storage.close());
+  assert.equal(f.removals, 2);
+});
 
 function lostLaunch({ hiddenReads = 0, foreign = false, absent = false } = {}) {
   const original = Error('Docker launch acknowledgement was lost');

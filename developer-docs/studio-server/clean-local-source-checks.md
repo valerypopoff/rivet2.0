@@ -118,6 +118,61 @@ budget for graceful shutdown. Both adapter regressions observe the owned client
 socket's close event; a deliberately half-open peer is not evidence that the
 local socket survived.
 
+The subsequent d535d40b3 clean profile passed source/native and compiled Linux
+checks, but the Windows-host cold fixture failed in storage cleanup. Diagnosis
+confirmed that its one-second unknown-launch visibility window also truncated
+acknowledged-container inspection commands, including PowerShell/C# ownership
+startup. The correction has **passed focused working-tree checks**; the final
+clean profile and real cold-store acceptance remain pending. Each cleanup
+command now uses the remaining original 60-second cleanup allowance, shortened
+by any earlier caller deadline. Deadline checks before dispatch and after replies
+reject late ownership, removal and absence evidence. Repeated close returns the
+same result; it cannot replay removal or refresh an expired allowance. An earlier
+deadline from a concurrent closer fences the pending reply and all later work;
+it does not restart or detach an already-owned native command.
+
+Only an unacknowledged launch needs visibility polling. Its one-second window
+starts after the first completed missing observation and controls admission of
+additional reads, without shortening an admitted native command. Persistent
+absence or foreign identity remains a failure. The owned runner, Windows kernel
+job, cancellation isolation and exact identity checks are unchanged. Failure
+context retains the original cause and records safe role/operation/budget/elapsed
+and cancellation information; envelope duration is not measured Docker latency.
+Cancellation is attributed to the original observation when its exact reason is
+retained, even if that reason is itself named `TimeoutError`.
+
+The cold fixture's identity/log/release commands share its original 30-second
+observation deadline; close and final absence checks share one 60-second cleanup
+deadline. Neither extends the enclosing stage limit or retries the release
+mutation. Diagnostic collection retains its five-second total allowance,
+two-second reads and fifteen-second cleanup reserve.
+
+`managed-fixture-lifecycle.test.ts` adds deterministic controls for decreasing
+allocations, lost launch acknowledgements, late/expired replies, cancellation
+isolation, failed-close memoization and safe failure context. The Windows-only
+`Windows owned fixture cleanup:` cases in `scripts/ci/local-command.test.mjs`
+run `managed-history-cleanup.windows.ts` through the real owned launcher, using
+harmless Node children and synthetic storage replies. They cover acknowledged,
+lost-acknowledgement, cancelled, expired and in-flight-timeout cleanup without
+Docker or database access. The in-flight case requires the actual child to announce
+readiness on stdout, then checks that native timeout preserves the failure and
+does not replay the uncertain removal. These five cases retain their 15-second
+test watchdog; the outer command has a 12-second allowance, short shutdown grace
+and the test's cancellation signal. Run them on Windows with Node 24 and the
+installed dependencies before
+the final local profile; every case must execute, and a Linux pass provides no
+Windows evidence. This process control does not replace the real cold-store
+acceptance below. Checkout-local diagnosis remains at
+artifacts/cold-cleanup-diagnosis-20261209-e3b19485.
+
+Focused verification on Node 24.22.1/Windows passed API TypeScript, five readiness
+type controls, 52 cleanup/readiness cases, 12 diagnostic cases and all five
+Windows cases, with no failed, cancelled or skipped tests. The Windows selection
+took 39.6 seconds. Evidence: artifacts/cleanup-focused-20261209-d2f6b28c/summary.json.
+The initial bare-Node type invocation lacked Yarn dependency resolution; its
+workspace-Yarn replacement passed without source changes. No clean profile,
+compiled-runtime gate, CI, commit, push or deployment followed this focused run.
+
 The lifecycle, cleanup-failure and unsettled-owner test files are registered with
 the normal API suite and the local storage-lifecycle list. The local result reader
 requires the critical cancellation/ownership cases as well as complete test
