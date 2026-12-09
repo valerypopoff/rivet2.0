@@ -227,6 +227,28 @@ not be presented as a complete delivery audit. No payloads or user IDs are label
 Ordinary pool metrics include the lazy event pools. Stored-event counts do not
 establish that every attempted business observation was recorded.
 
+## Explorer panels
+
+The explorer's named panels can be folded independently by clicking their
+heading buttons or pressing Enter/Space while a heading is focused. They start
+expanded: Filters, Custom fields and Conditions in Events/Summary; Match on,
+Base source, each Additional source, Columns and Result conditions in Combine.
+Source headings include their editable names so folded sources remain identifiable;
+an empty name falls back to its source number, and long names wrap within the panel.
+`dashboard/WorkflowEventsSection.tsx` owns the shared disclosure, including
+`aria-expanded`, a unique `aria-controls` target, and the keyboard focus style.
+Folding hides the existing controls without unmounting them, clearing draft
+values or executing a query. Fold state is local to each mounted panel; it is
+not part of saved query definitions. `playwright-observe/workflow-events.spec.ts`
+covers pointer/keyboard toggles, skipping hidden controls in the tab order,
+closing portalled selectors when folding, and retaining a source's draft and
+fold state when another source is removed. Keep source panels keyed by source ID.
+The browser regressions also exercise view changes with open selectors and modal
+reopening, so a removed menu cannot leave Escape disabled. Removing a field used
+by folded result conditions must still block execution until the reference is
+repaired; restoring the same field retains the original condition and typed value.
+Do not discard invalid conditions or silently replace their fields.
+
 ## CSV export
 
 **Download CSV** executes the current query and downloads all matching event

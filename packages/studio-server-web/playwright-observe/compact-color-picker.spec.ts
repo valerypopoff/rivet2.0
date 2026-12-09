@@ -62,7 +62,7 @@ test('Comment node color fields use the same compact control', async ({ page }) 
   const editor = page.frameLocator('iframe.dashboard-editor-frame');
   const card = editor.locator(`.node[data-nodeid="${comment.id}"]`);
   await expect(card).toBeVisible();
-  await card.hover();
+  await card.locator('.node-title').hover();
   await card.locator('.edit-button').click();
 
   const textColor = editor.getByRole('button', { name: 'Choose text color' });

@@ -54,6 +54,7 @@ const weightedSpecs = [
   ['run-statistics-modal.spec.ts', 90],
   ['run-recordings-modal.spec.ts', 825],
   ['graph-call-path-node.spec.ts', 15],
+  ['comment-node-interaction.spec.ts', 20],
   ['run-cost-statistics.spec.ts', 95],
 ];
 

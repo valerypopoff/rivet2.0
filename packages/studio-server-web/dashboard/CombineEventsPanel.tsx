@@ -8,6 +8,7 @@ import type {
 } from '../../studio-server-shared/workflow-events-combine';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
+import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { EventConditions } from './EventConditions';
 import {
   captureCombine,
@@ -206,8 +207,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
       </div>
       {saved.error && <p role="alert">{saved.error}</p>}
       {saved.saved && <p role="status">Saved queries updated.</p>}
-      <section className="workflow-events-panel">
-        <h3>Match on</h3>
+      <WorkflowEventsSection title="Match on">
         <div className="workflow-events-controls">
           <WorkflowEventSelect
             label="Match on"
@@ -240,7 +240,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
             </label>
           ))}
         </div>
-      </section>
+      </WorkflowEventsSection>
       {d.sources.map((s, i) => (
         <CombineEventSource
           key={s.id}
@@ -260,8 +260,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
       <Button isDisabled={d.sources.length >= 4} onClick={() => set(addCombineSource)}>
         Add source
       </Button>
-      <section className="workflow-events-panel">
-        <h3>Columns</h3>
+      <WorkflowEventsSection title="Columns">
         {d.columns.map((c, i) => {
           const s = d.sources.find((s) => s.id === c.alias);
           return (
@@ -315,9 +314,8 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
         >
           Add column
         </Button>
-      </section>
-      <section className="workflow-events-panel workflow-events-conditions">
-        <h3>Result conditions</h3>
+      </WorkflowEventsSection>
+      <WorkflowEventsSection title="Result conditions" className="workflow-events-conditions">
         <EventConditions
           typedOperators
           fields={resultOpts}
@@ -327,7 +325,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
             resultOpts.some((f) => f.name === name && f.field.kind === 'metadata' && f.field.name === 'runResult')
           }
         />
-      </section>
+      </WorkflowEventsSection>
       <div className="workflow-events-controls">
         <LoadingButton
           appearance="primary"

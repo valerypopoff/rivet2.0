@@ -122,14 +122,11 @@ export const nodeStyles = css`
 
   .node.isComment {
     background-color: var(--node-comment-bg);
-    pointer-events: auto;
+    pointer-events: none;
     padding: 0;
   }
 
-  .node.isComment .node-body {
-    pointer-events: auto;
-  }
-
+  .node.isComment .node-body,
   .node.isComment .node-body * {
     pointer-events: none;
   }

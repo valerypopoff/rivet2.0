@@ -23,6 +23,7 @@ import { useWorkflowEventsController } from './useWorkflowEventsController';
 import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect, WorkflowEventSelectMenuContext } from './WorkflowEventSelect';
+import { WorkflowEventsSection } from './WorkflowEventsSection';
 import './WorkflowEventsModal.css';
 
 type ColumnOption = { value: string; label: string };
@@ -215,8 +216,7 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                     {saved.error && <p role="alert">{saved.error}</p>}
                     {saved.saved && <p role="status">Saved queries updated.</p>}
                   </div>
-                  <section className="workflow-events-panel" aria-label="Filters">
-                    <h3>Filters</h3>
+                  <WorkflowEventsSection title="Filters">
                     <div className="workflow-events-controls workflow-events-filters">
                       <label>
                         Source
@@ -273,9 +273,8 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         />
                       </label>
                     </div>
-                  </section>
-                  <section className="workflow-events-panel" aria-label="Custom fields">
-                    <h3>Custom fields</h3>
+                  </WorkflowEventsSection>
+                  <WorkflowEventsSection title="Custom fields">
                     <div className="workflow-events-controls">
                       <input
                         className="workflow-events-custom-path"
@@ -315,11 +314,10 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         ))}
                       </ul>
                     )}
-                  </section>
-                  <section className="workflow-events-panel workflow-events-conditions" aria-label="Conditions">
-                    <h3>Conditions</h3>
+                  </WorkflowEventsSection>
+                  <WorkflowEventsSection title="Conditions" className="workflow-events-conditions">
                     <EventConditions fields={fields} query={draft.filters} onChange={(v) => change('filters', v)} />
-                  </section>
+                  </WorkflowEventsSection>
                   <div className="workflow-events-controls">
                     <SegmentedControl label="Event result view">
                       {(['events', 'summary'] as const).map((value) => (
