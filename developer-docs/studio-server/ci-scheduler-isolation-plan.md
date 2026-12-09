@@ -5490,6 +5490,15 @@ filter, so use the existing ordinary dispatch once if no run exists, with the
 original predecessor digest and every cloud/deployment flag false. Do not make
 an unrelated application change or ignore the failed post-job step to advance.
 
+The first local `857c1b430` profile passed both real-Git lifetime controls on
+Linux, then correctly rejected the changed shared workflow's old browser-adapter
+fingerprint. A parsed comparison against delivered `befd6f827` confirmed every
+work lane, including browser setup/tests, is unchanged; only `verify` differs.
+Refresh the reviewed whole-file fingerprint to
+`e811fe279714e540d60cbbd5d642c15dd6bb25fe23c534a972f05d6422826c32`,
+keep all other admission pins and bounds, then validate the final commit with the
+same complete profile. No CI retry is authorized by a failed local profile.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),

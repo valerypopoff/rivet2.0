@@ -42,6 +42,10 @@ available through its post-job hooks. Keep the receipt validator's full checkout
 for optional timing rather than replacing it with a sparse checkout. When this
 shared verification workflow changes, the existing pre-push selector requires
 an explicit browser shard; the aggregation-only repair uses `--browser-shard 7/7`.
+Its whole-workflow recipe fingerprint was refreshed only after comparing every
+work lane with the delivered source and confirming that only the aggregate
+changed. Browser image, tests, setup and time limits remain identical; retain
+the fingerprint guard when updating unrelated parts of that shared file.
 
 Full Kind actor-preemption and retained lifecycle
 journeys below are explicit diagnostics, not mandatory every-candidate gates.
