@@ -9,6 +9,18 @@ deadline addition, all 18 settlement controls passed. The skips do not replace
 required Linux/Docker coverage. Evidence: `artifacts/local-validation-8f5a7fb8`.
 Final committed-source and packaged-image validation remain pending.
 
+The first clean profile on `260341d87` passed source/native, all 131 Linux
+lifecycle cases, 18 compiled readiness/cleanup cases and real writer/retained
+data checks. Its browser shard exposed two failures during common fixture setup:
+the helper tried expanding the unused global server-actions menu before the
+bundle scenarios began. The bundle fixture now uses the helper's existing
+`expandActions: false` option. This preserves the actual bundle-menu assertions
+and action deadlines; focused browser proof and a new final-SHA gate are required.
+Both affected cases subsequently passed in the focused Playwright run (30.2s),
+with owned browser cleanup. The original shard finished 73 passed / 2 failed;
+that failed profile remains failed. The correction changes fixture setup only,
+and requires a new immutable-source profile before CI.
+
 The stricter policy now distinguishes annotated test-fixture code copied as
 bundle input from implementation text. Existing data-only helpers document their
 project/manifest/certificate reads; benchmark provenance fingerprints the compiled

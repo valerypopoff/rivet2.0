@@ -205,7 +205,8 @@ async function fixture(page: Page, bundleCompare = true, paths?: { older: string
   await mockHostedEditorBootstrap(page);
   await page.goto('/');
   await authenticateIfNeeded(page);
-  await waitForDashboardReady(page);
+  // Bundle scenarios use the bundle context menu, not global server actions.
+  await waitForDashboardReady(page, { expandActions: false });
   return {
     older,
     newer,
