@@ -26,6 +26,16 @@ path already performs that same scan. Do not add a second CI scan or treat a
 build/runtime-test pass as a security scan. These local records remain diagnostic
 evidence, not a release certificate.
 
+On Windows, archive scans use the checksum-pinned native Trivy 0.76.1 executable.
+The CLI installs it into the ignored `.data/tools/trivy` cache when needed and
+verifies its checksum on every use. Both backends share the same scan arguments,
+ten-minute deadline and report assessment; Windows records native executable
+provenance rather than claiming that the Linux scanner container ran. Linux CI
+continues to use its pinned scanner container. Running that container across a
+Windows-mounted multi-gigabyte archive timed out; the native negative control
+found the same three SQLite findings in 7.5 seconds. Do not increase the deadline
+or skip the scan to work around Docker Desktop filesystem overhead.
+
 Full Kind actor-preemption and retained lifecycle
 journeys below are explicit diagnostics, not mandatory every-candidate gates.
 

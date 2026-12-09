@@ -125,6 +125,14 @@ alone cannot detect a newly disclosed OS-package issue or a vulnerable cached
 APK layer. Known fixed package floors must be explicit in the actor Dockerfile
 and the source policy, while the live scan remains required before publication.
 
+Windows local archive scans use the pinned native executable of the same Trivy
+version, with the common scanner arguments and assessment implementation. The
+receipt explicitly records the native executable checksum and diagnostic-only
+status. Linux CI keeps its pinned container and publication evidence contract.
+The native old-image control reproduced all three SQLite findings in 7.5 seconds;
+the Windows-mounted Docker archive scan timed out at ten minutes. Neither a local
+native scan nor a packaged test pass substitutes for CI publication scans.
+
 The local source gate also exercises latest-admission marker observation with
 a held asynchronous write. File creation alone is not readiness: the observer
 must read the complete marker while the original run remains active. The real

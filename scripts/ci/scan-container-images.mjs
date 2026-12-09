@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { assertStudioServerReleaseManifest } from '../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs';
+import { ensureWindowsScanner, nativeScannerEnvironment } from './native-container-scanner.mjs';
 
 export const nginxImage = 'nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598';
 export const scannerImage =
@@ -126,6 +127,50 @@ export function assessContainerReport(report, { platform, image, database, now =
   };
 }
 
+export function scannerCliArguments({
+  platform,
+  image,
+  archive,
+  layout = {
+    config: '/scan-config/trivy.yaml',
+    ignore: '/scan-config/empty.ignore',
+    cache: '/cache',
+    report: '/reports/trivy.raw.json',
+    archive: '/input/image.tar',
+  },
+}) {
+  assert.ok(['linux/amd64', 'linux/arm64'].includes(platform), 'Unsupported image platform');
+  assert.ok(Boolean(image) !== Boolean(archive), 'Choose exactly one immutable image or local image archive');
+  if (image) assert.match(image, immutableImage, 'Mutable image references are not accepted');
+  return [
+    'image',
+    '--config',
+    layout.config,
+    '--ignorefile',
+    layout.ignore,
+    '--cache-dir',
+    layout.cache,
+    '--timeout',
+    '10m',
+    '--no-progress',
+    '--scanners',
+    'vuln',
+    '--severity',
+    [...severities].join(','),
+    '--ignore-unfixed=false',
+    '--exit-code',
+    '0',
+    '--format',
+    'json',
+    '--list-all-pkgs',
+    '--output',
+    layout.report,
+    '--platform',
+    platform,
+    ...(archive ? ['--input', layout.archive] : ['--image-src', 'remote', image]),
+  ];
+}
+
 export function scannerArguments({
   output,
   cache,
@@ -177,31 +222,7 @@ export function scannerArguments({
       .filter((key) => process.env[key])
       .flatMap((key) => ['--env', key]),
     scannerImage,
-    'image',
-    '--config',
-    '/scan-config/trivy.yaml',
-    '--ignorefile',
-    '/scan-config/empty.ignore',
-    '--cache-dir',
-    '/cache',
-    '--timeout',
-    '10m',
-    '--no-progress',
-    '--scanners',
-    'vuln',
-    '--severity',
-    [...severities].join(','),
-    '--ignore-unfixed=false',
-    '--exit-code',
-    '0',
-    '--format',
-    'json',
-    '--list-all-pkgs',
-    '--output',
-    '/reports/trivy.raw.json',
-    '--platform',
-    platform,
-    ...(archive ? ['--input', '/input/image.tar'] : ['--image-src', 'remote', image]),
+    ...scannerCliArguments({ platform, image, archive }),
   ];
 }
 
@@ -225,8 +246,31 @@ async function scan(target, output, cache) {
     assert.ok((await fs.stat(target.archive)).isFile(), 'Input must be a regular docker-save archive');
     archiveSha256 = await hashArchive(target.archive);
   }
+  let nativeScanner;
   try {
-    command(scannerArguments({ ...target, output, cache, owner }), { stdio: 'inherit' });
+    if (target.archive && process.platform === 'win32') {
+      const native = await ensureWindowsScanner(root);
+      nativeScanner = native.evidence;
+      execFileSync(
+        native.executable,
+        scannerCliArguments({
+          ...target,
+          layout: {
+            config: path.join(output, 'config/trivy.yaml'),
+            ignore: path.join(output, 'config/empty.ignore'),
+            cache,
+            report: path.join(output, 'trivy.raw.json'),
+            archive: target.archive,
+          },
+        }),
+        {
+          stdio: 'inherit',
+          timeout: 720000,
+          windowsHide: true,
+          env: nativeScannerEnvironment(path.join(output, 'scratch')),
+        },
+      );
+    } else command(scannerArguments({ ...target, output, cache, owner }), { stdio: 'inherit' });
   } finally {
     // A timed-out Docker client must not strand its scanner. Only our exact
     // cidfile + ownership label authorizes removal; never discover by prefix.
@@ -261,7 +305,7 @@ async function scan(target, output, cache) {
       {
         formatVersion: 1,
         scannedAt: new Date().toISOString(),
-        scannerImage,
+        ...(nativeScanner ? { localDiagnosticOnly: true, nativeScanner } : { scannerImage }),
         ...(archiveSha256 ? { archiveSha256 } : { image: target.image }),
         ...result,
       },

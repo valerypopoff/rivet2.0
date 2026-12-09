@@ -5441,6 +5441,25 @@ the final committed actor to pass packaged tests and the fresh scan, and run the
 normal pre-push profile before another develop/main delivery. No vulnerability
 exception, staging reset or deployment is authorized by this repair.
 
+The first local pre-push attempt at `2c3dee46f` stopped in native provider
+admission before reaching its intended lost-ack fault. Admission took 38 seconds
+and exceeded the existing 30-second limit. Focused Windows and packaged Linux
+controls passed (7.6 and 2.5 seconds). Keep that failed receipt; rerun the full
+unchanged gate without the competing actor build, and diagnose instead of
+repeating if the same boundary fails again. Do not widen the limit.
+
+The Windows-mounted archive scanner also timed out. Moving only scratch storage
+did not resolve archive reads, and a bounded copy into Linux storage did not
+complete. Those approaches are retired. The official checksum-verified native
+Windows Trivy 0.76.1 scanned the same archive and reproduced the exact three High
+SQLite findings in 7.5 seconds. Use that backend only for Windows local archives,
+sharing the policy arguments, report validation and ten-minute scan deadline.
+Keep Linux CI's container unchanged and record native provenance explicitly.
+Before delivery, require the final actor's fresh native scan, packaged tests,
+browser-start smoke and complete immutable pre-push profile to pass. The existing
+`2c3dee46f` image passed all 91 packaged tests and the Chromium smoke, but its
+superseded local scan and failed pre-push run are not successful gate receipts.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),

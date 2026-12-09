@@ -7,6 +7,7 @@ export const rolloutSourceTests = [
   'scripts/ci/rehearse-browser-contracts.test.mjs',
   'scripts/ci/rehearse-release-contracts.test.mjs',
   'scripts/ci/local-command.test.mjs',
+  'scripts/ci/scan-container-images.test.mjs',
   'deploy/studio-server/scripts/ha-scheduling-fixture.test.mjs',
   'deploy/studio-server/scripts/ci-retained-focused.test.mjs',
   'deploy/studio-server/scripts/ci-retained-evidence.test.mjs',

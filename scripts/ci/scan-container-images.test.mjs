@@ -12,11 +12,13 @@ import {
   componentScanTargets,
   imagePlatforms,
   scannerArguments,
+  scannerCliArguments,
   scannerImage,
   sanitizeContainerReport,
 } from './scan-container-images.mjs';
 import { verifyCandidateScanEvidence } from './verify-container-scan.mjs';
 import { createStudioServerReleaseManifest } from '../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs';
+import { nativeScannerEnvironment, verifyWindowsScanner } from './native-container-scanner.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const image = `example.test/proxy@sha256:${'a'.repeat(64)}`;
@@ -397,6 +399,34 @@ test('scanner is immutable, isolated, bounded and scans all vulnerability status
   for (const uid of [0, -1, 1.5, '1001'])
     assert.throws(() => scannerArguments({ ...settings, uid }), /non-root host user/);
   assert.throws(() => scannerArguments({ ...settings, gid: -1 }), /Invalid scanner group/);
+});
+
+test('native archive scans keep the container policy and reject ambient scanner overrides', async () => {
+  const target = { archive: '/fixture/image.tar', platform: 'linux/amd64' };
+  const container = scannerArguments({ ...target, output: '/reports', cache: '/cache', owner: 'fixture', uid: 1001 });
+  assert.deepEqual(container.slice(container.indexOf(scannerImage) + 1), scannerCliArguments(target));
+  const layout = { config: 'config', ignore: 'ignore', cache: 'cache', report: 'report', archive: 'archive' };
+  const native = scannerCliArguments({ ...target, layout });
+  assert.equal(native[native.indexOf('--timeout') + 1], '10m');
+  assert.equal(native[native.indexOf('--input') + 1], layout.archive);
+  assert.equal(native[native.indexOf('--scanners') + 1], 'vuln');
+  assert.ok(native.includes('--ignore-unfixed=false') && native.includes('--list-all-pkgs'));
+  assert.deepEqual(
+    nativeScannerEnvironment('scratch', { PATH: 'tools', TRIVY_SEVERITY: 'LOW', trivy_ignorefile: 'unsafe' }),
+    {
+      PATH: 'tools',
+      TEMP: 'scratch',
+      TMP: 'scratch',
+    },
+  );
+  const directory = await fs.mkdtemp(path.join(root, 'artifacts/native-scanner-pin-'));
+  try {
+    const file = path.join(directory, 'trivy.exe');
+    await fs.writeFile(file, 'untrusted executable');
+    await assert.rejects(verifyWindowsScanner(file), /checksum differs/);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
 
 for (const component of [false, true])
