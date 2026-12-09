@@ -1,5 +1,7 @@
 import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { PostgresAppSettingsBackend } from '../../app-settings/managed-settings-store.js';
 import {
@@ -11,11 +13,16 @@ import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/sch
 import { createReviewedBackendPublicationFixtures } from './reviewed-publication.js';
 import { seedDeploymentStorageSettings } from './seed-deployment-storage.js';
 import { createWorkflowTestRoots } from './workflow-fixtures.js';
+import { runtimeTestRepo } from './runtime-test-entry.js';
+import { waitForManagedStorage } from './managed-storage-readiness.js';
 
 /** A disposable PostgreSQL/MinIO installation for endpoint contract fixtures.
  * The optional target is reserved for the qualification driver's private Docker network.
  * Never accepts an existing deployment or resets an existing database. */
 export async function createManagedWorkflowSuiteHarness(external?: DeploymentStorageRuntimeSettings) {
+  const { throwFixtureErrors, onceFixtureCleanup } = await import(
+    pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-fixture-diagnostics.mjs')).href
+  );
   if (
     external &&
     (new URL(external.databaseConnectionString).hostname !== 'pg' ||
@@ -67,26 +74,14 @@ export async function createManagedWorkflowSuiteHarness(external?: DeploymentSto
           updatedAt: null,
           source: 'app-settings',
         } satisfies DeploymentStorageRuntimeSettings);
+      await waitForManagedStorage({
+        databaseUrl: settings.databaseConnectionString,
+        objectStorageUrl: settings.objectStorageEndpoint,
+        timeoutMs: 30000,
+      });
       const pool = new Pool({ connectionString: settings.databaseConnectionString, connectionTimeoutMillis: 1000 });
+      let migrationFailure: unknown;
       try {
-        const deadline = Date.now() + 30_000;
-        for (;;) {
-          try {
-            await pool.query('SELECT 1');
-            if (
-              !(
-                await fetch(settings.objectStorageEndpoint + '/minio/health/ready', {
-                  signal: AbortSignal.timeout(1000),
-                })
-              ).ok
-            )
-              throw new Error('Object storage not ready.');
-            break;
-          } catch (error) {
-            if (Date.now() >= deadline) throw error;
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-        }
         // An externally supplied target must also be a new, empty qualification database.
         if (
           external &&
@@ -94,8 +89,16 @@ export async function createManagedWorkflowSuiteHarness(external?: DeploymentSto
         )
           throw new Error('Qualification storage already contains workflows; refusing to reuse it.');
         await migrateManagedWorkflowSchema(pool);
+      } catch (error) {
+        migrationFailure = error;
       } finally {
-        await pool.end();
+        const errors: unknown[] = [];
+        try {
+          await pool.end();
+        } catch (error) {
+          errors.push(error);
+        }
+        throwFixtureErrors(migrationFailure, errors, 'Fixture schema initialization failed');
       }
       const s3 = new S3Client({
         endpoint: settings.objectStorageEndpoint,
@@ -118,11 +121,25 @@ export async function createManagedWorkflowSuiteHarness(external?: DeploymentSto
       await initializeAppSettingsRepositories();
       await workflowStorageBackend.initializeWorkflowStorage();
     })().catch(async (error) => {
-      await cleanupWorkflowSuite();
+      console.error('Managed suite initialization failed:', error);
+      const errors: unknown[] = [];
+      if (owned) {
+        try {
+          console.error(JSON.stringify({ stage: 'managed-suite-initialize', diagnostics: await owned.diagnose() }));
+        } catch (diagnosticError) {
+          errors.push(diagnosticError);
+        }
+      }
+      try {
+        await cleanupWorkflowSuite();
+      } catch (cleanupError) {
+        errors.push(cleanupError);
+      }
+      throwFixtureErrors(error, errors, 'Managed suite initialization failed');
       throw error;
     }));
   }
-  async function cleanupWorkflowSuite() {
+  const cleanupWorkflowSuite = onceFixtureCleanup(async () => {
     const failures: unknown[] = [];
     const settle = async (cleanup: () => Promise<unknown>) => {
       try {
@@ -145,7 +162,7 @@ export async function createManagedWorkflowSuiteHarness(external?: DeploymentSto
       await settle(() => fs.rm(roots.tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
     }
     if (failures.length) throw new AggregateError(failures, 'Managed workflow fixture cleanup failed.');
-  }
+  });
   return {
     ...roots,
     initialize,

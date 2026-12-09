@@ -13,6 +13,11 @@ import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
 import { readDeploymentStorageRuntimeSettingsSync } from '../deployment-storage-settings.js';
 import type { DeploymentStorageRuntimeSettings } from '../deployment-storage-settings.js';
 import { writeWorkflowEventSettings, workflowEventSettingsRepository } from '../workflow-events/settings.js';
+import {
+  createWriterFixtureDatabase,
+  dropWriterFixtureDatabase,
+  type WriterDatabaseReceipt,
+} from './helpers/writer-fixture-database.js';
 
 // Actual compiled serve.ts composition, not a test-supplied retirement callback.
 const serve = fileURLToPath(new URL('../serve.js', import.meta.url));
@@ -23,7 +28,7 @@ const reportPath = args.find((v) => v.startsWith('--report='))?.split('=')[1];
 assert.ok(args.every((v) => v.startsWith('--fixture-storage=') || v.startsWith('--report=')));
 let external: DeploymentStorageRuntimeSettings | undefined;
 let admin: Pool | undefined;
-let databaseCreated = false;
+const databaseCreation: WriterDatabaseReceipt = { outcome: 'not-started' };
 if (fixturePath) {
   assert.equal(process.platform, 'linux');
   assert.equal(fixturePath, '/fixture/storage.json');
@@ -59,6 +64,7 @@ let completionLock: PoolClient | undefined;
 let logs = '';
 let failure: unknown;
 let report: Record<string, unknown> | undefined;
+let stage = 'database-create';
 const end = performance.now() + 90_000;
 const until = async (read: () => Promise<boolean>, description: string) => {
   while (!(await read())) {
@@ -69,9 +75,9 @@ const until = async (read: () => Promise<boolean>, description: string) => {
 };
 try {
   if (admin) {
-    await admin.query('CREATE DATABASE rivet_writer');
-    databaseCreated = true;
+    await createWriterFixtureDatabase(admin, databaseCreation);
   }
+  stage = 'fixture-initialize';
   suite = await createManagedWorkflowSuiteHarness(external);
   await suite.initialize();
   await writeWorkflowEventSettings({ enabled: true }, workflowEventSettingsRepository.readSync().revision);
@@ -160,6 +166,7 @@ try {
     RIVET_PROCESS_INCARNATION: incarnation,
   };
   const eventSeed = fileURLToPath(new URL('./helpers/writer-settlement-event.js', import.meta.url));
+  stage = 'compiled-api-start';
   child = spawn(process.execPath, ['--import', pathToFileURL(eventSeed).href, serve], {
     cwd: root,
     env,
@@ -191,6 +198,7 @@ try {
     }
   }, 'compiled API readiness');
   const operationId = randomUUID();
+  stage = 'writer-settlement';
   completionLock = await pool.connect();
   await completionLock.query('BEGIN');
   await completionLock.query('LOCK TABLE workflow_event_run_results IN SHARE MODE');
@@ -320,6 +328,8 @@ try {
   };
 } catch (error) {
   failure = error;
+  console.error(JSON.stringify({ stage, databaseCreation: databaseCreation.outcome, outcome: 'failed' }));
+  console.error(error);
 } finally {
   const errors: unknown[] = [];
   const close = async (fn: () => unknown) => {
@@ -349,7 +359,7 @@ try {
   s3?.destroy();
   await close(() => suite?.cleanupWorkflowSuite());
   if (admin) {
-    if (databaseCreated) await close(() => admin!.query('DROP DATABASE rivet_writer'));
+    await close(() => dropWriterFixtureDatabase(admin!, databaseCreation));
     await close(() => admin!.end());
   }
   if (failure || errors.length)

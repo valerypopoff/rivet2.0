@@ -562,6 +562,7 @@ const toolFiles = [
   'scripts/ci/rehearse-browser-contracts.mjs',
   'scripts/ci/rehearse-release-contracts.mjs',
   'scripts/ci/local-command.mjs',
+  'scripts/ci/local-fixture-diagnostics.mjs',
   'scripts/ci/local-source/Dockerfile',
   'deploy/studio-server/scripts/lib/managed-gate-command.mjs',
   'deploy/studio-server/scripts/lib/owned-command-tree.mjs',
@@ -664,12 +665,13 @@ export async function runLocal({
   save();
   console.log(`Local source check: ${output}`);
   const environment = clientEnvironment();
-  const command = (program, args, deadline, cwd = repositoryRoot, maximum = 8 * 1024 * 1024) =>
+  const command = (program, args, deadline, cwd = repositoryRoot, maximum = 8 * 1024 * 1024, killAfterMs = 5000) =>
     runManagedGateCommand(program, args, {
       cwd,
       env: environment,
       signal: deadline.signal(),
       maxOutputBytes: maximum,
+      killAfterMs,
       allowFailure: true,
     });
   const git = async (args, deadline, cwd, raw = false) => {
@@ -677,7 +679,8 @@ export async function runLocal({
     if (result.exitCode) throw new Error(`Git failed: ${result.stderr}`);
     return raw ? result.stdout : result.stdout.trim();
   };
-  const docker = (args, deadline) => command('docker', ['--context', context, ...args], deadline);
+  const docker = (args, deadline, { maxOutputBytes, killAfterMs } = {}) =>
+    command('docker', ['--context', context, ...args], deadline, repositoryRoot, maxOutputBytes, killAfterMs);
   const snapshot = path.join(output, 'snapshot.git'),
     buildContext = path.join(output, 'tool-context');
   let cleanupDeadline;

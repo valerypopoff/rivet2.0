@@ -37,13 +37,19 @@ const pilot = {
 const data = {
   contract: 'retained-data-provenance-v1',
   outcome: 'passed',
-  ownersVerified: 3,
+  ownersVerified: 4,
   writerSettlementVerified: true,
   volumeRuns: 751,
   inventoryBytes: 1212834,
   actionId: 'action',
   recordingId: 'recording',
   historyTables: ['workflow_recordings'],
+  recoveryToNextOwner: {
+    outcome: 'passed',
+    preservedRecordings: 751,
+    failedOperationId: 'rivet-q-125-1',
+    nextOperationId: 'rivet-q-126-1',
+  },
 };
 const writerSettlement = {
   contract: 'api-writer-settlement-v2',
@@ -190,7 +196,7 @@ test('moving a UI file out of its package still requires browser verification', 
   }
 });
 
-test('managed result requires the executed maximum-volume three-owner lifecycle', () => {
+test('managed result requires the executed recovery and fourth owner with preserved recordings', () => {
   assert.deepEqual(assertManagedDataReport(JSON.stringify(data)), data);
   for (const change of [
     { outcome: 'skipped' },
@@ -199,6 +205,14 @@ test('managed result requires the executed maximum-volume three-owner lifecycle'
     { volumeRuns: 1 },
     { inventoryBytes: 2097153 },
     { actionId: '' },
+    { actionId: true },
+    { historyTables: 'workflow_recordings' },
+    { historyTables: ['workflow_recordings', 'workflow_recordings'] },
+    { recoveryToNextOwner: undefined },
+    { recoveryToNextOwner: { ...data.recoveryToNextOwner, outcome: 'failed' } },
+    { recoveryToNextOwner: { ...data.recoveryToNextOwner, preservedRecordings: 750 } },
+    { recoveryToNextOwner: { ...data.recoveryToNextOwner, nextOperationId: 'rivet-q-125-1' } },
+    { ownersVerified: 3 },
   ])
     assert.throws(() => assertManagedDataReport(JSON.stringify({ ...data, ...change })));
   assert.throws(() => assertManagedDataReport('0 tests passed'));
@@ -243,6 +257,9 @@ test('an aggregate pre-push pass requires every declared stage and explicit brow
     },
   };
   assert.doesNotThrow(() => assertPrePushResult(result));
+  const oldResult = structuredClone(result);
+  delete oldResult.managedData.recoveryToNextOwner;
+  assert.throws(() => assertPrePushResult(oldResult), /recovered-next-owner/);
   for (const key of ['coldCoreAbsent', 'prepared']) {
     const bad = structuredClone(result);
     bad.browser.haBrowserDependencies[key] = false;
@@ -323,91 +340,129 @@ test('fixture cleanup verifies labels and image identity before removing only ow
   }
 });
 
-test('a malformed process report preserves the failed process and still closes owned fixtures', async () => {
-  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-process-evidence-'));
-  const image = 'sha256:' + 'f'.repeat(64),
-    network = 'e'.repeat(64);
-  const resources = new Map();
-  let networkOwner,
-    next = 0;
-  const response = (stdout = '', exitCode = 0) => ({ stdout, stderr: '', exitCode });
-  const labels = (args) =>
-    Object.fromEntries(args.flatMap((arg, index) => (arg === '--label' ? [args[index + 1].split('=')] : [])));
-  const docker = async (args) => {
-    if (args[0] === 'image') return response(JSON.stringify([{ Id: image, Os: 'linux', Architecture: 'amd64' }]));
-    if (args[0] === 'network') {
-      if (args[1] === 'create') {
-        networkOwner = labels(args)[transitionOwnerLabel];
-        return response(network);
+for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-cleanup-failure'])
+  test(`a ${fault} preserves the failed process and closes owned fixtures`, async () => {
+    const output = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-process-evidence-'));
+    const image = 'sha256:' + 'f'.repeat(64),
+      network = 'e'.repeat(64);
+    const resources = new Map();
+    let networkOwner,
+      next = 0;
+    const response = (stdout = '', exitCode = 0) => ({ stdout, stderr: '', exitCode });
+    const labels = (args) =>
+      Object.fromEntries(args.flatMap((arg, index) => (arg === '--label' ? [args[index + 1].split('=')] : [])));
+    const docker = async (args) => {
+      if (args[0] === 'image') return response(JSON.stringify([{ Id: image, Os: 'linux', Architecture: 'amd64' }]));
+      if (args[0] === 'network') {
+        if (args[1] === 'create') {
+          networkOwner = labels(args)[transitionOwnerLabel];
+          return response(network);
+        }
+        if (args[1] === 'ls') return response(networkOwner ? network : '');
+        if (args[1] === 'inspect')
+          return response(
+            JSON.stringify([
+              { Id: network, Driver: 'bridge', Labels: { [transitionOwnerLabel]: networkOwner }, Containers: {} },
+            ]),
+          );
+        if (args[1] === 'rm') {
+          networkOwner = undefined;
+          return response();
+        }
       }
-      if (args[1] === 'ls') return response(networkOwner ? network : '');
-      if (args[1] === 'inspect')
-        return response(
-          JSON.stringify([
-            { Id: network, Driver: 'bridge', Labels: { [transitionOwnerLabel]: networkOwner }, Containers: {} },
-          ]),
-        );
-      if (args[1] === 'rm') {
-        networkOwner = undefined;
+      if (args[0] === 'create') {
+        const id = String(++next).repeat(64);
+        resources.set(id, {
+          Id: id,
+          Image: image,
+          Config: { Labels: labels(args) },
+          State: { Status: next <= 2 ? 'running' : 'exited', Running: next <= 2, ExitCode: next <= 2 ? 0 : 1 },
+        });
+        return response(id);
+      }
+      if (args[0] === 'start') {
+        if (args.includes('--attach')) {
+          fs.writeFileSync(
+            path.join(output, 'process-artifacts/result.json'),
+            fault === 'malformed-report'
+              ? '{'
+              : JSON.stringify({
+                  outcome: 'failed',
+                  failure: 'database-create: Query read timeout (unknown)',
+                }),
+          );
+          return response('original process failure', 1);
+        }
         return response();
       }
-    }
-    if (args[0] === 'create') {
-      const id = String(++next).repeat(64);
-      resources.set(id, {
-        Id: id,
-        Image: image,
-        Config: { Labels: labels(args) },
-        State: { Status: 'exited', ExitCode: 1 },
-      });
-      return response(id);
-    }
-    if (args[0] === 'start') {
-      if (args.includes('--attach')) {
-        fs.writeFileSync(path.join(output, 'process-artifacts/result.json'), '{');
-        return response('original process failure', 1);
+      if (args[0] === 'ps') {
+        const [key, value] = args
+          .find((arg) => arg.startsWith('label='))
+          .slice(6)
+          .split('=');
+        return response(
+          [...resources.values()]
+            .filter((item) => item.Config.Labels[key] === value)
+            .map((item) => item.Id)
+            .join('\n'),
+        );
       }
-      return response();
-    }
-    if (args[0] === 'ps') {
-      const [key, value] = args
-        .find((arg) => arg.startsWith('label='))
-        .slice(6)
-        .split('=');
-      return response(
-        [...resources.values()]
-          .filter((item) => item.Config.Labels[key] === value)
-          .map((item) => item.Id)
-          .join('\n'),
+      if (args[0] === 'inspect') {
+        if (args[1] === '--format') {
+          const item = resources.get(args.at(-1));
+          return response(
+            [item.Id, item.Image, item.Config.Labels[transitionOwnerLabel], item.State]
+              .map((value) => JSON.stringify(value))
+              .join('\n'),
+          );
+        }
+        return response(JSON.stringify([resources.get(args[1])]));
+      }
+      if (args[0] === 'exec') return response('{"writerDatabaseExists":true,"waits":[]}');
+      if (args[0] === 'logs') {
+        if (fault === 'diagnostic-cleanup-failure') return response('unavailable', 1);
+        return response('LOG: checkpoint complete');
+      }
+      if (args[0] === 'rm') {
+        if (fault === 'diagnostic-cleanup-failure' && args.at(-1) === '1'.repeat(64))
+          return response('remove failed', 1);
+        resources.delete(args.at(-1));
+        return response();
+      }
+      throw new Error(`Unexpected fixture command ${args[0]} ${args[1]}`);
+    };
+    try {
+      const result = await runProcessPhase({
+        docker,
+        output,
+        image,
+        snapshot: path.join(output, 'snapshot.git'),
+        source: { sha, tree: base },
+        getCleanupDeadline: () => makeDeadline(60000),
+      });
+      assert.equal(result.outcome, 'failed');
+      assert.match(
+        result.failure,
+        fault === 'malformed-report'
+          ? /Source job container exited 1/
+          : /database-create: Query read timeout \(unknown\)/,
       );
+      if (fault === 'malformed-report') assert.ok(result.resultError);
+      if (fault === 'diagnostic-cleanup-failure') {
+        assert.equal(result.cleanup.confirmed, false);
+        assert.ok(result.failureDiagnostics.errors.some((error) => error.stage === 'logs'));
+        assert.ok(result.failureDiagnostics.containers[0].postgres.writerDatabaseExists);
+        assert.ok(resources.size > 0);
+      } else {
+        assert.equal(result.cleanup.confirmed, true);
+        assert.equal(resources.size, 0);
+        assert.equal(networkOwner, undefined);
+      }
+    } finally {
+      assert.equal(path.dirname(fs.realpathSync(output)), fs.realpathSync(os.tmpdir()));
+      fs.rmSync(output, { recursive: true, force: true });
     }
-    if (args[0] === 'inspect') return response(JSON.stringify([resources.get(args[1])]));
-    if (args[0] === 'rm') {
-      resources.delete(args.at(-1));
-      return response();
-    }
-    throw new Error(`Unexpected fixture command ${args[0]} ${args[1]}`);
-  };
-  try {
-    const result = await runProcessPhase({
-      docker,
-      output,
-      image,
-      snapshot: path.join(output, 'snapshot.git'),
-      source: { sha, tree: base },
-      getCleanupDeadline: () => makeDeadline(10000),
-    });
-    assert.equal(result.outcome, 'failed');
-    assert.match(result.failure, /Source job container exited 1/);
-    assert.ok(result.resultError);
-    assert.equal(result.cleanup.confirmed, true);
-    assert.equal(resources.size, 0);
-    assert.equal(networkOwner, undefined);
-  } finally {
-    assert.equal(path.dirname(fs.realpathSync(output)), fs.realpathSync(os.tmpdir()));
-    fs.rmSync(output, { recursive: true, force: true });
-  }
-});
+  });
 
 test(
   'real Docker transition cleanup finds a lost creation reply and preserves another owner',

@@ -76,6 +76,9 @@ const { assertRetainedPreparationOrigin } = await import(
 const { runLocalCommand } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-command.mjs')).href
 );
+const { throwFixtureErrors } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-fixture-diagnostics.mjs')).href
+);
 const token = randomUUID();
 const network = `rivet-provenance-${token}`;
 const readerName = `rivet-provenance-reader-${token}`;
@@ -107,6 +110,9 @@ let pool: Pool | undefined;
 let s3: S3Client | undefined;
 let networkCreated = false;
 const fixtureCleanup: Array<() => unknown> = [];
+const diagnosticErrors: unknown[] = [];
+let failure: unknown;
+let stage = 'storage-setup';
 try {
   storage = await startManagedHistoryStorage();
   await docker(
@@ -327,6 +333,7 @@ try {
   const backend = await newBackend();
   const registry = await retained({ after: (fn: () => unknown) => fixtureCleanup.push(fn) });
   const state = registry.state;
+  registry.publishJanitorHealth();
   await state.arm(actor);
   await state.namespace({ create: true });
   const operationId = state.operation.operationId;
@@ -508,6 +515,7 @@ try {
   const before = await readState();
   console.log(JSON.stringify({ stage: 'before-first-capture', retiredObjects: retired.length, liveReferences: 0 }));
   assertStagingDataProvenance(before, record, before);
+  stage = 'provenance-baseline';
   assert.deepEqual(await captureStagingDataProvenance(state, directory, 'baseline', readState, { required: true }), {
     outcome: 'captured',
     phase: 'baseline',
@@ -663,6 +671,7 @@ try {
     Object.assign(value, { cleanupVerified: true, phase: 'cleaned' }),
   );
   const next = registry.make('rivet-q-124-1', 'sha256:' + 'b'.repeat(64));
+  registry.publishJanitorHealth();
   await next.arm(actor);
   await next.namespace();
   const nextBackend = await newBackend();
@@ -729,6 +738,7 @@ try {
     Object.assign(value, { cleanupVerified: true, phase: 'cleaned' }),
   );
   const third = registry.make('rivet-q-125-1', 'sha256:' + 'b'.repeat(64));
+  registry.publishJanitorHealth();
   await third.arm(actor);
   await third.namespace();
   const thirdFolder = await nextBackend.createWorkflowFolderItem(third.operation.operationId, '');
@@ -797,6 +807,7 @@ try {
   });
   const journal = await maintenanceJournal(registry.api, third.settings.controlNamespace, plan, { create: true });
   let locked = true;
+  stage = 'legacy-recovery';
   const restored = await executeRetainedReuse({
     plan,
     original: third,
@@ -829,6 +840,8 @@ try {
   assert.equal(restored.outcome, 'reusable');
   assert.equal(qualificationHash((await third.read()).record), hashFailed, 'Recovery must preserve the failed record');
   const fourth = registry.make('rivet-q-126-1', 'sha256:' + 'b'.repeat(64));
+  stage = 'recovered-next-owner';
+  registry.publishJanitorHealth();
   await fourth.arm(actor);
   assertRetainedPreparationOrigin((await fourth.read()).object, (await fourth.read()).record);
   const fourthFolder = await nextBackend.createWorkflowFolderItem(fourth.operation.operationId, '');
@@ -857,13 +870,30 @@ try {
       recordingId: handle.id,
       volumeRuns,
       inventoryBytes,
-      ownersVerified: 3,
+      ownersVerified: 4,
       writerSettlementVerified: true,
+      recoveryToNextOwner: {
+        outcome: 'passed',
+        preservedRecordings: volumeRuns,
+        failedOperationId: third.operation.operationId,
+        nextOperationId: fourth.operation.operationId,
+      },
       historyTables: Object.keys(after.tables).filter((table) => after.tables[table].length > 0),
     }),
   );
+} catch (error) {
+  failure = error;
+  console.error(JSON.stringify({ stage, outcome: 'failed' }));
+  console.error(error);
+  if (storage) {
+    try {
+      console.error(JSON.stringify({ stage, diagnostics: await storage.diagnose() }));
+    } catch (diagnosticError) {
+      diagnosticErrors.push(diagnosticError);
+    }
+  }
 } finally {
-  const failures: unknown[] = [];
+  const failures: unknown[] = [...diagnosticErrors];
   const close = async (fn: () => unknown) => {
     try {
       await fn();
@@ -896,5 +926,5 @@ try {
     assert.ok(path.basename(directory).startsWith('rivet-provenance-'));
     return fs.rm(directory, { recursive: true, force: true });
   });
-  if (failures.length) throw new AggregateError(failures, 'Provenance fixture cleanup failed');
+  throwFixtureErrors(failure, failures, 'Provenance fixture failed');
 }

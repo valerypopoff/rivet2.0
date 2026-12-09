@@ -94,18 +94,25 @@ export async function fixture(
     conditions: [{ type: 'Ready', status: 'True' }],
   };
   const health = `/api/v1/namespaces/${configuration.controlNamespace}/configmaps/rivet-qualification-janitor-health`;
-  store(health, {
-    metadata: { name: 'rivet-qualification-janitor-health', namespace: configuration.controlNamespace },
-    data: {
-      health: JSON.stringify({
-        clusterUid: configuration.clusterUid,
-        driverDigest: digest,
-        podUid: owner.uid,
-        podName: owner.name,
-        observedAt: Date.now(),
-      }),
-    },
-  });
+  const publishJanitorHealth = (observedAt = Date.now()) =>
+    store(health, {
+      ...objects.get(health),
+      metadata: {
+        ...objects.get(health)?.metadata,
+        name: 'rivet-qualification-janitor-health',
+        namespace: configuration.controlNamespace,
+      },
+      data: {
+        health: JSON.stringify({
+          clusterUid: configuration.clusterUid,
+          driverDigest: digest,
+          podUid: owner.uid,
+          podName: owner.name,
+          observedAt,
+        }),
+      },
+    });
+  publishJanitorHealth();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid'),
       pathname = url.pathname;
@@ -250,6 +257,7 @@ export async function fixture(
       pendingDelete = true;
     },
     health,
+    publishJanitorHealth,
     store,
   };
 }

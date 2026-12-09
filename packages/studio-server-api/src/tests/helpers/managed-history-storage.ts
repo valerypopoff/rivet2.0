@@ -1,10 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import { Pool } from 'pg';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runtimeTestRepo } from './runtime-test-entry.js';
+import { waitForManagedStorage } from './managed-storage-readiness.js';
 
 const images = {
   postgres: 'postgres:16.8-alpine',
@@ -22,55 +20,82 @@ export function managedHistoryDockerLabels(): string[] {
 
 /** Disposable services only: never accepts a deployment address or existing ID. */
 export async function startManagedHistoryStorage() {
-  const owned: string[] = [];
-  const docker = (...args: string[]) =>
-    execFileSync('docker', args, {
-      encoding: 'utf8',
-      timeout: 120_000,
-      windowsHide: true,
-    }).trim();
-  const close = async () => {
+  const { runLocalCommand } = await import(
+    pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-command.mjs')).href
+  );
+  const { collectLocalFixtureDiagnostics, throwFixtureErrors, onceFixtureCleanup } = await import(
+    pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-fixture-diagnostics.mjs')).href
+  );
+  const owned: Array<{ id: string; role: 'postgres' | 'minio' }> = [];
+  const ownerId = randomUUID();
+  const ownerLabel = 'com.rivet.local-history.run';
+  let cleanupEnd: number | undefined;
+  const cleanupRemaining = () => Math.max(0, (cleanupEnd ??= performance.now() + 60000) - performance.now());
+  const docker = async (...args: string[]) => {
+    const result = await runLocalCommand('docker', args, { timeoutMs: 120_000, maxOutputBytes: 3 * 1024 * 1024 });
+    return result.stdout.trim();
+  };
+  const diagnose = () =>
+    collectLocalFixtureDiagnostics({
+      containers: owned,
+      ownerLabel,
+      ownerId,
+      remaining: cleanupRemaining,
+      run: (args: string[], ms: number) =>
+        runLocalCommand('docker', args, {
+          timeoutMs: ms,
+          maxOutputBytes: 128 * 1024,
+          killAfterMs: 100,
+          allowFailure: true,
+        }),
+    });
+  const close = onceFixtureCleanup(async () => {
     const failures: unknown[] = [];
-    for (const id of owned.reverse()) {
+    for (const { id } of [...owned].reverse()) {
       try {
-        docker('rm', '-f', '-v', id);
+        const ms = Math.floor(cleanupRemaining());
+        if (ms <= 0) throw Error('History fixture cleanup deadline expired');
+        await runLocalCommand('docker', ['rm', '-f', '-v', id], { timeoutMs: ms, maxOutputBytes: 128 * 1024 });
       } catch (error) {
         failures.push(error);
       }
     }
     if (failures.length) throw new AggregateError(failures, 'Could not remove all history test containers.');
-  };
-  const launch = (port: number, ...args: string[]) => {
-    const id = docker(
+  });
+  const launch = async (role: 'postgres' | 'minio', port: number, ...args: string[]) => {
+    const id = await docker(
       'run',
       '--pull=never',
       '-d',
       '--name',
       `rivet-history-${randomUUID()}`,
+      '--label',
+      `${ownerLabel}=${ownerId}`,
       ...managedHistoryDockerLabels(),
       '-p',
       `127.0.0.1::${port}`,
       ...args,
     );
-    owned.push(id);
+    if (!/^[a-f0-9]{64}$/.test(id)) throw Error('Invalid history fixture container ID');
+    owned.push({ id, role });
     return Number(
-      docker('inspect', '--format', `{{(index (index .NetworkSettings.Ports "${port}/tcp") 0).HostPort}}`, id),
+      await docker('inspect', '--format', `{{(index (index .NetworkSettings.Ports "${port}/tcp") 0).HostPort}}`, id),
     );
   };
-  let pool: Pool | undefined;
   try {
     const { pullImageWithRetry } = await import(
       pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/docker-image-pull.mjs')).href
     );
     for (const image of Object.values(images)) {
       try {
-        docker('image', 'inspect', image);
+        await docker('image', 'inspect', image);
       } catch (error) {
         if (!/No such (image|object)/i.test(String(error))) throw error;
         await pullImageWithRetry(image, (reference: string) => docker('pull', reference));
       }
     }
-    const dbPort = launch(
+    const dbPort = await launch(
+      'postgres',
       5432,
       '-e',
       'POSTGRES_HOST_AUTH_METHOD=trust',
@@ -78,7 +103,8 @@ export async function startManagedHistoryStorage() {
       'POSTGRES_DB=rivet_history',
       images.postgres,
     );
-    const s3Port = launch(
+    const s3Port = await launch(
+      'minio',
       9000,
       '-e',
       'MINIO_ROOT_USER=rivet-history',
@@ -91,25 +117,33 @@ export async function startManagedHistoryStorage() {
       '/tmp/minio',
     );
     const databaseConnectionString = `postgres://postgres@127.0.0.1:${dbPort}/rivet_history`;
-    pool = new Pool({ connectionString: databaseConnectionString, connectionTimeoutMillis: 1000 });
     const endpoint = `http://127.0.0.1:${s3Port}`;
-    const deadline = Date.now() + 45_000;
-    for (;;) {
-      try {
-        await pool.query('SELECT 1');
-        if (!(await fetch(`${endpoint}/minio/health/ready`, { signal: AbortSignal.timeout(1000) })).ok)
-          throw new Error('MinIO not ready');
-        break;
-      } catch (error) {
-        if (Date.now() >= deadline) throw error;
-        await delay(100);
-      }
-    }
-    return { databaseUrl: databaseConnectionString, objectStorageUrl: endpoint, containerIds: [...owned], close };
+    await waitForManagedStorage({
+      databaseUrl: databaseConnectionString,
+      objectStorageUrl: endpoint,
+      timeoutMs: 45000,
+    });
+    return {
+      databaseUrl: databaseConnectionString,
+      objectStorageUrl: endpoint,
+      containerIds: owned.map(({ id }) => id),
+      close,
+      diagnose,
+    };
   } catch (error) {
-    await close();
+    console.error('History fixture startup failed:', error);
+    const secondary: unknown[] = [];
+    try {
+      console.error(JSON.stringify({ stage: 'history-storage-startup', diagnostics: await diagnose() }));
+    } catch (diagnosticError) {
+      secondary.push(diagnosticError);
+    }
+    try {
+      await close();
+    } catch (cleanupError) {
+      secondary.push(cleanupError);
+    }
+    throwFixtureErrors(error, secondary, 'History fixture startup failed');
     throw error;
-  } finally {
-    await pool?.end();
   }
 }

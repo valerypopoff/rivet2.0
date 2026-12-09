@@ -98,6 +98,7 @@ export const defaultApiTestFiles = [
   'src/tests/managed-schema-cutover.test.ts',
   'src/tests/managed-settings-sync.test.ts',
   'src/tests/managed-stale-upload-retention.test.ts',
+  'src/tests/managed-storage-readiness.test.ts',
   'src/tests/managed-subgraph-access.test.ts',
   'src/tests/managed-transactions.test.ts',
   'src/tests/managed-web-app-action-retention.test.ts',
@@ -183,4 +184,5 @@ export const defaultApiTestFiles = [
   'src/tests/workflow-response.test.ts',
   'src/tests/workflow-storage-config.test.ts',
   'src/tests/workflow-storage-services.test.ts',
+  'src/tests/writer-fixture-database.test.ts',
 ];

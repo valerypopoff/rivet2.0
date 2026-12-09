@@ -23,6 +23,49 @@ the command regression requires a real control-plane HTTP response while a child
 is waiting for an explicit release. Keep transport deadlines and no-write-retry
 semantics unchanged.
 
+The long retained-data fixture explicitly publishes fresh synthetic janitor
+health before each owner admission, preserving the ConfigMap UID. Reads never
+refresh it, and the stale-health negative still rejects admission. This models the control-plane observation; it
+does not certify the real cloud janitor. Its result now requires four verified
+owners and a `recoveryToNextOwner` witness with distinct failed/next operation IDs
+and the preserved recording count. The log reader and final local gate share the
+same validator, so an older three-owner result cannot stand in for this coverage.
+
+Storage readiness uses bounded PostgreSQL/MinIO observations under the existing
+45-second storage-start and 30-second suite-start limits. It closes the actual
+PostgreSQL client on cancellation, refuses success after the deadline, and does
+not retry permanent authentication failures. CREATE/DROP are separate one-shot
+fixture mutations: a lost reply is unknown, not permission to repeat the command
+or continue the test. Only acknowledged creation permits SQL cleanup; otherwise
+the enclosing owned container is the cleanup boundary. The writer's ten-second
+CREATE timeout is unchanged.
+
+Failure diagnostics run only against exact owned fixture containers before their
+removal. They retain operational PostgreSQL log lines, exit/OOM state and aggregate
+wait metadata, never row contents or arbitrary SQL. Collection is capped at five
+seconds and stops with at least fifteen seconds of its enclosing cleanup budget
+remaining. A diagnostic error does not suppress the primary error or skip cleanup.
+The native fixture and suite initialization also retain the primary exception
+when teardown fails and print it before cleanup begins. Cleanup callers share
+one promise, including its failure, so repeated teardown cannot resend uncertain
+removals. A failed SQL or log diagnostic does not suppress the other observation;
+SQL wait metadata is collected first. Diagnostic commands have their own small
+output/termination bounds. Diagnostic data lives in the existing logs/result files.
+Readiness expiry also retains its last phase and error as context. The socket
+regression observes final live connections rather than reusing an earlier close.
+
+These December 9 corrections and regressions are implemented but have not yet
+completed their final committed validation. Focused source/API checks passed.
+The assembled tool-context import regression also guards new launcher imports:
+the diagnostics module must be copied and hashed into the actual Linux wrapper,
+not merely available in the developer checkout.
+The historical CREATE timeout's underlying cause remains unknown;
+the saved failure lacked server diagnostics. Follow the bounded focused diagnosis
+in the operational plan before the final profile. For this validation, run the
+actor build/scan and complete profile without overlap, while keeping the profile's
+existing independent-lane parallelism. This is diagnostic containment, not a
+claim that resource pressure caused the timeout or a permanent CI policy change.
+
 The current required gates and evidence ownership are described in
 [CI integration and staging acceptance](ci-evidence-contracts.md). The clean
 profile below remains mandatory. The actor build now runs its packaged lifecycle
@@ -168,7 +211,8 @@ This requires the source/native checks, a fresh Linux build and production
 endpoint process pilot, its deterministic worker-scheduling regressions, and
 the real PostgreSQL/MinIO retained-data lifecycle. The data test covers old/new
 frontend assets, a legitimate settings revision, 751 recordings, normal cleanup
-and three successive owners. Required stages cannot be skipped or replaced by
+and four successive owners, including recovery to the next owner. Required stages
+cannot be skipped or replaced by
 an empty successful command. That same required real-store stage checks that
 the actual backend cannot finish its drain while an S3 write is held, and that
 read-only inspection or an explicit later pass cannot restart its maintenance.

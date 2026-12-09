@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runLocalCommand } from './local-command.mjs';
+import { collectLocalFixtureDiagnostics } from './local-fixture-diagnostics.mjs';
 import {
   assertResources,
   checkoutSource,
@@ -18,6 +19,8 @@ export const storageLifecycleTestFiles = Object.freeze([
   'src/tests/managed-operations.test.ts',
   'src/tests/workflow-storage-services.test.ts',
   'src/tests/managed-maintenance.test.ts',
+  'src/tests/managed-storage-readiness.test.ts',
+  'src/tests/writer-fixture-database.test.ts',
   'src/tests/process-retirement.test.ts',
   'src/tests/lifecycle-boundaries.test.ts',
   'src/tests/workflow-events.test.ts',
@@ -105,9 +108,13 @@ export function assertManagedDataReport(log) {
     })
     .filter((value) => value?.contract === 'retained-data-provenance-v1');
   assert.equal(reports.length, 1, 'Missing or duplicated managed lifecycle result');
-  const report = reports[0];
+  return assertManagedDataResult(reports[0]);
+}
+
+function assertManagedDataResult(report) {
+  assert.equal(report?.contract, 'retained-data-provenance-v1', 'Missing managed lifecycle result');
   assert.equal(report.outcome, 'passed');
-  assert.equal(report.ownersVerified, 3);
+  assert.equal(report.ownersVerified, 4);
   assert.equal(report.writerSettlementVerified, true, 'Real storage writer settlement was not verified');
   assert.ok(
     Number.isSafeInteger(report.volumeRuns) && report.volumeRuns >= 751 && report.volumeRuns <= 1000,
@@ -118,7 +125,16 @@ export function assertManagedDataReport(log) {
       report.inventoryBytes > 0 &&
       report.inventoryBytes <= 2 * 1024 * 1024,
   );
-  assert.ok(report.actionId && report.recordingId && report.historyTables.includes('workflow_recordings'));
+  for (const key of ['actionId', 'recordingId'])
+    assert.ok(typeof report[key] === 'string' && report[key].length > 0 && report[key].length <= 256);
+  assert.ok(Array.isArray(report.historyTables) && report.historyTables.includes('workflow_recordings'));
+  assert.ok(report.historyTables.every((name) => typeof name === 'string' && name.length > 0));
+  assert.equal(new Set(report.historyTables).size, report.historyTables.length);
+  assert.equal(report.recoveryToNextOwner?.outcome, 'passed', 'Missing recovered-next-owner evidence');
+  assert.equal(report.recoveryToNextOwner.preservedRecordings, report.volumeRuns);
+  for (const key of ['failedOperationId', 'nextOperationId'])
+    assert.match(report.recoveryToNextOwner[key] ?? '', /^rivet-q-\d+-\d+$/);
+  assert.notEqual(report.recoveryToNextOwner.failedOperationId, report.recoveryToNextOwner.nextOperationId);
   return report;
 }
 
@@ -141,9 +157,7 @@ export function assertPrePushResult(state) {
     );
   assert.equal(state.process?.outcome, 'passed', 'Linux process gate is incomplete');
   assert.equal(state.process?.cleanup?.confirmed, true);
-  assert.equal(state.managedData?.outcome, 'passed', 'Managed lifecycle gate is incomplete');
-  assert.equal(state.managedData?.ownersVerified, 3);
-  assert.equal(state.managedData?.writerSettlementVerified, true);
+  assertManagedDataResult(state.managedData);
   const host = state.browser ?? state.managedDataHost;
   assert.equal(host?.haBrowserDependencies?.coldCoreAbsent, true, 'Missing cold HA browser dependency control');
   assert.equal(host?.haBrowserDependencies?.prepared, true, 'HA browser dependencies were not prepared');
@@ -441,6 +455,19 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
     state.outcome = 'passed';
   } catch (error) {
     state.failure = String(error.message ?? error);
+    try {
+      save();
+      const cleanup = getCleanupDeadline();
+      state.failureDiagnostics = await collectLocalFixtureDiagnostics({
+        containers: state.resources,
+        ownerLabel: transitionOwnerLabel,
+        ownerId: runId,
+        remaining: () => cleanup.remaining(),
+        run: (args, ms) => docker(args, makeDeadline(ms), { maxOutputBytes: 128 * 1024, killAfterMs: 100 }),
+      });
+    } catch (diagnosticError) {
+      state.diagnosticFailure = String(diagnosticError.message ?? diagnosticError);
+    }
   } finally {
     expiry.removeEventListener('abort', getCleanupDeadline);
     state.cleanup = await cleanupTransitionFixtures({

@@ -27,6 +27,21 @@ import {
 const previous = 'sha256:' + 'a'.repeat(64),
   candidate = 'sha256:' + 'b'.repeat(64);
 
+test('long-lived fixture needs a new janitor observation before admission', async (t) => {
+  const f = await retained(t);
+  const healthIdentity = structuredClone(f.objects.get(f.health).metadata);
+  const staleAt = Date.now() - 61000;
+  f.publishJanitorHealth(staleAt);
+  await assert.rejects(f.state.arm(actor), /janitor is not freshly healthy/);
+  assert.equal(JSON.parse(f.objects.get(f.health).data.health).observedAt, staleAt, 'Reads must not refresh health');
+  f.publishJanitorHealth();
+  assert.equal(f.objects.get(f.health).metadata.uid, healthIdentity.uid);
+  assert.equal(f.objects.get(f.health).metadata.creationTimestamp, healthIdentity.creationTimestamp);
+  assert.notEqual(f.objects.get(f.health).metadata.resourceVersion, healthIdentity.resourceVersion);
+  await f.state.arm(actor);
+  assert.equal((await f.state.read()).record.operation.operationId, f.state.operation.operationId);
+});
+
 for (const fault of ['missing origin', 'incomplete namespace history', 'phase-only idle'])
   test(`retained reuse rejects ${fault} before acquiring the application`, async (t) => {
     const f = await retained(t);

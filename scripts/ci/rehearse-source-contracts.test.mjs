@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   assertLocalEngine,
   assertResources,
@@ -21,6 +21,7 @@ import {
   localCheckConcurrency,
   runLocalChecks,
   ownershipLabel,
+  prepareToolImage,
   resourceFacts,
   readJsonArtifact,
   runContainer,
@@ -37,6 +38,53 @@ const sha = 'a'.repeat(40),
 const runId = '12345678-1234-1234-1234-123456789abc';
 const success = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
 const fixture = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-local-source-'));
+
+test('assembled tool context imports its actual source and process launchers without checkout dependencies', async () => {
+  const directory = fixture();
+  const buildContext = path.join(directory, 'context');
+  let recipe;
+  try {
+    await prepareToolImage({
+      buildContext,
+      deadline: makeDeadline(10000),
+      docker: async (args) => {
+        if (args[0] === 'image') {
+          if (!recipe) return { exitCode: 1, stdout: '', stderr: 'No such image' };
+          return success(
+            JSON.stringify([
+              {
+                Id: image,
+                Os: 'linux',
+                Architecture: 'amd64',
+                Config: {
+                  Labels: {
+                    'com.rivet.local-source.recipe': recipe,
+                  },
+                },
+              },
+            ]),
+          );
+        }
+        assert.equal(args[0], 'build');
+        recipe = args[args.indexOf('--label') + 1].split('=')[1];
+        const modules = ['rehearse-source-contracts.mjs', 'rehearse-release-contracts.mjs'].map(
+          (file) => pathToFileURL(path.join(buildContext, 'scripts/ci', file)).href,
+        );
+        const result = spawnSync(
+          process.execPath,
+          ['--input-type=module', '-e', `for (const url of ${JSON.stringify(modules)}) await import(url);`],
+          { encoding: 'utf8', timeout: 5000 },
+        );
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        return success();
+      },
+    });
+  } finally {
+    assert.equal(path.dirname(fs.realpathSync(directory)), fs.realpathSync(os.tmpdir()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('independent local checks overlap only with sufficient engine headroom', () => {
   assert.equal(localCheckConcurrency({ cpus: 14, memory: 20976496640 }), 2);
