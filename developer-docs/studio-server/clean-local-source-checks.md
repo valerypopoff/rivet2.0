@@ -39,6 +39,8 @@ fixture mutations: a lost reply is unknown, not permission to repeat the command
 or continue the test. Only acknowledged creation permits SQL cleanup; otherwise
 the enclosing owned container is the cleanup boundary. The writer's ten-second
 CREATE timeout is unchanged.
+The compiled writer fixture records that one CREATE's outcome and elapsed time
+on success or failure, alongside its existing process result and failure evidence.
 
 Failure diagnostics run only against exact owned fixture containers before their
 removal. They retain operational PostgreSQL log lines, exit/OOM state and aggregate

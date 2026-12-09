@@ -29,6 +29,7 @@ assert.ok(args.every((v) => v.startsWith('--fixture-storage=') || v.startsWith('
 let external: DeploymentStorageRuntimeSettings | undefined;
 let admin: Pool | undefined;
 const databaseCreation: WriterDatabaseReceipt = { outcome: 'not-started' };
+let databaseCreationMs: number | null = null;
 if (fixturePath) {
   assert.equal(process.platform, 'linux');
   assert.equal(fixturePath, '/fixture/storage.json');
@@ -75,7 +76,15 @@ const until = async (read: () => Promise<boolean>, description: string) => {
 };
 try {
   if (admin) {
-    await createWriterFixtureDatabase(admin, databaseCreation);
+    const started = performance.now();
+    try {
+      await createWriterFixtureDatabase(admin, databaseCreation);
+    } finally {
+      databaseCreationMs = Math.round(performance.now() - started);
+      console.log(
+        JSON.stringify({ stage: 'database-create', outcome: databaseCreation.outcome, durationMs: databaseCreationMs }),
+      );
+    }
   }
   stage = 'fixture-initialize';
   suite = await createManagedWorkflowSuiteHarness(external);
@@ -325,6 +334,7 @@ try {
     processExitConfirmed: true,
     eventCompletionVerified: true,
     cancellationCoordinatorJoined: true,
+    databaseCreation: { outcome: databaseCreation.outcome, durationMs: databaseCreationMs },
   };
 } catch (error) {
   failure = error;
