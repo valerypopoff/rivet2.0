@@ -20,16 +20,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
           fetch-tags: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          # Keep source and the offline dependency cache, not desktop binaries.
-          sparse-checkout: |
-            /*
-            !/packages/app/sidecars/pnpm/pnpm-aarch64-apple-darwin
-            !/packages/app/sidecars/pnpm/pnpm-aarch64-unknown-linux-gnu
-            !/packages/app/sidecars/pnpm/pnpm-x86_64-apple-darwin
-            !/packages/app/sidecars/pnpm/pnpm-x86_64-pc-windows-msvc.exe
-            !/packages/app/sidecars/pnpm/pnpm-x86_64-unknown-linux-gnu
       - uses: ./.github/actions/setup-yarn
         with:
           node-version: 24.22.1

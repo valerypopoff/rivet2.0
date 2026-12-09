@@ -806,6 +806,22 @@ test('cold checkout allowance stays distinct from stalled transfers and the sour
     assert.throws(() => assertFastReleasePolicy(f));
   }
 });
+
+test('source acquisition keeps the complete shallow tree in the retried fetch', () => {
+  for (const settings of [
+    { filter: 'blob:none' },
+    { 'sparse-checkout': '/*' },
+    { 'sparse-checkout-cone-mode': false },
+    { 'fetch-depth': 0 },
+    { 'persist-credentials': true },
+    { ref: 'develop' },
+  ]) {
+    const f = fixture();
+    Object.assign(checkout(f.source.jobs.source).with, settings);
+    assert.throws(() => assertFastReleasePolicy(f), /complete shallow tree/);
+  }
+});
+
 test('failed, skipped or cancelled prerequisites cannot be bypassed by permissive conditions', () => {
   for (const condition of ['always()', 'failure()', 'cancelled()']) {
     for (const [workflow, job] of [

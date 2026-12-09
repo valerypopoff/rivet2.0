@@ -25,7 +25,6 @@ import {
   resourceFacts,
   readJsonArtifact,
   runContainer,
-  sparsePatterns,
   supportedContracts,
 } from './rehearse-source-contracts.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
@@ -315,8 +314,6 @@ test('the explicit adapter rejects any unsupported workflow, setup or installer 
     assert.throws(() => assertSupportedContract({ ...contents, [file]: undefined }), /Unsupported source job contract/);
   }
   assert.ok(contents['.github/workflows/studio-server-source-contracts.yml'].includes('timeout-minutes: 8'));
-  for (const pattern of sparsePatterns)
-    assert.ok(contents['.github/workflows/studio-server-source-contracts.yml'].includes(pattern));
 });
 
 test('local-engine admission rejects remote sockets, wrong OS and undersized Docker', () => {
@@ -716,7 +713,7 @@ test(
       fs.mkdirSync(path.join(repository, 'dist'));
       fs.writeFileSync(path.join(repository, 'dist', 'marker'), 'warm');
       fs.writeFileSync(path.join(repository, '.yarn', 'install-state.gz'), 'warm installation');
-      const script = `import fs from 'node:fs'; import assert from 'node:assert/strict'; import {checkoutSource} from '/tool/scripts/ci/rehearse-source-contracts.mjs'; import {runManagedGateCommand} from '/tool/deploy/studio-server/scripts/lib/managed-gate-command.mjs'; await checkoutSource({sha:'${commit}',tree:'${fixtureTree}',snapshot:'/snapshot.git',work:'/work',command:async(program,args)=>{const r=await runManagedGateCommand(program,args,{cwd:'/work',capture:true,maxOutputBytes:200000,allowFailure:true});assert.equal(r.exitCode,0,r.stderr);return r.stdout;}});assert.equal(fs.readFileSync('/work/tracked','utf8'),'committed');assert.equal(fs.readFileSync('/work/.pnp.cjs','utf8'),'committed loader');for(const p of ['untracked','dist','marker','.yarn/install-state.gz'])assert.ok(!fs.existsSync('/work/'+p));fs.writeFileSync('/work/marker','run-specific');`;
+      const script = `import fs from 'node:fs'; import assert from 'node:assert/strict'; import {checkoutSource} from '/tool/scripts/ci/rehearse-source-contracts.mjs'; import {runManagedGateCommand} from '/tool/deploy/studio-server/scripts/lib/managed-gate-command.mjs'; await checkoutSource({sha:'${commit}',tree:'${fixtureTree}',snapshot:'/snapshot.git',command:async(program,args)=>{const r=await runManagedGateCommand(program,args,{cwd:'/work',capture:true,maxOutputBytes:200000,allowFailure:true});assert.equal(r.exitCode,0,r.stderr);return r.stdout;}});assert.equal(fs.readFileSync('/work/tracked','utf8'),'committed');assert.equal(fs.readFileSync('/work/.pnp.cjs','utf8'),'committed loader');for(const p of ['untracked','dist','marker','.yarn/install-state.gz'])assert.ok(!fs.existsSync('/work/'+p));fs.writeFileSync('/work/marker','run-specific');`;
       for (const mode of [
         'first',
         'repeat',

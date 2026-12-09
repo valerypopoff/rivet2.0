@@ -24,20 +24,11 @@ const validCommit = (value) => /^[a-f0-9]{40}$/.test(value ?? '');
 const validContainer = (value) => /^[a-f0-9]{64}$/.test(value ?? '');
 const yarn = '.yarn/releases/yarn-4.17.1.cjs';
 const verifier = 'scripts/ci/verify-rollout-source.mjs';
-export const sparsePatterns = [
-  '/*',
-  '!/packages/app/sidecars/pnpm/pnpm-aarch64-apple-darwin',
-  '!/packages/app/sidecars/pnpm/pnpm-aarch64-unknown-linux-gnu',
-  '!/packages/app/sidecars/pnpm/pnpm-x86_64-apple-darwin',
-  '!/packages/app/sidecars/pnpm/pnpm-x86_64-pc-windows-msvc.exe',
-  '!/packages/app/sidecars/pnpm/pnpm-x86_64-unknown-linux-gnu',
-];
-
 // A deliberately narrow adapter, not a YAML executor. Any changed recipe must
 // be reviewed before this local result can claim coverage of the CI job.
 export const supportedContracts = Object.freeze({
   '.github/workflows/studio-server-source-contracts.yml':
-    '1191e596455722ea95f2d724b5ce3afa10d17af83097c784d1159624c19624a1',
+    '391c86a043dfad8777c011e2a6e72be71b3ca758ea5f528ba01b3993ce8f3b16',
   '.github/actions/setup-yarn/action.yml': '30cb7764dd1895fdc10812167583831025f65728545a0b827a16df5414f9a448',
   'scripts/ci/install-native-provider-tools.sh': '345266a59047d38135214fc8edbef17ab9126d1fed4f257f2da380c2fd70cc8e',
 });
@@ -232,7 +223,7 @@ const gitOptions = (hooks) => [
   '-c',
   'core.attributesFile=',
 ];
-export async function checkoutSource({ command, sha, tree, snapshot, work }) {
+export async function checkoutSource({ command, sha, tree, snapshot }) {
   assert.ok(validCommit(sha) && validCommit(tree), 'Invalid source identity');
   const git = (args) => command('git', [...gitOptions(path.join(snapshot, 'no-hooks')), ...args]);
   await git(['init', '--template=', '-q']);
@@ -247,10 +238,6 @@ export async function checkoutSource({ command, sha, tree, snapshot, work }) {
     pathToFileURL(snapshot).href,
     sha,
   ]);
-  await git(['config', 'core.sparseCheckout', 'true']);
-  await git(['config', 'core.sparseCheckoutCone', 'false']);
-  fs.mkdirSync(path.join(work, '.git/info'), { recursive: true });
-  fs.writeFileSync(path.join(work, '.git/info/sparse-checkout'), `${sparsePatterns.join('\n')}\n`);
   await git(['-c', 'advice.detachedHead=false', 'checkout', '--detach', 'FETCH_HEAD']);
   assert.equal((await git(['rev-parse', 'HEAD'])).trim(), sha, 'Wrong checked-out commit');
   assert.equal((await git(['rev-parse', 'HEAD^{tree}'])).trim(), tree, 'Wrong checked-out tree');
@@ -346,7 +333,6 @@ async function runInside() {
               sha,
               tree,
               snapshot: '/snapshot.git',
-              work,
               command: (program, args) => command(program, args, time, true),
             });
             assertSupportedContract(

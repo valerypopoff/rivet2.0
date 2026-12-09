@@ -1,5 +1,30 @@
 # Clean local source checks
 
+December 9 source-acquisition simplification: develop Verify Studio Server
+[`48357423913`](https://github.com/valerypopoff/rivet2.0/actions/runs/48357423913)
+failed before tests on `0d88959d1`. Its initial blobless fetch succeeded, but
+checkout's deferred content download hit the existing 30-second low-speed guard.
+The pinned checkout action retries explicit fetches, not checkout. The exact
+remote cause of the stalled transfer is unknown; the same source job succeeded
+in Build. This is separate from the application and cleanup repairs below.
+
+The source job now uses an ordinary complete-tree, depth-one checkout. Removing
+both the blob filter and sparse settings puts content acquisition in the action's
+built-in retried fetch. The 30-second transfer guard, five-minute checkout limit,
+eight-minute job limit, credential cleanup and verification commands remain.
+The local adapter uses the same complete shallow tree, without an exclusion list
+or sparse-checkout setup. Policy regressions reject deferred-content settings and
+source-ref overrides; the real-Git fixture covers source metadata, dependency
+archives, a previously excluded desktop sidecar, exact identity and isolation
+from dirty host files. Local checks do not simulate GitHub network availability.
+The focused policy/adapter suites passed 75 tests, with the two existing opt-in
+Docker cases skipped. Both new regression boundaries failed before the repair.
+Formatting and workflow lint passed. Before CI, validate the final local commit
+with the required pre-push profile against full base
+`0d88959d147562e7baecac69e3863b0ccd830f9a`, selecting browser shard `7/7` because
+the shared host adapter changed. Keep the generated SHA-bound summary as the
+validation receipt; these focused results alone are not that gate.
+
 December 9 validation follow-up: the shared repository policy and its 19
 regressions, API TypeScript check, 13 compiler controls and complete root
 `test:style` passed locally. The focused API suite passed 54 cases. The native
@@ -725,8 +750,8 @@ claiming a speedup.
 
 ## What runs
 
-The command makes a self-contained Git snapshot, then checks it out with a
-real Linux HEAD/index and the source workflow's sparse projection. Tracked
+The command makes a self-contained Git snapshot, then checks out the complete
+shallow tree with a real Linux HEAD/index, matching the source workflow. Tracked
 PnP loaders and dependency archives are retained; install state, unplugged
 packages and workspace builds are not borrowed from the host.
 

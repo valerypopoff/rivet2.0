@@ -21,7 +21,33 @@ the oldest supported browser and staged schema proof. The stopped validation
 status and latest unvalidated changes are recorded immediately below; historical
 successful checks do not certify this changed working tree.
 
-### December 9 develop failure follow-up
+### December 9 source-acquisition simplification
+
+The final local repair at `0d88959d1` reached develop. Verify Studio Server
+[`48357423913`](https://github.com/valerypopoff/rivet2.0/actions/runs/48357423913)
+failed before tests: the blobless fetch succeeded, then checkout's deferred
+content download hit the existing low-speed guard. Its aggregate failure is
+downstream of that single checkout failure. Build's identical source job passed;
+the logs do not identify the underlying remote/network stall.
+
+The approved bounded refactor removes the source job's blob filter and sparse
+projection, plus the local adapter's matching exclusion list/setup. It uses the
+pinned action's ordinary complete-tree, depth-one fetch and built-in retries.
+Preserve the existing transfer and outer deadlines, credential cleanup and every
+verification command. Tree-only classification fetches and unrelated workflows
+are outside this change. No custom retry layer, workflow merger or new lane is
+needed. The tradeoff is downloading the five tracked desktop sidecars too.
+
+Both focused regressions failed before the repair at their intended boundaries:
+the real-Git checkout omitted a tracked sidecar, and policy accepted deferred
+downloads. Implementation is complete. Focused policy/adapter checks passed
+75 tests with two existing opt-in Docker cases skipped; formatting and workflow
+lint passed. Require final committed-source pre-push validation against full base
+`0d88959d147562e7baecac69e3863b0ccd830f9a` with browser shard `7/7`; record its
+SHA-bound summary separately. Stop before CI and deployment, report exact
+outcomes, and retain failed evidence.
+
+### December 9 develop failure follow-up (earlier repair)
 
 Both develop runs for `b3c6cc05a` completed unsuccessfully. Build
 [`48339164700`](https://github.com/valerypopoff/rivet2.0/actions/runs/48339164700)

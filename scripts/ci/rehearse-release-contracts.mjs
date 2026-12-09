@@ -593,7 +593,6 @@ export async function runProcessInside() {
             checkoutSource({
               ...source,
               snapshot: '/snapshot.git',
-              work,
               command: (bin, args) => command(bin, args, time),
             }),
         },

@@ -193,7 +193,6 @@ export async function runBrowserPhase({
               sha: source.sha,
               tree: source.tree,
               snapshot,
-              work,
               command: async (bin, args) => (await command(bin, args, time)).stdout,
             });
             state.recipe = assertBrowserRecipe(

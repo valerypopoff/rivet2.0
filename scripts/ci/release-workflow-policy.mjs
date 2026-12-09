@@ -633,6 +633,11 @@ export function assertFastReleasePolicy(configuration) {
   const { steps } = sourceJob;
   const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));
   assert.equal(checkout?.['timeout-minutes'], 5);
+  assert.deepEqual(
+    checkout.with,
+    { 'persist-credentials': false, 'fetch-depth': 1, 'fetch-tags': false },
+    'Source acquisition must fetch the complete shallow tree without deferred checkout downloads',
+  );
   assert.equal(checkout.env?.GIT_HTTP_LOW_SPEED_LIMIT, '1024');
   assert.equal(checkout.env?.GIT_HTTP_LOW_SPEED_TIME, '30');
   function requiredCommand(command, label) {
