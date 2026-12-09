@@ -427,6 +427,19 @@ function assertSharedSourceRouting({ images, verify, work, publisher, publishAct
     for (const key of ['uses', 'if', 'continue-on-error']) assert.equal(lane[key], undefined, id);
   }
 
+  for (const [id, job] of Object.entries(work.jobs)) {
+    let localAction = false;
+    for (const step of job.steps ?? []) {
+      if (step.uses?.startsWith('actions/checkout@'))
+        assert.equal(localAction, false, `Post-job local action source must survive: ${id}`);
+      if (step.uses?.startsWith('./')) localAction = true;
+    }
+  }
+  const receiptCheckout = gate.steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(receiptCheckout.length, 1, 'Integration receipt and timing share one checkout');
+  assert.equal(receiptCheckout[0].id, 'receipt_checkout');
+  assert.deepEqual(receiptCheckout[0].with, { 'persist-credentials': false });
+
   assert.equal(publisher.jobs['source-contracts'].if, mainOnly);
   const measurement = readWorkflowConfiguration(
     new URL('../../.github/workflows/studio-server-retained-budget-pilot.yml', import.meta.url),

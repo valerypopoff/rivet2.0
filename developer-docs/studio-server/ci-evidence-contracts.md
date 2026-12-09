@@ -133,6 +133,15 @@ The native old-image control reproduced all three SQLite findings in 7.5 seconds
 the Windows-mounted Docker archive scan timed out at ten minutes. Neither a local
 native scan nor a packaged test pass substitutes for CI publication scans.
 
+The shared verification aggregate keeps one full checkout through job completion.
+Its local setup action registers a cache post-job hook, so a later sparse checkout
+can invalidate an otherwise successful job after the receipt is uploaded. Timing
+reuses the receipt checkout and remains optional and bounded. The source suite
+uses real Git to verify local-action metadata survives both caller modes, and
+the workflow policy rejects later checkouts after a local action in shared jobs.
+Neither an uploaded integration receipt nor successful test steps overrides a
+failed final job, missing tooling validation or missing image promotion.
+
 The local source gate also exercises latest-admission marker observation with
 a held asynchronous write. File creation alone is not readiness: the observer
 must read the complete marker while the original run remains active. The real

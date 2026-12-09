@@ -494,6 +494,7 @@ jobs:
             test "$result" = success || exit 1
           done
       - name: Check out integration receipt validator
+        id: receipt_checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-yarn
@@ -513,17 +514,9 @@ jobs:
           name: component-integration-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/integration/integration.json
           if-no-files-found: error
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        id: timing_checkout
-        if: ${{ !cancelled() && inputs.report_critical_path }}
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci/job-timing.mjs
-          sparse-checkout-cone-mode: false
       - name: Report Studio Server verification critical path
-        if: ${{ !cancelled() && steps.timing_checkout.outcome == 'success' }}
+        # The full checkout must survive setup-yarn's post-job cache action.
+        if: ${{ !cancelled() && inputs.report_critical_path && steps.receipt_checkout.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 1
         shell: bash

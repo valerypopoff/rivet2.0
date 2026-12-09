@@ -36,6 +36,13 @@ Windows-mounted multi-gigabyte archive timed out; the native negative control
 found the same three SQLite findings in 7.5 seconds. Do not increase the deadline
 or skip the scan to work around Docker Desktop filesystem overhead.
 
+The source suite also exercises checkout lifetime with real Git in both the
+develop and main timing modes. A local composite action's definition must remain
+available through its post-job hooks. Keep the receipt validator's full checkout
+for optional timing rather than replacing it with a sparse checkout. When this
+shared verification workflow changes, the existing pre-push selector requires
+an explicit browser shard; the aggregation-only repair uses `--browser-shard 7/7`.
+
 Full Kind actor-preemption and retained lifecycle
 journeys below are explicit diagnostics, not mandatory every-candidate gates.
 

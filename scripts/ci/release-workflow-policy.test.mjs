@@ -1,5 +1,9 @@
 import test from 'node:test';
 import { Script } from 'node:vm';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { isToolingOnlyPath } from '../../deploy/studio-server/scripts/lib/release-tooling.mjs';
 import { classifyChangedPaths } from './ci-change-policy.mjs';
@@ -48,6 +52,71 @@ const step = (job, name) => {
 };
 const removeStep = (job, name) => job.steps.splice(job.steps.indexOf(step(job, name)), 1);
 const checkout = (job) => job.steps.find((s) => s.uses?.startsWith('actions/checkout@'));
+
+for (const reportCriticalPath of [false, true])
+  test(`verification keeps local action source through post-job cleanup: timing=${reportCriticalPath}`, () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-checkout-lifetime-'));
+    const hooks = path.join(folder, 'empty-hooks');
+    fs.mkdirSync(hooks);
+    const git = (args, input) =>
+      execFileSync(
+        'git',
+        [
+          '--no-replace-objects',
+          '-c',
+          `core.hooksPath=${hooks}`,
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.test',
+          ...args,
+        ],
+        { cwd: folder, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+    const action = '.github/actions/setup-yarn/action.yml';
+    try {
+      for (const file of [action, 'scripts/ci/job-timing.mjs']) {
+        fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+        fs.writeFileSync(path.join(folder, file), 'fixture\n');
+      }
+      git(['init', '--quiet', `--template=${hooks}`]);
+      git(['add', action, 'scripts/ci/job-timing.mjs']);
+      git(['commit', '--quiet', '-m', 'fixture']);
+      let localActionRan = false;
+      for (const step of workflows.work.jobs.verify.steps) {
+        if (
+          step.uses?.startsWith('actions/checkout@') &&
+          admitsJob(step, {
+            results: {},
+            ancestors: [],
+            inputs: { report_critical_path: reportCriticalPath },
+          })
+        ) {
+          if (step.with?.['sparse-checkout'])
+            git(['sparse-checkout', 'set', '--no-cone', '--stdin'], step.with['sparse-checkout'] + '\n');
+          else git(['sparse-checkout', 'disable']);
+        }
+        if (step.uses === './.github/actions/setup-yarn') {
+          assert.equal(fs.existsSync(path.join(folder, action)), true);
+          localActionRan = true;
+        }
+      }
+      assert.equal(localActionRan, true);
+      assert.equal(
+        fs.existsSync(path.join(folder, action)),
+        true,
+        'The local action definition must remain available for GitHub post-job hooks',
+      );
+    } finally {
+      assert.equal(path.dirname(folder), path.resolve(os.tmpdir()));
+      assert.ok(path.basename(folder).startsWith('rivet-checkout-lifetime-'));
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
 
 // GitHub implicitly adds success() unless a status function is present. It
 // checks the dependency chain, including a skipped ancestor of successful needs.
@@ -560,10 +629,7 @@ test('standalone verification accepts only the two classified outcomes', () => {
 });
 
 test('critical-path timing runs at the last verification job and cannot change its result', () => {
-  for (const [gate, condition] of [
-    [workflows.verify.jobs.verify, '${{ !cancelled() }}'],
-    [workflows.work.jobs.verify, '${{ !cancelled() && inputs.report_critical_path }}'],
-  ]) {
+  for (const [gate, condition] of [[workflows.verify.jobs.verify, '${{ !cancelled() }}']]) {
     const decision = gate.steps[0];
     const fetch = gate.steps.find((s) => s.id === 'timing_checkout');
     const report = gate.steps.find((s) => /Report .*verification critical path/.test(s.name ?? ''));
@@ -582,6 +648,30 @@ test('critical-path timing runs at the last verification job and cannot change i
       assert.equal(optional['continue-on-error'], true);
       assert.ok(optional['timeout-minutes'] > 0 && optional['timeout-minutes'] <= 2);
     }
+  }
+  const gate = workflows.work.jobs.verify;
+  const fetches = gate.steps.filter((s) => s.uses?.startsWith('actions/checkout@'));
+  assert.equal(fetches.length, 1);
+  assert.equal(fetches[0].id, 'receipt_checkout');
+  assert.deepEqual(fetches[0].with, { 'persist-credentials': false });
+  const report = step(gate, 'Report Studio Server verification critical path');
+  assert.equal(
+    report.if,
+    "${{ !cancelled() && inputs.report_critical_path && steps.receipt_checkout.outcome == 'success' }}",
+  );
+  assert.equal(report['continue-on-error'], true);
+  assert.equal(report['timeout-minutes'], 1);
+  assert.match(report.run, /--jq \.run_started_at[\s\S]+job-timing\.mjs finish-at/);
+});
+
+test('shared verification rejects replacing local action source before post-job cleanup', () => {
+  for (const jobId of ['verify', 'web-tests']) {
+    const f = fixture();
+    f.work.jobs[jobId].steps.push({
+      uses: 'actions/checkout@' + 'a'.repeat(40),
+      with: { 'sparse-checkout': 'scripts/ci/job-timing.mjs', 'sparse-checkout-cone-mode': false },
+    });
+    assert.throws(() => assertFastReleasePolicy(f), /Post-job local action source must survive/);
   }
 });
 

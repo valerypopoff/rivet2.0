@@ -5460,6 +5460,36 @@ browser-start smoke and complete immutable pre-push profile to pass. The existin
 `2c3dee46f` image passed all 91 packaged tests and the Chromium smoke, but its
 superseded local scan and failed pre-push run are not successful gate receipts.
 
+**December 9 main-only post-job follow-up:** main run `48197214986` at
+`befd6f827` passed all application builds/scans, smoke, actor publication and
+individual integration jobs. Its aggregate uploaded the integration receipt,
+then a main-only timing checkout removed `.github/actions/setup-yarn`. The
+runner could not load that local action for its post-job cache hook, so
+`verify-repository / verify` failed. Canonical validation and promotion were
+correctly skipped and the terminal release guard failed. This is one CI
+orchestration defect; the failed run remains ineligible for release.
+
+The receipt-validation refactor added the local setup action to a job which
+already had the timing-only sparse checkout. The old timing regression asserted
+that layout without exercising the post-job source lifetime. A real-Git control
+now reproduces the difference: develop's timing-disabled mode passes, main's
+timing-enabled mode loses the local action file. The full adjacent workflow audit
+found only this job with a checkout after a local action; standalone timing jobs
+have no local setup action and are unaffected.
+
+Remove the redundant second checkout and reuse the original full receipt
+checkout for timing. Preserve optional timing and its one-minute limit. Reject
+later checkouts after local actions throughout the shared verification jobs and
+run the real-Git regression in both caller modes. Require the full policy/source
+checks and final-commit pre-push profile with browser shard `7/7` before pushing.
+No application, image dependency, Kubernetes or recovery behavior changes are
+needed. Earlier packaged-image receipts retain their original source identity.
+After required develop and main Build gates pass, obtain one new authoritative
+Build Images result. This workflow-only repair does not match its automatic push
+filter, so use the existing ordinary dispatch once if no run exists, with the
+original predecessor digest and every cloud/deployment flag false. Do not make
+an unrelated application change or ignore the failed post-job step to advance.
+
 Sources: [Google on smaller integration tests](https://testing.googleblog.com/2015/04/just-say-no-to-more-end-to-end-tests.html),
 [Kubernetes API-only test limitations](https://book.kubebuilder.io/reference/envtest),
 [preemption and PDB semantics](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/),
