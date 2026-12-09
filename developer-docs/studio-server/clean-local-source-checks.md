@@ -15,6 +15,13 @@ existing managed-data lane; source-only tests do not replace it.
 Its baseline capture is explicitly required so the original exception reaches
 the test log. An optional `unavailable` result must not hide the failing boundary
 behind a later outcome-comparison assertion.
+The native fixture's Docker reads/publication/cleanup use the existing async
+command runner. Blocking this same Node process also blocks its local Kubernetes
+server: an expired keep-alive socket can fail the next metadata request with
+`ECONNRESET`. A controlled stalled-event-loop diagnostic reproduces that fault;
+the command regression requires a real control-plane HTTP response while a child
+is waiting for an explicit release. Keep transport deadlines and no-write-retry
+semantics unchanged.
 
 The current required gates and evidence ownership are described in
 [CI integration and staging acceptance](ci-evidence-contracts.md). The clean

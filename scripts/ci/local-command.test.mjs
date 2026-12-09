@@ -6,6 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { runLocalCommand } from './local-command.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
+import { retained } from '../../deploy/studio-server/scripts/test-fixtures/retained-staging.mjs';
+import { actor } from '../../deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs';
 
 function logs(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-command-log-'));
@@ -29,6 +31,41 @@ test('a nonzero local command preserves both streams and its exit status', async
   // test-style: fixture-read: generated bounded command output.
   assert.match(fs.readFileSync(log, 'utf8'), /out/);
   assert.match(fs.readFileSync(log, 'utf8'), /err/);
+});
+
+test('a native fixture command leaves its local Kubernetes control plane responsive', async (t) => {
+  const f = await retained(t);
+  await f.state.arm(actor);
+  await f.state.namespace({ create: true });
+  const release = logs(t) + '.release';
+  const ready = Promise.withResolvers();
+  let text = '';
+  const running = runLocalCommand(
+    process.execPath,
+    [
+      '-e',
+      "const fs=require('node:fs');process.stdout.write('ready');const t=setInterval(()=>{if(fs.existsSync(process.argv[1])){clearInterval(t);process.exit(0)}},10)",
+      release,
+    ],
+    {
+      timeoutMs: 10000,
+      maxOutputBytes: 4096,
+      onOutput: (chunk) => {
+        text += chunk;
+        if (text.includes('ready')) ready.resolve();
+      },
+    },
+  );
+  running.catch((error) => ready.reject(error));
+  try {
+    await ready.promise;
+    // The child cannot finish until this real HTTP request has succeeded.
+    const object = await f.api.withTimeout(1000).json('GET', '/api/v1/namespaces/kube-system');
+    assert.equal(object.metadata.uid, f.state.settings.clusterUid);
+  } finally {
+    fs.writeFileSync(release, 'continue');
+    await running;
+  }
 });
 
 test('an output overflow still fails and never writes beyond its combined limit', async (t) => {

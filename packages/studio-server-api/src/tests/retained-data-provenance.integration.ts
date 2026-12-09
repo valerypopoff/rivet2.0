@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -74,6 +73,9 @@ const { qualificationHash } = await import(
 const { assertRetainedPreparationOrigin } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-reuse.mjs')).href
 );
+const { runLocalCommand } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-command.mjs')).href
+);
 const token = randomUUID();
 const network = `rivet-provenance-${token}`;
 const readerName = `rivet-provenance-reader-${token}`;
@@ -81,13 +83,17 @@ const readerImage =
   process.env.RIVET_PROVENANCE_NODE_IMAGE ||
   'node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53';
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-provenance-'));
-const docker = (...args: string[]) =>
-  execFileSync('docker', args, {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 120_000,
-    maxBuffer: 3 * 1024 * 1024,
-  }).trim();
+// The local Kubernetes fixture shares this event loop. Synchronous Docker
+// reads can expire its idle sockets while preventing their close callbacks.
+const docker = async (...args: string[]) => {
+  const result = await runLocalCommand('docker', args, {
+    capture: true,
+    timeoutMs: 120_000,
+    maxOutputBytes: 3 * 1024 * 1024,
+  });
+  assert.equal(result.exitCode, 0, 'Owned fixture Docker command failed');
+  return result.stdout.trim();
+};
 const testEnv = {
   RIVET_APP_DATA_ROOT: directory,
   RIVET_MANAGED_MAINTENANCE_ENABLED: 'false',
@@ -103,7 +109,7 @@ let networkCreated = false;
 const fixtureCleanup: Array<() => unknown> = [];
 try {
   storage = await startManagedHistoryStorage();
-  docker(
+  await docker(
     'network',
     'create',
     '--label',
@@ -114,7 +120,7 @@ try {
   networkCreated = true;
   assert.equal(storage.containerIds.length, 2);
   for (const [index, alias] of ['release-gate-postgres', 'release-gate-minio'].entries())
-    docker('network', 'connect', '--alias', alias, network, storage.containerIds[index]!);
+    await docker('network', 'connect', '--alias', alias, network, storage.containerIds[index]!);
   const admin = new Pool({ connectionString: storage.databaseUrl });
   try {
     await admin.query('CREATE DATABASE rivet');
@@ -209,9 +215,9 @@ try {
       js: "import { createRequire as createBundledRequire } from 'node:module'; const require = createBundledRequire(import.meta.url);",
     },
   });
-  const runWeb = (mode: string, root: string, ...args: string[]) =>
+  const runWeb = async (mode: string, root: string, ...args: string[]) =>
     JSON.parse(
-      docker(
+      await docker(
         'run',
         '--rm',
         '--name',
@@ -247,8 +253,8 @@ try {
         ...args,
       ),
     );
-  const oldWeb = runWeb('publish', oldRoot);
-  const oldAssets = runWeb('inspect', oldRoot);
+  const oldWeb = await runWeb('publish', oldRoot);
+  const oldAssets = await runWeb('inspect', oldRoot);
   let webAssets = oldAssets;
   const readerFile = path.join(directory, 'reader.cjs');
   await build({
@@ -275,9 +281,9 @@ try {
       js: "import { createRequire as createBundledRequire } from 'node:module'; const require = createBundledRequire(import.meta.url);",
     },
   });
-  const read = (history = {}) =>
+  const read = async (history = {}) =>
     JSON.parse(
-      docker(
+      await docker(
         'run',
         '--rm',
         '--name',
@@ -490,7 +496,7 @@ try {
     const record = (await owner.read()).record;
     const history = checkedRetainedDataHistory(record);
     return {
-      ...read(history?.rows.web_app_action_runs ?? []),
+      ...(await read(history?.rows.web_app_action_runs ?? [])),
       protocol: 1,
       operationId: record.operation.operationId,
       namespaceUid: record.namespaceUid,
@@ -510,8 +516,8 @@ try {
   const oldBytes = await (
     await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: oldFileKey }))
   ).Body!.transformToByteArray();
-  runWeb('publish', newRoot);
-  webAssets = runWeb('inspect', newRoot);
+  await runWeb('publish', newRoot);
+  webAssets = await runWeb('inspect', newRoot);
   assert.ok(
     oldAssets.some((old: { key: string }) => !webAssets.some((current: { key: string }) => current.key === old.key)),
   );
@@ -617,7 +623,7 @@ try {
     await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: oldFileKey }))
   ).Body!.transformToByteArray();
   assert.deepEqual(oldBytesAfter, oldBytes);
-  assert.equal(runWeb('read', newRoot, oldWeb.id).text, "export const version = 'old';");
+  assert.equal((await runWeb('read', newRoot, oldWeb.id)).text, "export const version = 'old';");
   const deletionStore = new S3ManagedWorkflowBlobStore(config);
   const deletionWorker = createManagedWorkflowMaintenance({
     pool,
@@ -869,11 +875,14 @@ try {
   await close(() => pool?.end());
   s3?.destroy();
   for (const cleanup of fixtureCleanup.reverse()) await close(cleanup);
-  await close(() => {
-    const id = docker('ps', '-aq', '--filter', `name=^/${readerName}$`);
+  await close(async () => {
+    const id = await docker('ps', '-aq', '--filter', `name=^/${readerName}$`);
     if (id) {
-      assert.equal(docker('inspect', '--format', '{{index .Config.Labels "rivet.provenance.operation"}}', id), token);
-      docker('rm', '-f', id);
+      assert.equal(
+        await docker('inspect', '--format', '{{index .Config.Labels "rivet.provenance.operation"}}', id),
+        token,
+      );
+      await docker('rm', '-f', id);
     }
   });
   await close(() => storage?.close());
