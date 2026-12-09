@@ -69,6 +69,14 @@ environment and verified final source fingerprints and container removal. It
 does not replace the complete committed-source profile or establish its total
 duration. See the [implementation and remaining gates](ci-scheduler-isolation-plan.md#worker-and-storage-check-refactor).
 
+Final-source validation found and corrected a test setup dependency: the early
+API command regression had invoked the full worker file before Node's compiled
+workspace exports existed. It now uses an owned TypeScript fixture through the
+real API alias. A missing explicit configuration must fail; the normal automatic
+API invocation must compile the owned fixture without an override. The
+complete worker file remains required in the existing post-build process phase.
+This keeps the source test independent of generated application output.
+
 ## One checkout for validation and audits
 
 Use plain Node 24 to validate a committed revision without depending on the

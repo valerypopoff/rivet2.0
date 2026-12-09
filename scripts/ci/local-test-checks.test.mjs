@@ -221,13 +221,27 @@ test('per-check configuration does not leak into the next plain Node invocation'
 });
 
 test(
-  'the actual API workspace command preserves automatic configuration and full worker coverage',
+  'the actual API workspace command preserves automatic configuration without built dependencies',
   { timeout: 30000 },
   async (t) => {
     const f = fixture(t);
-    const scope = processNodeScopes({ source, runId, runtime: process.version, platform: process.platform }).find(
+    const declared = processNodeScopes({ source, runId, runtime: process.version, platform: process.platform }).find(
       (value) => value.check.id === workerCheck.id,
     );
+    const workspace = path.join(repository, workerCheck.cwd);
+    const probe = fs.mkdtempSync(path.join(workspace, '.node-check-'));
+    t.after(() => {
+      assert.equal(path.dirname(fs.realpathSync(probe)), fs.realpathSync(workspace));
+      fs.rmSync(probe, { recursive: true, force: true });
+    });
+    fs.writeFileSync(path.join(probe, 'types.ts'), 'export type OnlyType = { value: number };\n');
+    fs.writeFileSync(
+      path.join(probe, 'command.test.ts'),
+      "import {test} from 'node:test'; import assert from 'node:assert/strict'; import {OnlyType} from './types.js'; const value: OnlyType = {value: 1}; test('API removes implicit type-only imports',()=>assert.equal(value.value,1));\n",
+    );
+    const file = path.relative(workspace, path.join(probe, 'command.test.ts')).replaceAll('\\', '/');
+    const check = { ...workerCheck, fileArgs: [file] };
+    const scope = { ...declared, check, files: [path.posix.join(workerCheck.cwd, file)] };
     const options = {
       cwd: repository,
       env: cleanEnvironment(),
@@ -237,7 +251,17 @@ test(
       windowsHide: true,
     };
     const prefix = [path.join(repository, '.yarn/releases/yarn-4.17.1.cjs')];
-    const baseline = await run(process.execPath, [...prefix, ...workerCheck.command, ...workerCheck.fileArgs], options);
+    const args = [...prefix, ...check.command, ...check.fileArgs];
+    // A missing override must fail instead of silently ignoring the requested
+    // config. The ordinary API invocation must work without an override.
+    await assert.rejects(
+      run(process.execPath, args, {
+        ...options,
+        env: { ...options.env, TSX_TSCONFIG_PATH: path.join(probe, 'missing-tsconfig.json') },
+      }),
+      (error) => /missing-tsconfig\.json/.test(error.stdout + error.stderr),
+    );
+    const baseline = await run(process.execPath, args, options);
     const [report] = await runNodeChecks([scope], {
       root: repository,
       reportDirectory: f.root,

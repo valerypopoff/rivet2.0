@@ -22,6 +22,15 @@ Staging disposition, guarded recovery if needed, actual staging qualification
 and protected production preflight remain required before same-images rollout.
 The older authorization/status statements below describe their checkpoints.
 
+The first final-source profile on `fa991a7fe` stopped locally in the source
+suite: the new real API command regression imported the full worker file before
+`packages/node/dist/esm/index.js` existed. The dedicated post-build worker phase
+was not reached. The repair keeps the real API alias but uses a test-owned tiny
+TypeScript file for command/configuration evidence; the complete worker suite
+remains in its existing post-build phase. Its missing-config negative control
+and all nine shared-helper regressions pass locally. Repeat the exact-commit
+profile after committing this correction; no push or CI retry preceded it.
+
 **Current gate: blocked on develop Build
 [`48416848556`](https://github.com/valerypopoff/rivet2.0/actions/runs/48416848556),
 source `c97ebad8b5b46ab20f452cca3dd20d7ab486fdde`. The repair and its targeted
