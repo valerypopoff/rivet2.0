@@ -1,17 +1,17 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type NodeOutputDefinition,
-  type NodeConnection,
+import type {
+  ChartNode,
+  NodeId,
+  NodeInputDefinition,
+  PortId,
+  NodeOutputDefinition,
+  NodeConnection,
 } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../../index.js';
+import type { EditorDefinition } from '../../index.js';
 import { getNextVariadicPortIndex } from './variadicPortIndex.js';
 
 export type RaceInputsNode = ChartNode<'raceInputs', RaceInputsNodeData>;

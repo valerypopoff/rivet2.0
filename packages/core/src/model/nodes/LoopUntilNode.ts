@@ -1,20 +1,20 @@
-import {
-  type ChartNode,
-  type NodeConnection,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
+import type {
+  ChartNode,
+  NodeConnection,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  PortId,
 } from '../NodeBase.js';
 import { NodeImpl, type NodeDefinitionContext, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type GraphId } from '../NodeGraph.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { GraphId } from '../NodeGraph.js';
 import { nanoid } from 'nanoid/non-secure';
-import { type Project, type ProjectId } from '../Project.js';
-import { type DataValue } from '../DataValue.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
-import { type EditorDefinition } from '../EditorDefinition.js';
+import type { Project, ProjectId } from '../Project.js';
+import type { DataValue } from '../DataValue.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
 import { dedent } from 'ts-dedent';
 import type { RivetUIContext } from '../RivetUIContext.js';
 import {

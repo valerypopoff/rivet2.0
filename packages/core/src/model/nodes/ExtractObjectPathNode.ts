@@ -1,16 +1,10 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, PortId, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type DataValue } from '../DataValue.js';
+import type { DataValue } from '../DataValue.js';
 import { expectType } from '../../utils/expectType.js';
-import { type EditorDefinition, type InternalProcessContext, type NodeBodySpec } from '../../index.js';
+import type { EditorDefinition, InternalProcessContext, NodeBodySpec } from '../../index.js';
 import { dedent } from 'ts-dedent';
 import { coerceTypeOptional } from '../../utils/coerceType.js';
 import { extractInterpolationVariables, getInterpolationGlobalValues, interpolate } from '../../utils/interpolation.js';
@@ -50,13 +44,9 @@ export function interpolateExtractObjectPathSource(
   contextValues?: Record<string, DataValue>,
   globalValues?: Record<string, unknown>,
 ): string {
-  return interpolate(
-    path,
-    buildExtractObjectPathInterpolationInputs(path, inputs),
-    graphInputValues,
-    contextValues,
-    { globalValues },
-  ).trim();
+  return interpolate(path, buildExtractObjectPathInterpolationInputs(path, inputs), graphInputValues, contextValues, {
+    globalValues,
+  }).trim();
 }
 
 export class ExtractObjectPathNodeImpl extends NodeImpl<ExtractObjectPathNode> {

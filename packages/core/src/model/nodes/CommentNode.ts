@@ -1,9 +1,9 @@
-import { type ChartNode, type NodeId, type NodeInputDefinition, type NodeOutputDefinition } from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
-import { type DataValue } from '../DataValue.js';
+import type { DataValue } from '../DataValue.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../EditorDefinition.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
 import { nodeDefinition } from '../NodeDefinition.js';
 
 export type CommentNode = ChartNode<'comment', CommentNodeData>;

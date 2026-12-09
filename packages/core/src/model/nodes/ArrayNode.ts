@@ -1,18 +1,18 @@
-import {
-  type ChartNode,
-  type NodeConnection,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
+import type {
+  ChartNode,
+  NodeConnection,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  PortId,
 } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeBody, type NodeUIData } from '../NodeImpl.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
 import { entries } from '../../utils/typeSafety.js';
 import { flattenDeep } from 'lodash-es';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../EditorDefinition.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { getNextVariadicPortIndex } from './variadicPortIndex.js';
 

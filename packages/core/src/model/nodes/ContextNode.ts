@@ -1,18 +1,12 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, PortId, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { type DataType, type DataValue, getDefaultValue } from '../DataValue.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../EditorDefinition.js';
-import { type NodeBodySpec } from '../NodeBodySpec.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
+import type { NodeBodySpec } from '../NodeBodySpec.js';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { coerceTypeOptional, inferType } from '../../utils/coerceType.js';
 
@@ -126,7 +120,8 @@ export class ContextNodeImpl extends NodeImpl<ContextNode> {
 
     if (defaultValue == null) {
       defaultValue =
-        coerceTypeOptional(inferType(this.data.defaultValue), this.data.dataType) ?? getDefaultValue(this.data.dataType);
+        coerceTypeOptional(inferType(this.data.defaultValue), this.data.dataType) ??
+        getDefaultValue(this.data.dataType);
     }
 
     return {

@@ -15,11 +15,11 @@ import {
   type StreamingOutputWatchInvocation,
   type StreamingOutputWatchStopClaim,
 } from './GraphSchedulerBoundaryState.js';
-import {
-  type DataValue,
-  type StringArrayDataValue,
-  type ControlFlowExcludedDataValue,
-  type ScalarOrArrayDataValue,
+import type {
+  DataValue,
+  StringArrayDataValue,
+  ControlFlowExcludedDataValue,
+  ScalarOrArrayDataValue,
 } from './DataValue.js';
 import type { NodeInputs, NodeOutputs } from './NodeIO.js';
 import {
@@ -36,7 +36,7 @@ import type { NodeImpl } from './NodeImpl.js';
 import PQueue from '../utils/pQueueCompat.js';
 import { getError } from '../utils/errors.js';
 import Emittery from 'emittery';
-import { type ProjectId, type Project } from './Project.js';
+import type { ProjectId, Project } from './Project.js';
 import { nanoid } from 'nanoid/non-secure';
 import type {
   GraphExecutionMetadata,

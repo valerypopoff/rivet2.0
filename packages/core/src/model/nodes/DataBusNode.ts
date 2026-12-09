@@ -1,14 +1,8 @@
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import {
-  type ChartNode,
-  type NodeConnection,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeConnection, NodeId, NodeInputDefinition, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
 import { dedent } from 'ts-dedent';
 import {
   getDataBusInputPortId,

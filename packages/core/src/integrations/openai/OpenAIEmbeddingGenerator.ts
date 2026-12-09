@@ -1,5 +1,5 @@
-import { type Settings } from '../../index.js';
-import { type EmbeddingGenerator } from '../EmbeddingGenerator.js';
+import type { Settings } from '../../index.js';
+import type { EmbeddingGenerator } from '../EmbeddingGenerator.js';
 import { OpenAI } from 'openai';
 
 type OpenAIOptions = Pick<OpenAI.EmbeddingCreateParams, 'model' | 'dimensions'>;

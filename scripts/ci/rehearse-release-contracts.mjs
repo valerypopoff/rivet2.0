@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertNodeChecks, runNodeChecks } from './local-test-checks.mjs';
 import { runLocalCommand } from './local-command.mjs';
 import { collectLocalFixtureDiagnostics } from './local-fixture-diagnostics.mjs';
 import {
@@ -54,6 +55,91 @@ const builds = [
   'rivet-studio-server-api',
 ];
 const pilot = 'packages/studio-server-api/dist/studio-server-api/src/scripts/hosted-isolation/endpoint-pilot.js';
+// One owner for Core selection, execution and acceptance. Other lifecycle
+// checks keep their existing contracts; this is not a second workflow engine.
+export const coreCheck = Object.freeze({
+  id: 'core-tests',
+  command: Object.freeze(['workspace', '@valerypopoff/rivet2-core', 'run', 'test:files']),
+  cwd: 'packages/core',
+  config: 'packages/core/tsconfig.json',
+  runtime: 'v24.22.1',
+  fileArgs: Object.freeze(['test/**/*.test.ts']),
+  log: 'core-tests.tap',
+  required: (changed) =>
+    changed.some((file) =>
+      /^(?:packages\/core\/|(?:package\.json|yarn\.lock|\.yarnrc\.yml|\.pnp\.[^/]+|tsconfig\.base\.json)$|\.github\/(?:workflows\/build\.yml|actions\/setup-yarn\/)|scripts\/checks\/(?:core-test-command\.test|import-boundaries)\.mjs$|scripts\/ci\/(?:validate-commit|rehearse-source-contracts|rehearse-release-contracts|local-test-checks(?:\.test)?|local-test-report|local-core-check\.test)\.mjs$)/.test(
+        file,
+      ),
+    ),
+  async files(git, sha) {
+    const files = (await git(['ls-tree', '-r', '--name-only', '-z', sha, '--', 'packages/core/test']))
+      .split('\0')
+      .filter((file) => file.startsWith('packages/core/test/') && file.endsWith('.test.ts'))
+      .sort();
+    assert.ok(files.length > 0, 'Core suite inventory is empty');
+    return files;
+  },
+});
+
+const apiDirectory = 'packages/studio-server-api';
+const apiTestCommand = Object.freeze([
+  'workspace',
+  '@valerypopoff/rivet-studio-server-api',
+  'run',
+  'test:files',
+  '--test-reporter=tap',
+]);
+export const workerCheck = Object.freeze({
+  id: 'worker-scheduling',
+  cwd: apiDirectory,
+  config: null,
+  command: apiTestCommand,
+  fileArgs: Object.freeze(['src/tests/hosted-execution-pool.test.ts']),
+  log: 'worker-tests.tap',
+});
+export const storageSourceCheck = Object.freeze({
+  id: 'storage-source',
+  cwd: apiDirectory,
+  config: null,
+  command: apiTestCommand,
+  fileArgs: storageLifecycleTestFiles,
+  log: 'storage-lifecycle-tests.tap',
+});
+export const storageCompiledCheck = Object.freeze({
+  id: 'storage-compiled',
+  cwd: apiDirectory,
+  config: null,
+  command: Object.freeze([
+    'workspace',
+    '@valerypopoff/rivet-studio-server-api',
+    'exec',
+    'node',
+    '--test',
+    '--test-reporter=tap',
+  ]),
+  fileArgs: Object.freeze([
+    'dist/studio-server-api/src/tests/managed-storage-readiness.test.js',
+    'dist/studio-server-api/src/tests/managed-history-cleanup-native.test.js',
+  ]),
+  log: 'compiled-readiness.tap',
+});
+
+export function processNodeScopes({ source, runId, coreFiles, runtime = coreCheck.runtime, platform = 'linux' }) {
+  const checks = [
+    ...(coreFiles === undefined ? [] : [coreCheck]),
+    workerCheck,
+    storageSourceCheck,
+    storageCompiledCheck,
+  ];
+  return checks.map((check) => ({
+    check,
+    source,
+    runId,
+    runtime,
+    platform,
+    files: check === coreCheck ? coreFiles : check.fileArgs.map((file) => path.posix.join(check.cwd, file)),
+  }));
+}
 
 export async function prepareTransitionImages(docker, deadline, includeReader = true) {
   const resolved = {};
@@ -91,14 +177,23 @@ export function assertPrePushSelection({ base, sha, changed, browserShard }) {
     base,
     changed,
     ui,
-    required: ['source', 'native', 'managed-data', 'linux-worker', ...(browserShard ? ['browser'] : [])],
+    required: [
+      'source',
+      'native',
+      'managed-data',
+      'linux-worker',
+      ...(coreCheck.required(changed) ? [coreCheck.id] : []),
+      ...(browserShard ? ['browser'] : []),
+    ],
   };
 }
 
 export async function readPrePushSelection({ git, base, sha, browserShard }) {
   await git(['merge-base', '--is-ancestor', base, sha]);
   const changed = (await git(['diff', '--no-renames', '--name-only', '-z', base, sha])).split('\0').filter(Boolean);
-  return assertPrePushSelection({ base, sha, changed, browserShard });
+  const selection = assertPrePushSelection({ base, sha, changed, browserShard });
+  if (selection.required.includes(coreCheck.id)) selection.coreFiles = await coreCheck.files(git, sha);
+  return selection;
 }
 
 export function assertManagedDataReport(log) {
@@ -171,12 +266,15 @@ export function assertPrePushResult(state) {
   assert.equal(new Set(state.prePush.required).size, state.prePush.required.length);
   assert.ok(
     state.prePush.required.every((name) =>
-      ['source', 'native', 'managed-data', 'linux-worker', 'browser'].includes(name),
+      ['source', 'native', 'managed-data', 'linux-worker', coreCheck.id, 'browser'].includes(name),
     ),
     'Unknown required stage',
   );
   for (const name of ['source', 'native', 'managed-data', 'linux-worker'])
     assert.ok(state.prePush.required.includes(name), `Missing required stage: ${name}`);
+  assert.ok(Array.isArray(state.prePush.changed), 'Missing source change list');
+  if (coreCheck.required(state.prePush.changed))
+    assert.ok(state.prePush.required.includes(coreCheck.id), 'Missing required Core stage');
   assert.equal(state.job?.outcome, 'passed', 'Source/native gate is incomplete');
   for (const name of ['source', 'native'])
     assert.ok(
@@ -190,68 +288,15 @@ export function assertPrePushResult(state) {
   assertFixtureStartupReport(JSON.stringify(host?.fixtureStartup));
   assert.equal(host?.haBrowserDependencies?.coldCoreAbsent, true, 'Missing cold HA browser dependency control');
   assert.equal(host?.haBrowserDependencies?.prepared, true, 'HA browser dependencies were not prepared');
-  assert.ok(
-    state.process.result?.workerTests?.passed > 0 && state.process.result.workerTests.skipped === 0,
-    'Worker coverage is incomplete',
-  );
-  assertProcessStages(state.process.result);
+  assertProcessStages(state.process.result, {
+    source: state.source,
+    runId: state.process.runId,
+    coreFiles: state.prePush.required.includes(coreCheck.id) ? state.prePush.coreFiles : undefined,
+  });
   if (state.prePush?.required.includes('browser')) {
     assert.equal(state.browser?.outcome, 'passed', 'Required browser gate is incomplete');
     assert.ok(state.browser?.tests?.passed > 0 && state.browser.tests.skipped === 0);
   }
-}
-
-function assertCompleteTests(log, label) {
-  const count = (name) => Number(String(log).match(new RegExp(`^# ${name} (\\d+)\\s*$`, 'm'))?.[1]);
-  assert.ok(count('tests') > 0 && count('pass') === count('tests'), `${label} did not all pass`);
-  for (const name of ['fail', 'cancelled', 'skipped', 'todo'])
-    assert.equal(count(name), 0, `${label} reported ${name}`);
-  return { passed: count('pass'), skipped: 0 };
-}
-
-export function assertWorkerTests(log) {
-  const result = assertCompleteTests(log, 'Worker tests');
-  assert.match(log, /replacement retry keeps its wake-up/);
-  assert.match(log, /due replacement blocked by startup capacity/);
-  return result;
-}
-
-export function assertStorageLifecycleTests(log) {
-  const result = assertCompleteTests(log, 'Storage lifecycle tests');
-  for (const witness of [
-    'backend drains accepted recording work before closing its evidence owner',
-    'backend drain keeps evidence alive until held accepted work finishes',
-    'backend dispose keeps evidence alive until held accepted work finishes',
-    'a failed recording drain retains the owner and its stores',
-    'cancelled import retains its owner until setup settles and blocks overlapping mutation',
-    'assertion failure before release still settles the held acquisition and permits the next owner',
-    'cancellation before child readiness waits for exit and preserves its reason',
-    'restart transfers cancellation to only the replacement process',
-    'suite cleanup deadline retains a late acquisition and blocks another owner',
-  ])
-    assert.ok(log.includes(witness), `Missing storage lifecycle test: ${witness}`);
-  assertNativeCleanupWitnesses(log);
-  return { ...result, files: [...storageLifecycleTestFiles] };
-}
-
-function assertNativeCleanupWitnesses(log) {
-  for (const witness of [
-    'native Linux cleanup after slow inspection preserves its original allowance',
-    'native Linux cleanup after cancellation preserves its original allowance',
-    'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
-  ])
-    assert.ok(log.includes(witness), `Missing native cleanup test: ${witness}`);
-}
-
-export function assertCompiledStorageTests(log) {
-  const result = assertCompleteTests(log, 'Compiled readiness and native cleanup tests');
-  for (const witness of [
-    'late storage readiness cannot pass and closes its client',
-    'a readiness cleanup error does not replace the original query failure',
-  ])
-    assert.ok(log.includes(witness), `Missing compiled readiness test: ${witness}`);
-  assertNativeCleanupWitnesses(log);
-  return result;
 }
 
 export function assertWriterProcessReport(report) {
@@ -267,7 +312,7 @@ export function assertWriterProcessReport(report) {
   return report;
 }
 
-export function assertProcessStages(result) {
+export function assertProcessStages(result, context) {
   assert.equal(result?.outcome, 'passed', result?.failure ?? 'Linux process job failed');
   assert.deepEqual(
     result.phases?.map((phase) => [phase.name, phase.status]),
@@ -276,6 +321,7 @@ export function assertProcessStages(result) {
       'checkout',
       'install',
       'build',
+      ...(context.coreFiles === undefined ? [] : [coreCheck.id]),
       'worker-scheduling',
       'storage-lifecycle',
       'fixture-admission',
@@ -285,11 +331,7 @@ export function assertProcessStages(result) {
     ].map((name) => [name, 'passed']),
   );
   assertProcessReport(result.pilot);
-  assert.ok(result.storageLifecycleTests?.passed > 0, 'Storage lifecycle tests are missing');
-  assert.equal(result.storageLifecycleTests.skipped, 0);
-  assert.deepEqual(result.storageLifecycleTests.files, storageLifecycleTestFiles);
-  assert.ok(result.compiledReadiness?.passed > 0, 'Compiled readiness contract is missing');
-  assert.equal(result.compiledReadiness.skipped, 0);
+  assertNodeChecks(result.nodeChecks, processNodeScopes(context));
   assertWriterProcessReport(result.writerSettlement);
 }
 
@@ -355,7 +397,16 @@ export async function cleanupTransitionFixtures({ docker, runId, images, deadlin
   return result;
 }
 
-export async function runProcessPhase({ docker, snapshot, source, output, image, signal, getCleanupDeadline }) {
+export async function runProcessPhase({
+  docker,
+  snapshot,
+  source,
+  output,
+  image,
+  signal,
+  getCleanupDeadline,
+  coreFiles,
+}) {
   const runId = crypto.randomUUID(),
     directory = path.join(output, 'process-artifacts'),
     input = path.join(output, 'process-input');
@@ -363,6 +414,7 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
   fs.chmodSync(directory, 0o777);
   fs.mkdirSync(input);
   const state = { runId, source, phases: [], outcome: 'failed', localDiagnosticOnly: true, resources: [] };
+  const testContext = { source, runId, coreFiles };
   const save = () => fs.writeFileSync(path.join(output, 'process-result.json'), JSON.stringify(state, null, 2) + '\n');
   const deadline = makeDeadline(transitionLimits.total, { signal });
   const expiry = deadline.signal();
@@ -474,6 +526,8 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
               `${transitionOwnerLabel}=${runId}`,
               '--env',
               `RIVET_LOCAL_TRANSITION_OWNER=${runId}`,
+              '--env',
+              `RIVET_LOCAL_CORE_TESTS=${coreFiles === undefined ? '0' : '1'}`,
               '--mount',
               `type=bind,source=${input},target=/fixture,readonly`,
             );
@@ -508,8 +562,7 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
             );
             assert.ok(state.result, state.resultError ?? 'Missing Linux process result');
             assert.deepEqual(state.result.source, source);
-            assertProcessStages(state.result);
-            assertWorkerTests(fs.readFileSync(path.join(directory, 'worker-tests.tap'), 'utf8'));
+            assertProcessStages(state.result, testContext);
           },
         },
       ],
@@ -552,7 +605,8 @@ export async function runProcessPhase({ docker, snapshot, source, output, image,
 export async function runProcessInside() {
   const source = { sha: process.env.SOURCE_SHA, tree: process.env.SOURCE_TREE },
     work = '/work';
-  const state = { source, phases: [], outcome: 'failed' };
+  const state = { source, phases: [], nodeChecks: [], outcome: 'failed' };
+  const coreRequired = process.env.RIVET_LOCAL_CORE_TESTS === '1';
   const save = () => fs.writeFileSync('/result/result.json', JSON.stringify(state, null, 2) + '\n');
   const env = {
     PATH: process.env.PATH,
@@ -567,10 +621,10 @@ export async function runProcessInside() {
   const deadline = makeDeadline(
     Math.floor(Math.min(Number(process.env.JOB_REMAINING_MS), Number(process.env.JOB_EXPIRES_AT) - Date.now())),
   );
-  const command = async (program, args, time, log) => {
+  const command = async (program, args, time, log, extraEnv = {}) => {
     const r = await runLocalCommand(program, args, {
       cwd: work,
-      env,
+      env: { ...env, ...extraEnv },
       log: log && path.join('/result', log),
       phaseDeadline: time,
       maxOutputBytes: 16 * 1024 * 1024,
@@ -579,7 +633,20 @@ export async function runProcessInside() {
     assert.equal(r.exitCode, 0, `${program} ${args.join(' ')} failed; see ${log ?? 'job.log'}`);
     return r.stdout;
   };
-  const yarn = (args, time, log) => command(process.execPath, ['.yarn/releases/yarn-4.17.1.cjs', ...args], time, log);
+  const yarn = (args, time, log, extraEnv) =>
+    command(process.execPath, ['.yarn/releases/yarn-4.17.1.cjs', ...args], time, log, extraEnv);
+  let testScopes = processNodeScopes({ source, runId: process.env.RIVET_LOCAL_TRANSITION_OWNER });
+  const runTests = (ids, time) => {
+    const selected = testScopes.filter((scope) => ids.includes(scope.check.id));
+    assert.equal(selected.length, ids.length, 'Missing Node check declaration');
+    return runNodeChecks(selected, {
+      root: work,
+      reportDirectory: '/result',
+      deadline: time,
+      results: state.nodeChecks,
+      execute: (args, options) => yarn(args, options.deadline, options.log, options.env),
+    });
+  };
   try {
     await executePhases(
       [
@@ -587,7 +654,7 @@ export async function runProcessInside() {
           name: 'environment',
           run: async () => {
             assert.equal(process.platform, 'linux');
-            assert.equal(process.version, 'v24.22.1');
+            assert.equal(process.version, coreCheck.runtime);
             assert.equal(process.getuid(), 1001);
             assertResources((await import('./rehearse-source-contracts.mjs')).resourceFacts());
           },
@@ -618,61 +685,32 @@ export async function runProcessInside() {
               await yarn(['workspace', '@valerypopoff/' + name, 'run', 'build'], time, `build-${name}.log`);
           },
         },
+        ...(coreRequired
+          ? [
+              {
+                name: coreCheck.id,
+                cap: transitionLimits.tests,
+                run: async (time) => {
+                  const files = await coreCheck.files((args) => command('git', args, time), source.sha);
+                  testScopes = processNodeScopes({
+                    source,
+                    runId: process.env.RIVET_LOCAL_TRANSITION_OWNER,
+                    coreFiles: files,
+                  });
+                  await runTests([coreCheck.id], time);
+                },
+              },
+            ]
+          : []),
         {
           name: 'worker-scheduling',
           cap: transitionLimits.tests,
-          run: async (time) => {
-            state.workerTests = assertWorkerTests(
-              await yarn(
-                [
-                  'workspace',
-                  '@valerypopoff/rivet-studio-server-api',
-                  'run',
-                  'test:files',
-                  '--test-reporter=tap',
-                  'src/tests/hosted-execution-pool.test.ts',
-                ],
-                time,
-                'worker-tests.tap',
-              ),
-            );
-          },
+          run: (time) => runTests([workerCheck.id], time),
         },
         {
           name: 'storage-lifecycle',
           cap: transitionLimits.tests,
-          run: async (time) => {
-            state.storageLifecycleTests = assertStorageLifecycleTests(
-              await yarn(
-                [
-                  'workspace',
-                  '@valerypopoff/rivet-studio-server-api',
-                  'run',
-                  'test:files',
-                  '--test-reporter=tap',
-                  ...storageLifecycleTestFiles,
-                ],
-                time,
-                'storage-lifecycle-tests.tap',
-              ),
-            );
-            state.compiledReadiness = assertCompiledStorageTests(
-              await yarn(
-                [
-                  'workspace',
-                  '@valerypopoff/rivet-studio-server-api',
-                  'exec',
-                  'node',
-                  '--test',
-                  '--test-reporter=tap',
-                  'dist/studio-server-api/src/tests/managed-storage-readiness.test.js',
-                  'dist/studio-server-api/src/tests/managed-history-cleanup-native.test.js',
-                ],
-                time,
-                'compiled-readiness.tap',
-              ),
-            );
-          },
+          run: (time) => runTests([storageSourceCheck.id, storageCompiledCheck.id], time),
         },
         {
           name: 'fixture-admission',

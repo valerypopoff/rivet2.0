@@ -1,7 +1,7 @@
-import { type InternalProcessContext } from '../model/ProcessContext.js';
-import { type EmbeddingGenerator } from './EmbeddingGenerator.js';
-import { type LLMProvider } from './LLMProvider.js';
-import { type VectorDatabase } from './VectorDatabase.js';
+import type { InternalProcessContext } from '../model/ProcessContext.js';
+import type { EmbeddingGenerator } from './EmbeddingGenerator.js';
+import type { LLMProvider } from './LLMProvider.js';
+import type { VectorDatabase } from './VectorDatabase.js';
 
 export type IntegrationFactories = {
   vectorDatabase: (context: InternalProcessContext) => VectorDatabase;

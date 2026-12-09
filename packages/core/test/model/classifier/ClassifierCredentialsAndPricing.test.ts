@@ -151,7 +151,7 @@ void test('OpenAI Decisions prices cache subsets and uses total input tokens for
   }
 });
 
-void test('All providers price aggregate multi-question usage once and preserve raw usage and diagnostics', async () => {
+void test('All providers preserve raw multi-question usage and price it only when sufficient', async () => {
   // Header-only fixture: include Jev's documented minimum dimensions.
   const imageBytes = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
@@ -220,9 +220,11 @@ void test('All providers price aggregate multi-question usage once and preserve 
         } as InternalProcessContext,
       );
       const expected =
-        providerId === 'openai'
-          ? (2_900 * inputRate + 100 * 0.01 + 200 * 0.125) / 1_000_000
-          : (3_200 * inputRate) / 1_000_000;
+        providerId === 'subq'
+          ? undefined // Snap 1.3 bills text and images differently; this receipt has no breakdown.
+          : providerId === 'openai'
+            ? (2_900 * inputRate + 100 * 0.01 + 200 * 0.125) / 1_000_000
+            : (3_200 * inputRate) / 1_000_000;
       assert.equal(calls, 1);
       assert.equal(Object.keys(sent.questions).length, 2);
       if (providerId === 'liquid') assert.deepEqual(sent.images, [image]);
@@ -231,9 +233,16 @@ void test('All providers price aggregate multi-question usage once and preserve 
         assert.deepEqual(sent.state, ['Caption', '\n', { type: 'image_url', image_url: { url: image } }]);
       if (providerId === 'subq')
         assert.deepEqual(sent.images, [{ mediaType: 'image/png', base64: image.split(',')[1] }]);
-      assert.equal(outputs.cost!.type, 'number');
-      assert.equal(outputs.cost!.value, expected);
-      assert.deepEqual(outputs.usage!.value, outputUsage ? { ...usage, totalCost: expected } : usage);
+      assert.deepEqual(
+        outputs.cost,
+        expected === undefined
+          ? { type: 'control-flow-excluded', value: undefined }
+          : { type: 'number', value: expected },
+      );
+      assert.deepEqual(
+        outputs.usage!.value,
+        outputUsage && expected !== undefined ? { ...usage, totalCost: expected } : usage,
+      );
       assert.deepEqual(outputs.responseBody!.value, responseBody);
       assert.equal(Object.hasOwn(usage, 'totalCost'), false);
     }

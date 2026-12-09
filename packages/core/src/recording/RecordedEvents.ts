@@ -1,19 +1,19 @@
 import type { Opaque, OverrideProperties } from 'type-fest';
 import type { SubgraphTargetDisplaySnapshot } from '../model/SubgraphProjectTarget.js';
-import {
-  type GraphExecutionMetadata,
-  type ProcessEvents,
-  type ProjectId,
-  type GraphInputs,
-  type DataValue,
-  type GraphId,
-  type GraphOutputs,
-  type NodeId,
-  type Inputs,
-  type ProcessId,
-  type Outputs,
-  type ScalarOrArrayDataValue,
-  type StringArrayDataValue,
+import type {
+  GraphExecutionMetadata,
+  ProcessEvents,
+  ProjectId,
+  GraphInputs,
+  DataValue,
+  GraphId,
+  GraphOutputs,
+  NodeId,
+  Inputs,
+  ProcessId,
+  Outputs,
+  ScalarOrArrayDataValue,
+  StringArrayDataValue,
 } from '../index.js';
 
 type WithOptionalExecution<T extends object> = T & { execution?: GraphExecutionMetadata };

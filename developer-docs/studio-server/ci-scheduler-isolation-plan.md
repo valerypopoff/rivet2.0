@@ -11,7 +11,408 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
-### Latest checkpoint: December 9 staging recovery
+### December 10 Core import and local-command repair plan
+
+Delivery authorization (December 10): the user approved committing all current
+changes, including SubQ Snap 1.3/pricing/editor work, and delivery through
+develop and main to production. First validate the final local commit using the
+required immutable-source profile and applicable browser checks. Advance only
+after the required server gates pass; desktop build failures are non-blocking.
+Staging disposition, guarded recovery if needed, actual staging qualification
+and protected production preflight remain required before same-images rollout.
+The older authorization/status statements below describe their checkpoints.
+
+**Current gate: blocked on develop Build
+[`48416848556`](https://github.com/valerypopoff/rivet2.0/actions/runs/48416848556),
+source `c97ebad8b5b46ab20f452cca3dd20d7ab486fdde`. The repair and its targeted
+local validation are complete; changes remain uncommitted.** This is the next work
+before resuming the existing develop → main → staging sequence. Earlier local
+validation receipts remain evidence only for their original source and scope.
+No CI rerun, recovery, qualification or deployment is authorized by this section.
+
+Implementation checkpoint: all 332 audited type-only declarations are now
+explicitly erased, and the existing import guard models the compiler's runtime
+edges. Four cold-import controls and the parser control failed before the fix;
+the original six State tests and all cold imports pass afterward. Full, focused
+and shard commands select Core's config, and affected local source ranges
+require complete Core-suite evidence after the existing fresh build. The first
+full Windows invocation exposed an additional shell-length limit; full/shard
+globs are now quoted for Node to expand. These are local results, not a CI pass.
+This is supported by the pinned
+[Node 22.21.1 test-runner contract](https://nodejs.org/download/release/v22.21.1/docs/api/test.html#running-tests-from-the-command-line),
+which explicitly recommends quoted command-line patterns for portability.
+
+The implementation review verified identical emitted value-code ASTs for all
+139 changed Core source files after removing type-only dependencies and
+formatting differences. Public exports and registry assembly remain intact.
+The focused batch passed 62 checks with two existing opt-in Docker skips;
+it includes root/workspace command execution, failure propagation, the unsafe
+root-command negative control, compiler-backed import edges, required Core
+evidence, and transport of that requirement into the existing child runner.
+Fresh dependency compilation, cold compiled imports, ESM/CommonJS execution
+checks, repository policy and a native Windows headless editor interaction
+check also passed. The full Core suite passed under the repository owner:
+**2,273 passed, zero failed/skipped, 205.369 seconds, Windows Node 22.22.3**.
+Its first sandbox run completed 2,273 checks with only two
+temporary-directory permission failures, and both affected CJS fixtures passed
+when rerun under the owner. Preserve that failed log; it is not a green result.
+The subsequent complete owner run is the passing result. Nine compiler/command
+controls also passed under Node 22, including the real shard invocation with
+a quoted glob. The native Windows headless editor check passed against a fresh
+web build, and its browser/preview processes were independently confirmed absent.
+Evidence is in `artifacts/core-import-repair/REPORT.md` and the adjacent logs.
+The final committed-source profile and hosted CI remain later delivery gates;
+this work does not create a commit, push, or deploy.
+
+#### Bounded local pre-push check refactor
+
+The Core check now has one definition in `rehearse-release-contracts.mjs`:
+selection, package command, expected files and acceptance. Keep the existing
+process runner and conditional selection; do not introduce a general job
+framework or change workflow hashes, environment pins or cleanup ownership.
+The parent reads expected test files from the selected Git tree, and the child
+independently reads the same tree. A native Node reporter records completed
+files and final totals. Both boundaries use the same validator, requiring the
+exact expected file set, a complete passing result and matching source, run,
+command, workspace, config and runtime. Test-name witnesses and duplicate
+console-summary parsing no longer establish Core coverage.
+
+Regressions exercise the real reporter, dual-report output and Git inventory.
+They reject incomplete, filtered, stale, malformed and unsuccessful results;
+renaming a test title remains valid. Existing process/aggregate tests cover the
+required-stage handoff, cleanup and preservation of the original failure. The
+Core import fixes, cold imports, compiler-backed boundary guard and full-suite
+command remain intact. Final committed-source validation is still a separate
+delivery gate; these changes do not authorize a push or CI run.
+
+The real-command check caught a positional-argument boundary: appending reporter
+options to the full `test` script placed them after its glob, so Core passed but
+did not produce the required report. The local check now uses the existing
+`test:files` alias, places reporter options first, then supplies the full glob.
+The ordinary full/sharded commands remain unchanged. The real-workspace
+regression covers this ordering on both Node 22 and 24.
+
+The broader regression batch also hit the unchanged Windows acknowledged-cleanup
+test's 12-second deadline while it overlapped other suites and the full Core run.
+That case passed alone in 10.294 seconds with the original deadline. Preserve the
+failed batch and isolated result; this does not establish its reliability under
+concurrent load. No cleanup deadline or production code was changed to turn the
+failure green.
+
+Local refactor verification passed: the corrected full Core command completed
+**2,273 tests across all 202 expected files in 127.858 seconds**, with no failures,
+skips, cancellations or TODOs, on Windows Node 24.22.3. Its native report passed
+the same validator used by the parent. The focused contract batch passed 67
+checks with two existing opt-in Docker skips; the final shared-command regression
+was also rechecked on Node 22 and 24. Repository policy, documentation links and
+scoped formatting passed. Evidence is in `artifacts/core-import-repair/REPORT.md`.
+These are uncommitted working-tree checks, not the required committed-source
+Linux profile or hosted CI. The concurrent Windows timeout above remains an
+observed limitation; an isolated pass does not erase it.
+
+The follow-up code review reproduced two narrower gaps: a dangling report link
+allowed the command to start before the report was rejected, and repeated
+separate isolation options were checked only at their first occurrence. Report
+admission now uses a non-following file check before execution, and the existing
+argument check examines every isolation option while allowing explicit process
+isolation. The child environment also consumes the Core definition's runtime pin
+instead of repeating it. No runner, timeout or application changes were needed.
+New controls cover both defects, an empty test file that contributes a passing
+aggregate count but no completed-file summary, and preservation of the original
+command failure even if a partial report exists. Both defect controls failed
+before the repair. The review batch passed 66 checks with two existing opt-in
+Docker skips; all seven report/command controls also passed on Node 22. The
+earlier 2,273-test report passes the stricter validator without re-execution.
+Repository policy, documentation links and scoped formatting passed. This
+evidence remains separate from the still-pending committed-source gate.
+
+A second boundary review exercised actual native process behavior: definitions
+imported from another module, exit zero from a test body or after hook, and an
+asynchronous error scheduled after a test completes. A process can exit zero
+with passing aggregate totals while omitting its completed-file summary. The
+existing file-inventory gate rejects that evidence; imported definitions remain
+valid and late errors remain failures. These are now permanent regressions.
+No additional application or runner change was needed for these cases. The
+review does not clear the prior Windows cleanup timing concern or replace the
+committed-source Linux profile.
+The boundary/runner batch passed 64 checks with two existing opt-in Docker
+skips, and all eleven native report/command cases passed on both Node 22 and 24.
+
+#### Confirmed cause and adjacent findings
+
+Core 1/2 passed 1,053 checks, but `ClassifierStateUndefined.test.ts` failed while
+loading, before its six assertions ran. Its direct `ClassifierQuestionNode`
+import reaches `classifier/questionHelpers.ts` → `nodes/ObjectNode.ts` →
+`EditorDefinition.ts` → `index.ts` / `exports.ts` → `Nodes.ts`. The registry
+reads `objectNode` before its module has completed initialization.
+
+`import { type X } from './module.js'` still emits `import {} from './module.js'`
+under the inherited `verbatimModuleSyntax: true`. `export { type X }` likewise
+emits a runtime re-export. Declaration-level `import type` / `export type`
+erase the dependency. This was verified with the installed TypeScript compiler,
+not inferred from the source spelling.
+
+The local 277-classifier pass used `yarn exec tsx` from the repository root,
+which has no `tsconfig.json`. CI uses the Core workspace and loads its config.
+The same failing file passes from the root and fails from Core on both local
+Node 22.22.3 and 24.22.3; explicitly passing Core's tsconfig from the root also
+reproduces the failure. CI's Node 22.21.1 differs from the local source/profile
+Node 24, but that difference is not the demonstrated cause. A clean checkout
+and successful compilation do not establish equivalent test execution.
+
+The bounded adjacent audit found:
+
+| Boundary               | Evidence on `c97ebad8b`                                                                                                                                                                                                                                                                                                                              | Required response                                                                                                                                     |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Core type dependencies | 331 imports containing only inline type specifiers across 139 source files; 154 point to `index`, `GraphProcessor`, `EditorDefinition` or `RivetUIContext`. `CoalesceNode.ts` also has one inline type-only re-export. These are emitted dependencies, not 332 separately proven crashes.                                                            | Normalize genuinely type-only dependencies; review any intended runtime side effect explicitly.                                                       |
+| Cold module loading    | Fresh processes importing built `ObjectNode` or `ClassifierQuestionNode` fail on `objectNode`; `ArrayNode` and `BooleanNode` fail on `graphOutputNode`. Public Core loading succeeds. `EditorDefinition`, `RivetUIContext`, `ExecutionRecorder` and `GptTokenizerTokenizer` also load successfully, which does not prove their dependency isolation. | Cover direct module entry points as well as the normal public entry point; a warm registry can hide the defect.                                       |
+| Static import guard    | `findImportEdges` labels inline-only imports and re-exports as `typeOnly`; `findRuntimeDependencyPath` then omits them. Compiler-backed fixtures show both false negatives.                                                                                                                                                                          | Repair the existing parser's emitted-runtime semantics and its existing boundary checks.                                                              |
+| Local coverage         | Core's `test` / `test:shard` are workspace scripts, but there is no focused Core script. The clean source/process profile builds Core and tests selected server contracts; it does not run the general Core suite.                                                                                                                                   | Make focused commands consistent, and require the Core suite for affected source ranges. Do not label the existing profile as complete Core coverage. |
+| Documentation          | The recording-combined-preparation and recording-encoder-worker plans mix Core and API test paths in one root `tsx` command; recording-search-performance also recommends a root Core invocation.                                                                                                                                                    | Split commands by owning workspace and use each workspace's configuration.                                                                            |
+
+#### Ordered implementation and regression gates
+
+1. **Add failing controls before repairing imports.** Keep the original State
+   test and its assertions. Add a bounded cold-import regression using fresh
+   child processes for the four demonstrated failing entry points, plus the
+   normal Core entry point. Exercise source with Core's explicit tsconfig and
+   fresh compiled ESM after the normal build. Never pre-import `index.ts` or
+   reuse a populated module cache to make a direct import pass. Require named
+   exports and a successful process exit; timeout or an unrelated setup failure
+   is not a valid reproduction. Add compiler-backed parser fixtures showing
+   the actual emitted dependencies for declaration-level types, inline types,
+   empty imports, side-effect imports, mixed imports and re-exports. The new
+   runtime/parser controls must fail on the current source for the known causes.
+
+2. **Remove unintended runtime dependencies without redesigning the registry.**
+   Review and convert the audited all-type imports/re-export in `packages/core/src`
+   to declaration-level types, starting with `EditorDefinition`, `RivetUIContext`,
+   `ProcessContext`, node definitions, tokenizer and recording contracts. Keep
+   mixed value/type imports and genuine runtime imports. If a dependency is
+   intentionally used for initialization, spell it as a separate side-effect
+   import and test that contract; do not silently remove intentional behavior.
+   Keep public exports, registration order and CodeRunner namespace installation
+   intact. Trace any remaining failure after this mechanical repair to its actual
+   value dependency and replace a barrel import with its defining module only
+   where demonstrated. Do not introduce lazy global initialization, duplicate
+   registries or move the whole node implementation into new helpers.
+
+3. **Make the existing import guard agree with the compiler.** In
+   `scripts/checks/import-boundaries.mjs`, only declaration-level type imports,
+   type exports and type-import expressions may be excluded from runtime paths
+   under this repository's verbatim configuration. Preserve empty, inline-only,
+   mixed and side-effect edges. Extend `import-boundaries.test.mjs` with both a
+   direct edge and an indirect path to a forbidden barrel/storage owner. Retain
+   positive controls for correctly erased types. Use `check-file-tree.mjs` to
+   reject new all-type inline declarations in Core, with file/line diagnostics;
+   reuse its parser and policy registration. Recheck the current CodeRunner and
+   retired-storage guards after correcting traversal. Do not add blanket
+   allowances to suppress newly visible runtime dependencies or build a second
+   dependency checker.
+
+4. **Unify local Core execution with its existing workspace contract.** Make
+   Core's `test`, `test:shard` and a small `test:files` package alias explicitly
+   use `packages/core/tsconfig.json` from the Core workspace. Keep native Node
+   test isolation, current sharding and the four-worker bound. Focused local
+   commands should call `yarn workspace @valerypopoff/rivet2-core run test:files`
+   with explicit paths, rather than root `yarn exec tsx`. Add a real command
+   regression that launches the same fixture from root and Core with the same
+   effective settings, and verifies that a child failure reaches the caller.
+   Cover full, focused and sharded entry points; do not test only command strings.
+   Update the three affected recording documents, `BUILD-AND-CI.md` and
+   `clean-local-source-checks.md`; separate mixed Core/API commands.
+
+   Extend the existing base-to-SHA pre-push selection and process result to
+   require one Core-suite result when `packages/core/**`, shared compiler/Yarn
+   inputs or the Core test command contract changes. Reuse the already built
+   dependencies and existing process stage; add no second checkout, container
+   campaign or coordinator. Tests must reject omitted/failed Core results for
+   those ranges and preserve unrelated selections, rename handling and cleanup.
+   The same final source must run the complete Core suite, not only whichever
+   file first failed. Record the command, workspace, runtime, config and selected
+   scope in existing logs/results. Preserve existing outer deadlines; measure
+   the added time before making performance claims. Keep the intentional Node
+   24 source/profile and Node 22 Core-CI pins distinct in evidence; do not change
+   either pin to hide this import problem.
+
+5. **Validate once in increasing scope, then resume delivery.** First pass the
+   original six State assertions, cold-import controls, compiler-backed guard
+   tests and command/config regressions. Then pass all classifier regressions,
+   the full Core suite, the fresh Core ESM/CommonJS build/export checks and the
+   existing CodeRunner/registry contracts. Repeat the cold compiled checks after
+   that fresh build; stale output is not evidence. Run repository policy,
+   documentation/link checks and an existing headless editor load/run check
+   because Core initialization is shared with the UI. Finish the applicable
+   final-source local profile with its Core result, preserving cleanup and
+   original error reporting. New failures require diagnosis at their first
+   boundary, not removal of the new test, a larger timeout or another identical
+   CI run. After local gates pass and delivery is authorized, require both
+   develop workflows before main, then both required main workflows before
+   the existing staging admission/recovery sequence. This repair does not
+   qualify a release or establish that staging is reusable.
+
+**Completion evidence:** the original failure and adjacent cold imports pass;
+the compiler and boundary parser agree; root/workspace commands select the same
+Core semantics; the final changed range cannot omit its Core suite; final-source
+local and hosted results are recorded separately. Implementation and the
+targeted checks above are complete. The immutable-source profile, including
+actual execution of the new Core stage in its Linux container, and hosted
+gates still need to run before delivery; unit coverage of stage selection,
+transport and result admission is not that full-profile result. No Kubernetes test,
+cloud operation, dependency upgrade or general CI rewrite is required by the
+demonstrated defect.
+
+### Worker and storage check refactor
+
+**Status: implemented and focused/Linux checks passed; final committed-source
+profile pending.** This section supersedes the
+earlier chat proposal to migrate both Node tests and standalone domain reports
+together. The Core repair and its evidence above remain unchanged. This plan
+does not authorize a commit, push, CI run, recovery or deployment.
+
+The demonstrated design gap was mechanical test admission:
+`assertStorageLifecycleTests()` stamped the expected file list onto a parsed
+console result; the parent compared that copy with the same expected list.
+Neither step observed which files completed. Worker and compiled-storage checks
+also depended on test-title strings. The shared native reporter now supplies
+observed completion paths for these checks; their behavioral assertions remain.
+
+Keep the standalone fixture-startup and retained-data JSON readers/validators
+unchanged in this refactor. They read versioned domain evidence, not test-title
+witnesses, and the caller already requires successful command exit. Startup
+reports after cleanup; retained-data currently reports its facts before final
+cleanup, whose failure still fails the command. Moving those outputs to files
+does not fix the demonstrated admission gap. Such a transport change is separate
+work only if needed by an observed failure. Preserve useful facts on failure.
+
+#### Bounded design and invariants
+
+- Extract one dependency-free Node-test execution/validation helper from the
+  existing Core implementation, for example `scripts/ci/local-test-checks.mjs`.
+  Keep the four check declarations in the existing owning runner. Reuse
+  `local-test-report.mjs`, `runLocalCommand`, safe artifact reads and the current
+  phase orchestration. Do not add a job framework, plugin registry, new schema
+  service, compatibility reader or another process launcher.
+- Cover optional Core, the existing worker file, the existing 13-file source
+  storage suite and the existing two-file compiled storage suite. Preserve their
+  assertions and source/compiled distinction. Store their native results once
+  in the existing process result, with unique check IDs. Both child and parent
+  validate them against the caller's required declarations and selected source.
+  Never derive the expected file set or required checks from the report itself.
+- Require check identity, source SHA/tree, run identity, platform/runtime,
+  workspace/configuration, the exact completed file paths and successful native
+  totals. Preserve rejection of omissions, duplicate files/checks, early exits,
+  filters, skips, TODOs, cancellation, malformed reports and reused report paths.
+  Compare full repository-relative paths, not basenames. Old receipts remain
+  historical evidence; do not synthesize fields to admit them under a new shape.
+- Keep source admission, workflow recipe hashes, pinned environments, existing
+  container ownership, cleanup, no-replay checks and original-failure priority.
+  The Node result proves test execution, not recording settlement or staging
+  reuse. Keep the current pilot, writer-settlement, real-store and browser
+  validators and their independent cleanup requirements.
+- Preserve the current clock boundaries. Source and compiled storage run under
+  **one existing `storage-lifecycle` deadline**, currently 300 seconds shared by
+  both commands. Separate results/timings must not give each a fresh allowance.
+  Keep Core/worker caps and outer/cleanup deadlines unchanged. Add no concurrency;
+  retain the current Core and API worker counts.
+- Preserve the real package commands and their reporter behavior: Core's alias
+  already supplies TAP, while API source and compiled invocations currently add
+  TAP explicitly. The helper must produce exactly one TAP and one native JSON
+  reporter with matching destinations, before positional file arguments. Do not
+  assume every package alias embeds a reporter.
+- Preserve compiler semantics rather than normalizing them for a reporter.
+  Core keeps its explicit configuration, API source checks keep workspace-local
+  automatic lookup, and compiled checks keep their plain Node invocation.
+  As documented by
+  [tsx](https://tsx.hirok.io/dev-api/node-cli#custom-tsconfigjson-path), an absent
+  `TSX_TSCONFIG_PATH` means normal lookup, not absence of a configuration. Treat
+  the reporter's configuration field as the explicit override only, interpreted
+  alongside the declared runner, observed command and workspace. Keep API global
+  aliases unchanged. Prove equivalent real workspace and cross-workspace import
+  behavior before/after extraction, and use fresh per-command environment
+  overlays so Core's override cannot leak into API or compiled checks.
+
+#### Ordered implementation and gates
+
+1. **Add controls for the actual gap.** A partial execution or early exit with
+   passing console totals must fail admission for worker/storage checks. Add
+   negative cases for omitted/wrong files, same basenames in different folders,
+   duplicate or swapped check identities, wrong source/run/platform, malformed
+   reports and a failed command that left valid-looking evidence. Retain the
+   existing Core reporter/command controls. Test the real producer and validator,
+   not just a fabricated successful JSON object.
+2. **Extract and preserve Core first.** Move only the shared mechanics; retain
+   Core selection, its Git-tree inventory, quoted glob and explicit compiler
+   configuration. Update every new helper dependency in `toolFiles` and the
+   image recipe hash. Include the new helper in relevant change-selection rules
+   so its edits cannot omit required Core coverage. A cold, isolated tool-context
+   import must fail if the helper is missing; warm checkout files cannot satisfy
+   this gate. Do not change GitHub workflow fingerprints to make it pass.
+3. **Migrate worker, then both storage checks.** Invoke their existing command
+   prefixes with the common reporter and validate actual completed files. Prove
+   the API configuration selection and source-to-compiled environment reset.
+   Exercise the real Linux source and compiled commands; their Linux-only
+   cleanup cases must run rather than being waived as platform skips. Test that
+   time consumed by source storage leaves only the remaining shared allowance
+   for compiled storage, and cancellation cannot launch the next command.
+4. **Remove redundant admission code.** Delete `assertCompleteTests`,
+   `assertWorkerTests`, `assertStorageLifecycleTests`, `assertNativeCleanupWitnesses`
+   and `assertCompiledStorageTests`, the fabricated file list, and the parent's
+   second worker-TAP parse. Update the localized producer, parent and regression
+   consumers together. Do not add parallel legacy/new readers. Removing title
+   witnesses does not remove their behavioral assertions or replace them with
+   another printed-label registry.
+5. **Validate and measure once.** Run focused helper/command and failure-path
+   controls, supported Node-version controls, cold tool-context validation,
+   repository policy and documentation checks. The unresolved Windows cleanup
+   timing issue is a separate prerequisite to a clean full profile; do not treat
+   this extraction or its isolated pass as its repair. After that prerequisite
+   and focused gates pass, use the existing committed-source launcher for one
+   complete local profile. Record setup/build/check/cleanup time using existing
+   phase measurements plus per-check durations. A replayed report or native host
+   pass is not that Linux profile. Stop at a new failure and diagnose its first
+   boundary before another attempt.
+
+Completion means fewer independent definitions and parsers, observed file
+coverage, unchanged domain/cleanup safeguards, and a successful complete local
+profile for the final commit. It does not mean a faster total has been proved;
+the integrated measurement must establish that. Develop/main/staging gates stay
+in the existing order after separate delivery authorization.
+
+Implementation record: `local-test-checks.mjs` replaces the five parsers listed
+above. The existing runner declares the checks and stores their native records
+once; child execution and parent admission require the same source, run, check
+identity, platform/runtime, command, workspace/configuration and observed file
+set. Source and compiled storage share the original deadline object. Invalid
+batches, expired or cancelled work, reused report paths and command failures
+cannot supply a passed record. The isolated tool-context dependency and Core
+selection include the new helper. No domain-evidence reader or cleanup mechanism
+was replaced. Prior successful receipts retain their original scope.
+
+The current instruction permits implementation and local checks, but no commit,
+push or hosted CI. A working-tree Linux run is diagnostic validation, not the
+final committed-source profile in step 5. That profile, the separate unresolved
+Windows cleanup observation, and hosted delivery remain explicit later gates.
+
+Local evidence (`artifacts/worker-storage-refactor/REPORT.md`): 71 focused checks
+passed with two existing opt-in Docker skips; the Node 22 native reporter and
+command controls passed all 20 cases. Repository policy, formatting and diff
+whitespace checks passed. The actual Linux commands passed Core (2,275 tests /
+202 files), worker (16 / one file), source storage (131 / 13 files) and compiled
+storage (18 / two files), with no failures or skips. Source and compiled storage
+used the same deadline and took 58.415 seconds together. Builds plus these Linux
+checks took 6m03s; this is not a full-profile performance measurement.
+
+The result records were independently revalidated against the final helper and
+runner fingerprints and current file inventory. All three local diagnostic
+containers are confirmed absent. Two earlier attempts stopped before tests due
+to the ad hoc read-only cache mount (parent ownership, then a cache symlink);
+their evidence is preserved. The final attempt used the canonical cache path
+with its private parent prepared before dropping to UID 1001. No application or
+CI timeout was changed to obtain the pass. No commit, push, CI run, recovery or
+deployment accompanied this work.
+
+### Earlier checkpoint: December 9 staging recovery and December 10 delivery
 
 December 10 server delivery: integrate the user's local server/editor commits
 through `bb0f596b5` with delivered CI repairs at `fed89c495`, preserving both

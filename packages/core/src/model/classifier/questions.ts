@@ -5,7 +5,7 @@ import {
   classifierArrayValues,
 } from './json.js';
 import type { ClassifierQuestionDefinition, ClassifierEntry, PreparedClassifierQuestion } from './types.js';
-import type { ClassifierValueBudget } from './limits.js';
+import { CLASSIFIER_LIMITS, type ClassifierValueBudget } from './limits.js';
 import { inspectStateMessages, systemOneState } from './state.js';
 
 export function createQuestionMap(
@@ -75,8 +75,10 @@ export function prepareClassifierQuestion(value: unknown, budget: ClassifierValu
     if (typeof criteria !== 'object' || criteria === null || Array.isArray(criteria))
       throw new Error(`Choice question '${question.questionId}' requires object criteria.`);
     const keys = Object.keys(criteria);
-    if (keys.length < 2 || keys.length > 255)
-      throw new Error(`Choice question '${question.questionId}' requires 2 to 255 options.`);
+    if (keys.length < 2 || keys.length > CLASSIFIER_LIMITS.choiceOptions)
+      throw new Error(
+        `Choice question '${question.questionId}' requires 2 to ${CLASSIFIER_LIMITS.choiceOptions} options.`,
+      );
     for (const key of keys)
       assertClassifierEntryKind(
         (criteria as Record<string, unknown>)[key],

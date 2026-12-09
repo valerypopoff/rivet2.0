@@ -473,6 +473,7 @@ test('Distinct question images stay isolated across questions and independent re
       });
       assert.equal(calls, 1);
       const body = result.requestBody as any;
+      assert.equal(result.hasImageInput, true, 'Question-only images count as image input for pricing');
       const expected = questions.length === 2 ? [dataUrl, otherUrl] : [otherUrl];
       if (id === 'openai') {
         assert.equal(body.input, '');

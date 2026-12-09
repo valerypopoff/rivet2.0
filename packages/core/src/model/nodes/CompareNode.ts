@@ -1,14 +1,8 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type EditorDefinition } from '../../index.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { EditorDefinition } from '../../index.js';
 import { isEqual } from 'lodash-es';
 import { match } from 'ts-pattern';
 import { dedent } from 'ts-dedent';
@@ -162,8 +156,14 @@ export class CompareNodeImpl extends NodeImpl<CompareNode> {
           .with('!=', () => !isEqual(value1, value2))
           .with('<', () => compareValues(value1 as string | number | boolean, value2 as string | number | boolean)['<'])
           .with('>', () => compareValues(value1 as string | number | boolean, value2 as string | number | boolean)['>'])
-          .with('<=', () => compareValues(value1 as string | number | boolean, value2 as string | number | boolean)['<='])
-          .with('>=', () => compareValues(value1 as string | number | boolean, value2 as string | number | boolean)['>='])
+          .with(
+            '<=',
+            () => compareValues(value1 as string | number | boolean, value2 as string | number | boolean)['<='],
+          )
+          .with(
+            '>=',
+            () => compareValues(value1 as string | number | boolean, value2 as string | number | boolean)['>='],
+          )
           .with('and', () => !!(value1 && value2))
           .with('or', () => !!(value1 || value2))
           .with('xor', () => !!(value1 ? !value2 : value2))

@@ -1,13 +1,13 @@
 import { AssemblyAI } from 'assemblyai';
 import type { LemurBaseParams } from 'assemblyai';
-import {
-  type AnyDataValue,
-  type ArrayDataValue,
-  type Inputs,
-  type InternalProcessContext,
-  type PortId,
-  type StringArrayDataValue,
-  type StringDataValue,
+import type {
+  AnyDataValue,
+  ArrayDataValue,
+  Inputs,
+  InternalProcessContext,
+  PortId,
+  StringArrayDataValue,
+  StringDataValue,
 } from '../../index.js';
 import { coerceType, coerceTypeOptional } from '../../utils/coerceType.js';
 

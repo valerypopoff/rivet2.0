@@ -40,7 +40,7 @@ import type {
   ClassifierBoxQuestionDefinition,
 } from '../classifier/types.js';
 import { prepareClassifierQuestion } from '../classifier/questions.js';
-import { ClassifierValueBudget } from '../classifier/limits.js';
+import { CLASSIFIER_LIMITS, ClassifierValueBudget } from '../classifier/limits.js';
 
 export type ClassifierQuestionNodeData = ClassifierQuestionBaseData & {
   questionType: ClassifierQuestionType;
@@ -418,7 +418,8 @@ export class ClassifierQuestionNodeImpl extends NodeImpl<ClassifierQuestionNode>
             ? data.options ?? defaultOptions()
             : data.choiceCriteria ?? data.options ?? defaultOptions()
           ).length;
-      if (count < 2 || count > 255) throw new Error('Choice questions require 2 to 255 options.');
+      if (count < 2 || count > CLASSIFIER_LIMITS.choiceOptions)
+        throw new Error(`Choice questions require 2 to ${CLASSIFIER_LIMITS.choiceOptions} options.`);
     }
     const questionId = requireQuestionId(data.questionId);
     const instructionInput = data.useInstructionsInput
@@ -569,7 +570,8 @@ function createChoiceQuestion(
   } else {
     const criteriaType = getCriteriaType(data);
     const options = criteriaType === 'text' ? data.options ?? defaultOptions() : getChoiceCriteria(data);
-    if (options.length < 2 || options.length > 255) throw new Error('Choice questions require 2 to 255 options.');
+    if (options.length < 2 || options.length > CLASSIFIER_LIMITS.choiceOptions)
+      throw new Error(`Choice questions require 2 to ${CLASSIFIER_LIMITS.choiceOptions} options.`);
     criteria = Object.create(null) as Record<string, ClassifierEntry>;
     for (const option of options) {
       preparation.capture(option.key);
@@ -596,7 +598,8 @@ function createChoiceQuestion(
     }
   }
   const keys = Object.keys(criteria);
-  if (keys.length < 2 || keys.length > 255) throw new Error('Choice questions require 2 to 255 unique options.');
+  if (keys.length < 2 || keys.length > CLASSIFIER_LIMITS.choiceOptions)
+    throw new Error(`Choice questions require 2 to ${CLASSIFIER_LIMITS.choiceOptions} unique options.`);
   for (const [key, entry] of Object.entries(criteria)) assertClassifierEntry(entry, `Criteria.${key}`);
   return { questionId, type: 'choice', instructions, criteria };
 }

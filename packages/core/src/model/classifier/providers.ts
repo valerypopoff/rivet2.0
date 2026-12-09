@@ -28,7 +28,7 @@ import { createOpenAIDecisionRequest, validateOpenAIDecisionResponse } from './o
 import { assertPerplexityDecisionLimits, perplexityDecisionState, PERPLEXITY_DECISION_MODELS } from './perplexity.js';
 import { prepareClassifierQuestion, createQuestionMap } from './questions.js';
 import { assertJevImageLimits, JEV_IMAGE_MODELS, JEV_BOX_MODELS, createJevDecisionRequest } from './jev.js';
-import { assertSubQDecisionLimits, SUBQ_DECISION_MODELS, subqDecisionState } from './subq.js';
+import { assertSubQDecisionLimits, SUBQ_DECISION_MODELS, subqDecisionState, subqDecisionLimits } from './subq.js';
 import { classifierArrayValues } from './json.js';
 import { assertBasetenDecisionLimits, BASETEN_DECISION_MODELS, basetenDecisionState } from './baseten.js';
 import {
@@ -112,6 +112,8 @@ export type ClassifierProvider = {
 };
 
 export type ClassifierTokenPricing = TokenPricing & {
+  /** Input includes images, but aggregate usage alone cannot price a different image rate. */
+  imageInputPerMillionTokens?: number;
   /** The full request uses these rates above the documented context threshold. */
   longContext?: TokenPricing & { aboveInputTokens: number };
 };
@@ -119,6 +121,8 @@ export type ClassifierTokenPricing = TokenPricing & {
 export type ClassifierModelPricing = {
   /** Exact verified model IDs/aliases belonging to the same priced model. */
   models: readonly string[];
+  /** Documented redirects may serve a newer model with different rates. Defaults to models. */
+  requestedModels?: readonly string[];
   pricing: ClassifierTokenPricing;
 };
 
@@ -126,6 +130,8 @@ export type ClassifierProviderEvaluationResult = {
   requestBody: Record<string, unknown>;
   response: ClassifierEvaluationResponse;
   responseBody: Record<string, unknown>;
+  /** Prepared evidence metadata for pricing without materializing request diagnostics. */
+  hasImageInput?: boolean;
 };
 
 export type ClassifierProviderEvaluateArgs = {
@@ -170,6 +176,7 @@ export type PreparedClassifierEvaluation = {
 };
 
 type ClassifierProviderSpec = Omit<ClassifierProvider, 'evaluate' | 'evaluateInput'> & {
+  requestLimits?(model: string): { maxRequestBytes: number; maxChoiceOptions: number };
   endpoint: string;
   buildRequest(args: PreparedClassifierEvaluation): Record<string, unknown>;
   requestHeaders?(args: PreparedClassifierEvaluation): Record<string, string>;
@@ -357,25 +364,33 @@ export const perplexityClassifierProvider: ClassifierProvider = createClassifier
   validateResponse: validateClassifierEvaluationResponse,
 });
 
-/** Current model catalog rate, not the older launch article's $0.05/MTok.
- * https://docs.subq.ai/using-the-api/models/ (verified 2026-11-15).
+/** Standard rates from the December 7 release notes, not temporary free promotions.
+ * https://docs.subq.ai/using-the-api/release-notes/ (verified 2026-12-10).
  */
 export const subqClassifierProvider: ClassifierProvider = createClassifierProvider({
   id: 'subq',
   label: 'SubQ',
   defaultModel: SUBQ_DECISION_MODELS[0].value,
   modelOptions: SUBQ_DECISION_MODELS,
+  modelHelp:
+    'Snap 1.3: $0.04/M text input, $0.08/M image input, free output. Aggregate usage cannot price image calls; their system Cost is unknown. Saved legacy model IDs are preserved.',
   credentialNames: SUBQ_DEFAULT_CREDENTIAL_NAMES,
   browserExecutionSupported: false,
   endpoint: SUBQ_DECISIONS_ENDPOINT,
   supportsImages: (model) => SUBQ_DECISION_MODELS.some(({ value }) => value === model),
   modelPricing: [
     {
-      models: SUBQ_DECISION_MODELS.map(({ value }) => value),
+      models: ['subq-snap-1.3'],
+      requestedModels: SUBQ_DECISION_MODELS.map(({ value }) => value),
+      pricing: { inputPerMillionTokens: 0.04, imageInputPerMillionTokens: 0.08, outputPerMillionTokens: 0 },
+    },
+    {
+      models: ['subq-snap-1.2', 'subq-snap-1.1'],
       pricing: { inputPerMillionTokens: 0.04, outputPerMillionTokens: 0 },
     },
   ],
-  maxRequestBytes: 13 * 1024 * 1024,
+  maxRequestBytes: 32 * 1024 * 1024,
+  requestLimits: subqDecisionLimits,
   checkRequest: assertSubQDecisionLimits,
   buildRequest: ({ model, state, questions }) => ({
     model,
@@ -488,7 +503,16 @@ function createOperation(args: ClassifierProviderEvaluateArgs, label: string): C
 
 /** A plain specification and one runner for both graph and direct provider inputs. */
 function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvider {
-  const { endpoint, buildRequest, requestHeaders, validateResponse, checkState, checkRequest, ...provider } = spec;
+  const {
+    endpoint,
+    buildRequest,
+    requestHeaders,
+    validateResponse,
+    checkState,
+    checkRequest,
+    requestLimits,
+    ...provider
+  } = spec;
   const evaluate = async (input: ClassifierProviderEvaluateArgs): Promise<ClassifierProviderEvaluationResult> => {
     // Reject removed evidence fields before object spread can read a getter or
     // discard non-enumerable/inherited content.
@@ -501,7 +525,9 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     const operation = createOperation(args, provider.label);
     operation.check();
     if (typeof args.model !== 'string') throw new Error('Decision AI model must be a nonblank string.');
-    const budget = new ClassifierValueBudget(operation.check, provider.maxRequestBytes);
+    const limits = requestLimits?.(args.model);
+    const maxRequestBytes = limits?.maxRequestBytes ?? provider.maxRequestBytes;
+    const budget = new ClassifierValueBudget(operation.check, maxRequestBytes);
     budget.inspect(args.model);
     if (args.model.trim() === '') throw new Error('Decision AI model must be a nonblank string.');
     if (typeof args.apiKey !== 'string' || args.apiKey.trim() === '' || /[\r\n]/.test(args.apiKey))
@@ -515,6 +541,12 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     const ids = new Set<string>();
     for (const value of classifierArrayValues(args.questions, 'Questions')) {
       const question = prepareClassifierQuestion(value, budget);
+      const maxChoiceOptions = limits?.maxChoiceOptions ?? 255;
+      if (question.type === 'choice' && Object.keys(question.criteria).length > maxChoiceOptions)
+        throw new ClassifierProviderError(
+          `${provider.label} model '${args.model}' supports at most ${maxChoiceOptions} choice options.`,
+          'capability',
+        );
       if (ids.has(question.questionId))
         throw new Error(`Question ID '${question.questionId}' is duplicated in this evaluation.`);
       ids.add(question.questionId);
@@ -565,10 +597,11 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     operation.check();
     const result = await callClassifierHttp(
       args,
-      { ...provider, endpoint, requestHeaders, validateResponse },
+      { ...provider, maxRequestBytes, endpoint, requestHeaders, validateResponse },
       { model: args.model, state, questions },
       buildRequest,
       operation,
+      imageCount > 0,
     );
     operation.check();
     return result;
@@ -615,7 +648,7 @@ export function calculateClassifierUsageCost(
   provider: Pick<ClassifierProvider, 'pricing' | 'modelPricing'> &
     Partial<Pick<ClassifierProvider, 'defaultModel' | 'cacheTokenUsageSupported'>>,
   usage: ClassifierEvaluationResponse['usage'],
-  models?: { requestedModel: string; responseModel: string },
+  models?: { requestedModel: string; responseModel: string; hasImageInput?: boolean },
   tokenPricing?: TokenPricing,
 ): number | undefined {
   let inputTokenDetails: { cacheReadTokens: number; cacheWriteTokens: number } | undefined;
@@ -637,7 +670,8 @@ export function calculateClassifierUsageCost(
   if (!models) return undefined;
   const entries = normalizeModelPricing(provider);
   const entry = entries.find(
-    ({ models: names }) => names.includes(models.requestedModel) && names.includes(models.responseModel),
+    ({ models: names, requestedModels = names }) =>
+      requestedModels.includes(models.requestedModel) && names.includes(models.responseModel),
   );
   const base = entry?.pricing;
   const tier = base?.longContext;
@@ -649,6 +683,15 @@ export function calculateClassifierUsageCost(
     return undefined;
   }
   const pricing = tier && usage.input_tokens > tier.aboveInputTokens ? tier : base;
+  if (base.imageInputPerMillionTokens !== undefined) {
+    if (!Number.isFinite(base.imageInputPerMillionTokens) || base.imageInputPerMillionTokens < 0) return undefined;
+    if (
+      base.imageInputPerMillionTokens !== pricing.inputPerMillionTokens &&
+      models.hasImageInput !== false &&
+      usage.input_tokens !== 0
+    )
+      return undefined;
+  }
   return calculateTokenUsageCost(pricing, reportedUsage);
 }
 
@@ -669,6 +712,7 @@ async function callClassifierHttp(
   prepared: PreparedClassifierEvaluation,
   buildRequest: ClassifierProviderSpec['buildRequest'],
   operation: ClassifierOperation,
+  hasImageInput: boolean,
 ): Promise<ClassifierProviderEvaluationResult> {
   const { apiKey, fetchImplementation, retryOnNon200, retryOnNon200CooldownMs, retryOnNon200RepeatTimes } = args;
   const { endpoint, label: providerLabel, validateResponse, maxRequestBytes } = spec;
@@ -931,7 +975,7 @@ async function callClassifierHttp(
         'failure',
         response.status,
         'response-validation',
-        classifierAttemptUsage(body, spec, args.model, args.tokenPricing),
+        classifierAttemptUsage(body, spec, args.model, args.tokenPricing, hasImageInput),
         error instanceof Error ? error.message : `${providerLabel} returned an invalid Decision AI response.`,
       );
       throw new ClassifierProviderError(
@@ -941,7 +985,12 @@ async function callClassifierHttp(
         { cause: error },
       );
     }
-    report('success', response.status, undefined, classifierAttemptUsage(body, spec, args.model, args.tokenPricing));
+    report(
+      'success',
+      response.status,
+      undefined,
+      classifierAttemptUsage(body, spec, args.model, args.tokenPricing, hasImageInput),
+    );
     return {
       // Preserve the direct-provider result contract, but graph runs with the
       // diagnostic disabled never allocate this second representation.
@@ -955,6 +1004,7 @@ async function callClassifierHttp(
       // Expose native JSON, not the adapter's Rivet answer projection. The
       // validators accept only object-shaped provider envelopes.
       responseBody: body as Record<string, unknown>,
+      hasImageInput,
     };
   }
 }
@@ -965,6 +1015,7 @@ function classifierAttemptUsage(
   provider: Pick<ClassifierProvider, 'defaultModel' | 'pricing' | 'modelPricing' | 'cacheTokenUsageSupported'>,
   requestedModel: string,
   tokenPricing?: TokenPricing,
+  hasImageInput?: boolean,
 ): ClassifierAttemptUsage | undefined {
   if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.hasOwn(body, 'usage')) return;
   const { usage, model } = body as { usage?: ClassifierEvaluationResponse['usage']; model?: string };
@@ -980,7 +1031,12 @@ function classifierAttemptUsage(
     return;
   const estimatedCostUsd =
     typeof model === 'string' && Object.hasOwn(body, 'model')
-      ? calculateClassifierUsageCost(provider, usage, { requestedModel, responseModel: model }, tokenPricing)
+      ? calculateClassifierUsageCost(
+          provider,
+          usage,
+          { requestedModel, responseModel: model, hasImageInput },
+          tokenPricing,
+        )
       : undefined;
   return {
     inputTokens: usage.input_tokens,

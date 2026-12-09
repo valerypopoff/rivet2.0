@@ -1,8 +1,8 @@
 import { nanoid } from 'nanoid/non-secure';
 import { dedent } from 'ts-dedent';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type NodeUIData } from '../NodeImpl.js';
-import { type ChartNode, type NodeId } from '../NodeBase.js';
+import type { NodeUIData } from '../NodeImpl.js';
+import type { ChartNode, NodeId } from '../NodeBase.js';
 import { MatchCaseNodeBase, type MatchCaseRoutingData } from './MatchCaseNodeBase.js';
 
 export type MatchNodeData = MatchCaseRoutingData;

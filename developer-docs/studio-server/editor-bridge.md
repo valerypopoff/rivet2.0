@@ -294,7 +294,7 @@ aligned with its labels. Only the exact legacy default in the classifier family
 is aliased; padded/custom names and raw recording metadata remain unchanged.
 SubQ Snap uses the same registry-driven provider/settings/environment controls,
 with `subqApiKey` / `SUBQ_API_KEY` on the executor and default model
-`subq-snap-1.2`. Its shared picker retains Snap 1.1 with a deprecated label without
+`subq-snap-1.3`. Its shared picker retains Snap 1.2 and Snap 1.1 with deprecated labels without
 rewriting saved models. Core owns the separate typed-base64 image mapping and limits;
 hosted wrappers must not duplicate it. See [SubQ integration](../CLASSIFIER-NODES.md#subq-snap-decisions)
 for pricing, retention and local verification boundaries.

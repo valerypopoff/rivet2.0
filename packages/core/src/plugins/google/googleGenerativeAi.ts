@@ -1,4 +1,4 @@
-import { type Content, type FunctionCall, type Tool } from '@google/genai';
+import type { Content, FunctionCall, Tool } from '@google/genai';
 
 export type GoogleModelDeprecated = {
   maxTokens: number;

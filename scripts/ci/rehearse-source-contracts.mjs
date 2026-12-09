@@ -572,6 +572,7 @@ const toolFiles = [
   'scripts/ci/rehearse-source-contracts.mjs',
   'scripts/ci/rehearse-browser-contracts.mjs',
   'scripts/ci/rehearse-release-contracts.mjs',
+  'scripts/ci/local-test-checks.mjs',
   'scripts/ci/local-command.mjs',
   'scripts/ci/local-fixture-diagnostics.mjs',
   'scripts/ci/local-source/Dockerfile',
@@ -838,6 +839,7 @@ export async function runLocal({
           image: state.wrapper.image,
           signal,
           getCleanupDeadline,
+          coreFiles: state.prePush.coreFiles,
         });
         assert.equal(state.process.outcome, 'passed', state.process.failure ?? state.process.cleanup?.error);
       });

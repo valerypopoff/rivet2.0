@@ -16,8 +16,26 @@ assumptions:
     verification: On 2026-11-15 check-subq-simulation.mts passed nine HTTP requests covering both modes, images, three question types, Cost, 402, 403, identical rate-limit retry and timeout. Postman CLI 1.75.0 produced no ready event before it was stopped; the same mock was run directly on an ephemeral loopback port with Node24 instead. Owner mock discovery was not repeated because the existing repo-owned mock was reused.
     source: packages/core/scripts/check-subq-simulation.mts; postman/mocks/subq-snap/default.js; artifacts/bundle-actions-refactor-20261115/snap12-http-test.log
     updated_at: '2026-11-15'
+  - id: snap-13-contract
+    status: supported
+    claim: Snap 1.3 uses subq-snap-1.3 on the existing Decisions endpoint with 256 questions, 2500 Choice options, 16 images, 23 MiB decoded image total and 32 MiB request limits. Standard rates are USD0.04 per million text input tokens, USD0.08 per million image input tokens and free output.
+    reason: Official release notes and API reference document the new limits and legacy-ID redirects to 1.3; the user requested these standard rates rather than the temporary free promotion on the models page.
+    verification: Read the release notes, model catalog and Decisions API on 2026-12-10. Aggregate input_tokens does not document a text/image breakdown, so image Cost is unknown rather than estimated. No live provider request was made.
+    source: https://docs.subq.ai/using-the-api/release-notes/; https://docs.subq.ai/endpoints/decisions-api/; https://docs.subq.ai/using-the-api/models/
+    updated_at: '2026-12-10'
+  - id: snap-13-local-client
+    status: supported
+    claim: Inline and Profile nodes send Snap 1.3, preserve typed images and three question types, calculate text-only Cost and leave mixed-image Cost unknown without losing Usage or failure handling.
+    reason: The actual node/provider code exercised the existing repo-owned mock over loopback HTTP through Postman Simulation. The mock did not call SubQ.
+    verification: On 2026-12-10 check-subq-simulation.mts passed eleven requests covering text and images in both modes, 402, 403, identical rate-limit retry and timeout. Sanitized Postman receipts confirm the expected response statuses. Existing mock reused; no new remote mock, publication or provider credentials.
+    source: packages/core/scripts/check-subq-simulation.mts; postman/mocks/subq-snap/default.js; artifacts/subq13-http.log; artifacts/subq13-simulation.ndjson
+    updated_at: '2026-12-10'
 fingerprints:
   - id: snap-12-local-2026-11-15
     date: '2026-11-15'
     commit: null
     cli: Postman 1.75.0; direct mock verification with Node24
+  - id: snap-13-local-2026-12-10
+    date: '2026-12-10'
+    commit: null
+    cli: Postman 1.75.0

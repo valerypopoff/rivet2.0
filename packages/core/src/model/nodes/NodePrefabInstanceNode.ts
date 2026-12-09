@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid/non-secure';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type NodeId, type NodeInputDefinition, type NodeOutputDefinition } from '../NodeBase.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { NodeId, NodeInputDefinition, NodeOutputDefinition } from '../NodeBase.js';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import {

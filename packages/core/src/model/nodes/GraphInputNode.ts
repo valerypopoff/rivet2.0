@@ -1,17 +1,11 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, PortId, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { type DataType, type DataValue, getDefaultValue, isArrayDataType } from '../DataValue.js';
-import { type Inputs } from '../GraphProcessor.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
-import { type DynamicEditorEditor, type EditorDefinition, type NodeBodySpec } from '../../index.js';
+import type { Inputs } from '../GraphProcessor.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
+import type { DynamicEditorEditor, EditorDefinition, NodeBodySpec } from '../../index.js';
 import { dedent } from 'ts-dedent';
 import { coerceTypeOptional, inferType } from '../../utils/coerceType.js';
 

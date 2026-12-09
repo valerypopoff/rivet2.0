@@ -1,5 +1,74 @@
 # Clean local source checks
 
+December 10 coverage repair: the local process profile now runs the complete
+Core suite after its fresh build when the source range changes Core, shared
+compiler/Yarn inputs or the Core command contract. The existing required-stage
+manifest and final result reject omitted, failed or skipped Core evidence.
+The existing process runner owns the check declarations and Core selection.
+`local-test-checks.mjs` provides one execution and result validator for optional
+Core, worker scheduling, source storage and compiled storage. Both execution and
+parent admission use these same declarations and validator.
+The expected files come from the selected Git tree; a small native Node reporter
+records completed files and the final test totals. Validation requires that exact
+file set, all tests passed, and matching check ID, source, run, command, workspace,
+config, platform and runtime. Test titles and console messages do not establish coverage. Filtered,
+partial, stale or malformed reports cannot supply a pass. The TAP log remains
+available for diagnosis. An existing report path, including a dangling link,
+blocks execution before a command starts. Repeated isolation options are all
+checked; an earlier valid option cannot mask a later conflicting option. The
+child environment uses the same Core runtime pin as result validation. Failure
+and cleanup handling remain with the existing runner.
+The native regressions also exercise exit zero from test bodies and after hooks,
+late asynchronous failures, and test definitions imported from helper modules.
+Passing totals and exit zero cannot replace the expected completed-file set.
+The existing process result stores these records once in `nodeChecks`. Admission
+requires exactly the declared checks; duplicate, swapped or missing records fail.
+Each record includes its elapsed time. Source and compiled storage still share
+one 300-second phase deadline, and cancellation or expiry prevents the next
+command from starting. Completed records remain available if a later check fails;
+a failing command cannot be accepted because it left a successful-looking file.
+
+The worker and storage migration removes their console-summary and test-title
+parsers. It preserves the 13 source files, two compiled files, actual package
+commands, API automatic configuration and plain Node compiled invocation. Core's
+explicit compiler override is reset for the API checks. The fixture-startup,
+retained-data, pilot and writer-settlement domain validators remain unchanged,
+as do source admission, cleanup and no-replay safeguards. The new helper is part
+of the isolated tool context and recipe hash; its changes require Core coverage.
+This follows Node's separate
+[per-file and cumulative summary contract](https://nodejs.org/download/release/v24.22.1/docs/api/test.html#event-testsummary).
+The workflow hashes, runtime pins, deadlines and conditional Core
+selection are unchanged.
+The local Core stage uses the existing `test:files` alias with the full glob
+after its reporter options. Appending options after the `test` script's existing
+glob can silently omit the report even when tests pass; the real-workspace
+command regression protects that boundary.
+The source/profile remains on Node 24; hosted Core CI remains on Node 22.
+A root-level `yarn exec tsx` pass is not equivalent to Core's workspace test
+command. Use `yarn workspace @valerypopoff/rivet2-core run test:files` for a
+focused check, or `yarn test:core` for the full suite. All Core scripts explicitly
+select its config. Full/shard globs are quoted so Windows does not expand a
+command beyond its shell limit. See the governing
+[Core import and local-command repair plan](ci-scheduler-isolation-plan.md#december-10-core-import-and-local-command-repair-plan)
+for the implementation and local validation. The full Core suite passed 2,273
+tests under Windows Node 22.22.3, with no failures or skips. After the definition
+refactor, the actual local command and native validator also passed all 2,273
+tests across 202 files on Windows Node 24.22.3 in 127.858 seconds. The new Linux stage
+has selection/transport/result regressions but has not yet run in a committed-
+source profile. That complete profile and hosted CI remain required before
+delivery. Existing
+successful receipts retain their original scope; they do not certify the
+later `c97ebad8b` application merge or these uncommitted repairs.
+
+The subsequent worker/storage extraction passed the actual Linux commands on
+the working tree: 2,275 Core tests across 202 files, 16 worker tests, 131 source
+storage tests and 18 compiled storage tests, all without skips. The two storage
+commands consumed 58.415 seconds of their shared allowance; package builds plus
+all four checks took 6m03s. This diagnostic run used the pinned Node 24.22.1 tool
+environment and verified final source fingerprints and container removal. It
+does not replace the complete committed-source profile or establish its total
+duration. See the [implementation and remaining gates](ci-scheduler-isolation-plan.md#worker-and-storage-check-refactor).
+
 ## One checkout for validation and audits
 
 Use plain Node 24 to validate a committed revision without depending on the

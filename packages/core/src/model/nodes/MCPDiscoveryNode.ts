@@ -2,15 +2,9 @@ import { nanoid } from 'nanoid';
 import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { NodeImpl } from '../NodeImpl.js';
 import type { EditorDefinition } from '../EditorDefinition.js';
-import {
-  type GptFunction,
-  type Inputs,
-  type InternalProcessContext,
-  type NodeUIData,
-  type Outputs,
-} from '../../index.js';
+import type { GptFunction, Inputs, InternalProcessContext, NodeUIData, Outputs } from '../../index.js';
 
-import { type MCP } from '../../integrations/mcp/MCPProvider.js';
+import type { MCP } from '../../integrations/mcp/MCPProvider.js';
 
 import { dedent } from '../../utils/index.js';
 import { nodeDefinition } from '../NodeDefinition.js';

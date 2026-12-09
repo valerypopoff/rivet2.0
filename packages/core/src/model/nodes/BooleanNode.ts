@@ -1,14 +1,8 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type EditorDefinition } from '../../index.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { EditorDefinition } from '../../index.js';
 import { dedent } from 'ts-dedent';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { coerceTypeOptional } from '../../utils/coerceType.js';

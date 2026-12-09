@@ -1,18 +1,7 @@
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
-} from '../NodeBase.js';
-import {
-  type ControlFlowExcludedDataValue,
-  type ScalarDataValue,
-  type ArrayDataValue,
-  type DataValue,
-} from '../DataValue.js';
+import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
+import type { ControlFlowExcludedDataValue, ScalarDataValue, ArrayDataValue, DataValue } from '../DataValue.js';
 import { nanoid } from 'nanoid/non-secure';
 import type { Inputs, Outputs } from '../GraphProcessor.js';
 import { dedent } from 'ts-dedent';

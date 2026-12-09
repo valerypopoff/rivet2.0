@@ -111,6 +111,14 @@ const importBoundaryReports = findImportBoundaryReports(repoFiles);
 const packageDeepImports = importBoundaryReports.filter(isPackageDeepImport);
 const longRelativeImports = importBoundaryReports.filter(isLongRelativeImport);
 const formatEdge = (edge) => `${edge.file}:${edge.line}: ${edge.specifier}`;
+const retainedTypeImports = importBoundaryReports.filter(
+  (edge) => edge.file.startsWith('packages/core/src/') && edge.inlineTypeOnly,
+);
+if (retainedTypeImports.length) {
+  console.error('Core type-only dependencies must use declaration-level import type / export type:');
+  for (const edge of retainedTypeImports) console.error(`  - ${formatEdge(edge)}`);
+  process.exitCode = 1;
+}
 const debt = reviewImportDebt(importBoundaryReports, importDebt.edges);
 const codeRunnerBarrelPath = findRuntimeDependencyPath(
   importBoundaryReports,

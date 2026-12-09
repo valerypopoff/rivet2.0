@@ -1,11 +1,4 @@
-import {
-  type ChartNode,
-  type DataRef,
-  type DataType,
-  type DataValue,
-  type DatasetId,
-  type ScalarDataType,
-} from '../index.js';
+import type { ChartNode, DataRef, DataType, DataValue, DatasetId, ScalarDataType } from '../index.js';
 import type { LegacyOrderedPortIdPattern } from '../utils/orderedStringPortIds.js';
 
 type ExcludeNeverValues<T> = Pick<

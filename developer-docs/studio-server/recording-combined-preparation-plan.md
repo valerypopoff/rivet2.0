@@ -429,7 +429,8 @@ Start with the pinned local toolchain and existing commands:
 yarn build:hosted-web-deps
 yarn workspace @valerypopoff/rivet2-node build
 yarn workspace @valerypopoff/rivet-studio-server-api build
-yarn exec tsx --test --test-concurrency=1 packages/core/test/recording/ExecutionRecorder.test.ts packages/core/test/utils/fnv1a.test.ts packages/studio-server-api/src/tests/recording-memory.test.ts packages/studio-server-api/src/tests/recordings-store.test.ts
+yarn workspace @valerypopoff/rivet2-core run test:files --test-concurrency=1 test/recording/ExecutionRecorder.test.ts test/utils/fnv1a.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api run test:files --test-concurrency=1 src/tests/recording-memory.test.ts src/tests/recordings-store.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api test:recording-durability-managed
 node --test scripts/benchmark-recording-memory.test.mjs
 node scripts/checks/check-test-style.mjs

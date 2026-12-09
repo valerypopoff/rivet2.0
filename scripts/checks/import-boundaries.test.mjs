@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import ts from 'typescript';
 import {
   findImportEdges,
   findRuntimeDependencyPath,
@@ -7,6 +8,36 @@ import {
   isPackageDeepImport,
   reviewImportDebt,
 } from './import-boundaries.mjs';
+
+test('runtime dependency edges agree with verbatim TypeScript emission', () => {
+  const cases = [
+    ['import type { X } from "./leaf.js";', false],
+    ['export type { X } from "./leaf.js";', false],
+    ['type X = import("./leaf.js").X;', false],
+    ['import { type X } from "./leaf.js";', true],
+    ['export { type X } from "./leaf.js";', true],
+    ['import {} from "./leaf.js";', true],
+    ['import "./leaf.js";', true],
+    ['import { type X, value } from "./leaf.js"; void value;', true],
+    ['export { type X, value } from "./leaf.js";', true],
+  ];
+  for (const [source, hasRuntimeEdge] of cases) {
+    const emitted = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true },
+    }).outputText;
+    assert.equal(emitted.includes('./leaf.js'), hasRuntimeEdge, source);
+    const edges = findImportEdges('entry.ts', source);
+    assert.equal(edges[0].typeOnly, !hasRuntimeEdge, source);
+    assert.equal(Boolean(edges[0].inlineTypeOnly), /^(?:import|export) \{ type X \}/.test(source), source);
+    assert.equal(Boolean(findRuntimeDependencyPath(edges, 'entry.ts', new Set(['leaf.ts']))), hasRuntimeEdge, source);
+    const intermediate = findImportEdges('leaf.ts', 'export * from "./forbidden.js";');
+    assert.equal(
+      Boolean(findRuntimeDependencyPath([...edges, ...intermediate], 'entry.ts', new Set(['forbidden.ts']))),
+      hasRuntimeEdge,
+      `Indirect path: ${source}`,
+    );
+  }
+});
 
 test('dependency ratchet recognizes actual multiline and dynamic imports, not comments or code strings', () => {
   const code = `// import x from '../../../ignored';

@@ -1,6 +1,6 @@
 import { max, range } from 'lodash-es';
 import { type DataValue, isArrayDataValue, arrayizeDataValue } from './DataValue.js';
-import { type ChartNode, type NodeConnection, type NodeInputDefinition, type PortId } from './NodeBase.js';
+import type { ChartNode, NodeConnection, NodeInputDefinition, PortId } from './NodeBase.js';
 import type { ProcessId } from './ProcessContext.js';
 import type { Inputs, Outputs } from './GraphProcessor.js';
 import { getGraphAbortReasonFromError, isAbortLikeError } from './GraphAbortReasons.js';

@@ -1,14 +1,9 @@
-import { type DataValue } from '../DataValue.js';
-import { type EditorDefinition } from '../EditorDefinition.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
+import type { DataValue } from '../DataValue.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
 import { NodeImpl } from '../NodeImpl.js';
-import {
-  type ChartNode,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
-} from '../NodeBase.js';
+import type { ChartNode, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { coerceType } from '../../utils/coerceType.js';
 import { resolveStoredOrderedPortIds } from '../../utils/orderedStringPortIds.js';
 

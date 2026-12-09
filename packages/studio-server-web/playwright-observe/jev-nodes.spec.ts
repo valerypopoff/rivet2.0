@@ -137,6 +137,16 @@ async function selectDecisionModel(editor: FrameLocator, label: string) {
   await expect(field.getByText(label, { exact: true })).toBeVisible();
 }
 
+async function expectSubQPricing(editor: FrameLocator) {
+  const toggle = editor.locator('button.collapsible-panel-toggle').filter({ hasText: /^Token pricing$/ });
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  const prices = editor.getByLabel('Default token prices');
+  await expect(prices).toContainText('Text input: $0.04');
+  await expect(prices).toContainText('Image input: $0.08');
+  await expect(prices).toContainText('Output: $0');
+  await expect(prices).toContainText('Image Cost stays unknown without a text/image token breakdown.');
+}
+
 function classifierSection(editor: FrameLocator, heading: 'Instructions' | 'Criteria') {
   return editor.getByRole('heading', { name: heading, exact: true }).locator('..');
 }
@@ -795,8 +805,8 @@ for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of 
   },
   {
     label: 'SubQ',
-    defaultModel: 'subq-snap-1.2',
-    modelLabel: 'Snap 1.2',
+    defaultModel: 'subq-snap-1.3',
+    modelLabel: 'Snap 1.3',
     keyName: 'subqApiKey',
     environmentVariable: 'SUBQ_API_KEY',
   },
@@ -830,6 +840,7 @@ for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of 
     await expect(editor.locator(`input[value="${environmentVariable}"]`)).toBeVisible();
     await selectDecisionModel(editor, modelLabel);
     await expect(evaluate).toContainText(`Model: ${defaultModel}`);
+    if (label === 'SubQ') await expectSubQPricing(editor);
     await editor.getByRole('button', { name: 'Export Decision AI settings to profile node', exact: true }).click();
     const profile = editor.locator('.node').filter({ has: editor.locator('.port-label', { hasText: /^Profile$/ }) });
     await expect(profile).toHaveCount(1);
@@ -846,6 +857,7 @@ for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of 
       await selectDecisionModel(editor, 'Joey-1 (2b)');
       await expect(profile).toContainText('Model: decision-models/baseten-joey-2b-latest');
     }
+    if (label === 'SubQ') await expectSubQPricing(editor);
     await page.keyboard.press('Escape');
     await editor.getByRole('button', { name: 'Menu', exact: true }).click();
     await editor.getByRole('menuitem', { name: 'Rivet settings', exact: true }).click();
@@ -864,26 +876,34 @@ for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of 
     await settings.getByRole('button', { name: 'Close modal', exact: true }).click();
   });
 
-test('saved SubQ Snap 1.1 stays deprecated and can switch to Snap 1.2 in run and Profile editors', async ({ page }) => {
-  const editor = await openFixture(
+for (const version of ['1.1', '1.2']) {
+  test(`saved SubQ Snap ${version} stays deprecated and can switch to Snap 1.3 in run and Profile editors`, async ({
     page,
-    fixture
-      .replace('\'[evaluate]:jevEvaluate "Jev Evaluate"\'', '\'[evaluate]:classifierEvaluate "Decision AI run"\'')
-      .replace('model: jev-latest', 'provider: subq\n            model: subq-snap-1.1'),
-  );
-  const evaluate = editor.locator('.node[data-nodeid="evaluate"]');
-  await expect(evaluate).toContainText('Model: subq-snap-1.1');
-  await evaluate.locator('button.edit-button').dispatchEvent('click');
-  await expect(editor.getByText('Snap 1.1 (deprecated)', { exact: true })).toBeVisible();
-  await expect(editor.locator('.projects-container .project.active')).not.toHaveClass(/\bhas-unsaved-changes\b/);
-  await editor.getByRole('button', { name: 'Export Decision AI settings to profile node', exact: true }).click();
-  const profile = editor.locator('.node').filter({ has: editor.locator('.port-label', { hasText: /^Profile$/ }) });
-  await expect(profile).toContainText('Model: subq-snap-1.1');
-  await profile.locator('button.edit-button').dispatchEvent('click');
-  await expect(editor.getByText('Snap 1.1 (deprecated)', { exact: true })).toBeVisible();
-  await selectDecisionModel(editor, 'Snap 1.2');
-  await expect(profile).toContainText('Model: subq-snap-1.2');
-});
+  }) => {
+    const editor = await openFixture(
+      page,
+      fixture
+        .replace('\'[evaluate]:jevEvaluate "Jev Evaluate"\'', '\'[evaluate]:classifierEvaluate "Decision AI run"\'')
+        .replace('model: jev-latest', `provider: subq\n            model: subq-snap-${version}`),
+    );
+    const evaluate = editor.locator('.node[data-nodeid="evaluate"]');
+    await expect(evaluate).toContainText(`Model: subq-snap-${version}`);
+    await evaluate.locator('button.edit-button').dispatchEvent('click');
+    await expect(editor.getByText(`Snap ${version} (deprecated)`, { exact: true })).toBeVisible();
+    await expect(editor.locator('.projects-container .project.active')).not.toHaveClass(/\bhas-unsaved-changes\b/);
+    await editor.getByRole('button', { name: 'Export Decision AI settings to profile node', exact: true }).click();
+    const profile = editor.locator('.node').filter({ has: editor.locator('.port-label', { hasText: /^Profile$/ }) });
+    await expect(profile).toContainText(`Model: subq-snap-${version}`);
+    await profile.locator('button.edit-button').dispatchEvent('click');
+    await expect(editor.getByText(`Snap ${version} (deprecated)`, { exact: true })).toBeVisible();
+    await selectDecisionModel(editor, 'Snap 1.3');
+    await expect(profile).toContainText('Model: subq-snap-1.3');
+    await evaluate.locator('button.edit-button').dispatchEvent('click');
+    await editor.getByRole('button', { name: 'Inline', exact: true }).click();
+    await selectDecisionModel(editor, 'Snap 1.3');
+    await expect(evaluate).toContainText('Model: subq-snap-1.3');
+  });
+}
 
 for (const savedModel of ['missing', 'blank']) {
   test(`Decision AI selects an implicit default with ${savedModel} Model in run and Profile menus`, async ({
@@ -910,7 +930,7 @@ for (const savedModel of ['missing', 'blank']) {
         ['OpenAI', 'gpt-6-luna'],
         ['OpenRouter', 'Microsoft Decision-1 (9b)'],
         ['Perplexity', 'pplx-decider-v1.1 (27b)'],
-        ['SubQ', 'Snap 1.2'],
+        ['SubQ', 'Snap 1.3'],
         ['Baseten', 'Elephant-1 (9b)'],
       ] as const) {
         const provider = editor.getByRole('combobox', { name: 'Provider', exact: true });
@@ -1039,7 +1059,7 @@ test('Decision AI model selectors preserve custom names and input ports across a
     ['OpenAI', 'gpt-6-luna', ['gpt-6-luna']],
     ['OpenRouter', 'microsoft/microsoft-decision-1', ['Microsoft Decision-1 (9b)']],
     ['Perplexity', 'pplx-decider-v1.1-27b', ['pplx-decider-v1.1 (27b)', 'pplx-decider-v1 (27b)']],
-    ['SubQ', 'subq-snap-1.2', ['Snap 1.2', 'Snap 1.1 (deprecated)']],
+    ['SubQ', 'subq-snap-1.3', ['Snap 1.3', 'Snap 1.2 (deprecated)', 'Snap 1.1 (deprecated)']],
     ['Baseten', 'decision-models/baseten-elephant-9b-latest', ['Elephant-1 (9b)', 'Mammoth-1 (27b)', 'Joey-1 (2b)']],
   ] as const) {
     const provider = editor.getByRole('combobox', { name: 'Provider', exact: true });

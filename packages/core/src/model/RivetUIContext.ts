@@ -1,12 +1,4 @@
-import {
-  type ChartNode,
-  type DatasetProvider,
-  type NativeApi,
-  type NodeGraph,
-  type Project,
-  type ProjectId,
-  type Settings,
-} from '../index.js';
+import type { ChartNode, DatasetProvider, NativeApi, NodeGraph, Project, ProjectId, Settings } from '../index.js';
 
 /** Context accessible to UI functions such as getEditors() and getBody(). */
 export type RivetUIContext = {

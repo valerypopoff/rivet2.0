@@ -475,6 +475,7 @@ export class ClassifierEvaluateNodeImpl extends NodeImpl<ClassifierEvaluateNode>
       {
         requestedModel: modelValue,
         responseModel: result.response.model,
+        hasImageInput: result.hasImageInput,
       },
       tokenPricing,
     );

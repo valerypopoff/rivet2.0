@@ -1599,6 +1599,16 @@ work behind it is parallelized.
    builds. Node uses the analogous `RIVET_NODE_TEST_DEPENDENCIES=prebuilt` mode.
    Core uses native Node test-runner partitions `1/2` and `2/2`, with four file
    workers per runner; local `yarn test:core` still runs the complete suite.
+   Core's full, focused and shard scripts explicitly select its `tsconfig.json`
+   and emit TAP. Full/shard patterns are quoted for Node to expand, keeping
+   Windows invocations below the shell's command-line limit. For a focused check, use
+   `yarn workspace @valerypopoff/rivet2-core run test:files test/path.test.ts`.
+   A root `yarn exec tsx` command can omit the package compiler settings and is
+   not equivalent Core evidence. Core builds also check representative direct
+   module imports in fresh processes, before a public import can warm the
+   registry. The import guard rejects inline-only type imports/re-exports in
+   Core: use declaration-level `import type` / `export type` so types cannot
+   create runtime initialization cycles.
    Every suite always runs, and changed-path selection is
    deliberately not used for the general correctness gate.
 3. `frontend-build` restores verified dependencies and compiles the desktop App

@@ -1,4 +1,4 @@
-import { type RivetPlugin } from '../../index.js';
+import type { RivetPlugin } from '../../index.js';
 import { chatGoogleNode } from './nodes/ChatGoogleNode.js';
 
 export const googlePlugin: RivetPlugin = {

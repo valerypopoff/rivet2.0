@@ -12,11 +12,11 @@ import {
   assertFixtureStartupReport,
   assertProcessReport,
   assertProcessStages,
+  coreCheck,
+  processNodeScopes,
+  storageSourceCheck,
+  storageCompiledCheck,
   assertWriterProcessReport,
-  assertWorkerTests,
-  assertStorageLifecycleTests,
-  assertCompiledStorageTests,
-  storageLifecycleTestFiles,
   assertPrePushResult,
   cleanupTransitionFixtures,
   transitionOwnerLabel,
@@ -64,7 +64,7 @@ const writerSettlement = {
   eventCompletionVerified: true,
   cancellationCoordinatorJoined: true,
 };
-const processResult = () => ({
+const processResult = (context = nodeContext) => ({
   outcome: 'passed',
   phases: [
     'environment',
@@ -78,15 +78,64 @@ const processResult = () => ({
     'storage-writer-process',
     'integrity',
   ].map((name) => ({ name, status: 'passed' })),
-  workerTests: { passed: 2, skipped: 0 },
-  storageLifecycleTests: { passed: 4, skipped: 0, files: [...storageLifecycleTestFiles] },
-  compiledReadiness: { passed: 11, skipped: 0 },
+  nodeChecks: nodeReports(context),
   pilot,
   writerSettlement,
 });
+const coreFiles = ['packages/core/test/one.test.ts', 'packages/core/test/two.test.ts'];
+const nodeContext = { source: { sha, tree: base }, runId: owner };
+const coreScope = { ...nodeContext, coreFiles };
+const nodeReports = (context) =>
+  processNodeScopes(context).map(({ check, files, source, runId, runtime, platform }) => ({
+    id: check.id,
+    source,
+    runId,
+    cwd: check.cwd,
+    config: check.config,
+    runtime,
+    platform,
+    command: [...check.command],
+    durationMs: 1,
+    execArgv: ['--test'],
+    files: files.map((file) => ({ file, success: true })),
+    summary: {
+      success: true,
+      counts: { tests: files.length, passed: files.length, failed: 0, skipped: 0, cancelled: 0, todo: 0 },
+    },
+  }));
+
+test('Core changes require full Core validation and cannot use an unrelated process pass', () => {
+  for (const file of [
+    'packages/core/src/model/Nodes.ts',
+    'packages/core/test/new.test.ts',
+    'tsconfig.base.json',
+    'yarn.lock',
+    '.github/workflows/build.yml',
+    'scripts/checks/core-test-command.test.mjs',
+    'scripts/ci/local-test-report.mjs',
+    'scripts/ci/local-test-checks.mjs',
+    'scripts/ci/local-test-checks.test.mjs',
+    'scripts/ci/local-core-check.test.mjs',
+  ]) {
+    const selection = assertPrePushSelection({ base, sha, changed: [file], browserShard: '5/7' });
+    assert.ok(selection.required.includes('core-tests'), file);
+  }
+  assert.throws(() => assertProcessStages(processResult(), coreScope), /Core|core-tests/);
+});
+
+test('Core admission consumes the same scoped result as execution', () => {
+  const result = processResult(coreScope);
+  result.phases.splice(4, 0, { name: 'core-tests', status: 'passed' });
+  assert.doesNotThrow(() => assertProcessStages(result, coreScope));
+  for (const field of ['config', 'files', 'runtime', 'summary', 'platform']) {
+    const bad = structuredClone(result);
+    delete bad.nodeChecks[0][field];
+    assert.throws(() => assertProcessStages(bad, coreScope));
+  }
+});
 
 test('process stage admission requires both lifecycle and writer tests without missing or reordered execution', () => {
-  assert.doesNotThrow(() => assertProcessStages(processResult()));
+  assert.doesNotThrow(() => assertProcessStages(processResult(), nodeContext));
   for (const stage of ['storage-lifecycle', 'storage-writer-process'])
     for (const change of ['missing', 'failed', 'reordered']) {
       const result = processResult();
@@ -94,92 +143,19 @@ test('process stage admission requires both lifecycle and writer tests without m
       if (change === 'missing') result.phases.splice(index, 1);
       if (change === 'failed') result.phases[index].status = 'failed';
       if (change === 'reordered') result.phases.reverse();
-      assert.throws(() => assertProcessStages(result));
+      assert.throws(() => assertProcessStages(result, nodeContext));
     }
-  for (const value of [
-    undefined,
-    { passed: 0, skipped: 0 },
-    { passed: 4, skipped: 1 },
-    { passed: 4, skipped: 0, files: [] },
-  ]) {
-    assert.throws(() => assertProcessStages({ ...processResult(), storageLifecycleTests: value }));
+  for (const id of [storageSourceCheck.id, storageCompiledCheck.id]) {
+    const missing = processResult();
+    missing.nodeChecks = missing.nodeChecks.filter((report) => report.id !== id);
+    assert.throws(() => assertProcessStages(missing, nodeContext));
+    const partial = processResult();
+    partial.nodeChecks.find((report) => report.id === id).files.pop();
+    assert.throws(() => assertProcessStages(partial, nodeContext));
+    const skipped = processResult();
+    skipped.nodeChecks.find((report) => report.id === id).summary.counts.skipped = 1;
+    assert.throws(() => assertProcessStages(skipped, nodeContext));
   }
-  for (const compiledReadiness of [undefined, { passed: 0, skipped: 0 }, { passed: 1, skipped: 1 }])
-    assert.throws(() => assertProcessStages({ ...processResult(), compiledReadiness }));
-});
-
-test('local lifecycle coverage requires the failing shutdown boundary and complete executed tests', () => {
-  const tap = [
-    'backend drains accepted recording work before closing its evidence owner',
-    'backend drain keeps evidence alive until held accepted work finishes',
-    'backend dispose keeps evidence alive until held accepted work finishes',
-    'a failed recording drain retains the owner and its stores',
-    'cancelled import retains its owner until setup settles and blocks overlapping mutation',
-    'assertion failure before release still settles the held acquisition and permits the next owner',
-    'cancellation before child readiness waits for exit and preserves its reason',
-    'restart transfers cancellation to only the replacement process',
-    'suite cleanup deadline retains a late acquisition and blocks another owner',
-    'native Linux cleanup after slow inspection preserves its original allowance',
-    'native Linux cleanup after cancellation preserves its original allowance',
-    'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
-    '# tests 12',
-    '# pass 12',
-    '# fail 0',
-    '# cancelled 0',
-    '# skipped 0',
-    '# todo 0',
-    '',
-  ].join('\n');
-  assert.equal(assertStorageLifecycleTests(tap).passed, 12);
-  assert.ok(storageLifecycleTestFiles.includes('src/tests/managed-operations.test.ts'));
-  assert.ok(storageLifecycleTestFiles.includes('src/tests/managed-history-cleanup-native.test.ts'));
-  for (const invalid of [
-    tap.replace('# pass 12', '# pass 11'),
-    tap.replace('# skipped 0', '# skipped 1'),
-    tap.replace('backend drain keeps evidence alive until held accepted work finishes', 'another test'),
-    tap.replace(
-      'cancelled import retains its owner until setup settles and blocks overlapping mutation',
-      'another test',
-    ),
-    tap.replace('cancellation before child readiness waits for exit and preserves its reason', 'another test'),
-    tap.replace('restart transfers cancellation to only the replacement process', 'another test'),
-    tap.replace('native Linux cleanup after slow inspection preserves its original allowance', 'another test'),
-    tap.replace('native Linux cleanup after cancellation preserves its original allowance', 'another test'),
-    tap.replace(
-      'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
-      'another test',
-    ),
-    '',
-  ]) {
-    assert.throws(() => assertStorageLifecycleTests(invalid));
-  }
-});
-
-test('compiled storage coverage requires actual native cleanup cases without missing or skipped results', () => {
-  const witnesses = [
-    'late storage readiness cannot pass and closes its client',
-    'a readiness cleanup error does not replace the original query failure',
-    'native Linux cleanup after slow inspection preserves its original allowance',
-    'native Linux cleanup after cancellation preserves its original allowance',
-    'native Linux cleanup preserves unconfirmed process evidence without replaying removal',
-  ];
-  const tap = [...witnesses, '# tests 5', '# pass 5', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0'].join(
-    '\n',
-  );
-  assert.equal(assertCompiledStorageTests(tap).passed, 5);
-  for (const witness of witnesses) assert.throws(() => assertCompiledStorageTests(tap.replace(witness, 'other')));
-  assert.throws(() => assertCompiledStorageTests(tap.replace('# skipped 0', '# skipped 1')));
-  assert.throws(() => assertCompiledStorageTests(tap.replace('# cancelled 0', '# cancelled 1')));
-  const cleanupOnly = [
-    ...witnesses.slice(2),
-    '# tests 3',
-    '# pass 3',
-    '# fail 0',
-    '# cancelled 0',
-    '# skipped 0',
-    '# todo 0',
-  ].join('\n');
-  assert.throws(() => assertCompiledStorageTests(cleanupOnly), /Missing compiled readiness test/);
 });
 
 test('writer process evidence requires the compiled Linux runtime and confirmed settlement and exit', () => {
@@ -296,17 +272,7 @@ test('cold fixture admission requires held-probe, release and cleanup evidence',
   assert.throws(() => assertFixtureStartupReport(JSON.stringify(report) + '\n' + JSON.stringify(report)));
 });
 
-test('worker proof refuses empty, skipped or failed schedules and non-Linux or incomplete process reports', () => {
-  const tap =
-    'replacement retry keeps its wake-up\na due replacement blocked by startup capacity\n# tests 2\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n';
-  assert.deepEqual(assertWorkerTests(tap), { passed: 2, skipped: 0 });
-  for (const bad of [
-    tap.replace('# pass 2', '# pass 1'),
-    tap.replace('# skipped 0', '# skipped 1'),
-    tap.replace('# tests 2', '# tests 0'),
-    tap.replace('replacement retry keeps its wake-up', 'different test'),
-  ])
-    assert.throws(() => assertWorkerTests(bad));
+test('process proof rejects non-Linux or incomplete settlement', () => {
   assert.equal(assertProcessReport(pilot), pilot);
   for (const change of [
     { platform: 'win32' },
@@ -319,9 +285,11 @@ test('worker proof refuses empty, skipped or failed schedules and non-Linux or i
 
 test('an aggregate pre-push pass requires every declared stage and explicit browser results', () => {
   const result = {
-    prePush: { required: ['source', 'native', 'managed-data', 'linux-worker', 'browser'] },
+    source: nodeContext.source,
+    prePush: { changed: [], required: ['source', 'native', 'managed-data', 'linux-worker', 'browser'] },
     job: { outcome: 'passed', phases: ['source', 'native'].map((name) => ({ name, status: 'passed' })) },
     process: {
+      runId: owner,
       outcome: 'passed',
       cleanup: { confirmed: true },
       result: processResult(),
@@ -343,6 +311,20 @@ test('an aggregate pre-push pass requires every declared stage and explicit brow
     },
   };
   assert.doesNotThrow(() => assertPrePushResult(result));
+  const coreRange = structuredClone(result);
+  coreRange.source = coreScope.source;
+  coreRange.process.runId = owner;
+  coreRange.prePush.changed = ['packages/core/src/model/Nodes.ts'];
+  coreRange.prePush.coreFiles = coreFiles;
+  assert.throws(() => assertPrePushResult(coreRange), /Missing required Core stage/);
+  coreRange.prePush.required.push('core-tests');
+  assert.throws(() => assertPrePushResult(coreRange), /core-tests/);
+  coreRange.process.result.phases.splice(4, 0, { name: 'core-tests', status: 'passed' });
+  assert.throws(() => assertPrePushResult(coreRange), /Node check/);
+  coreRange.process.result.nodeChecks = nodeReports(coreScope);
+  assert.doesNotThrow(() => assertPrePushResult(coreRange));
+  coreRange.process.result.nodeChecks[0].files.pop();
+  assert.throws(() => assertPrePushResult(coreRange), /incomplete file coverage/);
   const missingColdProof = structuredClone(result);
   delete missingColdProof.browser.fixtureStartup;
   assert.throws(() => assertPrePushResult(missingColdProof), /cold fixture/);
@@ -437,6 +419,7 @@ for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-
     const resources = new Map();
     let networkOwner,
       next = 0;
+    let coreRequirementSeen = false;
     const response = (stdout = '', exitCode = 0) => ({ stdout, stderr: '', exitCode });
     const labels = (args) =>
       Object.fromEntries(args.flatMap((arg, index) => (arg === '--label' ? [args[index + 1].split('=')] : [])));
@@ -460,6 +443,10 @@ for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-
         }
       }
       if (args[0] === 'create') {
+        if (args.includes('--process-contract')) {
+          assert.ok(args.includes('RIVET_LOCAL_CORE_TESTS=1'));
+          coreRequirementSeen = true;
+        }
         const id = String(++next).repeat(64);
         resources.set(id, {
           Id: id,
@@ -529,7 +516,9 @@ for (const fault of ['malformed-report', 'database-create-unknown', 'diagnostic-
         snapshot: path.join(output, 'snapshot.git'),
         source: { sha, tree: base },
         getCleanupDeadline: () => makeDeadline(60000),
+        coreFiles,
       });
+      assert.equal(coreRequirementSeen, true);
       assert.equal(result.outcome, 'failed');
       assert.match(
         result.failure,

@@ -1,22 +1,22 @@
 import { nanoid } from 'nanoid/non-secure';
 import { dedent } from 'ts-dedent';
-import {
-  type AnyDataValue,
-  type ChartNode,
-  type EditorDefinition,
-  type Inputs,
-  type InternalProcessContext,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type NodeUIData,
-  type Outputs,
-  type PortId,
-  type StringArrayDataValue,
-  type StringDataValue,
-  type ObjectDataValue,
-  type ArrayDataValue,
-  type PluginNodeImpl,
+import type {
+  AnyDataValue,
+  ChartNode,
+  EditorDefinition,
+  Inputs,
+  InternalProcessContext,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  NodeUIData,
+  Outputs,
+  PortId,
+  StringArrayDataValue,
+  StringDataValue,
+  ObjectDataValue,
+  ArrayDataValue,
+  PluginNodeImpl,
 } from '../../index.js';
 import {
   type LemurNodeData,
@@ -27,7 +27,7 @@ import {
 } from './lemurHelpers.js';
 import { coerceType } from '../../utils/coerceType.js';
 import { pluginNodeDefinition } from '../../model/NodeDefinition.js';
-import { type LemurQuestion, type LemurQuestionAnswerParams } from 'assemblyai';
+import type { LemurQuestion, LemurQuestionAnswerParams } from 'assemblyai';
 
 export type LemurQaNode = ChartNode<'assemblyAiLemurQa', LemurQaNodeData>;
 

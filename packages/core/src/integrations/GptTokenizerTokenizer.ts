@@ -1,4 +1,4 @@
-import { type ChatMessage, type GptFunction } from '../index.js';
+import type { ChatMessage, GptFunction } from '../index.js';
 import type { Tokenizer, TokenizerCallInfo } from './Tokenizer.js';
 import Emittery from 'emittery';
 import { getError } from '../utils/errors.js';

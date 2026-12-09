@@ -1,15 +1,9 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type EditorDefinition, type InternalProcessContext } from '../../index.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { EditorDefinition, InternalProcessContext } from '../../index.js';
 import { coerceType, dedent, getInputOrData } from '../../utils/index.js';
 import { getError, isAbortError, formatCaughtRunError as formatCaughtRequestFailureError } from '../../utils/errors.js';
 

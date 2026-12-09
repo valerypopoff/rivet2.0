@@ -1,7 +1,7 @@
 import { dedent } from 'ts-dedent';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type NodeUIData } from '../NodeImpl.js';
-import { type ChartNode } from '../NodeBase.js';
+import type { NodeUIData } from '../NodeImpl.js';
+import type { ChartNode } from '../NodeBase.js';
 import { CoalesceNodeBase, createCoalesceNode, type CoalesceNodeData } from './CoalesceNodeBase.js';
 
 export type CoalesceNode = ChartNode<'coalesce', CoalesceNodeData>;
@@ -29,6 +29,6 @@ export class CoalesceNodeImpl extends CoalesceNodeBase<CoalesceNode> {
   }
 }
 
-export { type CoalesceNodeData } from './CoalesceNodeBase.js';
+export type { CoalesceNodeData } from './CoalesceNodeBase.js';
 
 export const coalesceNode = nodeDefinition(CoalesceNodeImpl, coalesceLegacyDisplayName);

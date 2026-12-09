@@ -55,7 +55,7 @@ try {
               type: 'classifier-config' as const,
               value: {
                 version: 1 as const,
-                configuration: { provider: 'subq', model: 'subq-snap-1.2' },
+                configuration: { provider: 'subq', model: 'subq-snap-1.3' },
                 credential: { value: 'fixture-key' },
               },
             },
@@ -69,12 +69,17 @@ try {
     } as InternalProcessContext;
     fixture = '';
     const output = await new ClassifierEvaluateNodeImpl(node).process(inputs, ctx);
-    assert.equal((output.requestBody!.value as Record<string, unknown>).model, 'subq-snap-1.2');
-    assert.deepEqual(output.cost, { type: 'number', value: 0.00004 });
+    assert.equal((output.requestBody!.value as Record<string, unknown>).model, 'subq-snap-1.3');
+    assert.deepEqual(output.cost, { type: 'control-flow-excluded', value: undefined });
     assert.equal(Object.keys(output.answers!.value as object).length, 3);
     assert.deepEqual((output.requestBody!.value as Record<string, unknown>).images, [
       { mediaType: 'image/png', base64: png.toString('base64') },
     ]);
+    const textOnly = await new ClassifierEvaluateNodeImpl(node).process(
+      { ...inputs, state: { type: 'string', value: 'Text-only evidence' } },
+      ctx,
+    );
+    assert.deepEqual(textOnly.cost, { type: 'number', value: 0.00004 });
     fixture = 'credits';
     const before = requests.length;
     const rejected = await new ClassifierEvaluateNodeImpl(node).process(inputs, ctx);
@@ -106,9 +111,9 @@ try {
   assert.equal(requests.at(-1), requests.at(-2), 'A retry must preserve the request snapshot');
   fixture = 'slow';
   await assert.rejects(provider.evaluate({ ...args, timeoutMs: 50 }), (error: any) => error.kind === 'timeout');
-  assert.equal(requests.length, 9);
+  assert.equal(requests.length, 11);
   console.log(
-    'SubQ simulation passed: real HTTP, inline/profile, three question types, images, Cost, credits, model access denied, identical rate-limit retry, timeout.',
+    'SubQ simulation passed: real HTTP, Snap 1.3 inline/profile, three question types, text-only Cost, unknown image Cost, credits, model access denied, identical rate-limit retry, timeout.',
   );
 } finally {
   globalThis.fetch = originalFetch;

@@ -17,7 +17,12 @@ const context = () =>
     executor: 'nodejs',
     signal: new AbortController().signal,
     settings: {
-      classifierProviders: { jev: { apiKey: 'test' }, liquid: { apiKey: 'test' }, openai: { apiKey: 'test' } },
+      classifierProviders: {
+        jev: { apiKey: 'test' },
+        liquid: { apiKey: 'test' },
+        openai: { apiKey: 'test' },
+        subq: { apiKey: 'test' },
+      },
     },
   }) as InternalProcessContext;
 const reply = (id: string) => ({
@@ -32,7 +37,7 @@ test('Graph preparation validates/copies structured evidence once and builds dia
   const stringify = JSON.stringify;
   const fetch = globalThis.fetch;
   try {
-    for (const id of ['jev', 'liquid', 'openai']) {
+    for (const id of ['jev', 'liquid', 'openai', 'subq']) {
       for (const size of [64, 512 * 1024]) {
         for (const diagnostics of [false, true]) {
           const state = { auditMarker: 'x'.repeat(size), nested: [false, 1, null] };

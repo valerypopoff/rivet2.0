@@ -1,15 +1,22 @@
 # A reliable CI and staging release path
 
-Investigation history, with current-status pointers updated December 9, 2026.
+Investigation history, with current-status pointers updated December 10, 2026.
 The original baseline was develop `893222b6f` and main `43ec168d1`; those are
 historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
-The latest implementation-only checkpoint is the
-[December 9 develop failure follow-up](ci-scheduler-isolation-plan.md#december-9-develop-failure-follow-up):
-root policy/compiler coverage, fractional deadline tests and bounded Linux
-command settlement. These changes have not yet run local validation. Both
-develop failures remain failed evidence; no new CI or deployment has started.
+The current next action is the
+[December 10 Core import and local-command repair plan](ci-scheduler-isolation-plan.md#december-10-core-import-and-local-command-repair-plan).
+Develop Build `48416848556` failed on merged source `c97ebad8b` because a direct
+Core import reaches the node registry before initialization finishes. Local
+root-level tests omitted Core's compiler settings. The adjacent audit also
+found incorrect runtime-edge classification in the import guard. The plan
+covers source imports, cold-loading regressions and consistent local Core
+coverage. These repairs and targeted local validation are complete;
+the full Core suite passed 2,273 tests. Changes remain uncommitted and the
+immutable-source profile and hosted CI still precede delivery;
+main advancement is held.
+Earlier implementation and validation statuses below are historical.
 
 The current checkpoint is at the top of the
 [governing plan](ci-scheduler-isolation-plan.md). Its current

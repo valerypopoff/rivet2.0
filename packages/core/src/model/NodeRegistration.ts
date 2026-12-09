@@ -1,9 +1,9 @@
-import { type ChartNode } from './NodeBase.js';
+import type { ChartNode } from './NodeBase.js';
 import { type NodeImplConstructor, type NodeImpl, type PluginNodeImpl, PluginNodeImplClass } from './NodeImpl.js';
 import { values } from '../utils/typeSafety.js';
 import type { NodeDefinition, PluginNodeDefinition } from './NodeDefinition.js';
-import { type RivetPlugin } from './RivetPlugin.js';
-import { type RivetUIContext } from './RivetUIContext.js';
+import type { RivetPlugin } from './RivetPlugin.js';
+import type { RivetUIContext } from './RivetUIContext.js';
 
 type RegisteredNodeInfo<T extends ChartNode> = {
   displayName: string;

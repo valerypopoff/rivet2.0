@@ -1,19 +1,7 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type PortId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, PortId, NodeInputDefinition, NodeOutputDefinition } from '../NodeBase.js';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nanoid } from 'nanoid/non-secure';
-import {
-  type DataRef,
-  type EditorDefinition,
-  type Inputs,
-  type InternalProcessContext,
-  type Outputs,
-} from '../../index.js';
+import type { DataRef, EditorDefinition, Inputs, InternalProcessContext, Outputs } from '../../index.js';
 import { base64ToUint8Array, expectType } from '../../utils/index.js';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { getInputOrData } from '../../utils/inputs.js';

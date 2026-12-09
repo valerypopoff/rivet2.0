@@ -1,15 +1,15 @@
 import { nanoid } from 'nanoid/non-secure';
 import { type DataValue, unwrapDataValue } from '../DataValue.js';
-import { type EditorDefinition } from '../EditorDefinition.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
 import { NodeImpl } from '../NodeImpl.js';
-import {
-  type ChartNode,
-  type NodeConnection,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
+import type {
+  ChartNode,
+  NodeConnection,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  PortId,
 } from '../NodeBase.js';
 import { getNextVariadicPortIndex } from './variadicPortIndex.js';
 

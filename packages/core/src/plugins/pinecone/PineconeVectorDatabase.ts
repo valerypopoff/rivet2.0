@@ -1,10 +1,10 @@
-import {
-  type ArrayDataValue,
-  type DataValue,
-  type ScalarDataValue,
-  type Settings,
-  type VectorDataValue,
-  type VectorDatabase,
+import type {
+  ArrayDataValue,
+  DataValue,
+  ScalarDataValue,
+  Settings,
+  VectorDataValue,
+  VectorDatabase,
 } from '../../index.js';
 import * as CryptoJS from 'crypto-js';
 import { coerceType } from '../../utils/coerceType.js';

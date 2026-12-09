@@ -1,15 +1,15 @@
 import { nanoid } from 'nanoid/non-secure';
-import {
-  type ChartNode,
-  type EditorDefinition,
-  type NodeBodySpec,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type NodeUIData,
-  type Outputs,
-  type PluginNodeImpl,
-  type PortId,
+import type {
+  ChartNode,
+  EditorDefinition,
+  NodeBodySpec,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  NodeUIData,
+  Outputs,
+  PluginNodeImpl,
+  PortId,
 } from '../../../index.js';
 import { HfInference, HfInferenceEndpoint } from '@huggingface/inference';
 import { getInputOrData } from '../../../utils/inputs.js';

@@ -572,19 +572,19 @@ Classifier Evaluate has one optional multimodal **State** input, not a separate 
 ### SubQ Snap Decisions
 
 `subq` keeps its existing provider ID and registry position.
-Its default decision model is `subq-snap-1.2` (Snap 1.2 in the picker),
+Its default decision model is `subq-snap-1.3` (Snap 1.3 in the picker),
 using `POST https://api.subq.ai/v1/systemone` with Bearer authentication. Do not
 send it to Chat Completions, or list `subq-preview` as a decision model: that
 model is early-access chat. The public preview may require account credits/access.
-The picker retains `subq-snap-1.1` as **Snap 1.1 (deprecated)** for explicit saved
-selections; opening an existing node does not rewrite its model. Both inline
-and Profile editors use this shared catalog. New or unset SubQ models use 1.2.
+The picker retains `subq-snap-1.2` and `subq-snap-1.1` with deprecated labels for
+explicit saved selections; opening an existing node does not rewrite its model.
+Both inline and Profile editors use this shared catalog. New or unset SubQ models use 1.3.
 `subq.ts` owns the one model catalog, with the default first. Picker labels and
-the known IDs used for image support and equal-rate pricing derive from it.
+the known IDs used for image support and documented pricing redirects derive from it.
 Recheck capabilities and rates before adding another model to this catalog.
-Sources checked 2026-11-15: [API](https://docs.subq.ai/endpoints/decisions-api/),
-[models](https://docs.subq.ai/using-the-api/models/),
-[authentication](https://docs.subq.ai/using-the-api/authentication/).
+Sources checked 2026-12-10: [release notes](https://docs.subq.ai/using-the-api/release-notes/),
+[API](https://docs.subq.ai/endpoints/decisions-api/),
+[models](https://docs.subq.ai/using-the-api/models/).
 
 Credential defaults are `subqApiKey` / `SUBQ_API_KEY`; strict saved settings use
 `settings.classifierProviders.subq.apiKey`. Existing registry-driven settings,
@@ -592,9 +592,15 @@ environment loading, node editors, extraction and profile fallback require no ne
 host-specific branch. Node execution is required; credentials remain executor-owned.
 
 The native response matches the shared Choice/Score/Noul validator. `subq.ts`
-owns its request mapping and capabilities: 1–128 questions, names at most 100
-Unicode code points, PNG/JPEG/WebP only, at most 4 images, 4 MiB decoded each and
-8 MiB decoded total. Its JSON body stays below 13 MiB. The provider checks the
+owns its request mapping and capabilities. Explicit 1.3 allows 1–256 questions,
+2–2,500 options per Choice, at most 16 images and 23 MiB decoded images in total;
+its JSON body stays below 32 MiB. Legacy IDs retain 128 questions, 255 options,
+4 images, 8 MiB decoded total and a JSON body below 13 MiB. All versions allow
+PNG/JPEG/WebP only, 4 MiB decoded per image and question names at most 100 Unicode
+code points. Shared question preparation and the Question node's authored/input
+criteria use `CLASSIFIER_LIMITS.choiceOptions` (2,500 options) so Profile
+snapshots can reach 1.3; each provider enforces its own limit (255 for other built-in providers).
+The provider checks the
 393,216-token context limit; Rivet does not estimate it from character count or
 truncate/split evidence. Unsupported images fail as a capability error before
 HTTP and can select the next profile, not damage the whole bundle.
@@ -607,12 +613,27 @@ JSON State remains unchanged, including fields that happen to look like images.
 No remote URLs/files are fetched. All existing cancellation, request snapshot,
 retry, redaction and opt-in body diagnostics remain shared.
 
-Pricing is **$0.04 / million input tokens**, free output, for the exact verified
-`subq-snap-1.2` and deprecated `subq-snap-1.1` requested/returned models only.
-Their equal rates cover a legacy request answered as 1.2. The current model catalog supersedes
-the launch article's $0.05 figure; record the discrepancy instead of guessing an
-alias or using a prefix match. Usage is aggregate: do not multiply by questions
-or add image tokens again. Unknown model pairs have unknown Cost. SubQ's documented
+Standard pricing is **$0.04 / million text input tokens**, **$0.08 / million image
+input tokens** for 1.3, with free output. Legacy 1.2/1.1 receipts use $0.04 for all
+input tokens and free output. The release notes document retired IDs redirecting
+to 1.3: match the exact requested/returned model pair and apply the returned model's
+rates. Never infer pricing from a prefix or the moving `subq-snap-latest` alias.
+The model page currently shows a free promotion; these are the standard rates
+specified in the release notes, not a claim about account-specific discounts.
+
+The documented API receipt exposes aggregate `input_tokens`, not a text/image
+breakdown. Text-only 1.3 calls can therefore calculate Cost; image calls keep Cost
+unknown unless total input is zero. Preserve their raw Usage without `totalCost`;
+never charge all input at either rate or estimate image tokens from bytes/pixels.
+Prepared evidence metadata supplies this distinction without eagerly creating
+request diagnostics or interpreting ordinary JSON fields as images. Physical
+attempt costs follow the same rule. Explicit authored flat-rate Token Pricing
+overrides retain their existing semantics. Both pricing editors show the separate
+text/image default rates and explain that manual overrides apply one Input rate
+to all input tokens; copying defaults does not create a modality-aware override.
+Usage is aggregate: do not multiply
+by questions or add image tokens again. Unknown model pairs have unknown Cost.
+SubQ's documented
 400/401/402/403/422 statuses remain permanent per-request failures; 429 respects
 Retry-After, while 503 uses the explicit non-200 retry policy. Malformed 2XX
 responses fail validation without a retry. Existing profile fallback still applies.
@@ -644,7 +665,7 @@ yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-subq-simulation.
 
 The local mock is derived from the published contract; owner-mock search requires
 Postman sign-in and was unavailable. The API discovery index had no matching SubQ
-resource. Check its nine request receipts: two successful node calls, two 402s,
+resource. Check its eleven request receipts: four successful node calls (text and images), two 402s,
 two 403s, 429 then success, and a slow response after the caller's timeout. This exercises
 real HTTP/client parsing, not live model quality/access. Stop the simulation after
 verification. No mock or service publication is required.

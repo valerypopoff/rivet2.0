@@ -1,7 +1,7 @@
 import type { Opaque } from 'type-fest';
 import type { ChartNode } from './NodeBase.js';
-import { type GraphId, type NodeGraph } from './NodeGraph.js';
-import { type PluginLoadSpec } from './PluginLoadSpec.js';
+import type { GraphId, NodeGraph } from './NodeGraph.js';
+import type { PluginLoadSpec } from './PluginLoadSpec.js';
 import type { MCP } from '../integrations/mcp/MCPProvider.js';
 import type { UiGraph, UiGraphId } from './UiGraph.js';
 import type { KnowledgeMetadata, KnowledgeStoreConnectionId } from '../integrations/KnowledgeStore.js';

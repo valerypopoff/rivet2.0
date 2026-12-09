@@ -1,10 +1,10 @@
-import {
-  type ChartNode,
-  type PluginNodeImpl,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type EditorDefinition,
+import type {
+  ChartNode,
+  PluginNodeImpl,
+  NodeId,
+  NodeInputDefinition,
+  PortId,
+  EditorDefinition,
 } from '../../../index.js';
 import type { OpenAIAssistantFile } from '../../../utils/openai.js';
 import { dedent, newId, getInputOrData } from '../../../utils/index.js';

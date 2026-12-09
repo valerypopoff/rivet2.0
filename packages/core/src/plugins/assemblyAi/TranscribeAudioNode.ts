@@ -1,21 +1,21 @@
 import { nanoid } from 'nanoid/non-secure';
 import { dedent } from 'ts-dedent';
 import type { TranscribeParams, TranscriptParams } from 'assemblyai';
-import {
-  type AnyDataValue,
-  type AudioDataValue,
-  type ChartNode,
-  type EditorDefinition,
-  type Inputs,
-  type InternalProcessContext,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type NodeUIData,
-  type Outputs,
-  type PluginNodeImpl,
-  type PortId,
-  type StringDataValue,
+import type {
+  AnyDataValue,
+  AudioDataValue,
+  ChartNode,
+  EditorDefinition,
+  Inputs,
+  InternalProcessContext,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  NodeUIData,
+  Outputs,
+  PluginNodeImpl,
+  PortId,
+  StringDataValue,
 } from '../../index.js';
 import { getClient } from './lemurHelpers.js';
 import { pluginNodeDefinition } from '../../model/NodeDefinition.js';

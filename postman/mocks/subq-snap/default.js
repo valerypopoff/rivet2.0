@@ -1,4 +1,4 @@
-// Local-only contract subset: https://docs.subq.ai/endpoints/decisions-api/ (2026-11-15).
+// Local-only contract subset: https://docs.subq.ai/endpoints/decisions-api/ (2026-12-10).
 // No credentials/upstream calls. ?fixture=... is local fault injection, never a vendor field.
 const { createServer } = require('node:http');
 let rateLimitRequests = 0;
@@ -19,7 +19,7 @@ createServer(async (req, res) => {
       body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } else if (typeof body === 'string') body = JSON.parse(body);
     if (
-      !['subq-snap-1.2', 'subq-snap-1.1'].includes(body.model) ||
+      !['subq-snap-1.3', 'subq-snap-1.2', 'subq-snap-1.1'].includes(body.model) ||
       body.state === undefined ||
       !body.questions ||
       body.messages ||
@@ -27,11 +27,12 @@ createServer(async (req, res) => {
     )
       return fail(422, 'validation_error', 'Invalid request shape');
     const entries = Object.entries(body.questions);
-    if (!entries.length || entries.length > 128 || entries.some(([id]) => [...id].length > 100))
+    const current = body.model === 'subq-snap-1.3';
+    if (!entries.length || entries.length > (current ? 256 : 128) || entries.some(([id]) => [...id].length > 100))
       return fail(422, 'validation_error', 'Invalid question count or name');
     let bytes = 0;
     if (body.images !== undefined) {
-      if (!Array.isArray(body.images) || body.images.length > 4)
+      if (!Array.isArray(body.images) || body.images.length > (current ? 16 : 4))
         return fail(422, 'validation_error', 'Too many images');
       for (const image of body.images) {
         if (
@@ -51,7 +52,7 @@ createServer(async (req, res) => {
         bytes += decoded.length;
       }
     }
-    if (bytes > 8 * 1024 * 1024) return fail(422, 'validation_error', 'Too many image bytes');
+    if (bytes > (current ? 23 : 8) * 1024 * 1024) return fail(422, 'validation_error', 'Too many image bytes');
     const fixture = url.searchParams.get('fixture');
     if (fixture === 'credits') return fail(402, 'insufficient_credits', 'Insufficient credits');
     if (fixture === 'forbidden') return fail(403, 'model_access_denied', 'The API key cannot use the requested model');
@@ -62,7 +63,8 @@ createServer(async (req, res) => {
       if (question.type === 'noul') answers[id] = { type: 'noul', noul: 0.8 };
       else if (question.type === 'choice') {
         const options = Object.keys(question.criteria || {});
-        if (options.length < 2 || options.length > 255) return fail(422, 'validation_error', 'Invalid Choice criteria');
+        if (options.length < 2 || options.length > (current ? 2500 : 255))
+          return fail(422, 'validation_error', 'Invalid Choice criteria');
         answers[id] = {
           type: 'choice',
           choice: options[0],
@@ -84,7 +86,7 @@ createServer(async (req, res) => {
         };
       } else return fail(422, 'validation_error', 'Invalid question');
     }
-    return send(200, { model: body.model, answers, usage: { input_tokens: 1000, output_tokens: 0 } });
+    return send(200, { model: 'subq-snap-1.3', answers, usage: { input_tokens: 1000, output_tokens: 0 } });
   } catch {
     return fail(422, 'validation_error', 'Invalid JSON');
   }

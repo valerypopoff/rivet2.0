@@ -1,10 +1,4 @@
-import {
-  type ChartNode,
-  type PluginNodeImpl,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-} from '../../../index.js';
+import type { ChartNode, PluginNodeImpl, NodeId, NodeInputDefinition, PortId } from '../../../index.js';
 import { newId, dedent, getInputOrData } from '../../../utils/index.js';
 import { pluginNodeDefinition } from '../../../model/NodeDefinition.js';
 import { handleOpenAIError } from '../handleOpenaiError.js';

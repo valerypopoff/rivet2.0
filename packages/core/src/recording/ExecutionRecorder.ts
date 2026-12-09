@@ -1,13 +1,13 @@
 import { nanoid } from 'nanoid/non-secure';
-import {
-  type GraphExecutionMetadata,
-  type GraphProcessor,
-  type ProcessEvents,
-  type RecordedEvent,
-  type RecordedEvents,
-  type Recording,
-  type RecordingId,
-  type SerializedRecording,
+import type {
+  GraphExecutionMetadata,
+  GraphProcessor,
+  ProcessEvents,
+  RecordedEvent,
+  RecordedEvents,
+  Recording,
+  RecordingId,
+  SerializedRecording,
 } from '../index.js';
 import Emittery from 'emittery';
 import { uint8ArrayToBase64Sync, base64ToUint8Array } from '../utils/base64.js';

@@ -1,13 +1,13 @@
-import {
-  type ChartNode,
-  type PluginNodeImpl,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type EditorDefinition,
-  type GptFunction,
-  type GraphId,
-  type GraphInputs,
+import type {
+  ChartNode,
+  PluginNodeImpl,
+  NodeId,
+  NodeInputDefinition,
+  PortId,
+  EditorDefinition,
+  GptFunction,
+  GraphId,
+  GraphInputs,
 } from '../../../index.js';
 import {
   openAiModelOptions,
@@ -24,7 +24,7 @@ import { dedent, newId, coerceTypeOptional, getInputOrData } from '../../../util
 import { arrayizeDataValue, unwrapDataValue } from '../../../model/DataValue.js';
 import { pluginNodeDefinition } from '../../../model/NodeDefinition.js';
 import { handleOpenAIError } from '../handleOpenaiError.js';
-import { type DataValue } from '../../../model/DataValue.js';
+import type { DataValue } from '../../../model/DataValue.js';
 
 export type RunThreadNode = ChartNode<'openaiRunThread', RunThreadNodeData>;
 

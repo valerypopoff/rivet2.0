@@ -1,11 +1,11 @@
-import {
-  type ChartNode,
-  type PluginNodeImpl,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type EditorDefinition,
-  type GptFunction,
+import type {
+  ChartNode,
+  PluginNodeImpl,
+  NodeId,
+  NodeInputDefinition,
+  PortId,
+  EditorDefinition,
+  GptFunction,
 } from '../../../index.js';
 import { openAiModelOptions, type CreateAssistantBody, type OpenAIAssistantTool } from '../../../utils/openai.js';
 import { dedent, newId, coerceTypeOptional, getInputOrData } from '../../../utils/index.js';

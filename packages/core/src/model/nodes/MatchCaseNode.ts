@@ -1,12 +1,12 @@
 import { nanoid } from 'nanoid/non-secure';
 import { dedent } from 'ts-dedent';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type NodeUIData } from '../NodeImpl.js';
-import { type ChartNode, type NodeId, type NodeInputDefinition, type PortId } from '../NodeBase.js';
-import { type EditorDefinition } from '../EditorDefinition.js';
-import { type Inputs } from '../GraphProcessor.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
-import { type DataValue } from '../DataValue.js';
+import type { NodeUIData } from '../NodeImpl.js';
+import type { ChartNode, NodeId, NodeInputDefinition, PortId } from '../NodeBase.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
+import type { Inputs } from '../GraphProcessor.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
+import type { DataValue } from '../DataValue.js';
 import {
   extractInterpolationVariableReferences,
   getInterpolationGlobalValues,
@@ -14,11 +14,7 @@ import {
   type InterpolationVariableReference,
 } from '../../utils/interpolation.js';
 import { createInterpolationInputDefinition } from '../interpolationInputDefinition.js';
-import {
-  MatchCaseNodeBase,
-  type MatchCaseReturnValueMode,
-  type MatchCaseRoutingData,
-} from './MatchCaseNodeBase.js';
+import { MatchCaseNodeBase, type MatchCaseReturnValueMode, type MatchCaseRoutingData } from './MatchCaseNodeBase.js';
 
 export type MatchCaseMode = 'plainText' | 'regex';
 export type MatchCaseReturnValue = MatchCaseReturnValueMode;
@@ -144,9 +140,7 @@ export class MatchCaseNodeImpl extends MatchCaseNodeBase<MatchCaseNode> {
   }
 
   protected getReturnValueMode(): MatchCaseReturnValue {
-    return this.data.returnValue === 'testValue' || this.data.returnValue === 'custom'
-      ? this.data.returnValue
-      : 'true';
+    return this.data.returnValue === 'testValue' || this.data.returnValue === 'custom' ? this.data.returnValue : 'true';
   }
 
   protected getEditorsAfterTrigger(): EditorDefinition<MatchCaseNode>[] {

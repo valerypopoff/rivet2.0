@@ -1,19 +1,13 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeOutputDefinition,
-  type PortId,
-  type NodeInputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeOutputDefinition, PortId, NodeInputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type DataType, type DataValue } from '../DataValue.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
+import type { DataType, DataValue } from '../DataValue.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../EditorDefinition.js';
-import { type NodeBodySpec } from '../NodeBodySpec.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
+import type { NodeBodySpec } from '../NodeBodySpec.js';
 import { commitGraphOutputValue } from '../GraphBoundaryEffects.js';
 
 export type GraphOutputNode = ChartNode<'graphOutput', GraphOutputNodeData>;

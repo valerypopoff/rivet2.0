@@ -1,10 +1,4 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, PortId, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
@@ -14,11 +8,11 @@ import {
   type ScalarOrArrayDataValue,
   getDefaultValue,
 } from '../DataValue.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
 import { coerceType } from '../../utils/coerceType.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition, type NodeBodySpec } from '../../index.js';
+import type { EditorDefinition, NodeBodySpec } from '../../index.js';
 
 export type GetGlobalNode = ChartNode<'getGlobal', GetGlobalNodeData>;
 

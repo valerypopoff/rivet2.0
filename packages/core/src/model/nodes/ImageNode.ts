@@ -1,20 +1,8 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type PortId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, PortId, NodeInputDefinition, NodeOutputDefinition } from '../NodeBase.js';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { nanoid } from 'nanoid/non-secure';
-import {
-  type DataRef,
-  type EditorDefinition,
-  type Inputs,
-  type InternalProcessContext,
-  type Outputs,
-} from '../../index.js';
+import type { DataRef, EditorDefinition, Inputs, InternalProcessContext, Outputs } from '../../index.js';
 import { base64ToUint8Array } from '../../utils/base64.js';
 import { expectType } from '../../utils/expectType.js';
 
@@ -138,7 +126,8 @@ export class ImageNodeImpl extends NodeImpl<ImageNode> {
       contextMenuTitle: 'Image',
       group: 'Data',
       infoBoxTitle: 'Image Node',
-      infoBoxBody: 'Defines an image from a file, binary input, or base64 text. Media Type describes the resulting image.',
+      infoBoxBody:
+        'Defines an image from a file, binary input, or base64 text. Media Type describes the resulting image.',
     };
   }
 

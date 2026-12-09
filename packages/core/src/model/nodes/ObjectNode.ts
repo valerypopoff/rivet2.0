@@ -1,16 +1,10 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type DataValue } from '../DataValue.js';
+import type { DataValue } from '../DataValue.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../EditorDefinition.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
 import type { InternalProcessContext } from '../ProcessContext.js';
 import {
   extractInterpolationVariables,

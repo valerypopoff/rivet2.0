@@ -108,7 +108,7 @@ test('Impossible Score and Choice cardinalities fail before resolving instructio
   let calls = 0;
   for (const data of [
     { questionType: 'score' as const, scoreCriteria: undefined, levels: Array(11).fill('{{@globals.a}}') },
-    { questionType: 'choice' as const, options: Array(256).fill({ key: 'a', value: '{{@globals.a}}' }) },
+    { questionType: 'choice' as const, options: Array(2501).fill({ key: 'a', value: '{{@globals.a}}' }) },
   ]) {
     const { impl, context } = fixture(
       { ...data, instructions: '{{@globals.a}}' },

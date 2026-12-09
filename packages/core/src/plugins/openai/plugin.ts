@@ -1,4 +1,4 @@
-import { type RivetPlugin } from '../../index.js';
+import type { RivetPlugin } from '../../index.js';
 import { createThreadNode } from './nodes/CreateThreadNode.js';
 import { getThreadNode } from './nodes/GetThreadNode.js';
 import { deleteThreadNode } from './nodes/DeleteThreadNode.js';

@@ -1,18 +1,12 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, PortId, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type DataValue } from '../DataValue.js';
+import type { DataValue } from '../DataValue.js';
 import yaml from 'yaml';
 import { expectType } from '../../utils/expectType.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition, type NodeBodySpec } from '../../index.js';
+import type { EditorDefinition, NodeBodySpec } from '../../index.js';
 import { coerceType } from '../../utils/coerceType.js';
 import { evaluateJsonPath } from '../../utils/jsonPath.js';
 

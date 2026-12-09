@@ -1,16 +1,10 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
 
-import { type InternalProcessContext } from '../../index.js';
+import type { InternalProcessContext } from '../../index.js';
 
 import { MCPError, MCPErrorType, type MCP } from '../../integrations/mcp/MCPProvider.js';
 
@@ -30,7 +24,7 @@ import {
 } from '../../integrations/mcp/MCPBase.js';
 import type { RivetUIContext } from '../RivetUIContext.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../EditorDefinition.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
 
 export type MCPToolCallNode = ChartNode<'mcpToolCall', MCPToolCallNodeData>;
 

@@ -1,13 +1,17 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type EditorDefinition,
-  type PluginNodeImpl,
+import type {
+  ChartNode,
+  NodeId,
+  NodeInputDefinition,
+  PortId,
+  EditorDefinition,
+  PluginNodeImpl,
 } from '../../../index.js';
 import { newId, coerceTypeOptional, getInputOrData } from '../../../utils/index.js';
-import { extractInterpolationVariableReferences, getInterpolationGlobalValues, interpolate } from '../../../utils/interpolation.js';
+import {
+  extractInterpolationVariableReferences,
+  getInterpolationGlobalValues,
+  interpolate,
+} from '../../../utils/interpolation.js';
 import { pluginNodeDefinition } from '../../../model/NodeDefinition.js';
 import type { CreateMessageBody } from '../../../utils/openai.js';
 import { createInterpolationInputDefinition } from '../../../model/interpolationInputDefinition.js';

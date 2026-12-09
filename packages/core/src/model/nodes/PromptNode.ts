@@ -1,26 +1,24 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type NodeInputDefinition,
-  type PortId,
-  type NodeOutputDefinition,
-} from '../NodeBase.js';
+import type { ChartNode, NodeId, NodeInputDefinition, PortId, NodeOutputDefinition } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import {
-  type AssistantChatMessageFunctionCall,
-  type ChatMessage,
-  type EditorDefinition,
-  type Inputs,
-  type InternalProcessContext,
-  type NodeBodySpec,
-  type Outputs,
+import type {
+  AssistantChatMessageFunctionCall,
+  ChatMessage,
+  EditorDefinition,
+  Inputs,
+  InternalProcessContext,
+  NodeBodySpec,
+  Outputs,
 } from '../../index.js';
 import { dedent } from 'ts-dedent';
 import { coerceTypeOptional } from '../../utils/coerceType.js';
 import { getInputOrData } from '../../utils/index.js';
-import { extractInterpolationVariableReferences, getInterpolationGlobalValues, interpolate } from '../../utils/interpolation.js';
+import {
+  extractInterpolationVariableReferences,
+  getInterpolationGlobalValues,
+  interpolate,
+} from '../../utils/interpolation.js';
 import { match } from 'ts-pattern';
 import { createInterpolationInputDefinition } from '../interpolationInputDefinition.js';
 import { buildNodeBodyPreview } from './nodeBodyPreview.js';

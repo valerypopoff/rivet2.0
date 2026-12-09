@@ -1,11 +1,4 @@
-import {
-  type NodeId,
-  type Inputs,
-  type Outputs,
-  type GraphOutputs,
-  type GraphProcessor,
-  type PortId,
-} from '../index.js';
+import type { NodeId, Inputs, Outputs, GraphOutputs, GraphProcessor, PortId } from '../index.js';
 import { coerceType } from '../utils/coerceType.js';
 
 export type RivetEventStreamFilterSpec = {

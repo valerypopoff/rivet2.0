@@ -17,7 +17,7 @@ import { type AttachedData, doubleCheckProject, isValidProjectStaticData } from 
 import { entries } from '../typeSafety.js';
 import type { PluginLoadSpec } from '../../model/PluginLoadSpec.js';
 import type { CombinedDataset } from './serialization.js';
-import { type ProjectMetadata } from '../../model/Project.js';
+import type { ProjectMetadata } from '../../model/Project.js';
 import { normalizeUiGraphRecord } from '../../model/UiGraphNormalization.js';
 import { validateProjectGlobalVariables } from '../../model/GlobalVariables.js';
 import {

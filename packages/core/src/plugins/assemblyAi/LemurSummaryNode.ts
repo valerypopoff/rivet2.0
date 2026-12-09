@@ -1,18 +1,18 @@
 import { nanoid } from 'nanoid/non-secure';
 import { dedent } from 'ts-dedent';
-import { type LemurSummaryParams } from 'assemblyai';
-import {
-  type ChartNode,
-  type EditorDefinition,
-  type Inputs,
-  type InternalProcessContext,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type NodeUIData,
-  type Outputs,
-  type PluginNodeImpl,
-  type PortId,
+import type { LemurSummaryParams } from 'assemblyai';
+import type {
+  ChartNode,
+  EditorDefinition,
+  Inputs,
+  InternalProcessContext,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  NodeUIData,
+  Outputs,
+  PluginNodeImpl,
+  PortId,
 } from '../../index.js';
 import {
   type LemurNodeData,

@@ -9,6 +9,7 @@ export function findImportEdges(file, contents) {
   const visit = (node) => {
     let specifier;
     let typeOnly = false;
+    let inlineTypeOnly = false;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) specifier = node.moduleSpecifier;
     else if (
       ts.isCallExpression(node) &&
@@ -20,8 +21,9 @@ export function findImportEdges(file, contents) {
     if (ts.isImportTypeNode(node)) typeOnly = true;
     if (ts.isImportDeclaration(node)) {
       const clause = node.importClause;
-      typeOnly =
-        !!clause?.isTypeOnly ||
+      typeOnly = !!clause?.isTypeOnly;
+      inlineTypeOnly =
+        !typeOnly &&
         !!(
           clause &&
           !clause.name &&
@@ -31,20 +33,25 @@ export function findImportEdges(file, contents) {
           clause.namedBindings.elements.every((element) => element.isTypeOnly)
         );
     }
-    if (ts.isExportDeclaration(node))
-      typeOnly =
-        !!node.isTypeOnly ||
+    if (ts.isExportDeclaration(node)) {
+      typeOnly = !!node.isTypeOnly;
+      inlineTypeOnly =
+        !typeOnly &&
         !!(
           node.exportClause &&
           ts.isNamedExports(node.exportClause) &&
           node.exportClause.elements.length &&
           node.exportClause.elements.every((element) => element.isTypeOnly)
         );
+    }
+    // With verbatimModuleSyntax, inline-only types emit an empty import/export
+    // that still loads the target. Only declaration-level types are erased.
     if (specifier && ts.isStringLiteralLike(specifier)) {
       edges.push({
         file,
         specifier: specifier.text,
         typeOnly,
+        ...(inlineTypeOnly ? { inlineTypeOnly: true } : {}),
         line: source.getLineAndCharacterOfPosition(specifier.getStart()).line + 1,
       });
     }

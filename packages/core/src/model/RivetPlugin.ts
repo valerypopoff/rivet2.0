@@ -1,4 +1,4 @@
-import { type ChartNode } from './NodeBase.js';
+import type { ChartNode } from './NodeBase.js';
 import type { PluginNodeDefinition } from './NodeDefinition.js';
 
 export type RivetPlugin = {

@@ -65,7 +65,9 @@ export const AIProfilePricingEditor: FC<SharedEditorProps> = ({ node, onChange, 
     return locked || (isInlineNode && current.configurationMode === 'profile') ? undefined : current;
   };
   if (isInlineNode && data.configurationMode === 'profile') return null;
-  const system: (TokenPricing & Pick<ClassifierTokenPricing, 'longContext'>) | undefined = isDecision
+  const system:
+    | (TokenPricing & Pick<ClassifierTokenPricing, 'longContext' | 'imageInputPerMillionTokens'>)
+    | undefined = isDecision
     ? getClassifierSystemTokenPricing(data.provider, data.model)
     : getChatV2SystemTokenPricing((data.provider ?? 'openai') as ChatV2Provider, data.model ?? '');
   const systemOverride = validateTokenPricing(system);
@@ -85,8 +87,17 @@ export const AIProfilePricingEditor: FC<SharedEditorProps> = ({ node, onChange, 
       <div className="system-rates" aria-label="Default token prices">
         Default rates:{' '}
         {fields
-          .map(([key, label]) => `${label}: ${system?.[key] === undefined ? 'unknown' : `$${system[key]}`}`)
+          .map(
+            ([key, label]) =>
+              `${key === 'inputPerMillionTokens' && system?.imageInputPerMillionTokens !== undefined ? 'Text input' : label}: ${system?.[key] === undefined ? 'unknown' : `$${system[key]}`}`,
+          )
           .join(' · ')}
+        {system?.imageInputPerMillionTokens !== undefined && (
+          <div>
+            Image input: ${system.imageInputPerMillionTokens}. Image Cost stays unknown without a text/image token
+            breakdown. Manual overrides apply the Input rate to all text and image input tokens.
+          </div>
+        )}
         {system?.longContext && (
           <div>
             Long context: above {system.longContext.aboveInputTokens} input tokens, input $

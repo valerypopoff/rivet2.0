@@ -2,11 +2,11 @@ import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import type { ChartNode, NodeId, NodeInputDefinition, NodeOutputDefinition, PortId } from '../NodeBase.js';
 import { nanoid } from 'nanoid/non-secure';
 import { zip } from 'lodash-es';
-import { type Outputs, type Inputs, type EditorDefinition, type NodeBodySpec } from '../../index.js';
+import type { Outputs, Inputs, EditorDefinition, NodeBodySpec } from '../../index.js';
 import { dedent } from 'ts-dedent';
 import { nodeDefinition } from '../NodeDefinition.js';
 import { coerceType } from '../../utils/coerceType.js';
-import { type InternalProcessContext } from '../ProcessContext.js';
+import type { InternalProcessContext } from '../ProcessContext.js';
 
 export type UserInputNode = ChartNode<'userInput', UserInputNodeData>;
 

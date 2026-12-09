@@ -1,19 +1,7 @@
-import {
-  type ChartNode,
-  type NodeId,
-  type PortId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-} from '../../model/NodeBase.js';
+import type { ChartNode, NodeId, PortId, NodeInputDefinition, NodeOutputDefinition } from '../../model/NodeBase.js';
 import { NodeImpl, type NodeUIData } from '../../model/NodeImpl.js';
 import { nanoid } from 'nanoid/non-secure';
-import {
-  type EditorDefinition,
-  type Inputs,
-  type InternalProcessContext,
-  type NodeBodySpec,
-  type Outputs,
-} from '../../index.js';
+import type { EditorDefinition, Inputs, InternalProcessContext, NodeBodySpec, Outputs } from '../../index.js';
 import { dedent } from 'ts-dedent';
 import { nodeDefinition } from '../NodeDefinition.js';
 import type { TokenizerCallInfo } from '../../integrations/Tokenizer.js';

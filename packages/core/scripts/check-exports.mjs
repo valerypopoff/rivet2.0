@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { checkColdImport, coldImportTargets } from './check-cold-imports.mjs';
 
 const root = new URL('../', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
@@ -39,4 +40,5 @@ for (const [subpath, source] of Object.entries(manifest.rivetSourceEntrypoints))
     }
   }
 }
-console.log('Core source/export mapping and built ESM/CommonJS execution APIs verified.');
+for (const target of coldImportTargets) await checkColdImport('compiled', target);
+console.log('Core source/export mapping, cold ESM imports and built ESM/CommonJS execution APIs verified.');

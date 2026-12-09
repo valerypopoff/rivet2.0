@@ -25,7 +25,7 @@ import {
   resolveLLMChatV2GenerationParameters,
   resolveLLMChatV2RuntimeProviderOptions,
 } from './chatV2RuntimeOptions.js';
-import { type LLMChatV2EditorCacheKeyParts, type LLMChatV2NodeData } from './llmChatV2NodeData.js';
+import type { LLMChatV2EditorCacheKeyParts, LLMChatV2NodeData } from './llmChatV2NodeData.js';
 import { isChatV2ResponseValidationError, runChatV2Pipeline } from './chatV2Pipeline.js';
 import {
   DEFAULT_LLM_PROFILE_FIRST_OUTPUT_TIMEOUT_MS,

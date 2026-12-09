@@ -1,19 +1,19 @@
 import { NodeImpl, type NodeUIData } from '../NodeImpl.js';
 import { nodeDefinition } from '../NodeDefinition.js';
-import {
-  type ChartNode,
-  type NodeConnection,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-  type PortId,
+import type {
+  ChartNode,
+  NodeConnection,
+  NodeId,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  PortId,
 } from '../NodeBase.js';
 import { isArrayDataValue } from '../DataValue.js';
 import { nanoid } from 'nanoid/non-secure';
 import { coerceType, coerceTypeOptional, inferType } from '../../utils/coerceType.js';
-import { type Inputs, type Outputs } from '../GraphProcessor.js';
+import type { Inputs, Outputs } from '../GraphProcessor.js';
 import { dedent } from 'ts-dedent';
-import { type EditorDefinition } from '../EditorDefinition.js';
+import type { EditorDefinition } from '../EditorDefinition.js';
 import { handleEscapeCharacters } from '../../utils/index.js';
 import { getNextVariadicPortIndex } from './variadicPortIndex.js';
 

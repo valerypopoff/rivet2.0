@@ -5,6 +5,7 @@ export const CLASSIFIER_LIMITS = {
   depth: 64,
   values: 100_000,
   questions: 1000,
+  choiceOptions: 2500,
   messages: 1024,
   parts: 4096,
 } as const;
