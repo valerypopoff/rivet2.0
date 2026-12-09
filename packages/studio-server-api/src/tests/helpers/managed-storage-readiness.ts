@@ -96,9 +96,18 @@ export async function waitForManagedStorage({
     if (failure !== undefined) {
       const error = failure as Error & { code?: string; cause?: { code?: string } };
       const code = error.code ?? error.cause?.code;
+      // Docker may expose the port before PostgreSQL's final TCP listener is
+      // ready. pg reports an early EOF without a code; a reset has ECONNRESET.
+      // These are read-only observations, never a retry policy for fixture SQL.
       const transient =
-        ['ECONNREFUSED', 'EAI_AGAIN', 'ETIMEDOUT', '57P03'].includes(code ?? '') ||
+        ['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_SOCKET', '57P03'].includes(
+          code ?? '',
+        ) ||
         (!code && error.name === 'Error' && ['timeout expired', 'Query read timeout'].includes(error.message)) ||
+        (!code &&
+          stage.startsWith('postgres-') &&
+          error.name === 'Error' &&
+          error.message === 'Connection terminated unexpectedly') ||
         error.name === 'TimeoutError';
       if (!transient) throw failure;
     }

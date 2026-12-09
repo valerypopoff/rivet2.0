@@ -39,6 +39,14 @@ fixture mutations: a lost reply is unknown, not permission to repeat the command
 or continue the test. Only acknowledged creation permits SQL cleanup; otherwise
 the enclosing owned container is the cleanup boundary. The writer's ten-second
 CREATE timeout is unchanged.
+The read-only probe also tolerates connection resets, early PostgreSQL EOF and
+object-storage socket closure during startup, within those same deadlines. The
+December 9 develop failure exposed a narrowed transient-error list: a Docker port
+can accept and close a connection before the final PostgreSQL listener is ready.
+Regression coverage uses the real pg driver against deterministic TCP EOF/reset
+peers, plus query and HTTP socket failures. Authentication and unknown errors
+still fail immediately. This policy applies only to SELECT 1 and the health GET;
+it never retries migrations, seeds, CREATE/DROP or application requests.
 The compiled writer fixture records that one CREATE's outcome and elapsed time
 on success or failure, alongside its existing process result and failure evidence.
 Its readiness adapter accepts the installed driver's connection result without
@@ -56,6 +64,9 @@ one promise, including its failure, so repeated teardown cannot resend uncertain
 removals. A failed SQL or log diagnostic does not suppress the other observation;
 SQL wait metadata is collected first. Diagnostic commands have their own small
 output/termination bounds. Diagnostic data lives in the existing logs/result files.
+Diagnostic failures retain fixed command-exit, deadline and process-tree reasons
+without command stderr. A startup SQL diagnostic may itself be unavailable; that
+does not establish a database defect or permission to skip the operational logs.
 Readiness expiry also retains its last phase and error as context. The socket
 regression observes final live connections rather than reusing an earlier close.
 

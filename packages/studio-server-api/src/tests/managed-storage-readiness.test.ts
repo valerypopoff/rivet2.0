@@ -10,6 +10,75 @@ const target = {
   timeoutMs: 1000,
 };
 
+for (const disconnect of ['end', 'resetAndDestroy'] as const)
+  test(`real pg readiness survives a startup ${disconnect} without replaying writes`, { timeout: 5000 }, async () => {
+    const sockets = new Set<net.Socket>();
+    let attempts = 0,
+      queries = 0,
+      healthChecks = 0;
+    const server = net.createServer((socket) => {
+      const attempt = ++attempts;
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('error', () => {});
+      let started = false;
+      let pending: Buffer = Buffer.alloc(0);
+      socket.on('data', (chunk: Buffer) => {
+        pending = Buffer.concat([pending, chunk]);
+        if (!started) {
+          if (pending.length < 4 || pending.length < pending.readInt32BE(0)) return;
+          if (attempt === 1) {
+            socket[disconnect]();
+            return;
+          }
+          pending = pending.subarray(pending.readInt32BE(0));
+          started = true;
+          socket.write(Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73]));
+        }
+        while (pending.length >= 5) {
+          const length = pending.readInt32BE(1) + 1;
+          if (pending.length < length) return;
+          if (pending[0] === 81) {
+            assert.equal(pending.subarray(5, length - 1).toString(), 'SELECT 1');
+            queries++;
+            // CommandComplete, then ReadyForQuery: only the read-only probe is admitted.
+            socket.write(
+              Buffer.concat([
+                Buffer.from([67, 0, 0, 0, 13]),
+                Buffer.from('SELECT 1\0'),
+                Buffer.from([90, 0, 0, 0, 5, 73]),
+              ]),
+            );
+          } else if (pending[0] === 88) socket.end();
+          pending = pending.subarray(length);
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    try {
+      await waitForManagedStorage({
+        ...target,
+        databaseUrl: `postgres://postgres@127.0.0.1:${address.port}/fixture`,
+        timeoutMs: 2000,
+        fetchImpl: async () => {
+          healthChecks++;
+          return new Response('', { status: 200 });
+        },
+      });
+      assert.equal(attempts, 2);
+      assert.equal(queries, 1);
+      assert.equal(healthChecks, 1);
+      const end = performance.now() + 1000;
+      while (sockets.size && performance.now() < end) await delay(10);
+      assert.equal(sockets.size, 0);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
+  });
+
 test('late storage readiness cannot pass and closes its client', async () => {
   let now = 0,
     closed = 0;
@@ -58,6 +127,62 @@ test('permanent PostgreSQL authentication failure is not retried', async () => {
   );
   assert.equal(created, 1);
   assert.equal(closed, 1);
+});
+
+for (const stage of ['postgres-query', 'object-storage'] as const)
+  test(`a transient disconnect during ${stage} retries only the readiness observation`, async () => {
+    let attempts = 0,
+      closed = 0,
+      healthChecks = 0;
+    await waitForManagedStorage({
+      ...target,
+      createClient: () => {
+        const attempt = ++attempts;
+        return {
+          connect: async () => {},
+          query: async (text) => {
+            assert.equal(text, 'SELECT 1');
+            if (stage === 'postgres-query' && attempt === 1) throw Error('Connection terminated unexpectedly');
+          },
+          end: async () => {
+            closed++;
+          },
+        };
+      },
+      fetchImpl: async () => {
+        healthChecks++;
+        if (stage === 'object-storage' && healthChecks === 1)
+          throw new TypeError('fetch failed', {
+            cause: Object.assign(Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+          });
+        return new Response('', { status: 200 });
+      },
+    });
+    assert.equal(attempts, 2);
+    assert.equal(closed, 2);
+    assert.equal(healthChecks, stage === 'object-storage' ? 2 : 1);
+  });
+
+test('unrecognized PostgreSQL errors fail immediately rather than consume the readiness deadline', async () => {
+  let attempts = 0;
+  const failure = Error('unexpected fixture configuration');
+  await assert.rejects(
+    waitForManagedStorage({
+      ...target,
+      createClient: () => {
+        attempts++;
+        return {
+          connect: async () => {
+            throw failure;
+          },
+          query: async () => {},
+          end: async () => {},
+        };
+      },
+    }),
+    (error) => error === failure,
+  );
+  assert.equal(attempts, 1);
 });
 
 test('readiness expiry retains the final query error as its cause', async () => {

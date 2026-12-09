@@ -37,15 +37,37 @@ export async function collectLocalFixtureDiagnostics({
   const end = now() + Math.max(0, Math.min(diagnosticLimitMs, remaining() - cleanupReserveMs));
   const report = { kind: 'local-fixture-failure', containers: [], errors: [], truncated: false };
   const recordError = (role, stage, error) => {
-    report.errors.push({ role, stage, name: error?.name ?? 'Error', code: error?.code ?? 'DIAGNOSTIC_FAILED' });
-    if (error?.code === 'DIAGNOSTIC_DEADLINE') report.truncated = true;
+    // Do not serialize native command arguments/stderr: they may contain SQL.
+    // Retain fixed operational reasons so command failure is not misreported as
+    // an ownership mismatch merely because it happened during the inspect step.
+    const reason =
+      error?.message === 'Owned release process-tree shutdown is unconfirmed.'
+        ? 'DIAGNOSTIC_PROCESS_TREE'
+        : error?.message === 'Native command deadline exceeded before success acknowledgement.'
+          ? 'DIAGNOSTIC_COMMAND_TIMEOUT'
+          : error?.name === 'TimeoutError'
+            ? 'DIAGNOSTIC_COMMAND_TIMEOUT'
+            : 'DIAGNOSTIC_FAILED';
+    const code = reason === 'DIAGNOSTIC_FAILED' ? (error?.code ?? reason) : reason;
+    report.errors.push({
+      role,
+      stage,
+      name: error?.name ?? 'Error',
+      code,
+      ...(Number.isInteger(error?.exitCode) ? { exitCode: error.exitCode } : {}),
+    });
+    if (code === 'DIAGNOSTIC_DEADLINE') report.truncated = true;
   };
   const command = async (args) => {
     const ms = Math.floor(Math.min(2000, end - now(), remaining() - cleanupReserveMs));
     if (ms <= 0) throw Object.assign(Error('Diagnostic allowance exhausted'), { code: 'DIAGNOSTIC_DEADLINE' });
     const result = await run(args, ms);
     if (now() >= end) throw Object.assign(Error('Diagnostic allowance exhausted'), { code: 'DIAGNOSTIC_DEADLINE' });
-    assert.equal(result.exitCode, 0, 'Fixture diagnostic command failed');
+    if (result.exitCode !== 0)
+      throw Object.assign(Error('Fixture diagnostic command failed'), {
+        code: 'DIAGNOSTIC_COMMAND_EXIT',
+        exitCode: result.exitCode,
+      });
     assert.ok(
       Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) <= 128 * 1024,
       'Diagnostic output exceeds its bound',

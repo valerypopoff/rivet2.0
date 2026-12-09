@@ -147,3 +147,76 @@ test('concurrent and later cleanup callers share one failed removal attempt', as
   await assert.rejects(cleanup(), (error) => error === failure);
   assert.equal(attempts, 1);
 });
+
+for (const [failure, code] of [
+  [Error('Owned release process-tree shutdown is unconfirmed.'), 'DIAGNOSTIC_PROCESS_TREE'],
+  [Error('Native command deadline exceeded before success acknowledgement.'), 'DIAGNOSTIC_COMMAND_TIMEOUT'],
+  [new DOMException('secret native command stderr', 'TimeoutError'), 'DIAGNOSTIC_COMMAND_TIMEOUT'],
+])
+  test(`diagnostics preserve the fixed ${code} reason without command contents`, async () => {
+    const report = await collectLocalFixtureDiagnostics({
+      containers: [container],
+      ownerLabel,
+      ownerId,
+      run: async () => {
+        throw failure;
+      },
+    });
+    assert.equal(report.errors[0].code, code);
+    assert.equal(report.truncated, false);
+    assert.doesNotMatch(JSON.stringify(report), /secret native command/);
+  });
+
+test('diagnostic command exit retains the exit code and attempts the independent log read', async () => {
+  const commands = [];
+  const report = await collectLocalFixtureDiagnostics({
+    containers: [container],
+    ownerLabel,
+    ownerId,
+    run: async (args) => {
+      commands.push(args[0]);
+      if (args[0] === 'inspect')
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: [container.id, container.image, ownerId, { Running: true }].map((v) => JSON.stringify(v)).join('\n'),
+        };
+      if (args[0] === 'exec') return { exitCode: 2, stdout: '', stderr: 'secret SQL' };
+      return { exitCode: 0, stdout: 'LOG: database system is starting up', stderr: '' };
+    },
+  });
+  assert.deepEqual(commands, ['inspect', 'exec', 'logs']);
+  assert.equal(report.errors[0].code, 'DIAGNOSTIC_COMMAND_EXIT');
+  assert.equal(report.errors[0].exitCode, 2);
+  assert.match(report.containers[0].operationalLog, /database system is starting up/);
+  assert.doesNotMatch(JSON.stringify(report), /secret SQL/);
+});
+
+test('a per-command timeout leaves the remaining diagnostic allowance available for logs', async () => {
+  let now = 0;
+  const commands = [];
+  const report = await collectLocalFixtureDiagnostics({
+    containers: [container],
+    ownerLabel,
+    ownerId,
+    now: () => now,
+    run: async (args) => {
+      commands.push(args[0]);
+      if (args[0] === 'inspect')
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: [container.id, container.image, ownerId, { Running: true }].map((v) => JSON.stringify(v)).join('\n'),
+        };
+      if (args[0] === 'exec') {
+        now = 2000;
+        throw Object.assign(Error('timeout'), { name: 'TimeoutError' });
+      }
+      return { exitCode: 0, stdout: 'LOG: database system is starting up', stderr: '' };
+    },
+  });
+  assert.deepEqual(commands, ['inspect', 'exec', 'logs']);
+  assert.equal(report.errors[0].code, 'DIAGNOSTIC_COMMAND_TIMEOUT');
+  assert.equal(report.truncated, false);
+  assert.match(report.containers[0].operationalLog, /database system is starting up/);
+});
