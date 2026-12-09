@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -111,6 +112,17 @@ export function hostCheckEnvironment(context, source = process.env) {
   env.PATH = path.dirname(process.execPath) + path.delimiter + originalPath;
   env.DOCKER_CONTEXT = context;
   return env;
+}
+
+export function availablePreviewPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port;
+      server.close((error) => (error ? reject(error) : resolve(port)));
+    });
+  });
 }
 
 /** Build and test a selected CI shard from a fresh host checkout. Chromium is
@@ -398,6 +410,9 @@ export async function runBrowserPhase({
                 name: 'browser-tests',
                 cap: browserLimits.tests,
                 run: async (time) => {
+                  state.previewPort = await availablePreviewPort();
+                  env.PLAYWRIGHT_CI_PORT = String(state.previewPort);
+                  save();
                   await yarn(
                     ['studio-server:ui:ci', '--reporter=list,json', '--output', path.join(artifacts, 'test-results')],
                     time,

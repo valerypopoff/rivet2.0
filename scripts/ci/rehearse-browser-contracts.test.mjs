@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
+import { once } from 'node:events';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +15,26 @@ import {
   assertBrowserSelection,
   browserLimits,
   hostCheckEnvironment,
+  availablePreviewPort,
 } from './rehearse-browser-contracts.mjs';
+
+test('local preview selects a free loopback port without reusing or closing an occupied listener', async () => {
+  const occupied = net.createServer();
+  const probe = net.createServer();
+  try {
+    occupied.listen(0, '127.0.0.1');
+    await once(occupied, 'listening');
+    const original = occupied.address().port;
+    const port = await availablePreviewPort();
+    assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+    assert.notEqual(port, original);
+    probe.listen(port, '127.0.0.1');
+    await once(probe, 'listening');
+    assert.equal(occupied.address().port, original);
+  } finally {
+    await Promise.all([occupied, probe].map((server) => new Promise((resolve) => server.close(resolve))));
+  }
+});
 
 test('fixture subprocesses use the validated local Docker context instead of ambient defaults', () => {
   const env = hostCheckEnvironment('selected-local', {

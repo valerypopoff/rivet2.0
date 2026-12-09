@@ -69,6 +69,14 @@ because the shared browser runner changed. The SHA-bound receipt in the dedicate
 validation worktree records the final outcome; the focused counts above remain
 historical. This validation does not push, dispatch CI or execute recovery.
 
+The first final-source run on `083d8b3ca` passed source/native, Linux process,
+writer settlement and real-store recovery with all 751 recordings preserved.
+It stopped before browser cases because preview port 5174 was already in use.
+All owned cleanup was confirmed. The local adapter now selects a free loopback
+preview port through the existing config override, retaining strict binding and
+refusal to reuse other servers. Preserve this failed receipt and require the
+corrected commit's complete validation; no unchanged retry or timeout increase.
+
 Source `1c438061daf1c87156b201439b4e9738dd56bae8` passed both develop gates
 and main Build/Build Images; authoritative main build `48372969628` passed in
 21m55s. No staging qualification or production deployment has started for it.

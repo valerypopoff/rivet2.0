@@ -55,6 +55,14 @@ cover simultaneous command/evidence failure, fatal progress writes, missing fina
 evidence, nested causes, source-bound child errors and the real pre-Docker
 preparation/cleanup path. They add no Docker campaign, retry or timeout increase.
 
+The local browser adapter selects an available loopback preview port immediately
+before launching Playwright and passes the existing `PLAYWRIGHT_CI_PORT` override.
+It records that port in its result. Playwright retains `strictPort` and
+`reuseExistingServer: false`: a later bind race fails instead of using another
+server. This does not change hosted CI's default port or the pinned browser
+transport. The real-listener regression verifies that an occupied listener is
+neither selected nor closed.
+
 An ordinary branch switch cannot change the runner, late imports, lockfiles or
 audits. A changed validation checkout, mismatched profile receipt or failed step
 stops further work. The launcher never pushes, dispatches CI, recovers staging
