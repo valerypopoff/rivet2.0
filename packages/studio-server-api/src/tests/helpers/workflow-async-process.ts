@@ -7,9 +7,14 @@ import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
 import { startManagedHistoryStorage } from './managed-history-storage.js';
-import { runtimeTestEntry } from './runtime-test-entry.js';
+import { runtimeTestEntry, runtimeTestRepo } from './runtime-test-entry.js';
+
+const { throwFixtureErrors, onceFixtureCleanup } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-fixture-diagnostics.mjs')).href
+);
 
 type AsyncWorkflowOptions = {
+  signal?: AbortSignal;
   apiProfile?: 'combined' | 'control' | 'execution';
   admissionMode?: 'enforce' | 'disabled';
   hostedEvaluations?: boolean;
@@ -49,7 +54,15 @@ type AsyncWorkflowProcess = {
   persistedMetadata(): Promise<Record<string, any>[]>;
   close(): Promise<void>;
 };
-export async function startAsyncWorkflowProcess(options: AsyncWorkflowOptions = {}) {
+export async function startAsyncWorkflowProcess(
+  options: AsyncWorkflowOptions = {},
+  hooks: {
+    startStorage?: typeof startManagedHistoryStorage;
+    onRoot?: (root: string) => void;
+    spawn?: typeof fork;
+  } = {},
+) {
+  options.signal?.throwIfAborted();
   const maxActiveRuns = options.maxActiveRuns ?? 4;
   if (!Number.isInteger(maxActiveRuns) || maxActiveRuns < 1 || maxActiveRuns > 32)
     throw Error('Invalid fixture concurrency');
@@ -61,36 +74,81 @@ export async function startAsyncWorkflowProcess(options: AsyncWorkflowOptions = 
     if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1') throw Error('The echo fixture must be local');
   }
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-async-acceptance-'));
-  const owned = options.storage ? undefined : await startManagedHistoryStorage();
-  const storage = options.storage ?? {
-    storageMode: 'managed',
-    databaseMode: 'managed',
-    databaseSslMode: 'disable',
-    databaseConnectionString: owned!.databaseUrl,
-    storageUrl: owned!.objectStorageUrl + '/async-fixture',
-    objectStorageBucket: 'async-fixture',
-    objectStorageEndpoint: owned!.objectStorageUrl,
-    objectStorageRegion: 'us-east-1',
-    objectStoragePrefix: 'workflows/',
-    objectStorageForcePathStyle: true,
-    storageAccessKeyId: 'rivet-history',
-    storageAccessKey: 'local-verification-only',
+  let owned: Awaited<ReturnType<typeof startManagedHistoryStorage>> | undefined;
+  const processState = { settled: true, released: false };
+  const removeResources = onceFixtureCleanup(async () => {
+    const secondary: unknown[] = [];
+    try {
+      await owned?.close();
+    } catch (error) {
+      secondary.push(error);
+    }
+    try {
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (error) {
+      secondary.push(error);
+    }
+    throwFixtureErrors(undefined, secondary, 'Async fixture resource cleanup failed');
+  });
+  const releaseResources = () => {
+    if (!processState.settled)
+      return Promise.reject(Error('Async fixture process exit is unconfirmed; retaining its storage and root'));
+    processState.released = true;
+    return removeResources();
   };
-  let closing: Promise<void> | undefined;
-  const closeStorage = () => (closing ??= owned?.close() ?? Promise.resolve());
   try {
+    options.signal?.throwIfAborted();
+    hooks.onRoot?.(root);
+    options.signal?.throwIfAborted();
+    owned = options.storage
+      ? undefined
+      : await (hooks.startStorage ?? startManagedHistoryStorage)({ signal: options.signal });
+    options.signal?.throwIfAborted();
+    const storage = options.storage ?? {
+      storageMode: 'managed',
+      databaseMode: 'managed',
+      databaseSslMode: 'disable',
+      databaseConnectionString: owned!.databaseUrl,
+      storageUrl: owned!.objectStorageUrl + '/async-fixture',
+      objectStorageBucket: 'async-fixture',
+      objectStorageEndpoint: owned!.objectStorageUrl,
+      objectStorageRegion: 'us-east-1',
+      objectStoragePrefix: 'workflows/',
+      objectStorageForcePathStyle: true,
+      storageAccessKeyId: 'rivet-history',
+      storageAccessKey: 'local-verification-only',
+    };
     if (owned) {
       const pool = new Pool({ connectionString: owned.databaseUrl, connectionTimeoutMillis: 1000 });
+      let migrationFailure: unknown;
       try {
+        options.signal?.throwIfAborted();
         await migrateManagedWorkflowSchema(pool);
+        options.signal?.throwIfAborted();
+      } catch (error) {
+        migrationFailure = error;
       } finally {
-        await pool.end();
+        const secondary: unknown[] = [];
+        try {
+          await pool.end();
+        } catch (error) {
+          secondary.push(error);
+        }
+        throwFixtureErrors(migrationFailure, secondary, 'Async fixture schema initialization failed');
       }
     }
-    return await startOwnedProcess(root, { ...options, storage }, false, closeStorage);
+    options.signal?.throwIfAborted();
+    return await startOwnedProcess(root, { ...options, storage }, false, processState, releaseResources, hooks.spawn);
   } catch (error) {
-    await closeStorage();
-    await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+    const secondary: unknown[] = [];
+    if (processState.settled) {
+      try {
+        await releaseResources();
+      } catch (cleanupError) {
+        secondary.push(cleanupError);
+      }
+    }
+    throwFixtureErrors(error, secondary, 'Async workflow fixture startup failed');
     throw error;
   }
 }
@@ -100,8 +158,12 @@ async function startOwnedProcess(
   root: string,
   options: AsyncWorkflowOptions,
   resume: boolean,
-  closeStorage: () => Promise<void>,
+  processState: { settled: boolean; released: boolean },
+  releaseResources: () => Promise<void>,
+  spawn: typeof fork = fork,
 ): Promise<AsyncWorkflowProcess> {
+  options.signal?.throwIfAborted();
+  if (!processState.settled || processState.released) throw Error('Async fixture root is already in use or released');
   const entry = runtimeTestEntry(
     'tests/helpers/workflow-async-server.mjs',
     import.meta.url.endsWith('.js') ? 'prebuilt' : undefined,
@@ -109,9 +171,13 @@ async function startOwnedProcess(
   const compiled = entry.length === 1;
   const maxActiveRuns = options.maxActiveRuns ?? 4;
   const reservation = net.createServer();
-  await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => {
+    reservation.once('error', reject);
+    reservation.listen(0, '127.0.0.1', resolve);
+  });
   const port = (reservation.address() as net.AddressInfo).port;
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  options.signal?.throwIfAborted();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('RIVET_')));
   Object.assign(env, {
     PORT: String(port),
@@ -178,11 +244,14 @@ async function startOwnedProcess(
     );
     env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${shim.href}`].filter(Boolean).join(' ');
   }
-  const child = fork(entry.at(-1)!, [], {
+  if (!processState.settled || processState.released) throw Error('Async fixture root is already in use or released');
+  options.signal?.throwIfAborted();
+  const child = spawn(entry.at(-1)!, [], {
     env,
     execArgv: entry.slice(0, -1),
     silent: true,
   });
+  processState.settled = false;
   let logs = '';
   child.stdout!.on('data', (chunk) => {
     logs += chunk;
@@ -190,7 +259,19 @@ async function startOwnedProcess(
   child.stderr!.on('data', (chunk) => {
     logs += chunk;
   });
-  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  const exited = new Promise<number | null>((resolve) => {
+    child.once('exit', (code) => {
+      processState.settled = true;
+      resolve(code);
+    });
+    // A failed spawn has no process to kill and need not emit exit.
+    child.on('error', () => {
+      if (!child.pid) {
+        processState.settled = true;
+        resolve(null);
+      }
+    });
+  });
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   let nextId = 0;
   child.on('message', (message: { id: number; error?: string; result?: unknown }) => {
@@ -204,7 +285,8 @@ async function startOwnedProcess(
     for (const request of pending.values()) request.reject(new Error(`API exited\n${logs}`));
     pending.clear();
   });
-  const command = async <T = unknown>(
+  let retiring = false;
+  const sendCommand = async <T = unknown>(
     name: string,
     input?: { batches?: { round: number; count: number }[] },
     timeoutMs = 10_000,
@@ -241,21 +323,75 @@ async function startOwnedProcess(
       }
     });
   };
-  const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      await command('shutdown').catch(() => undefined);
-      const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000);
-      try {
-        await exited;
-      } finally {
-        clearTimeout(timeout);
-      }
+  const command = async <T = unknown>(
+    name: string,
+    input?: { batches?: { round: number; count: number }[] },
+    timeoutMs?: number,
+  ): Promise<T> => {
+    options.signal?.throwIfAborted();
+    if (retiring) throw Error('Async workflow fixture is closing');
+    return sendCommand<T>(name, input, timeoutMs);
+  };
+  let exitObserved = false;
+  void exited.then(() => {
+    exitObserved = true;
+  });
+  const forceStop = async () => {
+    if (exitObserved) return;
+    let killError: unknown;
+    try {
+      child.kill('SIGKILL');
+    } catch (error) {
+      killError = error;
+    }
+    try {
+      await withAsyncDeadline(exited, 'owned async fixture process exit after SIGKILL', 1000);
+    } catch (error) {
+      throwFixtureErrors(
+        error,
+        killError === undefined ? [] : [killError],
+        'Async fixture process exit is unconfirmed',
+      );
     }
   };
+  const stop = onceFixtureCleanup(async () => {
+    if (exitObserved) return;
+    // An exit can race the acknowledgement. The observed exit, not an IPC
+    // reply, is what permits removing this process's storage and root.
+    await sendCommand('shutdown').catch(() => undefined);
+    if (exitObserved) return;
+    try {
+      await withAsyncDeadline(exited, 'graceful async fixture process exit', 10000);
+    } catch {
+      await forceStop();
+    }
+  });
+  const closeOnce = onceFixtureCleanup(async () => {
+    try {
+      await stop();
+      await releaseResources();
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+  });
+  const close = () => {
+    retiring = true;
+    return closeOnce();
+  };
+  let abortStartup: ((reason: unknown) => void) | undefined;
+  const onAbort = () => {
+    if (abortStartup) abortStartup(options.signal!.reason);
+    else close().catch((error: unknown) => console.error('Async fixture cancellation cleanup failed:', error));
+  };
+  let restarting: Promise<AsyncWorkflowProcess> | undefined;
   try {
     const info = await new Promise<{ baseUrl: string; projectId: string; projectPath: string; pid: number }>(
       (resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error(`API startup timeout\n${logs}`)), 45_000);
+        abortStartup = (reason) => {
+          clearTimeout(timeout);
+          reject(reason);
+        };
         child.on(
           'message',
           (message: { ready?: { baseUrl: string; projectId: string; projectPath: string; pid: number } }) => {
@@ -273,21 +409,48 @@ async function startOwnedProcess(
           clearTimeout(timeout);
           reject(Object.assign(new Error(`API exited during startup\n${logs}`), { exitCode, signalCode }));
         });
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+        if (options.signal?.aborted) onAbort();
       },
     );
+    abortStartup = undefined;
+    options.signal?.throwIfAborted();
     return {
       ...info,
       root,
       command,
       exited,
-      async restart() {
-        await stop();
-        return startOwnedProcess(root, options, true, closeStorage);
+      restart() {
+        if (!restarting && retiring) return Promise.reject(Error('Async workflow fixture is closing'));
+        retiring = true;
+        return (restarting ??= (async () => {
+          options.signal?.throwIfAborted();
+          await stop();
+          // The replacement gets the signal listener. The retired handle must
+          // not try to dispose resources now owned by that replacement.
+          options.signal?.removeEventListener('abort', onAbort);
+          try {
+            return await startOwnedProcess(root, options, true, processState, releaseResources, spawn);
+          } catch (error) {
+            const secondary: unknown[] = [];
+            if (processState.settled) {
+              try {
+                await releaseResources();
+              } catch (cleanupError) {
+                secondary.push(cleanupError);
+              }
+            }
+            throwFixtureErrors(error, secondary, 'Async fixture restart failed');
+            throw error;
+          }
+        })());
       },
       get logs() {
         return logs;
       },
       async persistedMetadata() {
+        options.signal?.throwIfAborted();
+        if (retiring) throw Error('Async workflow fixture is closing');
         const pool = new Pool({
           connectionString: String(options.storage!.databaseConnectionString),
           connectionTimeoutMillis: 1000,
@@ -302,22 +465,17 @@ async function startOwnedProcess(
           await pool.end();
         }
       },
-      async close() {
-        try {
-          await stop();
-        } finally {
-          try {
-            await closeStorage();
-          } finally {
-            await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-          }
-        }
-      },
+      close,
     };
   } catch (error) {
-    child.kill('SIGKILL');
-    await exited;
-    await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+    options.signal?.removeEventListener('abort', onAbort);
+    const secondary: unknown[] = [];
+    try {
+      await forceStop();
+    } catch (cleanupError) {
+      secondary.push(cleanupError);
+    }
+    throwFixtureErrors(error, secondary, 'Async workflow process startup failed');
     throw error;
   }
 }

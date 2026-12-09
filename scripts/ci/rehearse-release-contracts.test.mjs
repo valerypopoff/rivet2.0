@@ -9,6 +9,7 @@ import {
   assertPrePushSelection,
   readPrePushSelection,
   assertManagedDataReport,
+  assertFixtureStartupReport,
   assertProcessReport,
   assertProcessStages,
   assertWriterProcessReport,
@@ -78,6 +79,7 @@ const processResult = () => ({
   ].map((name) => ({ name, status: 'passed' })),
   workerTests: { passed: 2, skipped: 0 },
   storageLifecycleTests: { passed: 4, skipped: 0, files: [...storageLifecycleTestFiles] },
+  compiledReadiness: { passed: 11, skipped: 0 },
   pilot,
   writerSettlement,
 });
@@ -101,6 +103,8 @@ test('process stage admission requires both lifecycle and writer tests without m
   ]) {
     assert.throws(() => assertProcessStages({ ...processResult(), storageLifecycleTests: value }));
   }
+  for (const compiledReadiness of [undefined, { passed: 0, skipped: 0 }, { passed: 1, skipped: 1 }])
+    assert.throws(() => assertProcessStages({ ...processResult(), compiledReadiness }));
 });
 
 test('local lifecycle coverage requires the failing shutdown boundary and complete executed tests', () => {
@@ -109,20 +113,31 @@ test('local lifecycle coverage requires the failing shutdown boundary and comple
     'backend drain keeps evidence alive until held accepted work finishes',
     'backend dispose keeps evidence alive until held accepted work finishes',
     'a failed recording drain retains the owner and its stores',
-    '# tests 4',
-    '# pass 4',
+    'cancelled import retains its owner until setup settles and blocks overlapping mutation',
+    'assertion failure before release still settles the held acquisition and permits the next owner',
+    'cancellation before child readiness waits for exit and preserves its reason',
+    'restart transfers cancellation to only the replacement process',
+    'suite cleanup deadline retains a late acquisition and blocks another owner',
+    '# tests 9',
+    '# pass 9',
     '# fail 0',
     '# cancelled 0',
     '# skipped 0',
     '# todo 0',
     '',
   ].join('\n');
-  assert.equal(assertStorageLifecycleTests(tap).passed, 4);
+  assert.equal(assertStorageLifecycleTests(tap).passed, 9);
   assert.ok(storageLifecycleTestFiles.includes('src/tests/managed-operations.test.ts'));
   for (const invalid of [
-    tap.replace('# pass 4', '# pass 3'),
+    tap.replace('# pass 9', '# pass 8'),
     tap.replace('# skipped 0', '# skipped 1'),
     tap.replace('backend drain keeps evidence alive until held accepted work finishes', 'another test'),
+    tap.replace(
+      'cancelled import retains its owner until setup settles and blocks overlapping mutation',
+      'another test',
+    ),
+    tap.replace('cancellation before child readiness waits for exit and preserves its reason', 'another test'),
+    tap.replace('restart transfers cancellation to only the replacement process', 'another test'),
     '',
   ]) {
     assert.throws(() => assertStorageLifecycleTests(invalid));
@@ -219,6 +234,30 @@ test('managed result requires the executed recovery and fourth owner with preser
   assert.throws(() => assertManagedDataReport(JSON.stringify(data) + '\n' + JSON.stringify(data)));
 });
 
+test('cold fixture admission requires held-probe, release and cleanup evidence', () => {
+  const report = {
+    contract: 'managed-fixture-startup-v1',
+    outcome: 'passed',
+    platform: 'win32',
+    runtime: 'v24.22.1',
+    probeWhileHeld: true,
+    readyAfterRelease: true,
+    cleanupConfirmed: true,
+  };
+  assert.deepEqual(assertFixtureStartupReport(JSON.stringify(report)), report);
+  for (const change of [
+    { probeWhileHeld: false },
+    { readyAfterRelease: false },
+    { cleanupConfirmed: false },
+    { platform: 'unknown' },
+    { runtime: 'v22.0.0' },
+    { outcome: 'failed' },
+  ])
+    assert.throws(() => assertFixtureStartupReport(JSON.stringify({ ...report, ...change })));
+  assert.throws(() => assertFixtureStartupReport(''));
+  assert.throws(() => assertFixtureStartupReport(JSON.stringify(report) + '\n' + JSON.stringify(report)));
+});
+
 test('worker proof refuses empty, skipped or failed schedules and non-Linux or incomplete process reports', () => {
   const tap =
     'replacement retry keeps its wake-up\na due replacement blocked by startup capacity\n# tests 2\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n';
@@ -254,9 +293,21 @@ test('an aggregate pre-push pass requires every declared stage and explicit brow
       outcome: 'passed',
       tests: { passed: 103, skipped: 0 },
       haBrowserDependencies: { coldCoreAbsent: true, prepared: true },
+      fixtureStartup: {
+        contract: 'managed-fixture-startup-v1',
+        outcome: 'passed',
+        platform: 'win32',
+        runtime: 'v24.22.1',
+        probeWhileHeld: true,
+        readyAfterRelease: true,
+        cleanupConfirmed: true,
+      },
     },
   };
   assert.doesNotThrow(() => assertPrePushResult(result));
+  const missingColdProof = structuredClone(result);
+  delete missingColdProof.browser.fixtureStartup;
+  assert.throws(() => assertPrePushResult(missingColdProof), /cold fixture/);
   const oldResult = structuredClone(result);
   delete oldResult.managedData.recoveryToNextOwner;
   assert.throws(() => assertPrePushResult(oldResult), /recovered-next-owner/);

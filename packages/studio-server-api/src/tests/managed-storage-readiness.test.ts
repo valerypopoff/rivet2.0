@@ -1,14 +1,115 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { Client } from 'pg';
 import { waitForManagedStorage } from './helpers/managed-storage-readiness.js';
+import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
 
 const target = {
   databaseUrl: 'postgres://postgres@127.0.0.1/fixture',
   objectStorageUrl: 'http://127.0.0.1',
   timeoutMs: 1000,
 };
+
+const readinessPeer = (): Promise<
+  typeof import('../../../../deploy/studio-server/scripts/test-fixtures/readiness-peer.mjs')
+> =>
+  import(
+    pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/readiness-peer.mjs')).href
+  );
+
+test(
+  'readiness expiry closes a real idle pg socket even when the peer withholds shutdown',
+  { timeout: 4000 },
+  async (t) => {
+    const { startReadinessPeer } = await readinessPeer();
+    const peer = await startReadinessPeer({ holdClose: true });
+    t.after(() => peer.close());
+    const sockets: net.Socket[] = [];
+    await assert.rejects(
+      waitForManagedStorage({
+        ...target,
+        databaseUrl: peer.databaseUrl,
+        timeoutMs: 1000,
+        createClient: (config) => {
+          return new Client({
+            ...config,
+            stream: () => {
+              const socket = config.stream();
+              assert.ok(socket instanceof net.Socket);
+              sockets.push(socket);
+              return socket;
+            },
+          });
+        },
+        fetchImpl: async () => new Response('', { status: 200 }),
+      }),
+      /deadline exceeded/,
+    );
+    assert.deepEqual(peer.queries, ['SELECT 1']);
+    assert.equal(peer.terminations, 1);
+    assert.equal(sockets.length, 1);
+    assert.ok(sockets[0].closed, 'The owned probe socket must emit close, not just settle its waiting promise');
+  },
+);
+
+test(
+  'an idle pg disconnect cancels the pending health GET before a fresh readiness attempt',
+  { timeout: 4000 },
+  async (t) => {
+    const { startReadinessPeer } = await readinessPeer();
+    const peer = await startReadinessPeer();
+    t.after(() => peer.close());
+    let requests = 0,
+      cancelled = 0;
+    await waitForManagedStorage({
+      ...target,
+      databaseUrl: peer.databaseUrl,
+      timeoutMs: 2000,
+      fetchImpl: async (_url, init) => {
+        if (++requests > 1) return new Response('', { status: 200 });
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal.addEventListener(
+            'abort',
+            () => {
+              cancelled++;
+              reject(init.signal.reason);
+            },
+            { once: true },
+          );
+          peer.disconnect();
+        });
+      },
+    });
+    assert.equal(cancelled, 1);
+    assert.equal(requests, 2);
+    assert.deepEqual(peer.queries, ['SELECT 1', 'SELECT 1']);
+  },
+);
+
+test('caller cancellation stays active while the readiness client is closing', { timeout: 4000 }, async (t) => {
+  const { startReadinessPeer } = await readinessPeer();
+  const peer = await startReadinessPeer({ holdClose: true });
+  t.after(() => peer.close());
+  const controller = new AbortController();
+  const reason = Error('caller stopped readiness');
+  const pending = waitForManagedStorage({
+    ...target,
+    databaseUrl: peer.databaseUrl,
+    timeoutMs: 2000,
+    signal: controller.signal,
+    fetchImpl: async () => new Response('', { status: 200 }),
+  });
+  const rejected = assert.rejects(pending, (error) => error === reason);
+  const end = performance.now() + 1000;
+  while (!peer.terminations && performance.now() < end) await delay(10);
+  assert.equal(peer.terminations, 1);
+  controller.abort(reason);
+  await rejected;
+});
 
 for (const disconnect of ['end', 'resetAndDestroy'] as const)
   test(`real pg readiness survives a startup ${disconnect} without replaying writes`, { timeout: 5000 }, async () => {
@@ -230,6 +331,37 @@ test('a readiness cleanup error does not replace the original query failure', as
       return true;
     },
   );
+});
+
+test('a failed probe does not wait out admission when its client refuses to end', { timeout: 4000 }, async (t) => {
+  const failure = Object.assign(Error('authentication rejected'), { code: '28P01' });
+  const cancellation = new AbortController();
+  t.after(() => cancellation.abort(Error('test finished')));
+  let attempts = 0;
+  await assert.rejects(
+    waitForManagedStorage({
+      ...target,
+      timeoutMs: 30000,
+      signal: cancellation.signal,
+      createClient: () => {
+        attempts++;
+        return {
+          connect: async () => {
+            throw failure;
+          },
+          query: async () => {},
+          end: () => new Promise<void>(() => {}),
+        };
+      },
+    }),
+    (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors[0], failure);
+      assert.match(error.errors[1].message, /cleanup is unconfirmed/);
+      return true;
+    },
+  );
+  assert.equal(attempts, 1);
 });
 
 test('cancelling an active readiness query closes it and preserves cancellation', async () => {

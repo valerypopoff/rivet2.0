@@ -1,6 +1,7 @@
 // Each standalone command owns its complete list. The guarded CI lane can credit
 // only full-file runs, never the name-filtered checks in verify-rollout-source.
 export const rolloutSourceTests = [
+  'packages/studio-server-api/scripts/readiness-types.test.mjs',
   'deploy/studio-server/scripts/staging-recovery-contract.test.mjs',
   'scripts/ci/editor-test-shards.test.mjs',
   'scripts/ci/rehearse-source-contracts.test.mjs',

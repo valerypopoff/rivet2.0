@@ -8,6 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { runLocalCommand } from './local-command.mjs';
 import {
   assertManagedDataReport,
+  assertFixtureStartupReport,
   cleanupTransitionFixtures,
   prepareTransitionImages,
 } from './rehearse-release-contracts.mjs';
@@ -268,6 +269,26 @@ export async function runBrowserPhase({
         },
         ...(managedData
           ? [
+              {
+                name: 'fixture-startup',
+                cap: 60000,
+                run: async (time) => {
+                  state.managedImages = await prepareTransitionImages(docker, time, false);
+                  save();
+                  const result = await yarn(
+                    [
+                      'workspace',
+                      '@valerypopoff/rivet-studio-server-api',
+                      'exec',
+                      'tsx',
+                      'src/tests/managed-fixture-startup.integration.ts',
+                    ],
+                    time,
+                    'fixture-startup.log',
+                  );
+                  state.fixtureStartup = assertFixtureStartupReport(result.stdout);
+                },
+              },
               {
                 name: 'managed-data',
                 cap: 180_000,

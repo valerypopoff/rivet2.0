@@ -47,11 +47,153 @@ Regression coverage uses the real pg driver against deterministic TCP EOF/reset
 peers, plus query and HTTP socket failures. Authentication and unknown errors
 still fail immediately. This policy applies only to SELECT 1 and the health GET;
 it never retries migrations, seeds, CREATE/DROP or application requests.
+The API and actor adapters now delegate to the same fixture-only
+`fixtures/storage-readiness.mjs` implementation. The actor retains bounded DNS
+propagation retries for its namespace Service; desktop probes do not acquire that
+exception. The helper supplies the installed pg driver's stream factory, keeps
+idle errors observed and cancellation armed through `end()`, and destroys only
+its own stream on expiry. Admission still ends at the original deadline; a
+separate one-second maximum joins transport cleanup. Cleanup failure remains an
+error, with the original observation/cancellation failure preserved.
+
+The managed suite claims one process-local owner before creating roots or
+changing environment variables. Overlapping construction fails before mutation;
+an old close/cancellation cannot restore its environment over a successor. The
+owner permits the existing scoped per-test environment overrides; it does not
+require each value to stay constant. A failed, unconfirmed cleanup retains the
+owner until the existing isolated worker boundary terminates it.
+
+The suite accepts caller cancellation before construction and carries it through
+loading and initialization. It fences close synchronously and joins raw setup
+and startup work, not the initialization promise whose catch joins rollback.
+This avoids a circular wait. A pending import is joined, not treated as cancelled
+merely because a waiting promise expired. No acquisition, seed, migration or
+child startup may begin after cancellation is observed.
+That join and writer disposal share a sixty-second cleanup deadline; owned
+container cleanup receives the remaining deadline rather than starting another
+sixty seconds. If startup or writers cannot settle, cleanup fails and retains
+their roots/stores for the enclosing owner to recover. It does not delete under
+potentially active work or claim that a timeout stopped the work.
+Construction/import and storage-acquisition failures restore their own environment
+and roots after settlement. The async-process helper likewise owns its root before
+acquiring storage and passes the caller signal to storage and child startup.
+Its cleanup requires an observed process exit: the existing ten-second
+shutdown request and ten-second graceful wait are followed by at most one kill
+and a one-second exit observation. A missing exit retains storage/root and
+reports uncertainty. Stop, cleanup and restart are memoized; a released root
+cannot start another process. Private fixture dependency seams permit
+deterministic failure injection; they do not change application endpoints or
+replay initialization.
+
+Explicit async-fixture close or restart fences public commands and metadata
+reads synchronously, before deferred teardown begins. The internal shutdown
+request still uses the same memoized stop operation. Restart removes the
+retired process's cancellation listener before transferring control; only the
+replacement listens for cancellation. The regression requires one active
+listener after handoff and none after final cleanup, and verifies that a stale
+managed-suite close cannot change a successor's environment.
+
+The short ownership/race regressions use the existing runtime-injection seam
+with explicitly shaped lifecycle doubles; unexpected application operations
+fail. They retain their five-second watchdogs and release held operations in
+unconditional teardown. Cases that deliberately leave a cleanup owner unusable
+live in separate test files, using the existing Node test-process isolation.
+No reset method can turn unconfirmed cleanup into reusable state.
+
+Actual application loading remains in the existing real consumer tests. Their
+normal fixture logs now separate setup/runtime loading, initialization and
+cleanup timing without exposing environment values. A cached or double-backed
+test is not cold application evidence. This distinction fixes the December 9
+regression design error: a five-second race test previously spent over eight
+seconds loading the application before its cleanup operation even began.
+
+History storage records each unique name, ownership label and resolved image
+before Docker launch. A missing launch reply triggers bounded exact-name
+inspection, never a second launch. A first empty result cannot prove cleanup;
+unknown or foreign ownership remains a failure. Removal attempts are memoized,
+and independent cleanup uses its own deadline after observation cancellation.
+The enclosing owner label is validated before recording a launch intent. A
+failed probe destroys its disposable socket without waiting out the admission
+budget for graceful shutdown. Both adapter regressions observe the owned client
+socket's close event; a deliberately half-open peer is not evidence that the
+local socket survived.
+
+The lifecycle, cleanup-failure and unsettled-owner test files are registered with
+the normal API suite and the local storage-lifecycle list. The local result reader
+requires the critical cancellation/ownership cases as well as complete test
+counts. The latter lane also executes the compiled readiness
+test from its existing build. The host managed-data lane requires
+`managed-fixture-startup.integration.ts`: one real PostgreSQL/MinIO fixture holds
+initialization, observes an actual failed connection attempt, then releases the
+barrier once and verifies readiness and cleanup. Its required
+`managed-fixture-startup-v1` result is separate from the retained-data result;
+neither a warm database nor an unrelated passing test count can replace it.
+Before this stage launches storage, its parent persists the resolved image IDs
+alongside the enclosing owner. Outer cleanup can therefore reconcile these
+containers even when cold startup fails before the retained-data stage begins.
+On Windows this is a host API with Linux storage, while the socket controls also
+run in the Linux lane. The first focused run passed 65 checks, timed out one
+mis-scoped cleanup test and skipped one optional Docker case. That result and
+the later cold/warm diagnostic remain historical evidence. The subsequent
+ownership/cancellation/isolation revision subsequently passed the focused
+working-tree selection: 40 API cases, 12 actor cases and 25 diagnostics/contract
+cases, with one explicitly excluded optional real-Docker case. The former timeout,
+close, restart and pre-readiness cancellation cases also passed separately in
+fresh processes. Evidence: artifacts/readiness-cleanup-focused-20261209-33c12822.
+This remains source/tsx evidence. The subsequent remaining-validation run passed
+formatting and test-style, then stopped at API TS2345 in
+`managed-storage-readiness.test.ts:36`; it did not reach the final clean/compiled
+profile, real cold-Docker proof or packaged actor/security gates. Evidence:
+artifacts/remaining-local-validation-20261209-30979988. The subsequent typing repair
+has now passed the focused gates recorded below; full final-source qualification
+is pending and the current instruction stops before CI. Earlier source/tsx passes
+do not certify this changed revision.
 The compiled writer fixture records that one CREATE's outcome and elapsed time
 on success or failure, alongside its existing process result and failure evidence.
 Its readiness adapter accepts the installed driver's connection result without
 depending on its value. Focused tsx tests transpile only; the fresh tsc build is
 required to catch driver-interface type mismatches before process execution.
+
+The readiness type contract now replaces `ClientConfig.stream` using `Omit`, then
+requires the factory for the owned Socket. The optional custom client remains
+optional, and the minimal client accepts pg's actual connect result. Both real-pg
+regressions observe the Socket returned to the driver's factory invocation.
+The API and protocol-peer URL imports have explicit module types; shared readiness
+completion is `Promise<void>`. The health-GET callback requires its actual abort
+signal and redirect policy; it accepts the normal fetch implementation without
+making tests assume a nullable signal. The compile-only fixture uses type-only
+imports and injected signatures, so its emitted module has no runtime dependency
+on source-relative JavaScript paths.
+
+`packages/studio-server-api/scripts/check-readiness-types.mjs` uses the installed
+TypeScript and `tsconfig.readiness.json` to check the selected JavaScript bodies,
+typed API adapter and compile-only positive/negative cases. It also requires the
+actual implementation roots, enabled checking, typed exported signatures and
+matching declarations. `verify-rollout-source.mjs` runs it before runtime work,
+so local and GitHub source gates use the same entrypoint. The source suite includes
+in-memory broken-producer, missing-fetch-signal, actor-mapping, peer, missing-export,
+any-return, disabled-checking and missing-root regressions. Each injected type
+fault must report its expected diagnostic at the changed expression; an unrelated
+error elsewhere in the file is insufficient. Compiler `noCheck` and relaxed
+null/any/function checking are rejected before program construction. These
+configuration controls therefore do not repeat the full compile. Public compiler
+APIs preserve the source file's parse settings when replacing text in memory.
+The controls do not modify the checkout,
+load the application or start storage. This supplements API tsc, compiled readiness
+and the packaged actor gates; it does not replace any of them.
+
+After validation is authorized, the narrow command is
+`yarn workspace @valerypopoff/rivet-studio-server-api exec node scripts/check-readiness-types.mjs`.
+Its regression command uses the same workspace with
+`exec node --test scripts/readiness-types.test.mjs`. The focused December 9 run
+passed both type checks and 33 tests: five compiler regressions, 15 API readiness,
+12 selected actor readiness/read-deadline cases and one registration case, without
+failures, cancellations or skips. All commands used Node 24.22.1. Evidence:
+artifacts/readiness-typing-focused-20261209-4bf5baa7. This is source/working-tree
+evidence only; clean/compiled, cold-Docker, packaged and CI gates remain pending.
+The current instruction is to report and stop. Runtime deadlines, cleanup rules
+and read-only retry scope stay unchanged. The active queue and coverage criteria are
+in [CURRENT-ROLLOUT-PLAN.md](../../artifacts/observer-evidence-repair-20261208/CURRENT-ROLLOUT-PLAN.md).
 
 Failure diagnostics run only against exact owned fixture containers before their
 removal. They retain operational PostgreSQL log lines, exit/OOM state and aggregate

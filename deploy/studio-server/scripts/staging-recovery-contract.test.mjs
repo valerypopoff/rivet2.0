@@ -47,9 +47,95 @@ import { spawnSync } from 'node:child_process';
 import { waitForActorRecoveryStores, prepareActorRecoveryStores } from './fixtures/actor-recovery-store-readiness.mjs';
 import { renderDependencies } from './kubernetes-managed-release-gate.mjs';
 import { parseAllDocuments } from 'yaml';
-import { createServer as createTcpServer } from 'node:net';
+import { createServer as createTcpServer, Socket } from 'node:net';
 import { createRequire } from 'node:module';
 import { assertLocalEngine } from '../../../scripts/ci/rehearse-source-contracts.mjs';
+import { startReadinessPeer } from './test-fixtures/readiness-peer.mjs';
+
+for (const failure of [
+  Object.assign(Error('reset'), { code: 'ECONNRESET' }),
+  Error('Connection terminated unexpectedly'),
+  new TypeError('fetch failed', { cause: Object.assign(Error('socket closed'), { code: 'UND_ERR_SOCKET' }) }),
+  Object.assign(Error('service name is not published yet'), { code: 'ENOTFOUND' }),
+])
+  test(`actor readiness classifies startup observation: ${failure.code ?? failure.cause?.code ?? failure.message}`, async () => {
+    let attempts = 0,
+      closes = 0;
+    await waitForActorRecoveryStores({
+      postgresUrl: 'postgres://fixture',
+      minioUrl: 'http://fixture',
+      timeoutMs: 1000,
+      createClient: () => ({
+        connect: async () => {
+          if (++attempts === 1) throw failure;
+        },
+        query: async (sql) => assert.equal(sql, 'SELECT 1'),
+        end: async () => {
+          closes++;
+        },
+      }),
+      fetchImpl: async () => new Response('', { status: 200 }),
+    });
+    assert.equal(attempts, 2);
+    assert.equal(closes, 2);
+  });
+
+test('actor readiness rejects an invalid health endpoint without waiting out the budget', async () => {
+  let attempts = 0;
+  await assert.rejects(
+    waitForActorRecoveryStores({
+      postgresUrl: 'postgres://fixture',
+      minioUrl: 'http://fixture',
+      timeoutMs: 1000,
+      createClient: () => ({
+        connect: async () => {
+          attempts++;
+        },
+        query: async () => {},
+        end: async () => {},
+      }),
+      fetchImpl: async () => new Response('', { status: 403 }),
+    }),
+    /403/,
+  );
+  assert.equal(attempts, 1);
+});
+
+test(
+  'actor readiness closes the real pg transport after an unacknowledged graceful shutdown',
+  { timeout: 4000 },
+  async (t) => {
+    const peer = await startReadinessPeer({ holdClose: true });
+    t.after(() => peer.close());
+    const Client = createRequire(new URL('../../../packages/studio-server-api/package.json', import.meta.url))(
+      'pg',
+    ).Client;
+    const sockets = [];
+    await assert.rejects(
+      waitForActorRecoveryStores({
+        postgresUrl: peer.databaseUrl,
+        minioUrl: 'http://fixture',
+        timeoutMs: 1000,
+        createClient: (config) => {
+          return new Client({
+            ...config,
+            stream: () => {
+              const socket = config.stream();
+              assert.ok(socket instanceof Socket);
+              sockets.push(socket);
+              return socket;
+            },
+          });
+        },
+        fetchImpl: async () => new Response('', { status: 200 }),
+      }),
+      /deadline exceeded|not ready/,
+    );
+    assert.deepEqual(peer.queries, ['SELECT 1']);
+    assert.equal(sockets.length, 1);
+    assert.equal(sockets[0].closed, true);
+  },
+);
 
 test('actor recovery admits the actual standard runner while the local profile retains its separate memory floor', () => {
   // Main 48005317381, job 147273048602: 4 CPUs, Total Memory 15.61GiB.

@@ -29,6 +29,7 @@ import {
   supportedContracts,
 } from './rehearse-source-contracts.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
+import { rolloutSourceCommands } from './verify-rollout-source.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const sha = 'a'.repeat(40),
@@ -38,6 +39,21 @@ const sha = 'a'.repeat(40),
 const runId = '12345678-1234-1234-1234-123456789abc';
 const success = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
 const fixture = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-local-source-'));
+
+test('shared source gate checks readiness implementations before runtime work and registers its negative controls', () => {
+  const commands = rolloutSourceCommands();
+  assert.deepEqual(commands[0], [
+    '.yarn/releases/yarn-4.17.1.cjs',
+    'workspace',
+    '@valerypopoff/rivet-studio-server-api',
+    'exec',
+    'node',
+    'scripts/check-readiness-types.mjs',
+  ]);
+  assert.equal(commands.filter((args) => args.includes('scripts/check-readiness-types.mjs')).length, 1);
+  assert.ok(commands.some((args) => args.includes('packages/studio-server-api/scripts/readiness-types.test.mjs')));
+  assert.ok(!rolloutSourceCommands(true).some((args) => args.includes('scripts/check-readiness-types.mjs')));
+});
 
 test('assembled tool context imports its actual source and process launchers without checkout dependencies', async () => {
   const directory = fixture();

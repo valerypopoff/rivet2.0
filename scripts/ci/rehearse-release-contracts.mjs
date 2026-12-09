@@ -20,6 +20,9 @@ export const storageLifecycleTestFiles = Object.freeze([
   'src/tests/workflow-storage-services.test.ts',
   'src/tests/managed-maintenance.test.ts',
   'src/tests/managed-storage-readiness.test.ts',
+  'src/tests/managed-fixture-cleanup-failure.test.ts',
+  'src/tests/managed-fixture-lifecycle.test.ts',
+  'src/tests/managed-fixture-unsettled.test.ts',
   'src/tests/writer-fixture-database.test.ts',
   'src/tests/process-retirement.test.ts',
   'src/tests/lifecycle-boundaries.test.ts',
@@ -138,6 +141,28 @@ function assertManagedDataResult(report) {
   return report;
 }
 
+export function assertFixtureStartupReport(log) {
+  const reports = String(log)
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('{'))
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    })
+    .filter((report) => report?.contract === 'managed-fixture-startup-v1');
+  assert.equal(reports.length, 1, 'Missing or duplicated cold fixture startup proof');
+  const report = reports[0];
+  assert.equal(report.outcome, 'passed');
+  assert.ok(['win32', 'linux', 'darwin'].includes(report.platform));
+  assert.match(report.runtime, /^v24\./);
+  for (const flag of ['probeWhileHeld', 'readyAfterRelease', 'cleanupConfirmed'])
+    assert.equal(report[flag], true, `Missing cold fixture proof: ${flag}`);
+  return report;
+}
+
 export function assertPrePushResult(state) {
   assert.ok(Array.isArray(state.prePush?.required), 'Missing required-stage manifest');
   assert.equal(new Set(state.prePush.required).size, state.prePush.required.length);
@@ -159,6 +184,7 @@ export function assertPrePushResult(state) {
   assert.equal(state.process?.cleanup?.confirmed, true);
   assertManagedDataResult(state.managedData);
   const host = state.browser ?? state.managedDataHost;
+  assertFixtureStartupReport(JSON.stringify(host?.fixtureStartup));
   assert.equal(host?.haBrowserDependencies?.coldCoreAbsent, true, 'Missing cold HA browser dependency control');
   assert.equal(host?.haBrowserDependencies?.prepared, true, 'HA browser dependencies were not prepared');
   assert.ok(
@@ -194,6 +220,11 @@ export function assertStorageLifecycleTests(log) {
     'backend drain keeps evidence alive until held accepted work finishes',
     'backend dispose keeps evidence alive until held accepted work finishes',
     'a failed recording drain retains the owner and its stores',
+    'cancelled import retains its owner until setup settles and blocks overlapping mutation',
+    'assertion failure before release still settles the held acquisition and permits the next owner',
+    'cancellation before child readiness waits for exit and preserves its reason',
+    'restart transfers cancellation to only the replacement process',
+    'suite cleanup deadline retains a late acquisition and blocks another owner',
   ])
     assert.ok(log.includes(witness), `Missing storage lifecycle test: ${witness}`);
   return { ...result, files: [...storageLifecycleTestFiles] };
@@ -233,6 +264,8 @@ export function assertProcessStages(result) {
   assert.ok(result.storageLifecycleTests?.passed > 0, 'Storage lifecycle tests are missing');
   assert.equal(result.storageLifecycleTests.skipped, 0);
   assert.deepEqual(result.storageLifecycleTests.files, storageLifecycleTestFiles);
+  assert.ok(result.compiledReadiness?.passed > 0, 'Compiled readiness contract is missing');
+  assert.equal(result.compiledReadiness.skipped, 0);
   assertWriterProcessReport(result.writerSettlement);
 }
 
@@ -595,6 +628,22 @@ export async function runProcessInside() {
                 time,
                 'storage-lifecycle-tests.tap',
               ),
+            );
+            state.compiledReadiness = assertCompleteTests(
+              await yarn(
+                [
+                  'workspace',
+                  '@valerypopoff/rivet-studio-server-api',
+                  'exec',
+                  'node',
+                  '--test',
+                  '--test-reporter=tap',
+                  'dist/studio-server-api/src/tests/managed-storage-readiness.test.js',
+                ],
+                time,
+                'compiled-readiness.tap',
+              ),
+              'Compiled readiness tests',
             );
           },
         },

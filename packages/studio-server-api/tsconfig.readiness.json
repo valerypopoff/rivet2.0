@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": false,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "files": [
+    "src/tests/helpers/storage-readiness-contract.ts",
+    "src/tests/helpers/storage-readiness.types.ts",
+    "src/tests/helpers/managed-storage-readiness.ts",
+    "../../deploy/studio-server/scripts/fixtures/storage-readiness.mjs",
+    "../../deploy/studio-server/scripts/fixtures/storage-readiness.d.mts",
+    "../../deploy/studio-server/scripts/fixtures/actor-recovery-store-readiness.mjs",
+    "../../deploy/studio-server/scripts/test-fixtures/readiness-peer.mjs",
+    "../../deploy/studio-server/scripts/test-fixtures/readiness-peer.d.mts"
+  ],
+  "include": []
+}
