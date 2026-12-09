@@ -193,7 +193,11 @@ artifacts/readiness-typing-focused-20261209-4bf5baa7. This is source/working-tre
 evidence only; clean/compiled, cold-Docker, packaged and CI gates remain pending.
 The current instruction is to report and stop. Runtime deadlines, cleanup rules
 and read-only retry scope stay unchanged. The active queue and coverage criteria are
-in [CURRENT-ROLLOUT-PLAN.md](../../artifacts/observer-evidence-repair-20261208/CURRENT-ROLLOUT-PLAN.md).
+in the checkout-local plan at
+`artifacts/observer-evidence-repair-20261208/CURRENT-ROLLOUT-PLAN.md` when present.
+That ignored evidence directory is absent from clean checkouts; it is a local
+reference, not a shipped documentation dependency. The commands and required
+gates in this tracked document remain available independently of that plan.
 
 Failure diagnostics run only against exact owned fixture containers before their
 removal. They retain operational PostgreSQL log lines, exit/OOM state and aggregate
