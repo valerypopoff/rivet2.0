@@ -18,6 +18,7 @@ const fixture = await createHistoryStorageFixture({
   hiddenReads: scenario === 'lost-ack' ? 1 : 0,
 });
 let nativeCalls = 0;
+let nativeExecutions = 0;
 const controller = new AbortController();
 try {
   const nativeCleanup: NonNullable<typeof fixture.intercept> = async (args, options, next) => {
@@ -26,6 +27,10 @@ try {
     assert.ok(options.timeoutMs > 1000);
     const reply = await next();
     nativeCalls++;
+    // Check every cleanup operation's options and synthetic ownership effects.
+    // One real launcher proves the Windows boundary without paying identical
+    // PowerShell/job startup costs for every inspect/remove observation.
+    if (nativeCalls > 1) return reply;
     // Exercise the real kernel-job launcher with a harmless child. No Docker
     // command is sent and no real database/container is allocated.
     const result = await runLocalCommand(
@@ -33,6 +38,7 @@ try {
       ['-e', 'process.stdout.write(process.argv[1])', JSON.stringify(reply)],
       options,
     );
+    nativeExecutions++;
     return JSON.parse(result.stdout);
   };
   if (scenario === 'lost-ack') {
@@ -116,6 +122,7 @@ try {
       assert.equal(nativeCalls, 6);
     }
   }
+  if (scenario !== 'in-flight-timeout') assert.equal(nativeExecutions, scenario === 'expired' ? 0 : 1);
   console.log(JSON.stringify({ scenario, platform: process.platform, nativeCalls, passed: true }));
 } finally {
   await waitForManagedGateCommands();

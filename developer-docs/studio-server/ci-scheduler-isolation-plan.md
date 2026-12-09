@@ -31,6 +31,15 @@ remains in its existing post-build phase. Its missing-config negative control
 and all nine shared-helper regressions pass locally. Repeat the exact-commit
 profile after committing this correction; no push or CI retry preceded it.
 
+The separate Windows acknowledged-cleanup probe also repeated its historical
+12-second timeout under the real profile's load. Its fixture launched the same
+harmless native command for all six synthetic inspection/removal observations.
+It now verifies all operation options/ownership effects but executes one native
+launcher per scenario, with an explicit execution-count assertion. The held
+native-command timeout remains unchanged. All 13 Windows command/cleanup tests
+pass with the existing 10/12/15-second limits; production code is unchanged.
+The final test-only follow-up still requires its exact-commit local profile.
+
 **Current gate: blocked on develop Build
 [`48416848556`](https://github.com/valerypopoff/rivet2.0/actions/runs/48416848556),
 source `c97ebad8b5b46ab20f452cca3dd20d7ab486fdde`. The repair and its targeted

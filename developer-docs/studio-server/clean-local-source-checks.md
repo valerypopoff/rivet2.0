@@ -77,6 +77,15 @@ API invocation must compile the owned fixture without an override. The
 complete worker file remains required in the existing post-build process phase.
 This keeps the source test independent of generated application output.
 
+The separate Windows acknowledged-cleanup regression repeated its 12-second
+wrapper timeout during final validation. Its six synthetic cleanup operations
+each launched the same harmless native process, repeatedly paying Windows job
+startup costs. The fixture now checks every operation's signal, budget and
+ownership effects but uses one real native launcher per scenario. An explicit
+execution count prevents accidentally replacing that boundary with all mocks.
+The held-command timeout case remains real. The 10-second cleanup allowance,
+12-second wrapper, 15-second test and production code are unchanged.
+
 ## One checkout for validation and audits
 
 Use plain Node 24 to validate a committed revision without depending on the
