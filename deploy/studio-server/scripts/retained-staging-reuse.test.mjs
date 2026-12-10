@@ -6,7 +6,12 @@ import path from 'node:path';
 import { retained } from './test-fixtures/retained-staging.mjs';
 import { actor, settings as stagingSettings } from './test-fixtures/reusable-staging.mjs';
 import { maintenanceJournal } from './maintain-retained-staging.mjs';
-import { planRetainedReuse, executeRetainedReuse } from './lib/retained-staging-reuse-maintenance.mjs';
+import {
+  planRetainedReuse,
+  executeRetainedReuse,
+  assertReuseApproval,
+  RETAINED_REUSE_RESUME,
+} from './lib/retained-staging-reuse-maintenance.mjs';
 import { completedRetainedReceipt } from './lib/retained-staging-application.mjs';
 import { assertRetainedPreparationOrigin } from './lib/retained-staging-reuse.mjs';
 import { qualificationHash as hash } from './lib/runtime-qualification-execution.mjs';
@@ -198,7 +203,7 @@ test('a missing node without an earlier exit proof never authorizes recovery', a
   assert.deepEqual(calls, [stagingWriterPath(proof.writer), '/api/v1/nodes/' + proof.node.name]);
 });
 
-async function failedFixture(t, failure) {
+async function failedFixture(t, failure, toolingSource) {
   const f = await retained(t),
     state = f.state;
   await state.arm(actor);
@@ -284,7 +289,16 @@ async function failedFixture(t, failure) {
     node: original.record.actorNode,
     observedAt: new Date().toISOString(),
   };
-  const plan = planRetainedReuse({ original, current, bootstrap, snapshot, stores, writerExit, lockGeneration: '123' });
+  const plan = planRetainedReuse({
+    original,
+    current,
+    bootstrap,
+    snapshot,
+    stores,
+    writerExit,
+    lockGeneration: '123',
+    ...(toolingSource ? { toolingSource } : {}),
+  });
   const journal = await maintenanceJournal(f.api, state.settings.controlNamespace, plan, { create: true });
   const calls = [];
   let liveFolder = true,
@@ -340,6 +354,7 @@ async function failedFixture(t, failure) {
   const input = {
     plan,
     approval,
+    toolingSource,
     journal,
     original: state,
     application: state.application,
@@ -363,6 +378,7 @@ async function failedFixture(t, failure) {
       lock = false;
       maybeFail('lock');
     },
+    inspectIdle: async () => {},
     restoreIdle: async () => {
       calls.push('idle');
     },
@@ -505,4 +521,210 @@ test('completion cannot be reused after its journal, operation or evidence chang
     await assert.rejects(next.application.matchingPredecessor(changed));
     assert.ok(f.requests.slice(before).every((r) => r.method === 'GET'));
   }
+});
+
+function resumeApproval(plan, journal, toolingSource) {
+  return {
+    kind: RETAINED_REUSE_RESUME,
+    planHash: hash(plan),
+    toolingSource,
+    journalUid: journal.object.metadata.uid,
+    journalRecordHash: hash(journal.record),
+    authorization: {
+      approved: true,
+      startsAt: new Date(Date.now() - 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+      preserveAllRecordings: true,
+      newDeployment: false,
+    },
+  };
+}
+
+test('idle feasibility blocks cleanup before any fixture or application mutation', async (t) => {
+  const f = await failedFixture(t);
+  f.input.inspectIdle = async (state) => {
+    assert.equal((await state.read()).record.cleanupOwner.kind, 'maintenance-journal');
+    throw Error('Missing deployed budget');
+  };
+  await assert.rejects(executeRetainedReuse(f.input), /Missing deployed budget/);
+  assert.deepEqual(f.calls, []);
+  const progress = (await f.input.journal.read()).record;
+  assert.equal(progress.historyAcknowledged, undefined);
+  assert.equal(progress.fixturesRemoved, undefined);
+});
+
+test('repaired clean tooling resumes the original journal without replaying completed fixture cleanup', async (t) => {
+  const oldSource = { sha: 'a'.repeat(40), clean: true },
+    source = { sha: 'b'.repeat(40), clean: true };
+  const f = await failedFixture(t, undefined, oldSource);
+  const restore = f.input.restoreIdle;
+  f.input.restoreIdle = async () => {
+    throw Error('Old inherited budget gap');
+  };
+  await assert.rejects(executeRetainedReuse(f.input), /Old inherited budget gap/);
+  assert.deepEqual(f.calls, ['project', 'folder']);
+  const reviewed = await f.input.journal.read();
+  assert.equal(reviewed.record.fixturesRemoved, true);
+  const approval = resumeApproval(f.plan, reviewed, source);
+  assert.equal(approval.approved, undefined, 'The old tool must reject this approval form');
+  const originalPlan = hash(f.plan),
+    originalRecord = hash(f.original.record);
+  f.input.approval = approval;
+  f.input.toolingSource = source;
+  f.input.restoreIdle = restore;
+  const result = await executeRetainedReuse(f.input);
+  assert.equal(result.outcome, 'reusable');
+  assert.deepEqual(f.calls, ['project', 'folder', 'idle', 'guards', 'lock']);
+  assert.equal(hash(f.plan), originalPlan);
+  assert.equal(hash((await f.state.read()).record), originalRecord);
+  const progress = (await f.input.journal.read()).record;
+  assert.equal(progress.planDigest, originalPlan);
+  assert.deepEqual(progress.toolingResumptions, [{ approvalHash: hash(approval), approval }]);
+  assert.equal((await f.input.readData()).tables.workflow_recordings.length, 1);
+});
+
+test('tooling resumption rejects changed source, journal, reviewed state and authorization before cleanup', async (t) => {
+  for (const fault of [
+    'source',
+    'dirty',
+    'journal',
+    'state',
+    'plan',
+    'expired',
+    'duration',
+    'top-level',
+    'recordings',
+    'deployment',
+  ]) {
+    const oldSource = { sha: 'a'.repeat(40), clean: true },
+      source = { sha: 'b'.repeat(40), clean: true };
+    const f = await failedFixture(t, undefined, oldSource);
+    f.input.toolingSource = source;
+    const approval = resumeApproval(f.plan, await f.input.journal.read(), source);
+    if (fault === 'source') approval.toolingSource = oldSource;
+    if (fault === 'dirty') approval.toolingSource = { ...source, clean: false };
+    if (fault === 'journal') approval.journalUid = 'foreign';
+    if (fault === 'state') approval.journalRecordHash = 'c'.repeat(64);
+    if (fault === 'plan') approval.planHash = 'c'.repeat(64);
+    if (fault === 'expired') approval.authorization.expiresAt = new Date(Date.now() - 1).toISOString();
+    if (fault === 'duration') approval.authorization.expiresAt = new Date(Date.now() + 21 * 60000).toISOString();
+    if (fault === 'top-level') approval.approved = true;
+    if (fault === 'recordings') approval.authorization.preserveAllRecordings = false;
+    if (fault === 'deployment') approval.authorization.newDeployment = true;
+    f.input.approval = approval;
+    await assert.rejects(executeRetainedReuse(f.input), undefined, fault);
+    assert.deepEqual(f.calls, [], fault);
+    assert.equal((await f.input.journal.read()).record.toolingResumptions, undefined, fault);
+  }
+});
+
+test('old approval cannot authorize repaired source and the resume window is checked during execution', async (t) => {
+  const oldSource = { sha: 'a'.repeat(40), clean: true },
+    source = { sha: 'b'.repeat(40), clean: true };
+  const f = await failedFixture(t, undefined, oldSource);
+  assert.throws(() => assertReuseApproval(f.input.approval, f.plan, Date.now(), source), /tooling differs/);
+  const approval = resumeApproval(f.plan, await f.input.journal.read(), source);
+  f.input.approval = approval;
+  f.input.toolingSource = source;
+  let now = Date.now();
+  f.input.now = () => now;
+  f.input.inspectIdle = async () => {
+    now = Date.parse(approval.authorization.expiresAt);
+  };
+  await assert.rejects(executeRetainedReuse(f.input), /bounded twenty-minute approval/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a recorded tooling approval survives interruption without adding another receipt or replaying cleanup', async (t) => {
+  const oldSource = { sha: 'a'.repeat(40), clean: true },
+    source = { sha: 'b'.repeat(40), clean: true };
+  const f = await failedFixture(t, 'readiness', oldSource);
+  f.input.approval = resumeApproval(f.plan, await f.input.journal.read(), source);
+  f.input.toolingSource = source;
+  await assert.rejects(executeRetainedReuse(f.input), /lost readiness/);
+  const first = await f.input.journal.read();
+  assert.equal(first.record.toolingResumptions.length, 1);
+  assert.equal(first.record.fixturesRemoved, true);
+  assert.equal((await executeRetainedReuse(f.input)).outcome, 'reusable');
+  assert.deepEqual(f.calls, ['project', 'folder', 'idle', 'guards', 'lock']);
+  assert.equal((await f.input.journal.read()).record.toolingResumptions.length, 1);
+});
+
+test('an already-recorded resume approval still expires and cannot authorize another source', async (t) => {
+  const oldSource = { sha: 'a'.repeat(40), clean: true },
+    source = { sha: 'b'.repeat(40), clean: true };
+  const f = await failedFixture(t, 'readiness', oldSource);
+  const approval = resumeApproval(f.plan, await f.input.journal.read(), source);
+  f.input.approval = approval;
+  f.input.toolingSource = source;
+  await assert.rejects(executeRetainedReuse(f.input), /lost readiness/);
+  const calls = [...f.calls];
+  f.input.toolingSource = oldSource;
+  await assert.rejects(executeRetainedReuse(f.input), /tooling differs/);
+  f.input.toolingSource = source;
+  f.input.now = () => Date.parse(approval.authorization.expiresAt);
+  await assert.rejects(executeRetainedReuse(f.input), /bounded twenty-minute approval/);
+  assert.deepEqual(f.calls, calls);
+  assert.equal((await f.input.journal.read()).record.toolingResumptions.length, 1);
+});
+
+test('legacy approval cannot execute a plan without its inspected source binding', async (t) => {
+  const f = await failedFixture(t);
+  assert.throws(
+    () => assertReuseApproval(f.input.approval, f.plan, Date.now(), { sha: 'b'.repeat(40), clean: true }),
+    /tooling differs/,
+  );
+});
+
+test('fresh admission reads the actual recovery path without approval, journal changes or cleanup', async (t) => {
+  const oldSource = { sha: 'a'.repeat(40), clean: true },
+    source = { sha: 'b'.repeat(40), clean: true };
+  const f = await failedFixture(t, undefined, oldSource);
+  const before = await f.input.journal.read();
+  let idleChecks = 0;
+  f.input.inspectIdle = async () => {
+    idleChecks++;
+  };
+  const result = await executeRetainedReuse({
+    ...f.input,
+    approval: undefined,
+    toolingSource: source,
+    inspectOnly: true,
+  });
+  assert.equal(result.outcome, 'admitted');
+  assert.equal(result.qualificationPassed, false);
+  assert.equal(result.journalUid, before.object.metadata.uid);
+  assert.equal(result.journalRecordHash, hash(before.record));
+  assert.deepEqual(result.toolingSource, source);
+  assert.equal(idleChecks, 1);
+  assert.deepEqual((await f.input.journal.read()).record, before.record);
+  assert.deepEqual(f.calls, []);
+});
+
+test('fresh admission rejects missing original recordings before any remaining recovery action', async (t) => {
+  const f = await failedFixture(t);
+  await f.input.journal.change((r) => {
+    r.historyAcknowledged = true;
+    r.retainedDataHistory = f.plan.retainedDataHistory;
+    r.retainedDataHistorySeal = f.plan.retainedDataHistorySeal;
+  });
+  f.input.readData = async () => ({ ...f.snapshot, tables: { ...f.snapshot.tables, workflow_recordings: [] } });
+  await assert.rejects(
+    executeRetainedReuse({ ...f.input, approval: undefined, inspectOnly: true }),
+    /missing|changed/i,
+  );
+  assert.deepEqual(f.calls, []);
+});
+
+test('duplicate recorded tooling approvals cannot hide contradictory journal evidence', async (t) => {
+  const oldSource = { sha: 'a'.repeat(40), clean: true },
+    source = { sha: 'b'.repeat(40), clean: true };
+  const f = await failedFixture(t, 'readiness', oldSource);
+  f.input.approval = resumeApproval(f.plan, await f.input.journal.read(), source);
+  f.input.toolingSource = source;
+  await assert.rejects(executeRetainedReuse(f.input), /lost readiness/);
+  await f.input.journal.change((r) => r.toolingResumptions.push(structuredClone(r.toolingResumptions[0])));
+  const calls = [...f.calls];
+  await assert.rejects(executeRetainedReuse(f.input), /Conflicting tooling approval receipts/);
+  assert.deepEqual(f.calls, calls);
 });

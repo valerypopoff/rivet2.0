@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executionProfile, applyExecutionProfile, assertExecutionProfile } from './lib/execution-profile.mjs';
-import { transitionRetainedExecutionProfile } from './lib/retained-execution-profile.mjs';
+import {
+  transitionRetainedExecutionProfile,
+  inspectRetainedIdleTransition,
+} from './lib/retained-execution-profile.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { qualificationConfigurationDigest } from './lib/release-qualification-policy.mjs';
 import {
@@ -339,6 +342,112 @@ function bootstrapFixture(options) {
   });
   return f;
 }
+
+function inheritedInitialInstallFixture(options) {
+  const f = bootstrapFixture(options);
+  f.record.retainedApplication = { bootstrap: false, uid: 'application' };
+  f.record.creationNonce = 'application-nonce';
+  delete f.record.bootstrapOrigin;
+  delete f.record.helmWrites;
+  f.record.cleanupOwner = { kind: 'maintenance-journal', uid: 'maintenance' };
+  f.record.planDigest = 'a'.repeat(64);
+  f.record.maintenanceKind = 'retained-staging-reuse-v1';
+  f.record.scope = {
+    namespaceUid: f.record.namespaceUid,
+    applicationUid: 'application',
+    applicationNonce: 'application-nonce',
+    namespace: f.gate.config.namespace,
+    release: f.gate.config.release,
+    manifestDigest: f.values().release.production.manifestDigest,
+  };
+  const origin = { namespaceUid: f.record.namespaceUid, registryUid: 'bootstrap-registry', operationId: 'bootstrap' };
+  const evidence = {
+    origin,
+    namespaceUid: origin.namespaceUid,
+    applicationUid: 'application',
+    applicationNonce: 'application-nonce',
+    originalRecordHash: 'b'.repeat(64),
+    snapshotHash: 'c'.repeat(64),
+    ownershipHash: 'd'.repeat(64),
+    planHash: f.record.planDigest,
+    stores: ['release-gate-minio', 'release-gate-postgres'].map((name) => ({
+      name,
+      claimUid: name + '-claim',
+      volumeUid: name + '-volume',
+    })),
+  };
+  f.record.dataProvenanceOrigin = origin;
+  f.record.dataProvenanceOriginProof = {
+    protocol: 1,
+    kind: 'reviewed-legacy-import',
+    origin,
+    applicationUid: evidence.applicationUid,
+    applicationNonce: evidence.applicationNonce,
+    evidence,
+    evidenceHash: qualificationHash(evidence),
+  };
+  f.gate.state.read = async () => ({ object: { metadata: { uid: 'maintenance' } }, record: structuredClone(f.record) });
+  return f;
+}
+
+test('inherited initial install uses the normal budget under its reviewed maintenance journal', async () => {
+  const f = inheritedInitialInstallFixture();
+  await transitionRetainedExecutionProfile(f.gate, { idle: true });
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].ha.rolloutResourceVersions['restored-pdb/backend'], '23');
+  assert.equal(f.record.retainedApplication.bootstrap, false);
+  assert.equal(f.record.bootstrapOrigin, undefined);
+  assert.equal(f.record.executionProfileTransitions.idle.state, 'settled');
+});
+
+test('inherited idle admission is read-only and rejects missing authority, upgraded or guarded installations', async () => {
+  const positive = inheritedInitialInstallFixture();
+  await inspectRetainedIdleTransition(positive.gate);
+  assert.equal(positive.writes.length, 0);
+  assert.equal(positive.record.executionProfileTransitions, undefined);
+  for (const [label, change] of [
+    ['journal kind', (f) => delete f.record.maintenanceKind],
+    ['journal UID', (f) => (f.record.cleanupOwner.uid = 'foreign')],
+    ['scope namespace UID', (f) => (f.record.scope.namespaceUid = 'foreign')],
+    ['scope application UID', (f) => (f.record.scope.applicationUid = 'foreign')],
+    ['scope application nonce', (f) => (f.record.scope.applicationNonce = 'foreign')],
+    ['plan hash', (f) => (f.record.planDigest = 'e'.repeat(64))],
+    ['manifest', (f) => (f.record.scope.manifestDigest = 'foreign')],
+    ['namespace', (f) => (f.record.scope.namespace = 'foreign')],
+    ['release', (f) => (f.record.scope.release = 'foreign')],
+    ['origin', (f) => delete f.record.dataProvenanceOriginProof],
+    ['origin namespace', (f) => (f.record.namespaceUid = 'foreign')],
+    ['application nonce', (f) => (f.record.creationNonce = 'foreign')],
+    ['later revision', (f) => (f.gate.lastVerifiedHelmVersion = 2)],
+    ['partial guards', (f) => (f.values().ha.rolloutResourceVersions['pdb-uid/backend'] = 'original-budget')],
+    ['array guards', (f) => (f.values().ha.rolloutResourceVersions = [])],
+    ['null guards', (f) => (f.values().ha.rolloutResourceVersions = null)],
+    ['held budget', (f) => (f.owners.pdb.spec.maxUnavailable = 0)],
+    ['marker', (f) => (f.owners.pdb.metadata.annotations['rivet.io/backend-upgrade'] = 'foreign')],
+    ['PDB selector', (f) => (f.owners.pdb.spec.selector.matchLabels.component = 'foreign')],
+    ['PDB release', (f) => (f.owners.pdb.metadata.annotations['meta.helm.sh/release-name'] = 'foreign')],
+  ]) {
+    const f = inheritedInitialInstallFixture();
+    change(f);
+    await assert.rejects(inspectRetainedIdleTransition(f.gate), undefined, label);
+    await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), undefined, label);
+    assert.equal(f.writes.length, 0, label);
+    assert.equal(f.record.executionProfileTransitions, undefined, label);
+  }
+});
+
+test('inherited idle observation reconciles a committed write and never replays an unknown write', async () => {
+  for (const lostAck of ['committed', 'uncommitted']) {
+    const f = inheritedInitialInstallFixture({ lostAck });
+    await assert.rejects(transitionRetainedExecutionProfile(f.gate, { idle: true }), /acknowledgement lost/);
+    if (lostAck === 'committed') {
+      await inspectRetainedIdleTransition(f.gate);
+      await transitionRetainedExecutionProfile(f.gate, { idle: true });
+      assert.equal(f.record.executionProfileTransitions.idle.state, 'settled');
+    } else await assert.rejects(inspectRetainedIdleTransition(f.gate), /do not replay/);
+    assert.equal(f.writes.length, 1);
+  }
+});
 
 test('a reconciled first bootstrap install observes its normal PDB before the existing idle transition', async () => {
   const f = bootstrapFixture();

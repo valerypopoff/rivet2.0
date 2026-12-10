@@ -141,18 +141,41 @@ function originForPlan(plan, record) {
   return retainedStagingOriginProof({ ...record, dataProvenanceOrigin: plan.origin, dataProvenanceOriginProof: proof });
 }
 
-export function assertReuseApproval(approval, plan, now = Date.now()) {
+export const RETAINED_REUSE_RESUME = 'retained-staging-reuse-tooling-resume-v1';
+
+/** A repaired tool may resume the same plan/journal only through a distinct
+ * approval envelope. Old tools reject it because approved is not top-level. */
+export function assertReuseApproval(approval, plan, now = Date.now(), toolingSource) {
   assert.equal(plan.kind, RETAINED_REUSE);
-  assert.equal(approval.approved, true, 'Explicit in-place maintenance approval is required');
   assert.equal(approval.planHash, hash(plan), 'Reviewed maintenance plan changed');
-  const start = Date.parse(approval.startsAt),
-    end = Date.parse(approval.expiresAt);
+  let window = approval;
+  if (approval.kind !== undefined) {
+    assert.equal(approval.kind, RETAINED_REUSE_RESUME, 'Unknown maintenance approval kind');
+    assert.equal(Object.hasOwn(approval, 'approved'), false, 'Tooling resume requires the versioned approval envelope');
+    assert.equal(typeof approval.journalUid, 'string');
+    assert.ok(approval.journalUid, 'Reviewed maintenance journal UID is required');
+    assert.match(approval.journalRecordHash ?? '', /^[a-f0-9]{64}$/, 'Reviewed journal state is required');
+    assert.equal(approval.toolingSource?.clean, true, 'Tooling resume requires clean source');
+    assert.match(approval.toolingSource?.sha ?? '', /^[a-f0-9]{40}$/);
+    assert.equal(plan.toolingSource?.clean, true, 'Original plan source is required for tooling resume');
+    assert.match(plan.toolingSource?.sha ?? '', /^[a-f0-9]{40}$/);
+    assert.deepEqual(toolingSource, approval.toolingSource, 'Recovery tooling differs from the resume approval');
+    window = approval.authorization;
+  } else {
+    assert.deepEqual(toolingSource, plan.toolingSource, 'Recovery tooling differs from the reviewed plan');
+  }
+  assert.equal(window?.approved, true, 'Explicit in-place maintenance approval is required');
+  assert.equal(typeof window.startsAt, 'string');
+  assert.equal(typeof window.expiresAt, 'string');
+  const start = Date.parse(window.startsAt),
+    end = Date.parse(window.expiresAt);
   assert.ok(
     start <= now && now < end && end - start <= 20 * 60000,
     'In-place maintenance requires its own bounded twenty-minute approval',
   );
-  assert.equal(approval.preserveAllRecordings, true);
-  assert.equal(approval.newDeployment, false);
+  assert.equal(window.preserveAllRecordings, true);
+  assert.equal(window.newDeployment, false);
+  return window;
 }
 
 function assertPreserved(before, after, history) {
@@ -187,13 +210,17 @@ export async function executeRetainedReuse({
   releaseLock,
   assertLockReleased,
   gate,
+  inspectIdle,
   restoreIdle,
   releaseGuards,
   verifyReady,
   beforeSnapshot,
   bootstrap,
+  toolingSource,
+  inspectOnly = false,
   now = Date.now,
 }) {
+  assert.equal(typeof inspectIdle, 'function', 'Read-only idle admission is required before cleanup');
   const originalView = await original.read();
   const applicationSnapshot = await application.read();
   assert.equal(hash(originalView.record), plan.scope.originalRecordHash);
@@ -211,8 +238,21 @@ export async function executeRetainedReuse({
   });
   assert.deepEqual(checkedPlan, plan, 'Maintenance plan is not the canonical inspected plan');
   const originProof = originForPlan(plan, originalView.record);
+  const resume = !inspectOnly && approval.kind === RETAINED_REUSE_RESUME;
+  const approvalHash = inspectOnly ? null : hash(approval);
+  let resumeRecorded = resume && saved.toolingResumptions?.some((r) => r.approvalHash === approvalHash);
+  const assertResume = (progress, uid) => {
+    if (!resume) return;
+    assert.equal(uid, approval.journalUid, 'Reviewed maintenance journal changed');
+    const receipts = (progress.toolingResumptions ?? []).filter((r) => r.approvalHash === approvalHash);
+    assert.ok(receipts.length <= 1, 'Conflicting tooling approval receipts');
+    const [receipt] = receipts;
+    if (resumeRecorded) assert.deepEqual(receipt?.approval, approval, 'Recorded tooling approval changed');
+    else
+      assert.equal(hash(progress), approval.journalRecordHash, 'Reviewed journal state changed before tooling resume');
+  };
   const guard = async () => {
-    assertReuseApproval(approval, plan, now());
+    if (!inspectOnly) assertReuseApproval(approval, plan, now(), toolingSource);
     await assertOriginal();
     const latest = await original.read();
     assert.equal(latest.object.metadata.uid, plan.scope.registryUid);
@@ -220,7 +260,9 @@ export async function executeRetainedReuse({
     const current = await application.read();
     assertFailed(latest, current);
     assert.equal(current.object.metadata.uid, plan.scope.applicationUid);
-    const progress = (await journal.read()).record;
+    const journalView = await journal.read();
+    const progress = journalView.record;
+    assertResume(progress, journalView.object.metadata.uid);
     if (progress.applicationWriteIssued) {
       const expected = {
         ...structuredClone(progress.applicationBefore),
@@ -291,6 +333,34 @@ export async function executeRetainedReuse({
     cluster: () => original.cluster(),
   };
   await gate.bindMaintenanceState?.(maintenanceState, guard);
+  await inspectIdle(maintenanceState);
+  const admittedSnapshot = await readData(cached.historyAcknowledged ? maintenanceState : original);
+  assertStagingDataProvenance(
+    admittedSnapshot,
+    cached.historyAcknowledged ? view() : originalView.record,
+    beforeSnapshot,
+  );
+  assertPreserved(beforeSnapshot, admittedSnapshot, plan.retainedDataHistory);
+  await guard();
+  if (inspectOnly) {
+    const admitted = await journal.read();
+    return {
+      outcome: 'admitted',
+      qualificationPassed: false,
+      toolingSource,
+      planHash: hash(plan),
+      journalUid: admitted.object.metadata.uid,
+      journalRecordHash: hash(admitted.record),
+    };
+  }
+  if (resume && !resumeRecorded) {
+    await journal.change((r) => {
+      assert.equal(hash(r), approval.journalRecordHash, 'Reviewed journal state changed before tooling resume');
+      r.toolingResumptions ??= [];
+      r.toolingResumptions.push({ approvalHash, approval });
+    });
+    resumeRecorded = true;
+  }
   if (!cached.historyAcknowledged) {
     const snapshot = await readData(original);
     const liveProof = assertStagingDataProvenance(snapshot, originalView.record, beforeSnapshot);

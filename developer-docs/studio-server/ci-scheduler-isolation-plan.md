@@ -11,6 +11,57 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### December 10 qualified source and inherited idle recovery
+
+Both required develop workflows and main Build/Build Images passed on
+`f0f2b0185`; main image build `48438402434` is the qualified application
+candidate. Local committed-source gates passed before delivery. Newer unrelated
+editor edits are preserved outside this frozen release.
+
+The reviewed legacy recovery of `rivet-q-48271827506-1` acknowledged retained
+history and removed only its original fixture, then stopped before any idle Helm
+intent. Read-only evidence confirms Helm revision 1, no rollout guard map and a
+normal owned backend PDB. The inherited owner is not the canonical bootstrap;
+its historical bootstrap predates native origin and Helm-write receipts. Do not
+fabricate those receipts. All six original recording hashes and seven referenced
+objects were independently preserved. The original twenty-minute approval has
+expired; its plan, journal and completed actions remain immutable evidence.
+
+Implementation checkpoint: the faithful reproducer failed with the cloud error
+before the repair. The shared read-only idle admission, narrowly fenced legacy
+budget observation and versioned source/journal-bound resumption are implemented.
+Focused lifecycle/recovery checks passed, including ownership, expiry, admission
+and interrupted-resumption controls. The committed-source profile remains required.
+The maintained new read-only admission also passed against the actual staging
+installation on the working tree (`clean:false`, diagnostic only), using the
+original plan and unchanged journal; it verified current recording preservation
+without recovery or deployment. Refresh this admission from validated clean
+source before reviewing a new execution window.
+
+Remaining ordered work:
+
+1. Reproduce the real inherited first-install shape. Share idle feasibility
+   validation between recovery admission and the existing idle transition.
+   Admit a normal budget without historical guards only for first Helm revision,
+   a validated reviewed legacy import and its exact maintenance journal. Reject
+   incomplete/conflicting guards, foreign/held PDBs, changed bindings and later
+   revisions before any fixture mutation. Reconcile an existing idle intent by
+   observation, never by sending a second Helm write.
+2. Support narrowly reviewed resumption with updated clean tooling: keep the
+   original plan hash/source and journal UID, bind a fresh bounded authorization
+   to the new actual source and reviewed journal state, append its audit receipt,
+   and preserve completed cleanup. Older readers must reject this approval form.
+   No silent deadline extension, source override or reconstructed journal.
+3. Test negative ownership/source/deadline controls, partial recovery resumption,
+   unchanged failed registry and recordings, and the actual idle transition.
+   Complete the final committed-source local profile before CI. Deliver through
+   required develop/main gates; reuse qualified application images only if the
+   maintained tooling compatibility checks permit it.
+4. Freshly inspect and review this exact recovery, finish it under a new bounded
+   authorization, independently verify idle/reuse and recordings, then run one
+   staging qualification. Only its success plus protected production preflight
+   permits production deployment of the same qualified images.
+
 ### December 10 Core import and local-command repair plan
 
 Delivery authorization (December 10): the user approved committing all current
@@ -40,7 +91,7 @@ native-command timeout remains unchanged. All 13 Windows command/cleanup tests
 pass with the existing 10/12/15-second limits; production code is unchanged.
 The final test-only follow-up still requires its exact-commit local profile.
 
-**Current gate: blocked on develop Build
+**Historical gate (superseded by the qualified-source checkpoint above): blocked on develop Build
 [`48416848556`](https://github.com/valerypopoff/rivet2.0/actions/runs/48416848556),
 source `c97ebad8b5b46ab20f452cca3dd20d7ab486fdde`. The repair and its targeted
 local validation are complete; changes remain uncommitted.** This is the next work

@@ -57,6 +57,55 @@ a workflow.
    worker capabilities and protected preflight checks in the release packet.
    This maintenance result is not a staging qualification or production approval.
 
+### Inherited first-install idle and repaired-tool resumption
+
+Before fixture cleanup, execution now performs read-only admission through the
+same idle-transition implementation it will use later. A first deployed Helm
+revision without any rollout guards can observe its owned normal backend PDB
+only with either its original native-bootstrap authority or the validated
+reviewed legacy import bound to this exact maintenance journal and plan. It
+cannot use an unrelated import, held PDB, partial guard map or later revision.
+The normal-budget observation does not claim a historical upgrade happened.
+An existing idle write intent must already match live values; it is never replayed.
+
+If recovery stopped and a code repair is required, do not rewrite the old plan,
+its source, journal or completed actions. Validate and publish the repaired clean
+tooling first. Run the same CLI with `--mode admit --plan ORIGINAL_PLAN
+--snapshot ORIGINAL_SNAPSHOT --output NEW_ADMISSION.json` and the same target
+flags. This read-only mode requires the existing journal and follows the actual
+recovery admission, including idle feasibility, writer absence, accepted work,
+retained recordings, stores and lock. It returns the current journal UID/hash
+and actual tooling source without creating a journal or changing its state.
+Review the
+remaining actions and create a new private approval envelope:
+
+```json
+{
+  "kind": "retained-staging-reuse-tooling-resume-v1",
+  "planHash": "ORIGINAL_PLAN_HASH",
+  "toolingSource": { "sha": "NEW_VALIDATED_FULL_SHA", "clean": true },
+  "journalUid": "EXISTING_JOURNAL_UID",
+  "journalRecordHash": "REVIEWED_CURRENT_RECORD_HASH",
+  "authorization": {
+    "approved": true,
+    "startsAt": "NEW_WINDOW_START_ISO",
+    "expiresAt": "NEW_WINDOW_END_ISO",
+    "preserveAllRecordings": true,
+    "newDeployment": false
+  }
+}
+```
+
+The authorization still cannot exceed twenty minutes. Supply this envelope to
+`--approval` with the **original** plan and snapshot. No top-level `approved`
+field is allowed: old tools must reject the new form. The repaired tool checks
+its actual clean source, original canonical plan, exact journal UID and reviewed
+record hash before appending this approval to the existing journal. A committed
+approval receipt can be observed after an interruption inside the same window;
+completed cleanup is skipped, and uncertain writes retain their original
+reconciliation rules. A different source, changed journal or expired approval
+stops execution. No new plan/journal or retroactive bootstrap proof is created.
+
 Recovery writes a separate control-namespace completion journal. While that
 completion is active, the application record uses protocol 2 so older readers
 refuse it. The shared reuse validator binds its journal UID/hash, original failed

@@ -21,6 +21,7 @@ import { readStagingOriginStores, assertStagingOriginStores } from './lib/stagin
 import { proveStagingWriterExit } from './lib/staging-actor-observation.mjs';
 import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
 import { RetainedStagingRecoveryContext } from './lib/retained-staging-recovery-context.mjs';
+import { inspectRetainedIdleTransition } from './lib/retained-execution-profile.mjs';
 import { releaseStagingStores } from './lib/staging-store-budgets.mjs';
 import { getStudioServerReleaseManifestDigest } from './lib/studio-server-release-manifest.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
@@ -30,7 +31,7 @@ import { createComputeBackendObserver } from './lib/proxy-continuity-kubernetes.
 import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
 
 const help =
-  'Staging in-place legacy recovery: --mode inspect|execute|verify --operation rivet-q-RUN-ATTEMPT --bootstrap-operation rivet-q-RUN-ATTEMPT --settings FILE --kubeconfig FILE --bucket BUCKET --output NEW_FILE [--writer-proof FILE] [--plan FILE --approval FILE --snapshot FILE]. No deployment or recording deletion. Inspect/verify are read-only.';
+  'Staging in-place legacy recovery: --mode inspect|admit|execute|verify --operation rivet-q-RUN-ATTEMPT --bootstrap-operation rivet-q-RUN-ATTEMPT --settings FILE --kubeconfig FILE --bucket BUCKET --output NEW_FILE [--writer-proof FILE] [--plan FILE --approval FILE --snapshot FILE]. No deployment or recording deletion. Inspect/admit/verify are read-only.';
 
 async function readJson(file) {
   const stat = await fs.lstat(file);
@@ -92,11 +93,15 @@ export class RetainedReuseContext extends RetainedStagingRecoveryContext {
 }
 
 export async function maintainRetainedReuse(values) {
-  assert.ok(['inspect', 'execute', 'verify'].includes(values.mode), help);
+  assert.ok(['inspect', 'admit', 'execute', 'verify'].includes(values.mode), help);
   for (const name of ['operation', 'settings', 'kubeconfig', 'bucket', 'output']) assert.ok(values[name], help);
   assert.match(values.operation, /^rivet-q-[1-9][0-9]*-[1-9][0-9]*$/);
   if (values.mode === 'inspect') assert.match(values['bootstrap-operation'] ?? '', /^rivet-q-[1-9][0-9]*-[1-9][0-9]*$/);
-  else assert.ok(values.plan && (values.mode !== 'execute' || (values.approval && values.snapshot)), help);
+  else {
+    assert.ok(values.plan, help);
+    if (values.mode === 'execute') assert.ok(values.approval && values.snapshot, help);
+    if (values.mode === 'admit') assert.ok(values.snapshot, help);
+  }
   const settings = reusableStagingSettings(await readJson(values.settings));
   assert.equal(values.bucket, settings.evidenceBucket, 'Recovery bucket differs from the protected installation');
   const plan = values.plan ? await readJson(values.plan) : null;
@@ -105,12 +110,12 @@ export async function maintainRetainedReuse(values) {
     ? await readRetainedWriterProof(values['writer-proof'])
     : plan?.writerExit;
   const toolingSource = maintenanceSource();
+  let approvalWindow;
   if (values.mode === 'execute') {
-    assertReuseApproval(approval, plan);
+    approvalWindow = assertReuseApproval(approval, plan, Date.now(), toolingSource);
     assert.equal(toolingSource.clean, true, 'Recovery execution requires the clean reviewed commit');
-    assert.deepEqual(toolingSource, plan.toolingSource, 'Recovery tooling differs from the reviewed plan');
   }
-  const budget = values.mode === 'execute' ? Date.parse(approval.expiresAt) - Date.now() : 120000;
+  const budget = values.mode === 'execute' ? Date.parse(approvalWindow.expiresAt) - Date.now() : 120000;
   const deadline = performance.now() + budget,
     wallDeadline = Date.now() + budget;
   const remaining = () => {
@@ -213,7 +218,8 @@ export async function maintainRetainedReuse(values) {
     await save({ outcome: 'reusable', qualificationPassed: false, completion: current.record.reuseCompletion });
     return { outcome: 'reusable', qualificationPassed: false };
   }
-  const journal = await maintenanceJournal(api, settings.controlNamespace, plan, { create: true });
+  await observeAccepted();
+  const journal = await maintenanceJournal(api, settings.controlNamespace, plan, { create: values.mode === 'execute' });
   const directory = path.dirname(path.resolve(values.output));
   let activeState = original;
   const context = new RetainedReuseContext(original, {
@@ -266,6 +272,12 @@ export async function maintainRetainedReuse(values) {
         gate: context,
         beforeSnapshot,
         bootstrap,
+        toolingSource,
+        inspectOnly: values.mode === 'admit',
+        inspectIdle: async (state) => {
+          bind(state);
+          await inspectRetainedIdleTransition(context, context.cleanupManifest);
+        },
         readData: (state) => readStagingDataProvenance(state ?? activeState),
         readStores: () => readStagingOriginStores(original),
         assertOriginal,

@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { applyExecutionProfile, assertExecutionProfile, executionProfile } from './execution-profile.mjs';
 import { autoscalerPolicyDigest, autoscalerPolicyFromConfig } from './execution-autoscaler.mjs';
 import { restoredBackendBudgetGuard, normalBackendBudgetGuard } from './backend-upgrade-budget.mjs';
-import { assertStagingBootstrapOrigin } from './staging-bootstrap-origin.mjs';
+import { assertStagingBootstrapOrigin, retainedStagingOriginProof } from './staging-bootstrap-origin.mjs';
 import { qualificationExecutionBaseline } from './ha-release-evidence.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { objectDigest } from './guarded-kubernetes-patch.mjs';
+import { RETAINED_REUSE } from './retained-staging-reuse.mjs';
 import { reserveRetainedPreparation } from './retained-preparation-reservation.mjs';
 
 // Helm serializes maps in its own key order. Existing journals retain their
@@ -159,42 +160,44 @@ async function prepareRetainedTestCapacity(gate, profile) {
   });
 }
 
-/** Change only the retained application's idle/test floor, under its existing
- * operation owner. Helm never directly reduces replicas: the autoscaler drains
- * accepted work. An uncertain Helm write is observed, never replayed. */
-export async function transitionRetainedExecutionProfile(gate, { idle, manifest = gate.operation.candidate }) {
-  const operation = gate.operation;
-  if (!operation.stagingExecutionProfile) return;
-  const profile = executionProfile(operation.stagingExecutionProfile, { staging: true });
-  if (!idle) return prepareRetainedTestCapacity(gate, profile);
-  const state = gate.state;
+/** Read-only admission shared by recovery and the actual idle transition.
+ * A reviewed legacy import observes a current normal budget; it does not
+ * manufacture an earlier upgrade or an initially-empty-store receipt. */
+export async function inspectRetainedIdleTransition(gate, manifest = gate.operation.candidate) {
+  if (!gate.operation.stagingExecutionProfile) return null;
+  const profile = executionProfile(gate.operation.stagingExecutionProfile, { staging: true });
   await gate.assertProofContext();
-  let { object, record } = await state.read();
+  const { object, record } = await gate.state.read();
   assert.ok(record.closed && record.acceptedWorkSettled && record.phase === 'settled');
-  let intent = record.executionProfileTransitions?.idle;
   const values = await gate.verifyRetainedInstallation(manifest);
   assertExecutionProfile(values, profile);
   assert.equal(values.autoscaling.executionController?.enabled, true);
   assert.notEqual(values.autoscaling.executionController.suspended, true);
   const pool = await gate.retainedExecutionPool(values);
-  const minimum = profile.minReplicas;
   const budgetContext = {
     kube: (args) => gate.kube(args),
     backend: pool.backend,
     namespace: gate.config.namespace,
     release: gate.config.release,
   };
-  if (!intent) {
-    const target = applyExecutionProfile(values, profile);
-    let budgetGuard;
-    if (
-      record.retainedApplication?.bootstrap &&
-      gate.lastVerifiedHelmVersion === 1 &&
-      Object.keys(values.ha.rolloutResourceVersions ?? {}).length === 0
-    ) {
-      // The first completed installation has never acquired an upgrade budget.
-      // Admit only its original values and store-origin receipt, then bind the
-      // actual normal PDB UID/version through the existing guarded Helm write.
+  const intent = record.executionProfileTransitions?.idle;
+  const versions = values.ha.rolloutResourceVersions;
+  const noGuards =
+    versions === undefined ||
+    (versions && typeof versions === 'object' && !Array.isArray(versions) && Object.keys(versions).length === 0);
+  let budgetGuard;
+  if (intent) {
+    assert.equal(pool.uid, intent.uid, 'Retained execution owner was replaced');
+    assert.equal(pool.name, intent.name);
+    assert.equal(
+      idleValuesDigest(values, intent),
+      intent.valuesDigest,
+      'Uncertain retained profile write is not confirmed; do not replay',
+    );
+    assert.equal(intent.minimum, profile.minReplicas);
+    budgetGuard = await restoredBackendBudgetGuard(budgetContext, values.ha.rolloutResourceVersions);
+  } else if (gate.lastVerifiedHelmVersion === 1 && noGuards) {
+    if (record.retainedApplication?.bootstrap) {
       const origin = assertStagingBootstrapOrigin(record);
       assert.equal(origin.registryUid, object.metadata.uid, 'Bootstrap origin registry changed');
       assert.equal(record.helmWrites?.length, 1, 'Bootstrap has more than one Helm write intent');
@@ -203,8 +206,46 @@ export async function transitionRetainedExecutionProfile(gate, { idle, manifest 
       if (original.version !== undefined) assert.equal(original.version, 1);
       assert.equal(original.valuesDigest, objectDigest(values), 'Bootstrap Helm values changed');
       assert.equal(original.manifestDigest, values.release.production.manifestDigest, 'Bootstrap manifest changed');
-      budgetGuard = await normalBackendBudgetGuard(budgetContext);
-    } else budgetGuard = await restoredBackendBudgetGuard(budgetContext, values.ha.rolloutResourceVersions);
+    } else {
+      assert.equal(record.maintenanceKind, RETAINED_REUSE, 'Missing reviewed legacy maintenance authority');
+      assert.equal(record.cleanupOwner?.kind, 'maintenance-journal');
+      assert.equal(record.cleanupOwner.uid, object.metadata.uid, 'Legacy idle maintenance journal changed');
+      const proof = retainedStagingOriginProof(record);
+      assert.equal(proof.kind, 'reviewed-legacy-import');
+      assert.equal(record.scope?.namespaceUid, record.namespaceUid);
+      assert.equal(record.scope?.applicationUid, proof.applicationUid);
+      assert.equal(record.scope?.applicationNonce, proof.applicationNonce);
+      assert.equal(proof.evidence.planHash, record.planDigest, 'Legacy idle reviewed plan changed');
+      assert.equal(
+        record.scope?.manifestDigest,
+        values.release.production.manifestDigest,
+        'Legacy idle manifest changed',
+      );
+      assert.equal(record.scope?.namespace, gate.config.namespace);
+      assert.equal(record.scope?.release, gate.config.release);
+    }
+    budgetGuard = await normalBackendBudgetGuard(budgetContext);
+  } else budgetGuard = await restoredBackendBudgetGuard(budgetContext, values.ha.rolloutResourceVersions);
+  return { profile, record, values, pool, budgetContext, budgetGuard };
+}
+
+/** Change only the retained application's idle/test floor, under its existing
+ * operation owner. Helm never directly reduces replicas: the autoscaler drains
+ * accepted work. An uncertain Helm write is observed, never replayed. */
+export async function transitionRetainedExecutionProfile(gate, { idle, manifest = gate.operation.candidate }) {
+  const operation = gate.operation;
+  if (!operation.stagingExecutionProfile) return;
+  if (!idle)
+    return prepareRetainedTestCapacity(gate, executionProfile(operation.stagingExecutionProfile, { staging: true }));
+  const { profile, record, values, pool, budgetContext, budgetGuard } = await inspectRetainedIdleTransition(
+    gate,
+    manifest,
+  );
+  const state = gate.state;
+  const minimum = profile.minReplicas;
+  let intent = record.executionProfileTransitions?.idle;
+  if (!intent) {
+    const target = applyExecutionProfile(values, profile);
     target.ha.rolloutResourceVersions = { ...pool.versions, ...budgetGuard };
     target.replicaCount = { ...target.replicaCount, ...pool.frontends };
     target.ha.stagingSingleExecution = minimum === 1;
@@ -229,15 +270,6 @@ export async function transitionRetainedExecutionProfile(gate, { idle, manifest 
     await state.change((current) => {
       current.executionProfileTransitions.idle.state = 'acknowledged';
     });
-  } else {
-    assert.equal(pool.uid, intent.uid, 'Retained execution owner was replaced');
-    assert.equal(pool.name, intent.name);
-    assert.equal(
-      idleValuesDigest(values, intent),
-      intent.valuesDigest,
-      'Uncertain retained profile write is not confirmed; do not replay',
-    );
-    assert.equal(intent.minimum, minimum);
   }
   // A successful command acknowledgement is not proof that its exact values
   // became the current deployed Helm revision. Check before waiting on a

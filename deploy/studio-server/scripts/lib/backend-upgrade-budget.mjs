@@ -30,11 +30,11 @@ async function readBackendBudget({ kube, backend, namespace, release }, expected
   return pdb;
 }
 
-/** A first bootstrap has no earlier upgrade guard. Observe the real normal
- * budget; the caller must independently prove that original bootstrap path. */
+/** An initial installation has no earlier upgrade guard. Observe its real
+ * normal budget; the caller must prove bootstrap or reviewed legacy authority. */
 export async function normalBackendBudgetGuard(context) {
   const pdb = await readBackendBudget(context);
-  assert.ok(normal(pdb), 'First bootstrap backend budget is guarded or changed');
+  assert.ok(normal(pdb), 'Initial installation backend budget is guarded or changed');
   return {
     [`restored-pdb/${pdb.metadata.name}`]: pdb.metadata.resourceVersion,
     [`pdb-uid/${pdb.metadata.name}`]: pdb.metadata.uid,
