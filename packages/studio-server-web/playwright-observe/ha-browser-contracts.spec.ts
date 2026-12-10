@@ -255,7 +255,16 @@ test('reusable browser startup uses the real key login and a cookie-protected da
     await expect(anonymous.locator('#gate-key')).toBeVisible();
     await anonymousBrowser.close();
 
-    const session = await openHaBrowserSession(launcher, { gate, timeoutMs: 30_000 });
+    const startupResponses: string[] = [];
+    const session = await openHaBrowserSession(launcher, {
+      gate,
+      timeoutMs: 30_000,
+      pageListeners: {
+        response: (response: import('@playwright/test').Response) => startupResponses.push(response.url()),
+      },
+    });
+    expect(startupResponses).toContain(fixture.baseUrl + '/');
+    expect(startupResponses.some((url) => new URL(url).pathname.startsWith('/__rivet_web/'))).toBe(true);
     await expect(session.page.getByRole('button', { name: 'Run recordings', exact: true })).toBeVisible();
     await expect(session.page.getByRole('button', { name: 'Run statistics', exact: true })).toBeVisible();
     expect((await session.context.cookies(fixture.baseUrl)).some((cookie) => cookie.name === 'rivet_ui_token')).toBe(

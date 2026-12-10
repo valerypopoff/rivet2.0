@@ -730,3 +730,61 @@ test('the startup deadline includes authentication and closes a pending request 
   assert.equal(fixture.calls.filter((call) => call === 'close').length, 1);
   assert.equal(fixture.calls.includes('navigate'), false);
 });
+
+test('startup registers page observers before navigation can emit connection evidence', async () => {
+  const fixture = startupFixture(),
+    handlers = new Map(),
+    events = [];
+  fixture.page.on = (name, listener) => {
+    handlers.set(name, listener);
+  };
+  fixture.page.goto = async () => {
+    handlers.get('websocket')?.('initial-owner');
+    handlers.get('response')?.('initial-config');
+    handlers.get('pageerror')?.('initial-page-error');
+  };
+  const session = await openHaBrowserSession(fixture.chromium, {
+    gate: fixture.gate,
+    pageListeners: {
+      websocket: (value) => events.push(value),
+      response: (value) => events.push(value),
+      pageerror: (value) => events.push(value),
+    },
+  });
+  try {
+    assert.deepEqual(events, ['initial-owner', 'initial-config', 'initial-page-error']);
+  } finally {
+    await session.close();
+    await session.settleDeadline();
+  }
+});
+
+test('failed observer installation closes startup resources and preserves its error', async () => {
+  const fixture = startupFixture(),
+    failure = Error('observer installation failed');
+  fixture.page.on = () => {
+    throw failure;
+  };
+  await assert.rejects(
+    openHaBrowserSession(fixture.chromium, { gate: fixture.gate, pageListeners: { websocket() {} } }),
+    (error) => error === failure && error.haBrowserStartup.stage === 'observers',
+  );
+  assert.equal(fixture.calls.filter((call) => call === 'close').length, 1);
+  assert.equal(fixture.calls.includes('authenticate'), false);
+});
+
+test('an expired init script cannot allocate another page', async (t) => {
+  const fixture = startupFixture();
+  let now = 0,
+    pages = 0;
+  t.mock.method(Date, 'now', () => now);
+  fixture.context.addInitScript = async () => {
+    now = 90_001;
+  };
+  fixture.context.newPage = async () => {
+    pages++;
+    return fixture.page;
+  };
+  await assert.rejects(openHaBrowserSession(fixture.chromium, { gate: fixture.gate }), /deadline/);
+  assert.equal(pages, 0);
+});

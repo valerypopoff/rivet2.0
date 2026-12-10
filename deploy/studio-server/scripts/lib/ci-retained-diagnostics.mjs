@@ -132,7 +132,9 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
     ...(startup
       ? {
           browserStartup: {
-            stage: ['launch', 'context', 'authentication', 'dashboard', 'build', 'ready'].includes(startup.stage)
+            stage: ['launch', 'context', 'observers', 'authentication', 'dashboard', 'build', 'ready'].includes(
+              startup.stage,
+            )
               ? startup.stage
               : null,
             elapsedMs: count(startup.elapsedMs),

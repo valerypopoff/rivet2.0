@@ -416,8 +416,7 @@ export async function runOrdinaryRuntimeUpgrade({
     failure = error;
     stopSyntheticWork(error?.providerFailure);
   } finally {
-    const original = failure,
-      cleanupFailures = [];
+    const cleanupFailures = [];
     const settle = async (actions) => {
       try {
         await settleHaProbeResources(actions);
@@ -448,12 +447,14 @@ export async function runOrdinaryRuntimeUpgrade({
       },
     ]);
     await settle([() => gate.artifact('runtime-ordinary-upgrade-report.json', JSON.stringify(report, null, 2))]);
-    if (cleanupFailures.length)
+    if (cleanupFailures.length) {
+      const primary = failure ?? cleanupFailures[0];
       throw new AggregateError(
-        original === undefined ? cleanupFailures : [original, ...cleanupFailures],
+        cleanupFailures.includes(primary) ? cleanupFailures : [primary, ...cleanupFailures],
         'Qualification and cleanup failed',
-        { cause: original ?? cleanupFailures[0] },
+        { cause: primary },
       );
+    }
   }
   if (failure) throw failure;
   return report;

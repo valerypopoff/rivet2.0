@@ -286,6 +286,7 @@ for (const scenario of [
   'overlap',
   'overlap-failure',
   'browser-startup-report-failure',
+  'late-observer-report-failure',
   'focused',
   'focused-retained',
   'focused-proxy-settings',
@@ -309,11 +310,17 @@ for (const scenario of [
   'focused-storage-volume-drift',
   'focused-service-uid-drift',
 ]) {
-  test(`ordinary observation keeps a single truthful window: ${scenario}`, async (t) => {
+  test(`ordinary observation keeps a single truthful window: ${scenario}`, { timeout: 20_000 }, async (t) => {
     const { previous, candidate } = pair();
     const browserCalls = [];
     const startupFailure = Object.freeze(Error('browser sign-in failed'));
     const reportFailure = Error('terminal report write failed');
+    const observerFailure = Error('observer failed during cleanup');
+    let cleanupStarted = false,
+      acknowledgeFailure;
+    const failureObserved = new Promise((resolve) => {
+      acknowledgeFailure = resolve;
+    });
     if (['pass', 'aborted'].includes(scenario))
       t.after(() => {
         assert.equal(browserCalls[0], 'start');
@@ -336,7 +343,9 @@ for (const scenario of [
           : scenario === 'focused-502-close-failure'
             ? '502'
             : scenario.slice(8)
-        : scenario,
+        : scenario === 'late-observer-report-failure'
+          ? 'pass'
+          : scenario,
       developerCalls = [];
     const archive = Buffer.from('immutable-fixture-archive');
     let failing = false,
@@ -416,6 +425,10 @@ for (const scenario of [
       assertLocalContext: async () => {},
       pods: async () => {
         if (closeFailed) throw Error('fixture observer stopped after cleanup failure');
+        if (cleanupStarted && scenario === 'late-observer-report-failure') {
+          acknowledgeFailure();
+          throw observerFailure;
+        }
         const grown =
           scenario.startsWith('focused-grown') || (continuityFinished && scenario.startsWith('focused-late-'));
         const observed = pods(images, grown ? { proxy: 4, execution: 3 } : {});
@@ -524,7 +537,10 @@ for (const scenario of [
         return { browser: true, schedule: true };
       },
       artifact: async (name, value) => {
-        if (scenario === 'browser-startup-report-failure' && name === 'runtime-ordinary-upgrade-report.json')
+        if (
+          ['browser-startup-report-failure', 'late-observer-report-failure'].includes(scenario) &&
+          name === 'runtime-ordinary-upgrade-report.json'
+        )
           throw reportFailure;
         artifacts.set(name, value);
       },
@@ -577,6 +593,21 @@ for (const scenario of [
         },
       };
     }
+    if (scenario === 'late-observer-report-failure')
+      gate.continuityProbes = {
+        failures: [],
+        prepareProxySettings: async () => {},
+        prepare: async () => {},
+        startCohort: async () => {},
+        observeExecutionWithdrawal: () => {},
+        stopAdmission: () => {},
+        finish: async () => ({ protocol: 4 }),
+        close: async () => {
+          cleanupStarted = true;
+          await failureObserved;
+        },
+        diagnostics: () => ({ protocol: 1, requests: [], failures: [] }),
+      };
     const until = async (_name, check) => {
       const attempts = continuityFinished && scenario === 'focused-late-image-drift' ? 3 : 2000;
       for (let i = 0; i < attempts; i++) {
@@ -595,7 +626,7 @@ for (const scenario of [
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       // Force the checkpoint to see a real 502 before the observer's next tick.
       sampleIntervalMs: ['502', 'cohort-failure'].includes(variant) ? 500 : 5,
-      ...(['pass', 'aborted', 'browser-startup-report-failure'].includes(scenario)
+      ...(['pass', 'aborted', 'browser-startup-report-failure', 'late-observer-report-failure'].includes(scenario)
         ? {
             startBrowserContinuity: async () => {
               browserCalls.push('start');
@@ -638,6 +669,18 @@ for (const scenario of [
           }
         : {}),
     });
+    if (scenario === 'late-observer-report-failure') {
+      await assert.rejects(
+        work,
+        (error) =>
+          error instanceof AggregateError &&
+          error.cause === observerFailure &&
+          error.errors.includes(observerFailure) &&
+          error.errors.includes(reportFailure),
+      );
+      assert.equal(rolls, 1);
+      return;
+    }
     if (scenario === 'browser-startup-report-failure') {
       await assert.rejects(
         work,

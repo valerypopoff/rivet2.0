@@ -13,7 +13,10 @@ not authorize a new run, reset or deployment.
 
 ### December 10 browser qualification simplification plan
 
-**Implementation complete. Final-source validation is recorded by the clean local profile.**
+**Implementation and focused review complete.** The last committed-source clean
+profile covers `320a682627454aafde9c01e0bbe2c1e7ff08b2f7`. The review follow-ups
+below are validated locally and remain uncommitted; they need their own final-source
+pre-push profile before delivery.
 Audited baseline: `c5b9bc9f6e20a0ae0d586f10d11b118869b2fbfa`.
 Release Rivet `48473691681/1` failed before candidate installation because the
 reusable gate omitted optional browser authentication. No fresh cloud-state
@@ -80,6 +83,24 @@ rejected by the existing regression. All three cases passed with their real
 fixture in 21.4 seconds; the new browser startup case also uses the shared
 local/CI launcher for its anonymous control. Final clean validation is repeated
 on the complete repaired source before any delivery.
+
+**Post-implementation review:** the reusable session now installs the probe's
+WebSocket, response and page-error listeners before navigation. This preserves
+initial owner/session evidence and detects startup errors before fixture writes.
+Listener registration belongs to the existing startup cleanup/deadline scope;
+failed registration closes the browser. The deadline is rechecked after the init
+script before allocating a page. Ordinary-upgrade finalization now preserves a
+late observer failure as the primary cause even when terminal report writing
+also fails, without keeping a separate stale error snapshot.
+
+Four focused controls failed on the previous code and passed after these repairs:
+initial-event capture, registration-failure cleanup, the post-init deadline and
+late-observer/report failure precedence. The affected five source suites passed
+116 tests in 54.8 seconds. The final early-error/diagnostic assertions passed in
+their 55-test subset. The headless real-authentication browser check observed the
+first document and asset responses and passed in 20.6 seconds; the test-style
+check passed. These are focused checks, not a new release qualification. No
+new lifecycle layer, retry, CI job, cloud action or deployment was added.
 
 **Local completion and delivery gate:** final review, formatting and affected
 regressions, then the existing committed-source pre-push profile with the

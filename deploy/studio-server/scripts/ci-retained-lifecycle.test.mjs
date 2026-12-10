@@ -765,6 +765,9 @@ test('a failed install preserves bounded actionable state without credentials or
     ciRetainedDiagnostic(new AggregateError([error], 'cleanup', { cause: error }), resources, events).browserStartup,
     report.browserStartup,
   );
+  const observerError = Error('observer registration failed');
+  observerError.haBrowserStartup = { ...error.haBrowserStartup, stage: 'observers' };
+  assert.equal(ciRetainedDiagnostic(observerError, resources, events).browserStartup.stage, 'observers');
   assert.equal(report.browserAction.step, 'start-post-save-run');
   assert.equal(report.browserAction.controls.busy, true);
   assert.equal(report.browserAction.controls.enabled, false);

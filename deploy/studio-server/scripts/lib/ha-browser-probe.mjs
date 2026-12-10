@@ -47,6 +47,7 @@ export async function openHaBrowserSession(
     baseUrl = gate?.config?.baseUrl,
     build,
     label = 'startup',
+    pageListeners = {},
     signal = managedGateSignal(),
     timeoutMs = 90_000,
   } = {},
@@ -72,7 +73,11 @@ export async function openHaBrowserSession(
         await context.addInitScript(() =>
           localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: true })),
         );
+        remaining();
         page = await context.newPage();
+        remaining();
+        startup.stage = 'observers';
+        for (const [event, listener] of Object.entries(pageListeners)) page.on(event, listener);
         remaining();
         startup.stage = 'authentication';
         startup.authentication = await gate.authenticateBrowser(context, { baseUrl, remaining });
@@ -401,19 +406,6 @@ export async function startHaBrowserProbe(
   const predecessorManifestDigest = identity?.predecessorManifestDigest;
   const { chromium, expect, ExecutorReliableInbox, ExecutionRecorder, playwrightVersion } =
     loadHaBrowserRuntime(rootDir);
-  const {
-    context,
-    page,
-    close: closeBrowser,
-    settleDeadline,
-    chromiumVersion,
-    originalBuild,
-  } = await openHaBrowserSession(chromium, { gate, baseUrl, build, label, signal: workSignal });
-  const runtime = {
-    node: process.version,
-    playwright: playwrightVersion,
-    chromium: chromiumVersion,
-  };
   const owners = [],
     events = [];
   const sockets = new Map();
@@ -429,7 +421,8 @@ export async function startHaBrowserProbe(
     events.push({ at: Date.now(), ...event });
     if (events.length > 100) events.shift();
   };
-  page.on('websocket', (socket) => {
+  const pageListeners = {};
+  pageListeners.websocket = (socket) => {
     const parts = new URL(socket.url()).pathname.split('/');
     if (parts.slice(0, 4).join('/') !== '/ws/executor/owner') return;
     owners.push(parts[4]);
@@ -500,9 +493,39 @@ export async function startHaBrowserProbe(
         record({ direction: 'invalid-receive-binding', socket: state.id });
       }
     });
-  });
+  };
   const errors = [],
     failedAssets = [];
+  const apiObservations = { saveResponses: 0, saveFailures: 0, ownerDiscoveryResponses: 0, ownerDiscoveryFailures: 0 };
+  pageListeners.pageerror = (error) => errors.push(error.message);
+  pageListeners.response = (response) => {
+    const route = new URL(response.url()).pathname;
+    if (['/api/config', '/api/projects/save'].includes(route)) {
+      const operation = route === '/api/config' ? 'ownerDiscovery' : 'save';
+      apiObservations[`${operation}Responses`]++;
+      if (response.status() >= 400) apiObservations[`${operation}Failures`]++;
+      record({
+        direction: 'api-response',
+        operation: route === '/api/config' ? 'owner-discovery' : 'save',
+        status: response.status(),
+      });
+    }
+    if (response.url().includes('/__rivet_web/') && response.status() >= 400)
+      failedAssets.push(`${response.status()} ${new URL(response.url()).pathname}`);
+  };
+  const {
+    context,
+    page,
+    close: closeBrowser,
+    settleDeadline,
+    chromiumVersion,
+    originalBuild,
+  } = await openHaBrowserSession(chromium, { gate, baseUrl, build, label, signal: workSignal, pageListeners });
+  const runtime = {
+    node: process.version,
+    playwright: playwrightVersion,
+    chromium: chromiumVersion,
+  };
   let cleanupPausedRun = async () => {};
   let resumeAttempted = false;
   let closing;
@@ -533,24 +556,10 @@ export async function startHaBrowserProbe(
       }
       if (failures.length) throw new AggregateError(failures, 'Browser caller settlement is unconfirmed');
     })());
-  const apiObservations = { saveResponses: 0, saveFailures: 0, ownerDiscoveryResponses: 0, ownerDiscoveryFailures: 0 };
-  page.on('pageerror', (error) => errors.push(error.message));
-  page.on('response', (response) => {
-    const route = new URL(response.url()).pathname;
-    if (['/api/config', '/api/projects/save'].includes(route)) {
-      const operation = route === '/api/config' ? 'ownerDiscovery' : 'save';
-      apiObservations[`${operation}Responses`]++;
-      if (response.status() >= 400) apiObservations[`${operation}Failures`]++;
-      record({
-        direction: 'api-response',
-        operation: route === '/api/config' ? 'owner-discovery' : 'save',
-        status: response.status(),
-      });
-    }
-    if (response.url().includes('/__rivet_web/') && response.status() >= 400)
-      failedAssets.push(`${response.status()} ${new URL(response.url()).pathname}`);
-  });
   try {
+    bound(() => true);
+    assert.deepEqual(errors, [], 'Browser startup must not have page errors');
+    assert.deepEqual(failedAssets, [], 'Browser startup assets must load');
     const project = parse(template);
     const marker = `browser-${label}-${randomUUID()}`;
     project.data.metadata.id = randomUUID();
