@@ -221,11 +221,11 @@ test('phase diagnostics remain private while explicit exit status and split UTF-
       label: 'étape',
     });
     assert.equal(Buffer.concat(chunks).toString(), 'private progress');
-    await assert.rejects(f.client.exec(route, ['node', 'fixture']), /successful exit/);
+    assert.deepEqual(JSON.parse(await f.client.exec(route, ['node', 'fixture'])), { label: 'étape' });
   }, options);
   await fixture(
     async (f) => {
-      await assert.rejects(f.client.exec(route, ['node', 'fixture'], { onStderr: () => {} }), /successful exit/);
+      await assert.rejects(f.client.exec(route, ['node', 'fixture'], { onStderr: () => {} }), /exec reported failure/);
     },
     { ...options, execStatus: 'Failure' },
   );

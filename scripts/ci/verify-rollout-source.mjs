@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -52,6 +53,8 @@ export function rolloutSourceCommands(nativeProvider = false) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const { values } = parseArgs({ options: { 'native-provider': { type: 'boolean' } } });
+  if (values['native-provider'])
+    assert.equal(process.platform, 'linux', 'Packaged provider qualification requires the clean local Linux profile');
   for (const args of rolloutSourceCommands(values['native-provider'])) {
     const result = spawnSync(process.execPath, args, { stdio: 'inherit', env: process.env });
     if (result.error) throw result.error;

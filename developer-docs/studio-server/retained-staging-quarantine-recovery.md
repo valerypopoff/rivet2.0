@@ -10,6 +10,32 @@ still apply. With `--token-stdin`, acquire credentials whose actual ISO expiry
 covers the entire execution window plus margin; the plain token alone provides
 no lifetime guarantee. Keep tokens in memory/stdin, never in receipts or logs.
 
+Recovery exec reads use explicit Kubernetes status-channel completion. Stderr is
+diagnostic output; adding a diagnostic sink must not change whether the command
+succeeded. A confirmed failing command has a typed, bounded exit code. A lost,
+invalid or late status remains an unknown outcome and is never replayed by the
+transport. Exit failure does not prove that a mutating command had no effects.
+Accepted-work observation may wait again only for exit code 1 on the same unready
+owner; Ready owners, other exit codes, generic errors and unknown outcomes stop.
+
+The CLI's `rivetStagingRead` diagnostic identifies accepted-work metrics, backend
+metadata or web assets. Metadata readers retain their original nonzero exit while
+their small structured stderr report crosses the real exec transport. The same
+formatter filters reports at emission and receipt: only source-owned reader/error
+names, bounded source positions and stage/table/count information are retained.
+Raw stderr, exception text, credentials and row/object contents are not printed.
+Malformed, foreign, ambiguous or oversized diagnostic reports are omitted; the
+original command failure remains authoritative. Diagnostics never establish
+settlement, preservation or reusability.
+Diagnostic bookkeeping does not modify the original error, including shared or
+frozen cancellation errors. The real PostgreSQL/MinIO fixture forwards stderr
+through its existing command adapter and checks that contract with a harmless
+warning control; its successful process status remains independent of warnings.
+Exit codes are decoded only for `reason: NonZeroExitCode`, as in the
+[Kubernetes client decoder](https://raw.githubusercontent.com/kubernetes/client-go/master/tools/remotecommand/v4.go).
+Stderr remains a separate stream in the
+[JavaScript exec client](https://raw.githubusercontent.com/kubernetes-client/javascript/main/src/exec.ts).
+
 ## Acknowledged preparation with a failed pre-install upgrade
 
 Use the same recording-preserving entry point,
@@ -34,9 +60,43 @@ The recovery checks have distinct jobs:
   supplied as its own reference. Ordinary configuration comparison can span
   successive owners of the same installation; the recovery reference remains
   bound to its exact operation and plan.
-- Preserve every recording/history row and referenced object from the archives
-  into the review snapshot, then preserve all reviewed protected data through
-  cleanup. A retention receipt diagnoses a deletion; it cannot waive preservation.
+- Reconcile normal retention between the archives and the review snapshot.
+  An absent recording needs a completed `workflow-recording-retention` receipt
+  for its actual recording file, which must also be absent. Both inventories
+  must include the deletion queue: a receipt already completed in the archive
+  cannot be reused. A new receipt or an observed pending/blocked-to-completed
+  transition establishes order without assuming synchronized database, actor
+  and operator clocks. A valid completion timestamp is still required.
+  Every related object must be either still referenced and unchanged, or fully
+  deleted with its own matching receipt. A retired project snapshot needs
+  `workflow-recording-snapshot-retention`; that receipt can also explain the
+  recording's reference to the same shared snapshot.
+  Pending/blocked receipts cannot prove a deletion. Manual/project deletions,
+  changed surviving rows and unexplained loss still stop inspection. Shared objects required by surviving
+  history must remain unchanged.
+  A pending deletion with its file still present is unfinished cleanup, not a
+  completed retention outcome. The snapshot registry itself does not count as
+  a live consumer of an otherwise unreferenced object. Only references preserved
+  across cleanup count; a project/revision catalog entry scheduled for removal
+  cannot keep an auxiliary recording file safe through the handoff.
+- Preserve every recording/history row and referenced object in the **reviewed
+  snapshot** through cleanup, resumption and independent verification. No new
+  retention allowance applies after that fixed reference. The recovery tool
+  never deletes recordings itself.
+
+Retention also changes the corresponding run-evidence row through the database
+deletion trigger. A surviving status of available cannot accompany an expired
+recording. Fresh inventories include a hash of all fields except the four
+that this trigger changes, and confirm the deleted state with no manifest or
+pending bytes. Inspection permits only the matching recording's transition with
+that hash unchanged; the evidence row cannot disappear. Historical archives
+without this extra hash cannot establish unchanged pre-deletion evidence fields.
+Their matched transitions are explicitly counted as `legacyEvidenceUpdates` in
+the private plan's `preservation.retention` summary for review. This limitation
+does not affect the exact preservation check from the reviewed snapshot onward.
+Original archives, hashes and failed qualification results are never rewritten.
+Inspection also prints these bounded retention counts, including legacy limits,
+alongside the plan hash. It does not print recording identifiers or object keys.
 
 Provider preparation establishes preservation-compatible recording limits before
 fixture execution: zero age and per-endpoint retention, and an observed zero
@@ -62,16 +122,26 @@ and snapshot. An approval for the previous plan cannot authorize a changed one.
 No additional confirmation hash, journal or allow-changed-settings flag is used.
 Never rewrite archives or move a reference to make validation pass.
 
-Already-missing originals stop inspection even when project/configuration checks
-could pass. Determine whether exact originals exist in independently verified
-original evidence/backups; restoration needs its own reviewed approval. Otherwise
-report the unmet preservation contract. Counts, zero pending writes, replay and
-dropping missing IDs are not substitutes. The CLI emits bounded
+Normal, evidenced retention is not a restoration prerequisite. Already-missing
+originals without matching completed retention evidence still stop inspection.
+If restoration is needed, exact originals and a separate reviewed approval are
+required. Counts, zero pending writes, replay and silently dropping missing IDs
+are not substitutes. The CLI emits bounded
 rivetStagingPreservation diagnostics with table/count/hash information, without
 recording bodies, principal identities or raw object keys.
 
+The existing explicit observation-table classification is applied before fetching
+table rows. Monitoring history, maintenance leases/reconciliation observations
+and replica status do not consume protected-data row or byte budgets. Their
+schema is still read and must contain no artifact-reference columns; unknown
+tables and every configuration, workflow, recording and outbox table retain the
+original complete-inventory limits. There is no wildcard or truncated success.
+An empty observation array in a fresh snapshot is this projection, not evidence
+that the physical table is empty. No observations are deleted, and archived
+snapshots and their acknowledged hashes retain their original representation.
+
 1. Run `--mode inspect --operation rivet-q-RUN-ATTEMPT --settings SETTINGS
-   --kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`. Supply the saved
+--kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`. Supply the saved
    `--writer-proof FILE` when required. Do not supply a new bootstrap operation.
    The planner chooses acknowledged recovery from the original baseline receipt;
    an invalid receipt cannot fall back to legacy import. It verifies original
@@ -88,13 +158,16 @@ recording bodies, principal identities or raw object keys.
    The existing backend drain cannot be used to establish in-place cleanup
    readiness because it permanently retires the serving API. No new reversible
    shutdown mechanism is introduced. Before/after checks must preserve every
-   original recording/history row and referenced object and reject unclassified
+   reviewed recording/history row and referenced object and reject unclassified
    changes. An unexplained background mutation blocks completion.
 3. Review the exact plan hash, original fixture IDs, recordings, images and
    actions. Obtain a separate approval with `approved:true`, `planHash`,
    `startsAt`, `expiresAt`, `preserveAllRecordings:true`, `newDeployment:false`.
+   `preserveAllRecordings` applies to all recordings in the reviewed inventory;
+   it does not promise to restore recordings that expired before that review.
+   Review any `preservation.retention` counts, including legacy evidence limits.
    The window cannot exceed twenty minutes. Run `--mode execute --plan PLAN
-   --snapshot PLAN.snapshot.json --approval APPROVAL` with the same target flags
+--snapshot PLAN.snapshot.json --approval APPROVAL` with the same target flags
    and a fresh output path. Execution requires the clean reviewed commit. It
    cleans only acknowledged fixtures, restores the same release's idle profile
    and releases the original guards and lock. It cannot install a candidate,
@@ -133,8 +206,8 @@ profile and temporary store guards. It cannot install an application or execute
 a workflow.
 
 1. Run `--mode inspect --operation rivet-q-RUN-ATTEMPT
-   --bootstrap-operation rivet-q-ORIGINAL-ATTEMPT --settings SETTINGS
-   --kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`.
+--bootstrap-operation rivet-q-ORIGINAL-ATTEMPT --settings SETTINGS
+--kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`.
    Optionally supply `--writer-proof FILE` with the canonical earlier
    `proveStagingWriterExit` observation. The file may contain the bare observation
    or the saved `WRITER-EXIT.private.json` receipt `{ "at": ..., "proof": ... }`.
@@ -164,7 +237,7 @@ a workflow.
    cannot exceed twenty minutes. Do not reuse a qualification's consumed
    approval or silently extend its cleanup deadline. Execute with the same
    target flags, `--mode execute --plan PLAN --snapshot SNAPSHOT
-   --approval APPROVAL --output NEW_RESULT.json`.
+--approval APPROVAL --output NEW_RESULT.json`.
    Execution also requires the clean Git commit recorded by inspection. A plan
    made during development is diagnostic; regenerate it from the final validated
    commit. Use `--token-stdin` to supply a bounded credential on stdin when needed.

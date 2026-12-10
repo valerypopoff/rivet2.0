@@ -11,7 +11,278 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
-### Current checkpoint: repairing timing evidence before final-source retry
+### Current checkpoint: normal retention is part of the recovery contract
+
+Command-runner follow-up: the existing managed runner now always owns its process
+tree, independent of output settings. This removes the implicit
+`maxOutputBytes`-to-ownership switch and the weaker unbounded/inherited-output
+branch. Existing process-group and Windows-job adapters, deadlines, cancellation,
+retained failure observers and resource identity checks remain in place. The
+legacy explicit true flag stays compatible with pinned qualified callers;
+disabling ownership fails before launch. Focused regressions and native local
+validation passed; the final committed-source gate remains required before
+delivery. This work does not authorize a deployment or recovery execution.
+
+Local command-runner validation passed: 24 deterministic contract checks,
+21 native Windows checks, 31 Alpine/Linux checks (one Windows-only case runs
+on Windows), and the real PostgreSQL/MinIO lifecycle preserving752 recordings
+and10001 monitoring rows. The portable consumer suite passed464 checks; its four
+Linux-only provider journeys are required and passed separately in the complete
+Linux native-provider gate (205passed, one existing optional Postman skip).
+Two existing opt-in Docker controls remain skipped in the portable suite.
+The original Windows run of those Linux journeys exceeded their unchanged
+30-second preparation budget after native job ownership became unconditional.
+They now run only in the required Linux gate, whose entry point rejects other
+hosts before any test can be credited. Native Windows job/cleanup coverage stays
+mandatory. No command, actor or test deadline was increased. API TypeScript,
+repository policy and formatting checks passed. Final commit-based validation,
+delivery and fresh staging admission remain separate pending steps.
+Logs: artifacts/command-ownership-focused.log,
+artifacts/command-ownership-native-windows-final.log,
+artifacts/command-ownership-native-linux-final.log,
+artifacts/command-ownership-consumers-final.log,
+artifacts/command-ownership-native-gate-linux.log and
+artifacts/command-ownership-real-store.log.
+
+The command-runner reassessment reproduced four additional false retention
+decisions: output-observer failure, native child error, signal exit and an
+expired nonzero result. Retention now requires an ordinary, timely nonzero exit
+without a command/observer error. The regression controls all failed before
+the correction. A real descendant that ignores termination now verifies the
+output-observer failure path, and the unsupported-host check executes the real
+native-provider CLI instead of inferring admission from its command list.
+No extra runner, timeout or cleanup exception was added. Review validation
+passed: 28 deterministic checks; 22 Windows checks (21 native checks plus the
+new descendant/observer regression); 36 Alpine/Linux checks with one Windows-only
+skip; 37 source-harness checks with one existing optional Docker skip; and the
+complete Linux native-provider gate, 205 passed with one existing optional
+Postman skip. Repository policy, test-style and formatting checks passed.
+Both owned Linux containers were independently confirmed absent. The earlier
+real PostgreSQL/MinIO result above was not rerun for this failure-path correction.
+Logs: artifacts/command-review-negative-controls.log (four expected failures
+before the repair), artifacts/command-review-focused.log,
+artifacts/command-review-native-windows.log,
+artifacts/command-review-observer-windows.log,
+artifacts/command-review-native-linux.log,
+artifacts/command-review-source-contracts.log,
+artifacts/command-review-native-provider-linux.log and
+artifacts/command-review-policy.log. Commit-based validation and delivery
+remain pending; no commit, push, CI run, recovery or deployment was started.
+
+On December11 the user explicitly revised the earlier blanket preservation
+expectation: normal recording retention must not be treated as a rollout failure.
+The original failed qualification remains failed; this is a recovery-contract
+correction, not a claim that the release passed. It supersedes the historical
+all-originals restoration prerequisite and quarantine-long preservation promise
+below. Current work, in order:
+
+1. **Implemented locally.** Reconcile archived recordings with the reviewed recovery inventory only when
+   exact completed retention receipts explain the deletions. Keep ownership,
+   origin, pending-persistence and unexplained-loss checks. Include the deletion
+   trigger's evidence-row transition and shared snapshot objects. New captures
+   compare the fields retention must leave untouched; old captures explicitly
+   report that finer comparison as unavailable in `legacyEvidenceUpdates`.
+   Reassessment requires a new deletion-queue completion since the archive,
+   removal of the primary recording object, a consistent deleted evidence row,
+   and settled auxiliary objects. A shared snapshot must still be used or have
+   its own completed retirement. No cross-machine timestamp comparison or new
+   timeout is used to establish this ordering. Indexed lookups replace repeated
+   full-table scans; the same strict reviewed snapshot still governs execution.
+2. **Validated locally.** Validate deterministic positive/negative controls and the real PostgreSQL/MinIO
+   retention task. Exercise recovery/resumption/next-owner handoff after reviewed
+   expiration. Preserve the original archives and all data still present at review.
+   Keep the in-flight response and complete-recording checks for a new qualification.
+3. Complete the required clean final-source local validation and develop/main
+   delivery for this repair and the pending exec/metadata-reader repairs. No
+   deployment or recovery execution is authorized by this plan update.
+4. Run fresh read-only recovery admission with the delivered tooling, review the
+   exact plan and retention summary, then obtain a bounded recovery approval.
+   Only verified reusable staging can precede a new staging qualification and
+   protected production preflight.
+
+There is no new retention bypass during execution: every reviewed recording,
+history row and referenced object must survive cleanup and verification. The
+existing approval field `preserveAllRecordings:true` refers to that inventory.
+No recording is recreated, replayed or deleted by recovery. Focused local results
+are not release qualification.
+
+Prior local evidence: the integrated eleven-file suite passed527 tests with one
+existing optional Postman skip and zero failures; API TypeScript, formatting,
+repository policy and test-style checks passed. The real PostgreSQL/MinIO test
+verified the actual retention task and deletion trigger, then preserved752 live
+recordings through recovery and next-owner preparation, together with10001
+monitoring rows. Independent labelled Docker queries found zero remaining
+fixture containers or networks. Logs: artifacts/retention-expectations-integrated.log,
+artifacts/retention-expectations-real-store.log and
+artifacts/retention-expectations-types.log. Steps3–4 remain pending; no commit,
+push, new CI run, cloud recovery or deployment was performed for this adjustment.
+
+The adjacent-case review reproduced five false acceptances (unchanged available
+evidence, a returned recording object, partial auxiliary cleanup, a receipt for
+only an auxiliary object and an already-completed historical receipt) plus a
+clock-skew false rejection. The focused repair and regressions address those
+boundaries, including shared-snapshot retirement. No cloud operation is part
+of this review.
+
+One further control reproduced a handoff gap: a reference found only in the
+mutable project catalog could admit an auxiliary file that became unreferenced
+when recovery removed that catalog entry. Only retained-history consumers now
+establish that a shared file survives cleanup. The new control rejects that
+case while keeping both legitimately shared and fully retired snapshots valid.
+
+Read-only checks of the saved original evidence confirmed three recognizable
+primary recording objects, zero matching completed receipts in the archive and
+three matching completed retention receipts in the later inventory. This checks
+compatibility with the demonstrated incident, not fresh cloud admission. Missing
+or ambiguous previous receipt states cannot confer retention authority.
+
+The final integrated suite passed537 tests with one existing optional Postman
+skip; all112 recovery tests passed. The real PostgreSQL/MinIO retention and
+recovery lifecycle passed and preserved752 current recordings and10001 monitoring
+rows. API TypeScript, repository policy, test style and formatting passed.
+The real-store mutation control initially stopped on an obsolete exact error
+message assertion: the new atomic check correctly refused the recording before
+the separate evidence comparison. Its assertion now verifies rejection with the
+unchanged passing control, and the phase diagnostic identifies retention rather
+than storage setup. Independent Docker queries found zero labelled containers
+or networks afterward. Evidence: artifacts/retention-adjacent-final-integrated.log,
+artifacts/retention-adjacent-final-real-store.log,
+artifacts/retention-adjacent-types.log and artifacts/retention-adjacent-policy.log.
+Changes remain local; final-source pre-push validation and delivery remain pending.
+
+### Historical checkpoint: recording recovery search complete for inspected sources
+
+Read-only investigation on December11 local time (receipts December10 UTC)
+confirmed that the three unmatched original recording IDs are absent, not merely
+changed. Each has one absent recording object and a matching completed
+workflow-recording-retention deletion receipt. The acknowledged baseline hash,
+original registry/namespace and current backend process identities were verified;
+the failed operation and its registry remain unchanged. These are fixture
+recordings from projects created by the current operation. Earlier bootstrap and
+previous-owner archives predate those project creations and cannot establish
+copies of these originals.
+
+Inspected sources contain no verified restoration copy:
+
+- Both exact backing disk IDs have zero standard snapshots, zero instant
+  snapshots and no scheduled snapshot policies.
+- The staging namespace has no backup CronJobs or VolumeSnapshots. The successful
+  all-location Backup for GKE listing has zero plans and no unreachable locations.
+  It supersedes an earlier unsupported/denied global-location probe.
+- MinIO bucket versioning is not enabled. Exact-key version listings have zero
+  versions/delete markers for all three originals. No live object matches their
+  recorded ETag/size or references their recording IDs.
+- PostgreSQL reports archive_mode=off, no archive command and zero archived WAL
+  files. This describes the inspected configuration, not all possible historical
+  or external copies.
+- The original actor export was verified against its immutable generation/hash:
+  53 files, zero omissions. All26 remaining nonempty coordinator evidence files
+  were also generation/hash verified. Direct and JSON/base64 exact-copy searches
+  found no original object bytes or complete original database rows. Metadata,
+  execution summaries and replay project snapshots are not the lost recordings.
+
+Private evidence is indexed by
+artifacts/recording-originals-investigation/cloud-inventory-pointer.json; the
+non-secret conclusion is artifacts/recording-originals-result.json. No workflow
+was recreated/replayed, no recording data was restored/deleted and no cloud
+configuration, lock, deployment or source branch was changed. The earlier backup
+question is no longer a prerequisite for these evidenced retention deletions.
+Do not claim that no external copy can exist.
+
+There was no verified all-originals restoration plan under the earlier contract.
+The revised contract above now governs admission. If an external source is supplied,
+first verify its custody, installation/store identity, capture time and exact
+original database-row hashes and object bytes; prepare/test a narrow restoration
+in an owned isolated environment before requesting a concrete execution window.
+Do not synthesize rows, replay workflows, drop missing IDs, rewrite old archives
+or relabel the failed qualification as passed. The existing local CI repairs remain
+uncommitted; their required final-SHA validation and develop/main delivery have
+not started at the time of this investigation.
+
+### Previous checkpoint: main passed; reviewing the failed read-only exec boundary
+
+Delivered source a11250b8b passed final clean local validation and both affected
+browser shards (213 cases, zero skips/retries). Develop Build48616722763 and
+Verify48616722838 passed. Main Build48621158187 and BuildImages48621158002 passed;
+publication, component integration, 203 packaged lifecycle tests and immutable
+promoted-manifest artifacts were independently checked. The Intel Mac desktop
+Rust setup failure is separate and non-blocking for this server rollout.
+
+Fresh read-only inspection of the original rivet-q-48473691681-1 stopped after
+34933 ms with a generic exec failure. No recovery or deployment ran. The receipt
+is artifacts/main-a11250b8b-48621158002/delivery-result.json. That failure did not
+re-establish recording preservation or reusable staging; earlier missing-original
+evidence remains unresolved and must never be waived by this repair.
+
+Local reassessment found a real transport coupling: successful exit plus stderr
+was rejected unless the caller installed a diagnostic sink. Confirmed failures
+also discarded exit codes and serialized reader diagnostics, and accepted-work
+cleanup recognized failures by error text. The bounded repair makes explicit
+status authoritative, uses typed exit failures, retains sanitized reader reports
+through the transport, and rejects status received after the absolute deadline.
+Only a confirmed exit 1 on the same unready owner can repeat an accepted-work
+read. Unknown outcomes and mutations retain the existing no-replay guarantees.
+
+Validate actual WebSocket warnings/nonzero status, late status, diagnostic bounds
+and the connected metadata-reader failure; then run adjacent cleanup, provenance,
+maintenance and source-policy regressions. Do not infer the live failure's exact
+cause from the local reproductions. No CI, recovery or deployment is authorized
+by this review checkpoint. A later admission attempt must use fresh evidence and
+retain all original preservation and ownership gates.
+
+Initial local review validation passed 499 tests with zero failures and one existing
+optional Postman-simulation skip. The real WebSocket cases and frozen-error
+regressions ran. API TypeScript validation passed. The real PostgreSQL/MinIO
+journey also passed, preserving 752 recordings through interrupted completion and
+next-owner preparation; its adapter now forwards stderr and verifies forwarding
+with a warning control. Later host-only failure-diagnostic bookkeeping was
+verified by the final combined regression suite without repeating unchanged
+database collection. Logs: artifacts/exec-review-final.log,
+artifacts/exec-review-types.log and artifacts/exec-review-managed-final.log.
+That initial validation made no live cloud observation.
+
+Subsequent diagnostic-only read-only inspection identified the actual live stop:
+the backend collector read 10001 resource_monitoring_minutes rows and failed its
+10000-row bound (table-rows, eval line 76). This was a confirmed reader failure,
+not a Kubernetes timeout or proof of recording loss. The existing validator and
+settlement comparison already classify this table and four other exact names as
+non-authoritative observations, but collection fetched and hashed them first.
+That misplaced projection let ordinary retained telemetry growth block recovery.
+Evidence: artifacts/exec-review-cloud-diagnostic.json, labelled dirty-source and
+diagnostic-only. No recovery, deployment or cloud write occurred.
+
+The bounded root repair uses that one immutable classification before row reads.
+Observation schemas remain checked for unexpected artifact-reference columns;
+protected and unknown tables retain all row/byte/deadline limits. No data is
+deleted, no history is truncated and no archived baseline is rewritten. The real
+PostgreSQL/MinIO regression now seeds10001 monitoring rows and passed with those
+physical rows and all752 recordings preserved. Historical observation rows also
+retain their original archive bytes. The final regression suite passed507 tests,
+zero failures and one existing optional Postman-simulation skip; API TypeScript,
+formatting and repository/test-style policy passed. Logs:
+artifacts/exec-review-projection-verified.log,
+artifacts/exec-review-observation-volume.log,
+artifacts/exec-review-projection-types.log and
+artifacts/exec-review-projection-policy.log.
+
+The one subsequent read-only verification passed the repaired collector and
+stopped after32192ms at the existing preservation gate: three of12 original
+workflow_recordings row hashes are unmatched in the current109-row inventory.
+Its safe diagnostics identify the exact category and bounded original hashes.
+Evidence: artifacts/exec-review-cloud-verification.json. This diagnostic uses
+uncommitted source and cannot authorize recovery. Staging remains quarantined;
+no recovery, replay, recording deletion or deployment occurred. Finish this review
+here. The next investigation is exact-original evidence/backups for that known
+preservation obligation, not another qualification, a larger bound or a waiver.
+
+The review changes remain uncommitted and unpublished. The earlier green a11250b8b
+run does not qualify them. Before delivery, commit and run the required final-SHA
+pre-push profile. The shared exec transport is also embedded in the application
+autoscaler, so delivery requires a new successful main image build, not just a
+tooling-only publication. Then refresh read-only staging admission and stop on
+any unresolved command, ownership, preservation or reusability gate.
+
+### Previous checkpoint: repairing timing evidence before final-source retry
 
 Commit 6647c79b1 failed clean source validation after 137652 ms because the
 independent measured-budget fixture did not include the two newly selected
@@ -165,8 +436,7 @@ unresolved and prevent preservation recovery.
 **Current release checkpoint: tooling publication passed; recovery admission is
 blocked.** Source fc4eed7d2 passed develop Build 48556125089 / Verify
 48556125069, main Build 48560004983 and tooling publication 48562780299. The
-published source/application linkage was verified against application build
-48496332096. These results supersede the pending dbus/metadata delivery statuses
+published source/application linkage was verified against application build 48496332096. These results supersede the pending dbus/metadata delivery statuses
 below; they do not qualify staging or authorize recovery or production.
 
 Read-only diagnosis of original operation rivet-q-48473691681-1 found:
@@ -234,7 +504,6 @@ artifacts/recovery-simplification-types-reviewed.log,
 artifacts/recovery-simplification-store-final.log and
 artifacts/recovery-simplification-cleanup.json. Earlier failed local runs remain
 in their original logs for diagnosis; none is credited as a passing gate.
-
 
 #### Adjacent process-observation audit
 
@@ -331,21 +600,17 @@ Additional controlled local probes of the unchanged functions confirmed:
   or recording contents. The earlier 109-recording total did not prove that
   every one of the 12 baseline recordings survived.
 
-**Existing-state stop:** simplifying the validators cannot restore deleted
-recordings. Keep historical preservation checks mandatory. Resolve whether the
-exact original records/objects can be recovered from independently verified
-original evidence or backups without replay; no restoration is authorized by
-this plan. If exact preservation is impossible, report the unresolved contract
-and obtain an explicit decision rather than dropping the three IDs, adopting
-the current inventory as a replacement historical baseline, or declaring reuse
-ready. Prior approval to lose one browser connection does not waive recordings.
+**Historical existing-state stop:** simplifying validators cannot restore deleted
+recordings. The December11 decision at the top of this plan permits evidenced
+normal retention before review. Unexplained loss still requires reconciliation;
+the old archives remain immutable and the original qualification remains failed.
 
 Implement the bounded repair in this order:
 
 1. Add deterministic regressions for all three independent blockers using sanitized
    fixtures derived from the saved evidence. Inspect the original retained-data
-   loss separately; the original saved case must still fail preservation until
-   reconciled. Use the real reader/planner in one connected PostgreSQL/MinIO
+   loss separately; match the original saved case to completed retention receipts
+   under the current contract. Use the real reader/planner in one connected PostgreSQL/MinIO
    lifecycle: one-project baseline -> later owned
    projects -> pre-install failure -> inspection -> preservation -> next owner.
    Keep the original post-baseline setting change as an independent rejection
@@ -356,8 +621,8 @@ Implement the bounded repair in this order:
    Do not reapply terminal project completeness to historical snapshots. Apply
    the shared ownership rules to the live snapshot and terminal receipts, returning
    one ownership proof per observation for the planner/history projection to use.
-   Preserve historical recording rows and referenced objects from every supplied
-   archive, plus all protected data in the fresh reviewed recovery snapshot.
+   Reconcile historical recordings through the current retention contract, then
+   preserve all protected data in the fresh reviewed recovery snapshot.
    An archive remains historical evidence, never an idle or writer-stop receipt.
 3. Split qualification configuration from verification. Admit a recording
    retention policy compatible with preserving the protected history before any
@@ -367,8 +632,9 @@ Implement the bounded repair in this order:
    independently. Before provenance capture, configure the existing continuity
    timeout only when required and observe it in the installed proxies. After
    capture, upgrade/autoscaling/overlap paths must use read-only verification and stop if it differs; they must not repair it.
-   The retention contract must hold through qualification, quarantine and the
-   approved recovery window; zero pending writes does not prevent later retention.
+   Protect in-flight qualification and the reviewed recovery window; do not
+   promise indefinite retention throughout quarantine. Zero pending writes does
+   not prevent later retention.
    Cover separate processes, already-correct settings, conflicts and lost PATCH
    responses. The in-memory proxySettingsPrepared flag/manual assignment cannot
    confer cross-phase authority. Reuse the current HTTP/ETag and proxy observer,
@@ -402,7 +668,8 @@ Implement the bounded repair in this order:
    changed reviewed snapshots and post-review drift. Run the real retention task
    under a deliberately low test cap, proving the unsafe profile loses protected
    data and the admitted preservation profile retains it as later traffic grows.
-   Retention receipts diagnose loss; they do not make loss pass preservation.
+   Completed retention receipts explain historical expiration; they cannot
+   excuse post-review loss or failures of current-run recording delivery.
    Include a negative against the independent verifier so it cannot accept itself as its reference.
    Cover both partial-preparation and acknowledged-preparation paths, native and
    imported origins, and interrupted cleanup. Do not merge their different
@@ -477,6 +744,7 @@ readiness. The latest saved read-only inspection stopped at backend metadata
 decoding, before creating a recovery plan. No recovery or deployment ran.
 
 Confirmed cause and coverage gap:
+
 - `stagingDataMetadata` emits `pendingPersistence`, but the live reader's
   three-field allowlist rejects it. The collector and consumer ship in the same
   tooling source; this is not a mixed application-version protocol problem.
@@ -543,6 +811,7 @@ planner, journal, ownership validators and execution/approval model.
    not certify live GKE transport, IAM, admission or actual cluster topology.
 
 4. **Close the precise regression gaps before broad validation.**
+
    - First add a focused connection test that passes actual collector stdout
      through the actual live reader. It must reproduce the current rejection
      on pre-fix source; a manually constructed happy payload is insufficient.
@@ -764,6 +1033,7 @@ local result validator requires this evidence; old four-owner results cannot
 supply a pass.
 
 Local validation on the working source:
+
 - Focused recovery/origin/idle/result checks: 114 passed, one optional Docker
   transition test skipped. API build/typecheck passed.
 - A final broader source pass exposed three existing cross-process timestamp
@@ -6258,16 +6528,16 @@ or budget review, stop its adoption; either review the existing admitted profile
 with the proved recovery contract or report the concrete block. Do not turn an
 optional placement improvement into an unbounded architecture migration.
 
-| Boundary | Required resulting behavior | Owning code to change or reuse |
-| --- | --- | --- |
-| Actor observation | Distinguish preemption, terminal exit, replacement, temporary not-Ready and unconfirmed API reads; archive original evidence | `lib/reusable-staging-coordinator.mjs`, `lib/staging-recovery-report.mjs`; one small shared actor-observation helper if extraction reduces duplication |
-| Actor retirement and takeover | One verified writer-exit proof and one cleanup owner, usable by both normal failure and expiry paths | `lib/reusable-staging-cleanup.mjs`, `lib/reusable-staging-state.mjs`, `reusable-staging-janitor.mjs` |
-| Bootstrap and phase durability | Necessary identities and write intents survive loss of the actor's `emptyDir` and the GitHub runner | `lib/reusable-staging-state.mjs`, `lib/retained-staging-application.mjs`, `lib/staging-data-provenance.mjs`, `execute-runtime-qualification.mjs`, existing private-cloud evidence helpers |
-| Accepted work and application writers | Reuse the already refactored real drain/persistence contract; actor absence alone never proves application settlement | `lib/retained-staging-cleanup.mjs`, existing backend retirement/recording integration |
-| Recovery completion and admission | Separate physical cleanup, closed workers, durable terminal handoff, exact cloud-lock release and eligibility for the next selected predecessor | Existing coordinator/janitor, `lib/hosted-staging-setup.mjs`, `lib/retained-staging-application.mjs`, existing private-cloud evidence helpers; one shared completion validator |
-| Actor placement | Separate qualification control work from test workloads, account for admitted resources, and keep the independent janitor schedulable | `stagingActorJob()` in `lib/reusable-staging-coordinator.mjs`, retained settings/package factories, `lib/staging-regional-headroom.mjs` |
-| Actual runtime coverage | Exercise the packaged actor as a Kubernetes Job, its real exec/worker transport and an independent cleanup owner | Existing Kind/toolchain/ownership machinery plus a focused actor-recovery fixture; no second full application qualification |
-| Operator feedback and input selection | Use the existing packet/observer entrypoint for read-only diagnosis and select a supported release graph before expensive work | `scripts/ci/prepare-qualification-packet.mjs`, `scripts/ci/run-packet-qualification.mjs`, `scripts/ci/packet-site-reader.mjs`, existing release compatibility/publication validators |
+| Boundary                              | Required resulting behavior                                                                                                                     | Owning code to change or reuse                                                                                                                                                            |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Actor observation                     | Distinguish preemption, terminal exit, replacement, temporary not-Ready and unconfirmed API reads; archive original evidence                    | `lib/reusable-staging-coordinator.mjs`, `lib/staging-recovery-report.mjs`; one small shared actor-observation helper if extraction reduces duplication                                    |
+| Actor retirement and takeover         | One verified writer-exit proof and one cleanup owner, usable by both normal failure and expiry paths                                            | `lib/reusable-staging-cleanup.mjs`, `lib/reusable-staging-state.mjs`, `reusable-staging-janitor.mjs`                                                                                      |
+| Bootstrap and phase durability        | Necessary identities and write intents survive loss of the actor's `emptyDir` and the GitHub runner                                             | `lib/reusable-staging-state.mjs`, `lib/retained-staging-application.mjs`, `lib/staging-data-provenance.mjs`, `execute-runtime-qualification.mjs`, existing private-cloud evidence helpers |
+| Accepted work and application writers | Reuse the already refactored real drain/persistence contract; actor absence alone never proves application settlement                           | `lib/retained-staging-cleanup.mjs`, existing backend retirement/recording integration                                                                                                     |
+| Recovery completion and admission     | Separate physical cleanup, closed workers, durable terminal handoff, exact cloud-lock release and eligibility for the next selected predecessor | Existing coordinator/janitor, `lib/hosted-staging-setup.mjs`, `lib/retained-staging-application.mjs`, existing private-cloud evidence helpers; one shared completion validator            |
+| Actor placement                       | Separate qualification control work from test workloads, account for admitted resources, and keep the independent janitor schedulable           | `stagingActorJob()` in `lib/reusable-staging-coordinator.mjs`, retained settings/package factories, `lib/staging-regional-headroom.mjs`                                                   |
+| Actual runtime coverage               | Exercise the packaged actor as a Kubernetes Job, its real exec/worker transport and an independent cleanup owner                                | Existing Kind/toolchain/ownership machinery plus a focused actor-recovery fixture; no second full application qualification                                                               |
+| Operator feedback and input selection | Use the existing packet/observer entrypoint for read-only diagnosis and select a supported release graph before expensive work                  | `scripts/ci/prepare-qualification-packet.mjs`, `scripts/ci/run-packet-qualification.mjs`, `scripts/ci/packet-site-reader.mjs`, existing release compatibility/publication validators      |
 
 Paths abbreviated `lib/` in this table are beneath
 `deploy/studio-server/scripts/`. Proposed helper/fixture filenames are implementation
@@ -6315,16 +6585,16 @@ not eight repaired regressions or evidence of eight production incidents. The
 controls use the existing HTTP Kubernetes fixture or narrowly stubbed state;
 the Linux descendant case still needs the real packaged-process proof in P4.
 
-| Checked boundary and current evidence | Required correction in this same refactor |
-| --- | --- |
-| Cleanup-owner takeover: `claimCleanup()` accepts the old Pod's absence without inspecting its node. A control accepts a successor while the old node is `Ready=Unknown`. Janitor health-owner takeover makes the same Pod-only assumption. | Apply the shared exit proof to previous cleanup/janitor owners as well as the actor. Record the necessary incarnation/node identities; unavailable evidence blocks takeover. Health publication is not mutation authority. P2.1–3. |
-| Phase-worker death: `registerProviderWorker()` checks only the previous parent PID/start ticks, then closes it and admits another worker. Linux managed commands use detached process groups. The control establishes the missing child proof, not an observed escaped Linux process. | An unacknowledged parent exit cannot prove its command tree stopped. Retire and prove exit of the exact original actor before independent takeover; preserve the unknown outcome. Test abrupt worker death with a surviving real Linux child. P2.1–3 / P4. |
-| Observation bounds: `waitForStagingCleanup()` accepts a true result after its deadline, and even after cancellation was already requested. Both controls reproduce this. | Reuse `pollStagingReadiness()` with pre/post-success checks, cancellation and inherited remaining time for API/cloud/native children; do not add a timer loop. P2.7. |
-| Receipt durability: the registry stores a phase receipt's hash/length, but the body remains under the actor's local `results/phase-receipts/`; the coordinator retrieves it through that same actor. A successor cannot read it from the descriptor alone. Valid receipts reach 31 MiB; diagnostic exports skip files above 2 MiB or totals above 16 MiB. | A closed worker, local file or diagnostic export is not external durability. Acknowledge recovery-critical bodies/checkpoints in the existing registry/private journal and store bounded immutable references. Missing bodies remain uncertain, never replayed. P2.4–5. |
-| Final handoff: physical verification writes `cleanupVerified` before the phase worker stores its terminal receipt. The janitor skips that intermediate record; its control leaves a verify worker open with no receipt. `assertClosedSetupInventory()` and retained predecessor admission also use weaker cleanup flags than the coordinator. | Use one supported completion validator across janitor, coordinator and admission/history readers. Reconcile a lost final acknowledgement from original evidence without rerunning cleanup or inventing a successful worker. P2.11. |
-| Failed qualification versus idle: existing retained cleanup only attempts healthy logical cleanup when `qualificationPassed=true`; otherwise it quarantines. Its healthy result also assumes the candidate manifest. The policy control disproves the earlier assumption that calling this function alone can recover a failed run to idle. | Separate qualification outcome from independently proved cleanup eligibility. Verify the actual installed predecessor/candidate and its supported idle transition; never set qualification passed to unlock cleanup. P2.10. |
-| Packaged recovery capability: today's janitor is Node/Alpine plus `ws`, with no Helm/kubectl/gcloud, a read-only root and no writable scratch. Its package check runs only an empty inventory. The actor's rich retained gate requires capabilities this image does not have. | Extract a restricted cleanup context from the existing implementation; declare and package only its actual dependencies, scratch and grants. Exercise nonempty recovery in the real janitor image. Current metadata-token authentication already works; importing a cloud helper's default `gcloud` token provider would introduce a new packaging error. P2.6 / P4. |
-| Global admission: the coordinator releases the original GCS generation only on its successful final path; the janitor's cloud adapter is read-only. The namespace-cleanup control completes without releasing that separate fence. The generation is already durably saved in the hosted setup receipt. | Reuse that original binding, define one fenced finalizer and reconcile conditional-release uncertainty. Namespace cleanup alone cannot mean the next release is admitted. An intentionally retained fence is an explicit blocked disposition. P2.12 / P5. |
+| Checked boundary and current evidence                                                                                                                                                                                                                                                                                                                     | Required correction in this same refactor                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cleanup-owner takeover: `claimCleanup()` accepts the old Pod's absence without inspecting its node. A control accepts a successor while the old node is `Ready=Unknown`. Janitor health-owner takeover makes the same Pod-only assumption.                                                                                                                | Apply the shared exit proof to previous cleanup/janitor owners as well as the actor. Record the necessary incarnation/node identities; unavailable evidence blocks takeover. Health publication is not mutation authority. P2.1–3.                                                                                                                                   |
+| Phase-worker death: `registerProviderWorker()` checks only the previous parent PID/start ticks, then closes it and admits another worker. Linux managed commands use detached process groups. The control establishes the missing child proof, not an observed escaped Linux process.                                                                     | An unacknowledged parent exit cannot prove its command tree stopped. Retire and prove exit of the exact original actor before independent takeover; preserve the unknown outcome. Test abrupt worker death with a surviving real Linux child. P2.1–3 / P4.                                                                                                           |
+| Observation bounds: `waitForStagingCleanup()` accepts a true result after its deadline, and even after cancellation was already requested. Both controls reproduce this.                                                                                                                                                                                  | Reuse `pollStagingReadiness()` with pre/post-success checks, cancellation and inherited remaining time for API/cloud/native children; do not add a timer loop. P2.7.                                                                                                                                                                                                 |
+| Receipt durability: the registry stores a phase receipt's hash/length, but the body remains under the actor's local `results/phase-receipts/`; the coordinator retrieves it through that same actor. A successor cannot read it from the descriptor alone. Valid receipts reach 31 MiB; diagnostic exports skip files above 2 MiB or totals above 16 MiB. | A closed worker, local file or diagnostic export is not external durability. Acknowledge recovery-critical bodies/checkpoints in the existing registry/private journal and store bounded immutable references. Missing bodies remain uncertain, never replayed. P2.4–5.                                                                                              |
+| Final handoff: physical verification writes `cleanupVerified` before the phase worker stores its terminal receipt. The janitor skips that intermediate record; its control leaves a verify worker open with no receipt. `assertClosedSetupInventory()` and retained predecessor admission also use weaker cleanup flags than the coordinator.             | Use one supported completion validator across janitor, coordinator and admission/history readers. Reconcile a lost final acknowledgement from original evidence without rerunning cleanup or inventing a successful worker. P2.11.                                                                                                                                   |
+| Failed qualification versus idle: existing retained cleanup only attempts healthy logical cleanup when `qualificationPassed=true`; otherwise it quarantines. Its healthy result also assumes the candidate manifest. The policy control disproves the earlier assumption that calling this function alone can recover a failed run to idle.               | Separate qualification outcome from independently proved cleanup eligibility. Verify the actual installed predecessor/candidate and its supported idle transition; never set qualification passed to unlock cleanup. P2.10.                                                                                                                                          |
+| Packaged recovery capability: today's janitor is Node/Alpine plus `ws`, with no Helm/kubectl/gcloud, a read-only root and no writable scratch. Its package check runs only an empty inventory. The actor's rich retained gate requires capabilities this image does not have.                                                                             | Extract a restricted cleanup context from the existing implementation; declare and package only its actual dependencies, scratch and grants. Exercise nonempty recovery in the real janitor image. Current metadata-token authentication already works; importing a cloud helper's default `gcloud` token provider would introduce a new packaging error. P2.6 / P4. |
+| Global admission: the coordinator releases the original GCS generation only on its successful final path; the janitor's cloud adapter is read-only. The namespace-cleanup control completes without releasing that separate fence. The generation is already durably saved in the hosted setup receipt.                                                   | Reuse that original binding, define one fenced finalizer and reconcile conditional-release uncertainty. Namespace cleanup alone cannot mean the next release is admitted. An intentionally retained fence is an explicit blocked disposition. P2.12 / P5.                                                                                                            |
 
 These are three connected responsibilities: prove the old writer stopped,
 recover its original evidence, and finish one guarded cleanup/handoff. Implement
@@ -6759,35 +7029,35 @@ cluster or separate capacity experiment.
 
 **Required test matrix:**
 
-| Case | Required observation / result |
-| --- | --- |
-| Real actor preempted during predecessor install | Failed qualification; exact cause/UID archived; independent recovery runs; no second phase command |
-| Matching deployed Helm revision, reply lost | Observe the original result; no repeated Helm write; supported cleanup can verify idle |
-| Pending/failed install or incomplete inventory | Preserve data; bounded explicit quarantine/review; no synthetic success or reinstall |
-| Actor temporarily not Ready, same live incarnation | Observe within the original deadline; no takeover or phase redispatch |
-| Pod absent but original node/API exit proof unknown | Block mutation and report the missing proof |
-| Two cleanup owners or late original coordinator | Only the successful CAS owner writes; live/paused predecessor fences takeover |
-| Previous cleanup/janitor owner absent on an unknown node | No takeover or mutation from Pod absence alone; previously acknowledged exact exit proof remains usable after legitimate node removal |
-| Phase parent dies while a detached Linux child remains | Unknown phase outcome; no replacement phase in the live actor; exact actor/child retirement before independent cleanup |
-| Receipt descriptor present, original local body lost | No external durability invented; required missing bytes block dependent mutation; an acknowledged immutable body survives original actor loss |
-| Observation returns true at expiry or after cancellation | Reject it before the next mutation; child/API/token/cloud reads share the remaining recovery bound and terminate/join |
-| Janitor restart/owner change after recovery starts | Original scope/cutoff retained; no fresh automatic mutation window or attempt |
-| Async metadata token supplied to the evidence adapter | Actual bounded bridge awaits a resolved credential; error/expiry/cancellation issues no cloud request; synchronous callers still work |
-| Crash after `cleanupVerified`, before final receipt/worker closure | Not completed history; setup/admission readers block; independent finalization reconciles original evidence without rerunning cleanup |
-| Janitor/coordinator lost after cleanup intent or reply | Reconcile the original intent with the same engine; no duplicated delete/unpublish |
-| Application finish/final worker ack/coordinator persistence crash points | One bound recovery terminal receipt; no lost handoff, fabricated successful worker or changed qualification outcome |
-| Failed qualification with fully proved predecessor or candidate install | Cleanup eligibility independent of pass/fail; actual manifest and supported idle profile verified; recordings preserved |
-| Packaged janitor handles a nonempty operation | Real mounted Alpine entrypoint with read-only root and declared scratch; every native tool/credential dependency declared; no workflow-execution/candidate-upgrade capability |
-| Kubernetes creates another child Pod for the Job | Replacement remains inert and receives no phase/bundle authority; original UID stays authoritative; all owned child exits/cleanup verified |
-| Cloud release reply lost or coordinator finishes late | Original intent/generation reconciled by reads; one finalizer; a successor generation is never deleted |
-| Verified idle differs from the next selected predecessor | Report clean idle separately; existing lineage/predecessor admission still rejects reuse for that release |
-| Application maintenance/S3/event write held after actor loss | Settlement remains incomplete until the actual writer completes or its supported retirement proof exists |
-| Original recordings and accepted requests | Preserve original identities; no execution replay; caller evidence and recording evidence remain separate |
-| Old record/driver/new janitor mismatch | Read/diagnose safely; no automatic authority upgrade |
-| Old predecessor lacks a newer retirement capability | Use its supported reviewed proof or hold; no unsupported API call or invented drain success |
-| Foreign namespace, replacement Pod/node, unknown child or changed data | Fail closed and preserve evidence; no cleanup of unrelated resources |
-| Failed diagnostics/upload | Primary cause retained; no cleanup authority fabricated from missing evidence |
-| Parallel component proof missing, skipped, foreign or not cleaned | Canonical tooling validation/promotion blocked; no premature artifact writer, final-main dependency cycle or legacy downgrade |
+| Case                                                                     | Required observation / result                                                                                                                                                 |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Real actor preempted during predecessor install                          | Failed qualification; exact cause/UID archived; independent recovery runs; no second phase command                                                                            |
+| Matching deployed Helm revision, reply lost                              | Observe the original result; no repeated Helm write; supported cleanup can verify idle                                                                                        |
+| Pending/failed install or incomplete inventory                           | Preserve data; bounded explicit quarantine/review; no synthetic success or reinstall                                                                                          |
+| Actor temporarily not Ready, same live incarnation                       | Observe within the original deadline; no takeover or phase redispatch                                                                                                         |
+| Pod absent but original node/API exit proof unknown                      | Block mutation and report the missing proof                                                                                                                                   |
+| Two cleanup owners or late original coordinator                          | Only the successful CAS owner writes; live/paused predecessor fences takeover                                                                                                 |
+| Previous cleanup/janitor owner absent on an unknown node                 | No takeover or mutation from Pod absence alone; previously acknowledged exact exit proof remains usable after legitimate node removal                                         |
+| Phase parent dies while a detached Linux child remains                   | Unknown phase outcome; no replacement phase in the live actor; exact actor/child retirement before independent cleanup                                                        |
+| Receipt descriptor present, original local body lost                     | No external durability invented; required missing bytes block dependent mutation; an acknowledged immutable body survives original actor loss                                 |
+| Observation returns true at expiry or after cancellation                 | Reject it before the next mutation; child/API/token/cloud reads share the remaining recovery bound and terminate/join                                                         |
+| Janitor restart/owner change after recovery starts                       | Original scope/cutoff retained; no fresh automatic mutation window or attempt                                                                                                 |
+| Async metadata token supplied to the evidence adapter                    | Actual bounded bridge awaits a resolved credential; error/expiry/cancellation issues no cloud request; synchronous callers still work                                         |
+| Crash after `cleanupVerified`, before final receipt/worker closure       | Not completed history; setup/admission readers block; independent finalization reconciles original evidence without rerunning cleanup                                         |
+| Janitor/coordinator lost after cleanup intent or reply                   | Reconcile the original intent with the same engine; no duplicated delete/unpublish                                                                                            |
+| Application finish/final worker ack/coordinator persistence crash points | One bound recovery terminal receipt; no lost handoff, fabricated successful worker or changed qualification outcome                                                           |
+| Failed qualification with fully proved predecessor or candidate install  | Cleanup eligibility independent of pass/fail; actual manifest and supported idle profile verified; recordings preserved                                                       |
+| Packaged janitor handles a nonempty operation                            | Real mounted Alpine entrypoint with read-only root and declared scratch; every native tool/credential dependency declared; no workflow-execution/candidate-upgrade capability |
+| Kubernetes creates another child Pod for the Job                         | Replacement remains inert and receives no phase/bundle authority; original UID stays authoritative; all owned child exits/cleanup verified                                    |
+| Cloud release reply lost or coordinator finishes late                    | Original intent/generation reconciled by reads; one finalizer; a successor generation is never deleted                                                                        |
+| Verified idle differs from the next selected predecessor                 | Report clean idle separately; existing lineage/predecessor admission still rejects reuse for that release                                                                     |
+| Application maintenance/S3/event write held after actor loss             | Settlement remains incomplete until the actual writer completes or its supported retirement proof exists                                                                      |
+| Original recordings and accepted requests                                | Preserve original identities; no execution replay; caller evidence and recording evidence remain separate                                                                     |
+| Old record/driver/new janitor mismatch                                   | Read/diagnose safely; no automatic authority upgrade                                                                                                                          |
+| Old predecessor lacks a newer retirement capability                      | Use its supported reviewed proof or hold; no unsupported API call or invented drain success                                                                                   |
+| Foreign namespace, replacement Pod/node, unknown child or changed data   | Fail closed and preserve evidence; no cleanup of unrelated resources                                                                                                          |
+| Failed diagnostics/upload                                                | Primary cause retained; no cleanup authority fabricated from missing evidence                                                                                                 |
+| Parallel component proof missing, skipped, foreign or not cleaned        | Canonical tooling validation/promotion blocked; no premature artifact writer, final-main dependency cycle or legacy downgrade                                                 |
 
 #### P5. Remove repeated operator investigation and unnecessary release work
 
@@ -6904,17 +7174,17 @@ Do not replace meaningful dependencies with mocks merely to remove Kind.
 
 Current evidence and decisions:
 
-| Requirement or regression | What is actually dependent on Kubernetes? | Existing evidence / cheaper coverage | Decision |
-| --- | --- | --- | --- |
-| Complete response, paused-run resume, saved edit and recording persistence | Application execution and transport are not inherently Kubernetes-dependent | Existing compiled-process/writer tests use real PostgreSQL/MinIO; browser controls can stop at accepted run, save, resume and reconnect boundaries | Make process/transport integration tests the primary regression gate; keep actual rollout acceptance in staging |
-| Late S3/DB writes or maintenance after zero active workflows | No cluster is needed for the application writer-settlement contract | `writer-settlement-process.integration.ts` starts the actual compiled server; `writer-settlement.integration.ts` and the existing lifecycle helpers cover held writes and drainage | Extend/reuse these tests, including failing controls; do not pay for a full Helm installation to verify application settlement |
-| Lost acknowledgement, lease/CAS conflict, actor exit, held recovery | Most journal/ownership decisions and failure interleavings are ordinary integration boundaries | Existing recovery tests cover original-token reuse, changed owners, deadlines, unknown writes and immutable failed outcomes | Keep deterministic recovery tests; separate only the Kubernetes adapter contract from the application recovery algorithm |
-| Alpine command support or detached-child exit | Packaged Linux process behavior is required; Kubernetes is not required for every command/process case | Real Alpine/process controls caught these gaps and run independently of a cluster | Keep packaged-runtime/process tests; do not use a full cluster as their first verifier |
-| Skipped final CI validation / missing `gate.pods()` method | Neither needs a cluster | Workflow-condition and real gate-interface regressions reproduce these mistakes | Keep the finalizer repair and cheap regressions; no full qualification campaign is needed just to diagnose these boundaries |
-| `nodeTaintsPolicy`, hard spread and `minDomains` scheduling | An actual scheduler is required to verify placement semantics; rendered YAML alone cannot show placement | `verify-ha-scheduling.mjs` has six positive/negative cases. Its artificial Nodes run no application Pods; the historical cross-fixture eligibility bug was a test defect, not proof of production capacity trouble | Candidate for a focused scheduling-only check on relevant changes, not a full Rivet rollout on every change |
-| Real preemption, Pod/container terminal status, Job-child termination, RBAC and garbage collection | These are Kubernetes adapter/controller/kubelet behaviors, not just a failed application request | The original-image control reproduced preemption and missing recovery; the new real Job proof passed. Its full Helm/PG/MinIO recovery portion is broader than the irreducible adapter contract | Retain as a candidate narrow adapter test for controller/image/RBAC changes; first demonstrate why cheaper process/API controls cannot prove the same observation |
-| Bridge NetworkPolicy enforcement | Creating/inspecting a policy is not enforcing it; an actual enforcing dataplane is necessary for this claim | The existing bridge probe checks allowed and forbidden real traffic with small HTTP fixtures, not the complete Rivet application | Candidate focused check on policy changes; it cannot qualify GKE networking and should not require a full application rollout |
-| Helm and cloud installation, GKE admission, Gateway/NEG, storage and capacity | The target cluster/provider matters | Kind uses synthetic zones, local-path storage, test edges and test values; it does not exercise the target provider | Keep one staging acceptance against the actual predecessor, images and reviewed production-relevant values |
+| Requirement or regression                                                                          | What is actually dependent on Kubernetes?                                                                   | Existing evidence / cheaper coverage                                                                                                                                                                               | Decision                                                                                                                                                          |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Complete response, paused-run resume, saved edit and recording persistence                         | Application execution and transport are not inherently Kubernetes-dependent                                 | Existing compiled-process/writer tests use real PostgreSQL/MinIO; browser controls can stop at accepted run, save, resume and reconnect boundaries                                                                 | Make process/transport integration tests the primary regression gate; keep actual rollout acceptance in staging                                                   |
+| Late S3/DB writes or maintenance after zero active workflows                                       | No cluster is needed for the application writer-settlement contract                                         | `writer-settlement-process.integration.ts` starts the actual compiled server; `writer-settlement.integration.ts` and the existing lifecycle helpers cover held writes and drainage                                 | Extend/reuse these tests, including failing controls; do not pay for a full Helm installation to verify application settlement                                    |
+| Lost acknowledgement, lease/CAS conflict, actor exit, held recovery                                | Most journal/ownership decisions and failure interleavings are ordinary integration boundaries              | Existing recovery tests cover original-token reuse, changed owners, deadlines, unknown writes and immutable failed outcomes                                                                                        | Keep deterministic recovery tests; separate only the Kubernetes adapter contract from the application recovery algorithm                                          |
+| Alpine command support or detached-child exit                                                      | Packaged Linux process behavior is required; Kubernetes is not required for every command/process case      | Real Alpine/process controls caught these gaps and run independently of a cluster                                                                                                                                  | Keep packaged-runtime/process tests; do not use a full cluster as their first verifier                                                                            |
+| Skipped final CI validation / missing `gate.pods()` method                                         | Neither needs a cluster                                                                                     | Workflow-condition and real gate-interface regressions reproduce these mistakes                                                                                                                                    | Keep the finalizer repair and cheap regressions; no full qualification campaign is needed just to diagnose these boundaries                                       |
+| `nodeTaintsPolicy`, hard spread and `minDomains` scheduling                                        | An actual scheduler is required to verify placement semantics; rendered YAML alone cannot show placement    | `verify-ha-scheduling.mjs` has six positive/negative cases. Its artificial Nodes run no application Pods; the historical cross-fixture eligibility bug was a test defect, not proof of production capacity trouble | Candidate for a focused scheduling-only check on relevant changes, not a full Rivet rollout on every change                                                       |
+| Real preemption, Pod/container terminal status, Job-child termination, RBAC and garbage collection | These are Kubernetes adapter/controller/kubelet behaviors, not just a failed application request            | The original-image control reproduced preemption and missing recovery; the new real Job proof passed. Its full Helm/PG/MinIO recovery portion is broader than the irreducible adapter contract                     | Retain as a candidate narrow adapter test for controller/image/RBAC changes; first demonstrate why cheaper process/API controls cannot prove the same observation |
+| Bridge NetworkPolicy enforcement                                                                   | Creating/inspecting a policy is not enforcing it; an actual enforcing dataplane is necessary for this claim | The existing bridge probe checks allowed and forbidden real traffic with small HTTP fixtures, not the complete Rivet application                                                                                   | Candidate focused check on policy changes; it cannot qualify GKE networking and should not require a full application rollout                                     |
+| Helm and cloud installation, GKE admission, Gateway/NEG, storage and capacity                      | The target cluster/provider matters                                                                         | Kind uses synthetic zones, local-path storage, test edges and test values; it does not exercise the target provider                                                                                                | Keep one staging acceptance against the actual predecessor, images and reviewed production-relevant values                                                        |
 
 No measured evidence currently shows that running the entire Kind suite on every
 application candidate lowers total time-to-production or recovery cost. The

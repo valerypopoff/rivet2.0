@@ -294,7 +294,7 @@ try {
   const executeMetadataCommand = async (
     _target: string,
     command: string[],
-    options: { container: string; maxOutputBytes?: number },
+    options: { container: string; maxOutputBytes?: number; onStderr?: (chunk: Buffer) => void },
   ) => {
     const result = await runLocalCommand(
       'docker',
@@ -338,11 +338,32 @@ try {
         readerImage,
         ...command.slice(1),
       ],
-      { capture: true, timeoutMs: 120_000, maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024 },
+      {
+        capture: true,
+        timeoutMs: 120_000,
+        maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024,
+        onOutput: (chunk: Buffer, stream: string) => {
+          if (stream === 'stderr') options.onStderr?.(chunk);
+        },
+      },
     );
     assert.equal(result.exitCode, 0, 'Owned ' + options.container + ' metadata process failed');
     return result.stdout;
   };
+  const readerWarnings: Buffer[] = [];
+  await executeMetadataCommand(
+    'fixture-stderr-control',
+    ['node', '-e', "process.stderr.write('reader-warning-control')"],
+    {
+      container: 'web',
+      onStderr: (chunk) => readerWarnings.push(chunk),
+    },
+  );
+  assert.equal(
+    Buffer.concat(readerWarnings).toString(),
+    'reader-warning-control',
+    'Fixture must forward reader stderr',
+  );
   const newBackend = async () => {
     const backend = new ManagedWorkflowBackend(config, undefined, { migrationMode: 'verify' });
     backends.push(backend);
@@ -350,6 +371,13 @@ try {
     return backend;
   };
   const backend = await newBackend();
+  // Reproduce the retained staging failure with real telemetry volume. These
+  // observations already have no ownership/preservation authority; collection
+  // must not read them into the protected-data row or byte budgets.
+  await pool.query(`INSERT INTO resource_monitoring_minutes
+    (installation,incarnation,bucket_at,revision,samples,summary)
+    SELECT 'provenance-observation-fixture','fixture',n,1,'[]'::jsonb,'{}'::jsonb
+    FROM generate_series(1,10001) AS n`);
   const registry = await retained({ after: (fn: () => unknown) => fixtureCleanup.push(fn) });
   // Image identities are owned fixture inputs, not inferred by the reader stub.
   const imageInputs = {
@@ -487,7 +515,8 @@ try {
     );
     return handle;
   };
-  // The exact retention task is a negative control, not an exemption for data loss.
+  // Real retention is allowed only before the reviewed preservation reference.
+  stage = 'retention-contract';
   const retentionContext = createManagedWorkflowContext(config, undefined, { migrationMode: 'verify' });
   fixtureCleanup.push(() => retentionContext.dispose());
   await retentionContext.initialize();
@@ -535,6 +564,27 @@ try {
     false,
   );
   assert.throws(() => assertPreserved(retentionBaseline, afterRetention), /Preserved workflow_recordings/);
+  const retentionChanges = assertPreserved(retentionBaseline, afterRetention, { allowCompletedRetention: true });
+  assert.deepEqual(retentionChanges, {
+    recordings: 1,
+    projectSnapshots: 0,
+    evidenceUpdates: 1,
+    legacyEvidenceUpdates: 0,
+  });
+  const legacyBaseline = structuredClone(retentionBaseline);
+  for (const row of legacyBaseline.tables.workflow_run_evidence) delete row.retentionHash;
+  assert.equal(
+    assertPreserved(legacyBaseline, afterRetention, { allowCompletedRetention: true }).legacyEvidenceUpdates,
+    1,
+  );
+  const unrelatedEdit = structuredClone(afterRetention);
+  const deletedEvidence = unrelatedEdit.tables.workflow_run_evidence.find(
+    (row: { run_id: string }) => row.run_id === retentionOldest.id,
+  );
+  deletedEvidence.retentionHash = '0'.repeat(64);
+  assert.throws(() => assertPreserved(retentionBaseline, unrelatedEdit, { allowCompletedRetention: true }), {
+    code: 'ERR_ASSERTION',
+  });
   assert.ok(
     (
       await pool.query(
@@ -618,6 +668,7 @@ try {
   const record = (await state.read()).record;
   assert.equal(checkedRetainedDataHistory(record), null);
   const before = await readState();
+  assert.deepEqual(before.tables.resource_monitoring_minutes, []);
   const oldAssets = before.webAssets;
   console.log(JSON.stringify({ stage: 'before-first-capture', retiredObjects: retired.length, liveReferences: 0 }));
   assertStagingDataProvenance(before, record, before);
@@ -1201,6 +1252,14 @@ try {
     interruptedCompletionResumed: true,
     nextPreparationVerified: true,
   };
+  const observationRows = Number(
+    (
+      await pool.query(
+        "SELECT count(*) FROM resource_monitoring_minutes WHERE installation='provenance-observation-fixture'",
+      )
+    ).rows[0].count,
+  );
+  assert.equal(observationRows, 10001, 'Recovery must preserve the physical monitoring history');
   console.log(
     JSON.stringify({ stage: 'legacy-import-next-admission', outcome: 'passed', preservedRecordings: volumeRuns }),
   );
@@ -1215,6 +1274,7 @@ try {
       ownersVerified: 5,
       acknowledgedRecoveryToNextOwner,
       writerSettlementVerified: true,
+      observationRows,
       recoveryToNextOwner: {
         outcome: 'passed',
         preservedRecordings: volumeRuns,

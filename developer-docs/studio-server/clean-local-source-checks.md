@@ -1,5 +1,42 @@
 # Clean local source checks
 
+## Managed command ownership
+
+The shared `runManagedGateCommand` runner always owns its process tree. Output
+inheritance, capture, byte limits and log observers do not select process lifetime.
+Linux/macOS use the existing owned process group; Windows uses the existing
+kernel job from creation. Successful completion still requires child closure,
+the required ownership proof and the original deadline. Missing groups keep the
+existing cheap kernel-confirmed exit path. No new process supervisor is added.
+
+The old `settleTree:true` spelling remains accepted for callers in pinned
+qualified code; disabling ownership or supplying non-boolean behavior flags
+fails before launch. Current callers need no opt-in flag. The separately
+journaled `retainOnFailure` case remains a failure with an intentionally retained
+observer. It applies only to an ordinary, timely nonzero exit. Cancellation,
+output overflow, failed output observers, native command errors, signal exits
+and expired deadlines cannot use that exception to bypass process-group cleanup.
+Container/resource ownership and independent absence checks are unchanged.
+
+Regressions cover all output modes with confirmed/unconfirmed tree closure,
+invalid policy flags, immutable cancellation and retained observers. Four
+negative controls reproduce the previously skipped cleanup for a failed output
+observer, native error, signal exit and late failure. Native Windows and Linux
+tests exercise descendants that close or inherit their pipes, including an
+output observer failure while a child ignores termination.
+The real PostgreSQL/MinIO lifecycle remains a required downstream local gate.
+
+The four packaged-provider journeys retain their 30-second preparation and
+45-second test deadlines and run in Linux, matching the shipped actor. The
+required `--native-provider` entry point rejects other hosts before running any
+tests; direct test-file runs skip those four journeys outside Linux. This does
+not skip the required clean local Linux profile or Linux CI gate. Native Windows
+command/job, cancellation, retained-observer and fixture-removal tests still run
+on Windows. Repeating the full Linux journey through a PowerShell job launch for
+each kubectl command exceeded the test budget without exposing an actor defect.
+
+## Local source and process coverage
+
 December 10 coverage repair: the local process profile now runs the complete
 Core suite after its fresh build when the source range changes Core, shared
 compiler/Yarn inputs or the Core command contract. The existing required-stage

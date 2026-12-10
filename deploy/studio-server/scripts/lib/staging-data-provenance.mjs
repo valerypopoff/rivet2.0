@@ -8,6 +8,7 @@ export { stagingDataProvenanceOrigin } from './staging-bootstrap-origin.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
 import { imageReference } from './kubernetes-managed-provider-gate-config.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
+import { KubernetesExecFailed, KubernetesExecOutcomeUnknown } from './execution-autoscaler-kubernetes.mjs';
 import { selectHaBrowserContract } from './ha-release-evidence.mjs';
 import {
   checkedRetainedDataHistory,
@@ -22,9 +23,20 @@ import {
   stagingOwnershipDiagnostic,
 } from './staging-object-ownership.mjs';
 
+// The same explicit classification governs collection and settlement. These
+// observations never establish application data ownership or preservation.
+export const stagingObservationTables = Object.freeze([
+  'resource_monitoring_instances',
+  'resource_monitoring_minutes',
+  'managed_maintenance_leases',
+  'managed_reconciliation_state',
+  'runtime_library_replica_status',
+]);
+export const isStagingObservationTable = (table) => stagingObservationTables.includes(table);
+
 // Runs only in the isolated staging backend. No values, credentials or event
 // bodies are returned. A future table is not automatically deletion-owned.
-export async function stagingDataMetadata(historyOwners = []) {
+export async function stagingDataMetadata(historyOwners = [], observationTables = stagingObservationTables) {
   const load = globalThis['require']; // Resolved by node -e in the backend, never by the actor bundler.
   const { Client } = load('pg');
   const { S3Client, ListObjectsV2Command, ListBucketsCommand } = load('@aws-sdk/client-s3');
@@ -96,6 +108,28 @@ export async function stagingDataMetadata(historyOwners = []) {
       stage = 'table-rows';
       table = tablename;
       rowsRead = 0;
+      if (observationTables.includes(tablename)) {
+        stage = 'table-schema';
+        const columns = (
+          await db.query(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1",
+            [tablename],
+          )
+        ).rows;
+        a.ok(columns.length > 0 && columns.length <= 128, 'Incomplete observation table schema');
+        a.ok(
+          columns.every(
+            ({ column_name }) =>
+              typeof column_name === 'string' &&
+              /^[a-z][a-z0-9_]{0,62}$/.test(column_name) &&
+              !column_name.endsWith('_blob_key') &&
+              column_name !== 'object_key',
+          ),
+          'Unexpected object reference column in observation table',
+        );
+        result.tables[tablename] = [];
+        continue;
+      }
       const rows = (await db.query(`SELECT to_jsonb(t) AS row FROM public."${tablename}" t LIMIT 10001`)).rows;
       rowsRead = rows.length;
       count += rows.length;
@@ -165,6 +199,20 @@ export async function stagingDataMetadata(historyOwners = []) {
           if (tablename === 'managed_object_deletion_outbox') {
             metadata.domain = row.domain;
             metadata.status = row.status;
+            metadata.completed_at = row.completed_at;
+          }
+          if (tablename === 'workflow_run_evidence') {
+            // The deletion trigger changes only these four fields. Keep a
+            // comparable hash for everything retention must leave untouched.
+            metadata.retentionHash = hash({
+              ...row,
+              availability: 'deleted',
+              manifest_json: null,
+              pending_bytes: 0,
+              updated_at: null,
+            });
+            metadata.retentionDeleted =
+              row.availability === 'deleted' && row.manifest_json === null && Number(row.pending_bytes) === 0;
           }
           if (tablename === 'web_app_action_runs') actions.push({ metadata, scope: row.owner_scope });
           return metadata;
@@ -249,14 +297,6 @@ export async function stagingDataMetadata(historyOwners = []) {
   }
 }
 
-const transientTables = new Set([
-  'resource_monitoring_instances',
-  'resource_monitoring_minutes',
-  'managed_maintenance_leases',
-  'managed_reconciliation_state',
-  'runtime_library_replica_status',
-]);
-export const isStagingObservationTable = (table) => transientTables.has(table);
 const workflowTables = new Set([
   'workflows',
   'workflow_revisions',
@@ -426,7 +466,13 @@ export async function acknowledgeStagingBrowserAssets(state, publisher) {
     return status.containerID;
   };
   const container = check(before);
-  const raw = await state.api.exec(`${endpoint}/exec`, ['node', '-e', stagingWebAssetScript()], { container: 'web' });
+  const raw = await readStagingMetadata(
+    state,
+    `${endpoint}/exec`,
+    stagingWebAssetScript(),
+    { container: 'web' },
+    'web',
+  );
   const assets = decodeStagingWebAssets(raw, 512 * 1024);
   assert.equal(check(await state.api.json('GET', endpoint)), container, 'Publisher restarted during asset observation');
   const proof = {
@@ -686,27 +732,123 @@ export async function stagingWebAssetMetadata() {
   console.log(JSON.stringify([...objects.values()].sort((a, b) => a.key.localeCompare(b.key))));
 }
 
+// Used both by the serialized reader and by its receiving process. Remote error
+// text and stderr are never trusted as public diagnostics or admission evidence.
+function stagingReaderDiagnostic(value, reader) {
+  const context = value?.context;
+  const count = (value, limit = 1000000) =>
+    Number.isSafeInteger(value) && value >= 0 && value <= limit ? value : null;
+  return {
+    rivetStagingReaderError: 1,
+    reader,
+    name: ['Error', 'AssertionError', 'TypeError', 'RangeError', 'SyntaxError'].includes(value?.name)
+      ? value.name
+      : 'Error',
+    site:
+      count(value?.site?.line) > 0 && count(value?.site?.column) > 0
+        ? { line: value.site.line, column: value.site.column }
+        : null,
+    ...([
+      'database-connect',
+      'table-inventory',
+      'table-schema',
+      'table-rows',
+      'action-ownership',
+      'database-close',
+      'bucket-inventory',
+      'object-inventory',
+      'inventory-serialization',
+    ].includes(context?.stage)
+      ? {
+          context: {
+            stage: context.stage,
+            table: /^[a-z][a-z0-9_]{0,62}$/.test(context.table ?? '') ? context.table : null,
+            rows: count(context.rows),
+            totalRows: count(context.totalRows),
+            objects: count(context.objects),
+            ...(context.stage === 'inventory-serialization'
+              ? {
+                  bytes: count(context.bytes, 64 * 1024 * 1024),
+                  limitBytes: 2 * 1024 * 1024,
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 function stagingReadScript(reader, name, args = '') {
   return `(${reader.toString()})(${args}).catch(error => {
     const location = /\\[eval\\]:(\\d+):(\\d+)/.exec(String(error?.stack ?? ''));
-    const context = error?.rivetStagingContext;
-    const count = (value, limit = 1000000) => Number.isSafeInteger(value) && value >= 0 && value <= limit ? value : null;
-    console.error?.(JSON.stringify({
-      rivetStagingReaderError: 1,
-      reader: ${JSON.stringify(name)},
-      name: ['Error', 'AssertionError', 'TypeError', 'RangeError', 'SyntaxError'].includes(error?.name) ? error.name : 'Error',
+    console.error?.(JSON.stringify((${stagingReaderDiagnostic.toString()})({
+      name: error?.name,
       site: location ? { line: Number(location[1]), column: Number(location[2]) } : null,
-      ...(['database-connect', 'table-inventory', 'table-rows', 'action-ownership', 'database-close', 'bucket-inventory', 'object-inventory', 'inventory-serialization'].includes(context?.stage) ? { context: {
-        stage: context.stage,
-        table: /^[a-z][a-z0-9_]{0,62}$/.test(context.table ?? '') ? context.table : null,
-        rows: count(context.rows), totalRows: count(context.totalRows), objects: count(context.objects),
-        ...(context.stage === 'inventory-serialization' ? {
-          bytes: count(context.bytes, 64 * 1024 * 1024), limitBytes: 2 * 1024 * 1024,
-        } : {}),
-      } } : {}),
-    }));
+      context: error?.rivetStagingContext,
+    }, ${JSON.stringify(name)})));
     process.exitCode = 1;
   })`;
+}
+
+async function readStagingMetadata(state, route, script, options, reader) {
+  const stderr = [];
+  let bytes = 0;
+  try {
+    return await state.api.exec(route, ['node', '-e', script], {
+      ...options,
+      onStderr: (chunk) => {
+        bytes += chunk.length;
+        if (bytes <= 8192) stderr.push(chunk);
+      },
+    });
+  } catch (error) {
+    let report;
+    if (bytes <= 8192) {
+      const reports = [];
+      for (const line of Buffer.concat(stderr).toString('utf8').split('\n')) {
+        try {
+          const report = JSON.parse(line);
+          if (report?.rivetStagingReaderError === 1 && report.reader === reader)
+            reports.push(stagingReaderDiagnostic(report, reader));
+        } catch {
+          /* Non-protocol stderr is private and cannot establish success. */
+        }
+      }
+      if (reports.length === 1) report = reports[0];
+    }
+    noteStagingReadFailure(error, reader === 'backend' ? 'backend-metadata' : 'web-assets', report);
+    throw error;
+  }
+}
+
+// Diagnostics cannot mutate a shared/frozen cancellation error or mask it.
+const stagingReadFailures = new WeakMap();
+export function noteStagingReadFailure(error, phase, report) {
+  if (!(error instanceof Error) || stagingReadFailures.has(error)) return;
+  if (!['accepted-work-metrics', 'backend-metadata', 'web-assets'].includes(phase)) return;
+  const reader = phase === 'backend-metadata' ? 'backend' : 'web';
+  stagingReadFailures.set(error, {
+    phase,
+    ...(phase !== 'accepted-work-metrics' && report?.rivetStagingReaderError === 1 && report.reader === reader
+      ? { reader: stagingReaderDiagnostic(report, reader) }
+      : {}),
+  });
+}
+
+export function stagingReadFailureDiagnostic(error) {
+  const diagnostic = stagingReadFailures.get(error);
+  if (!diagnostic) return;
+  return {
+    phase: diagnostic.phase,
+    ...(diagnostic.reader ? { reader: stagingReaderDiagnostic(diagnostic.reader, diagnostic.reader.reader) } : {}),
+    ...(error instanceof KubernetesExecFailed
+      ? {
+          exitCode:
+            Number.isSafeInteger(error.exitCode) && error.exitCode > 0 && error.exitCode <= 255 ? error.exitCode : null,
+        }
+      : {}),
+    ...(error instanceof KubernetesExecOutcomeUnknown ? { outcome: 'unknown' } : {}),
+  };
 }
 
 export function stagingWebAssetScript() {
@@ -791,7 +933,11 @@ export async function readStagingDataProvenance(state) {
   const history = checkedRetainedDataHistory(record);
   const actionOwners = JSON.stringify(history?.rows.web_app_action_runs ?? []);
   assert.ok(Buffer.byteLength(actionOwners) <= 64 * 1024, 'Retained action history exceeds the bounded exec argument');
-  const backendScript = stagingReadScript(stagingDataMetadata, 'backend', actionOwners);
+  const backendScript = stagingReadScript(
+    stagingDataMetadata,
+    'backend',
+    actionOwners + ',' + JSON.stringify(stagingObservationTables),
+  );
   const ns = '/api/v1/namespaces/' + record.namespace;
   assert.equal((await state.namespace()).metadata.uid, record.namespaceUid, 'Staging namespace identity changed');
   for (const name of ['release-gate-postgres', 'release-gate-minio']) {
@@ -828,10 +974,16 @@ export async function readStagingDataProvenance(state) {
     'Unexpected staging backend owner',
   );
   assert.ok(status?.state?.running && status.containerID && before.metadata.uid);
-  const stdout = await state.api.exec(`${ns}/pods/${before.metadata.name}/exec`, ['node', '-e', backendScript], {
-    container: 'backend',
-    maxOutputBytes: 2 * 1024 * 1024,
-  });
+  const stdout = await readStagingMetadata(
+    state,
+    `${ns}/pods/${before.metadata.name}/exec`,
+    backendScript,
+    {
+      container: 'backend',
+      maxOutputBytes: 2 * 1024 * 1024,
+    },
+    'backend',
+  );
   const metadata = decodeStagingDataMetadata(stdout);
   const after = await state.api.json('GET', `${ns}/pods/${before.metadata.name}`);
   assert.equal(after?.metadata.uid, before.metadata.uid);
@@ -868,10 +1020,12 @@ export async function readStagingDataProvenance(state) {
     [record.operation.previous.images.web, record.operation.candidate.images.web].map(imageReference).includes(image),
     'Unexpected staging web image',
   );
-  const assetJson = await state.api.exec(
+  const assetJson = await readStagingMetadata(
+    state,
     `${ns}/pods/${web.metadata.name}/exec`,
-    ['node', '-e', stagingWebAssetScript()],
+    stagingWebAssetScript(),
     { container: 'web' },
+    'web',
   );
   const webAssets = decodeStagingWebAssets(assetJson, 1024 * 1024);
   const webAfter = await state.api.json('GET', `${ns}/pods/${web.metadata.name}`);

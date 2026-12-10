@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { executionSampleCommand, KubernetesExecOutcomeUnknown } from './execution-autoscaler-kubernetes.mjs';
+import { executionSampleCommand, KubernetesExecFailed } from './execution-autoscaler-kubernetes.mjs';
 import { settleStagingProcesses } from './reusable-staging-cleanup.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
-import { preserveRetainedDataHistory } from './staging-data-provenance.mjs';
+import { preserveRetainedDataHistory, noteStagingReadFailure } from './staging-data-provenance.mjs';
 import { retainedStagingReuseEvidence } from './retained-staging-reuse.mjs';
 
 export async function settleRetainedStaging(state, owner, wait) {
@@ -140,12 +140,13 @@ export async function waitForRetainedAcceptedWork(state, wait, { inspectQuaranti
             { container: container.name },
           );
         } catch (error) {
+          noteStagingReadFailure(error, 'accepted-work-metrics');
           // The supervisor's livez startup probe can pass before the API's
           // metrics listener exists. Only this failed read on an unready owner
           // may wait again; it never proves zero work or replays a mutation.
           if (
-            error instanceof KubernetesExecOutcomeUnknown ||
-            error?.message !== 'Kubernetes exec did not report a successful exit.' ||
+            !(error instanceof KubernetesExecFailed) ||
+            error.exitCode !== 1 ||
             pod.status.conditions?.some((condition) => condition.type === 'Ready' && condition.status === 'True')
           )
             throw error;

@@ -31,6 +31,14 @@ export const executionPolicySampleCommand = (port) => [
 ];
 export class PendingExecutionCpuSample extends Error {}
 export class KubernetesExecOutcomeUnknown extends Error {}
+export class KubernetesExecFailed extends Error {
+  constructor(exitCode = null) {
+    assert.ok(exitCode === null || (Number.isSafeInteger(exitCode) && exitCode > 0 && exitCode <= 255));
+    super(exitCode === null ? 'Kubernetes exec reported failure.' : `Kubernetes exec failed (exit code ${exitCode}).`);
+    this.name = 'KubernetesExecFailed';
+    this.exitCode = exitCode;
+  }
+}
 
 export function cpuQuantity(value) {
   const match = /^(\d+(?:\.\d+)?)(n|u|m)?$/.exec(String(value));
@@ -177,7 +185,7 @@ export function createKubernetesTransport({
         throw new Error('Kubernetes exec input is invalid.');
       if (onStderr !== undefined && typeof onStderr !== 'function')
         throw new Error('Kubernetes diagnostic sink is invalid.');
-      if (!Number.isSafeInteger(keepAliveMs) || keepAliveMs < 1)
+      if (!Number.isSafeInteger(keepAliveMs) || keepAliveMs < 1 || keepAliveMs > 2147483647)
         throw new Error('Kubernetes exec keepalive interval is invalid.');
       const deadline = performance.now() + timeoutMs;
       return new Promise((resolve, reject) => {
@@ -202,12 +210,14 @@ export function createKubernetesTransport({
         );
         let output = '',
           bytes = 0,
-          stderr = false,
           settled = false,
           heartbeat;
         const decoder = new StringDecoder('utf8');
+        const timeoutError = () =>
+          new KubernetesExecOutcomeUnknown('Kubernetes exec deadline exceeded; command outcome is unknown.');
         const finish = (error, result) => {
           if (settled) return;
+          if (!error && performance.now() >= deadline) error = timeoutError();
           settled = true;
           clearTimeout(timer);
           clearInterval(heartbeat);
@@ -219,11 +229,7 @@ export function createKubernetesTransport({
         };
         const abort = () =>
           finish(new KubernetesExecOutcomeUnknown('Kubernetes exec aborted; command outcome is unknown.'));
-        const timer = setTimeout(
-          () =>
-            finish(new KubernetesExecOutcomeUnknown('Kubernetes exec deadline exceeded; command outcome is unknown.')),
-          Math.max(1, deadline - performance.now()),
-        );
+        const timer = setTimeout(() => finish(timeoutError()), Math.max(1, deadline - performance.now()));
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) {
           abort();
@@ -248,11 +254,11 @@ export function createKubernetesTransport({
           socket.send(Buffer.from([255, 0]));
         });
         socket.on('message', (data) => {
+          if (performance.now() >= deadline) return finish(timeoutError());
           bytes += data.length;
           if (bytes > maxOutputBytes) return finish(new Error('Kubernetes exec output exceeded its limit.'));
           if (data[0] === 1) output += decoder.write(data.subarray(1));
           if (data[0] === 2 && data.length > 1) {
-            stderr = true;
             try {
               onStderr?.(data.subarray(1));
             } catch (error) {
@@ -265,10 +271,26 @@ export function createKubernetesTransport({
               // Kubernetes' status channel terminates the command streams.
               // A proxy can retain the socket after the process has exited.
               // Match the official JS client's status callback completion.
-              if (status?.status === 'Success' && (!stderr || onStderr)) finish(null, output + decoder.end());
-              else finish(new Error('Kubernetes exec did not report a successful exit.'));
+              const causes = Array.isArray(status?.details?.causes)
+                ? status.details.causes.filter((cause) => cause?.reason === 'ExitCode')
+                : [];
+              if (status?.status === 'Success' && causes.length === 0) finish(null, output + decoder.end());
+              else if (status?.status === 'Failure') {
+                const code =
+                  status.reason === 'NonZeroExitCode' &&
+                  causes.length === 1 &&
+                  /^[1-9]\d{0,2}$/.test(causes[0].message ?? '')
+                    ? Number(causes[0].message)
+                    : null;
+                finish(new KubernetesExecFailed(code !== null && code <= 255 ? code : null));
+              } else
+                finish(
+                  new KubernetesExecOutcomeUnknown('Kubernetes exec status is invalid; command outcome is unknown.'),
+                );
             } catch {
-              finish(new Error('Kubernetes exec status is invalid.'));
+              finish(
+                new KubernetesExecOutcomeUnknown('Kubernetes exec status is invalid; command outcome is unknown.'),
+              );
             }
           }
         });

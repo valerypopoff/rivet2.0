@@ -109,6 +109,7 @@ test('an output overflow still fails and never writes beyond its combined limit'
       maxOutputBytes: 1024,
       signal: AbortSignal.timeout(5000),
       allowFailure: true,
+      retainOnFailure: true,
     }),
     { code: 'RIVET_COMMAND_OUTPUT_LIMIT' },
   );
@@ -116,17 +117,22 @@ test('an output overflow still fails and never writes beyond its combined limit'
 });
 
 test('a failed output observer stops its owned command and preserves that error with or without logging', async (t) => {
-  const failure = new Error('fixture log write failed');
+  const failure = Object.freeze(new Error('fixture log write failed'));
   for (const log of [undefined, logs(t)])
     await assert.rejects(
-      runLocalCommand(process.execPath, ['-e', "process.stdout.write('ready');setInterval(()=>{},1000)"], {
-        log,
-        maxOutputBytes: 1024,
-        signal: AbortSignal.timeout(5000),
-        onOutput() {
-          throw failure;
+      runLocalCommand(
+        process.execPath,
+        ['-e', "process.on('SIGTERM',()=>process.exit(17));process.stdout.write('ready');setInterval(()=>{},1000)"],
+        {
+          log,
+          retainOnFailure: true,
+          maxOutputBytes: 1024,
+          signal: AbortSignal.timeout(5000),
+          onOutput() {
+            throw failure;
+          },
         },
-      }),
+      ),
       (error) => error === failure,
     );
   await assert.rejects(runManagedGateCommand(process.execPath, ['-e', ''], { onOutput() {} }), /bounded capture/);

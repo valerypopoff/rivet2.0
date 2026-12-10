@@ -13,6 +13,7 @@ import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
 import { retainedStagingOriginProof, assertStagingOriginStores } from './staging-bootstrap-origin.mjs';
 import { cleanQuarantinedStagingFixtures } from './retained-staging-cleanup.mjs';
 import { RETAINED_REUSE, retainedStagingReuseEvidence } from './retained-staging-reuse.mjs';
+import { stagingArtifactIdentity } from './staging-object-ownership.mjs';
 
 function assertFailed(original, current) {
   const record = original.record;
@@ -40,6 +41,7 @@ function assertFailed(original, current) {
 /** An inventory is preservation evidence, not a claim that every background writer stopped. */
 export function assertRecoveryProvenance(record, baseline, settled, snapshot, registryUid) {
   assert.equal(snapshot.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
+  const retention = [];
   for (const [phase, value] of [
     ['baseline', baseline],
     ['settled', settled],
@@ -50,8 +52,10 @@ export function assertRecoveryProvenance(record, baseline, settled, snapshot, re
       continue;
     }
     assertStagingProvenanceArchive(value, record, phase, registryUid);
-    assertPreserved(value, snapshot);
+    const changes = assertPreserved(value, snapshot, { allowCompletedRetention: true });
+    if (changes) retention.push({ archive: phase, ...changes });
   }
+  return retention;
 }
 
 /** Only the previously observed single runtime-setting discrepancy can be proposed
@@ -131,7 +135,7 @@ export function planRetainedReuse({
   const acknowledged = r.dataProvenance?.baseline !== undefined;
   if (snapshot.pendingPersistence !== undefined)
     assert.equal(snapshot.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
-  let b, originProof, review;
+  let b, originProof, review, retention;
   if (acknowledged) {
     assert.equal(r.testPhases?.prepare?.state, 'acknowledged', 'Baseline lacks an acknowledged preparation');
     assert.equal(
@@ -142,7 +146,7 @@ export function planRetainedReuse({
     assert.ok(r.workers.some((w) => w.phase === 'upgrade' && w.failed && w.closed));
     assert.ok(!r.retainedApplication.bootstrap, 'Fresh installation requires its own recovery');
     assert.ok(!(r.helmWrites ?? []).length, 'An application Helm write requires separate reconciliation');
-    assertRecoveryProvenance(r, baseline, settled, snapshot, original.object.metadata.uid);
+    retention = assertRecoveryProvenance(r, baseline, settled, snapshot, original.object.metadata.uid);
     review = configurationReview(baseline, snapshot);
     originProof = retainedStagingOriginProof(r);
     assertStagingOriginStores(originProof, stores);
@@ -224,6 +228,7 @@ export function planRetainedReuse({
             settledHash: settled ? provenanceBytesHash(settled) : null,
             originProof,
             installation,
+            ...(retention.length ? { retention } : {}),
           },
         }
       : { bootstrapRecordHash: hash(b) }),
@@ -323,13 +328,127 @@ function preservationFailure(message, difference) {
   throw error;
 }
 
-export function assertPreserved(before, after) {
+function reconcileHistoricalRetention(before, after, objects) {
+  const result = {
+    rows: new Set(),
+    objects: new Set(),
+    changes: { recordings: 0, projectSnapshots: 0, evidenceUpdates: 0, legacyEvidenceUpdates: 0 },
+  };
+  const oldOutbox = before.tables.managed_object_deletion_outbox,
+    newOutbox = after.tables.managed_object_deletion_outbox;
+  if (!Array.isArray(oldOutbox) || !Array.isArray(newOutbox)) return result;
+  const index = (rows, keyOf) => {
+    const map = new Map(rows.map((row) => [keyOf(row), row]));
+    assert.ok(!map.has(undefined) && map.size === rows.length, 'Preserved inventory has ambiguous identities');
+    return map;
+  };
+  const receiptKey = (row) => (row.objects?.length === 1 ? row.objects[0] : undefined);
+  const previousReceipts = index(oldOutbox, receiptKey),
+    receipts = index(newOutbox, receiptKey);
+  const completed = (key, domain) => {
+    const previous = previousReceipts.get(key),
+      receipt = receipts.get(key);
+    // A durable queue transition establishes ordering without comparing clocks
+    // from the database, actor and operator. Never reuse an old completion.
+    return (
+      (!previous || ['pending', 'blocked'].includes(previous.status)) &&
+      receipt?.status === 'completed' &&
+      receipt.domain === domain &&
+      typeof receipt.completed_at === 'string' &&
+      Number.isFinite(Date.parse(receipt.completed_at))
+    );
+  };
+  const recordingDomain = 'workflow-recording-retention',
+    snapshotDomain = 'workflow-recording-snapshot-retention';
+  const currentRecordings = index(after.tables.workflow_recordings ?? [], (row) => row.recording_id);
+  const recordingIdentities = new Set([...currentRecordings.values()].map((row) => row.identity));
+  const oldEvidence = index(before.tables.workflow_run_evidence ?? [], (row) => row.run_id);
+  const currentEvidence = index(after.tables.workflow_run_evidence ?? [], (row) => row.run_id);
+  // Only retained consumers survive recovery. Catalog references are removed
+  // by fixture cleanup; a snapshot's own registry entry is not a consumer.
+  const references = new Set(
+    Object.entries(after.tables)
+      .filter(([table]) => retainedHistoryTables.has(table) && table !== 'workflow_recording_project_snapshots')
+      .flatMap(([, rows]) => rows.flatMap((row) => row.objects)),
+  );
+  const artifact = (key) => stagingArtifactIdentity(key, before.storagePrefix ?? 'workflows/');
+  const retired = (key) =>
+    completed(key, recordingDomain) ||
+    (artifact(key)?.collection === 'recording-project-snapshots' && completed(key, snapshotDomain));
+  const settled = (key) => (objects.has(key) ? references.has(key) : !references.has(key) && retired(key));
+
+  for (const row of before.tables.workflow_recordings ?? []) {
+    if (!row.identity || currentRecordings.has(row.recording_id) || recordingIdentities.has(row.identity)) continue;
+    const primary = row.objects.filter(
+      (key) =>
+        artifact(key)?.project === row.workflow_id &&
+        artifact(key)?.collection === 'recordings' &&
+        key.slice(key.lastIndexOf('/') + 1).startsWith('recording.'),
+    );
+    if (
+      primary.length !== 1 ||
+      objects.has(primary[0]) ||
+      !completed(primary[0], recordingDomain) ||
+      !row.objects.every(settled)
+    )
+      continue;
+    const old = oldEvidence.get(row.recording_id),
+      current = currentEvidence.get(row.recording_id);
+    if (old || current) {
+      if (
+        !current ||
+        current.workflow_id !== row.workflow_id ||
+        current.retentionDeleted !== true ||
+        !/^[a-f0-9]{64}$/.test(current.retentionHash ?? '') ||
+        (old &&
+          (old.workflow_id !== row.workflow_id ||
+            old.identity !== current.identity ||
+            (old.retentionHash !== undefined && old.retentionHash !== current.retentionHash)))
+      )
+        continue;
+      if (old && old.hash !== current.hash) {
+        result.rows.add(old);
+        result.changes.evidenceUpdates++;
+        // Original archives remain immutable; expose their comparison limit.
+        if (old.retentionHash === undefined) result.changes.legacyEvidenceUpdates++;
+      }
+    }
+    result.rows.add(row);
+    row.objects.filter((key) => !objects.has(key)).forEach((key) => result.objects.add(key));
+    result.changes.recordings++;
+  }
+  const snapshots = new Set((after.tables.workflow_recording_project_snapshots ?? []).map((row) => row.identity));
+  for (const row of before.tables.workflow_recording_project_snapshots ?? []) {
+    const [key] = row.objects;
+    if (
+      !row.identity ||
+      snapshots.has(row.identity) ||
+      row.objects.length !== 1 ||
+      objects.has(key) ||
+      references.has(key) ||
+      !completed(key, snapshotDomain)
+    )
+      continue;
+    result.rows.add(row);
+    result.objects.add(key);
+    result.changes.projectSnapshots++;
+  }
+  return result;
+}
+
+/** Historical archives can predate ordinary retention. Only inspection may
+ * reconcile completed retention; the fixed reviewed snapshot stays strict. */
+export function assertPreserved(before, after, { allowCompletedRetention = false } = {}) {
   assert.equal(after.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
+  const objects = new Map(after.objects.map((o) => [o.key, o]));
+  const retention = allowCompletedRetention ? reconcileHistoricalRetention(before, after, objects) : null;
+  const requiredObjects = new Set();
   for (const table of retainedHistoryTables) {
     const previous = before.tables[table] ?? [],
       current = after.tables[table] ?? [];
     const live = new Set(current.map((row) => row.hash));
-    const unmatched = previous.filter((row) => !live.has(row.hash));
+    const unmatched = previous.filter((row) => !live.has(row.hash) && !retention?.rows.has(row));
+    for (const row of previous) if (!retention?.rows.has(row)) row.objects.forEach((key) => requiredObjects.add(key));
     if (unmatched.length)
       preservationFailure('Preserved ' + table + ' row is missing or changed', {
         code: 'preserved-rows-changed',
@@ -340,13 +459,13 @@ export function assertPreserved(before, after) {
         rowHashes: unmatched.slice(0, 8).map((row) => row.hash),
       });
   }
-  const objects = new Map(after.objects.map((o) => [o.key, o]));
   const prior = new Map(before.objects.map((o) => [o.key, o]));
   const preservedKeys = new Set(
     [...retainedHistoryTables].flatMap((table) => (before.tables[table] ?? []).flatMap((row) => row.objects)),
   );
   for (const key of preservedKeys) {
     assert.ok(prior.has(key), 'Original recording/object inventory is incomplete');
+    if (!objects.has(key) && retention?.objects.has(key) && !requiredObjects.has(key)) continue;
     if (hash(objects.get(key) ?? null) !== hash(prior.get(key)))
       preservationFailure('Preserved recording/object changed', {
         code: 'preserved-object-changed',
@@ -355,6 +474,8 @@ export function assertPreserved(before, after) {
         currentHash: hash(objects.get(key) ?? null),
       });
   }
+  const changes = retention?.changes;
+  return changes && (changes.recordings || changes.projectSnapshots) ? changes : undefined;
 }
 
 /** Separate maintenance journal; the failed registry is strictly read-only.

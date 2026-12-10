@@ -11,7 +11,7 @@ import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { checkedRetainedDataHistory } from './lib/retained-data-history.mjs';
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { fileURLToPath } from 'node:url';
-import { KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
+import { KubernetesExecFailed, KubernetesExecOutcomeUnknown } from './lib/execution-autoscaler-kubernetes.mjs';
 import {
   createStudioServerReleaseManifest,
   promoteStudioServerReleaseManifest,
@@ -525,6 +525,8 @@ for (const [profile, missing, active, startup] of [
   ['control', undefined, false, 'listener-stuck'],
   ['control', undefined, false, 'ready-exit'],
   ['control', undefined, false, 'unknown-exec'],
+  ['control', undefined, false, 'generic-exec'],
+  ['control', undefined, false, 'foreign-exit'],
   ['control', undefined, false, 'permission'],
   ['control', undefined, false, 'replaced-on-read'],
   ['control', undefined, false, 'deleting-on-read'],
@@ -605,6 +607,8 @@ for (const [profile, missing, active, startup] of [
             'listener-starting',
             'ready-exit',
             'unknown-exec',
+            'generic-exec',
+            'foreign-exit',
             'permission',
             'replaced-on-read',
             'deleting-on-read',
@@ -612,12 +616,14 @@ for (const [profile, missing, active, startup] of [
         startup === 'listener-stuck'
       ) {
         if (startup === 'unknown-exec')
-          throw new KubernetesExecOutcomeUnknown('Kubernetes exec did not report a successful exit.');
+          throw Object.freeze(new KubernetesExecOutcomeUnknown('Kubernetes exec did not report a successful exit.'));
         if (startup === 'permission') throw Error('Kubernetes exec denied (403)');
+        if (startup === 'generic-exec') throw Error('Kubernetes exec did not report a successful exit.');
+        if (startup === 'foreign-exit') throw new KubernetesExecFailed(126);
         const pod = pods.find((item) => item.metadata.name.includes(`-${role}-`));
         if (startup === 'replaced-on-read') pod.metadata.uid = 'replacement';
         if (startup === 'deleting-on-read') pod.metadata.deletionTimestamp = new Date().toISOString();
-        throw new Error('Kubernetes exec did not report a successful exit.');
+        throw new KubernetesExecFailed(1);
       }
       if (role === missing || (role === 'backend' && profile === 'control')) return '';
       if (observations === 1 && role === 'execution') {
@@ -645,8 +651,10 @@ for (const [profile, missing, active, startup] of [
       });
     const failure = {
       'listener-stuck': /Accepted work did not settle/,
-      'ready-exit': /did not report a successful exit/,
+      'ready-exit': /exec failed \(exit code 1\)/,
       'unknown-exec': /did not report a successful exit/,
+      'generic-exec': /did not report a successful exit/,
+      'foreign-exit': /exec failed \(exit code 126\)/,
       permission: /denied \(403\)/,
       'replaced-on-read': /owner changed during metrics read/,
       'deleting-on-read': /owner is being removed/,

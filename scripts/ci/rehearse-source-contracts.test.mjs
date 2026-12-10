@@ -59,6 +59,22 @@ test('shared source gate checks readiness implementations before runtime work an
   assert.ok(!rolloutSourceCommands(true).some((args) => args.includes('scripts/check-readiness-types.mjs')));
 });
 
+test(
+  'the native provider CLI rejects unsupported hosts before running tests',
+  { skip: process.platform === 'linux' },
+  () => {
+    const result = spawnSync(process.execPath, ['scripts/ci/verify-rollout-source.mjs', '--native-provider'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /Packaged provider qualification requires the clean local Linux profile/);
+  },
+);
+
 test('root and local source validation share the mandatory repository policy', () => {
   // test-style: fixture-read: package.json is the serialized command contract.
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));

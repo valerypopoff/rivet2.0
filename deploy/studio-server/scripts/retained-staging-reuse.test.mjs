@@ -218,14 +218,21 @@ async function failedFixture(
   t,
   failure,
   toolingSource,
-  { acknowledged = false, imported = false, settled = false } = {},
+  { acknowledged = false, imported = false, settled = false, expired = false } = {},
 ) {
   const f = await retained(t),
     state = f.state;
   await state.arm(actor);
   await state.namespace({ create: true });
   const folder = { relativePath: state.operation.operationId, namespaceId: 'folder' };
-  const project = { id: 'project', relativePath: folder.relativePath + '/fixture', revisionId: 'revision' };
+  const project = {
+    id: expired ? '11111111-1111-4111-8111-111111111111' : 'project',
+    relativePath: folder.relativePath + '/fixture' + (expired ? '.rivet-project' : ''),
+    revisionId: 'revision',
+  };
+  const recordingKey = expired
+    ? `workflows/${project.id}/recordings/22222222-2222-4222-8222-222222222222/recording.rivet-recording`
+    : 'recording.json';
   await state.change((r) => {
     r.closed = true;
     r.phase = 'cleaned';
@@ -259,6 +266,7 @@ async function failedFixture(
         {
           hash: 'a'.repeat(64),
           workflow_id: project.id,
+          relative_path: project.relativePath,
           current_draft_revision_id: 'revision',
           objects: ['project.json'],
         },
@@ -279,15 +287,30 @@ async function failedFixture(
           identity: 'd'.repeat(64),
           workflow_id: project.id,
           recording_id: 'original-run',
-          objects: ['recording.json'],
+          objects: [recordingKey],
         },
       ],
     },
     objects: [
       { key: 'project.json', size: 1, etag: 'project' },
-      { key: 'recording.json', size: 2, etag: 'recording' },
+      { key: recordingKey, size: 2, etag: 'recording' },
     ],
   };
+  if (expired) {
+    snapshot.observedAt = '2026-12-10T01:00:00.000Z';
+    snapshot.tables.managed_object_deletion_outbox = [];
+    snapshot.tables.workflow_run_evidence = [
+      {
+        hash: '5'.repeat(64),
+        identity: '6'.repeat(64),
+        workflow_id: project.id,
+        run_id: 'original-run',
+        retentionHash: '7'.repeat(64),
+        retentionDeleted: false,
+        objects: [],
+      },
+    ];
+  }
   const stores = ['release-gate-minio', 'release-gate-postgres'].map((name) => ({
     name,
     claimUid: name + '-pvc',
@@ -368,6 +391,21 @@ async function failedFixture(
       r.dataProvenanceOriginProof = originProof;
     });
     Object.assign(original, await state.read());
+  }
+  if (expired) {
+    snapshot.observedAt = '2026-12-10T03:00:00.000Z';
+    snapshot.tables.workflow_recordings = [];
+    snapshot.objects = snapshot.objects.filter((o) => o.key !== recordingKey);
+    Object.assign(snapshot.tables.workflow_run_evidence[0], { hash: '8'.repeat(64), retentionDeleted: true });
+    snapshot.tables.managed_object_deletion_outbox = [
+      {
+        hash: '9'.repeat(64),
+        domain: 'workflow-recording-retention',
+        status: 'completed',
+        completed_at: '2026-12-10T02:00:00.000Z',
+        objects: [recordingKey],
+      },
+    ];
   }
   const plan = planRetainedReuse({
     original,
@@ -1069,6 +1107,206 @@ test('later owned projects do not retroactively invalidate the archived preparat
   assert.equal(planRetainedReuse(input).fixtureProjects.length, 2);
   input.snapshot.tables.workflows.pop();
   assert.throws(() => planRetainedReuse(input), /Project inventory is incomplete/);
+});
+
+test('completed historical retention is reviewed once, then recovery preserves the remaining data through resumption', async (t) => {
+  const f = await failedFixture(t, 'application', undefined, { acknowledged: true, expired: true, settled: true });
+  assert.deepEqual(
+    f.plan.preservation.retention,
+    ['baseline', 'settled'].map((archive) => ({
+      archive,
+      recordings: 1,
+      projectSnapshots: 0,
+      evidenceUpdates: 1,
+      legacyEvidenceUpdates: 0,
+    })),
+  );
+  const originalHash = hash(f.original.record);
+  await assert.rejects(executeRetainedReuse(f.input), /lost application/);
+  assert.equal((await executeRetainedReuse(f.input)).outcome, 'reusable');
+  assert.equal(hash((await f.state.read()).record), originalHash);
+  const next = f.make('rivet-q-124-1');
+  next.operation.recovery = { contract: 'actor-loss-recovery-v1' };
+  const inherited = await next.application.matchingPredecessor(await f.state.application.read());
+  assert.equal(inherited.retainedDataHistory.rows.workflow_recordings?.length ?? 0, 0);
+  assert.equal(inherited.retainedDataHistory.rows.workflow_run_evidence.length, 1);
+});
+
+test('old evidence hashes expose their comparison limit without rewriting archived evidence', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true, expired: true });
+  const before = structuredClone(f.input.baseline);
+  delete before.tables.workflow_run_evidence[0].retentionHash;
+  const bytes = JSON.stringify(before);
+  const result = assertPreserved(before, f.snapshot, { allowCompletedRetention: true });
+  assert.equal(result.legacyEvidenceUpdates, 1);
+  assert.equal(JSON.stringify(before), bytes);
+  assert.throws(() => assertPreserved(before, f.snapshot), /Preserved workflow_recordings/);
+});
+
+for (const fault of [
+  'no-receipt',
+  'foreign-receipt',
+  'pending',
+  'blocked',
+  'manual-deletion',
+  'undated-receipt',
+  'changed-survivor',
+  'missing-evidence',
+  'changed-evidence-content',
+  'wrong-evidence-owner',
+  'incomplete-evidence-deletion',
+  'changed-shared-object',
+  'missing-needed-object',
+  'unchanged-available-evidence',
+  'recording-object-reappeared',
+  'partial-artifact-cleanup',
+  'only-shared-object-retired',
+  'receipt-already-completed',
+  'duplicate-receipt',
+  'missing-outbox-baseline',
+  'only-catalog-reference',
+  'unknown-previous-receipt-state',
+])
+  test('historical retention never admits ' + fault, async (t) => {
+    const f = await failedFixture(t, undefined, undefined, { acknowledged: true, expired: true });
+    const before = structuredClone(f.input.baseline),
+      after = structuredClone(f.snapshot);
+    const receipt = after.tables.managed_object_deletion_outbox[0];
+    if (fault === 'no-receipt') after.tables.managed_object_deletion_outbox = [];
+    if (fault === 'foreign-receipt') receipt.objects = ['unrelated'];
+    if (['pending', 'blocked'].includes(fault)) receipt.status = fault;
+    if (fault === 'manual-deletion') receipt.domain = 'workflow-recording-deletion';
+    if (fault === 'undated-receipt') delete receipt.completed_at;
+    if (fault === 'changed-survivor')
+      after.tables.workflow_recordings = [{ ...before.tables.workflow_recordings[0], hash: 'f'.repeat(64) }];
+    if (fault === 'missing-evidence') after.tables.workflow_run_evidence = [];
+    if (fault === 'changed-evidence-content') after.tables.workflow_run_evidence[0].retentionHash = 'f'.repeat(64);
+    if (fault === 'wrong-evidence-owner') after.tables.workflow_run_evidence[0].workflow_id = 'foreign';
+    if (fault === 'incomplete-evidence-deletion') after.tables.workflow_run_evidence[0].retentionDeleted = false;
+    if (fault === 'changed-shared-object') {
+      before.tables.workflow_recordings[0].objects.push('project.json');
+      after.objects.find((o) => o.key === 'project.json').etag = 'changed';
+    }
+    if (fault === 'missing-needed-object') {
+      const shared = { hash: 'f'.repeat(64), objects: [...before.tables.workflow_recordings[0].objects] };
+      before.tables.web_app_action_runs = [shared];
+      after.tables.web_app_action_runs = [shared];
+    }
+    if (fault === 'unchanged-available-evidence')
+      after.tables.workflow_run_evidence = structuredClone(before.tables.workflow_run_evidence);
+    if (fault === 'recording-object-reappeared') after.objects.push(structuredClone(before.objects[1]));
+    if (fault === 'receipt-already-completed')
+      before.tables.managed_object_deletion_outbox = [structuredClone(receipt)];
+    if (fault === 'unknown-previous-receipt-state') {
+      before.tables.managed_object_deletion_outbox = [structuredClone(receipt)];
+      delete before.tables.managed_object_deletion_outbox[0].status;
+    }
+    if (fault === 'duplicate-receipt') after.tables.managed_object_deletion_outbox.push(structuredClone(receipt));
+    if (fault === 'missing-outbox-baseline') delete before.tables.managed_object_deletion_outbox;
+    if (['partial-artifact-cleanup', 'only-shared-object-retired', 'only-catalog-reference'].includes(fault)) {
+      const auxiliary = before.tables.workflow_recordings[0].objects[0].replace(
+        'recording.rivet-recording',
+        'replay.rivet-data',
+      );
+      before.tables.workflow_recordings[0].objects.push(auxiliary);
+      before.objects.push({ key: auxiliary, etag: 'replay', size: 1 });
+      if (fault === 'partial-artifact-cleanup' || fault === 'only-catalog-reference') {
+        after.objects.push({ key: auxiliary, etag: 'replay', size: 1 });
+        after.tables.managed_object_deletion_outbox.push({ ...receipt, objects: [auxiliary], status: 'pending' });
+        if (fault === 'only-catalog-reference') after.tables.workflow_revisions[0].objects.push(auxiliary);
+      } else {
+        receipt.objects = [auxiliary];
+        after.objects.push(structuredClone(before.objects[1]));
+      }
+    }
+    assert.throws(() => assertPreserved(before, after, { allowCompletedRetention: true }), /Preserved/);
+  });
+
+test('a newly completed retention receipt does not depend on the operator and database clocks matching', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true, expired: true });
+  const before = structuredClone(f.input.baseline),
+    after = structuredClone(f.snapshot);
+  before.tables.managed_object_deletion_outbox = [];
+  for (const completed of ['2026-12-09T23:00:00.000Z', '2026-12-11T23:00:00.000Z']) {
+    after.tables.managed_object_deletion_outbox[0].completed_at = completed;
+    assert.equal(assertPreserved(before, after, { allowCompletedRetention: true }).recordings, 1);
+  }
+  before.tables.managed_object_deletion_outbox = [
+    { ...after.tables.managed_object_deletion_outbox[0], status: 'pending', completed_at: null },
+  ];
+  assert.equal(assertPreserved(before, after, { allowCompletedRetention: true }).recordings, 1);
+});
+
+for (const shared of [true, false])
+  test(
+    'retention accepts a replay snapshot only when it is ' + (shared ? 'still used' : 'fully retired'),
+    async (t) => {
+      const f = await failedFixture(t, undefined, undefined, { acknowledged: true, expired: true });
+      const before = structuredClone(f.input.baseline),
+        after = structuredClone(f.snapshot);
+      const owner = before.tables.workflow_recordings[0].workflow_id;
+      const key = `workflows/${owner}/recording-project-snapshots/33333333-3333-4333-8333-333333333333/replay.rivet-project.artifact-v1.${'a'.repeat(64)}.1.1.identity`;
+      before.tables.workflow_recordings[0].objects.push(key);
+      before.tables.workflow_recording_project_snapshots = [
+        { hash: 'f'.repeat(64), identity: 'e'.repeat(64), workflow_id: owner, objects: [key] },
+      ];
+      before.objects.push({ key, etag: 'shared', size: 1 });
+      if (shared) {
+        after.tables.workflow_recording_project_snapshots = structuredClone(
+          before.tables.workflow_recording_project_snapshots,
+        );
+        after.tables.workflow_recordings = [
+          {
+            ...before.tables.workflow_recordings[0],
+            recording_id: 'other-recording',
+            identity: '1'.repeat(64),
+            objects: [key],
+          },
+        ];
+        after.objects.push({ key, etag: 'shared', size: 1 });
+      } else {
+        after.tables.managed_object_deletion_outbox.push({
+          ...after.tables.managed_object_deletion_outbox[0],
+          domain: 'workflow-recording-snapshot-retention',
+          objects: [key],
+        });
+      }
+      const result = assertPreserved(before, after, { allowCompletedRetention: true });
+      assert.equal(result.recordings, 1);
+      assert.equal(result.projectSnapshots, shared ? 0 : 1);
+      assert.equal(before.tables.workflow_recording_project_snapshots.length, 1);
+    },
+  );
+
+test('snapshot retention needs its own completed receipt and cannot mask unrelated history loss', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true, expired: true });
+  const before = structuredClone(f.input.baseline),
+    after = structuredClone(f.snapshot);
+  before.tables.workflow_recording_project_snapshots = [
+    { hash: 'f'.repeat(64), identity: 'e'.repeat(64), objects: ['snapshot'] },
+  ];
+  before.objects.push({ key: 'snapshot', etag: 'snapshot', size: 1 });
+  after.tables.managed_object_deletion_outbox.push({
+    domain: 'workflow-recording-snapshot-retention',
+    status: 'completed',
+    completed_at: '2026-12-10T02:00:00.000Z',
+    objects: ['snapshot'],
+  });
+  assert.equal(assertPreserved(before, after, { allowCompletedRetention: true }).projectSnapshots, 1);
+  before.tables.workflow_events = [{ hash: 'a'.repeat(64), objects: [] }];
+  assert.throws(() => assertPreserved(before, after, { allowCompletedRetention: true }), /Preserved workflow_events/);
+});
+
+test('a completed retention receipt after review cannot move the fixed preservation reference', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true, expired: true });
+  assert.throws(
+    () =>
+      assertRecoverySnapshot(f.snapshot, f.original.record, {
+        baseline: f.input.baseline,
+        reviewed: f.input.baseline,
+      }),
+    /Preserved workflow_recordings/,
+  );
 });
 
 test('a runtime-setting reconciliation is an explicit proposal and never waives missing recordings', async (t) => {

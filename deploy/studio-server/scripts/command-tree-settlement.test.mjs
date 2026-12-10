@@ -33,6 +33,124 @@ function commandFixture({ now, onSpawn = () => {}, settleCommandTree, exitCode =
   return { run, starts: () => starts };
 }
 
+for (const confirmed of [true, false])
+  test(`output options cannot change ${confirmed ? 'confirmed' : 'unconfirmed'} process ownership`, async () => {
+    for (const output of [
+      { capture: false },
+      { capture: true },
+      { maxOutputBytes: 1024 },
+      { capture: true, maxOutputBytes: 1024, onOutput() {} },
+    ]) {
+      let settled = 0;
+      const f = commandFixture({
+        now: () => 10000,
+        settleCommandTree: async () => {
+          settled++;
+          return confirmed;
+        },
+      });
+      const running = f.run('owned-fixture', [], output);
+      if (confirmed) assert.equal((await running).exitCode, 0);
+      else await assert.rejects(running, { code: 'RIVET_COMMAND_TREE_UNCONFIRMED' });
+      assert.equal(settled, 1);
+      assert.equal(f.starts(), 1);
+    }
+  });
+
+test('invalid ownership and behavior switches fail before starting a process', async () => {
+  const f = commandFixture({ now: () => 10000, settleCommandTree: async () => true });
+  for (const options of [
+    { settleTree: false },
+    { settleTree: 'true' },
+    { settleTree: null },
+    { retainOnFailure: 'false' },
+    { allowFailure: 'false' },
+    { capture: 'false' },
+  ])
+    await assert.rejects(f.run('must-not-start', [], options), TypeError);
+  assert.equal(f.starts(), 0);
+  assert.equal((await f.run('owned-fixture', [], { settleTree: true })).exitCode, 0);
+});
+
+test('a journaled nonzero exit retains its observer without reporting successful cleanup', async () => {
+  let settled = 0;
+  const f = commandFixture({
+    now: () => 10000,
+    exitCode: 17,
+    settleCommandTree: async () => {
+      settled++;
+      return true;
+    },
+  });
+  await assert.rejects(f.run('owned-fixture', [], { retainOnFailure: true }), /exit code 17/);
+  assert.equal(settled, 0);
+  assert.equal(f.starts(), 1);
+});
+
+for (const reason of ['cancellation', 'overflow'])
+  test(`retained-observer policy cannot suppress ${reason} cleanup`, async () => {
+    let settled = 0;
+    const controller = new AbortController();
+    const original = Object.freeze(Error('original cancellation'));
+    const f = commandFixture({
+      now: () => 10000,
+      exitCode: 17,
+      onSpawn: (child) => {
+        if (reason === 'cancellation') controller.abort(original);
+        else queueMicrotask(() => child.stdout.emit('data', Buffer.alloc(65)));
+      },
+      settleCommandTree: async () => {
+        settled++;
+        return true;
+      },
+    });
+    await assert.rejects(
+      f.run('owned-fixture', [], { retainOnFailure: true, signal: controller.signal, maxOutputBytes: 64 }),
+      reason === 'cancellation' ? (error) => error === original : { code: 'RIVET_COMMAND_OUTPUT_LIMIT' },
+    );
+    assert.equal(settled, 1);
+    assert.equal(f.starts(), 1);
+  });
+
+for (const reason of ['output observer', 'child error', 'signal exit', 'late exit'])
+  test(`retained-observer policy cannot suppress ${reason} cleanup`, async () => {
+    let now = 10000,
+      settled = 0;
+    const original = Object.freeze(Error(`original ${reason}`));
+    const f = commandFixture({
+      now: () => now,
+      exitCode: reason === 'signal exit' ? null : 17,
+      onSpawn: (child) => {
+        queueMicrotask(() => {
+          if (reason === 'output observer') child.stdout.emit('data', Buffer.from('ready'));
+          if (reason === 'child error') child.emit('error', original);
+          if (reason === 'late exit') now += 1000;
+        });
+      },
+      settleCommandTree: async () => {
+        settled++;
+        return true;
+      },
+    });
+    await assert.rejects(
+      f.run('owned-fixture', [], {
+        retainOnFailure: true,
+        maxOutputBytes: 64,
+        timeoutMs: 1000,
+        onOutput() {
+          throw original;
+        },
+      }),
+      reason === 'late exit'
+        ? /deadline exceeded/
+        : reason === 'signal exit'
+          ? /exit code 1/
+          : (error) => error === original,
+    );
+    assert.equal(settled, 1);
+    assert.equal(f.starts(), 1);
+  });
+
 test('a short kill delay does not shorten settlement, which stays within the original command deadline', async () => {
   for (const [timeoutMs, elapsed, expected] of [
     [10000, 100, 5000],

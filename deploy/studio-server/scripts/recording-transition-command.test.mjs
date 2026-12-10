@@ -316,7 +316,7 @@ test(
     const result = await runManagedGateCommand(
       path.basename(process.execPath),
       ['-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', ...values],
-      { settleTree: true, capture: true, env: commandEnvironment },
+      { capture: true, env: commandEnvironment },
     );
     assert.deepEqual(JSON.parse(result.stdout), values);
     for (const stdio of ['ignore', 'inherit']) {
@@ -328,7 +328,7 @@ test(
           '-e',
           `const fs=require('node:fs');const {spawn}=require('node:child_process');spawn(process.execPath,['-e',${JSON.stringify(child)}],{stdio:${JSON.stringify(stdio)},detached:${process.platform === 'win32'},windowsHide:true}).unref();const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(marker)})){clearInterval(t)}},10)`,
         ],
-        { settleTree: true, capture: true, signal: t.signal },
+        { capture: stdio === 'inherit', signal: t.signal },
       );
       // The process belongs to this test's creation chain, never a discovered name.
       await assertStopped(Number(await fs.readFile(marker, 'utf8')));
@@ -352,7 +352,7 @@ for (const cooperative of [true, false])
             '-e',
             `process.on('SIGTERM',()=>{${cooperative ? 'process.exit(0)' : ''}});require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(child)}],{stdio:'ignore',detached:${process.platform === 'win32'},windowsHide:true}).unref();setInterval(()=>{},1000)`,
           ],
-          { settleTree: true, capture: true, signal: AbortSignal.any([cancel.signal, t.signal]) },
+          { capture: true, retainOnFailure: true, signal: AbortSignal.any([cancel.signal, t.signal]) },
         ),
         /owned cancellation/,
       );
@@ -375,6 +375,44 @@ for (const cooperative of [true, false])
       await assertStopped(Number(await fs.readFile(marker, 'utf8')));
     },
   );
+
+test(
+  'a failed output observer settles native descendants despite the retention policy',
+  { timeout: 20000 },
+  async (t) => {
+    const f = await fixture(t);
+    const marker = path.join(f.root, 'log-failure-child'),
+      stop = path.join(f.root, 'stop-child');
+    const original = Object.freeze(Error('owned output observer failed'));
+    const descendant = `const fs=require('node:fs');process.on('SIGTERM',()=>{});fs.writeFileSync(${JSON.stringify(marker)},String(process.pid));setInterval(()=>{if(fs.existsSync(${JSON.stringify(stop)}))process.exit(0)},20)`;
+    const parent = `const fs=require('node:fs');process.on('SIGTERM',()=>process.exit(17));require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:'ignore',detached:${process.platform === 'win32'},windowsHide:true}).unref();let ready=false;setInterval(()=>{if(!ready&&fs.existsSync(${JSON.stringify(marker)})){ready=true;process.stdout.write('ready')}},10)`;
+    let pid;
+    try {
+      await assert.rejects(
+        runManagedGateCommand(process.execPath, ['-e', parent], {
+          retainOnFailure: true,
+          maxOutputBytes: 1024,
+          signal: t.signal,
+          onOutput() {
+            throw original;
+          },
+        }),
+        (error) => error === original,
+      );
+      pid = Number(await fs.readFile(marker, 'utf8'));
+      await assertStopped(pid);
+    } finally {
+      // The private marker also lets a failed regression stop its own child.
+      // Never look up or terminate unrelated processes by executable name.
+      await fs.writeFile(stop, 'stop');
+      pid ??= await fs.readFile(marker, 'utf8').then(Number, (error) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      if (pid) await assertStopped(pid);
+    }
+  },
+);
 
 test(
   'Windows jobs settle finite adapters and reject spontaneous proxy exit or owner death',

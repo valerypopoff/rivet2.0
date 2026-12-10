@@ -18,6 +18,7 @@ import { exerciseExecutionPoolRollout } from './test-fixtures/execution-pool-clu
 import { assertOrdinaryRuntimeResources } from './lib/ha-release-evidence.mjs';
 import {
   createKubernetesTransport,
+  KubernetesExecFailed,
   createExecutionAutoscalerIO,
   cpuQuantity,
 } from './lib/execution-autoscaler-kubernetes.mjs';
@@ -1934,8 +1935,8 @@ test('exec requires an explicit successful exit status and enforces its deadline
   for (const failure of ['exit', 'exit-open', 'no-status', 'hang']) {
     f.outputFailure(failure);
     await assert.rejects(f.io.snapshot(), (error) => {
-      assert.match(error.message, /successful exit|deadline/);
-      if (failure.startsWith('exit')) assert.equal(error.message, 'Kubernetes exec did not report a successful exit.');
+      assert.match(error.message, /successful exit|reported failure|exec failed|deadline/);
+      if (failure.startsWith('exit')) assert.ok(error instanceof KubernetesExecFailed);
       return true;
     });
   }

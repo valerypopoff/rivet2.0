@@ -19,7 +19,7 @@ import {
   assertPreservedInstallation,
 } from './lib/retained-staging-reuse-maintenance.mjs';
 import { retainedReuseCompletion, assertRetainedPreparationOrigin } from './lib/retained-staging-reuse.mjs';
-import { readStagingDataProvenance } from './lib/staging-data-provenance.mjs';
+import { readStagingDataProvenance, stagingReadFailureDiagnostic } from './lib/staging-data-provenance.mjs';
 import { readStagingOriginStores, assertStagingOriginStores } from './lib/staging-bootstrap-origin.mjs';
 import { proveStagingWriterExit } from './lib/staging-actor-observation.mjs';
 import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
@@ -344,6 +344,7 @@ export async function maintainRetainedReuse(values) {
       outcome: 'prepared',
       planHash: qualificationHash(prepared),
       ...(prepared.configurationReview ? { configurationReview: prepared.configurationReview } : {}),
+      ...(prepared.preservation?.retention ? { retention: prepared.preservation.retention } : {}),
       snapshotFile: values.output + '.snapshot.json',
     };
   }
@@ -506,6 +507,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         console.error(`${error.name}: ${error.message}`);
         const difference = recoveryPreservationDifference(error);
         if (difference) console.error(JSON.stringify({ rivetStagingPreservation: difference }));
+        const read = stagingReadFailureDiagnostic(error);
+        if (read) console.error(JSON.stringify({ rivetStagingRead: read }));
         process.exitCode = 1;
       });
 }

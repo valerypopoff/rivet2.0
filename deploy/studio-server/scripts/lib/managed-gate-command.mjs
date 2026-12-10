@@ -16,8 +16,9 @@ export async function waitForManagedGateCommands() {
   await Promise.all([...active]);
 }
 
-// Keep the command/ownership implementation shared by the real runner and
-// deterministic boundary tests; adapters never replace the default runtime.
+// Managed commands always own their descendants. Capture/logging options only
+// control output; they cannot select a different process lifetime. Keep this
+// implementation shared by the real runner and deterministic boundary tests.
 export function createManagedGateCommand({
   spawnProcess = spawn,
   platform = process.platform,
@@ -51,13 +52,18 @@ async function executeManagedGateCommand(
     env = process.env,
     signal: commandSignal,
     killAfterMs = 5000,
-    settleTree = false,
     retainOnFailure = false,
     maxOutputBytes,
     onOutput,
     onSettlement,
     timeoutMs,
   } = options;
+  // Older qualified callers explicitly request this guarantee. Retain that
+  // compatible spelling, but never accept an instruction to weaken it.
+  if (options.settleTree !== undefined && options.settleTree !== true)
+    throw new TypeError('Managed commands require process-tree ownership.');
+  for (const [name, value] of Object.entries({ capture, allowFailure, retainOnFailure }))
+    if (typeof value !== 'boolean') throw new TypeError(`Native command ${name} must be boolean.`);
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
     throw new RangeError('Native command deadline is invalid.');
   if (!Number.isSafeInteger(killAfterMs) || killAfterMs < 0 || killAfterMs > 2147483647)
@@ -72,7 +78,6 @@ async function executeManagedGateCommand(
     throw new TypeError('An output observer requires bounded capture.');
   if (onSettlement !== undefined && typeof onSettlement !== 'function')
     throw new TypeError('A settlement observer must be a function.');
-  const ownTree = settleTree || maxOutputBytes !== undefined;
   const phaseSignal = scope.getStore();
   const signals = [
     phaseSignal,
@@ -85,8 +90,7 @@ async function executeManagedGateCommand(
     // Release workers run on Linux. Give each client its own process group so
     // cancellation also reaches auth helpers that inherited its output pipes.
     const processGroup = platform !== 'win32';
-    const windowsJob = ownTree && platform === 'win32';
-    if (windowsJob) {
+    if (!processGroup) {
       // Spread Windows environments lose process.env's case-insensitive lookup.
       const pathKey = Object.keys(env)
         .sort()
@@ -103,7 +107,7 @@ async function executeManagedGateCommand(
       env,
       stdio: capture ? ['pipe', 'pipe', 'pipe'] : input == null ? 'inherit' : ['pipe', 'inherit', 'inherit'],
     };
-    const child = windowsJob
+    const child = !processGroup
       ? spawnOwnedWindowsCommand(program, args, { ...spawnOptions, retainOnFailure, spawnProcess })
       : spawnProcess(program, args, spawnOptions);
     let stdout = '',
@@ -170,12 +174,16 @@ async function executeManagedGateCommand(
     });
     let settlement, treeDiagnostic;
     const settle = (code) => {
-      if (
-        ownTree &&
-        processGroup &&
-        child.pid &&
-        !(retainOnFailure && code !== 0 && !signal?.aborted && !outputExceeded)
-      ) {
+      // Retention belongs only to an ordinary, timely command failure. A log
+      // failure, signal exit or expired deadline still requires owned cleanup.
+      const retainObserver =
+        retainOnFailure &&
+        Number.isInteger(code) &&
+        code > 0 &&
+        !childError &&
+        !signal?.aborted &&
+        (deadline === undefined || now() < deadline);
+      if (processGroup && child.pid && !retainObserver) {
         // Only the settlement implementation allocates its five-second ceiling
         // within the absolute command deadline. killAfterMs controls escalation.
         settlement ??= settleCommandTree(child, 5000, {
@@ -204,14 +212,14 @@ async function executeManagedGateCommand(
     };
     // Descendants may keep the output pipes open after the CLI exits. Waiting
     // for close before stopping them deadlocks that otherwise successful exit.
-    if (ownTree && processGroup) child.once('exit', settle);
+    if (processGroup) child.once('exit', settle);
     child.once('close', async (code) => {
       // A helper can close/inherit no pipes and outlive the client. Finish its
       // cancelled group even when the client closes before the escalation timer.
       if ((signal?.aborted || outputExceeded) && processGroup) terminate('SIGKILL');
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
-      if (ownTree && processGroup) await settle(code);
+      if (processGroup) await settle(code);
       active.delete(closure);
       closed(); // A kill request is not proof of closure.
       // Diagnostics belong to this command, not to a possibly shared/frozen

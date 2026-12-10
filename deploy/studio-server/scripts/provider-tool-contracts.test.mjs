@@ -438,8 +438,15 @@ function providerOperation(diskInputs) {
   return { ...input, inputHash: qualificationHash(input) };
 }
 
+const linuxProvider = {
+  timeout: 45000,
+  // These are Linux actor journeys, required by --native-provider in CI and
+  // the clean local Linux profile. Host ownership is exercised natively by
+  // command-tree-settlement, local-command and recording-transition tests.
+  skip: process.platform !== 'linux' && 'Run packaged provider integration in the required Linux profile',
+};
 for (const fault of ['none', 'admission', 'lost-ack', 'interrupt'])
-  test(`packaged provider preparation and cleanup with native tools: ${fault}`, { timeout: 45000 }, async (t) => {
+  test(`packaged provider preparation and cleanup with native tools: ${fault}`, linuxProvider, async (t) => {
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-provider-tools-'));
     t.after(() => fs.rm(folder, { recursive: true, force: true }));
     const previousEnv = process.env.KUBECONFIG;

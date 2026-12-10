@@ -11,6 +11,7 @@ import { describeBuild } from '../../../packages/studio-server-web/production/as
 import { fixtureNamespaceReceiptIds } from './lib/fixture-namespace-receipts.mjs';
 import {
   stagingDataMetadata,
+  stagingObservationTables,
   stagingWebAssetScript,
   assertStagingDataProvenance,
   assertStagingDataOwnership,
@@ -31,6 +32,8 @@ import { removeOwnedFixtureFolder } from './lib/retained-staging-cleanup.mjs';
 import { stagingArtifactIdentity, stagingOwnershipDiagnostic } from './lib/staging-object-ownership.mjs';
 import { ciRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
+import { createKubernetesTransport, KubernetesExecFailed } from './lib/execution-autoscaler-kubernetes.mjs';
+import { stagingReadFailureDiagnostic } from './lib/staging-data-provenance.mjs';
 
 test('oldest-browser asset ownership is bound to the actual publisher, image, installation and bytes', async () => {
   const { previous, candidate } = stagingReleasePair();
@@ -95,6 +98,7 @@ async function collect({
   columns = { workflow_id: 'fixture', project_blob_key: 'project', secret: 'not-for-diagnostics' },
   tables = { workflows: [columns] },
   historyOwners = [],
+  tableColumns = {},
   includeLedger = true,
 } = {}) {
   if (includeLedger) tables = { workflow_run_evidence: [], ...tables };
@@ -108,9 +112,15 @@ async function collect({
     async end() {
       ended = true;
     }
-    async query(sql) {
+    async query(sql, parameters) {
       commands.push(sql);
       if (sql.includes('FROM pg_tables')) return { rows: Object.keys(tables).map((tablename) => ({ tablename })) };
+      if (sql.includes('FROM information_schema.columns'))
+        return {
+          rows: (tableColumns[parameters[0]] ?? Object.keys(tables[parameters[0]][0] ?? { counter: 0 })).map(
+            (column_name) => ({ column_name }),
+          ),
+        };
       if (sql.startsWith('SELECT to_jsonb'))
         return { rows: tables[sql.match(/public\."([^"]+)"/)[1]].map((row) => ({ row })) };
       return { rows: [] };
@@ -135,30 +145,33 @@ async function collect({
       };
     }
   }
-  const run = vm.runInNewContext(`(${stagingDataMetadata.toString()})(${JSON.stringify(historyOwners)})`, {
-    require: (name) =>
-      name === 'pg'
-        ? { Client }
-        : name === '@aws-sdk/client-s3'
-          ? { S3Client, ListBucketsCommand, ListObjectsV2Command }
-          : require(name),
-    process: {
-      env: {
-        RIVET_DEPLOYMENT_DATABASE_HOST: 'release-gate-postgres',
-        RIVET_DEPLOYMENT_DATABASE_NAME: 'rivet',
-        RIVET_DEPLOYMENT_STORAGE_ENDPOINT: 'http://release-gate-minio:9000',
-        RIVET_DEPLOYMENT_STORAGE_BUCKET: 'rivet-release-gate',
+  const run = vm.runInNewContext(
+    `(${stagingDataMetadata.toString()})(${JSON.stringify(historyOwners)},${JSON.stringify(stagingObservationTables)})`,
+    {
+      require: (name) =>
+        name === 'pg'
+          ? { Client }
+          : name === '@aws-sdk/client-s3'
+            ? { S3Client, ListBucketsCommand, ListObjectsV2Command }
+            : require(name),
+      process: {
+        env: {
+          RIVET_DEPLOYMENT_DATABASE_HOST: 'release-gate-postgres',
+          RIVET_DEPLOYMENT_DATABASE_NAME: 'rivet',
+          RIVET_DEPLOYMENT_STORAGE_ENDPOINT: 'http://release-gate-minio:9000',
+          RIVET_DEPLOYMENT_STORAGE_BUCKET: 'rivet-release-gate',
+        },
+      },
+      URL,
+      Buffer,
+      AbortSignal,
+      console: {
+        log: (value) => {
+          output = value;
+        },
       },
     },
-    URL,
-    Buffer,
-    AbortSignal,
-    console: {
-      log: (value) => {
-        output = value;
-      },
-    },
-  });
+  );
   return { run, commands, output: () => output, closed: () => ended && destroyed };
 }
 test('the actual serialized backend reader uses a read-only transaction and returns no row values or credentials', async () => {
@@ -169,6 +182,80 @@ test('the actual serialized backend reader uses a read-only transaction and retu
   assert.ok(f.commands.every((s) => /^(SELECT|BEGIN|SET LOCAL|ROLLBACK)/.test(s)));
   assert.ok(!f.output().includes('not-for-diagnostics'));
   assert.deepEqual(JSON.parse(f.output()).tables.workflows[0].objects, ['workflows/project']);
+  assert.ok(f.closed());
+});
+
+test('retention projection permits only the real deletion trigger changes and exposes no evidence contents', async () => {
+  const row = {
+    run_id: 'run',
+    workflow_id: 'fixture',
+    availability: 'available',
+    manifest_json: null,
+    pending_bytes: '0',
+    updated_at: 'before',
+    input_json: { private: 'keep-private' },
+    outcome_json: { state: 'succeeded' },
+  };
+  const read = async (value) => {
+    const f = await collect({ tables: { workflow_run_evidence: [value] } });
+    await f.run;
+    assert.ok(!f.output().includes('keep-private'));
+    return JSON.parse(f.output()).tables.workflow_run_evidence[0];
+  };
+  const before = await read(row);
+  const deleted = { ...row, availability: 'deleted', updated_at: 'after' };
+  const after = await read(deleted);
+  assert.notEqual(after.hash, before.hash);
+  assert.equal(after.retentionHash, before.retentionHash);
+  assert.equal(after.retentionDeleted, true);
+  assert.equal(before.retentionDeleted, false);
+  assert.notEqual((await read({ ...deleted, input_json: { changed: true } })).retentionHash, before.retentionHash);
+  assert.equal((await read({ ...deleted, pending_bytes: '1' })).retentionDeleted, false);
+  assert.equal((await read({ ...deleted, manifest_json: {} })).retentionDeleted, false);
+});
+
+test('known observation tables are projected before row and byte limits without querying their contents', async () => {
+  const rows = Array.from({ length: 10001 }, () => ({ counter: 1, private_value: 'not-provenance' }));
+  const f = await collect({ tables: Object.fromEntries(stagingObservationTables.map((name) => [name, rows])) });
+  await f.run;
+  const metadata = JSON.parse(f.output());
+  for (const table of stagingObservationTables) {
+    assert.deepEqual(metadata.tables[table], []);
+    assert.ok(!f.commands.some((sql) => sql.startsWith('SELECT to_jsonb') && sql.includes('"' + table + '"')));
+  }
+  assert.equal(metadata.pendingPersistence, 0);
+  assert.ok(!f.output().includes('not-provenance'));
+  assert.ok(f.closed());
+});
+
+for (const table of ['workflow_recordings', 'resource_monitoring_unknown'])
+  test('protected and unknown table limits remain strict: ' + table, async () => {
+    const f = await collect({ tables: { [table]: Array.from({ length: 10001 }, () => ({ counter: 1 })) } });
+    await assert.rejects(f.run, /Incomplete staging database inventory/);
+    assert.equal(f.output(), undefined);
+    assert.ok(f.closed());
+  });
+
+for (const column of ['object_key', 'private_blob_key'])
+  test('observation projection cannot hide an artifact reference column: ' + column, async () => {
+    const f = await collect({ tables: { resource_monitoring_minutes: [{ [column]: 'private-object' }] } });
+    await assert.rejects(f.run, (error) => {
+      assert.match(error.message, /Unexpected object reference column/);
+      assert.equal(error.rivetStagingContext.stage, 'table-schema');
+      assert.ok(!JSON.stringify(error.rivetStagingContext).includes('private-object'));
+      return true;
+    });
+    assert.equal(f.output(), undefined);
+    assert.ok(f.closed());
+  });
+
+test('an incomplete observation schema cannot be treated as an empty data table', async () => {
+  const f = await collect({
+    tables: { resource_monitoring_minutes: [] },
+    tableColumns: { resource_monitoring_minutes: [] },
+  });
+  await assert.rejects(f.run, /Incomplete observation table schema/);
+  assert.equal(f.output(), undefined);
   assert.ok(f.closed());
 });
 
@@ -649,13 +736,129 @@ for (const [label, alter, expected, calls] of [
 
 test('collector process failure stops the reader without a web read or fallback snapshot', async () => {
   const calls = [];
-  const failed = Error('collector exited nonzero');
+  const failed = Object.freeze(Error('collector exited nonzero'));
   const reader = readerFixture('', (_t, _c, o) => {
     calls.push(o.container);
     throw failed;
   });
   await assert.rejects(readStagingDataProvenance(reader.state), (error) => error === failed);
+  assert.deepEqual(stagingReadFailureDiagnostic(failed), { phase: 'backend-metadata' });
   assert.deepEqual(calls, ['backend']);
+});
+
+test('actual metadata reader failure survives websocket stderr and nonzero status without exposing private error text', async (t) => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const { WebSocket, WebSocketServer } = createRequire(
+    new URL('../../../packages/studio-server-api/package.json', import.meta.url),
+  )('ws');
+  // Exec carries the bounded serialized reader in its URL. Admit that command
+  // before testing its status/stderr contract, rather than failing in Node's
+  // smaller default HTTP header parser before any WebSocket is established.
+  const server = createServer({ maxHeaderSize: 128 * 1024 });
+  const sockets = new WebSocketServer({ server });
+  t.after(async () => {
+    for (const socket of sockets.clients) socket.terminate();
+    await new Promise((resolve) => sockets.close(resolve));
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  let calls = 0;
+  sockets.on('connection', async (socket, request) => {
+    calls++;
+    const command = new URL(request.url, 'http://fixture.invalid').searchParams.getAll('command');
+    assert.deepEqual(command.slice(0, 2), ['node', '-e']);
+    let exitCode = 0;
+    await vm.runInNewContext(
+      command[2],
+      {
+        require() {
+          throw Object.assign(Error('private credential must not escape'), {
+            rivetStagingContext: {
+              stage: 'table-rows',
+              table: 'workflow_recordings',
+              rows: 7,
+              totalRows: 9,
+              objects: 0,
+            },
+          });
+        },
+        process: {
+          set exitCode(value) {
+            exitCode = value;
+          },
+        },
+        console: {
+          error(message) {
+            const bytes = Buffer.from(message + '\n');
+            socket.send(Buffer.concat([Buffer.from([2]), bytes.subarray(0, 17)]));
+            socket.send(Buffer.concat([Buffer.from([2]), bytes.subarray(17)]));
+          },
+        },
+      },
+      { filename: '[eval]' },
+    );
+    socket.send(
+      Buffer.concat([
+        Buffer.from([3]),
+        Buffer.from(
+          JSON.stringify({
+            status: exitCode ? 'Failure' : 'Success',
+            reason: 'NonZeroExitCode',
+            details: { causes: [{ reason: 'ExitCode', message: String(exitCode) }] },
+          }),
+        ),
+      ]),
+    );
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const transport = createKubernetesTransport({
+    origin: `http://127.0.0.1:${server.address().port}`,
+    allowLoopbackHttp: true,
+    WebSocketClass: WebSocket,
+    token: () => 'local-test-only',
+    timeoutMs: 3000,
+  });
+  const reader = readerFixture('');
+  reader.state.api.exec = (...args) => transport.exec(...args);
+  await assert.rejects(readStagingDataProvenance(reader.state), (error) => {
+    assert.ok(error instanceof KubernetesExecFailed, `${error.name}: ${error.message}; connected commands: ${calls}`);
+    const diagnostic = stagingReadFailureDiagnostic(error);
+    assert.equal(diagnostic.phase, 'backend-metadata');
+    assert.equal(diagnostic.exitCode, 1);
+    assert.deepEqual(diagnostic.reader.context, {
+      stage: 'table-rows',
+      table: 'workflow_recordings',
+      rows: 7,
+      totalRows: 9,
+      objects: 0,
+    });
+    assert.ok(!JSON.stringify(diagnostic).includes('private'));
+    return true;
+  });
+  assert.equal(calls, 1, 'Failed metadata collection must not replay or continue to the web reader');
+});
+
+test('reader diagnostics reject malformed, foreign, repeated and oversized stderr without changing the failure', async () => {
+  const report = JSON.stringify({ rivetStagingReaderError: 1, reader: 'backend', name: 'Error', message: 'private' });
+  for (const stderr of [
+    'private invalid JSON',
+    report.replace('backend', 'web'),
+    report + '\n' + report,
+    'x'.repeat(8193),
+  ]) {
+    const failed = new KubernetesExecFailed(1);
+    const reader = readerFixture('', (_target, _command, options) => {
+      options.onStderr(Buffer.from(stderr));
+      throw failed;
+    });
+    await assert.rejects(readStagingDataProvenance(reader.state), (error) => {
+      assert.equal(error, failed);
+      assert.deepEqual(stagingReadFailureDiagnostic(error), { phase: 'backend-metadata', exitCode: 1 });
+      return true;
+    });
+  }
 });
 
 test('a repeated object page fails closed and both readers are closed', async () => {
@@ -1318,6 +1521,7 @@ test('artifact scope parser covers current and legacy generation shapes with bou
 test('historical baseline without the live counter keeps its original bytes and authority', async (t) => {
   const { record, snapshot } = await historyFixture();
   const legacy = structuredClone(snapshot);
+  legacy.tables.resource_monitoring_minutes = [{ hash: 'b'.repeat(64), objects: [] }];
   delete legacy.pendingPersistence;
   const bytes = JSON.stringify(legacy);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-legacy-baseline-'));
