@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
 import { startHaBrowserProbe, publishHaBrowserBaseline } from '../lib/ha-browser-probe.mjs';
+import { assertHaBrowserGate, settleHaProbeResources } from '../lib/ha-browser-actions.mjs';
 import { selectHaBrowserContract } from '../lib/ha-release-evidence.mjs';
 import { runHaKubernetesControlTopology } from '../lib/ha-kubernetes-control-topology.mjs';
 import { onlineEditorSettlementValues, runKubernetesOnlineEditorAdoption } from '../lib/online-editor-kubernetes.mjs';
@@ -89,7 +90,7 @@ async function qualifyPairedEditorAdoption(gate, values, checkpoint) {
   const before = await gate.pods();
   const continuity = new ProviderRequestContinuity(gate, { hpaOnly: true });
   continuity.proxySettingsPrepared = true;
-  let browser, editor;
+  let browser, editor, failure;
   try {
     await continuity.prepare(template);
     browser = await startHaBrowserProbe(gate, base, root, {
@@ -180,8 +181,11 @@ async function qualifyPairedEditorAdoption(gate, values, checkpoint) {
     assertOnlineAdoptionObservations(evidence, digest);
     await gate.artifact('online-editor-adoption-observations.json', JSON.stringify(evidence, null, 2));
     return evidence;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await Promise.all([browser?.close(), editor?.stop(), continuity.close()]);
+    await settleHaProbeResources([() => browser?.close(), () => editor?.stop(), () => continuity.close()], [], failure);
   }
 }
 
@@ -289,6 +293,7 @@ export async function startProviderBrowsers(
   candidate,
   { startBrowser = startHaBrowserProbe, publishBaseline = publishHaBrowserBaseline } = {},
 ) {
+  assertHaBrowserGate(gate);
   const before = await gate.pods();
   const browserContract = selectHaBrowserContract(candidate, previous);
   const baseline = await publishBaseline(gate, browserContract.baseline.image);
@@ -306,10 +311,10 @@ export async function startProviderBrowsers(
       transition: { previous, candidate },
     });
   } catch (error) {
-    await browser.close();
+    await settleHaProbeResources([() => browser.close()], [], error);
     throw error;
   }
-  let resumeWork, finished;
+  let resumeWork, finished, closing;
   return {
     resume() {
       return (resumeWork ??= Promise.all([
@@ -334,7 +339,7 @@ export async function startProviderBrowsers(
         };
       })());
     },
-    close: () => Promise.all([browser.close(), oldest.close()]),
+    close: () => (closing ??= settleHaProbeResources([() => browser.close(), () => oldest.close()])),
   };
 }
 
@@ -350,15 +355,23 @@ export async function startProviderOverlapProbe(
     publishBaseline = publishHaBrowserBaseline,
   } = {},
 ) {
+  assertHaBrowserGate(gate);
   const before = await gate.pods();
   const original = before.find((p) => role(p) === 'backend');
   assert.ok(original && ready(original));
   const disk = await maintenanceDisk(gate, original);
   probes.overlapBundle = await prepareOverlapBundle(gate, probes.template);
   const browsers = await startProviderBrowsers(gate, probes, previous, candidate, { startBrowser, publishBaseline });
-  const traffic = startTraffic(gate, gate.config.baseUrl);
+  let traffic;
+  try {
+    traffic = startTraffic(gate, gate.config.baseUrl);
+  } catch (error) {
+    await settleHaProbeResources([() => browsers.close()], [], error);
+    throw error;
+  }
   const transfers = new Map();
   let running = true,
+    closing,
     resumed = false,
     samplingError,
     samples = 0,
@@ -474,11 +487,11 @@ export async function startProviderOverlapProbe(
         developerTraffic: traffic.report,
       };
     },
-    async close() {
-      running = false;
-      await Promise.all([observe, traffic.stop()]);
-      await browsers.close();
-      checkpoint();
+    close() {
+      return (closing ??= (async () => {
+        running = false;
+        await settleHaProbeResources([() => observe, () => traffic.stop(), () => browsers.close()], [checkpoint]);
+      })());
     },
   };
 }

@@ -21,7 +21,10 @@ export type OAuthStatus = {
 };
 
 /** One disposable API/provider process, also used by the real-cookie browser journey. */
-export async function startOAuthHttpFixture(mode = process.env.RIVET_API_TEST_RUNTIME || 'source') {
+export async function startOAuthHttpFixture(
+  mode = process.env.RIVET_API_TEST_RUNTIME || 'source',
+  { uiAuthMode = 'oauth' }: { uiAuthMode?: 'oauth' | 'key' } = {},
+) {
   const entry = runtimeTestEntry('tests/helpers/oauth-http-server.js', mode);
   const temporaryDirectory = await fs.realpath(os.tmpdir());
   const rootPrefix = `rivet-oauth-${process.pid}-`;
@@ -37,7 +40,7 @@ export async function startOAuthHttpFixture(mode = process.env.RIVET_API_TEST_RU
     RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'libraries'),
     RIVET_STORAGE_MODE: 'filesystem',
     RIVET_KEY: 'oauth-fixture-key',
-    RIVET_SERVER_UI_AUTH_MODE: 'oauth',
+    RIVET_SERVER_UI_AUTH_MODE: uiAuthMode,
     RIVET_ENABLE_DEVELOPMENT_AUTH: 'false',
     DOTENV_CONFIG_PATH: path.join(root, 'absent.env'),
     NODE_USE_ENV_PROXY: '0',

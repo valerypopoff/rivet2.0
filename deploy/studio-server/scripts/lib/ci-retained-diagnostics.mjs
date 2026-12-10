@@ -119,7 +119,40 @@ export function ciRetainedDiagnostic(error, resources, events, profile, recovery
   const warnings = events?.items;
   if (!Array.isArray(warnings) || warnings.length > 256 || events.metadata?.continue)
     throw Error('Incomplete diagnostic events');
+  let startup;
+  const seen = new Set();
+  for (let cause = error; cause && !seen.has(cause) && seen.size < 8; cause = cause.cause) {
+    seen.add(cause);
+    if (cause.haBrowserStartup) {
+      startup = cause.haBrowserStartup;
+      break;
+    }
+  }
   const result = {
+    ...(startup
+      ? {
+          browserStartup: {
+            stage: ['launch', 'context', 'authentication', 'dashboard', 'build', 'ready'].includes(startup.stage)
+              ? startup.stage
+              : null,
+            elapsedMs: count(startup.elapsedMs),
+            status:
+              Number.isInteger(startup.authentication?.status) &&
+              startup.authentication.status >= 100 &&
+              startup.authentication.status <= 599
+                ? startup.authentication.status
+                : null,
+            cookie: startup.authentication?.cookie === true,
+            controls: Object.fromEntries(
+              ['login', 'recordings', 'statistics', 'unavailable'].map((key) => [
+                key,
+                startup.controls?.[key] === true,
+              ]),
+            ),
+          },
+        }
+      : {}),
+
     ...(stagingOwnershipDiagnostic(error) ? { ownership: stagingOwnershipDiagnostic(error) } : {}),
     ...(resetDataDifference(error) ? { dataDifference: resetDataDifference(error) } : {}),
     ...(recoveryStep ? { recoveryStep: token(recoveryStep) } : {}),

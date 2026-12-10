@@ -285,6 +285,7 @@ for (const scenario of [
   'aborted',
   'overlap',
   'overlap-failure',
+  'browser-startup-report-failure',
   'focused',
   'focused-retained',
   'focused-proxy-settings',
@@ -311,6 +312,8 @@ for (const scenario of [
   test(`ordinary observation keeps a single truthful window: ${scenario}`, async (t) => {
     const { previous, candidate } = pair();
     const browserCalls = [];
+    const startupFailure = Object.freeze(Error('browser sign-in failed'));
+    const reportFailure = Error('terminal report write failed');
     if (['pass', 'aborted'].includes(scenario))
       t.after(() => {
         assert.equal(browserCalls[0], 'start');
@@ -520,7 +523,11 @@ for (const scenario of [
         independence++;
         return { browser: true, schedule: true };
       },
-      artifact: async (name, value) => artifacts.set(name, value),
+      artifact: async (name, value) => {
+        if (scenario === 'browser-startup-report-failure' && name === 'runtime-ordinary-upgrade-report.json')
+          throw reportFailure;
+        artifacts.set(name, value);
+      },
       onQualificationFailure: async (details) => {
         failureNotifications.push(details);
         if (scenario === 'focused-cohort-failure') throw Error('fixture progress write failed');
@@ -588,10 +595,11 @@ for (const scenario of [
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       // Force the checkpoint to see a real 502 before the observer's next tick.
       sampleIntervalMs: ['502', 'cohort-failure'].includes(variant) ? 500 : 5,
-      ...(['pass', 'aborted'].includes(scenario)
+      ...(['pass', 'aborted', 'browser-startup-report-failure'].includes(scenario)
         ? {
             startBrowserContinuity: async () => {
               browserCalls.push('start');
+              if (scenario === 'browser-startup-report-failure') throw startupFailure;
               return {
                 resume: async () => {
                   browserCalls.push('resume');
@@ -630,6 +638,17 @@ for (const scenario of [
           }
         : {}),
     });
+    if (scenario === 'browser-startup-report-failure') {
+      await assert.rejects(
+        work,
+        (error) =>
+          error instanceof AggregateError && error.cause === startupFailure && error.errors.includes(reportFailure),
+      );
+      assert.equal(rolls, 0, 'Startup failure must not install the candidate');
+      assert.deepEqual(browserCalls, ['start']);
+      assert.ok(captures.includes('ordinary-upgrade-failure'));
+      return;
+    }
     if (['pass', 'slow-web', 'service-config-change', 'claim-resize'].includes(variant) || scenario === 'overlap') {
       const report = await work;
       assert.equal(report.outcome, 'passed');

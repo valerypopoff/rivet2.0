@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict';
 import { managedGateSignal } from './managed-gate-command.mjs';
 
+/** Browser credentials and endpoint must be ready before allocating resources. */
+export function assertHaBrowserGate(gate, baseUrl = gate?.config?.baseUrl) {
+  assert.equal(typeof gate?.pods, 'function', 'HA browser probe requires a scoped pod inventory reader');
+  assert.equal(typeof gate.authenticateBrowser, 'function', 'HA browser probe requires authentication');
+  assert.ok(
+    typeof gate.secrets?.rivetKey === 'string' && gate.secrets.rivetKey.trim(),
+    'Browser key is not initialized',
+  );
+  let requested, approved;
+  try {
+    requested = new URL(baseUrl);
+    approved = new URL(gate.config.baseUrl);
+  } catch {
+    throw Error('Browser requires an approved HTTP(S) origin');
+  }
+  assert.ok(['http:', 'https:'].includes(requested.protocol) && !requested.username && !requested.password);
+  assert.equal(requested.origin, approved.origin, 'Browser credentials must stay on the approved origin');
+}
+
 /** Every owned cleanup is attempted; diagnostics cannot erase the first failure. */
 export async function settleHaProbeResources(close, report = [], failure) {
   const results = await Promise.allSettled(close.map((action) => Promise.resolve().then(action)));
@@ -61,6 +80,13 @@ export async function observeHaBrowserControls(page) {
         const frameRect = frame?.getBoundingClientRect();
         const outerHit = frameRect && document.elementFromPoint(frameRect.x + x, frameRect.y + y);
         return {
+          login: visible(document.querySelector('#gate-key')),
+          recordings: [...document.querySelectorAll('button')].some(
+            (el) => el.textContent?.trim() === 'Run recordings' && visible(el),
+          ),
+          statistics: [...document.querySelectorAll('button')].some(
+            (el) => el.textContent?.trim() === 'Run statistics' && visible(el),
+          ),
           present: !!button,
           visible: visible(button),
           enabled: !!button && !button.disabled,

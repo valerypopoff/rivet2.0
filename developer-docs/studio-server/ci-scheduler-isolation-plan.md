@@ -11,6 +11,71 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### December 10 browser qualification simplification
+
+**Implementation complete. Final-source validation is recorded by the clean local profile.**
+Audited baseline: `c5b9bc9f6e20a0ae0d586f10d11b118869b2fbfa`.
+Release Rivet `48473691681/1` failed before candidate installation because the
+reusable gate omitted optional browser authentication. No fresh cloud-state
+claim, recovery, CI dispatch or deployment is part of this implementation.
+
+The implemented path is:
+`validate -> authenticate -> dashboard ready -> fixture/original run -> transition -> joined cleanup -> report`.
+
+- **One authentication owner.** `ManagedReleaseGate.authenticateBrowser`
+  supplies all gate families. The provider-only duplicate and optional hook
+  are removed. An initialized key and the approved origin are required before
+  browser startup or baseline publication. Local HA binds its endpoint to the
+  owned port forward; provider secret discovery is unchanged.
+- **One startup owner.** `openHaBrowserSession` creates a fresh context, logs
+  in through that context's request client, checks its applicable session cookie,
+  and verifies the real dashboard and pinned build before returning. The
+  browser probe creates its fixture only afterward. Credentials do not follow
+  redirects; no header-wide or anonymous fallback was added.
+- **One deadline rule.** Startup uses the existing managed readiness deadline.
+  Authentication, navigation and action checks consume that same budget, and
+  late success is rejected. The existing local launch and CI-connect caps,
+  outer work cutoff and separate cleanup scope remain bounded. An uncertain
+  expansion, upload, Run, resume or save is never repeated.
+- **One cleanup rule.** The existing settlement helper joins all owned closes.
+  Single-browser and paired close calls join one operation. Pair-start,
+  traffic-start, overlap and ordinary-upgrade failures preserve the original
+  error even if cleanup or report writing also fails. Existing settlement
+  dependencies and recording/ownership checks remain.
+- **Evidence from the failed boundary.** Startup writes a content-free report
+  through the existing artifact writer. The existing safe diagnostic output
+  retains stage, elapsed time, HTTP status, cookie presence and login/dashboard
+  control booleans, including through an aggregate error. Keys, cookie values,
+  page content and credential-bearing URLs are excluded.
+- **Connected regression.** The existing Playwright file now uses the real
+  API key-login handler, a fresh cookie jar, the reusable gate and the production
+  frontend asset server. Only unrelated data responses are substituted.
+  Anonymous login, authenticated readiness and rejection before fixture writes
+  are checked without a new database or Kubernetes environment.
+
+Five controls failed on the original implementation for the intended reasons:
+missing shared authentication, HTTP 204 without a session cookie, late
+readiness, masked startup failure and incomplete paired cleanup.
+Focused validation then passed 155 tests in 52 seconds, the additional
+traffic-start/cleanup regression, the API build/type check and test-style checks.
+The initial complete headless browser file passed 5 tests in 36.4 seconds;
+the added real-authentication case took 17.9 seconds. After the diagnostic persistence follow-up, all five browser checks passed
+again in 32.0 seconds, and the focused startup/overlap/shard checks passed 38
+tests.
+The browser weight is updated from that observed local file time; hosted timing
+is still unmeasured.
+
+**Local completion and delivery gate:** final review, formatting and affected
+regressions, then the existing committed-source pre-push profile with the
+applicable browser shard. The current instruction stops after implementation
+and local validation. It does not authorize pushing, CI, recovery or deployment.
+No new CI job, gate hierarchy, lifecycle framework or retry policy was added.
+
+Later delivery still requires the existing develop/main gates. Any later cloud
+attempt must refresh the original staging disposition and pass its recovery,
+admission, exact-candidate qualification and protected production preflight
+requirements. Local checks do not establish release qualification.
+
 ### December 10 recovery frontend-settings handoff
 
 Repair source `246dc766e` passed the final committed-source local gate in

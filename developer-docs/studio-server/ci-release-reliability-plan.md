@@ -6,16 +6,16 @@ historical sources, not the current release selection. This document does not
 record that the full plan or the next rollout has passed.
 
 The current next action is the
-[December 10 Core import and local-command repair plan](ci-scheduler-isolation-plan.md#december-10-core-import-and-local-command-repair-plan).
-Develop Build `48416848556` failed on merged source `c97ebad8b` because a direct
-Core import reaches the node registry before initialization finishes. Local
-root-level tests omitted Core's compiler settings. The adjacent audit also
-found incorrect runtime-edge classification in the import guard. The plan
-covers source imports, cold-loading regressions and consistent local Core
-coverage. These repairs and targeted local validation are complete;
-the full Core suite passed 2,273 tests. Changes remain uncommitted and the
-immutable-source profile and hosted CI still precede delivery;
-main advancement is held.
+[December 10 browser qualification simplification plan](ci-scheduler-isolation-plan.md#december-10-browser-qualification-simplification-plan).
+At audited source `c5b9bc9f6`, staging run `48473691681/1` failed during browser
+startup before candidate installation. The reusable gate did not provide the
+optional authentication method, so its fresh browser reached the login page.
+The adjacent audit found status-only session validation, incomplete cleanup
+joining/error preservation and an action-readiness deadline gap. The plan
+consolidates authentication and cleanup using existing owners and adds connected
+real-authentication/browser coverage to the existing local lanes. The implementation and focused local
+regressions are complete; the clean final-source profile records its own result. This update starts
+no cloud operation and does not establish release qualification.
 Earlier implementation and validation statuses below are historical.
 
 The current checkpoint is at the top of the

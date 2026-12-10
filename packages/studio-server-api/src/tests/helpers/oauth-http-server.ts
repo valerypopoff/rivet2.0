@@ -132,7 +132,8 @@ edge.use((req, _res, next) => {
   req.headers['x-rivet-client-ip'] = '198.51.100.20';
   req.headers['x-forwarded-host'] = req.get('host');
   req.headers['x-forwarded-proto'] = 'http';
-  if (req.url.startsWith('/__rivet_auth/')) req.url = req.url.replace('/__rivet_auth/', '/ui-auth/');
+  if (req.url === '/__rivet_auth') req.url = '/ui-auth';
+  else if (req.url.startsWith('/__rivet_auth/')) req.url = req.url.replace('/__rivet_auth/', '/ui-auth/');
   next();
 });
 edge.use('/fixture', captureAppSettingsSnapshot);

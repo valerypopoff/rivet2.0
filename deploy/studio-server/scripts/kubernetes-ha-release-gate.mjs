@@ -199,7 +199,9 @@ export class HaReleaseGate extends ManagedReleaseGate {
         input: JSON.stringify({ apiVersion: 'v1', kind: 'List', items: resources }),
       });
     await this.kubectl(['-n', this.config.namespace, 'wait', '--for=condition=Ready', `pod/${name}`, '--timeout=90s']);
-    return super.openProxy(`service/${name}`);
+    const baseUrl = await super.openProxy(`service/${name}`);
+    this.config.baseUrl = baseUrl; // Bind browser credentials to this owned local forward.
+    return baseUrl;
   }
   async loadWorkflowKey() {
     const secret = JSON.parse(

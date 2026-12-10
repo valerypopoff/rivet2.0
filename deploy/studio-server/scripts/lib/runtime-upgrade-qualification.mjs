@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { settleHaProbeResources } from './ha-browser-actions.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { startHaWebAppTraffic } from './ha-workflow-traffic.mjs';
@@ -415,29 +416,20 @@ export async function runOrdinaryRuntimeUpgrade({
     failure = error;
     stopSyntheticWork(error?.providerFailure);
   } finally {
-    try {
-      await gate.continuityProbes?.close();
-    } catch (error) {
-      failure = failure ? new AggregateError([failure, error], 'Qualification and continuity cleanup failed') : error;
-      stopSyntheticWork();
-    }
-    if (developer) {
+    const original = failure,
+      cleanupFailures = [];
+    const settle = async (actions) => {
       try {
-        await developer.close();
-      } catch (e) {
-        failure ??= e;
+        await settleHaProbeResources(actions);
+      } catch (error) {
+        cleanupFailures.push(...error.errors);
       }
-    }
-    if (browsers) {
-      try {
-        await browsers.close();
-      } catch (e) {
-        failure ??= e;
-      }
-    }
+    };
+    await settle([() => gate.continuityProbes?.close()]);
+    await settle([() => developer?.close(), () => browsers?.close()]);
     observing = false;
-    await Promise.all([observe, workflow.stop(), web.stop()]);
-    failure ??= observationFailure;
+    await settle([() => observe, () => workflow.stop(), () => web.stop()]);
+    failure ??= observationFailure ?? cleanupFailures[0];
     if (workflow.report.failures.length || web.report.failures.length) {
       captureFirstFailure();
       failure ??= Error('Protected public traffic failed');
@@ -449,10 +441,19 @@ export async function runOrdinaryRuntimeUpgrade({
     report.outcome = failure ? 'failed' : 'passed';
     report.terminalPhase = phase;
     report.finishedAt = new Date().toISOString();
-    // Capture private fixture diagnostics before cleanup; do not publish raw logs.
     if (failure) await gate.capture('ordinary-upgrade-failure').catch(() => {});
-    if (firstFailureDiagnostics) report.firstFailureDiagnosticsCaptured = await firstFailureDiagnostics;
-    await gate.artifact('runtime-ordinary-upgrade-report.json', JSON.stringify(report, null, 2));
+    await settle([
+      async () => {
+        if (firstFailureDiagnostics) report.firstFailureDiagnosticsCaptured = await firstFailureDiagnostics;
+      },
+    ]);
+    await settle([() => gate.artifact('runtime-ordinary-upgrade-report.json', JSON.stringify(report, null, 2))]);
+    if (cleanupFailures.length)
+      throw new AggregateError(
+        original === undefined ? cleanupFailures : [original, ...cleanupFailures],
+        'Qualification and cleanup failed',
+        { cause: original ?? cleanupFailures[0] },
+      );
   }
   if (failure) throw failure;
   return report;

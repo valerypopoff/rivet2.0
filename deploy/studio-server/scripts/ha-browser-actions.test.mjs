@@ -15,8 +15,10 @@ import {
 import { assertCiBrowserExecution } from './lib/ci-retained-validation.mjs';
 import { focusedBrowserFixture, legacyReloadBrowserFixture } from './test-fixtures/ci-retained-validation.mjs';
 import { HaReleaseGate, runHaProofScenario, runHaReleaseRollout } from './kubernetes-ha-release-gate.mjs';
+import { ManagedReleaseGate } from './kubernetes-managed-release-gate.mjs';
 import { ProviderHaReleaseGate } from './kubernetes-ha-provider-gate.mjs';
 import {
+  ensureHaBrowserActionsVisible,
   startHaBrowserProbe,
   openHaBrowserSession,
   haBrowserReleaseIdentity,
@@ -128,9 +130,11 @@ test('all concrete browser gate families supply the shared method contract', () 
     RuntimeControlLocalGate,
     CiRetainedKindGate,
     ReusableProviderGate,
-  ])
-    for (const method of ['pods', 'kubectl', 'requestWorkflow', 'artifact'])
+  ]) {
+    for (const method of ['pods', 'kubectl', 'requestWorkflow', 'artifact', 'authenticateBrowser'])
       assert.equal(typeof Gate.prototype[method], 'function', `${Gate.name}.${method}`);
+    assert.equal(Gate.prototype.authenticateBrowser, ManagedReleaseGate.prototype.authenticateBrowser);
+  }
 });
 
 test('certified HA rejects absent or mismatched browser release inputs before reading keys', async () => {
@@ -201,7 +205,7 @@ test('browser setup failures always close the launched browser and preserve the 
   await assert.rejects(
     openHaBrowserSession(
       { launch: () => assert.fail('expired work must not launch') },
-      AbortSignal.abort(Error('expired browser work')),
+      { signal: AbortSignal.abort(Error('expired browser work')) },
     ),
     /expired browser work/,
   );
@@ -221,7 +225,10 @@ test('browser setup failures always close the launched browser and preserve the 
       },
     };
     await assert.rejects(
-      openHaBrowserSession({ launch: async () => browser, connect: async () => browser }),
+      openHaBrowserSession(
+        { launch: async () => browser, connect: async () => browser },
+        { gate: startupFixture().gate },
+      ),
       (result) => result === error,
     );
     assert.equal(closes, 1, step);
@@ -238,7 +245,10 @@ test('browser setup failures always close the launched browser and preserve the 
     },
   };
   await assert.rejects(
-    openHaBrowserSession({ launch: async () => browser, connect: async () => browser }),
+    openHaBrowserSession(
+      { launch: async () => browser, connect: async () => browser },
+      { gate: startupFixture().gate },
+    ),
     (error) =>
       error instanceof AggregateError &&
       error.cause === first &&
@@ -532,4 +542,191 @@ test('browser execution owners resolve pod UIDs and process incarnations rather 
     change(invalid);
     assert.throws(() => assertHaBrowserOwners([pod('old')], [invalid], first, next));
   }
+});
+
+test('required browser authentication rejects HTTP success without a session cookie', async () => {
+  const gate = Object.create(ProviderHaReleaseGate.prototype);
+  gate.config = { baseUrl: 'https://staging.example.test' };
+  gate.secrets = { rivetKey: 'synthetic-browser-key' };
+  const context = {
+    request: { post: async () => ({ status: () => 204 }) },
+    cookies: async () => [],
+  };
+  await assert.rejects(gate.authenticateBrowser(context), /session cookie/);
+});
+
+test('late browser action readiness cannot pass after its original deadline', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const page = {
+    getByRole: (_role, { name }) => ({
+      waitFor: async () => {
+        if (name === 'Run recordings') now = 90_001;
+      },
+      isVisible: async () => true,
+    }),
+  };
+  await assert.rejects(ensureHaBrowserActionsVisible(page), /deadline|Timed out/);
+});
+
+function startupFixture() {
+  const calls = [];
+  const gate = Object.create(ReusableProviderGate.prototype);
+  gate.config = { baseUrl: 'http://fixture.test' };
+  gate.secrets = { rivetKey: 'synthetic-browser-key' };
+  gate.artifact = async () => {};
+  const page = {
+    url: () => gate.config.baseUrl,
+    goto: async () => {
+      calls.push('navigate');
+    },
+    locator: (selector) => ({
+      isVisible: async () => false,
+      getAttribute: async () => 'a'.repeat(64),
+      evaluate: async () => ({ login: false, recordings: true }),
+    }),
+    getByRole: (_role, { name }) => ({
+      waitFor: async () => {
+        calls.push(name);
+      },
+      isVisible: async () => true,
+    }),
+  };
+  const context = {
+    addInitScript: async () => {},
+    newPage: async () => page,
+    request: {
+      post: async () => {
+        calls.push('authenticate');
+        return { status: () => 204 };
+      },
+    },
+    cookies: async () => [{ name: 'rivet_ui_token', value: 'synthetic-cookie' }],
+  };
+  const browser = {
+    version: () => '1',
+    newContext: async () => context,
+    close: async () => {
+      calls.push('close');
+    },
+  };
+  const chromium = {
+    launch: async () => {
+      calls.push('launch');
+      return browser;
+    },
+  };
+  return { calls, gate, page, context, browser, chromium };
+}
+
+test('the reusable gate opens an authenticated ready session through the shared startup', async () => {
+  const fixture = startupFixture();
+  const session = await openHaBrowserSession(fixture.chromium, { gate: fixture.gate });
+  assert.equal(session.originalBuild, 'a'.repeat(64));
+  assert.ok(fixture.calls.indexOf('authenticate') < fixture.calls.indexOf('navigate'));
+  await Promise.all([session.close(), session.close()]);
+  await session.settleDeadline();
+  assert.equal(fixture.calls.filter((c) => c === 'close').length, 1);
+});
+
+test('browser admission rejects missing credentials and foreign origins before launching', async () => {
+  for (const kind of ['key', 'method', 'origin', 'build']) {
+    const fixture = startupFixture();
+    const options = { gate: fixture.gate };
+    if (kind === 'key') fixture.gate.secrets = null;
+    if (kind === 'method') fixture.gate.authenticateBrowser = undefined;
+    if (kind === 'origin') options.baseUrl = 'https://foreign.test';
+    if (kind === 'build') options.build = 'mutable';
+    await assert.rejects(openHaBrowserSession(fixture.chromium, options));
+    assert.deepEqual(fixture.calls, [], kind);
+  }
+});
+
+test('browser login failure has bounded diagnostics and closes without navigating', async () => {
+  for (const kind of ['rejected', 'missing-cookie', 'login-page', 'wrong-build']) {
+    const fixture = startupFixture();
+    if (kind === 'rejected') fixture.context.request.post = async () => ({ status: () => 401 });
+    if (kind === 'missing-cookie') fixture.context.cookies = async () => [];
+    if (kind === 'login-page')
+      fixture.page.locator = () => ({
+        isVisible: async () => true,
+        evaluate: async () => ({ login: true }),
+      });
+    await assert.rejects(
+      openHaBrowserSession(fixture.chromium, {
+        gate: fixture.gate,
+        ...(kind === 'wrong-build' ? { build: 'b'.repeat(64) } : {}),
+      }),
+      (error) => {
+        assert.ok(error.haBrowserStartup);
+        assert.equal(JSON.stringify(error.haBrowserStartup).includes('synthetic-browser-key'), false);
+        assert.equal(JSON.stringify(error.haBrowserStartup).includes('synthetic-cookie'), false);
+        return true;
+      },
+    );
+    assert.equal(fixture.calls.filter((c) => c === 'close').length, 1);
+    if (['rejected', 'missing-cookie'].includes(kind)) assert.equal(fixture.calls.includes('navigate'), false);
+  }
+});
+
+test('cancellation during browser authentication joins its one close and preserves the owner reason', async () => {
+  const fixture = startupFixture(),
+    controller = new AbortController();
+  const original = Error('owner cancelled startup');
+  let started, finish;
+  const ready = new Promise((resolve) => {
+    started = resolve;
+  });
+  fixture.context.request.post = async () => {
+    started();
+    return new Promise((resolve) => {
+      finish = () => resolve({ status: () => 204 });
+    });
+  };
+  fixture.browser.close = async () => {
+    fixture.calls.push('close');
+    finish();
+  };
+  const pending = openHaBrowserSession(fixture.chromium, { gate: fixture.gate, signal: controller.signal });
+  await ready;
+  controller.abort(original);
+  await assert.rejects(pending, (error) => error === original);
+  assert.equal(fixture.calls.filter((c) => c === 'close').length, 1);
+  assert.equal(fixture.calls.includes('navigate'), false);
+});
+
+test('an uncertain action expansion is never repeated', async () => {
+  let clicks = 0;
+  const original = Error('expansion acknowledgement lost');
+  const page = {
+    getByRole: (_role, { name }) => ({
+      waitFor: async () => {},
+      isVisible: async () => name !== 'Run statistics',
+      click: async () => {
+        clicks++;
+        throw original;
+      },
+    }),
+  };
+  await assert.rejects(ensureHaBrowserActionsVisible(page), (error) => error === original);
+  assert.equal(clicks, 1);
+});
+
+test('the startup deadline includes authentication and closes a pending request exactly once', async () => {
+  const fixture = startupFixture();
+  let finish;
+  fixture.context.request.post = () =>
+    new Promise((resolve) => {
+      finish = () => resolve({ status: () => 204 });
+    });
+  fixture.browser.close = async () => {
+    fixture.calls.push('close');
+    finish?.();
+  };
+  await assert.rejects(
+    openHaBrowserSession(fixture.chromium, { gate: fixture.gate, timeoutMs: 20 }),
+    /startup deadline/,
+  );
+  assert.equal(fixture.calls.filter((call) => call === 'close').length, 1);
+  assert.equal(fixture.calls.includes('navigate'), false);
 });

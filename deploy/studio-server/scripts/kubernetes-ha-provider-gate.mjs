@@ -185,13 +185,6 @@ export class ProviderHaReleaseGate extends ManagedReleaseGate {
       headers: { ...options.headers, ...this.probeHeaders },
     });
   }
-  async authenticateBrowser(context) {
-    const response = await context.request.post(new URL('/__rivet_auth', this.config.baseUrl).href, {
-      data: { key: this.secrets.rivetKey },
-      maxRedirects: 0,
-    });
-    assert.equal(response.status(), 204, 'browser must use a real authenticated staging session');
-  }
   async readProofSql(query) {
     assert.match(query, /^SELECT\s/i, 'proof database observations must be read-only');
     const source = `import pg from 'pg';const c=new pg.Client({connectionString:process.env.RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING,ssl:{rejectUnauthorized:false}});await c.connect();try{await c.query('BEGIN READ ONLY');const r=await c.query({text:process.argv[1],query_timeout:10000});console.log(JSON.stringify(Object.values(r.rows[0])[0]));}finally{await c.end();}`;

@@ -1,6 +1,14 @@
-import { expect, test } from '@playwright/test';
+import { chromium, expect, test, type Browser } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+import { productionServer } from '../production/server.mjs';
+import { listenTestServer } from '../../studio-server-api/src/tests/helpers/http-server-harness';
+import { startOAuthHttpFixture } from '../../studio-server-api/src/tests/helpers/oauth-http-fixture';
+import { ReusableProviderGate } from '../../../deploy/studio-server/scripts/qualification/provider-gate.mjs';
+import { settleHaProbeResources } from '../../../deploy/studio-server/scripts/lib/ha-browser-actions.mjs';
 import { serializeProject, TextNodeImpl, type GraphId, type Project, type ProjectId } from '@valerypopoff/rivet2-core';
 import {
+  openHaBrowserSession,
+  startHaBrowserProbe,
   saveHaBrowserProject,
   selectHaBrowserRecordingWorkflow,
 } from '../../../deploy/studio-server/scripts/lib/ha-browser-probe.mjs';
@@ -179,3 +187,95 @@ for (const status of ['succeeded', 'failed'] as const) {
     expect(requests).toContain('/api/workflows/recordings/workflows/owned/runs');
   });
 }
+
+test('reusable browser startup uses the real key login and a cookie-protected dashboard', async () => {
+  test.setTimeout(90_000);
+  const fixture = await startOAuthHttpFixture(undefined, { uiAuthMode: 'key' });
+  const owned = new Set<Browser>();
+  let assets: Awaited<ReturnType<typeof listenTestServer>> | undefined;
+  let navigations = 0;
+  const prepare = async (browser: Browser) => {
+    owned.add(browser);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (options) => {
+      const context = await newContext(options);
+      await mockHostedEditorBootstrap(context);
+      await context.route('**/api/workflows/tree', (route) =>
+        route.fulfill({
+          json: { root: '/workflows', folders: [], projects: [], sync: { epoch: 'browser-auth', revision: 0 } },
+        }),
+      );
+      // Only data responses and asset delivery are substituted. Login, cookie
+      // issuance and the authorization decision use the real API handler.
+      await context.route(
+        (url) => url.origin === fixture.baseUrl && !url.pathname.startsWith('/api/'),
+        async (route) => {
+          const url = new URL(route.request().url());
+          if (url.pathname.startsWith('/__rivet_auth') || url.pathname.startsWith('/ui-auth')) return route.continue();
+          if (route.request().isNavigationRequest()) {
+            navigations++;
+            const check = await context.request.get(`${fixture.baseUrl}/ui-auth/check`);
+            if (check.status() !== 204) {
+              const prompt = await context.request.get(`${fixture.baseUrl}/ui-auth/prompt`);
+              return route.fulfill({ response: prompt });
+            }
+          }
+          const response = await context.request.get(new URL(url.pathname + url.search, assets!.baseUrl).href);
+          await route.fulfill({ response });
+        },
+      );
+      return context;
+    };
+    return browser;
+  };
+  const launcher = {
+    launch: async (options: Parameters<typeof chromium.launch>[0]) => prepare(await chromium.launch(options)),
+    connect: async (endpoint: string, options: Parameters<typeof chromium.connect>[1]) =>
+      prepare(await chromium.connect(endpoint, options)),
+  };
+  const gate = Object.create(ReusableProviderGate.prototype);
+  gate.config = { baseUrl: fixture.baseUrl };
+  gate.secrets = { rivetKey: 'oauth-fixture-key' };
+  const startupReports: string[] = [];
+  gate.artifact = async (_name: string, contents: string) => {
+    startupReports.push(contents);
+  };
+  let writes = 0;
+  gate.requestWorkflow = async () => {
+    writes++;
+    throw Error('Startup must finish before fixture writes');
+  };
+  try {
+    const frontend = await productionServer({ root: fileURLToPath(new URL('../dist/', import.meta.url)) });
+    assets = await listenTestServer(frontend.server);
+    const anonymousBrowser = await launcher.launch({ headless: true });
+    const anonymous = await anonymousBrowser.newPage();
+    await anonymous.goto(fixture.baseUrl);
+    await expect(anonymous.locator('#gate-key')).toBeVisible();
+    await anonymousBrowser.close();
+
+    const session = await openHaBrowserSession(launcher, { gate, timeoutMs: 30_000 });
+    await expect(session.page.getByRole('button', { name: 'Run recordings', exact: true })).toBeVisible();
+    await expect(session.page.getByRole('button', { name: 'Run statistics', exact: true })).toBeVisible();
+    expect((await session.context.cookies(fixture.baseUrl)).some((cookie) => cookie.name === 'rivet_ui_token')).toBe(
+      true,
+    );
+    await session.close();
+    await session.settleDeadline();
+    expect(navigations).toBeGreaterThanOrEqual(2);
+    expect(writes).toBe(0);
+
+    gate.secrets.rivetKey = 'wrong-key';
+    await expect(
+      startHaBrowserProbe(gate, fixture.baseUrl, fileURLToPath(new URL('../../../', import.meta.url))),
+    ).rejects.toThrow('HTTP 401');
+    expect(JSON.parse(startupReports.at(-1)!).authentication.status).toBe(401);
+    expect(startupReports.join('')).not.toContain('wrong-key');
+    expect(writes).toBe(0);
+  } finally {
+    await settleHaProbeResources(
+      [...owned].map((browser) => () => browser.close()),
+      [() => assets?.close(), () => fixture.close()],
+    );
+  }
+});

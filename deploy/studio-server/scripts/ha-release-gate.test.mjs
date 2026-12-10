@@ -100,7 +100,7 @@ test('local HA probes retain the configured host Chromium', async () => {
     },
   };
   assert.equal(await launchHaBrowser(chromium, { PLAYWRIGHT_EXECUTABLE_PATH: '/fixture/chromium' }), browser);
-  assert.deepEqual(options, { headless: true, executablePath: '/fixture/chromium' });
+  assert.deepEqual(options, { timeout: 30_000, headless: true, executablePath: '/fixture/chromium' });
 });
 
 test('backend-only browser evidence retains web identity without weakening frontend replacement evidence', () => {
@@ -1903,17 +1903,18 @@ test('provider browser uses the ordinary authenticated session without following
   const gate = providerFixture({ baseUrl: 'https://staging.example.test' });
   gate.secrets = { rivetKey: 'test-only-key' };
   await gate.authenticateBrowser({
+    cookies: async () => [{ name: 'rivet_ui_token', value: 'fixture-session' }],
     request: {
       post: async (url, options) => {
         assert.equal(url, 'https://staging.example.test/__rivet_auth');
-        assert.deepEqual(options, { data: { key: 'test-only-key' }, maxRedirects: 0 });
+        assert.deepEqual(options, { data: { key: 'test-only-key' }, maxRedirects: 0, timeout: 30_000 });
         return { status: () => 204 };
       },
     },
   });
   await assert.rejects(
     gate.authenticateBrowser({ request: { post: async () => ({ status: () => 302 }) } }),
-    /real authenticated/,
+    /HTTP 302/,
   );
 });
 

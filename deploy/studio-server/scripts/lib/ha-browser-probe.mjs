@@ -6,13 +6,15 @@ import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
 import { createHaBrowserRunObserver } from './ha-browser-transport.mjs';
 import {
+  assertHaBrowserGate,
+  observeHaBrowserControls,
   checkHaBrowserAction,
   assertHaBrowserOwners,
   bindHaBrowserDeadline,
   settleHaProbeResources,
 } from './ha-browser-actions.mjs';
 import { verifyBrowserRecordings } from '../qualification/fixture-recordings.mjs';
-import { pollStagingReadiness } from './staging-readiness-poll.mjs';
+import { pollStagingReadiness, pollManagedStagingReadiness } from './staging-readiness-poll.mjs';
 import { managedGateSignal } from './managed-gate-command.mjs';
 import { getStudioServerReleaseManifestDigest } from './studio-server-release-manifest.mjs';
 import {
@@ -23,33 +25,105 @@ import {
 } from './ha-browser-compatibility.mjs';
 
 /** Direct probes share the prepared CI browser with the Playwright runner. */
-export async function launchHaBrowser(chromium, env = process.env) {
+export async function launchHaBrowser(chromium, env = process.env, timeout = 30_000) {
   if (env.PW_TEST_CONNECT_WS_ENDPOINT) {
     if (
       env.PW_TEST_CONNECT_WS_ENDPOINT !== 'ws://127.0.0.1:3100/' ||
       env.PW_TEST_CONNECT_EXPOSE_NETWORK !== '<loopback>'
     )
       throw Error('The HA CI browser requires the exact loopback endpoint and loopback-only network exposure.');
-    return chromium.connect(env.PW_TEST_CONNECT_WS_ENDPOINT, { timeout: 15_000, exposeNetwork: '<loopback>' });
+    return chromium.connect(env.PW_TEST_CONNECT_WS_ENDPOINT, {
+      timeout: Math.min(15_000, timeout),
+      exposeNetwork: '<loopback>',
+    });
   }
-  return chromium.launch({ headless: true, executablePath: env.PLAYWRIGHT_EXECUTABLE_PATH || undefined });
+  return chromium.launch({ timeout, headless: true, executablePath: env.PLAYWRIGHT_EXECUTABLE_PATH || undefined });
 }
 
-export async function openHaBrowserSession(chromium, signal = managedGateSignal()) {
+export async function openHaBrowserSession(
+  chromium,
+  {
+    gate,
+    baseUrl = gate?.config?.baseUrl,
+    build,
+    label = 'startup',
+    signal = managedGateSignal(),
+    timeoutMs = 90_000,
+  } = {},
+) {
   signal?.throwIfAborted();
-  const browser = await launchHaBrowser(chromium);
-  const settleDeadline = bindHaBrowserDeadline(browser, signal);
+  assertHaBrowserGate(gate, baseUrl);
+  if (build !== undefined) assert.match(build, /^[a-f0-9]{64}$/, 'Browser build must be an immutable asset digest');
+  const started = performance.now();
+  const startup = { stage: 'launch' };
+  let browser, page, closed;
+  let detachStartup = async () => {};
+  const close = () => (closed ??= Promise.resolve().then(() => browser?.close()));
   try {
-    signal?.throwIfAborted();
-    const chromiumVersion = browser.version();
-    const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
-    await context.addInitScript(() =>
-      localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: true })),
+    const session = await pollManagedStagingReadiness(
+      async (remaining) => {
+        browser = await launchHaBrowser(chromium, process.env, Math.min(30_000, remaining()));
+        detachStartup = bindHaBrowserDeadline({ close }, managedGateSignal());
+        remaining();
+        const chromiumVersion = browser.version();
+        startup.stage = 'context';
+        const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+        remaining();
+        await context.addInitScript(() =>
+          localStorage.setItem('recoil-persist', JSON.stringify({ defaultExecutor: 'nodejs', recordExecutions: true })),
+        );
+        page = await context.newPage();
+        remaining();
+        startup.stage = 'authentication';
+        startup.authentication = await gate.authenticateBrowser(context, { baseUrl, remaining });
+        remaining();
+        startup.stage = 'dashboard';
+        const url = new URL(baseUrl);
+        if (build) url.searchParams.set('webBuild', build);
+        await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: remaining() });
+        remaining();
+        assert.equal(new URL(page.url()).origin, new URL(baseUrl).origin, 'Browser left its approved origin');
+        assert.equal(await page.locator('#gate-key').isVisible(), false, 'Browser remained on the login page');
+        await ensureHaBrowserActionsVisible(page, { remaining });
+        startup.stage = 'build';
+        const originalBuild = await page
+          .locator('meta[name="rivet-web-build"]')
+          .getAttribute('content', { timeout: remaining() });
+        remaining();
+        assert.match(originalBuild ?? '', /^[a-f0-9]{64}$/);
+        if (build) assert.equal(originalBuild, build, 'the oldest UI must not silently resolve to the current build');
+        startup.stage = 'ready';
+        return { browser, context, page, chromiumVersion, originalBuild };
+      },
+      {
+        timeoutMs,
+        intervalMs: 1,
+        signal,
+        timeoutMessage: 'Browser startup deadline expired',
+      },
     );
-    const page = await context.newPage();
-    return { browser, context, page, settleDeadline, chromiumVersion };
+    await detachStartup();
+    signal?.throwIfAborted();
+    return { ...session, close, settleDeadline: bindHaBrowserDeadline({ close }, signal) };
   } catch (error) {
-    await settleHaProbeResources([() => browser.close(), settleDeadline], [], error);
+    if (error && typeof error === 'object' && Object.isExtensible(error))
+      error.haBrowserStartup = {
+        ...startup,
+        authentication: error.haBrowserAuthentication ?? startup.authentication,
+        elapsedMs: Math.round(performance.now() - started),
+        controls: page ? await observeHaBrowserControls(page) : { unavailable: true },
+      };
+    await settleHaProbeResources(
+      [close, detachStartup],
+      [
+        () =>
+          gate.artifact(
+            `ha-browser-${label}-startup.json`,
+            JSON.stringify(error?.haBrowserStartup ?? { unavailable: true }),
+          ),
+      ],
+      error,
+    );
     throw error;
   }
 }
@@ -68,15 +142,23 @@ export function haBrowserReleaseIdentity(transition) {
 
 /** Older dashboards show all actions; fresh dashboards start compact. Use the
  * actual expansion control without changing storage or reloading a retained tab. */
-export async function ensureHaBrowserActionsVisible(page) {
-  const deadline = Date.now() + 90_000;
-  const remaining = () => Math.max(1, deadline - Date.now());
+export async function ensureHaBrowserActionsVisible(page, { remaining } = {}) {
+  if (!remaining)
+    return pollManagedStagingReadiness(
+      (budget) => ensureHaBrowserActionsVisible(page, { remaining: budget }).then(() => true),
+      { timeoutMs: 90_000, intervalMs: 1, timeoutMessage: 'Browser action readiness deadline expired' },
+    );
   await page.getByRole('button', { name: 'Run recordings', exact: true }).waitFor({ timeout: remaining() });
+  remaining();
   const statistics = page.getByRole('button', { name: 'Run statistics', exact: true });
-  if (!(await statistics.isVisible())) {
+  const visible = await statistics.isVisible();
+  remaining();
+  if (!visible) {
     await page.getByRole('button', { name: 'Show all actions', exact: true }).click({ timeout: remaining() });
+    remaining(); // The expansion action is never retried.
   }
   await statistics.waitFor({ timeout: remaining() });
+  remaining();
 }
 
 /** Retained fixtures live in their owned root folder. Closed tree folders do
@@ -312,14 +394,21 @@ export async function startHaBrowserProbe(
   rootDir,
   { build, label = 'predecessor', template, transition } = {},
 ) {
-  assert.equal(typeof gate.pods, 'function', 'HA browser probe requires a scoped pod inventory reader');
+  assertHaBrowserGate(gate, baseUrl);
   const workSignal = managedGateSignal();
   workSignal?.throwIfAborted();
   const identity = haBrowserReleaseIdentity(transition);
   const predecessorManifestDigest = identity?.predecessorManifestDigest;
   const { chromium, expect, ExecutorReliableInbox, ExecutionRecorder, playwrightVersion } =
     loadHaBrowserRuntime(rootDir);
-  const { browser, context, page, settleDeadline, chromiumVersion } = await openHaBrowserSession(chromium, workSignal);
+  const {
+    context,
+    page,
+    close: closeBrowser,
+    settleDeadline,
+    chromiumVersion,
+    originalBuild,
+  } = await openHaBrowserSession(chromium, { gate, baseUrl, build, label, signal: workSignal });
   const runtime = {
     node: process.version,
     playwright: playwrightVersion,
@@ -416,30 +505,34 @@ export async function startHaBrowserProbe(
     failedAssets = [];
   let cleanupPausedRun = async () => {};
   let resumeAttempted = false;
-  const close = async () => {
-    const failures = [];
-    try {
-      if (!workSignal?.aborted) await cleanupPausedRun();
-      assert.equal(bindingFailure, false, 'A possibly unbound Run cannot establish settlement');
-      await expect.poll(() => transport.settled(), { timeout: 60000 }).toBe(true);
-    } catch (error) {
-      failures.push(error);
-      await gate.artifact(`ha-browser-${label}-cleanup.json`, JSON.stringify({ error: String(error) })).catch(() => {});
-    } finally {
-      transport.clear();
+  let closing;
+  const close = () =>
+    (closing ??= (async () => {
+      const failures = [];
       try {
-        await browser.close();
+        if (!workSignal?.aborted) await cleanupPausedRun();
+        assert.equal(bindingFailure, false, 'A possibly unbound Run cannot establish settlement');
+        await expect.poll(() => transport.settled(), { timeout: 60000 }).toBe(true);
       } catch (error) {
         failures.push(error);
+        await gate
+          .artifact(`ha-browser-${label}-cleanup.json`, JSON.stringify({ error: String(error) }))
+          .catch(() => {});
+      } finally {
+        transport.clear();
+        try {
+          await closeBrowser();
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
+          await settleDeadline();
+        } catch (error) {
+          failures.push(error);
+        }
       }
-      try {
-        await settleDeadline();
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length) throw new AggregateError(failures, 'Browser caller settlement is unconfirmed');
-  };
+      if (failures.length) throw new AggregateError(failures, 'Browser caller settlement is unconfirmed');
+    })());
   const apiObservations = { saveResponses: 0, saveFailures: 0, ownerDiscoveryResponses: 0, ownerDiscoveryFailures: 0 };
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('response', (response) => {
@@ -458,7 +551,6 @@ export async function startHaBrowserProbe(
       failedAssets.push(`${response.status()} ${new URL(response.url()).pathname}`);
   });
   try {
-    if (gate.authenticateBrowser) await gate.authenticateBrowser(context);
     const project = parse(template);
     const marker = `browser-${label}-${randomUUID()}`;
     project.data.metadata.id = randomUUID();
@@ -507,14 +599,6 @@ export async function startHaBrowserProbe(
         errors.push(`Recording acknowledgement: ${error.message}`);
       }
     });
-    await page.goto(build ? `${baseUrl}/?webBuild=${build}` : baseUrl, {
-      waitUntil: 'domcontentloaded',
-      timeout: 90_000,
-    });
-    await ensureHaBrowserActionsVisible(page);
-    const originalBuild = await page.locator('meta[name="rivet-web-build"]').getAttribute('content');
-    assert.match(originalBuild ?? '', /^[a-f0-9]{64}$/);
-    if (build) assert.equal(originalBuild, build, 'the oldest UI must not silently resolve to the current build');
     let token = randomUUID();
     await page.evaluate((token) => {
       window.__haBrowserContinuity = token;
@@ -879,7 +963,7 @@ export async function startHaBrowserProbe(
     try {
       await close();
     } catch (cleanup) {
-      throw new AggregateError([error, cleanup], 'Browser setup and settlement failed');
+      throw new AggregateError([error, cleanup], 'Browser setup and settlement failed', { cause: error });
     }
     throw error;
   }

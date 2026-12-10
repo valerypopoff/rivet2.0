@@ -20,6 +20,13 @@ import { prepareOverlapBundle } from './qualification/overlap-bundle-fixture.mjs
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { ReusableProviderGate } from './qualification/provider-gate.mjs';
 
+const browserGate = (pods = []) => ({
+  config: { baseUrl: 'http://fixture' },
+  secrets: { rivetKey: 'synthetic' },
+  authenticateBrowser: ReusableProviderGate.prototype.authenticateBrowser,
+  pods: async () => pods,
+});
+
 const profile = () => ({
   protocol: 1,
   maxConnections: 200,
@@ -37,34 +44,28 @@ test('staging browser pair joins one resume and validates after replacement with
     closed = [],
     resumed = [];
   let replaced = false;
-  const pair = await startProviderBrowsers(
-    { config: { baseUrl: 'http://fixture' }, pods: async () => ['original'] },
-    { template: 'fixture' },
-    previous,
-    candidate,
-    {
-      publishBaseline: async (_gate, image) => {
-        assert.deepEqual(image, candidate.images.web);
-        return { build: 'a'.repeat(64) };
-      },
-      startBrowser: async (_g, _b, _r, options) => {
-        calls.push(options.label);
-        return {
-          resumeAfterFrontendReplacement: async () => {
-            resumed.push(options.label);
-          },
-          finish: async (before) => {
-            assert.equal(replaced, true);
-            assert.deepEqual(before, ['original']);
-            return { passed: true };
-          },
-          close: async () => {
-            closed.push(options.label);
-          },
-        };
-      },
+  const pair = await startProviderBrowsers(browserGate(['original']), { template: 'fixture' }, previous, candidate, {
+    publishBaseline: async (_gate, image) => {
+      assert.deepEqual(image, candidate.images.web);
+      return { build: 'a'.repeat(64) };
     },
-  );
+    startBrowser: async (_g, _b, _r, options) => {
+      calls.push(options.label);
+      return {
+        resumeAfterFrontendReplacement: async () => {
+          resumed.push(options.label);
+        },
+        finish: async (before) => {
+          assert.equal(replaced, true);
+          assert.deepEqual(before, ['original']);
+          return { passed: true };
+        },
+        close: async () => {
+          closed.push(options.label);
+        },
+      };
+    },
+  });
   await Promise.all([pair.resume(), pair.resume()]);
   assert.equal(resumed.length, 2, 'Each of two accepted runs receives one resume');
   replaced = true;
@@ -81,23 +82,17 @@ test('failure opening the oldest browser closes the original observer', async ()
   let opened = 0,
     closed = 0;
   await assert.rejects(
-    startProviderBrowsers(
-      { config: { baseUrl: 'http://fixture' }, pods: async () => [] },
-      { template: 'fixture' },
-      previous,
-      candidate,
-      {
-        publishBaseline: async () => ({ build: 'a'.repeat(64) }),
-        startBrowser: async () => {
-          if (opened++) throw Error('oldest client failed');
-          return {
-            close: async () => {
-              closed++;
-            },
-          };
-        },
+    startProviderBrowsers(browserGate(), { template: 'fixture' }, previous, candidate, {
+      publishBaseline: async () => ({ build: 'a'.repeat(64) }),
+      startBrowser: async () => {
+        if (opened++) throw Error('oldest client failed');
+        return {
+          close: async () => {
+            closed++;
+          },
+        };
       },
-    ),
+    }),
     /oldest client failed/,
   );
   assert.equal(opened, 2);
@@ -111,22 +106,16 @@ test('baseline preparation finishes before either browser accepts a workflow', a
   const prepared = new Promise((resolve) => {
     release = resolve;
   });
-  const work = startProviderBrowsers(
-    { config: { baseUrl: 'http://fixture' }, pods: async () => [] },
-    { template: 'fixture' },
-    previous,
-    candidate,
-    {
-      publishBaseline: async () => {
-        await prepared;
-        return { build: 'a'.repeat(64) };
-      },
-      startBrowser: async () => {
-        opened++;
-        return { close: async () => {} };
-      },
+  const work = startProviderBrowsers(browserGate(), { template: 'fixture' }, previous, candidate, {
+    publishBaseline: async () => {
+      await prepared;
+      return { build: 'a'.repeat(64) };
     },
-  );
+    startBrowser: async () => {
+      opened++;
+      return { close: async () => {} };
+    },
+  });
   try {
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(opened, 0, 'Image/asset preparation must not consume accepted-work lifetime');
@@ -319,6 +308,7 @@ test('bundle observer fixture uses final saved IDs and guarded non-retrying writ
     ids = ['a'.repeat(8) + '-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'b'.repeat(8) + '-bbbb-4bbb-8bbb-bbbbbbbbbbbb'];
   const folderId = 'c'.repeat(8) + '-cccc-4ccc-8ccc-cccccccccccc';
   const gate = {
+    ...browserGate(),
     config: { baseUrl: 'https://isolated.test' },
     requestWorkflow: async (_base, route, options) => {
       const body = options?.body ? JSON.parse(options.body) : null;
@@ -460,6 +450,31 @@ test('bundle observer fixture uses final saved IDs and guarded non-retrying writ
       probes.editors.push({ uid: p.uid, error: null, receipt: { phase: 'passed' }, completed: Promise.resolve() }),
   };
   calls.length = 0;
+  const trafficStartup = Error('traffic failed before ownership returned');
+  const browserCleanup = Error('browser cleanup failed');
+  let startupCloses = 0;
+  await assert.rejects(
+    startProviderOverlapProbe(
+      gate,
+      probes,
+      { source: { sha: 'a'.repeat(40) }, images: { web: { repository: 'web', digest: 'sha256:' + 'a'.repeat(64) } } },
+      { source: { sha: 'b'.repeat(40) }, images: { web: { repository: 'web', digest: 'sha256:' + 'b'.repeat(64) } } },
+      {
+        publishBaseline: async () => ({ build: 'a'.repeat(64) }),
+        startBrowser: async () => ({
+          close() {
+            if (++startupCloses === 1) throw browserCleanup;
+          },
+        }),
+        startTraffic() {
+          throw trafficStartup;
+        },
+      },
+    ),
+    (error) => error instanceof AggregateError && error.cause === trafficStartup,
+  );
+  assert.equal(startupCloses, 2, 'Both started browsers must close when traffic startup fails');
+  calls.length = 0;
   const observer = await startProviderOverlapProbe(
     gate,
     probes,
@@ -549,4 +564,67 @@ test('provider managed-fixture command rejects mutable images before any Docker 
   );
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /explicit immutable cached API image/);
+});
+
+test('browser pair preserves startup failure when the first browser also fails cleanup', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  const first = Error('second browser could not start'),
+    cleanup = Error('first browser close failed');
+  let starts = 0;
+  await assert.rejects(
+    startProviderBrowsers(browserGate(), { template: 'fixture' }, previous, candidate, {
+      publishBaseline: async () => ({ build: 'a'.repeat(64) }),
+      startBrowser: async () => {
+        if (starts++) throw first;
+        return {
+          close: async () => {
+            throw cleanup;
+          },
+        };
+      },
+    }),
+    (error) => error instanceof AggregateError && error.cause === first && error.errors.includes(cleanup),
+  );
+});
+
+test('browser pair joins every close and repeated close joins the same cleanup', async () => {
+  const { previous, candidate } = stagingReleasePair();
+  const failure = Error('first close failed');
+  let release,
+    starts = 0,
+    closes = 0,
+    settled = false;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const pair = await startProviderBrowsers(browserGate(), { template: 'fixture' }, previous, candidate, {
+    publishBaseline: async () => ({ build: 'a'.repeat(64) }),
+    startBrowser: async () => {
+      const index = starts++;
+      return {
+        close: async () => {
+          closes++;
+          if (index === 0) throw failure;
+          await held;
+        },
+      };
+    },
+  });
+  const a = pair.close().then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  const b = pair.close().catch(() => {});
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, 'failure must wait for its peer cleanup');
+    assert.equal(closes, 2, 'each browser has one cleanup owner');
+  } finally {
+    release();
+    await Promise.all([a, b]);
+  }
 });

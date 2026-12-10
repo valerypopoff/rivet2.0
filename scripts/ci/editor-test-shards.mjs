@@ -35,7 +35,8 @@ const weightedSpecs = [
   ['remote-bundle-observation.spec.ts', 295],
   ['ha-latest-replay.spec.ts', 25],
   ['managed-debugger-channels.spec.ts', 270],
-  ['ha-browser-contracts.spec.ts', 25],
+  // December 10 local complete file: 36.4s, including the real key-login startup.
+  ['ha-browser-contracts.spec.ts', 40],
   ['retained-browser-run.spec.ts', 50],
   ['recording-playback-history.spec.ts', 105],
   ['graph-deletion-references.spec.ts', 115],

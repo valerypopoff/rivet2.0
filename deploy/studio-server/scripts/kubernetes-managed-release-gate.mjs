@@ -2,6 +2,7 @@ import { requestManagedGateJson } from './lib/managed-gate-http.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { rootStructuralMutation } from './lib/structural-fixture-admission.mjs';
 import assert from 'node:assert/strict';
+import { assertHaBrowserGate } from './lib/ha-browser-actions.mjs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -648,6 +649,31 @@ export class ManagedReleaseGate {
         `[${runnerName}] ${target} did not become ready: ${startupState}\n${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  async authenticateBrowser(context, { baseUrl = this.config.baseUrl, remaining = () => 30_000 } = {}) {
+    assertHaBrowserGate(this, baseUrl);
+    const response = await context.request.post(new URL('/__rivet_auth', baseUrl).href, {
+      data: { key: this.secrets.rivetKey },
+      maxRedirects: 0,
+      timeout: remaining(),
+    });
+    remaining();
+    const status = response.status();
+    const authentication = { status, cookie: false };
+    if (status !== 204)
+      throw Object.assign(Error(`Browser authentication failed (HTTP ${status})`), {
+        haBrowserAuthentication: authentication,
+      });
+    authentication.cookie = (await context.cookies(new URL(baseUrl).origin)).some(
+      (cookie) => cookie.name === 'rivet_ui_token' && typeof cookie.value === 'string' && cookie.value.length > 0,
+    );
+    remaining();
+    if (!authentication.cookie)
+      throw Object.assign(Error('Browser authentication did not establish a session cookie'), {
+        haBrowserAuthentication: authentication,
+      });
+    return authentication;
   }
 
   requestWorkflow(baseUrl, route, options = {}) {

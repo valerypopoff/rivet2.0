@@ -57,7 +57,10 @@ export async function authenticateIfNeeded(page: Page) {
  * the hosted shell still initializes its configuration and shared evaluation
  * library before it can mount the editor.
  */
-export async function mockHostedEditorBootstrap(page: Page, options: { workflowEvents?: boolean } = {}): Promise<void> {
+export async function mockHostedEditorBootstrap(
+  page: Pick<Page, 'route'>,
+  options: { workflowEvents?: boolean } = {},
+): Promise<void> {
   // Isolated editor fixtures have no ambient server credentials. Avoid sending
   // optional provider lookups to a local API (or flooding CI's proxy logs).
   // A scenario can install its own more-specific route after this default.
