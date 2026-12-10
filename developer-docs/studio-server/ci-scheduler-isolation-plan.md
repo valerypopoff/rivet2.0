@@ -11,7 +11,7 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
-### December 10 browser qualification simplification
+### December 10 browser qualification simplification plan
 
 **Implementation complete. Final-source validation is recorded by the clean local profile.**
 Audited baseline: `c5b9bc9f6e20a0ae0d586f10d11b118869b2fbfa`.
