@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 // Kubernetes diagnostics stay private, including any unexpected progress fields.
 export const providerSteps = Object.freeze({
   starting: 'provider worker registration',
+  working: 'Phase in progress',
   prerequisites: 'shared staging prerequisites',
   'store-protection': 'verified eviction protection for PostgreSQL and MinIO',
   namespace: 'isolated fixture namespace',
@@ -41,16 +42,22 @@ export const providerSteps = Object.freeze({
   finalization: 'managed command shutdown and durable phase result',
 });
 
+// Descriptions constrain public output, not which operations can execute. Never
+// persist or print an unrecognized label, including values from older workers.
+function publicProgressStep(value) {
+  return typeof value === 'string' && Object.hasOwn(providerSteps, value) ? value : 'working';
+}
+
 export function providerProgressStep(state, phase, workerId, phaseDeadline, now = Date.now) {
   return async (step, action, timeoutMs = 1200000, failureDetails) => {
-    assert.ok(Object.hasOwn(providerSteps, step), 'Unknown provider progress step');
+    const reportedStep = publicProgressStep(step);
     const startedAt = now();
     await state.change((record) => {
       const worker = record.workers.find((w) => w.id === workerId && w.phase === phase);
       assert.ok(worker && !worker.closed, 'Exact active progress worker is required');
       if (step === 'failed') recordFirstFailure(worker, startedAt, failureDetails);
       worker.progress = {
-        step,
+        step: reportedStep,
         sequence: (worker.progress?.sequence ?? 0) + 1,
         startedAt,
         deadlineAt: Math.min(phaseDeadline, startedAt + timeoutMs),
@@ -76,7 +83,7 @@ const failureChecks = [
 export function publicProviderFailure(value) {
   const check = value?.check;
   if (!failureChecks.includes(check)) {
-    if (typeof value?.step === 'string' && Object.hasOwn(providerSteps, value.step)) return { step: value.step };
+    if (typeof value?.step === 'string') return { step: publicProgressStep(value.step) };
     return;
   }
   const result = { check };
@@ -135,8 +142,7 @@ export function observeProviderProgress({
   const report = async ({ record, worker } = {}) => {
     const current = now(),
       progress = worker?.progress;
-    const step =
-      typeof progress?.step === 'string' && Object.hasOwn(providerSteps, progress.step) ? progress.step : 'starting';
+    const step = progress ? publicProgressStep(progress.step) : 'starting';
     const failureDetected = Number.isFinite(worker?.failureDetectedAt);
     const firstFailure = providerFailureObservation(worker);
     const identity = JSON.stringify([

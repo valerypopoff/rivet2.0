@@ -720,6 +720,106 @@ test('early failure remains visible across progress updates without declaring wo
   assert.deepEqual(output.at(-1).firstFailure, output[0].firstFailure);
 });
 
+test('new progress labels execute once and expose only the fixed public description', async () => {
+  const worker = { id: 'worker', phase: 'prepare' };
+  const state = { change: async (update) => update({ workers: [worker] }) };
+  let now = 100,
+    executions = 0;
+  const step = providerProgressStep(state, 'prepare', worker.id, 1000, () => now);
+  const logs = [];
+  const report = observeProviderProgress({
+    phase: 'prepare',
+    deadlineAt: 1000,
+    now: () => now,
+    log: (status) => logs.push(status),
+    snapshot: async () => {},
+  });
+  for (const label of ['PRIVATE-new-step', '__proto__', { private: 'PRIVATE-label' }]) {
+    now += 10;
+    const result = {};
+    assert.equal(
+      await step(
+        label,
+        async () => {
+          executions++;
+          return result;
+        },
+        5000,
+      ),
+      result,
+    );
+    assert.equal(worker.progress.sequence, executions);
+    assert.equal(worker.progress.deadlineAt, 1000, 'The phase deadline still caps progress');
+    await report({ worker });
+    assert.equal(logs.at(-1).step, 'working');
+    assert.equal(logs.at(-1).waitingFor, 'Phase in progress');
+    assert.equal(logs.at(-1).lastProgressAt, new Date(now).toISOString());
+  }
+  assert.equal(executions, 3);
+  assert.equal(logs.length, 3, 'Generic labels still advance progress by sequence');
+  assert.ok(!JSON.stringify({ worker, logs }).includes('PRIVATE'));
+  // Old registry entries use the same public boundary as newly written progress.
+  worker.progress.step = 'PRIVATE-legacy-label';
+  worker.progress.sequence++;
+  await report({ worker });
+  assert.equal(logs.at(-1).step, 'working');
+  assert.ok(!JSON.stringify(logs).includes('PRIVATE'));
+});
+
+test('an operation failure keeps its identity and first failure with an undescribed step', async () => {
+  const worker = { id: 'worker', phase: 'upgrade' };
+  const state = { change: async (update) => update({ workers: [worker] }) };
+  const failure = Error('PRIVATE-operation-failure');
+  const step = providerProgressStep(state, 'upgrade', worker.id, 1000, () => 100);
+  let executions = 0;
+  await assert.rejects(
+    step('PRIVATE-new-step', async () => {
+      executions++;
+      throw failure;
+    }),
+    (error) => error === failure,
+  );
+  await markProviderFailure(state, 'upgrade', worker.id, { step: 'PRIVATE-new-step' }, () => 100);
+  await step('failed', async () => {}, Infinity, { check: 'serving-readiness' });
+  assert.equal(executions, 1);
+  assert.equal(worker.closed, undefined, 'Detecting a failure does not close its worker');
+  const logs = [];
+  await observeProviderProgress({
+    phase: 'upgrade',
+    deadlineAt: 1000,
+    now: () => 200,
+    log: (status) => logs.push(status),
+    snapshot: async () => {},
+  })({ worker });
+  assert.deepEqual(logs[0].firstFailure, { step: 'working', at: new Date(100).toISOString() });
+  assert.equal(logs[0].state, 'failure-detected-settling');
+  assert.ok(!JSON.stringify({ worker, logs }).includes('PRIVATE'));
+});
+
+for (const fault of ['wrong-worker', 'wrong-phase', 'closed-worker', 'durable-write'])
+  test('an undescribed step cannot bypass ' + fault, async () => {
+    const worker = { id: 'worker', phase: 'prepare' };
+    if (fault === 'wrong-worker') worker.id = 'another-worker';
+    if (fault === 'wrong-phase') worker.phase = 'upgrade';
+    if (fault === 'closed-worker') worker.closed = true;
+    const failure = Error('journal unavailable');
+    const state = {
+      change: async (update) => {
+        update({ workers: [worker] });
+        if (fault === 'durable-write') throw failure;
+      },
+    };
+    let executions = 0;
+    const step = providerProgressStep(state, 'prepare', 'worker', 1000, () => 100);
+    await assert.rejects(
+      step('new-operation', async () => {
+        executions++;
+      }),
+      fault === 'durable-write' ? (error) => error === failure : /Exact active progress worker/,
+    );
+    assert.equal(executions, 0);
+  });
+
 test('a failed phase reports the last known step only when it has no specific failed check', async () => {
   for (const details of [undefined, { check: 'serving-readiness' }]) {
     const worker = { id: 'worker', phase: 'upgrade', progress: { step: 'rollout-ready' } };
@@ -1028,7 +1128,7 @@ test('unchanged heartbeats do not reset progress; warnings are bounded and diagn
   assert.equal(logs.at(-1).lastProgressAt, new Date(now).toISOString());
   worker.progress = { step: { private: 'PRIVATE' }, sequence: 3, deadlineAt: -Number.MAX_SAFE_INTEGER };
   await report({ worker });
-  assert.equal(logs.at(-1).step, 'starting');
+  assert.equal(logs.at(-1).step, 'working');
   assert.equal(logs.at(-1).deadlineAt, new Date(601000).toISOString());
   assert.ok(!JSON.stringify(logs).includes('PRIVATE'));
 });

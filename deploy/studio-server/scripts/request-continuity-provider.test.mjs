@@ -1,3 +1,4 @@
+import { qualificationSettingsFixture } from './test-fixtures/provider-settings.mjs';
 import {
   prepareProviderQualificationSettings,
   verifyProviderQualificationSettings,
@@ -1211,56 +1212,6 @@ test('closing admission while a cohort is pending drains it without starting the
   assert.deepEqual(probes.requests, []);
 });
 
-function qualificationSettingsFixture(t, { correct = false, byteLimit = '0', failPatch } = {}) {
-  const values = {
-    '/api/app-settings/run-recordings': {
-      retentionDays: correct ? 0 : 14,
-      maxRunsPerEndpoint: correct ? 0 : 100,
-      maxPendingWrites: 100,
-    },
-    '/api/app-settings/runtime-limits': { proxyReadTimeoutSeconds: correct ? 3600 : 180, commandTimeoutSeconds: 30 },
-  };
-  const patches = [],
-    reads = [];
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    options.signal.throwIfAborted();
-    const route = new URL(url).pathname;
-    assert.ok(Object.hasOwn(values, route));
-    assert.equal(options.method, undefined, 'Settings observation is GET-only');
-    reads.push(route);
-    return new Response(JSON.stringify(values[route]), { headers: { etag: '"settings-revision"' } });
-  });
-  const pods = ['backend', 'execution', 'proxy'].map((role) => ({
-    metadata: { name: role, uid: role + '-uid', labels: { 'app.kubernetes.io/component': role } },
-    status: {
-      containerStatuses: [
-        { name: role === 'execution' ? 'api' : role, containerID: role + '-process', state: { running: {} } },
-      ],
-    },
-  }));
-  const gate = {
-    operation: { requestContinuityProfile: {}, installed: { qualificationValues: {}, baseline: { proxy: 1 } } },
-    config: { baseUrl: 'https://settings.invalid' },
-    probeHeaders: {},
-    assertProofContext: async () => {},
-    pods: async () => structuredClone(pods),
-    kube: async (args) => ({
-      stdout: args.at(-1).includes('RIVET_RECORDINGS_MAX_TOTAL_BYTES')
-        ? JSON.stringify(byteLimit)
-        : 'proxy_read_timeout 3600s;',
-    }),
-    requestWorkflow: async (_base, route, options) => {
-      assert.equal(options.method, 'PATCH');
-      assert.equal(options.headers['If-Match'], '"settings-revision"');
-      patches.push({ route, body: JSON.parse(options.body) });
-      if (failPatch) throw Error(failPatch);
-      Object.assign(values[route], JSON.parse(options.body));
-      return {};
-    },
-  };
-  return { gate, values, patches, reads };
-}
-
 for (const correct of [false, true]) {
   test('qualification settings prepare once and new phases verify without writes: ' + correct, async (t) => {
     const f = qualificationSettingsFixture(t, { correct });
@@ -1418,5 +1369,18 @@ test('process observations allow inventory reordering and reject an unconfirmed 
     return current;
   };
   await assert.rejects(verifyProviderQualificationSettings(f.gate), /owner process is unconfirmed/);
+  assert.deepEqual(f.patches, []);
+});
+
+test('settings fixture rejects foreign origins and unrelated native commands', async (t) => {
+  const f = qualificationSettingsFixture(t, { correct: true });
+  await assert.rejects(
+    fetch('https://foreign.invalid/api/app-settings/run-recordings', { signal: AbortSignal.timeout(1000) }),
+    /Unexpected settings origin/,
+  );
+  await assert.rejects(f.gate.kube(['delete', 'backend']));
+  await assert.rejects(f.gate.kube(['exec', 'proxy', '-c', 'proxy', '--', 'cat', '/unrelated-file']));
+  await assert.rejects(f.gate.kube(['exec', 'foreign-owner']));
+  assert.deepEqual(f.reads, []);
   assert.deepEqual(f.patches, []);
 });

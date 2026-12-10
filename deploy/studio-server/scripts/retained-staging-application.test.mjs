@@ -1,3 +1,4 @@
+import { qualificationSettingsFixture } from './test-fixtures/provider-settings.mjs';
 import { retained } from './test-fixtures/retained-staging.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -772,8 +773,11 @@ for (const [bootstrap, profiled] of [
     const neg = { uid: 'proxy-service', region: 'europe-central2', name: 'proxy-neg' };
     const reached = Error('Fixture preparation reached'),
       calls = [];
+    const settings = qualificationSettingsFixture(t, { correct: true });
+    const operation = { ...state.operation, previous: { images: {} }, candidate: { images: {} } };
     const gate = {
-      config: {},
+      ...settings.gate,
+      operation,
       values: () => ({}),
       createPublicRoute: async () => neg,
       readyPublic: async (binding) => {
@@ -787,6 +791,8 @@ for (const [bootstrap, profiled] of [
       },
       prepareRetainedFixture: async () => {
         assert.ok(calls.includes('readyPublic'));
+        assert.ok(settings.reads.includes('/api/app-settings/run-recordings'));
+        assert.deepEqual(settings.patches, [], 'Already prepared settings require no writes');
         throw reached;
       },
     };
@@ -809,7 +815,7 @@ for (const [bootstrap, profiled] of [
         state,
         actor,
         gate,
-        operation: { ...state.operation, previous: { images: {} }, candidate: { images: {} } },
+        operation,
         wait: async () => {}, // Owner readiness is tested separately; exercise phase dispatch here.
         step: providerProgressStep(state, 'prepare', 'prepare-worker', Date.now() + 60_000),
       }),
@@ -822,6 +828,50 @@ for (const [bootstrap, profiled] of [
     assert.equal((await state.read()).record.workers[0].progress.step, 'owned-fixture-folder');
   });
 }
+
+for (const phase of ['upgrade', 'autoscaling'])
+  test('retained ' + phase + ' verifies settings through real progress without repair', async (t) => {
+    const { state } = await retained(t);
+    await state.arm(actor);
+    await state.namespace({ create: true });
+    const workerId = phase + '-worker';
+    await state.change((record) => {
+      record.workers.push({ id: workerId, phase, closed: false });
+    });
+    const settings = qualificationSettingsFixture(t, { correct: true });
+    const operation = { ...state.operation, previous: { images: {} }, candidate: { images: {} } };
+    const gate = {
+      ...settings.gate,
+      operation,
+      verifyStoreProtection: async () => {},
+      loadWorkflowKey: async () => {},
+    };
+    const report = providerProgressStep(state, phase, workerId, Date.now() + 60000);
+    const reached = Error('Read-only settings verification completed');
+    await assert.rejects(
+      executeProviderPhase({
+        phase,
+        state,
+        actor,
+        gate,
+        operation,
+        step: (name, action, ...options) =>
+          report(
+            name,
+            async () => {
+              const result = await action();
+              if (name === 'preservation-settings-verification') throw reached;
+              return result;
+            },
+            ...options,
+          ),
+      }),
+      (error) => error === reached,
+    );
+    assert.ok(settings.reads.includes('/api/app-settings/run-recordings'));
+    assert.deepEqual(settings.patches, [], 'Later phases cannot configure settings');
+    assert.equal((await state.read()).record.workers[0].progress.step, 'working');
+  });
 
 test('replaced retained namespace blocks further fixture admission', async (t) => {
   const f = await retained(t);

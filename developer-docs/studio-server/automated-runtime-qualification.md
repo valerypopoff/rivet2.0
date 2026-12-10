@@ -930,7 +930,14 @@ identities stop immediately. The modifying phase is never retried. Receipt files
 are bounded to 31 MiB, leaving framing/status headroom below exec's 32 MiB limit.
 
 The provider records its current step before performing it in the exact worker's
-registry entry. The coordinator prints an allowlisted status on step changes and
+registry entry. Descriptions are optional display metadata. An undescribed step
+is stored and displayed as the fixed working status, "Phase in progress"; raw
+labels are never copied into public output. The same normalization applies to
+older registry entries and first-failure context. Missing progress remains the
+starting status. Generic steps still advance the durable sequence and expected
+deadline. Worker identity, open-worker checks and successful durable writes remain
+required before an action runs; operation errors propagate without replay.
+The coordinator prints an allowlisted status on step changes and
 every 30 seconds: phase, expected condition, last observed progress and expected
 step deadline, capped by the original phase deadline. Polling and heartbeats do
 not count as step progress. Protected rollout/autoscaling steps retain their
@@ -1601,9 +1608,16 @@ close its empty operation without changing another application's owner.
 
 Retained bootstrap/reuse (with and without separate execution profiles),
 fixture-folder preparation, cleanup and verification
-use the same source-owned progress descriptions as the provider worker. Regression
-tests dispatch these branches through `providerProgressStep`, so an unregistered
-progress name fails locally rather than blocking a paid test or its cleanup.
+use the same optional source-owned descriptions as the provider worker. Regression
+tests dispatch these branches through `providerProgressStep` and the real
+qualification-settings implementation over a shared local settings transport.
+Undescribed operations proceed with the generic public status; owner or durable
+write failures still block the action. Additional reporter regressions cover
+execution exactly once, private-label filtering and original-error preservation.
+Connected upgrade/autoscaling cases also run read-only settings verification
+through the real reporter. The shared settings transport rejects foreign origins
+and unrelated native commands so an incomplete mock cannot silently supply
+success. These focused regressions do not replace final-source clean validation.
 Quarantine verification closes cleanup only; it never qualifies a failed release.
 The failed operation also retains its shared evidence lock for explicit recovery.
 Closed workers and `cleanupVerified` alone do not make staging reusable.

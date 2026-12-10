@@ -11,6 +11,49 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### Current checkpoint: provider progress simplification passed focused review
+
+Final-source commit 4f8ccaf17 failed its clean profile after 142504 ms in the
+source suite. Four existing retained bootstrap/reuse regressions reached the new
+preservation-settings step through the real progress reporter and rejected its
+missing description. preservation-settings-verification also lacked a catalog
+entry. Focused phase tests bypassed that reporter, so their passing results did
+not establish this connection. The failure is preserved in
+artifacts/recovery-final-4f8ccaf17-failure.json and the retained validation
+checkout's profile/job.log. The owned container was independently absent after
+cleanup. No push, CI, recovery or deployment followed the failure.
+
+The bounded simplification removes mandatory description registration from action
+execution. One local normalization function maps undescribed labels to the fixed
+working status at storage, display and first-failure boundaries. Existing friendly
+descriptions remain optional. This adds no registry, workflow engine, generated
+catalog, retry, approval or timeout. Exact worker ownership, durable writes,
+sequence, original deadlines and operation-error propagation remain strict.
+
+Six new reporter regressions cover undescribed/private/legacy labels, sequence
+progress, exactly-once execution, original failure preservation, wrong worker,
+wrong phase, closed worker and failed durable writes. The four connected retained
+fixtures now run actual settings preparation over the shared local settings
+transport instead of an incomplete gate. The same transport fixture is reused by
+the continuity suite. Review found no additional production defect in label
+normalization. It tightened the shared settings fixture to reject foreign origins,
+unknown routes/processes and unrelated native commands; previously those mocks
+could accept an incorrect call. Connected upgrade and autoscaling regressions now
+exercise read-only settings verification through the real progress reporter too.
+
+The final focused coordinator/retained-application/continuity run passed 173 tests
+with zero failures or skips, including the original four failing branches. Test
+style and repository structure passed. Logs:
+artifacts/progress-simplification-review-focused.log,
+artifacts/progress-simplification-review-test-style.log and
+artifacts/progress-simplification-review-structure.log. The production change
+remains one label normalizer and a fixed generic description; this review added
+no second execution mechanism. These changes remain uncommitted. The next gates
+are final-source commit and the required clean pre-push profile before any push
+or CI. Focused success does not supersede the earlier failed full profile. No
+recovery or deployment was started. Original missing staging recordings remain
+unresolved and prevent preservation recovery.
+
 ### December 10 recovery snapshot phase mismatch: diagnosis and bounded repair
 
 **Current release checkpoint: tooling publication passed; recovery admission is
