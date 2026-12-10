@@ -344,6 +344,25 @@ next owner's actual fixture preparation. Both witnesses bind distinct failed/nex
 operation IDs. The log reader and final local gate share the same validator, so
 an older four-owner result cannot stand in for this coverage.
 
+The metadata-reader follow-up replaces the managed fixture's custom snapshot
+assembly with the actual `readStagingDataProvenance` path. The test transport
+supplies controlled Kubernetes identities and runs the exact backend/web commands
+against the owned Linux fixture. It uses standard local Node module bundles for
+pg/S3, with no alternative collector or loader hook. The live decoder requires a
+valid prefix, table/object collections and an explicit nonnegative pending count;
+missing ledger data cannot become zero. Pending observations remain readable,
+while recovery admission requires zero. Historical snapshot bytes/hashes are
+unchanged. The synthetic recovery fixture also returns the complete live shape;
+its fault callbacks cannot silently default a missing field. Backend and web
+live JSON parsing share the bounded, sanitized decoder, including publisher
+acknowledgement. Regressions check the precise refusal and whether a command or
+write was reached, rather than accepting any thrown error. The new regressions
+and fixture changes passed the 109 focused tests and the real-store five-owner
+journey, preserving 752 recordings. The final clean-commit profile is still
+required; the earlier passing profile does not cover this follow-up. Include
+both `staging-data-provenance.test.mjs` and `ci-retained-recovery.test.mjs` in the
+next focused validation before the existing real-store and full-profile gates.
+
 Storage readiness uses bounded PostgreSQL/MinIO observations under the existing
 45-second storage-start and 30-second suite-start limits. It closes the actual
 PostgreSQL client on cancellation, refuses success after the deadline, and does

@@ -148,14 +148,18 @@ export function ciRetainedRecoveryFixture({ beforeExec, beforeJson, readMetadata
       }
       if (options.container === 'web') return '[]';
       if (!command.at(-1).includes('stagingDataMetadata')) return 'rivet_published_execution_active_runs 0\n';
-      return JSON.stringify(
-        readMetadata
-          ? readMetadata()
-          : {
-              tables: { workflows: [{ workflow_id: 'project', hash: 'a'.repeat(64), objects: [] }] },
-              objects: [],
-            },
-      );
+      const metadata = {
+        storagePrefix: 'workflows/',
+        tables: {
+          workflows: [{ workflow_id: 'project', hash: 'a'.repeat(64), objects: [] }],
+          workflow_run_evidence: [],
+        },
+        objects: [],
+        pendingPersistence: 0,
+      };
+      // The callback returns the full wire payload. Never fill in fields after
+      // it runs: missing-field regressions must reach the production decoder.
+      return JSON.stringify(readMetadata ? readMetadata(metadata) : metadata);
     },
   };
   const gate = {

@@ -73,6 +73,30 @@ test('the complete recovery helper drains every owner, loses one acknowledged DE
   assert.equal(f.gate.retainedRecoveryStep, undefined);
 });
 
+for (const field of ['storagePrefix', 'pendingPersistence'])
+  test('recovery rejects missing live ' + field + ' before freezing evidence or deleting', async () => {
+    const f = ciRetainedRecoveryFixture({
+      readMetadata: (metadata) => {
+        delete metadata[field];
+        return metadata;
+      },
+    });
+    await assert.rejects(
+      qualifyCiRetainedRecovery(f.gate, f.createRegistry, f.wait),
+      field === 'storagePrefix'
+        ? /Invalid backend metadata storage prefix/
+        : /Invalid backend pending persistence count/,
+    );
+    assert.equal(f.gate.retainedRecoveryStep, 'read-baseline');
+    assert.equal(f.gate.retainedRecoveryObservation.deleteRequests, 0);
+    assert.ok(f.gate.retainedRecoveryObservation.lock.present);
+    assert.equal(f.calls.filter((call) => call.method === 'DELETE').length, 0);
+    const registries = [...f.objects.values()].filter((object) => object.data?.record);
+    assert.ok(registries.length > 0);
+    for (const object of registries)
+      assert.equal(JSON.parse(object.data.record).writerPreparation?.snapshotHash, undefined);
+  });
+
 test('recovery freezes its inventory after the real drain instead of before an owned final write', async () => {
   let hash = 'a'.repeat(64);
   let reads = 0;
@@ -84,10 +108,11 @@ test('recovery freezes its inventory after the real drain instead of before an o
         hash = 'b'.repeat(64);
       }
     },
-    readMetadata: () => {
+    readMetadata: (metadata) => {
       reads++;
       assert.ok(retireCommands > 0, 'A live inventory must not be called frozen');
-      return { tables: { workflows: [{ workflow_id: 'project', hash, objects: [] }] }, objects: [] };
+      metadata.tables.workflows[0].hash = hash;
+      return metadata;
     },
   });
   const result = await qualifyCiRetainedRecovery(f.gate, f.createRegistry, f.wait);
@@ -111,7 +136,7 @@ test('an owner replacement during the frozen snapshot stops recovery before appr
   let f;
   let first = true;
   f = ciRetainedRecoveryFixture({
-    readMetadata: () => {
+    readMetadata: (metadata) => {
       if (first) {
         first = false;
         const [name, owner] = f.retirements.entries().next().value;
@@ -120,7 +145,7 @@ test('an owner replacement during the frozen snapshot stops recovery before appr
           begin: () => assert.fail('A replacement owner must not be retired automatically'),
         });
       }
-      return { tables: { workflows: [{ workflow_id: 'project', hash: 'a'.repeat(64), objects: [] }] }, objects: [] };
+      return metadata;
     },
   });
   await assert.rejects(qualifyCiRetainedRecovery(f.gate, f.createRegistry, f.wait), /incarnation changed/);

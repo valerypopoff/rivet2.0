@@ -35,15 +35,10 @@ import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-c
 
 // Real persistence and normal publication/deletion; the separate reader process
 // uses exactly the isolation names required by the qualification inspector.
-const {
-  stagingDataMetadata,
-  stagingWebAssetMetadata,
-  assertStagingDataProvenance,
-  captureStagingDataProvenance,
-  provenanceBytesHash,
-} = await import(
-  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-data-provenance.mjs')).href
-);
+const { readStagingDataProvenance, assertStagingDataProvenance, captureStagingDataProvenance, provenanceBytesHash } =
+  await import(
+    pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-data-provenance.mjs')).href
+  );
 const { checkedRetainedDataHistory } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-data-history.mjs')).href
 );
@@ -58,6 +53,9 @@ const { retained } = await import(
 );
 const { CI_RETAINED_MAX_TRAFFIC_SAMPLES } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/ci-retained-validation.mjs')).href
+);
+const { stagingProvenanceFixture } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/staging-provenance.mjs')).href
 );
 const { actor } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs')).href
@@ -192,30 +190,25 @@ try {
   }
   // Both the production publisher and serialized inspector run in the pinned
   // Linux runtime. Windows and Linux gzip encoders need not produce the same
-  // bytes. The read mode reconstructs only the local descriptor: no publishing
-  // can mask an object incorrectly removed by cleanup.
+  // bytes. Metadata observations use the production reader; the publisher is
+  // invoked only by the explicit setup steps below.
   await build({
     stdin: {
       contents: `import { BuildAssets, describeBuild } from './assets.mjs';
       import { createAssetStore } from './s3.mjs';
       import { gunzipSync } from 'node:zlib';
-      import { createRequire } from 'node:module';
-      globalThis.require = createRequire(import.meta.url);
-      if (process.argv[2] === 'inspect') await (${stagingWebAssetMetadata.toString()})();
-      else {
-        const store = createAssetStore();
-        try {
-          const assets = new BuildAssets('/app/dist', store);
-          if (process.argv[2] === 'publish') {
-            await assets.initialize();
-            console.log(JSON.stringify({ id: assets.current.id, files: assets.current.files }));
-          } else {
-            assets.current = await describeBuild('/app/dist');
-            const file = await assets.file(process.argv[3], 'app.js');
-            console.log(JSON.stringify({ text: gunzipSync(await file.stored.bytes()).toString() }));
-          }
-        } finally { store.dispose(); }
-      }`,
+      const store = createAssetStore();
+      try {
+        const assets = new BuildAssets('/app/dist', store);
+        if (process.argv[2] === 'publish') {
+          await assets.initialize();
+          console.log(JSON.stringify({ id: assets.current.id, files: assets.current.files }));
+        } else {
+          assets.current = await describeBuild('/app/dist');
+          const file = await assets.file(process.argv[3], 'app.js');
+          console.log(JSON.stringify({ text: gunzipSync(await file.stored.bytes()).toString() }));
+        }
+      } finally { store.dispose(); }`,
       resolveDir: path.join(runtimeTestRepo, 'packages/studio-server-web/production'),
       sourcefile: 'web-fixture.mjs',
       loader: 'js',
@@ -240,7 +233,7 @@ try {
         `rivet.provenance.operation=${token}`,
         ...managedHistoryDockerLabels(),
         '--network',
-        mode === 'inspect' ? 'none' : network,
+        network,
         '--mount',
         `type=bind,source=${directory},target=/fixture,readonly`,
         '--mount',
@@ -268,47 +261,55 @@ try {
       ),
     );
   const oldWeb = await runWeb('publish', oldRoot);
-  const oldAssets = await runWeb('inspect', oldRoot);
-  let webAssets = oldAssets;
-  const readerFile = path.join(directory, 'reader.cjs');
-  await build({
-    stdin: {
-      contents: `import { Client } from 'pg';
-      import { S3Client, ListObjectsV2Command, ListBucketsCommand } from '@aws-sdk/client-s3';
-      import { createRequire } from 'node:module';
-      const native = createRequire(import.meta.url);
-      globalThis.require = name => name === 'pg' ? { Client } : name === '@aws-sdk/client-s3'
-        ? { S3Client, ListObjectsV2Command, ListBucketsCommand } : native(name);
-      (${stagingDataMetadata.toString()})(JSON.parse(process.argv[2] || '{}'))
-        .catch(error => { console.error(error); process.exitCode = 1; });`,
-      resolveDir: path.join(runtimeTestRepo, 'packages/studio-server-api'),
-      sourcefile: 'reader.mjs',
-      loader: 'js',
-    },
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node24',
-    outfile: readerFile.replace('.cjs', '.mjs'),
-    external: ['pg-native'],
-    banner: {
-      js: "import { createRequire as createBundledRequire } from 'node:module'; const require = createBundledRequire(import.meta.url);",
-    },
-  });
-  const read = async (history = {}) =>
-    JSON.parse(
-      await docker(
+  let selectedWebRoot = oldRoot;
+  // The exact production node -e command resolves these normal Node modules.
+  // No alternate collector, patched loader or reconstructed snapshot is used.
+  for (const [name, exportNames] of [
+    ['pg', 'Client'],
+    ['@aws-sdk/client-s3', 'S3Client, ListObjectsV2Command, ListBucketsCommand'],
+  ] as const) {
+    const dependency = path.join(directory, 'node_modules', name);
+    await fs.mkdir(dependency, { recursive: true });
+    await fs.writeFile(path.join(dependency, 'package.json'), JSON.stringify({ main: 'index.cjs' }));
+    await build({
+      stdin: {
+        contents: 'export { ' + exportNames + ' } from ' + JSON.stringify(name) + ';',
+        resolveDir: path.join(runtimeTestRepo, 'packages/studio-server-api'),
+        sourcefile: 'reader-dependency.mjs',
+        loader: 'js',
+      },
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node24',
+      outfile: path.join(dependency, 'index.cjs'),
+      external: ['pg-native'],
+    });
+  }
+  const executeMetadataCommand = async (
+    _target: string,
+    command: string[],
+    options: { container: string; maxOutputBytes?: number },
+  ) => {
+    const result = await runLocalCommand(
+      'docker',
+      [
         'run',
         '--rm',
         '--name',
         readerName,
         '--label',
-        `rivet.provenance.operation=${token}`,
+        'rivet.provenance.operation=' + token,
         ...managedHistoryDockerLabels(),
         '--network',
-        network,
+        options.container === 'backend' ? network : 'none',
         '--mount',
-        `type=bind,source=${directory},target=/fixture,readonly`,
+        'type=bind,source=' + directory + ',target=/fixture,readonly',
+        ...(options.container === 'web'
+          ? ['--mount', 'type=bind,source=' + selectedWebRoot + ',target=/app/dist,readonly']
+          : []),
+        '--workdir',
+        '/fixture',
         '-e',
         'RIVET_DEPLOYMENT_DATABASE_HOST=release-gate-postgres',
         '-e',
@@ -325,13 +326,18 @@ try {
         'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID=rivet-history',
         '-e',
         'RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY=local-verification-only',
+        '-e',
+        'RIVET_WEB_ASSETS_INSTALLATION=provenance-fixture',
         '--entrypoint',
-        'node',
+        command[0]!,
         readerImage,
-        '/fixture/reader.mjs',
-        JSON.stringify(history),
-      ),
+        ...command.slice(1),
+      ],
+      { capture: true, timeoutMs: 120_000, maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024 },
     );
+    assert.equal(result.exitCode, 0, 'Owned ' + options.container + ' metadata process failed');
+    return result.stdout;
+  };
   const newBackend = async () => {
     const backend = new ManagedWorkflowBackend(config, undefined, { migrationMode: 'verify' });
     backends.push(backend);
@@ -340,7 +346,23 @@ try {
   };
   const backend = await newBackend();
   const registry = await retained({ after: (fn: () => unknown) => fixtureCleanup.push(fn) });
-  const state = registry.state;
+  // Image identities are owned fixture inputs, not inferred by the reader stub.
+  const imageInputs = {
+    previous: {
+      images: {
+        web: { repository: 'registry.test/web', digest: 'sha256:' + 'a'.repeat(64) },
+        api: { repository: 'registry.test/api', digest: 'sha256:' + 'a'.repeat(64) },
+      },
+    },
+    candidate: {
+      images: {
+        web: { repository: 'registry.test/web', digest: 'sha256:' + 'b'.repeat(64) },
+        api: { repository: 'registry.test/api', digest: 'sha256:' + 'b'.repeat(64) },
+      },
+    },
+  };
+  const makeOwner = (id: string, predecessor?: string) => registry.make(id, predecessor, imageInputs);
+  const state = makeOwner('rivet-q-123-1');
   registry.publishJanitorHealth();
   await state.arm(actor);
   await state.namespace({ create: true });
@@ -507,20 +529,25 @@ try {
       ],
     }),
   );
-  const readState = async (owner = state) => {
-    const record = (await owner.read()).record;
-    const history = checkedRetainedDataHistory(record);
-    return {
-      ...(await read(history?.rows.web_app_action_runs ?? [])),
-      protocol: 1,
-      operationId: record.operation.operationId,
-      namespaceUid: record.namespaceUid,
-      webAssets,
-    };
-  };
   const record = (await state.read()).record;
+  const imageReference = (image: { repository: string; digest: string }) => image.repository + '@' + image.digest;
+  const metadataTransport = stagingProvenanceFixture({
+    namespace: record.namespace,
+    namespaceUid: record.namespaceUid,
+    release: record.release,
+    webImage: imageReference(state.operation.previous.images.web),
+    backendImage: imageReference(state.operation.previous.images.api),
+    exec: executeMetadataCommand,
+  });
+  const readState = (owner = state) =>
+    readStagingDataProvenance({
+      read: () => owner.read(),
+      namespace: () => owner.namespace(),
+      api: metadataTransport.api,
+    });
   assert.equal(checkedRetainedDataHistory(record), null);
   const before = await readState();
+  const oldAssets = before.webAssets;
   console.log(JSON.stringify({ stage: 'before-first-capture', retiredObjects: retired.length, liveReferences: 0 }));
   assertStagingDataProvenance(before, record, before);
   stage = 'provenance-baseline';
@@ -533,9 +560,11 @@ try {
     await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: oldFileKey }))
   ).Body!.transformToByteArray();
   await runWeb('publish', newRoot);
-  webAssets = await runWeb('inspect', newRoot);
+  selectedWebRoot = newRoot;
+  metadataTransport.web.spec.containers[0].image = imageReference(state.operation.candidate.images.web);
+  const newAssets = (await readState()).webAssets;
   assert.ok(
-    oldAssets.some((old: { key: string }) => !webAssets.some((current: { key: string }) => current.key === old.key)),
+    oldAssets.some((old: { key: string }) => !newAssets.some((current: { key: string }) => current.key === old.key)),
   );
   const unrelatedKey = assetPrefix + 'f'.repeat(64) + '.gz';
   await s3.send(new PutObjectCommand({ Bucket: 'rivet-release-gate', Key: unrelatedKey, Body: 'unowned fixture' }));
@@ -634,7 +663,7 @@ try {
   assert.equal((await settings.read('provenance-fixture'))?.revision, refreshedSetting?.revision);
   const history = checkedRetainedDataHistory((await state.read()).record);
   for (const row of retired) assert.ok(history.objects.includes('workflows/' + row.object_key));
-  for (const asset of [...oldAssets, ...webAssets]) assert.ok(history.objects.includes(asset.key));
+  for (const asset of [...oldAssets, ...newAssets]) assert.ok(history.objects.includes(asset.key));
   const oldBytesAfter = await (
     await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: oldFileKey }))
   ).Body!.transformToByteArray();
@@ -678,7 +707,7 @@ try {
   await state.change((value: Record<string, unknown>) =>
     Object.assign(value, { cleanupVerified: true, phase: 'cleaned' }),
   );
-  const next = registry.make('rivet-q-124-1', 'sha256:' + 'b'.repeat(64));
+  const next = makeOwner('rivet-q-124-1', 'sha256:' + 'b'.repeat(64));
   registry.publishJanitorHealth();
   await next.arm(actor);
   await next.namespace();
@@ -745,7 +774,7 @@ try {
   await next.change((value: Record<string, unknown>) =>
     Object.assign(value, { cleanupVerified: true, phase: 'cleaned' }),
   );
-  const third = registry.make('rivet-q-125-1', 'sha256:' + 'b'.repeat(64));
+  const third = makeOwner('rivet-q-125-1', 'sha256:' + 'b'.repeat(64));
   registry.publishJanitorHealth();
   await third.arm(actor);
   await third.namespace();
@@ -861,7 +890,7 @@ try {
   assert.equal(restored.outcome, 'reusable');
   assert.equal(idleAdmitted, true);
   assert.equal(qualificationHash((await third.read()).record), hashFailed, 'Recovery must preserve the failed record');
-  const fourth = registry.make('rivet-q-126-1', 'sha256:' + 'b'.repeat(64));
+  const fourth = makeOwner('rivet-q-126-1', 'sha256:' + 'b'.repeat(64));
   stage = 'recovered-next-owner';
   registry.publishJanitorHealth();
   await fourth.arm(actor);
@@ -1037,7 +1066,7 @@ try {
   await assert.rejects(executeRetainedReuse(preservedInput), /Lost maintenance completion reply/);
   assert.equal((await executeRetainedReuse(preservedInput)).outcome, 'reusable');
   assert.equal(qualificationHash((await fourth.read()).record), fourthHash);
-  const fifth = registry.make('rivet-q-127-1', 'sha256:' + 'b'.repeat(64));
+  const fifth = makeOwner('rivet-q-127-1', 'sha256:' + 'b'.repeat(64));
   registry.publishJanitorHealth();
   await fifth.arm(actor);
   await fifth.namespace();

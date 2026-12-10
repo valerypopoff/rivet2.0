@@ -86,6 +86,10 @@ export async function stagingDataMetadata(historyOwners = []) {
     stage = 'table-inventory';
     const names = (await db.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows;
     a.ok(names.length > 0 && names.length <= 128);
+    a.ok(
+      names.some(({ tablename }) => tablename === 'workflow_run_evidence'),
+      'Missing recording persistence ledger',
+    );
     for (const { tablename } of names) {
       deadline.throwIfAborted();
       a.match(tablename, /^[a-z][a-z0-9_]*$/);
@@ -99,7 +103,13 @@ export async function stagingDataMetadata(historyOwners = []) {
       result.tables[tablename] = rows
         .map(({ row }) => {
           const metadata = { hash: hash(row) };
-          if (tablename === 'workflow_run_evidence' && row.availability === 'pending') result.pendingPersistence++;
+          if (tablename === 'workflow_run_evidence') {
+            a.ok(
+              ['pending', 'available', 'unavailable', 'deleted'].includes(row.availability),
+              'Unknown recording persistence state',
+            );
+            if (row.availability === 'pending') result.pendingPersistence++;
+          }
           const identityFields = {
             web_app_action_runs: ['run_id', 'owner_scope'],
             workflow_recordings: ['recording_id', 'workflow_id'],
@@ -322,7 +332,7 @@ export async function acknowledgeStagingBrowserAssets(state, publisher) {
   };
   const container = check(before);
   const raw = await state.api.exec(`${endpoint}/exec`, ['node', '-e', stagingWebAssetScript()], { container: 'web' });
-  assert.ok(Buffer.byteLength(raw) <= 512 * 1024, 'Browser asset metadata exceeds its bound');
+  const assets = decodeStagingWebAssets(raw, 512 * 1024);
   assert.equal(check(await state.api.json('GET', endpoint)), container, 'Publisher restarted during asset observation');
   const proof = {
     protocol: 1,
@@ -332,7 +342,7 @@ export async function acknowledgeStagingBrowserAssets(state, publisher) {
       before.spec.containers[0].env?.find((e) => e.name === 'RIVET_DEPLOYMENT_STORAGE_PREFIX')?.value || 'workflows/',
     image: publisher.image,
     publisherUid: publisher.uid,
-    assets: JSON.parse(raw),
+    assets,
   };
   const value = { ...proof, seal: qualificationHash(proof) };
   assertStagingBrowserAssets({ ...record, browserAssetProvenance: value });
@@ -618,13 +628,87 @@ export function stagingWebAssetScript() {
   return stagingReadScript(stagingWebAssetMetadata, 'web');
 }
 
+// Only fresh wire payloads pass here. Historical snapshots retain their original
+// representation and hash, and are checked by the existing archive readers.
+function decodeStagingJson(raw, reader, maxBytes) {
+  assert.ok(typeof raw === 'string' && Buffer.byteLength(raw) <= maxBytes, 'Incomplete ' + reader + ' metadata');
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw Error('Invalid ' + reader + ' metadata JSON');
+  }
+}
+
+function decodeStagingWebAssets(raw, maxBytes) {
+  const assets = decodeStagingJson(raw, 'web', maxBytes);
+  assert.ok(Array.isArray(assets) && assets.length <= 4097, 'Invalid web asset inventory');
+  return assets;
+}
+
+function decodeStagingDataMetadata(raw) {
+  const metadata = decodeStagingJson(raw, 'backend', 2 * 1024 * 1024);
+  assert.ok(metadata && typeof metadata === 'object' && !Array.isArray(metadata), 'Invalid backend metadata object');
+  const fields = ['storagePrefix', 'tables', 'objects', 'pendingPersistence'];
+  assert.ok(
+    Object.keys(metadata).every((key) => fields.includes(key)),
+    'Unexpected backend metadata fields',
+  );
+  assert.ok(
+    typeof metadata.storagePrefix === 'string' &&
+      metadata.storagePrefix.endsWith('/') &&
+      !metadata.storagePrefix.startsWith('/') &&
+      !metadata.storagePrefix.includes('\\') &&
+      metadata.storagePrefix
+        .slice(0, -1)
+        .split('/')
+        .every((part) => part && part !== '.' && part !== '..'),
+    'Invalid backend metadata storage prefix',
+  );
+  assert.ok(
+    metadata.tables && typeof metadata.tables === 'object' && !Array.isArray(metadata.tables),
+    'Invalid backend metadata tables',
+  );
+  const tables = Object.entries(metadata.tables);
+  assert.ok(tables.length > 0 && tables.length <= 128, 'Incomplete staging table inventory');
+  let rows = 0;
+  for (const [name, entries] of tables) {
+    assert.ok(/^[a-z][a-z0-9_]{0,62}$/.test(name), 'Invalid staging table name');
+    assert.ok(Array.isArray(entries) && entries.length <= 10000, 'Incomplete staging table rows');
+    rows += entries.length;
+    assert.ok(rows <= 50000, 'Staging row inventory limit reached');
+  }
+  assert.ok(Array.isArray(metadata.tables.workflow_run_evidence), 'Missing recording persistence ledger');
+  assert.ok(
+    Number.isSafeInteger(metadata.pendingPersistence) &&
+      metadata.pendingPersistence >= 0 &&
+      metadata.pendingPersistence <= metadata.tables.workflow_run_evidence.length,
+    'Invalid backend pending persistence count',
+  );
+  assert.ok(Array.isArray(metadata.objects) && metadata.objects.length <= 20000, 'Incomplete staging object inventory');
+  for (const object of metadata.objects) {
+    assert.ok(
+      object &&
+        typeof object === 'object' &&
+        typeof object.key === 'string' &&
+        object.key &&
+        typeof object.etag === 'string' &&
+        object.etag &&
+        Number.isSafeInteger(object.size) &&
+        object.size >= 0,
+      'Invalid staging object metadata',
+    );
+  }
+  return metadata;
+}
+
 export async function readStagingDataProvenance(state) {
   const { record } = await state.read();
   const history = checkedRetainedDataHistory(record);
   const actionOwners = JSON.stringify(history?.rows.web_app_action_runs ?? []);
   assert.ok(Buffer.byteLength(actionOwners) <= 64 * 1024, 'Retained action history exceeds the bounded exec argument');
+  const backendScript = stagingReadScript(stagingDataMetadata, 'backend', actionOwners);
   const ns = '/api/v1/namespaces/' + record.namespace;
-  assert.equal((await state.namespace()).metadata.uid, record.namespaceUid);
+  assert.equal((await state.namespace()).metadata.uid, record.namespaceUid, 'Staging namespace identity changed');
   for (const name of ['release-gate-postgres', 'release-gate-minio']) {
     const service = await state.api.json('GET', `${ns}/services/${name}`);
     const deployment = await state.api.json('GET', `/apis/apps/v1/namespaces/${record.namespace}/deployments/${name}`);
@@ -654,22 +738,16 @@ export async function readStagingDataProvenance(state) {
     `/apis/apps/v1/namespaces/${record.namespace}/statefulsets/${record.release}-ha-backend`,
   );
   assert.ok(controller?.metadata.uid && !controller.metadata.deletionTimestamp);
-  assert.ok(before.metadata.ownerReferences?.some((ref) => ref.controller && ref.uid === controller.metadata.uid));
-  assert.ok(status?.state?.running && status.containerID && before.metadata.uid);
-  const stdout = await state.api.exec(
-    `${ns}/pods/${before.metadata.name}/exec`,
-    ['node', '-e', stagingReadScript(stagingDataMetadata, 'backend', actionOwners)],
-    { container: 'backend', maxOutputBytes: 2 * 1024 * 1024 },
-  );
-  assert.ok(Buffer.byteLength(stdout) <= 2 * 1024 * 1024, 'Incomplete staging metadata');
-  const metadata = JSON.parse(stdout);
-  assert.ok(metadata && !Array.isArray(metadata) && typeof metadata === 'object');
   assert.ok(
-    Object.keys(metadata).every((key) => ['storagePrefix', 'tables', 'objects'].includes(key)),
-    'Unexpected backend metadata fields',
+    before.metadata.ownerReferences?.some((ref) => ref.controller && ref.uid === controller.metadata.uid),
+    'Unexpected staging backend owner',
   );
-  assert.ok(metadata.tables && !Array.isArray(metadata.tables) && typeof metadata.tables === 'object');
-  assert.ok(Array.isArray(metadata.objects));
+  assert.ok(status?.state?.running && status.containerID && before.metadata.uid);
+  const stdout = await state.api.exec(`${ns}/pods/${before.metadata.name}/exec`, ['node', '-e', backendScript], {
+    container: 'backend',
+    maxOutputBytes: 2 * 1024 * 1024,
+  });
+  const metadata = decodeStagingDataMetadata(stdout);
   const after = await state.api.json('GET', `${ns}/pods/${before.metadata.name}`);
   assert.equal(after?.metadata.uid, before.metadata.uid);
   assert.equal(after.status?.containerStatuses?.find((c) => c.name === 'backend')?.containerID, status.containerID);
@@ -695,7 +773,7 @@ export async function readStagingDataProvenance(state) {
     'GET',
     `/apis/apps/v1/namespaces/${record.namespace}/deployments/${deploymentOwner.name}`,
   );
-  assert.equal(webController?.metadata.uid, deploymentOwner.uid);
+  assert.equal(webController?.metadata.uid, deploymentOwner.uid, 'Unexpected staging web owner');
   assert.equal(webController.metadata.labels?.['app.kubernetes.io/instance'], record.release);
   assert.equal(webController.metadata.labels?.['app.kubernetes.io/component'], 'web');
   assert.ok(!webController.metadata.deletionTimestamp);
@@ -710,7 +788,7 @@ export async function readStagingDataProvenance(state) {
     ['node', '-e', stagingWebAssetScript()],
     { container: 'web' },
   );
-  assert.ok(Buffer.byteLength(assetJson) <= 1024 * 1024);
+  const webAssets = decodeStagingWebAssets(assetJson, 1024 * 1024);
   const webAfter = await state.api.json('GET', `${ns}/pods/${web.metadata.name}`);
   assert.equal(webAfter?.metadata.uid, web.metadata.uid);
   assert.equal(webAfter.status?.containerStatuses?.find((c) => c.name === 'web')?.containerID, webStatus.containerID);
@@ -721,9 +799,8 @@ export async function readStagingDataProvenance(state) {
     operationId: record.operation.operationId,
     namespaceUid: record.namespaceUid,
     observedAt: new Date().toISOString(),
-    webAssets: JSON.parse(assetJson),
+    webAssets,
   };
-  assert.ok(Array.isArray(snapshot.webAssets) && snapshot.webAssets.length <= 4097);
   assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= 2 * 1024 * 1024, 'Staging inventory byte bound exceeded');
   return snapshot;
 }

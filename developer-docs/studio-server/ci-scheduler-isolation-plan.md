@@ -11,6 +11,176 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### December 10 metadata-reader follow-up: one tested live read path
+
+**Status: focused regressions and real-store journey passed; final clean-source validation pending.** This checkpoint governs
+the metadata-reader repair. Source `4a62ff4881abfecfd5db03e918b88ceea40182d1` passed its full
+clean local profile, develop/main CI and tooling publication `48522836440`,
+against application build `48496332096`. Those results do not establish recovery
+readiness. The latest saved read-only inspection stopped at backend metadata
+decoding, before creating a recovery plan. No recovery or deployment ran.
+
+Confirmed cause and coverage gap:
+- `stagingDataMetadata` emits `pendingPersistence`, but the live reader's
+  three-field allowlist rejects it. The collector and consumer ship in the same
+  tooling source; this is not a mixed application-version protocol problem.
+- The real PostgreSQL/MinIO test invokes the collector separately and constructs
+  its own snapshot in `readState`. Its web-assets variable is also assembled
+  outside the production reader. Both bypass live decoding and assembly.
+- The unit test for `readStagingDataProvenance` supplies a hand-written payload
+  without a storage prefix or pending count. That incomplete payload is accepted
+  today. Separate passing producer and consumer tests did not connect them.
+- The previous PATH failure was local process configuration. The installed SDK
+  plugin works when the SDK bin directory is on PATH; do not install another
+  plugin or alter cluster authentication to fix that launcher issue.
+
+**Target:** retain `readStagingDataProvenance(state)` as the one public live read
+path. Local tests replace transport and owned fixture setup, not the returned
+snapshot, collector program, decoding or assembly. Keep the current recovery
+planner, journal, ownership validators and execution/approval model.
+
+1. **Define the live payload once at its existing trust boundary.** Add a small
+   decoder in `deploy/studio-server/scripts/lib/staging-data-provenance.mjs` and
+   call it from the existing reader; replace its inline partial shape checks.
+   Require exactly `storagePrefix`, `tables`, `objects` and
+   `pendingPersistence`. Check the prefix against the existing safe relative
+   prefix rules, an object of table-row arrays, the object-list shape, and a
+   nonnegative safe-integer pending count. Preserve current byte, row, object and
+   argument limits. Reuse existing detailed ownership/reference checks rather
+   than adding a second deep ownership schema. Reject unknown fields and remote
+   attempts to supply the host-owned protocol, operation ID, namespace UID,
+   observation time or web-assets envelope. Preserve validated data as received;
+   do not silently strip fields, coerce types or default a missing count to zero.
+   A positive count is valid observation data. The existing recovery admission
+   policy still requires zero; the general reader must not suppress that fact.
+   Zero pending persistence does not prove all background writers stopped; keep
+   the existing accepted-work and before/after preservation requirements.
+
+2. **Prove the count was observed.** The producer currently initializes zero
+   before enumerating tables. Require its existing inventory to include
+   `workflow_run_evidence` before an explicit count can be emitted. Its supported
+   schema has a non-null availability field with constrained values. A missing
+   required ledger or unreadable/incomplete inventory must fail, not masquerade
+   as zero pending writes. Preserve the meaning of `pending`; do not redefine
+   unavailable/deleted evidence or change recording policy. Use the existing
+   table inventory, without a new metrics query, retry loop or database migration.
+
+3. **Remove the parallel test read path.** In
+   `packages/studio-server-api/src/tests/retained-data-provenance.integration.ts`,
+   replace manual snapshot construction with the actual production reader for
+   every lifecycle read. Use the existing state/API injection point and owned
+   PostgreSQL/MinIO fixture. The test's transport adapter must execute the exact
+   command and arguments passed to `api.exec`, in the pinned Linux runtime, and
+   return raw stdout. It may supply the existing pg/S3 dependency bootstrap and
+   bind fixture paths/environment; it must not rebuild the collector call or
+   manufacture a snapshot. Keep the self-contained production script builder;
+   export a narrow backend script entry only if needed by existing unit tests.
+   Do not make serialized functions depend on host-only imports.
+
+   Route web reads through the same production web command and decoder/assembly
+   path as well. Keep the real asset publisher and old/new web roots, select the
+   actual root for the observed test web process, and delete the cached
+   `webAssets` projection from the read adapter. Controlled Kubernetes identities
+   remain fixture data: namespace, service selectors, owner chains and exact
+   backend/web container IDs must still pass the real reader's before/after
+   checks. Do not make those checks conditional on test mode. This fixture does
+   not certify live GKE transport, IAM, admission or actual cluster topology.
+
+4. **Close the precise regression gaps before broad validation.**
+   - First add a focused connection test that passes actual collector stdout
+     through the actual live reader. It must reproduce the current rejection
+     on pre-fix source; a manually constructed happy payload is insufficient.
+   - Cover complete zero and positive counts; missing, null, string, fractional,
+     negative and unsafe counts; missing prefix/ledger, unexpected fields,
+     malformed/truncated/oversized output and nonzero collector exit.
+     Decode zero/positive observations truthfully, then verify the existing
+     admission policy rejects positive or unknown persistence before mutations.
+   - Keep identity-replacement tests for both backend and web containers, foreign
+     service selectors/owners, and preserved host-owned envelope fields. Feed
+     transport faults at the API adapter boundary, not after a ready-made snapshot.
+   - Run the existing five-owner real-store journey through the new shared path:
+     preserve 751 old recordings plus the failed attempt's recording, retain
+     the pending-write negative, lost completion reply and next preparation.
+     Keep the original read-only SQL, Linux asset-byte checks and independent
+     fixture cleanup. No extra environment or long cloud diagnostic is needed.
+   - Exercise the same reader path from source and compiled test entry points
+     where the existing local/CI lanes use them. Keep the one current managed-data
+     gate and report. Assertions must finish before that report is emitted;
+     do not add a manually assigned "used real reader" boolean or another gate.
+
+5. **Preserve history and stop at the existing delivery boundaries.** Strict
+   current-payload decoding applies only to fresh observations. Previously
+   acknowledged snapshots may lack the new count; their original bytes, hashes,
+   origin and receipt authority remain unchanged. Add compatibility coverage
+   without inserting fields into old evidence or relaxing fresh recovery checks.
+   Keep sanitized errors limited to the boundary, known field/category and safe
+   counts/types; do not log raw payloads, credentials or recording contents.
+   Maintain asynchronous child I/O, cancellation, outer deadlines and owned
+   cleanup. Measure the existing local gate after replacing the bypass; do not
+   hide a regression by raising timeouts or introducing a persistent test service.
+
+After focused regressions and the existing real-store test pass, run the existing
+full clean-commit local profile. Deliver through develop/main and publish the
+new exact tooling only when authorized and required gates pass. Then run a new
+read-only inspection of the original staging operation with the pinned native
+binaries and Google Cloud SDK bin directory on the process PATH. Stop on a new
+failed boundary and retain its evidence; do not repeat recovery, replay fixtures
+or extend approvals. Actual recovery remains separately authorized.
+
+No new server endpoint, schema framework, protocol negotiation, Kubernetes
+rehearsal, lifecycle rewrite or weakening of ownership/preservation checks is
+part of this repair. The collector and decoder already come from the same
+version. Success means their actual connected local path catches the demonstrated
+mismatch, the duplicate test reconstruction is gone, and no required safety
+check or immutable historical evidence was lost.
+
+The implementation now adds the shared live decoder and explicit ledger
+observation, and replaces the integration fixture's reconstructed snapshots
+with the production reader. A shared test-only transport fixture supplies
+controlled namespace/service/controller/Pod identities. Backend and web reads
+execute the unmodified Node command; standard local Node module bundles supply
+pg/S3 dependencies. Historical snapshot loading and hashing are unchanged.
+
+Regressions were added for the real producer-to-reader connection, malformed or
+missing fields/counts, missing/unknown ledger state, backend/web replacement,
+collector failure and unchanged legacy baseline bytes. They have not been run.
+A pre-fix control must select the producer-to-reader tests against the old
+production module (with the new test helper available); imports for those tests
+use existing public reader exports, so a missing new export cannot masquerade
+as the demonstrated failure. Keep that proof and the repaired run separate.
+
+The source reassessment also found and repaired an adjacent consumer: the
+synthetic CI recovery transport still returned the old incomplete payload.
+It now supplies the complete live shape, and its existing fault callbacks
+receive that shape explicitly. Their return value is not merged with defaults,
+so a missing prefix or pending count still fails in the real reader before a
+frozen-inventory acknowledgement or deletion. Regressions assert that refusal
+and retained lock ownership. This fixture remains synthetic; the separate real
+PostgreSQL/MinIO journey is the producer/reader integration evidence.
+
+Backend and web live reads now share one bounded JSON parser. Both ordinary
+web inventory and browser-publisher acknowledgement use it, preserving their
+separate existing byte limits and asset ownership checks. Malformed JSON cannot
+copy raw payload excerpts into the error. Field, malformed-output and ownership
+regressions now assert the expected boundary and command sequence instead of
+accepting any rejection; web parsing, publisher refusal and an impossible
+pending count are covered. The single-use backend command helper was removed;
+the existing reader builds its command directly. No archive parser, original
+snapshot, stored hash or recovery-authority rule was changed.
+
+December 10 local validation: both focused files passed all 109 tests with no
+skips (artifacts/metadata-focused.log). The pre-fix control reproduced the
+original unexpected-field rejection in both actual-collector connection cases;
+the repaired file was restored afterward (artifacts/metadata-pre-fix-control.log).
+The real PostgreSQL/MinIO journey then passed through the production reader,
+including writer settlement, five owners, 752 preserved recordings, interrupted
+completion resumption and next preparation (artifacts/metadata-real-store.log).
+The command exited successfully after owned cleanup. The source inventory was
+1,213,163 bytes, within the unchanged 2 MiB bound.
+
+The final clean-commit pre-push profile remains required and is next. No push,
+hosted CI, cloud inspection, recovery or deployment is authorized in this step.
+
 ### December 10 deployment continuation: acknowledged-baseline recovery gap
 
 Main source `9a70f90e25cdc829c8797bcda7d7e2ff82d23529` passed the final local

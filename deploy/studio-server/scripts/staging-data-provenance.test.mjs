@@ -21,6 +21,7 @@ import {
   acknowledgeStagingBrowserAssets,
   assertStagingBrowserAssets,
 } from './lib/staging-data-provenance.mjs';
+import { stagingProvenanceFixture } from './test-fixtures/staging-provenance.mjs';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { checkedRetainedDataHistory, retainedDataHistoryFromProof } from './lib/retained-data-history.mjs';
 import { removeOwnedFixtureFolder } from './lib/retained-staging-cleanup.mjs';
@@ -91,7 +92,9 @@ async function collect({
   columns = { workflow_id: 'fixture', project_blob_key: 'project', secret: 'not-for-diagnostics' },
   tables = { workflows: [columns] },
   historyOwners = [],
+  includeLedger = true,
 } = {}) {
+  if (includeLedger) tables = { workflow_run_evidence: [], ...tables };
   const commands = [],
     require = createRequire(import.meta.url);
   let output,
@@ -358,7 +361,13 @@ test('the serialized asset reader proves the actual publisher manifest and compr
   assert.equal(published.etag, '"' + createHash('md5').update(gzipSync(manifest.body)).digest('hex') + '"');
 });
 
-test('live metadata binds both executable pods to their owned controllers and rejects an unknown image or restart', async () => {
+function readerFixture(raw, onExec, webRaw = '[]') {
+  const fixture = stagingProvenanceFixture({
+    exec: async (target, command, options) => {
+      await onExec?.(target, command, options);
+      return options.container === 'backend' ? raw : webRaw;
+    },
+  });
   const image = { repository: 'registry.test/web', digest: 'sha256:' + 'a'.repeat(64) };
   const record = {
     namespace: 'fixture',
@@ -366,72 +375,286 @@ test('live metadata binds both executable pods to their owned controllers and re
     release: 'rivet',
     operation: { operationId: 'run', previous: { images: { web: image } }, candidate: { images: { web: image } } },
   };
-  const labels = (component) => ({ 'app.kubernetes.io/component': component, 'app.kubernetes.io/instance': 'rivet' });
-  const pod = (name, component, kind, uid) => ({
-    metadata: {
-      name,
-      uid: name,
-      labels: labels(component),
-      ownerReferences: [{ controller: true, kind, uid, name: uid }],
-    },
-    spec: { containers: [{ name: component, image: `${image.repository}@${image.digest}` }] },
-    status: { containerStatuses: [{ name: component, containerID: name + '-container', state: { running: {} } }] },
-  });
-  const backend = pod('backend', 'backend', 'StatefulSet', 'backend-controller');
-  const web = pod('web', 'web', 'ReplicaSet', 'web-rs');
-  let restart = false;
-  let metadata = { tables: {}, objects: [] };
-  const selectors = { owned: 'fixture' };
-  const execs = [];
-  const state = {
-    read: async () => ({ record }),
-    namespace: async () => ({ metadata: { uid: 'ns' } }),
-    api: {
-      json: async (_method, url) => {
-        if (url.includes('/services/')) return { metadata: { uid: 'service' }, spec: { selector: selectors } };
-        if (url.endsWith('/deployments/release-gate-postgres') || url.endsWith('/deployments/release-gate-minio'))
-          return { metadata: { uid: 'store' }, spec: { selector: { matchLabels: selectors } } };
-        if (url.includes('/pods?')) return { items: [backend, web] };
-        if (url.endsWith('/statefulsets/rivet-ha-backend')) return { metadata: { uid: 'backend-controller' } };
-        if (url.endsWith('/replicasets/web-rs'))
-          return {
-            metadata: {
-              uid: 'web-rs',
-              ownerReferences: [{ controller: true, kind: 'Deployment', uid: 'web-controller', name: 'rivet-ha-web' }],
-            },
-          };
-        if (url.endsWith('/deployments/rivet-ha-web'))
-          return { metadata: { uid: 'web-controller', labels: labels('web') } };
-        if (url.endsWith('/pods/backend')) return backend;
-        if (url.endsWith('/pods/web')) {
-          const result = structuredClone(web);
-          if (restart) result.status.containerStatuses[0].containerID = 'restarted';
-          return result;
-        }
-        throw Error('Unexpected request ' + url);
-      },
-      exec: async (_url, _args, { container }) => {
-        execs.push(container);
-        return container === 'backend' ? JSON.stringify(metadata) : '[]';
-      },
-    },
+  return {
+    ...fixture,
+    record,
+    state: { read: async () => ({ record }), namespace: fixture.namespace, api: fixture.api },
   };
-  assert.equal((await readStagingDataProvenance(state)).namespaceUid, 'ns');
-  assert.deepEqual(execs, ['backend', 'web']);
-  web.spec.containers[0].image = 'registry.test/unknown:latest';
-  await assert.rejects(readStagingDataProvenance(state), /Unexpected staging web image/);
-  assert.deepEqual(execs, ['backend', 'web', 'backend']);
-  web.spec.containers[0].image = `${image.repository}@${image.digest}`;
-  restart = true;
-  await assert.rejects(readStagingDataProvenance(state));
-  restart = false;
-  for (const field of ['protocol', 'operationId', 'namespaceUid', 'observedAt']) {
-    metadata = { tables: {}, objects: [], [field]: 'forged' };
-    const start = execs.length;
-    await assert.rejects(readStagingDataProvenance(state), /Unexpected backend metadata fields/);
-    assert.deepEqual(execs.slice(start), ['backend']);
+}
+
+for (const pending of [false, true])
+  test('actual collector output crosses the live reader with pending=' + pending, async () => {
+    const f = await collect({
+      tables: {
+        workflow_run_evidence: pending ? [{ run_id: 'run', workflow_id: 'fixture', availability: 'pending' }] : [],
+      },
+    });
+    await f.run;
+    const calls = [];
+    const reader = readerFixture(f.output(), (_target, _command, options) => calls.push(options.container));
+    const snapshot = await readStagingDataProvenance(reader.state);
+    assert.equal(snapshot.pendingPersistence, pending ? 1 : 0);
+    assert.equal(snapshot.storagePrefix, 'workflows/');
+    assert.equal(snapshot.namespaceUid, 'ns');
+    assert.deepEqual(calls, ['backend', 'web']);
+  });
+
+test('missing persistence ledger cannot become an observed zero', async () => {
+  const f = await collect({ includeLedger: false });
+  await assert.rejects(f.run, /persistence ledger/);
+  assert.equal(f.output(), undefined);
+  assert.ok(f.closed());
+});
+
+for (const [label, value] of [
+  ['missing', undefined],
+  ['null', null],
+  ['string', '0'],
+  ['fraction', 0.5],
+  ['negative', -1],
+  ['unsafe', Number.MAX_SAFE_INTEGER + 1],
+  ['greater than ledger rows', 1],
+])
+  test('live decoder rejects a ' + label + ' persistence count before reading web assets', async () => {
+    const f = await collect();
+    await f.run;
+    const payload = { ...JSON.parse(f.output()), pendingPersistence: value };
+    const calls = [];
+    const reader = readerFixture(JSON.stringify(payload), (_t, _c, o) => calls.push(o.container));
+    await assert.rejects(readStagingDataProvenance(reader.state), /pending persistence/);
+    assert.deepEqual(calls, ['backend']);
+  });
+
+for (const [label, change, expected] of [
+  [
+    'missing prefix',
+    (p) => {
+      delete p.storagePrefix;
+    },
+    /Invalid backend metadata storage prefix/,
+  ],
+  [
+    'unsafe prefix',
+    (p) => {
+      p.storagePrefix = '../PRIVATE-RAW-CONTENTS/';
+    },
+    /Invalid backend metadata storage prefix/,
+  ],
+  [
+    'backslash prefix',
+    (p) => {
+      p.storagePrefix = String.fromCharCode(92) + 'PRIVATE-RAW-CONTENTS/';
+    },
+    /Invalid backend metadata storage prefix/,
+  ],
+  [
+    'missing tables',
+    (p) => {
+      delete p.tables;
+    },
+    /Invalid backend metadata tables/,
+  ],
+  [
+    'table map',
+    (p) => {
+      p.tables = [];
+    },
+    /Invalid backend metadata tables/,
+  ],
+  [
+    'table name',
+    (p) => {
+      p.tables['PRIVATE-RAW-CONTENTS'] = [];
+    },
+    /Invalid staging table name/,
+  ],
+  [
+    'table rows',
+    (p) => {
+      p.tables.workflows = {};
+    },
+    /Incomplete staging table rows/,
+  ],
+  [
+    'missing ledger',
+    (p) => {
+      delete p.tables.workflow_run_evidence;
+    },
+    /Missing recording persistence ledger/,
+  ],
+  [
+    'objects',
+    (p) => {
+      p.objects = {};
+    },
+    /Incomplete staging object inventory/,
+  ],
+  [
+    'object metadata',
+    (p) => {
+      p.objects[0].etag = null;
+    },
+    /Invalid staging object metadata/,
+  ],
+  ...['protocol', 'operationId', 'namespaceUid', 'observedAt', 'webAssets', 'extra'].map((k) => [
+    k,
+    (p) => {
+      p[k] = 'PRIVATE-RAW-CONTENTS';
+    },
+    /Unexpected backend metadata fields/,
+  ]),
+])
+  test('live decoder rejects ' + label + ' at its own boundary without exposing contents', async () => {
+    const f = await collect();
+    await f.run;
+    const payload = JSON.parse(f.output());
+    payload.tables.workflows[0].workflow_id = 'PRIVATE-RAW-CONTENTS';
+    change(payload);
+    const calls = [];
+    const reader = readerFixture(JSON.stringify(payload), (_target, _command, o) => calls.push(o.container));
+    await assert.rejects(readStagingDataProvenance(reader.state), (error) => {
+      assert.match(error.message, expected);
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /PRIVATE-RAW-CONTENTS/);
+      return true;
+    });
+    assert.deepEqual(calls, ['backend']);
+  });
+
+for (const [label, raw, expected] of [
+  ['truncated', '{"secret":"PRIVATE-RAW-CONTENTS', /Invalid backend metadata JSON/],
+  ['null', 'null', /Invalid backend metadata object/],
+  ['array', '[]', /Invalid backend metadata object/],
+  ['oversized', ' '.repeat(2 * 1024 * 1024 + 1), /Incomplete backend metadata/],
+])
+  test('live decoder rejects ' + label + ' output without exposing contents', async () => {
+    await assert.rejects(readStagingDataProvenance(readerFixture(raw).state), (error) => {
+      assert.match(error.message, expected);
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /PRIVATE-RAW-CONTENTS/);
+      return true;
+    });
+  });
+
+for (const [label, raw, expected] of [
+  ['truncated', '{"secret":"PRIVATE-RAW-CONTENTS', /Invalid web metadata JSON/],
+  ['object', '{}', /Invalid web asset inventory/],
+  ['null', 'null', /Invalid web asset inventory/],
+  ['oversized', ' '.repeat(1024 * 1024 + 1), /Incomplete web metadata/],
+])
+  test('live web decoder rejects ' + label + ' output without exposing contents', async () => {
+    const f = await collect();
+    await f.run;
+    const calls = [];
+    const reader = readerFixture(f.output(), (_target, _command, o) => calls.push(o.container), raw);
+    await assert.rejects(readStagingDataProvenance(reader.state), (error) => {
+      assert.match(error.message, expected);
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /PRIVATE-RAW-CONTENTS/);
+      return true;
+    });
+    assert.deepEqual(calls, ['backend', 'web']);
+  });
+
+test('browser asset acknowledgement uses the same safe live decoder before writing', async () => {
+  const reader = readerFixture('', undefined, '{"secret":"PRIVATE-RAW-CONTENTS');
+  reader.web.metadata.labels['rivet.dev/browser-publisher'] = 'owned-publisher';
+  const state = {
+    ...reader.state,
+    application: { owned: async () => {} },
+    change: () => assert.fail('Malformed publisher metadata must not be acknowledged'),
+  };
+  await assert.rejects(
+    acknowledgeStagingBrowserAssets(state, {
+      name: reader.web.metadata.name,
+      uid: reader.web.metadata.uid,
+      owner: 'owned-publisher',
+      image: reader.record.operation.candidate.images.web,
+    }),
+    (error) => {
+      assert.match(error.message, /Invalid web metadata JSON/);
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /PRIVATE-RAW-CONTENTS/);
+      return true;
+    },
+  );
+});
+
+test('live metadata detects either reader restarting at the container identity check', async () => {
+  const f = await collect();
+  await f.run;
+  for (const field of ['backend', 'web']) {
+    const reader = readerFixture(f.output(), (_target, _command, options) => {
+      if (options.container === field) reader[field].status.containerStatuses[0].containerID = 'restarted';
+    });
+    await assert.rejects(readStagingDataProvenance(reader.state), (error) => {
+      assert.equal(error.code, 'ERR_ASSERTION');
+      assert.equal(error.actual, 'restarted');
+      assert.equal(error.expected, field + '-container');
+      return true;
+    });
   }
 });
+
+for (const [label, alter, expected, calls] of [
+  [
+    'web image',
+    (f) => {
+      f.web.spec.containers[0].image = 'registry.test/unknown:latest';
+    },
+    /Unexpected staging web image/,
+    ['backend'],
+  ],
+  [
+    'backend owner',
+    (f) => {
+      f.backend.metadata.ownerReferences[0].uid = 'foreign';
+    },
+    /Unexpected staging backend owner/,
+    [],
+  ],
+  [
+    'web owner',
+    (f) => {
+      f.webReplicaSet.metadata.ownerReferences[0].uid = 'foreign';
+    },
+    /Unexpected staging web owner/,
+    ['backend'],
+  ],
+  [
+    'store selector',
+    (f) => {
+      f.stores[0].service.spec.selector = { app: 'foreign' };
+    },
+    /Foreign datastore routing/,
+    [],
+  ],
+  [
+    'namespace',
+    (f) => {
+      f.record.namespaceUid = 'foreign';
+    },
+    /Staging namespace identity changed/,
+    [],
+  ],
+])
+  test('live metadata rejects a changed ' + label + ' before reading unowned data', async () => {
+    const f = await collect();
+    await f.run;
+    const actualCalls = [];
+    const reader = readerFixture(f.output(), (_target, _command, o) => actualCalls.push(o.container));
+    alter(reader);
+    await assert.rejects(readStagingDataProvenance(reader.state), expected);
+    assert.deepEqual(actualCalls, calls);
+  });
+
+test('collector process failure stops the reader without a web read or fallback snapshot', async () => {
+  const calls = [];
+  const failed = Error('collector exited nonzero');
+  const reader = readerFixture('', (_t, _c, o) => {
+    calls.push(o.container);
+    throw failed;
+  });
+  await assert.rejects(readStagingDataProvenance(reader.state), (error) => error === failed);
+  assert.deepEqual(calls, ['backend']);
+});
+
 test('a repeated object page fails closed and both readers are closed', async () => {
   const f = await collect({ extraPage: true });
   await assert.rejects(f.run);
@@ -460,7 +683,9 @@ async function historyFixture() {
       { run_id: 'action', owner_scope: 'oauth:private-person:published:app:managed:revision', status: 'completed' },
     ],
     workflow_recordings: [{ recording_id: 'recording', workflow_id: 'fixture', recording_blob_key: 'project' }],
-    workflow_run_evidence: [{ run_id: 'recording', workflow_id: 'fixture', notified: false }],
+    workflow_run_evidence: [
+      { run_id: 'recording', workflow_id: 'fixture', availability: 'available', notified: false },
+    ],
     workflow_recording_project_snapshots: [{ workflow_id: 'fixture', digest: 'digest', object_key: 'project' }],
     workflow_events: [
       { event_id: 'event', operation_id: 'event-operation', project_id: 'fixture', root_project_id: 'fixture' },
@@ -1084,4 +1309,47 @@ test('artifact scope parser covers current and legacy generation shapes with bou
   assert.equal(stagingArtifactIdentity(f.key.replace('.10.10.identity', '.104857601.104857601.identity')), null);
   assert.equal(stagingArtifactIdentity(f.key, ''), null);
   assert.equal(stagingArtifactIdentity(f.key, '../'), null);
+});
+
+test('historical baseline without the live counter keeps its original bytes and authority', async (t) => {
+  const { record, snapshot } = await historyFixture();
+  const legacy = structuredClone(snapshot);
+  delete legacy.pendingPersistence;
+  const bytes = JSON.stringify(legacy);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-legacy-baseline-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'staging-data-baseline.json');
+  await fs.writeFile(file, bytes);
+  record.dataProvenance = { baseline: { file: 'staging-data-baseline.json', sha256: provenanceBytesHash(legacy) } };
+  const state = {
+    application: { owned: async () => {} },
+    read: async () => ({ record }),
+    change: async (f) => f(record),
+  };
+  const history = await preserveRetainedDataHistory(state, async () => snapshot, directory);
+  assert.deepEqual(checkedRetainedDataHistory(record), history);
+  assert.equal(history.capturedByOperationId, record.operation.operationId);
+  assert.ok(history.objects.includes('workflows/project'));
+  assert.equal(await fs.readFile(file, 'utf8'), bytes);
+  assert.equal(record.dataProvenance.baseline.sha256, provenanceBytesHash(legacy));
+  assert.equal(Object.hasOwn(legacy, 'pendingPersistence'), false);
+});
+
+for (const availability of ['pending', 'available', 'unavailable', 'deleted'])
+  test('persistence count retains the meaning of ' + availability, async () => {
+    const f = await collect({
+      tables: { workflow_run_evidence: [{ run_id: 'run', workflow_id: 'fixture', availability }] },
+    });
+    await f.run;
+    const snapshot = await readStagingDataProvenance(readerFixture(f.output()).state);
+    assert.equal(snapshot.pendingPersistence, availability === 'pending' ? 1 : 0);
+  });
+
+test('an unknown ledger state cannot be reported as zero pending persistence', async () => {
+  const f = await collect({
+    tables: { workflow_run_evidence: [{ run_id: 'run', workflow_id: 'fixture', availability: 'unknown' }] },
+  });
+  await assert.rejects(f.run, /Unknown recording persistence state/);
+  assert.equal(f.output(), undefined);
+  assert.ok(f.closed());
 });
