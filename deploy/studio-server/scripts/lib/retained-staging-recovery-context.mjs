@@ -271,6 +271,9 @@ export class RetainedStagingRecoveryContext {
     });
   }
   async readyPublic() {
+    // Recovery may resume without reconcileInstallation(). Use freshly verified
+    // installed settings, never the generic regional/replicated defaults.
+    this.providerValues = await this.verifyRetainedInstallation(this.cleanupManifest);
     await waitForGkeFrontendAvailability(this);
     await this.loadWorkflowKey({ waitForRoute: true });
     await this.wait('original public configuration', () => this.requestWorkflow(this.config.baseUrl, '/api/config'));

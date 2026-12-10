@@ -2,6 +2,14 @@
 
 Use this procedure when a focused staging upgrade failed after it created fixtures. Its original result stays failed. Reusing the installation requires a separate recovery decision. The ordinary [cleanup-only and empty-bootstrap procedures](automated-runtime-qualification.md#explicit-cleanup-only-recovery) cover different cases.
 
+Recovery public-readiness checks load freshly verified installed Helm settings
+before observing frontends. An interrupted maintenance context must not use
+regional/replicated defaults for a compact/singleton installation. The same
+placement, endpoint health, API readiness and bounded observation requirements
+still apply. With `--token-stdin`, acquire credentials whose actual ISO expiry
+covers the entire execution window plus margin; the plain token alone provides
+no lifetime guarantee. Keep tokens in memory/stdin, never in receipts or logs.
+
 ## Partial preparation and legacy origin import
 
 A failed preparation without an acknowledged baseline cannot use the destructive

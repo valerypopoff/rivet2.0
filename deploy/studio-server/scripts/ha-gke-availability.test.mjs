@@ -7,6 +7,7 @@ import { parseAllDocuments } from 'yaml';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
 import { assertGkeFrontendAvailability, waitForGkeFrontendAvailability, verifyGkeFrontendEvictions } from './lib/ha-gke-availability.mjs';
 import { startHaWebAppTraffic, startHaWorkflowTraffic } from './lib/ha-workflow-traffic.mjs';
+import { RetainedStagingRecoveryContext } from './lib/retained-staging-recovery-context.mjs';
 import { ManagedReleaseGate } from './kubernetes-managed-release-gate.mjs';
 import { assertProviderHaFrontendPolicy } from './kubernetes-ha-provider-gate.mjs';
 import { maintenanceValidationValues } from './lib/managed-release-cutover.mjs';
@@ -558,4 +559,50 @@ test('single-proxy compact observations require the exact ready endpoint without
   assert.equal(observe().length, 2);
   f.pods[0].status.conditions = [];
   assert.throws(observe, /not ready/);
+});
+
+
+test('recovery public readiness refreshes verified installation settings before frontend observation', async t => {
+  for (const [edgeProfile, controlMode, minimum, hpa] of [
+    ['compact', 'singleton', 1, false],
+    ['compact', 'singleton', 2, true],
+    ['regional', 'replicated', 6, false],
+  ]) await t.test(edgeProfile + '/' + minimum, async () => {
+    const f = fixture(), calls = [];
+    f.pods = f.pods.filter(p => !p.metadata.name.startsWith('proxy-') || Number(p.metadata.name.slice(6)) < minimum);
+    if (controlMode === 'singleton') f.pods = f.pods.filter(p => p.metadata.name !== 'web-1');
+    for (const p of f.pods) p.spec.topologySpreadConstraints[0].minDomains = edgeProfile === 'compact' ? Math.min(minimum, 2) : 3;
+    const values = { availability: { gkeGatewayProfile: edgeProfile }, ha: { controlPlane: { mode: controlMode } },
+      autoscaling: { proxy: { enabled: hpa, minReplicas: minimum } }, replicaCount: { proxy: hpa ? minimum + 1 : minimum } };
+    const deployment = { metadata: { name: release + '-proxy', generation: 1 }, spec: { replicas: minimum },
+      status: { observedGeneration: 1, updatedReplicas: minimum, availableReplicas: minimum } };
+    for (const initial of [undefined, { availability: { gkeGatewayProfile: 'wrong-stale-profile' } }]) {
+      calls.length = 0;
+      const manifest = { identity: 'original-cleanup-manifest' };
+      const gate = { config: { namespace, release, deploymentTimeoutSeconds: 1, baseUrl: 'https://staging.example.test' },
+        cleanupManifest: manifest, providerValues: initial,
+        verifyRetainedInstallation: async observed => { assert.equal(observed, manifest); calls.push('verified'); return values; },
+        assertProofContext: async () => {},
+        kubectl: async args => { assert.equal(gate.providerValues, values); calls.push('frontend');
+          return { stdout: JSON.stringify(args.includes('deployment') ? deployment : { items: args.includes('pods') ? f.pods : f.nodes }) }; },
+        loadWorkflowKey: async options => { assert.deepEqual(options, { waitForRoute: true }); calls.push('key'); },
+        wait: async (label, check) => { assert.equal(label, 'original public configuration'); return check(); },
+        requestWorkflow: async (base, route) => { assert.equal(base, gate.config.baseUrl); assert.equal(route, '/api/config'); calls.push('config'); },
+      };
+      await RetainedStagingRecoveryContext.prototype.readyPublic.call(gate);
+      assert.equal(calls[0], 'verified');
+      assert.equal(calls.filter(c => c === 'verified').length, 1);
+      assert.ok(calls.includes('frontend'));
+      assert.deepEqual(calls.slice(-2), ['key', 'config']);
+    }
+  });
+  await t.test('an unverified installation cannot reach frontend or public API checks', async () => {
+    const reason = Error('Original manifest changed');
+    const unexpected = () => assert.fail('Readiness advanced after failed manifest verification');
+    await assert.rejects(RetainedStagingRecoveryContext.prototype.readyPublic.call({
+      config: { namespace, release, deploymentTimeoutSeconds: 1 },
+      verifyRetainedInstallation: async () => { throw reason; }, assertProofContext: unexpected,
+      kubectl: unexpected, loadWorkflowKey: unexpected, wait: unexpected,
+    }), error => error === reason);
+  });
 });

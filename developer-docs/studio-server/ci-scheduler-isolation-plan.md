@@ -11,6 +11,49 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### December 10 recovery frontend-settings handoff
+
+Repair source `246dc766e` passed the final committed-source local gate in
+7m27s, both develop gates, main Build and tooling publication `48455871164`
+(all 29 jobs). Application images remain from successful main build
+`48438402434`; tooling compatibility preserves their application-input digest.
+The reviewed recovery restored the same images to idle at Helm revision 2 and
+released both owned store guards. The original six recordings remain protected.
+No candidate staging qualification or production deployment has started.
+
+Final verification exposed a separate settings handoff defect: the maintenance
+CLI constructs a recovery context without calling `reconcileInstallation()`.
+Its `providerValues` therefore remained unset. Frontend verification defaulted
+to six regional proxies/two web replicas, although the actual verified retained
+installation is compact/singleton with one of each. The readiness loop could
+never succeed. A read-only live control reproduced that exact mismatch; all
+staging and production workloads were Ready. The 20-minute window expired with
+idle/guard actions acknowledged but reuse completion and lock release unfinished.
+Do not credit this as reusability or repeat the completed mutations.
+
+Ordered correction and gates:
+
+1. Make the shared recovery `readyPublic()` refresh its settings from the
+   verified original installed manifest before frontend observation. Keep the
+   real placement, NEG/backend health, controller, deadline and API checks.
+   Do not weaken their required replica floors or increase the timeout.
+2. Exercise that actual method and frontend observer together: absent/stale
+   settings, compact floors one/two, HPA floor, regional floor six, and failed
+   manifest verification before any readiness/API advancement. Existing health
+   and cancellation controls remain required. Run the final-source local profile
+   before delivering through develop/main and tooling publication. The focused
+   frontend/reuse run passed all 68 tests without skips; repository style passed.
+3. Before bounded execution, obtain a credential whose recorded ISO expiry
+   covers the entire window plus margin. The first continuation hit HTTP 401;
+   token expiry is plausible but unproved because the old expiry was not saved.
+   A later credential with verified lifetime still could not overcome the
+   settings defect. Preserve both failures separately.
+4. Freshly admit the original plan/journal from clean qualified source, then
+   review a new bounded authorization under the existing user approval. Preserve
+   old approvals, deadlines and action receipts. Independently verify recordings,
+   idle, current completion and lock closure before installation adoption and one
+   staging qualification; require protected production preflight afterward.
+
 ### December 10 qualified source and inherited idle recovery
 
 Both required develop workflows and main Build/Build Images passed on
