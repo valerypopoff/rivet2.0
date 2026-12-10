@@ -86,6 +86,31 @@ execution count prevents accidentally replacing that boundary with all mocks.
 The held-command timeout case remains real. The 10-second cleanup allowance,
 12-second wrapper, 15-second test and production code are unchanged.
 
+## Shared editor browser inventory
+
+The ordinary hosted browser matrix and local browser-shard adapter both consume
+scripts/ci/editor-test-shards.mjs. Decision AI model/menu coverage
+(jev-nodes.spec.ts) and credential/pricing coverage
+(llm-credential-names.spec.ts) now belong to that inventory. They use the existing
+scheduler, preview server, artifact and report validation paths; there is no
+separate maintained extra-spec list or new browser runner. The inventory guard
+checks these regressions remain included, each declared file appears exactly
+once across shards, and the existing balance/headroom constraints hold. A fixed
+inventory count does not establish coverage and is no longer asserted.
+
+Local validation still selects explicit complete shards. Adding files can change
+shard assignments: select the applicable shards for the final source and record
+which files actually ran. A single arbitrary shard does not certify all browser
+files. The complete repaired files passed 36 cases locally in 149026 ms,
+including setup, with no failures/skips/retries. Their test-case work was 96.3s
+and 42.5s; the scheduler retains 180s/90s hints with margin. This worktree review
+used the unchanged e8a373e27 application build and exact repaired test bytes,
+then restored the owned build checkout. It does not qualify the final committed
+source or establish hosted timing. Current assignments are llm-credential-names
+in 1/7 and jev-nodes in 4/7; recompute them if the inventory changes. Existing
+deadlines, single-worker isolated managed suite and no-skip/no-retry report
+requirements remain unchanged.
+
 ## One checkout for validation and audits
 
 Use plain Node 24 to validate a committed revision without depending on the

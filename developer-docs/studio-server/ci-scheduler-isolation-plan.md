@@ -11,6 +11,54 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### Current checkpoint: save/menu and browser inventory passed focused review
+
+Combined source e8a373e27 passed the full clean profile and npm/Rust audits:
+2,277 Core tests and 101 browser cases in shard 2/7 passed, and the real-store
+journey preserved 752 recordings through recovery/resumption and next preparation.
+The separate changed-file browser pass then had 35 passes and one failure. The
+Joey model save/reload case waited 15 seconds for Save current project without
+opening the project context menu that owns that button. Saved screenshot and
+accessibility evidence confirm the menu was closed. This demonstrates a test
+interaction error; the save/reload assertions did not execute. The original
+failure remains in artifacts/combined-e8a373e27-failure.json and its Playwright
+trace/video/screenshot. No fix, retry or push followed that failed gate.
+
+The approved implementation now reuses openProjectContextMenu with the named
+project and clicks Save within the returned menu. The saved-payload, exactly-one
+save and reload/model assertions remain. Adjacent direct Save actions already
+open that menu and require no rewrite. No fallback locator, sleep, timeout
+increase, direct save API shortcut or second save helper was added.
+
+Both Decision AI browser files now join the existing shared CI inventory. The
+fixed inventory-count assertion is removed; required-file membership, unique and
+complete shard coverage, balancing and existing headroom checks remain. The
+existing scheduler and test runners remain the only execution path. Conservative
+work hints include margin around measured local passing work; hosted timing has
+not yet been measured.
+
+Review replaced the button-disappearance postcondition with the editor's cleared
+dirty marker, so closing a menu cannot masquerade as save completion. The test
+also asserts one save after reload. No new product or save helper was needed.
+Focused shard-policy tests passed both coverage/balance and budget checks. Both
+complete browser files passed 36 cases with zero failures/skips/retries in
+149026 ms; the original Joey save/reload case passed in 8.6s. Test-case totals
+were 96.3s for jev-nodes and 42.5s for llm-credential-names; retain the 180s/90s
+work hints rather than overfit them. Current assignments are 4/7 and 1/7,
+respectively; their work hints are 1015s and 1020s under the existing budgets.
+
+The UI review used the unchanged e8a373e27 application build plus the exact
+repaired test bytes, ran the repo headless observer, then restored the owned
+build checkout and closed its preview. This is a worktree review, not final
+committed-source validation. Shard log: artifacts/save-inventory-review-shards.log.
+UI report/log/trace: the retained validate-commit-cMYoFF checkout under
+artifacts/save-inventory-review-ui. The earlier failed artifacts remain intact.
+Changes remain uncommitted. Next commit the reviewed diff and validate the final
+source with applicable Core/UI coverage before any push. Cover both affected
+shards; an arbitrary single shard does not cover every browser file. Develop/main
+CI and staging preservation gates remain required. Missing original staging
+recordings remain unresolved; this repair authorizes no cloud operation.
+
 ### Current integration checkpoint: combined SubQ and CI source awaits validation
 
 The standalone CI repair 860b518db passed its complete clean profile and audits

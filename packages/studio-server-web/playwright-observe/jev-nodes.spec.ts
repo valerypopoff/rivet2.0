@@ -993,9 +993,10 @@ test('Joey model IDs and labels survive saving and reloading run and Profile set
   await provider.press('Enter');
   await selectDecisionModel(editor, 'Joey-1 (2b)');
   await editor.getByRole('button', { name: 'Export Decision AI settings to profile node', exact: true }).click();
-  await page.getByRole('button', { name: 'Save current project', exact: true }).click();
+  const projectMenu = await openProjectContextMenu(page, projectName);
+  await projectMenu.getByRole('button', { name: 'Save current project', exact: true }).click();
   await expect.poll(() => saves).toBe(1);
-  await expect(page.locator('.active-project-save-button')).toHaveCount(0);
+  await expect(editor.locator('.projects-container .project.active')).not.toHaveClass(/\bhas-unsaved-changes\b/);
   const [savedProject] = deserializeProject(savedContents);
   const modelNodes = savedProject.graphs.main!.nodes.filter((node) =>
     ['classifierEvaluate', 'classifierProfile'].includes(node.type),
@@ -1021,6 +1022,7 @@ test('Joey model IDs and labels survive saving and reloading run and Profile set
   await expect(
     editor.locator('.row.custom').filter({ has: model }).getByText('Joey-1 (2b)', { exact: true }),
   ).toBeVisible();
+  expect(saves).toBe(1);
 });
 
 test('Decision AI model selectors preserve custom names and input ports across all providers', async ({ page }) => {

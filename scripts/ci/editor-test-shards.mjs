@@ -47,6 +47,10 @@ const weightedSpecs = [
   ['node-editor-ownership.spec.ts', 105],
   ['node-editor-lifecycle.spec.ts', 215],
   ['llm-temperature.spec.ts', 65],
+  // December 10 complete passing local files: 96.3s / 42.5s of test-case work.
+  // Work hints include margin; hosted timings still need measurement.
+  ['jev-nodes.spec.ts', 180],
+  ['llm-credential-names.spec.ts', 90],
   ['evaluation-history-paging.spec.ts', 45],
   ['evaluation-trial-orchestration.spec.ts', 20],
   ['partial-run-preload.spec.ts', 10],
