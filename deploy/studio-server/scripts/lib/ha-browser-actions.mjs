@@ -20,10 +20,10 @@ export function assertHaBrowserGate(gate, baseUrl = gate?.config?.baseUrl) {
   assert.equal(requested.origin, approved.origin, 'Browser credentials must stay on the approved origin');
 }
 
-/** Every owned cleanup is attempted; diagnostics cannot erase the first failure. */
-export async function settleHaProbeResources(close, report = [], failure) {
+/** Join independent closes before dependent cleanup and diagnostics. Keep the first failure. */
+export async function settleHaProbeResources(close, after = [], failure) {
   const results = await Promise.allSettled(close.map((action) => Promise.resolve().then(action)));
-  results.push(...(await Promise.allSettled(report.map((action) => Promise.resolve().then(action)))));
+  results.push(...(await Promise.allSettled(after.map((action) => Promise.resolve().then(action)))));
   const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
   if (errors.length) {
     throw new AggregateError(

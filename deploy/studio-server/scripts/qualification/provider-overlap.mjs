@@ -490,7 +490,7 @@ export async function startProviderOverlapProbe(
     close() {
       return (closing ??= (async () => {
         running = false;
-        await settleHaProbeResources([() => observe, () => traffic.stop(), () => browsers.close()], [checkpoint]);
+        await settleHaProbeResources([() => observe, () => traffic.stop()], [() => browsers.close(), checkpoint]);
       })());
     },
   };

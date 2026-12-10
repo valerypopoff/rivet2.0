@@ -41,7 +41,9 @@ The implemented path is:
   Single-browser and paired close calls join one operation. Pair-start,
   traffic-start, overlap and ordinary-upgrade failures preserve the original
   error even if cleanup or report writing also fails. Existing settlement
-  dependencies and recording/ownership checks remain.
+  dependencies and recording/ownership checks remain. A held-read regression
+  requires overlap observation to finish before browsers close, including on
+  the failure path.
 - **Evidence from the failed boundary.** Startup writes a content-free report
   through the existing artifact writer. The existing safe diagnostic output
   retains stage, elapsed time, HTTP status, cookie presence and login/dashboard

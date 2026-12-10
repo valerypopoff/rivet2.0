@@ -509,6 +509,27 @@ test('bundle observer fixture uses final saved IDs and guarded non-retrying writ
     assert.equal(observed.editorRuns.length, 2);
     assert.equal(observed.finalOwnerCount, 1);
     assert.deepEqual(observed.maintenanceClaim.after, observed.maintenanceClaim.before);
+    let enterRead, releaseRead;
+    const entered = new Promise((resolve) => {
+      enterRead = resolve;
+    });
+    const held = new Promise((resolve) => {
+      releaseRead = resolve;
+    });
+    gate.pods = async () => {
+      enterRead();
+      await held;
+      return current;
+    };
+    await entered;
+    const closing = observer.close();
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(closed, false, 'The observer must finish before its browser is closed');
+    } finally {
+      releaseRead();
+    }
+    await closing;
   } finally {
     await observer.close();
   }
