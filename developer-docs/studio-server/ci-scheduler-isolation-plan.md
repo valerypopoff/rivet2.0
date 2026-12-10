@@ -38,6 +38,16 @@ original plan and unchanged journal; it verified current recording preservation
 without recovery or deployment. Refresh this admission from validated clean
 source before reviewing a new execution window.
 
+The first exact-commit profile on `c1de90820` passed source/native and all
+compiled Linux process/writer checks, then stopped in the real-store legacy
+recovery fixture: that caller had not supplied the newly required idle-admission
+callback. PostgreSQL/MinIO were healthy and all owned cleanup completed. The
+fixture now validates the maintenance origin/journal and asserts that admission
+precedes its real fixture mutations. The complete caller inventory contains only
+the maintained CLI, deterministic fixture and this real-store integration test.
+Repeat the final committed-source gate after this fixture-only correction;
+retain the failed receipt and do not push it as validated.
+
 Remaining ordered work:
 
 1. Reproduce the real inherited first-install shape. Share idle feasibility

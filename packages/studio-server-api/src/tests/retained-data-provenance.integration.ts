@@ -808,6 +808,7 @@ try {
   const journal = await maintenanceJournal(registry.api, third.settings.controlNamespace, plan, { create: true });
   let locked = true;
   stage = 'legacy-recovery';
+  let idleAdmitted = false;
   const restored = await executeRetainedReuse({
     plan,
     original: third,
@@ -815,7 +816,13 @@ try {
     bootstrap,
     beforeSnapshot: importSnapshot,
     journal,
-    gate: cleanupGate,
+    gate: {
+      ...cleanupGate,
+      requestWorkflow: async (...args: Parameters<typeof cleanupGate.requestWorkflow>) => {
+        if (args[2]) assert.equal(idleAdmitted, true, 'Admission must precede real fixture mutations');
+        return cleanupGate.requestWorkflow(...args);
+      },
+    },
     approval: {
       approved: true,
       planHash: qualificationHash(plan),
@@ -833,11 +840,18 @@ try {
       locked = false;
     },
     assertLockReleased: async () => assert.equal(locked, false),
-    restoreIdle: async () => {},
+    inspectIdle: async (maintenanceState: typeof third) => {
+      const current = await maintenanceState.read();
+      assertRetainedPreparationOrigin(current.object, current.record);
+      assert.equal(current.record.cleanupOwner.uid, (await journal.read()).object.metadata.uid);
+      idleAdmitted = true;
+    },
+    restoreIdle: async () => assert.equal(idleAdmitted, true),
     releaseGuards: async () => {},
     verifyReady: async () => {},
   });
   assert.equal(restored.outcome, 'reusable');
+  assert.equal(idleAdmitted, true);
   assert.equal(qualificationHash((await third.read()).record), hashFailed, 'Recovery must preserve the failed record');
   const fourth = registry.make('rivet-q-126-1', 'sha256:' + 'b'.repeat(64));
   stage = 'recovered-next-owner';
