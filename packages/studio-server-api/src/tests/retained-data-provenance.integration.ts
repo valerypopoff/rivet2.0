@@ -35,10 +35,15 @@ import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-c
 
 // Real persistence and normal publication/deletion; the separate reader process
 // uses exactly the isolation names required by the qualification inspector.
-const { stagingDataMetadata, stagingWebAssetMetadata, assertStagingDataProvenance, captureStagingDataProvenance } =
-  await import(
-    pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-data-provenance.mjs')).href
-  );
+const {
+  stagingDataMetadata,
+  stagingWebAssetMetadata,
+  assertStagingDataProvenance,
+  captureStagingDataProvenance,
+  provenanceBytesHash,
+} = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-data-provenance.mjs')).href
+);
 const { checkedRetainedDataHistory } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-data-history.mjs')).href
 );
@@ -69,6 +74,9 @@ const { maintenanceJournal } = await import(
 );
 const { qualificationHash } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs')).href
+);
+const { inspectRetainedReuse } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/maintain-retained-staging-reuse.mjs')).href
 );
 const { assertRetainedPreparationOrigin } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-reuse.mjs')).href
@@ -873,6 +881,199 @@ try {
     ).Body!.transformToByteArray(),
     originalBytes,
   );
+  // The original failed-attempt recording must survive alongside all older owners.
+  const fourthLoaded = await nextBackend.loadHostedProject(fourthProject.absolutePath);
+  const fourthDocument = structuredClone(project);
+  fourthDocument.metadata.id = fourthProject.id as typeof project.metadata.id;
+  await nextBackend.saveHostedProject({
+    projectPath: fourthProject.absolutePath,
+    contents: serializeProject(fourthDocument) as string,
+    datasetsContents: null,
+    expectedRevisionId: fourthLoaded.revisionId,
+  });
+  const fourthDraft = await nextBackend.listWorkflowProjectWebApps(fourthProject.relativePath);
+  await fourth.change((r: any) => {
+    r.fixtureCreations[0].receipt.revisionId = fourthDraft.draftRevisionId;
+  });
+  const failedRun = await nextBackend.evidence.begin({
+    projectId: fourthProject.id,
+    sourceProjectName: 'Recovered',
+    sourceProjectRelativePath: fourthProject.relativePath,
+    endpointName: 'preserve-failed-attempt',
+    runKind: 'published',
+    executionIdentity: { surface: 'workflow_endpoint', graphId: fourthDocument.metadata.mainGraphId! },
+  });
+  await nextBackend.evidence.outcome(failedRun, { state: 'succeeded', durationMs: 1 });
+  await nextBackend.evidence.persist(
+    {
+      sourceProject: fourthDocument,
+      sourceProjectPath: fourthProject.absolutePath,
+      executedProject: fourthDocument,
+      executedAttachedData: {},
+      executedDatasets: [],
+      endpointName: 'preserve-failed-attempt',
+      recordingSerialized: JSON.stringify({ fixture: 'original failed qualification' }),
+      runKind: 'published',
+      status: 'succeeded',
+      durationMs: 1,
+      executionIdentity: { surface: 'workflow_endpoint', graphId: fourthDocument.metadata.mainGraphId! },
+    },
+    failedRun,
+  );
+  const acknowledgedBaseline = await readState(fourth);
+  const baselineHash = provenanceBytesHash(acknowledgedBaseline);
+  await fourth.change((r: any) => {
+    r.closed = true;
+    r.phase = 'cleaned';
+    r.cleanupVerified = true;
+    r.acceptedWorkSettled = true;
+    r.testPhases = { prepare: { state: 'acknowledged' }, upgrade: { state: 'intent' } };
+    r.workers = [
+      { id: 'prepare', phase: 'prepare', closed: true },
+      { id: 'upgrade', phase: 'upgrade', closed: true, failed: true },
+    ];
+    r.dataProvenance = { baseline: { file: 'staging-data-baseline.json', sha256: baselineHash } };
+    r.retainedCleanup = { phase: 'quarantined', healthy: false, dataCleaned: false };
+  });
+  await fourth.application.finish({ healthy: false, dataCleaned: false, manifestDigest: 'sha256:' + 'b'.repeat(64) });
+  const fourthFailed = await fourth.read(),
+    fourthHash = qualificationHash(fourthFailed.record);
+  const preservedOrigin = structuredClone(fourthFailed.record.dataProvenanceOriginProof);
+  const installed = { manifestDigest: 'sha256:' + 'b'.repeat(64), version: 2, valuesDigest: 'e'.repeat(64) };
+  const inspectedCurrent = await fourth.application.read();
+  const inspected = await inspectRetainedReuse({
+    original: fourthFailed,
+    current: inspectedCurrent,
+    writerExit: { ...writerExit, writer: fourthFailed.record.actor, node: fourthFailed.record.actorNode },
+    lockGeneration: '124',
+    evidence: {
+      read: async (name: string, options: any) => {
+        assert.equal(name, fourth.operation.operationId + '/staging-data-baseline.json');
+        assert.equal(options.sha256, baselineHash);
+        return { bytes: Buffer.from(JSON.stringify(acknowledgedBaseline)) };
+      },
+    },
+    readBootstrap: async () => assert.fail('Existing origin cannot be imported again'),
+    readData: () => readState(fourth),
+    readStores: async () => stores,
+    inspectInstallation: async () => installed,
+  });
+  const evidenceBeforePending = (
+    await pool.query('SELECT availability FROM workflow_run_evidence WHERE run_id=$1', [failedRun.id])
+  ).rows[0];
+  assert.ok(evidenceBeforePending);
+  await pool.query("UPDATE workflow_run_evidence SET availability='pending' WHERE run_id=$1", [failedRun.id]);
+  try {
+    const pendingSnapshot = await readState(fourth);
+    assert.equal(pendingSnapshot.pendingPersistence, 1);
+    assert.throws(
+      () =>
+        planRetainedReuse({
+          original: fourthFailed,
+          current: { ...inspectedCurrent },
+          snapshot: pendingSnapshot,
+          baseline: acknowledgedBaseline,
+          installation: installed,
+          stores,
+          writerExit: { ...writerExit, writer: fourthFailed.record.actor, node: fourthFailed.record.actorNode },
+          lockGeneration: '124',
+        }),
+      /persistence is pending/,
+    );
+  } finally {
+    await pool.query('UPDATE workflow_run_evidence SET availability=$2 WHERE run_id=$1', [
+      failedRun.id,
+      evidenceBeforePending.availability,
+    ]);
+  }
+  assert.equal(inspected.plan.protocol, 2);
+  const recoveryJournal = await maintenanceJournal(registry.api, fourth.settings.controlNamespace, inspected.plan, {
+    create: true,
+  });
+  locked = true;
+  let applicationReplyLost = false;
+  const originalChange = fourth.application.change.bind(fourth.application);
+  fourth.application.change = async (...args: Parameters<typeof originalChange>) => {
+    const result = await originalChange(...args);
+    if (!applicationReplyLost) {
+      applicationReplyLost = true;
+      throw Error('Lost maintenance completion reply');
+    }
+    return result;
+  };
+  const preservedInput = {
+    plan: inspected.plan,
+    original: fourth,
+    application: fourth.application,
+    beforeSnapshot: inspected.snapshot,
+    baseline: inspected.baseline,
+    journal: recoveryJournal,
+    gate: cleanupGate,
+    approval: {
+      approved: true,
+      planHash: qualificationHash(inspected.plan),
+      preserveAllRecordings: true,
+      newDeployment: false,
+      startsAt: new Date(Date.now() - 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    },
+    readData: (s: any) => readState(s ?? fourth),
+    readStores: async () => stores,
+    assertOriginal: async () => {
+      assert.equal(qualificationHash((await fourth.read()).record), fourthHash);
+    },
+    assertWriterExit: async () => {},
+    assertLock: async () => assert.equal(locked, true),
+    releaseLock: async () => {
+      locked = false;
+    },
+    assertLockReleased: async () => assert.equal(locked, false),
+    inspectInstallation: async () => installed,
+    inspectIdle: async () => {},
+    restoreIdle: async () => {},
+    releaseGuards: async () => {},
+    verifyReady: async () => {},
+  };
+  await assert.rejects(executeRetainedReuse(preservedInput), /Lost maintenance completion reply/);
+  assert.equal((await executeRetainedReuse(preservedInput)).outcome, 'reusable');
+  assert.equal(qualificationHash((await fourth.read()).record), fourthHash);
+  const fifth = registry.make('rivet-q-127-1', 'sha256:' + 'b'.repeat(64));
+  registry.publishJanitorHealth();
+  await fifth.arm(actor);
+  await fifth.namespace();
+  assertRetainedPreparationOrigin((await fifth.read()).object, (await fifth.read()).record);
+  assert.deepEqual((await fifth.read()).record.dataProvenanceOriginProof, preservedOrigin);
+  const fifthFolder = await nextBackend.createWorkflowFolderItem(fifth.operation.operationId, '');
+  const fifthProject = await nextBackend.createWorkflowProjectItem(fifthFolder.relativePath, 'Next preparation');
+  await fifth.change((r: any) => {
+    r.fixtureFolder = fifthFolder;
+    r.fixtureCreations = [{ kind: 'project', requestId: randomUUID(), receipt: fifthProject }];
+  });
+  const nextPreparationData = await readState(fifth);
+  assertStagingDataProvenance(nextPreparationData, (await fifth.read()).record, nextPreparationData);
+  assert.equal(nextPreparationData.tables.workflow_recordings.length, volumeRuns + 1);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM workflow_recordings')).rows[0].n, volumeRuns + 1);
+  assert.equal(
+    (await pool.query('SELECT count(*)::int n FROM workflow_recordings WHERE recording_id=$1', [failedRun.id])).rows[0]
+      .n,
+    1,
+  );
+  assert.deepEqual(
+    await (
+      await s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + recordingKey }))
+    ).Body!.transformToByteArray(),
+    originalBytes,
+  );
+  const acknowledgedRecoveryToNextOwner = {
+    outcome: 'passed',
+    preservedRecordings: volumeRuns + 1,
+    failedOperationId: fourth.operation.operationId,
+    nextOperationId: fifth.operation.operationId,
+    originalRunRecordingPreserved: true,
+    originPreserved: true,
+    interruptedCompletionResumed: true,
+    nextPreparationVerified: true,
+  };
   console.log(
     JSON.stringify({ stage: 'legacy-import-next-admission', outcome: 'passed', preservedRecordings: volumeRuns }),
   );
@@ -884,7 +1085,8 @@ try {
       recordingId: handle.id,
       volumeRuns,
       inventoryBytes,
-      ownersVerified: 4,
+      ownersVerified: 5,
+      acknowledgedRecoveryToNextOwner,
       writerSettlementVerified: true,
       recoveryToNextOwner: {
         outcome: 'passed',

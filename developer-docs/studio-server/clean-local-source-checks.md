@@ -335,10 +335,14 @@ semantics unchanged.
 The long retained-data fixture explicitly publishes fresh synthetic janitor
 health before each owner admission, preserving the ConfigMap UID. Reads never
 refresh it, and the stale-health negative still rejects admission. This models the control-plane observation; it
-does not certify the real cloud janitor. Its result now requires four verified
-owners and a `recoveryToNextOwner` witness with distinct failed/next operation IDs
-and the preserved recording count. The log reader and final local gate share the
-same validator, so an older three-owner result cannot stand in for this coverage.
+does not certify the real cloud janitor. Its result requires five verified
+owners, the legacy `recoveryToNextOwner` witness and an
+`acknowledgedRecoveryToNextOwner` witness. The latter preserves all 751 retained
+recordings plus the failed attempt's recording, preserves the original origin,
+resumes interrupted completion, rejects pending persistence and verifies the
+next owner's actual fixture preparation. Both witnesses bind distinct failed/next
+operation IDs. The log reader and final local gate share the same validator, so
+an older four-owner result cannot stand in for this coverage.
 
 Storage readiness uses bounded PostgreSQL/MinIO observations under the existing
 45-second storage-start and 30-second suite-start limits. It closes the actual
@@ -736,8 +740,9 @@ node scripts/ci/rehearse-source-contracts.mjs --sha $sourceSha --pre-push --base
 This requires the source/native checks, a fresh Linux build and production
 endpoint process pilot, its deterministic worker-scheduling regressions, and
 the real PostgreSQL/MinIO retained-data lifecycle. The data test covers old/new
-frontend assets, a legitimate settings revision, 751 recordings, normal cleanup
-and four successive owners, including recovery to the next owner. Required stages
+frontend assets, a legitimate settings revision, 751 retained recordings plus
+one failed-attempt recording, normal cleanup and five successive owners,
+including legacy and acknowledged-baseline recovery to next preparation. Required stages
 cannot be skipped or replaced by
 an empty successful command. That same required real-store stage checks that
 the actual backend cannot finish its drain while an S3 write is held, and that

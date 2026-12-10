@@ -26,7 +26,7 @@ export function retainedReuseCompletion(current, original, registryUid) {
   assert.equal(qualificationHash(receipt), ref.completionHash, 'Reuse completion changed');
   assert.equal(receipt.kind, RETAINED_REUSE);
   assert.deepEqual(receipt.scope, record.scope, 'Completion scope differs from its journal');
-  assert.equal(receipt.protocol, 1);
+  assert.ok([1, 2].includes(receipt.protocol), 'Unsupported preservation completion protocol');
   assert.equal(receipt.qualificationPassed, false, 'Recovery cannot qualify the failed release');
   assert.equal(receipt.scope.originalRecordHash, qualificationHash(original), 'Original failed record changed');
   assert.equal(receipt.scope.operationId, original.operation.operationId);
@@ -59,7 +59,18 @@ export function retainedReuseCompletion(current, original, registryUid) {
     fixtureProjectWrites: record.fixtureProjectWrites ?? original.fixtureProjectWrites,
     fixtureFolderDelete: record.fixtureFolderDelete ?? original.fixtureFolderDelete,
   };
-  assert.equal(receipt.originProof?.evidence?.planHash, ref.planHash);
+  if (receipt.protocol === 1) assert.equal(receipt.originProof?.evidence?.planHash, ref.planHash);
+  else {
+    assert.equal(original.testPhases?.prepare?.state, 'acknowledged');
+    assert.equal(original.testPhases?.upgrade?.state, 'intent');
+    assert.ok(!(original.helmWrites ?? []).length);
+    assert.equal(receipt.preservation?.baselineHash, original.dataProvenance?.baseline?.sha256);
+    assert.match(receipt.preservation.baselineHash, /^[a-f0-9]{64}$/);
+    assert.equal(receipt.preservation.settledHash, original.dataProvenance?.settled?.sha256 ?? null);
+    assert.deepEqual(receipt.originProof, retainedStagingOriginProof(original));
+    assert.deepEqual(receipt.preservation.originProof, receipt.originProof);
+    assert.equal(receipt.preservation.installation.manifestDigest, receipt.scope.manifestDigest);
+  }
   retainedStagingOriginProof(inheritance);
   assert.ok(fixtureNamespaceReceiptIds(inheritance), 'Recovered namespace history is incomplete');
   checkedRetainedDataHistory(inheritance);

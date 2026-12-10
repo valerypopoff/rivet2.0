@@ -252,7 +252,7 @@ const r=JSON.parse(await fs.readFile(read,'utf8')), directory=path.dirname(out);
 console.log('private adapter log');
 let receipt={...r,passed:true};
 if(r.stage==='backup'){
- receipt={...receipt,kind:r.consistency==='online'?'rivet-recovery-checkpoint':'rivet-frozen-recovery-checkpoint',capturedAt:new Date().toISOString(),databaseRestoreVerified:true,
+ receipt={...receipt,kind:r.consistency==='online'?'rivet-recovery-checkpoint':'rivet-frozen-recovery-checkpoint',capturedAt:r.startedAt,databaseRestoreVerified:true,
  objectReferencesCovered:true,encryptionKeysRecoverable:true,unrelatedDataExcluded:true,artifacts:[]};
  for(const role of ['database','objects','keys','verification']){const text=role+' recovery bytes';await fs.writeFile(path.join(directory,role),text);
  receipt.artifacts.push({role,path:role,sha256:'sha256:'+createHash('sha256').update(text).digest('hex')});}
@@ -1041,3 +1041,14 @@ for (const failure of ['before', 'backup', 'rollout'])
     assert.equal(stages.filter((name) => name === 'abort-preparation').length, failure === 'backup' ? 1 : 0);
     assert.equal(reports.at(-1).state, failure === 'rollout' ? 'deployment-incomplete' : 'preparation-failed');
   });
+
+test('synthetic backup capture uses the request clock independently of its subprocess clock', async (t) => {
+  const f = await fixture(t);
+  const controlledNow = Date.now() - 60_000;
+  const report = await runDeploymentStage(f.approval, 'backup', f.context, { ...f.options, now: () => controlledNow });
+  assert.equal(report.verified, true);
+  const request = JSON.parse(await fs.readFile(path.join(report.directory, 'request.json'), 'utf8'));
+  const receipt = JSON.parse(await fs.readFile(path.join(report.directory, 'receipt.json'), 'utf8'));
+  assert.equal(receipt.capturedAt, request.startedAt);
+  assert.equal(Date.parse(receipt.capturedAt), controlledNow);
+});

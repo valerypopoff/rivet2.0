@@ -10,17 +10,25 @@ import {
   planRetainedReuse,
   executeRetainedReuse,
   assertReuseApproval,
+  assertPreservedInstallation,
   RETAINED_REUSE_RESUME,
 } from './lib/retained-staging-reuse-maintenance.mjs';
 import { completedRetainedReceipt } from './lib/retained-staging-application.mjs';
-import { assertRetainedPreparationOrigin } from './lib/retained-staging-reuse.mjs';
+import { assertRetainedPreparationOrigin, retainedReuseCompletion } from './lib/retained-staging-reuse.mjs';
 import { qualificationHash as hash } from './lib/runtime-qualification-execution.mjs';
-import { assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
+import { assertStagingDataProvenance, provenanceBytesHash } from './lib/staging-data-provenance.mjs';
 import { fixtureNamespaceReceiptIds } from './lib/fixture-namespace-receipts.mjs';
 import { executeProviderPhase } from './qualification/provider-entry.mjs';
 import { verifyRetainedStagingCleanup } from './lib/retained-staging-cleanup.mjs';
 import { providerProgressStep } from './lib/provider-progress.mjs';
-import { maintainRetainedReuse, readRetainedWriterProof } from './maintain-retained-staging-reuse.mjs';
+import {
+  maintainRetainedReuse,
+  readRetainedWriterProof,
+  readRetainedReuseSnapshot,
+  readRetainedRecoveryProvenance,
+  observePreservedInstallation,
+  inspectRetainedReuse,
+} from './maintain-retained-staging-reuse.mjs';
 import { proveStagingWriterExit, stagingWriterPath } from './lib/staging-actor-observation.mjs';
 
 async function writerProofFile(t, contents) {
@@ -203,7 +211,12 @@ test('a missing node without an earlier exit proof never authorizes recovery', a
   assert.deepEqual(calls, [stagingWriterPath(proof.writer), '/api/v1/nodes/' + proof.node.name]);
 });
 
-async function failedFixture(t, failure, toolingSource) {
+async function failedFixture(
+  t,
+  failure,
+  toolingSource,
+  { acknowledged = false, imported = false, settled = false } = {},
+) {
   const f = await retained(t),
     state = f.state;
   await state.arm(actor);
@@ -234,6 +247,7 @@ async function failedFixture(t, failure, toolingSource) {
   const original = await state.read(),
     current = await state.application.read();
   const snapshot = {
+    pendingPersistence: 0,
     protocol: 1,
     operationId: state.operation.operationId,
     namespaceUid: original.record.namespaceUid,
@@ -289,6 +303,69 @@ async function failedFixture(t, failure, toolingSource) {
     node: original.record.actorNode,
     observedAt: new Date().toISOString(),
   };
+  const baseline = acknowledged ? structuredClone(snapshot) : undefined;
+  const installation = acknowledged
+    ? {
+        manifestDigest: state.operation.predecessorManifestDigest,
+        version: 2,
+        valuesDigest: 'f'.repeat(64),
+      }
+    : undefined;
+  const settledSnapshot = settled ? structuredClone(snapshot) : undefined;
+  if (acknowledged) {
+    const origin = {
+      namespaceUid: original.record.namespaceUid,
+      registryUid: bootstrap.metadata.uid,
+      operationId: bootstrapRecord.operation.operationId,
+    };
+    const native = {
+      protocol: 1,
+      ...origin,
+      observedAt: new Date().toISOString(),
+      stores: stores.map((s) => ({
+        ...s,
+        empty: true,
+        deploymentUid: s.name + '-deploy',
+        podUid: s.name + '-pod',
+        containerId: 'container',
+      })),
+    };
+    const evidence = {
+      origin,
+      namespaceUid: origin.namespaceUid,
+      applicationUid: current.object.metadata.uid,
+      applicationNonce: original.record.creationNonce,
+      originalRecordHash: hash(bootstrapRecord),
+      snapshotHash: hash(snapshot),
+      ownershipHash: 'c'.repeat(64),
+      planHash: 'd'.repeat(64),
+      stores,
+    };
+    const originProof = {
+      protocol: 1,
+      kind: imported ? 'reviewed-legacy-import' : 'native-bootstrap',
+      origin,
+      applicationUid: current.object.metadata.uid,
+      applicationNonce: original.record.creationNonce,
+      ...(imported ? { evidence, evidenceHash: hash(evidence) } : { native, evidenceHash: hash(native) }),
+    };
+    await state.change((r) => {
+      r.testPhases = { prepare: { state: 'acknowledged' }, upgrade: { state: 'intent' } };
+      r.workers = [
+        { id: 'prepare', phase: 'prepare', closed: true },
+        { id: 'upgrade', phase: 'upgrade', closed: true, failed: true },
+      ];
+      r.dataProvenance = {
+        baseline: { file: 'staging-data-baseline.json', sha256: provenanceBytesHash(baseline) },
+        ...(settled
+          ? { settled: { file: 'staging-data-settled.json', sha256: provenanceBytesHash(settledSnapshot) } }
+          : {}),
+      };
+      r.dataProvenanceOrigin = origin;
+      r.dataProvenanceOriginProof = originProof;
+    });
+    Object.assign(original, await state.read());
+  }
   const plan = planRetainedReuse({
     original,
     current,
@@ -298,6 +375,9 @@ async function failedFixture(t, failure, toolingSource) {
     writerExit,
     lockGeneration: '123',
     ...(toolingSource ? { toolingSource } : {}),
+    baseline,
+    settled: settledSnapshot,
+    installation,
   });
   const journal = await maintenanceJournal(f.api, state.settings.controlNamespace, plan, { create: true });
   const calls = [];
@@ -359,6 +439,9 @@ async function failedFixture(t, failure, toolingSource) {
     original: state,
     application: state.application,
     beforeSnapshot: snapshot,
+    baseline,
+    settled: settledSnapshot,
+    inspectInstallation: async () => structuredClone(installation),
     bootstrap,
     gate,
     readData: async () => {
@@ -389,7 +472,28 @@ async function failedFixture(t, failure, toolingSource) {
       maybeFail('readiness');
     },
   };
-  return { ...f, original, plan, input, calls, snapshot };
+  return {
+    ...f,
+    original,
+    plan,
+    input,
+    calls,
+    snapshot,
+    installation,
+    planning: {
+      original,
+      current,
+      bootstrap,
+      snapshot,
+      stores,
+      writerExit,
+      lockGeneration: '123',
+      toolingSource,
+      baseline,
+      settled: settledSnapshot,
+      installation,
+    },
+  };
 }
 
 for (const failure of [undefined, 'folder', 'readiness', 'application', 'lock'])
@@ -727,4 +831,212 @@ test('duplicate recorded tooling approvals cannot hide contradictory journal evi
   const calls = [...f.calls];
   await assert.rejects(executeRetainedReuse(f.input), /Conflicting tooling approval receipts/);
   assert.deepEqual(f.calls, calls);
+});
+
+for (const imported of [false, true])
+  for (const settled of [false, true])
+    for (const failure of [undefined, 'folder', 'readiness', 'application', 'lock'])
+      test(
+        'acknowledged preparation -> failed pre-install upgrade -> preservation -> next owner (' +
+          [
+            imported ? 'imported' : 'native',
+            settled ? 'original-settled' : 'fresh-preservation',
+            failure ?? 'ordinary',
+          ].join(', ') +
+          ')',
+        async (t) => {
+          const f = await failedFixture(t, failure, undefined, { acknowledged: true, imported, settled });
+          assert.equal(f.plan.protocol, 2);
+          assert.equal(f.plan.bootstrapRecordHash, undefined, 'Normal recovery must not manufacture a legacy import');
+          const origin = structuredClone(f.original.record.dataProvenanceOriginProof);
+          const before = hash(f.original.record);
+          if (failure) await assert.rejects(executeRetainedReuse(f.input), /lost /);
+          assert.equal((await executeRetainedReuse(f.input)).outcome, 'reusable');
+          assert.deepEqual(f.calls, ['project', 'folder', 'idle', 'guards', 'lock']);
+          assert.equal(hash((await f.state.read()).record), before);
+          const current = await f.state.application.read();
+          const next = f.make('rivet-q-124-1');
+          next.operation.recovery = { contract: 'actor-loss-recovery-v1' };
+          const inherited = await next.application.matchingPredecessor(current);
+          assert.deepEqual(inherited.dataProvenanceOriginProof, origin);
+          assert.equal(inherited.retainedDataHistory.rows.workflow_recordings.length, 1);
+          assert.equal(JSON.parse(current.completion.data.record).reuseCompletion.protocol, 2);
+          assert.equal(JSON.parse(current.completion.data.record).reuseCompletion.qualificationPassed, false);
+          assert.equal((await verifyRetainedStagingCleanup(f.state)).retainedApplication.phase, 'quarantined');
+        },
+      );
+
+for (const fault of [
+  'baseline',
+  'settled',
+  'recording',
+  'object',
+  'helm-write',
+  'prepare',
+  'upgrade',
+  'origin',
+  'installation',
+])
+  test('acknowledged recovery rejects ' + fault + ' before fixture changes', async (t) => {
+    const f = await failedFixture(t, undefined, undefined, { acknowledged: true, settled: true });
+    const data = f.planning;
+    if (fault === 'baseline') data.baseline = { ...data.baseline, namespaceUid: 'foreign' };
+    if (fault === 'settled') data.settled = undefined;
+    if (fault === 'recording') data.snapshot.tables.workflow_recordings = [];
+    if (fault === 'object') data.snapshot.objects = data.snapshot.objects.filter((o) => o.key !== 'recording.json');
+    if (fault === 'helm-write') data.original.record.helmWrites = [{ state: 'intent' }];
+    if (fault === 'prepare') data.original.record.testPhases.prepare.state = 'intent';
+    if (fault === 'upgrade') data.original.record.testPhases.upgrade.state = 'acknowledged';
+    if (fault === 'origin') data.original.record.dataProvenanceOriginProof.evidenceHash = '0'.repeat(64);
+    if (fault === 'installation') data.installation.manifestDigest = 'sha256:' + '0'.repeat(64);
+    assert.throws(() => planRetainedReuse(data));
+    assert.deepEqual(f.calls, []);
+  });
+
+test('changed live images block recovery before cleanup, even with an approved plan', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  f.input.inspectInstallation = async () => ({ ...f.installation, valuesDigest: '0'.repeat(64) });
+  await assert.rejects(executeRetainedReuse(f.input), /after review/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('original provenance loader requests exact acknowledged files only', async () => {
+  const record = {
+    operation: { operationId: 'rivet-q-123-1' },
+    dataProvenance: { baseline: { file: 'staging-data-baseline.json', sha256: 'a'.repeat(64) } },
+  };
+  const calls = [];
+  const evidence = {
+    read: async (name, options) => {
+      calls.push({ name, options });
+      return { bytes: Buffer.from('{"protocol":1}') };
+    },
+  };
+  assert.deepEqual(await readRetainedRecoveryProvenance(record, evidence), { baseline: { protocol: 1 } });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, 'rivet-q-123-1/staging-data-baseline.json');
+  assert.equal(calls[0].options.sha256, record.dataProvenance.baseline.sha256);
+  record.dataProvenance.baseline.file = '../foreign';
+  await assert.rejects(readRetainedRecoveryProvenance(record, evidence));
+  assert.equal(calls.length, 1);
+});
+
+test('the CLI inspection path selects original baseline evidence without a legacy-bootstrap lookup', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  const calls = [];
+  const result = await inspectRetainedReuse({
+    ...f.planning,
+    evidence: {
+      read: async (name, options) => {
+        calls.push(name);
+        assert.equal(options.sha256, f.plan.preservation.baselineHash);
+        return { bytes: Buffer.from(JSON.stringify(f.input.baseline)) };
+      },
+    },
+    readBootstrap: async () => assert.fail('Acknowledged recovery must preserve its existing origin'),
+    inspectInstallation: f.input.inspectInstallation,
+    readStores: f.input.readStores,
+    readData: f.input.readData,
+  });
+  assert.deepEqual(result.plan, f.plan);
+  assert.deepEqual(result.baseline, f.input.baseline);
+  assert.deepEqual(calls, [f.original.record.operation.operationId + '/staging-data-baseline.json']);
+});
+
+test('installed observation rejects mixed application images and incomplete Pod inventory', async () => {
+  const images = Object.fromEntries(
+    ['api', 'web', 'proxy'].map((name) => [name, { repository: name, digest: 'sha256:' + 'a'.repeat(64) }]),
+  );
+  const roles = {
+    backend: ['api', 'backend'],
+    execution: ['api', 'api'],
+    web: ['web', 'web'],
+    proxy: ['proxy', 'proxy'],
+    autoscaler: ['api', 'autoscaler'],
+  };
+  const pods = Object.entries(roles).map(([role, [image, name]]) => ({
+    metadata: { uid: role, labels: { 'app.kubernetes.io/component': role } },
+    spec: { containers: [{ name, image: images[image].repository + '@' + images[image].digest }] },
+  }));
+  const gate = {
+    cleanupManifest: { images },
+    lastVerifiedHelmVersion: 2,
+    verifyRetainedInstallation: async () => ({
+      release: { production: { manifestDigest: 'sha256:' + 'b'.repeat(64) } },
+    }),
+    pods: async () => pods,
+  };
+  assert.equal((await observePreservedInstallation(gate)).version, 2);
+  pods[0].spec.containers[0].image = 'foreign';
+  await assert.rejects(observePreservedInstallation(gate), /images changed/);
+  pods.shift();
+  await assert.rejects(observePreservedInstallation(gate), /Incomplete installed/);
+});
+
+for (const pending of [undefined, 1])
+  test('pending persistence ' + pending + ' cannot admit preservation', async (t) => {
+    const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+    f.planning.snapshot = { ...f.snapshot, pendingPersistence: pending };
+    assert.throws(() => planRetainedReuse(f.planning), /persistence is pending or unobserved/);
+    assert.deepEqual(f.calls, []);
+  });
+
+test('pending persistence appearing after review blocks cleanup', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  f.input.readData = async () => ({ ...f.snapshot, pendingPersistence: 1 });
+  await assert.rejects(executeRetainedReuse(f.input), /persistence is pending or unobserved/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('installed proof permits only the one owned idle revision and exact values', () => {
+  const before = { manifestDigest: 'sha256:' + 'a'.repeat(64), version: 2, valuesDigest: 'b'.repeat(64) };
+  const idle = { valuesDigest: 'canonical-sha256:' + 'c'.repeat(64) };
+  const after = { ...before, version: 3, valuesDigest: 'c'.repeat(64) };
+  assertPreservedInstallation(after, before, idle);
+  for (const change of [
+    { version: 2 },
+    { version: 4 },
+    { valuesDigest: 'd'.repeat(64) },
+    { manifestDigest: 'foreign' },
+  ])
+    assert.throws(() => assertPreservedInstallation({ ...after, ...change }, before, idle));
+  assert.throws(() => assertPreservedInstallation(after, before));
+});
+
+for (const fault of ['baseline', 'origin', 'scope'])
+  test('new completion refuses changed ' + fault + ' authority even with recomputed public hashes', async (t) => {
+    const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+    await executeRetainedReuse(f.input);
+    const current = await f.state.application.read();
+    const journal = JSON.parse(current.completion.data.record);
+    if (fault === 'baseline') journal.reuseCompletion.preservation.baselineHash = '0'.repeat(64);
+    if (fault === 'origin')
+      journal.reuseCompletion.originProof = { ...journal.reuseCompletion.originProof, evidenceHash: '0'.repeat(64) };
+    if (fault === 'scope') journal.reuseCompletion.scope.manifestDigest = 'foreign';
+    current.completion.data.record = JSON.stringify(journal);
+    current.record.reuseCompletion.completionHash = hash(journal.reuseCompletion);
+    assert.throws(() => retainedReuseCompletion(current, f.original.record, f.original.object.metadata.uid));
+  });
+
+test('legacy plans also reject known pending persistence and require a fresh observed zero before cleanup', async (t) => {
+  const f = await failedFixture(t);
+  const pending = { ...f.snapshot, pendingPersistence: 1 };
+  assert.throws(() => planRetainedReuse({ ...f.planning, snapshot: pending }), /persistence is pending/);
+  for (const value of [undefined, 1]) {
+    f.input.readData = async () => ({ ...f.snapshot, pendingPersistence: value });
+    await assert.rejects(executeRetainedReuse(f.input), /persistence is pending or unobserved/);
+  }
+  assert.deepEqual(f.calls, []);
+});
+
+test('execution and independent verification read only the exact reviewed snapshot', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-reuse-snapshot-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'snapshot.json');
+  const snapshot = { protocol: 1, tables: { workflow_recordings: [{ hash: 'original' }] }, objects: [] };
+  const plan = { snapshotHash: hash(snapshot) };
+  await fs.writeFile(file, JSON.stringify(snapshot));
+  assert.deepEqual(await readRetainedReuseSnapshot(file, plan), snapshot);
+  await fs.writeFile(file, JSON.stringify({ ...snapshot, tables: { workflow_recordings: [] } }));
+  await assert.rejects(readRetainedReuseSnapshot(file, plan), /snapshot changed/);
 });

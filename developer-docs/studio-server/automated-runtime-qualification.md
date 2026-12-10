@@ -171,7 +171,7 @@ only an allowlisted table, row fingerprint and bounded baseline/current counts.
 The real PostgreSQL/MinIO regression is
 `yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed`.
 It is registered in the existing managed lane and exercises original data,
-normal unpublish/delete, three owners and an unowned-row rejection. It also
+normal unpublish/delete, five owners and an unowned-row rejection. It also
 publishes two frontend builds with the production publisher, verifies their
 serialized catalogs, preserves the original bytes through cleanup and reads
 an old file using the new frontend's asset reader. The publisher and inspector
@@ -188,8 +188,9 @@ first request and continued observation until the caller stops it. Its unchanged
 25-minute outer deadline permits at most 751 such requests. This is an availability
 and continuity witness; the separate capacity tests retain their own load rules.
 Other HA callers keep their existing cadence and minimum-sample contracts. The
-managed provenance regression persists that full 751-run allowance, then checks
-history, deletion and three-owner reuse within the existing two-MiB inventory
+managed provenance regression persists that full 751-run allowance, adds the
+failed recovery attempt's own recording, then checks history, deletion and
+five-owner reuse within the existing two-MiB inventory
 and 800,000-byte history limits. Inventory serialization failures now report the
 actual byte count and fixed limit without row contents.
 

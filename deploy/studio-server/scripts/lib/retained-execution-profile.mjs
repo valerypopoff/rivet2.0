@@ -211,11 +211,14 @@ export async function inspectRetainedIdleTransition(gate, manifest = gate.operat
       assert.equal(record.cleanupOwner?.kind, 'maintenance-journal');
       assert.equal(record.cleanupOwner.uid, object.metadata.uid, 'Legacy idle maintenance journal changed');
       const proof = retainedStagingOriginProof(record);
-      assert.equal(proof.kind, 'reviewed-legacy-import');
+      if (record.preservation) assert.deepEqual(proof, record.preservation.originProof);
+      else assert.equal(proof.kind, 'reviewed-legacy-import');
       assert.equal(record.scope?.namespaceUid, record.namespaceUid);
       assert.equal(record.scope?.applicationUid, proof.applicationUid);
       assert.equal(record.scope?.applicationNonce, proof.applicationNonce);
-      assert.equal(proof.evidence.planHash, record.planDigest, 'Legacy idle reviewed plan changed');
+      if (!record.preservation)
+        assert.equal(proof.evidence.planHash, record.planDigest, 'Legacy idle reviewed plan changed');
+      else assert.match(record.planDigest, /^[a-f0-9]{64}$/);
       assert.equal(
         record.scope?.manifestDigest,
         values.release.production.manifestDigest,

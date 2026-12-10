@@ -1388,7 +1388,9 @@ test('real CLI runs approved drivers once and distinguishes pre-start failures f
     await put('candidate/candidate-release-manifest.json', f.operation.candidate);
     await put('original/promoted-release-manifest.json', f.promoted);
     await put('predecessor.json', f.operation.previous);
-    await put('installed.json', { ...f.operation.installed, observedAt: new Date().toISOString() });
+    // The fixture already supplies a valid two-minute-old observation. Do not
+    // replace it with a parent-process clock that can be ahead of the child on Windows.
+    await put('installed.json', f.operation.installed);
     await put('build-identity.json', { runId: '123', runAttempt: 1 });
     const facts = structuredClone(f.facts);
     facts.fail = failure;

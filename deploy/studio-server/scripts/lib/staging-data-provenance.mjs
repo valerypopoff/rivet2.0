@@ -63,7 +63,7 @@ export async function stagingDataMetadata(historyOwners = []) {
       secretAccessKey: e.RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY,
     },
   });
-  const result = { storagePrefix: prefix, tables: {}, objects: [] },
+  const result = { storagePrefix: prefix, tables: {}, objects: [], pendingPersistence: 0 },
     deadline = AbortSignal.timeout(90000);
   const actions = [];
   a.ok(Array.isArray(historyOwners) && historyOwners.length <= 50000);
@@ -99,6 +99,7 @@ export async function stagingDataMetadata(historyOwners = []) {
       result.tables[tablename] = rows
         .map(({ row }) => {
           const metadata = { hash: hash(row) };
+          if (tablename === 'workflow_run_evidence' && row.availability === 'pending') result.pendingPersistence++;
           const identityFields = {
             web_app_action_runs: ['run_id', 'owner_scope'],
             workflow_recordings: ['recording_id', 'workflow_id'],

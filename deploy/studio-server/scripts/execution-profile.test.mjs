@@ -828,3 +828,38 @@ test('retained values are accepted only from a successfully deployed Helm revisi
   release.namespace = 'rivet';
   await assert.rejects(gate.verifyRetainedInstallation(manifest));
 });
+
+for (const native of [false, true])
+  test(
+    'acknowledged preservation keeps its original ' +
+      (native ? 'native' : 'imported') +
+      ' origin during idle restoration',
+    async () => {
+      const f = inheritedInitialInstallFixture();
+      if (native) {
+        f.record.dataProvenanceOriginProof = {
+          protocol: 1,
+          kind: 'native-bootstrap',
+          origin: f.record.dataProvenanceOrigin,
+          applicationUid: 'application',
+          applicationNonce: 'application-nonce',
+          native: {
+            ...bootstrapFixture().record.bootstrapOrigin,
+            namespaceUid: f.record.namespaceUid,
+            registryUid: f.record.dataProvenanceOrigin.registryUid,
+            operationId: f.record.dataProvenanceOrigin.operationId,
+          },
+        };
+      }
+      if (native)
+        f.record.dataProvenanceOriginProof.evidenceHash = qualificationHash(f.record.dataProvenanceOriginProof.native);
+      const origin = structuredClone(f.record.dataProvenanceOriginProof);
+      f.record.preservation = { originProof: structuredClone(origin) };
+      f.record.planDigest = 'f'.repeat(64); // Current maintenance is not the historical import.
+      await inspectRetainedIdleTransition(f.gate);
+      await transitionRetainedExecutionProfile(f.gate, { idle: true });
+      assert.equal(f.writes.length, 1);
+      assert.deepEqual(f.record.dataProvenanceOriginProof, origin);
+      assert.equal(f.record.executionProfileTransitions.idle.state, 'settled');
+    },
+  );

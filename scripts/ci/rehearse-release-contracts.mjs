@@ -215,7 +215,7 @@ export function assertManagedDataReport(log) {
 function assertManagedDataResult(report) {
   assert.equal(report?.contract, 'retained-data-provenance-v1', 'Missing managed lifecycle result');
   assert.equal(report.outcome, 'passed');
-  assert.equal(report.ownersVerified, 4);
+  assert.equal(report.ownersVerified, 5);
   assert.equal(report.writerSettlementVerified, true, 'Real storage writer settlement was not verified');
   assert.ok(
     Number.isSafeInteger(report.volumeRuns) && report.volumeRuns >= 751 && report.volumeRuns <= 1000,
@@ -236,6 +236,19 @@ function assertManagedDataResult(report) {
   for (const key of ['failedOperationId', 'nextOperationId'])
     assert.match(report.recoveryToNextOwner[key] ?? '', /^rivet-q-\d+-\d+$/);
   assert.notEqual(report.recoveryToNextOwner.failedOperationId, report.recoveryToNextOwner.nextOperationId);
+  const preserved = report.acknowledgedRecoveryToNextOwner;
+  assert.equal(preserved?.outcome, 'passed', 'Missing acknowledged-baseline preservation recovery');
+  assert.equal(preserved.preservedRecordings, report.volumeRuns + 1);
+  for (const field of [
+    'originalRunRecordingPreserved',
+    'originPreserved',
+    'interruptedCompletionResumed',
+    'nextPreparationVerified',
+  ])
+    assert.equal(preserved[field], true, 'Incomplete preservation recovery evidence');
+  assert.equal(preserved.failedOperationId, report.recoveryToNextOwner.nextOperationId);
+  assert.match(preserved.nextOperationId ?? '', /^rivet-q-\d+-\d+$/);
+  assert.notEqual(preserved.failedOperationId, preserved.nextOperationId);
   return report;
 }
 

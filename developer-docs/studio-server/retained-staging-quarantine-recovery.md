@@ -10,6 +10,68 @@ still apply. With `--token-stdin`, acquire credentials whose actual ISO expiry
 covers the entire execution window plus margin; the plain token alone provides
 no lifetime guarantee. Keep tokens in memory/stdin, never in receipts or logs.
 
+## Acknowledged preparation with a failed pre-install upgrade
+
+Use the same recording-preserving entry point,
+`deploy/studio-server/scripts/maintain-retained-staging-reuse.mjs`, when preparation
+was acknowledged but the upgrade failed **before any application Helm write**.
+It does not support a partly applied upgrade, a changed predecessor, an unknown
+write or missing origin proof. Those cases remain quarantined for their owning
+reconciliation procedure. Destructive reset and successful-upgrade qualification
+recovery remain separate paths.
+
+1. Run `--mode inspect --operation rivet-q-RUN-ATTEMPT --settings SETTINGS
+   --kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`. Supply the saved
+   `--writer-proof FILE` when required. Do not supply a new bootstrap operation.
+   The planner chooses acknowledged recovery from the original baseline receipt;
+   an invalid receipt cannot fall back to legacy import. It verifies original
+   baseline bytes/hash and any recorded settled evidence, unchanged namespace,
+   original lock and worker exit, accepted-work settlement, data-origin proof,
+   physical store identities, deployed predecessor values/revision and every
+   live application image. Inspection is read-only and has a two-minute deadline.
+2. Keep the plan with its `.snapshot.json`, `.baseline.json` and, only when
+   originally recorded, `.settled.json` sidecars. The fresh metadata inventory
+   must explicitly report zero pending recording persistence. An absent count or
+   known pending write blocks admission. Live execution/verification requires
+   the same explicit zero for legacy plans, including plans predating this field. It is preservation evidence, not a
+   global shutdown receipt or a replacement for an absent historical baseline.
+   The existing backend drain cannot be used to establish in-place cleanup
+   readiness because it permanently retires the serving API. No new reversible
+   shutdown mechanism is introduced. Before/after checks must preserve every
+   original recording/history row and referenced object and reject unclassified
+   changes. An unexplained background mutation blocks completion.
+3. Review the exact plan hash, original fixture IDs, recordings, images and
+   actions. Obtain a separate approval with `approved:true`, `planHash`,
+   `startsAt`, `expiresAt`, `preserveAllRecordings:true`, `newDeployment:false`.
+   The window cannot exceed twenty minutes. Run `--mode execute --plan PLAN
+   --snapshot PLAN.snapshot.json --approval APPROVAL` with the same target flags
+   and a fresh output path. Execution requires the clean reviewed commit. It
+   cleans only acknowledged fixtures, restores the same release's idle profile
+   and releases the original guards and lock. It cannot install a candidate,
+   recreate/replay a fixture, or delete recordings or stores.
+4. After interruption, use the same plan, sidecars, journal and original window.
+   Observe unknown results; do not replay them. The repaired-tool resumption
+   procedure below handles a separately reviewed tooling change. Independent
+   `--mode verify --plan PLAN` checks this exact completion plan, recordings,
+   live predecessor images/revision, idle execution pool, public readiness,
+   accepted work and original lock absence before reporting reusable.
+
+Native and previously imported data origins are carried forward unchanged. The
+current plan/journal supplies maintenance authority independently of that older
+origin. The application record remains protocol 2; acknowledged recovery writes
+completion **receipt protocol 2**, which older receipt readers must reject.
+Legacy partial preparation retains receipt protocol 1. Both results explicitly
+record `qualificationPassed:false`: a reusable staging installation does not
+qualify the failed release or authorize production.
+
+The connected local regression uses the same CLI inspection/planner, executor,
+completion validator and next-owner admission, with real PostgreSQL/MinIO for
+recordings and cleanup. It retains all 751 older recordings plus the failed
+attempt's recording, rejects pending persistence, resumes a lost completion
+reply and creates the fifth owner's fixture. Kubernetes/Helm/lock observations
+are controlled substitutes in that fixture; it does not certify live cloud
+permissions or deployment readiness.
+
 ## Partial preparation and legacy origin import
 
 A failed preparation without an acknowledged baseline cannot use the destructive
@@ -70,9 +132,10 @@ a workflow.
 Before fixture cleanup, execution now performs read-only admission through the
 same idle-transition implementation it will use later. A first deployed Helm
 revision without any rollout guards can observe its owned normal backend PDB
-only with either its original native-bootstrap authority or the validated
-reviewed legacy import bound to this exact maintenance journal and plan. It
-cannot use an unrelated import, held PDB, partial guard map or later revision.
+only with its original native-bootstrap authority, the reviewed legacy import
+bound to this maintenance plan, or the acknowledged recovery's preserved origin
+and separately fenced plan/journal. It cannot use an unrelated origin, held PDB,
+partial guard map or later revision.
 The normal-budget observation does not claim a historical upgrade happened.
 An existing idle write intent must already match live values; it is never replayed.
 

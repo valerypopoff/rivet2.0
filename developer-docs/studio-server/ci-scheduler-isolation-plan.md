@@ -11,6 +11,159 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### December 10 deployment continuation: acknowledged-baseline recovery gap
+
+Main source `9a70f90e25cdc829c8797bcda7d7e2ff82d23529` passed the final local
+profile (13m18s, browser shard 5/7: 97 passed, no skips), both develop workflows
+and main Build / Build Images `48496331052` / `48496332096`. This is CI
+evidence; the repaired source has not passed a new staging qualification.
+
+Fresh read-only registry observation at 2026-12-10T08:05:08.878Z confirms the
+original `rivet-q-48473691681-1` is closed/cleaned with accepted work settled,
+all workers closed, an acknowledged prepare/baseline, an unsuccessful upgrade
+intent and a quarantined retained application. No new cloud mutation occurred.
+The original failed report, recording data and lock remain protected.
+
+The earlier procedure-selection error exposed a bounded implementation gap.
+`planRetainedReuse` previously rejected an acknowledged baseline and admitted
+only partial preparation. Cleanup-only qualification recovery requires a passing
+upgrade and therefore cannot certify this failure. The acknowledged-baseline
+maintenance reset deletes the namespace/stores, which conflicts with preserving
+all recordings. Do not remove these guards, clear quarantine manually, retry the
+partial-preparation command, replay fixtures or use the namespace reset.
+
+**Design reassessment:** one entry point means one read-only planner producing
+an eligible preservation plan or an explicit refusal; it does not mean all
+quarantine states are safe for the same mutations. Keep destructive reset and
+successful-rollout qualification recovery separate. First support the observed
+pre-install failure with a freshly verified unchanged installed predecessor.
+Do not include arbitrary partially applied upgrades, mixed owners or unknown
+Helm writes in this first repair; they need their own evidenced reconciliation.
+
+Reuse the existing `verifyReuseContract` / `retainedStagingReuseEvidence`
+implementation. Share its durable completion facts with recovery, then keep
+live namespace/store/Helm/readiness verification and the proposed next
+qualification's candidate, permission and capacity checks with their existing
+owners. Recovery cannot pre-certify every later candidate.
+
+Normalize evidence once at the planner boundary. An acknowledged baseline must
+match its original bytes/hash; it does not prove current writer settlement.
+Verify any original settled receipt that exists. If none exists, capture a fresh
+**preservation** inventory after observing original worker exit and accepted-work
+settlement. Require an explicit zero pending-recording-persistence count; absent
+or pending observations block admission. Do not call this a global writer-drain
+proof: irreversible API retirement would prevent the same API from cleaning its
+fixtures, and adding another shutdown/resume mechanism is outside this bounded
+repair. The non-destructive path instead requires exact preservation of original
+recording/history rows and referenced objects before and after cleanup, rejects
+unclassified additions, and cannot delete recordings or stores. A background
+change that violates those checks stops recovery. Destructive recovery retains
+its separate all-writers-stopped requirement. Keep legacy import as a separately
+validated provenance prerequisite; a missing proof stays ineligible.
+
+The current completion validator requires
+`originProof.evidence.planHash === recoveryPlanHash`, and the executor always
+constructs a reviewed-legacy-import origin. That assumption cannot be copied to
+normal recovery: a valid native or earlier imported origin predates this plan.
+Preserve and validate that origin unchanged, and bind maintenance authority to
+the current plan/journal separately. Preserve existing completion validation;
+use explicit version compatibility if the persisted receipt shape must change.
+Old tools must refuse unsupported new receipts, not silently reinterpret them.
+
+Before and after cleanup, compare every original recording row and referenced
+object. Zero active workflows alone does not settle recording/background writers.
+Reuse the existing writer, store and snapshot checks. Unknown mutation replies
+remain observation-only. Resume uses the same journal, original intents and
+bounded approval; no enlarged deadline or automatic replay is introduced.
+
+Regressions must exercise the actual CLI/planner, executor, completion validator
+and next-owner admission together, including native and imported origins,
+missing original settled evidence, changed installed images, recording/object
+changes and interruption at application completion and lock release. Seed
+original failed-attempt recordings as well as older retained recordings. Reuse
+the existing real-store fixture rather than adding another test environment.
+
+Implementation and validation sequence (this turn authorizes local work only):
+
+1. **Implemented and locally tested.** Extend the existing in-place recovery
+   plan/engine for this explicit state:
+   acknowledged preparation plus failed upgrade. Verify the original baseline
+   bytes/hashes, current ownership, original lock and existing origin/store
+   proof. Preserve the failed operation immutably; do not fabricate a legacy
+   import, bootstrap acknowledgement or successful upgrade receipt. Reuse the
+   existing separate maintenance journal, mutation intents, idle transition,
+   store-guard release, recording-preservation checks and completion contract.
+   No parallel recovery framework or ad hoc private execution adapter.
+2. **Implemented and locally tested.** Add connected regressions for the saved
+   state boundary and real PostgreSQL/MinIO:
+   retain every pre-existing and original-run recording and referenced object,
+   remove only acknowledged fixture projects/folder, return the same verified
+   installed release to idle, release only the original lock, and admit the next
+   owner. Reject foreign/changed data, uncertain writes, stale baseline/origin,
+   changed owners and expired approval. Exercise interruption without replay.
+   A failed upgrade must remain ineligible for qualification/publication.
+3. **Pending delivery.** Complete the existing local final-source gates and develop/main CI before
+   running repaired recovery. Confirm tooling compatibility with the approved
+   application build; do not rebuild/requalify unrelated application changes.
+4. **Pending cloud recovery.** Freshly inspect the exact preservation plan and its bounded authorization;
+   retain the twenty-minute recovery limit, credential expiry margin and
+   independent verification of recordings, idle, completion and lock absence.
+   Only then prepare one new staging qualification of the approved image set,
+   require reusable idle and protected production preflight, and deploy those
+   same qualified images. The broad rollout approval does not waive these gates.
+
+The bounded implementation now uses one CLI, preservation planner, existing
+executor/journal and shared reuse validator. Normal acknowledged recovery keeps
+the original native or imported origin proof; its version-2 completion binds the
+new plan separately. Partial preparation retains the original legacy-import
+format. The CLI checks the deployed predecessor images and Helm revision before
+cleanup, permits only the existing owned idle transition, and repeats installed
+readiness checks during independent verification. The failed registry remains
+immutable and every completion explicitly records qualificationPassed:false.
+
+Connected local regressions cover both origin kinds, with and without an
+original settled receipt, interrupted cleanup/readiness/completion/lock release,
+changed evidence and installed values, pending persistence, exact reviewed
+snapshot reads in execution/verification, and next-owner admission. The existing PostgreSQL/MinIO fixture adds a failed-attempt recording
+to its 751 retained recordings, preserves all 752 through an interrupted
+completion, and exercises the fifth owner's actual fixture preparation. The
+local result validator requires this evidence; old four-owner results cannot
+supply a pass.
+
+Local validation on the working source:
+- Focused recovery/origin/idle/result checks: 114 passed, one optional Docker
+  transition test skipped. API build/typecheck passed.
+- A final broader source pass exposed three existing cross-process timestamp
+  fixture failures. A 24-child native probe observed 13 child timestamps 1-7 ms
+  ahead of the parent's post-exit reading. Two backup fixtures compared a child
+  capture clock with the parent's now; the CLI fixture unnecessarily replaced
+  its valid two-minute-old installed snapshot with the parent's current time.
+  The synthetic backup adapter now uses the request's controlled capture time,
+  with a regression using an intentionally different reference clock. The CLI
+  keeps its existing valid observation. Production freshness, approval and
+  deadline checks are unchanged. All five focused timestamp checks passed,
+  including the original failures and stale/future evidence rejection. The final
+  broader source suite passed: 1,688 tests, ten platform/optional exclusions;
+  subsequent selected contracts passed (2 + 10 + 5 tests). Formatting,
+  documentation links and whitespace checks passed.
+- Native provider contracts: 204 passed, two optional/platform-specific tests
+  skipped, using Node 24.22.1, kubectl 1.36.6 and Helm 3.22.1. The first direct
+  invocation selected the PC's older default kubectl; using the existing pinned
+  binaries resolved that environmental mismatch without a code change.
+- Real PostgreSQL/MinIO lifecycle passed with 752 recordings, both recovery
+  witnesses, interrupted completion and fifth-owner preparation. The existing
+  final result validator accepted that real log. An independent Docker listing
+  found no retained fixture reader, history container or provenance network.
+
+These are working-source local results, not a final committed-source pre-push
+receipt or cloud qualification. A local validation commit supplies the immutable
+input for the full clean-source pre-push profile. That profile must pass before
+delivery; its result and cleanup receipts are recorded under artifacts/local-ci.
+
+Steps 3 and 4 remain release gates. No push, hosted CI, recovery execution,
+staging qualification or production deployment is authorized by this local
+implementation task.
+
 ### December 10 browser qualification simplification plan
 
 **Implementation and focused review complete.** The last committed-source clean

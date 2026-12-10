@@ -39,13 +39,23 @@ const pilot = {
 const data = {
   contract: 'retained-data-provenance-v1',
   outcome: 'passed',
-  ownersVerified: 4,
+  ownersVerified: 5,
   writerSettlementVerified: true,
   volumeRuns: 751,
   inventoryBytes: 1212834,
   actionId: 'action',
   recordingId: 'recording',
   historyTables: ['workflow_recordings'],
+  acknowledgedRecoveryToNextOwner: {
+    outcome: 'passed',
+    preservedRecordings: 752,
+    failedOperationId: 'rivet-q-126-1',
+    nextOperationId: 'rivet-q-127-1',
+    originalRunRecordingPreserved: true,
+    originPreserved: true,
+    interruptedCompletionResumed: true,
+    nextPreparationVerified: true,
+  },
   recoveryToNextOwner: {
     outcome: 'passed',
     preservedRecordings: 751,
@@ -225,7 +235,7 @@ test('moving a UI file out of its package still requires browser verification', 
   }
 });
 
-test('managed result requires the executed recovery and fourth owner with preserved recordings', () => {
+test('managed result requires the executed recovery and fifth owner with preserved recordings', () => {
   assert.deepEqual(assertManagedDataReport(JSON.stringify(data)), data);
   for (const change of [
     { outcome: 'skipped' },
@@ -242,6 +252,18 @@ test('managed result requires the executed recovery and fourth owner with preser
     { recoveryToNextOwner: { ...data.recoveryToNextOwner, preservedRecordings: 750 } },
     { recoveryToNextOwner: { ...data.recoveryToNextOwner, nextOperationId: 'rivet-q-125-1' } },
     { ownersVerified: 3 },
+    { ownersVerified: 4 },
+    { acknowledgedRecoveryToNextOwner: undefined },
+    ...[
+      'originalRunRecordingPreserved',
+      'originPreserved',
+      'interruptedCompletionResumed',
+      'nextPreparationVerified',
+    ].map((field) => ({
+      acknowledgedRecoveryToNextOwner: { ...data.acknowledgedRecoveryToNextOwner, [field]: false },
+    })),
+    { acknowledgedRecoveryToNextOwner: { ...data.acknowledgedRecoveryToNextOwner, preservedRecordings: 751 } },
+    { acknowledgedRecoveryToNextOwner: { ...data.acknowledgedRecoveryToNextOwner, nextOperationId: 'rivet-q-126-1' } },
   ])
     assert.throws(() => assertManagedDataReport(JSON.stringify({ ...data, ...change })));
   assert.throws(() => assertManagedDataReport('0 tests passed'));

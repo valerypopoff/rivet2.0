@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { qualificationHash as hash } from './runtime-qualification-execution.mjs';
 import { assertStagingHandoffComplete } from './staging-recovery-contract.mjs';
-import { assertStagingDataProvenance } from './staging-data-provenance.mjs';
+import { assertStagingDataProvenance, provenanceBytesHash } from './staging-data-provenance.mjs';
 import { retainedDataHistoryFromProof, retainedHistoryTables } from './retained-data-history.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
 import { retainedStagingOriginProof, assertStagingOriginStores } from './staging-bootstrap-origin.mjs';
@@ -11,6 +11,11 @@ import { RETAINED_REUSE, retainedStagingReuseEvidence } from './retained-staging
 function assertFailed(original, current) {
   const record = original.record;
   assertStagingHandoffComplete(record);
+  assert.ok(record.closed && record.cleanupVerified && record.acceptedWorkSettled && record.phase === 'cleaned');
+  assert.ok(
+    record.workers?.length && record.workers.every((w) => w.closed) && record.processes?.length === 0,
+    'Original workers and accepted work must be settled before preservation planning',
+  );
   assert.equal(record.retainedCleanup?.phase, 'quarantined');
   assert.equal(record.retainedApplication?.uid, current.object.metadata.uid);
   assert.equal(record.creationNonce, current.record.nonce);
@@ -26,7 +31,43 @@ function assertFailed(original, current) {
   );
 }
 
-/** Explicit legacy import, never a retrospective empty-store acknowledgement.
+/** An inventory is preservation evidence, not a claim that every background writer stopped. */
+export function assertRecoveryProvenance(record, baseline, settled, snapshot) {
+  assert.equal(snapshot.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
+  for (const [phase, value] of [
+    ['baseline', baseline],
+    ['settled', settled],
+  ]) {
+    const ref = record.dataProvenance?.[phase];
+    if (!ref) {
+      assert.equal(value, undefined, 'Unexpected original provenance');
+      continue;
+    }
+    assert.equal(ref.file, 'staging-data-' + phase + '.json');
+    assert.ok(value, 'Original ' + phase + ' evidence is required');
+    assert.equal(value.protocol, 1);
+    assert.equal(value.operationId, record.operation.operationId);
+    assert.equal(value.namespaceUid, record.namespaceUid);
+    assert.equal(provenanceBytesHash(value), ref.sha256, 'Original ' + phase + ' evidence changed');
+    assertStagingDataProvenance(value, record, baseline);
+    assertPreserved(value, snapshot);
+  }
+  assertStagingDataProvenance(snapshot, record, baseline);
+}
+
+export function assertPreservedInstallation(observed, expected, idle) {
+  assert.equal(observed?.manifestDigest, expected.manifestDigest, 'Installed predecessor changed');
+  assert.ok(Number.isSafeInteger(observed.version) && observed.version > 0, 'Installed revision is unconfirmed');
+  assert.match(observed.valuesDigest ?? '', /^[a-f0-9]{64}$/);
+  if (expected.version !== undefined) {
+    if (idle) {
+      assert.equal('canonical-sha256:' + observed.valuesDigest, idle.valuesDigest, 'Idle values changed');
+      assert.equal(observed.version, expected.version + 1, 'Unexpected idle Helm revision');
+    } else assert.deepEqual(observed, expected, 'Installed predecessor changed after review');
+  }
+}
+
+/** One preservation planner; legacy import never invents an empty-store acknowledgement.
  * Inputs are observed through the same native reader and ownership validator
  * used by normal qualification. Inspection performs no writes. */
 export function planRetainedReuse({
@@ -38,20 +79,55 @@ export function planRetainedReuse({
   writerExit,
   lockGeneration,
   toolingSource,
+  baseline,
+  settled,
+  installation,
 }) {
   assertFailed(original, current);
   assert.equal(current.record.phase, 'quarantined');
-  const r = original.record,
+  const r = original.record;
+  const acknowledged = r.dataProvenance?.baseline !== undefined;
+  if (snapshot.pendingPersistence !== undefined)
+    assert.equal(snapshot.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
+  let b, originProof;
+  if (acknowledged) {
+    assert.equal(r.testPhases?.prepare?.state, 'acknowledged', 'Baseline lacks an acknowledged preparation');
+    assert.equal(
+      r.testPhases?.upgrade?.state,
+      'intent',
+      'Only a failed pre-install upgrade can use preservation recovery',
+    );
+    assert.ok(r.workers.some((w) => w.phase === 'upgrade' && w.failed && w.closed));
+    assert.ok(!r.retainedApplication.bootstrap, 'Fresh installation requires its own recovery');
+    assert.ok(!(r.helmWrites ?? []).length, 'An application Helm write requires separate reconciliation');
+    assertRecoveryProvenance(r, baseline, settled, snapshot);
+    originProof = retainedStagingOriginProof(r);
+    assertStagingOriginStores(originProof, stores);
+    assertPreservedInstallation(installation, {
+      manifestDigest: current.record.manifestDigest,
+    });
+    assert.equal(
+      installation.manifestDigest,
+      r.retainedCleanup.manifestDigest ?? r.operation.predecessorManifestDigest,
+      'Preservation recovery requires the unchanged predecessor',
+    );
+  } else {
+    assert.equal(baseline, undefined, 'An unacknowledged baseline cannot confer recovery authority');
+    assert.equal(settled, undefined);
+    assert.equal(installation, undefined);
+    assert.ok(r.testPhases?.prepare?.state === 'intent', 'Only the observed partial preparation is admitted');
+    assert.ok(
+      bootstrap?.metadata.uid && !bootstrap.metadata.deletionTimestamp,
+      'Original bootstrap identity is required',
+    );
     b = JSON.parse(bootstrap.data.record);
-  assert.ok(!r.dataProvenance?.baseline, 'Use the acknowledged-baseline recovery path for a completed prepare');
-  assert.ok(r.testPhases?.prepare?.state === 'intent', 'Only the observed partial preparation is admitted');
-  assert.ok(b.retainedApplication?.bootstrap, 'Original bootstrap identity is required');
-  assert.equal(b.namespaceUid, r.namespaceUid);
-  assert.equal(b.retainedApplication.uid, r.retainedApplication.uid);
-  assert.equal(b.creationNonce, r.creationNonce);
-  assert.equal(b.operation.projectNumber, r.operation.projectNumber);
-  assert.equal(b.operation.staging.clusterUid, r.operation.staging.clusterUid);
-  assert.ok(bootstrap.metadata.uid && !bootstrap.metadata.deletionTimestamp);
+    assert.ok(b.retainedApplication?.bootstrap, 'Original bootstrap identity is required');
+    assert.equal(b.namespaceUid, r.namespaceUid);
+    assert.equal(b.retainedApplication.uid, r.retainedApplication.uid);
+    assert.equal(b.creationNonce, r.creationNonce);
+    assert.equal(b.operation.projectNumber, r.operation.projectNumber);
+    assert.equal(b.operation.staging.clusterUid, r.operation.staging.clusterUid);
+  }
   assert.equal(snapshot.operationId, r.operation.operationId);
   assert.equal(snapshot.namespaceUid, r.namespaceUid);
   const revisions = new Map((snapshot.tables.workflow_revisions ?? []).map((row) => [row.revision_id, row]));
@@ -61,7 +137,7 @@ export function planRetainedReuse({
       false,
       'A tree read would backfill legacy statistics; separate preparation is required',
     );
-  const proof = assertStagingDataProvenance(snapshot, r, snapshot);
+  const proof = assertStagingDataProvenance(snapshot, r, baseline ?? snapshot);
   const history = retainedDataHistoryFromProof(proof, r);
   const namespaceReceiptIds = fixtureNamespaceReceiptIds(r);
   assert.ok(namespaceReceiptIds, 'Partial preparation has incomplete namespace history');
@@ -72,13 +148,13 @@ export function planRetainedReuse({
   assert.deepEqual(writerExit.writer, r.actor);
   assert.deepEqual(writerExit.node, r.actorNode);
   assert.match(lockGeneration, /^[1-9][0-9]*$/);
-  const origin = {
+  const origin = originProof?.origin ?? {
     namespaceUid: b.namespaceUid,
     registryUid: bootstrap.metadata.uid,
     operationId: b.operation.operationId,
   };
   const plan = {
-    protocol: 1,
+    protocol: acknowledged ? 2 : 1,
     kind: RETAINED_REUSE,
     ...(toolingSource ? { toolingSource } : {}),
     scope: {
@@ -97,7 +173,16 @@ export function planRetainedReuse({
       lockGeneration,
     },
     applicationBeforeHash: hash(current.record),
-    bootstrapRecordHash: hash(b),
+    ...(acknowledged
+      ? {
+          preservation: {
+            baselineHash: provenanceBytesHash(baseline),
+            settledHash: settled ? provenanceBytesHash(settled) : null,
+            originProof,
+            installation,
+          },
+        }
+      : { bootstrapRecordHash: hash(b) }),
     origin,
     stores,
     snapshotHash: hash(snapshot),
@@ -116,7 +201,14 @@ export function planRetainedReuse({
   return plan;
 }
 
+/** Existing lineage is immutable; current maintenance authority lives in the plan/journal. */
 function originForPlan(plan, record) {
+  if (plan.protocol === 2) {
+    const proof = retainedStagingOriginProof(record);
+    assert.deepEqual(plan.preservation.originProof, proof, 'Recovery changed the acknowledged data origin');
+    assert.deepEqual(plan.origin, proof.origin);
+    return proof;
+  }
   const evidence = {
     origin: plan.origin,
     namespaceUid: plan.scope.namespaceUid,
@@ -178,7 +270,8 @@ export function assertReuseApproval(approval, plan, now = Date.now(), toolingSou
   return window;
 }
 
-function assertPreserved(before, after, history) {
+export function assertPreserved(before, after) {
+  assert.equal(after.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
   for (const table of retainedHistoryTables) {
     const live = new Set((after.tables[table] ?? []).map((row) => row.hash));
     for (const row of before.tables[table] ?? [])
@@ -215,6 +308,9 @@ export async function executeRetainedReuse({
   releaseGuards,
   verifyReady,
   beforeSnapshot,
+  baseline,
+  settled,
+  inspectInstallation,
   bootstrap,
   toolingSource,
   inspectOnly = false,
@@ -235,6 +331,9 @@ export async function executeRetainedReuse({
     writerExit: plan.writerExit,
     lockGeneration: plan.scope.lockGeneration,
     toolingSource: plan.toolingSource,
+    baseline,
+    settled,
+    installation: plan.preservation?.installation,
   });
   assert.deepEqual(checkedPlan, plan, 'Maintenance plan is not the canonical inspected plan');
   const originProof = originForPlan(plan, originalView.record);
@@ -297,6 +396,7 @@ export async function executeRetainedReuse({
     closed: true,
     acceptedWorkSettled: true,
     cleanupOwner: { kind: 'maintenance-journal', uid: journalIdentity },
+    ...(plan.preservation ? { preservation: plan.preservation } : {}),
     dataProvenanceOrigin: plan.origin,
     dataProvenanceOriginProof: originProof,
   });
@@ -333,14 +433,22 @@ export async function executeRetainedReuse({
     cluster: () => original.cluster(),
   };
   await gate.bindMaintenanceState?.(maintenanceState, guard);
+  if (plan.protocol === 2) {
+    assert.equal(typeof inspectInstallation, 'function', 'Installed predecessor observation is required');
+    assertPreservedInstallation(
+      await inspectInstallation(maintenanceState),
+      plan.preservation.installation,
+      cached.executionProfileTransitions?.idle,
+    );
+  }
   await inspectIdle(maintenanceState);
   const admittedSnapshot = await readData(cached.historyAcknowledged ? maintenanceState : original);
   assertStagingDataProvenance(
     admittedSnapshot,
     cached.historyAcknowledged ? view() : originalView.record,
-    beforeSnapshot,
+    baseline ?? beforeSnapshot,
   );
-  assertPreserved(beforeSnapshot, admittedSnapshot, plan.retainedDataHistory);
+  assertPreserved(beforeSnapshot, admittedSnapshot);
   await guard();
   if (inspectOnly) {
     const admitted = await journal.read();
@@ -363,13 +471,13 @@ export async function executeRetainedReuse({
   }
   if (!cached.historyAcknowledged) {
     const snapshot = await readData(original);
-    const liveProof = assertStagingDataProvenance(snapshot, originalView.record, beforeSnapshot);
+    const liveProof = assertStagingDataProvenance(snapshot, originalView.record, baseline ?? beforeSnapshot);
     assert.deepEqual(liveProof.retained.rows, plan.retainedDataHistory.rows, 'Retained records changed after review');
     assert.ok(
       liveProof.retained.objects.every((key) => plan.retainedDataHistory.objects.includes(key)),
       'New objects appeared after the reviewed inventory',
     );
-    assertPreserved(beforeSnapshot, snapshot, plan.retainedDataHistory);
+    assertPreserved(beforeSnapshot, snapshot);
     await change((r) => {
       r.retainedDataHistory = plan.retainedDataHistory;
       r.retainedDataHistorySeal = plan.retainedDataHistorySeal;
@@ -408,15 +516,22 @@ export async function executeRetainedReuse({
   // Read-back is repeated after interruptions; previously dispatched mutations
   // are reconciled by their original helpers, never replayed by this driver.
   await verifyReady(maintenanceState);
+  if (plan.protocol === 2)
+    assertPreservedInstallation(
+      await inspectInstallation(maintenanceState),
+      plan.preservation.installation,
+      (await journal.read()).record.executionProfileTransitions?.idle,
+    );
   const snapshot = await readData(maintenanceState);
-  assertStagingDataProvenance(snapshot, view(), beforeSnapshot);
-  assertPreserved(beforeSnapshot, snapshot, plan.retainedDataHistory);
+  assertStagingDataProvenance(snapshot, view(), baseline ?? beforeSnapshot);
+  assertPreserved(beforeSnapshot, snapshot);
   let progress = await journal.read();
   if (!progress.record.reuseCompletion)
     await change((r) => {
       r.reuseCompletion = {
-        protocol: 1,
+        protocol: plan.protocol,
         kind: RETAINED_REUSE,
+        ...(plan.preservation ? { preservation: plan.preservation } : {}),
         scope: plan.scope,
         qualificationPassed: false,
         originProof,
