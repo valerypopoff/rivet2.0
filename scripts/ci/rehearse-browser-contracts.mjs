@@ -37,7 +37,7 @@ const recipes = {
   '.github/workflows/studio-server-verification-jobs.yml':
     'e811fe279714e540d60cbbd5d642c15dd6bb25fe23c534a972f05d6422826c32',
   'packages/studio-server-web/playwright.ci.config.ts':
-    'a8955163d84a8590fabf9faa3e1a24daf1f2aee7da77f7d7dd117ceb4e9f94c7',
+    'ad818540ed98f5b844ae309d05dd14191700862177b28167a0e771119b6acaee',
 };
 
 export function assertBrowserSelection(shard, node = process.versions.node) {

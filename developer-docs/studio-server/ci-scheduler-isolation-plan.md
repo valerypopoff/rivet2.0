@@ -72,7 +72,9 @@ workflow-event cases. Those cases require the separate managed PostgreSQL
 runner. Their existing ownership is now explicit through
 `@managed-workflow-events`: regular UI selection excludes that tag, and
 `test:workflow-events-managed --browser` selects it and requires its API.
-No general skip allowance was added. All three cases passed with their real
+No general skip allowance was added. The local adapter's exact browser-config
+recipe pin is updated for this reviewed selection; altered recipes remain
+rejected by the existing regression. All three cases passed with their real
 fixture in 21.4 seconds; the new browser startup case also uses the shared
 local/CI launcher for its anonymous control. Final clean validation is repeated
 on the complete repaired source before any delivery.
