@@ -149,9 +149,9 @@ export async function runOrdinaryRuntimeUpgrade({
     }),
   );
   assert.ok(initialCapacity.execution >= executionBaseline, 'Staging did not reach its execution baseline');
-  // This fixture-only settings change reloads nginx. Finish it before the
-  // protected observation window, which still includes the actual handoff/roll.
-  await gate.continuityProbes?.prepareProxySettings?.();
+  // Preparation owns configuration writes. This fresh read-only observation
+  // precedes the protected traffic window and cannot invalidate its baseline.
+  await gate.continuityProbes?.verifyProxySettings?.();
   const report = {
     qualification: 'local-functional-only',
     purpose: 'ordinary-upgrade',

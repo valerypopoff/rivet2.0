@@ -1,3 +1,8 @@
+import {
+  prepareProviderQualificationSettings,
+  verifyProviderQualificationSettings,
+  verifyContinuityProxySettings,
+} from './qualification/provider-settings.mjs';
 import { serveProtectedRequests } from './test-fixtures/protected-requests.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,7 +38,10 @@ const pod = (uid, deleting = false) => ({
     labels: { 'app.kubernetes.io/component': 'proxy' },
     ...(deleting ? { deletionTimestamp: new Date().toISOString() } : {}),
   },
-  status: { conditions: [{ type: 'Ready', status: 'True' }] },
+  status: {
+    conditions: [{ type: 'Ready', status: 'True' }],
+    containerStatuses: [{ name: 'proxy', containerID: uid + '-process', state: { running: {} } }],
+  },
 });
 function fixture() {
   const events = [],
@@ -1045,14 +1053,14 @@ test('published fixture enforces duration/input bounds and exclusive admission m
     settingsPatches = 0;
   t.mock.method(globalThis, 'fetch', async () => {
     settingsReads++;
-    return new Response('{}', { headers: { etag: 'revision' } });
+    return new Response(JSON.stringify({ proxyReadTimeoutSeconds: 3600 }), { headers: { etag: 'revision' } });
   });
   const gate = {
     operation: { installed: { qualificationValues: {}, baseline: { proxy: 1 } } },
     config: { baseUrl: 'https://fixture.invalid' },
     probeHeaders: {},
     assertProofContext: async () => {},
-    pods: async () => [{ metadata: { name: 'proxy', labels: { 'app.kubernetes.io/component': 'proxy' } } }],
+    pods: async () => [pod('proxy')],
     kube: async () => ({ stdout: 'proxy_read_timeout 3600s;' }),
     requestWorkflow: async (_base, route, options) => {
       if (route === '/api/app-settings/runtime-limits') {
@@ -1071,14 +1079,14 @@ test('published fixture enforces duration/input bounds and exclusive admission m
     },
   };
   const probes = new ProviderRequestContinuity(gate, { hpaOnly: true });
-  await probes.prepareProxySettings();
+  await probes.verifyProxySettings();
   assert.equal(settingsReads, 1);
-  assert.equal(settingsPatches, 1);
+  assert.equal(settingsPatches, 0);
   await probes.prepare(
     await fs.readFile('deploy/studio-server/scripts/fixtures/managed-release-gate.rivet-project', 'utf8'),
   );
-  assert.equal(settingsReads, 1, 'Fixture preparation must not reconfigure the proxy inside protected traffic');
-  assert.equal(settingsPatches, 1, 'The acknowledged setup PATCH is not repeated');
+  assert.equal(settingsReads, 2, 'A new action boundary verifies the already-configured proxy');
+  assert.equal(settingsPatches, 0, 'The observation path cannot issue a settings PATCH');
   const nodes = uploaded.data.graphs[uploaded.data.metadata.mainGraphId].nodes;
   const code = nodes['[admission]:code "Admission"'].data.code,
     markers = new Map();
@@ -1201,4 +1209,214 @@ test('closing admission while a cohort is pending drains it without starting the
   assert.equal(closed, true);
   assert.equal(probes.cohorts.has('next'), false);
   assert.deepEqual(probes.requests, []);
+});
+
+function qualificationSettingsFixture(t, { correct = false, byteLimit = '0', failPatch } = {}) {
+  const values = {
+    '/api/app-settings/run-recordings': {
+      retentionDays: correct ? 0 : 14,
+      maxRunsPerEndpoint: correct ? 0 : 100,
+      maxPendingWrites: 100,
+    },
+    '/api/app-settings/runtime-limits': { proxyReadTimeoutSeconds: correct ? 3600 : 180, commandTimeoutSeconds: 30 },
+  };
+  const patches = [],
+    reads = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    options.signal.throwIfAborted();
+    const route = new URL(url).pathname;
+    assert.ok(Object.hasOwn(values, route));
+    assert.equal(options.method, undefined, 'Settings observation is GET-only');
+    reads.push(route);
+    return new Response(JSON.stringify(values[route]), { headers: { etag: '"settings-revision"' } });
+  });
+  const pods = ['backend', 'execution', 'proxy'].map((role) => ({
+    metadata: { name: role, uid: role + '-uid', labels: { 'app.kubernetes.io/component': role } },
+    status: {
+      containerStatuses: [
+        { name: role === 'execution' ? 'api' : role, containerID: role + '-process', state: { running: {} } },
+      ],
+    },
+  }));
+  const gate = {
+    operation: { requestContinuityProfile: {}, installed: { qualificationValues: {}, baseline: { proxy: 1 } } },
+    config: { baseUrl: 'https://settings.invalid' },
+    probeHeaders: {},
+    assertProofContext: async () => {},
+    pods: async () => structuredClone(pods),
+    kube: async (args) => ({
+      stdout: args.at(-1).includes('RIVET_RECORDINGS_MAX_TOTAL_BYTES')
+        ? JSON.stringify(byteLimit)
+        : 'proxy_read_timeout 3600s;',
+    }),
+    requestWorkflow: async (_base, route, options) => {
+      assert.equal(options.method, 'PATCH');
+      assert.equal(options.headers['If-Match'], '"settings-revision"');
+      patches.push({ route, body: JSON.parse(options.body) });
+      if (failPatch) throw Error(failPatch);
+      Object.assign(values[route], JSON.parse(options.body));
+      return {};
+    },
+  };
+  return { gate, values, patches, reads };
+}
+
+for (const correct of [false, true]) {
+  test('qualification settings prepare once and new phases verify without writes: ' + correct, async (t) => {
+    const f = qualificationSettingsFixture(t, { correct });
+    await prepareProviderQualificationSettings(f.gate);
+    assert.equal(f.patches.length, correct ? 0 : 2);
+    assert.equal(f.values['/api/app-settings/run-recordings'].maxPendingWrites, 100);
+    assert.equal(f.values['/api/app-settings/runtime-limits'].commandTimeoutSeconds, 30);
+    const patches = f.patches.length;
+    // A fresh gate/probe carries no in-memory readiness flag from preparation.
+    await verifyProviderQualificationSettings({ ...f.gate, operation: structuredClone(f.gate.operation) });
+    const probe = new ProviderRequestContinuity({ ...f.gate });
+    probe.proxySettingsPrepared = true; // An obsolete caller flag must confer no authority.
+    await probe.verifyProxySettings();
+    assert.equal(f.patches.length, patches);
+    f.values['/api/app-settings/runtime-limits'].proxyReadTimeoutSeconds = 180;
+    await assert.rejects(probe.verifyProxySettings(), /changed after preparation/);
+    assert.equal(f.patches.length, patches);
+  });
+}
+
+for (const fault of ['retention-days', 'retention-count', 'byte-limit', 'cancelled']) {
+  test('post-baseline settings verification stops on ' + fault + ' without repair', async (t) => {
+    const f = qualificationSettingsFixture(t, { correct: true, byteLimit: fault === 'byte-limit' ? '1024' : '0' });
+    if (fault === 'retention-days') f.values['/api/app-settings/run-recordings'].retentionDays = 1;
+    if (fault === 'retention-count') f.values['/api/app-settings/run-recordings'].maxRunsPerEndpoint = 100;
+    if (fault === 'cancelled') f.gate.qualificationSignal = AbortSignal.abort(Error('cancelled'));
+    await assert.rejects(verifyProviderQualificationSettings(f.gate));
+    assert.deepEqual(f.patches, []);
+  });
+}
+
+for (const failPatch of ['lost PATCH acknowledgement', 'HTTP 412 conflict']) {
+  test('qualification settings never replay ' + failPatch, async (t) => {
+    const f = qualificationSettingsFixture(t, { failPatch });
+    await assert.rejects(prepareProviderQualificationSettings(f.gate), new RegExp(failPatch));
+    assert.equal(f.patches.length, 1);
+    assert.equal(f.reads.length, 2);
+  });
+}
+
+test('all configuration prerequisites are checked before the first settings write', async (t) => {
+  const f = qualificationSettingsFixture(t);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const route = new URL(url).pathname;
+    return route.endsWith('/runtime-limits')
+      ? new Response('unavailable', { status: 503 })
+      : new Response(JSON.stringify(f.values[route]), { headers: { etag: '"settings-revision"' } });
+  });
+  await assert.rejects(prepareProviderQualificationSettings(f.gate), /settings read failed/);
+  assert.deepEqual(f.patches, []);
+});
+
+for (const change of ['new-owner', 'restarted-process'])
+  test('retention observation rejects ' + change + ' before configuration writes', async (t) => {
+    const f = qualificationSettingsFixture(t);
+    const read = f.gate.pods;
+    let reads = 0;
+    f.gate.pods = async () => {
+      const pods = await read();
+      if (++reads === 2) {
+        if (change === 'new-owner') {
+          const extra = structuredClone(pods[1]);
+          extra.metadata.name = 'extra';
+          extra.metadata.uid = 'extra';
+          pods.push(extra);
+        } else pods[0].status.containerStatuses[0].containerID = 'replacement';
+      }
+      return pods;
+    };
+    await assert.rejects(prepareProviderQualificationSettings(f.gate), /retention observation/);
+    assert.deepEqual(f.patches, []);
+  });
+
+for (const byteLimit of [' 0 ', '00'])
+  test('zero byte-retention formatting does not change its meaning: ' + JSON.stringify(byteLimit), async (t) => {
+    const f = qualificationSettingsFixture(t, { correct: true, byteLimit });
+    await verifyProviderQualificationSettings(f.gate);
+    assert.deepEqual(f.patches, []);
+  });
+
+test('proxy settings wait for every started read and retain the original failure', { timeout: 5000 }, async (t) => {
+  const f = qualificationSettingsFixture(t, { correct: true });
+  const pods = await f.gate.pods();
+  const extra = structuredClone(pods.find((pod) => pod.metadata.name === 'proxy'));
+  extra.metadata.name = 'second-proxy';
+  extra.metadata.uid = 'second-proxy-uid';
+  pods.push(extra);
+  f.gate.pods = async () => structuredClone(pods);
+  const failure = Error('first proxy read failed');
+  const entered = Promise.withResolvers();
+  const sibling = Promise.withResolvers();
+  const kube = f.gate.kube;
+  f.gate.kube = async (args) => {
+    if (args[1] === 'proxy') throw failure;
+    if (args[1] === 'second-proxy') {
+      entered.resolve();
+      await sibling.promise;
+      throw Error('later proxy read failed');
+    }
+    return kube(args);
+  };
+  let outcome;
+  const checking = verifyContinuityProxySettings(f.gate).then(
+    () => {
+      outcome = 'unexpected success';
+    },
+    (error) => {
+      outcome = error;
+    },
+  );
+  try {
+    await entered.promise;
+    await new Promise(setImmediate);
+    assert.equal(outcome, undefined, 'A failed read must join its still-running sibling before returning');
+  } finally {
+    sibling.resolve();
+    await checking;
+  }
+  assert.equal(outcome, failure);
+  assert.deepEqual(f.patches, []);
+});
+
+for (const change of ['new-owner', 'additional-owner', 'departed-owner', 'restarted-process'])
+  test('proxy settings reject ' + change + ' during the observation', async (t) => {
+    const f = qualificationSettingsFixture(t, { correct: true });
+    const pods = f.gate.pods;
+    let reads = 0;
+    f.gate.pods = async () => {
+      const current = await pods();
+      if (++reads === 2) {
+        const proxy = current.find((pod) => pod.metadata.name === 'proxy');
+        if (change === 'new-owner') proxy.metadata.uid = 'replacement-proxy';
+        else if (change === 'additional-owner') current.push(pod('additional-proxy'));
+        else if (change === 'departed-owner') proxy.metadata.deletionTimestamp = new Date().toISOString();
+        else proxy.status.containerStatuses[0].containerID = 'replacement-process';
+      }
+      return current;
+    };
+    await assert.rejects(verifyContinuityProxySettings(f.gate), /proxy.*(owner|process|inventory)/i);
+    assert.deepEqual(f.patches, []);
+  });
+
+test('process observations allow inventory reordering and reject an unconfirmed process', async (t) => {
+  const f = qualificationSettingsFixture(t, { correct: true });
+  const pods = f.gate.pods;
+  let reads = 0;
+  f.gate.pods = async () => {
+    const current = await pods();
+    return ++reads % 2 ? current : current.reverse();
+  };
+  await verifyProviderQualificationSettings(f.gate);
+  f.gate.pods = async () => {
+    const current = await pods();
+    delete current[0].status.containerStatuses[0].state.running;
+    return current;
+  };
+  await assert.rejects(verifyProviderQualificationSettings(f.gate), /owner process is unconfirmed/);
+  assert.deepEqual(f.patches, []);
 });

@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { pollStagingReadiness } from '../lib/staging-readiness-poll.mjs';
 import { managedGateSignal, withManagedGateSignal } from '../lib/managed-gate-command.mjs';
 import { completedRecordings } from './fixture-recordings.mjs';
+import { verifyContinuityProxySettings } from './provider-settings.mjs';
 import { parse, stringify } from 'yaml';
 import { rootStructuralMutation } from '../lib/structural-fixture-admission.mjs';
 import { matchesKubernetesTemplate } from '../lib/kubernetes-template-match.mjs';
@@ -219,63 +220,11 @@ export class ProviderRequestContinuity {
       ? 'already-protected'
       : 'passed';
   }
-  async prepareProxySettings() {
-    if (this.proxySettingsPrepared) return;
-    const gate = this.gate,
-      base = gate.config.baseUrl;
-    // Only this operation's isolated installation is changed. Production must
-    // pass the same running-Nginx check before an adoption is admitted.
-    await gate.assertProofContext();
-    const limits = await fetch(`${base}/api/app-settings/runtime-limits`, {
-      headers: gate.probeHeaders,
-      redirect: 'error',
-      signal: AbortSignal.timeout(15000),
-    });
-    assert.equal(limits.status, 200);
-    const etag = limits.headers.get('etag');
-    assert.ok(etag);
-    await limits.body.cancel();
-    await gate.requestWorkflow(base, '/api/app-settings/runtime-limits', {
-      method: 'PATCH',
-      headers: { 'If-Match': etag },
-      body: JSON.stringify({ proxyReadTimeoutSeconds: 3600 }),
-    });
-    await pollKubernetesReads(
-      gate,
-      'Runtime proxy settings did not reach all original proxies',
-      120000,
-      1000,
-      async (remaining) => {
-        const proxies = (await gate.pods()).filter(
-          (p) => p.metadata.labels?.['app.kubernetes.io/component'] === 'proxy',
-        );
-        remaining();
-        const includes = await Promise.all(
-          proxies.map(
-            async (p) =>
-              (
-                await gate.kube([
-                  'exec',
-                  p.metadata.name,
-                  '-c',
-                  'proxy',
-                  '--',
-                  'cat',
-                  '/tmp/nginx/rivet-proxy-timeout.inc',
-                ])
-              ).stdout,
-          ),
-        );
-        return (
-          includes.length >= qualificationProxyMinimum(gate.operation.installed) &&
-          includes.every((v) => /proxy_read_timeout\s+3600s;/.test(v))
-        );
-      },
-    );
-    this.proxySettingsPrepared = true;
+  verifyProxySettings() {
+    return verifyContinuityProxySettings(this.gate);
   }
   async prepare(template) {
-    await this.prepareProxySettings();
+    await this.verifyProxySettings();
     const gate = this.gate,
       base = gate.config.baseUrl;
     await gate.assertProofContext();

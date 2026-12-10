@@ -56,7 +56,7 @@ export const operation = (expires = Date.now() + 3600000) => {
 export async function fixture(
   t,
   op = operation(),
-  { intercept, deleted, decodeBody = (bytes) => JSON.parse(bytes), configuration = settings() } = {},
+  { intercept, deleted, execOutput, decodeBody = (bytes) => JSON.parse(bytes), configuration = settings() } = {},
 ) {
   const objects = new Map(),
     requests = [];
@@ -217,7 +217,8 @@ export async function fixture(
         incarnation: 'exact-incarnation',
         ...(retirement ? { operationId: retirement } : {}),
       };
-      client.send(Buffer.concat([Buffer.from([1]), Buffer.from(JSON.stringify(value))]));
+      const output = execOutput?.(commands, url.searchParams.get('container')) ?? JSON.stringify(value);
+      client.send(Buffer.concat([Buffer.from([1]), Buffer.from(output)]));
       client.send(Buffer.concat([Buffer.from([3]), Buffer.from('{"status":"Success"}')]));
       if (client.protocol === 'v5.channel.k8s.io')
         for (const channel of [1, 2, 3]) client.send(Buffer.from([255, channel]));

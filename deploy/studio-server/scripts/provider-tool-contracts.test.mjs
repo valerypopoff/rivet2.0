@@ -482,6 +482,21 @@ for (const fault of ['none', 'admission', 'lost-ack', 'interrupt'])
     };
     const f = await fixture(t, op, {
       decodeBody: decodeKubernetesBody,
+      execOutput(commands, container) {
+        if (
+          ['backend', 'api'].includes(container) &&
+          commands.length === 3 &&
+          commands[0] === 'node' &&
+          commands[1] === '-e' &&
+          commands[2] === "process.stdout.write(JSON.stringify(process.env.RIVET_RECORDINGS_MAX_TOTAL_BYTES ?? '0'))"
+        )
+          return JSON.stringify('0');
+        if (
+          container === 'proxy' &&
+          JSON.stringify(commands) === JSON.stringify(['cat', '/tmp/nginx/rivet-proxy-timeout.inc'])
+        )
+          return 'proxy_read_timeout 3600s;';
+      },
       intercept(packet) {
         try {
           assertFixtureRequest(packet.req);

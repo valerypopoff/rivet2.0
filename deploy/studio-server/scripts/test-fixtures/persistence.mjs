@@ -13,6 +13,11 @@ export async function persistenceFixture(t, { headers, key = () => 'staging-only
     publication = randomUUID();
   const requests = [],
     failures = [];
+  const qualificationSettings = {
+    '/api/app-settings/run-recordings': { maxPendingWrites: 100, maxRunsPerEndpoint: 100, retentionDays: 14 },
+    '/api/app-settings/runtime-limits': { proxyReadTimeoutSeconds: 180 },
+  };
+  const settingRevisions = new Map(Object.keys(qualificationSettings).map((route) => [route, 1]));
   const authenticate = (req) => {
     const expected = typeof headers === 'function' ? headers() : headers;
     const cookies = (req.headers.cookie ?? '').split(';').map((value) => value.trim());
@@ -64,6 +69,20 @@ export async function persistenceFixture(t, { headers, key = () => 'staging-only
     if (!authenticate(req)) {
       res.statusCode = 401;
       return json({});
+    }
+    if (Object.hasOwn(qualificationSettings, route)) {
+      const revision = settingRevisions.get(route);
+      if (req.method === 'PATCH') {
+        assert.equal(req.headers['if-match'], '"' + revision + '"');
+        const allowed = route.endsWith('/run-recordings')
+          ? ['retentionDays', 'maxRunsPerEndpoint']
+          : ['proxyReadTimeoutSeconds'];
+        assert.ok(Object.keys(body).every((key) => allowed.includes(key)));
+        Object.assign(qualificationSettings[route], body);
+        settingRevisions.set(route, revision + 1);
+      } else assert.equal(req.method, 'GET');
+      res.setHeader('etag', '"' + settingRevisions.get(route) + '"');
+      return json(qualificationSettings[route]);
     }
     if (route.endsWith('/web-app-auth') && req.method === 'PUT') {
       assert.equal(body.mode, 'oauth');

@@ -11,6 +11,274 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### December 10 recovery snapshot phase mismatch: diagnosis and bounded repair
+
+**Current release checkpoint: tooling publication passed; recovery admission is
+blocked.** Source fc4eed7d2 passed develop Build 48556125089 / Verify
+48556125069, main Build 48560004983 and tooling publication 48562780299. The
+published source/application linkage was verified against application build
+48496332096. These results supersede the pending dbus/metadata delivery statuses
+below; they do not qualify staging or authorize recovery or production.
+
+Read-only diagnosis of original operation rivet-q-48473691681-1 found:
+
+- The hash-verified baseline was captured at 04:50:53.798 UTC with one project.
+  The terminal registry has four acknowledged project creations. Provider upgrade
+  setup legitimately adds the HA background, request-continuity and browser
+  projects after that preparation baseline. assertRecoveryProvenance validates
+  the historical baseline against the later terminal record and rejects it
+  before validating the live snapshot. A local replay using unchanged archived
+  bytes and the original registry reproduces Project inventory is incomplete.
+- The actual live metadata has all four projects, 109 workflow recordings,
+  114 run-evidence rows and zero pending persistence. The original registry UID
+  and hash were unchanged before/after observation. Counts are diagnostic and
+  do not replace row/object preservation or settlement checks.
+- Validating the live snapshot then exposes Changed app_settings configuration.
+  Exact row hashes identify runtime limit revision 2, updated at
+  04:51:09.769809 UTC; the other 12 settings are unchanged. The real continuity
+  setup PATCHes proxyReadTimeoutSeconds to 3600 after the baseline. This matches
+  the observed timing and affected key, but there is no configuration-write
+  acknowledgement in fixtureCreations. The timestamp/key alone cannot establish
+  the writer or prove that no other runtime-limit field changed.
+- The real-store recovery test creates its extra project before capturing its
+  baseline. It does not exercise the actual one-project baseline -> later setup
+  writes -> failed pre-install upgrade -> preservation inspection transition.
+  The metadata-reader repair is working; this is a distinct downstream contract.
+
+Review checkpoint: focused local validation passed after the gaps below were
+fixed. The final combined snapshot/recovery/settings/native suite passed 252
+tests, with no failures/skips; API TypeScript checking passed. Repository policy,
+test style and structure checks passed. The actual PostgreSQL/MinIO journey passed
+with five owners, 752 preserved recordings, interrupted completion resumption and
+next preparation. The existing CI report validator accepted its result. Independent
+checks confirmed absence of the captured test network and all three containers.
+
+This is worktree validation, not the final committed-source pre-push profile or
+CI. No commit, push, hosted CI, recovery or cloud mutation occurred. The three
+missing recordings in the original staging evidence remain unresolved and block
+recovery; the refactor neither recreates nor waives them.
+
+Review corrections:
+
+- General configuration comparison permits the same installation's successive
+  owners; the recovery-specific check binds its fixed reference to one operation.
+  This preserves legitimate retained reuse while rejecting a foreign recovery
+  reference. Archive validation now reuses the checkpoint validator, including
+  the original registry UID, rather than duplicating incomplete checks.
+- Read both settings prerequisites before either PATCH, apply one shared deadline
+  to the whole action and reuse the managed poller for child-command deadlines.
+  Retention observation rejects a new/restarted owner during its read. Equivalent
+  zero-cap formatting is accepted without accepting a positive cap.
+- Remove the duplicate configuration-approval hash. The existing planHash already
+  covers the proposal and reviewed snapshot. Inspection exposes the proposal;
+  a changed proposal invalidates the old approval through the existing contract.
+- Use one manual maintenance worker in the real-store fixture instead of three
+  workers competing with an unexpired lease. Assert each pass really ran; no
+  sleep or timeout extension substitutes for ownership. A long unreferenced
+  timer avoids background passes racing the explicit observations.
+- Replace a class-object spread that dropped namespace() with a small typed reader
+  adapter. The new settings fixture also supplies the actual installed-values
+  contract instead of depending on an incomplete mock.
+
+Evidence: artifacts/recovery-simplification-focused-final.log,
+artifacts/recovery-simplification-types-reviewed.log,
+artifacts/recovery-simplification-store-final.log and
+artifacts/recovery-simplification-cleanup.json. Earlier failed local runs remain
+in their original logs for diagnosis; none is credited as a passing gate.
+
+
+#### Adjacent process-observation audit
+
+Two related gaps were reproduced without cloud access: a proxy read could return
+before its still-running sibling settled, and settings could be accepted from a
+replaced/restarted proxy process. Three deterministic regressions failed before
+the repair. Retention and proxy checks now share one small running-process
+inventory comparison, replacing the separate retention-only identity bookkeeping.
+Proxy reads remain parallel, join all started reads before returning, and retain
+the first read error. Changed Pod UIDs, container IDs or owner membership stop the
+observation; inventory ordering alone does not. No retries, new approval fields,
+timeout increases or parallel recovery mechanisms were added.
+
+Six new regressions cover sibling settlement/first-error preservation, replacement,
+additional/departing owners, restart and order/unconfirmed-process behavior. An
+older browser fixture now reuses the existing realistic proxy-pod fixture.
+Adjacent maintenance tests already assert task effects or lease transfer; the
+recovery adapters explicitly supply the prototype methods their consumers need.
+No speculative rewrite was applied to those paths.
+
+Validation passed: 98 continuity/runtime-upgrade checks and 11 packaged/native
+checks, with zero skips, plus repository policy, test style, structure and diff
+checks. The first combined invocation passed 105/109; four native cases rejected
+the PC default kubectl 1.35.3 because the command used incorrect override names.
+The corrected native suite independently passed all 11 cases with kubectl 1.36.6
+and Helm 3.22.1. Preserve that failed invocation as diagnostic evidence, not a
+passing gate. Logs: artifacts/recovery-adjacent-proxy-before.log,
+artifacts/recovery-adjacent-focused.log and
+artifacts/recovery-adjacent-native-pinned.log; policy/style/structure logs use the
+same recovery-adjacent prefix. Earlier real-store/TypeScript results above cover
+the unchanged database code; they were not rerun for this JavaScript-only review.
+Final committed-source pre-push validation and CI remain pending. No commit,
+push, cloud mutation, recovery or deployment occurred. The three missing original
+staging recordings remain a separate unresolved preservation blocker.
+
+Implemented source changes:
+
+- Archive authentication is separate from live ownership and exact configuration
+  equality; the planner reuses one live proof per observation.
+- The hashed reviewed snapshot remains the configuration reference through
+  execution/resumption and independent verification, including missing rows/tables.
+- One known runtime-limit row change can be proposed visibly for review. The
+  existing approval's planHash binds it; no duplicate confirmation hash is needed.
+  It never waives recordings.
+- Preparation establishes retention before fixture execution, verifies byte caps
+  in pinned backend/execution processes, then sets/observes the proxy timeout
+  before baseline capture. Later phases only verify. No transferred readiness
+  boolean or post-baseline settings PATCH remains.
+- The real PostgreSQL/MinIO regression defines a baseline before later projects,
+  the failed-attempt recording and a legacy runtime change. It includes actual
+  low-cap retention loss/preservation controls, fixed-reference verification and
+  interrupted completion. The reviewed connected journey passed locally.
+- Preservation diagnostics retain the failure with safe table/count/hash details.
+
+Remaining order: complete the required final committed-source local profile
+before delivery, then develop/main gates and validated tooling publication.
+Resolve the original missing-data contract before proposing recovery execution.
+The ordered design below remains the implementation/delivery checklist; local
+success is not release or recovery authority.
+
+Reassessed simplification:
+
+The same validator currently mixes historical archive validation, live ownership
+and configuration comparison. Separate those responsibilities using small pure
+checks and the existing reader/plan/journal. No historical-record reconstruction,
+per-phase ownership framework, additional journal or generic recovery engine is
+needed for this repair. Existing eligibility boundaries remain unchanged.
+
+The original operation used tooling c5b9bc9f6e20a0ae0d586f10d11b118869b2fbfa.
+Review of that committed producer confirms that capture validates the baseline
+against its then-current record before writing/acknowledging it. The saved
+baseline acknowledgement is bound to the original recovery checkpoint. A hash
+alone does not prove a valid capture: preserve acknowledgement, identity, origin,
+store and bounded format checks. Missing or unsupported capture authority stops
+admission; do not infer authority from a file merely being present.
+
+Additional controlled local probes of the unchanged functions confirmed:
+
+- A changed app_settings row is rejected against the old reference, but deleting
+  the row or removing the table is accepted by that one-sided comparison.
+- The comparisons used by independent verify accept a changed setting when the
+  fresh snapshot is supplied as its own configuration reference. This is a
+  reproduced validator gap, not evidence of an actual staging deletion or drift.
+
+- Independently replaying assertPreserved against those unchanged saved
+  inventories finds three baseline workflow_recordings identities absent from
+  the later snapshot. Their three run-evidence identities remain but have changed
+  hashes. Each missing recording object has an exact-key, completed
+  workflow-recording-retention outbox receipt; shared replay-project objects
+  remain. This is stronger than a row-hash-only mismatch and is not explained by
+  the project-count error. The default application policy keeps 100 runs per
+  endpoint, but the specific configured limit that triggered these deletions has
+  not been established. This review used saved metadata, not fresh cloud reads
+  or recording contents. The earlier 109-recording total did not prove that
+  every one of the 12 baseline recordings survived.
+
+**Existing-state stop:** simplifying the validators cannot restore deleted
+recordings. Keep historical preservation checks mandatory. Resolve whether the
+exact original records/objects can be recovered from independently verified
+original evidence or backups without replay; no restoration is authorized by
+this plan. If exact preservation is impossible, report the unresolved contract
+and obtain an explicit decision rather than dropping the three IDs, adopting
+the current inventory as a replacement historical baseline, or declaring reuse
+ready. Prior approval to lose one browser connection does not waive recordings.
+
+Implement the bounded repair in this order:
+
+1. Add deterministic regressions for all three independent blockers using sanitized
+   fixtures derived from the saved evidence. Inspect the original retained-data
+   loss separately; the original saved case must still fail preservation until
+   reconciled. Use the real reader/planner in one connected PostgreSQL/MinIO
+   lifecycle: one-project baseline -> later owned
+   projects -> pre-install failure -> inspection -> preservation -> next owner.
+   Keep the original post-baseline setting change as an independent rejection
+   unless the exact legacy configuration reconciliation is reviewed. Do not make
+   every positive fixture capture its baseline after all setup is complete.
+2. Separate evidence roles. Authenticate and structurally validate the immutable
+   archives against their original acknowledgements; retain validation at capture.
+   Do not reapply terminal project completeness to historical snapshots. Apply
+   the shared ownership rules to the live snapshot and terminal receipts, returning
+   one ownership proof per observation for the planner/history projection to use.
+   Preserve historical recording rows and referenced objects from every supplied
+   archive, plus all protected data in the fresh reviewed recovery snapshot.
+   An archive remains historical evidence, never an idle or writer-stop receipt.
+3. Split qualification configuration from verification. Admit a recording
+   retention policy compatible with preserving the protected history before any
+   fixture executions. Use the existing isolated-staging controls and verify
+   effective age, per-endpoint count and total-byte limits; do not disable all
+   maintenance or change production policy. Keep capacity/spend admission bounded
+   independently. Before provenance capture, configure the existing continuity
+   timeout only when required and observe it in the installed proxies. After
+   capture, upgrade/autoscaling/overlap paths must use read-only verification and stop if it differs; they must not repair it.
+   The retention contract must hold through qualification, quarantine and the
+   approved recovery window; zero pending writes does not prevent later retention.
+   Cover separate processes, already-correct settings, conflicts and lost PATCH
+   responses. The in-memory proxySettingsPrepared flag/manual assignment cannot
+   confer cross-phase authority. Reuse the current HTTP/ETag and proxy observer,
+   maintain original deadlines/cancellation and protected-window ordering, and do
+   not change application endpoints. A failed preparation is never replayed.
+4. Make configuration references explicit and fixed. Ownership may use the old
+   acknowledged archive for known objects; recovery configuration must use its
+   independently admitted reference, bound to the existing plan/snapshot hash.
+   Compare complete configuration table inventories and canonical row hashes in
+   both directions, including additions, edits, deletions, duplicate rows and a
+   disappeared table. Distinguish a missing table from a present empty table.
+   Use this same reference in inspect, execute, resume and independent verify;
+   never refresh it from the latest data just to make comparison pass. Preserve
+   strict original-baseline checks for destructive reset and public callers; the
+   recovery change is not a global relaxation of configuration validation.
+5. Reconcile the existing operation separately, without rewriting its archives:
+   bind the one changed runtime-limit key and exact old/new row hashes to the
+   original operation, namespace, stores and fresh snapshot; inspect only the
+   non-secret runtime policy needed for review. Current key/time does not prove
+   writer identity or the unchanged values of other runtime fields. If the write
+   cannot be proved, explicit review of that exact current policy is required
+   before adopting its hash as a recovery reference. Unknown changes stop review.
+   Reuse the existing plan approval and snapshot binding, not a second journal or
+   general allow-changed-settings switch. Preserve that configuration through
+   cleanup and verification; the original data-origin proof remains mandatory.
+6. Wire the small checks through the existing inspect/execute/resume/verify paths.
+   Remove duplicate validation only for the same unchanged observation; retain
+   fresh observations at action boundaries and after interruption. Exercise
+   missing later projects, foreign data, altered/missing archive acknowledgements,
+   wrong identities, configuration additions/edits/deletions/missing tables,
+   changed reviewed snapshots and post-review drift. Run the real retention task
+   under a deliberately low test cap, proving the unsafe profile loses protected
+   data and the admitted preservation profile retains it as later traffic grows.
+   Retention receipts diagnose loss; they do not make loss pass preservation.
+   Include a negative against the independent verifier so it cannot accept itself as its reference.
+   Cover both partial-preparation and acknowledged-preparation paths, native and
+   imported origins, and interrupted cleanup. Do not merge their different
+   authorities or broaden recovery to Helm writes/uncertain fixture writes.
+7. Run focused regressions and the connected real-store journey, then the required
+   final-source local profile before develop/main delivery and tooling publication.
+   Keep original recording/object preservation, explicit zero pending persistence,
+   accepted-work settlement, actor-exit evidence, lock and no-replay safeguards.
+   Metadata comparisons are not proof that all writers stopped. Only then create
+   a fresh read-only plan; execution needs its exact approval. Verify reusable
+   idle, staging qualification and protected production preflight in order.
+
+Completion means the actual phase sequence passes locally, missing/foreign data
+and configuration drift still block every recovery entry point, preservation
+is not defeated by ordinary retention, no configuration writes occur after the
+baseline, and historical snapshots are never checked as
+if they described the terminal inventory. Deliver no new cloud attempt merely
+to debug this contract. No faster-runtime claim is established by this review.
+
+No product-code repair, recovery, fixture recreation, workflow execution or
+cloud mutation occurred during diagnosis. Private evidence: the restricted
+recovery-admission-fc4eed7d2 directory under artifacts/release-20261210,
+inventory-diagnosis/{baseline,current,original-record,settings-hashes}.private.json.
+The local diagnostic scripts are under artifacts/recovery-publish-fc4eed7d2.
+
 ### December 10 qualification actor dbus-libs security repair
 
 Publication 48543496279 on a8bdec3aa stopped at the actor image security scan:

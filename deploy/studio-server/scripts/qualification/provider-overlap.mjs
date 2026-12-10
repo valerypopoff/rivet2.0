@@ -66,10 +66,8 @@ async function qualifyPairedEditorAdoption(gate, values, checkpoint) {
   target.workflowSchema.migrationJob.enabled = false;
   const desired = await gate.resources(target, 'online-editor-target');
   const base = gate.config.baseUrl;
-  assert.ok(
-    gate.continuityProbes?.proxySettingsPrepared,
-    'The protected source proxy settings must already be verified',
-  );
+  assert.ok(gate.continuityProbes, 'The protected source continuity observer is required');
+  await gate.continuityProbes.verifyProxySettings();
   const seed = JSON.parse(await fs.readFile(path.join(gate.config.artifactsDir, 'ha-persisted-state.json'), 'utf8'));
   const template = await gate.requestWorkflow(base, '/api/workflows/projects/download', {
     method: 'POST',
@@ -89,7 +87,6 @@ async function qualifyPairedEditorAdoption(gate, values, checkpoint) {
   });
   const before = await gate.pods();
   const continuity = new ProviderRequestContinuity(gate, { hpaOnly: true });
-  continuity.proxySettingsPrepared = true;
   let browser, editor, failure;
   try {
     await continuity.prepare(template);

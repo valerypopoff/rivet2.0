@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { qualificationHash as hash } from './runtime-qualification-execution.mjs';
 import { assertStagingHandoffComplete } from './staging-recovery-contract.mjs';
-import { assertStagingDataProvenance, provenanceBytesHash } from './staging-data-provenance.mjs';
+import {
+  assertStagingDataOwnership,
+  assertStagingConfiguration,
+  assertStagingProvenanceArchive,
+  stagingConfiguration,
+  provenanceBytesHash,
+} from './staging-data-provenance.mjs';
 import { retainedDataHistoryFromProof, retainedHistoryTables } from './retained-data-history.mjs';
 import { fixtureNamespaceReceiptIds } from './fixture-namespace-receipts.mjs';
 import { retainedStagingOriginProof, assertStagingOriginStores } from './staging-bootstrap-origin.mjs';
@@ -32,7 +38,7 @@ function assertFailed(original, current) {
 }
 
 /** An inventory is preservation evidence, not a claim that every background writer stopped. */
-export function assertRecoveryProvenance(record, baseline, settled, snapshot) {
+export function assertRecoveryProvenance(record, baseline, settled, snapshot, registryUid) {
   assert.equal(snapshot.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
   for (const [phase, value] of [
     ['baseline', baseline],
@@ -43,16 +49,52 @@ export function assertRecoveryProvenance(record, baseline, settled, snapshot) {
       assert.equal(value, undefined, 'Unexpected original provenance');
       continue;
     }
-    assert.equal(ref.file, 'staging-data-' + phase + '.json');
-    assert.ok(value, 'Original ' + phase + ' evidence is required');
-    assert.equal(value.protocol, 1);
-    assert.equal(value.operationId, record.operation.operationId);
-    assert.equal(value.namespaceUid, record.namespaceUid);
-    assert.equal(provenanceBytesHash(value), ref.sha256, 'Original ' + phase + ' evidence changed');
-    assertStagingDataProvenance(value, record, baseline);
+    assertStagingProvenanceArchive(value, record, phase, registryUid);
     assertPreserved(value, snapshot);
   }
-  assertStagingDataProvenance(snapshot, record, baseline);
+}
+
+/** Only the previously observed single runtime-setting discrepancy can be proposed
+ * for explicit review. A proposal is not permission to execute or a write receipt. */
+function configurationReview(baseline, snapshot) {
+  try {
+    assertStagingConfiguration(snapshot, baseline);
+    return undefined;
+  } catch (error) {
+    const before = new Map(stagingConfiguration(baseline)),
+      after = new Map(stagingConfiguration(snapshot));
+    const others = (map) => [...map].filter(([name]) => name !== 'app_settings');
+    if (JSON.stringify(others(before)) !== JSON.stringify(others(after))) throw error;
+    const oldRows = before.get('app_settings'),
+      newRows = after.get('app_settings');
+    if (!oldRows || !newRows || oldRows.length !== newRows.length) throw error;
+    const removed = oldRows.filter((hash) => !newRows.includes(hash));
+    const added = newRows.filter((hash) => !oldRows.includes(hash));
+    if (removed.length !== 1 || added.length !== 1) throw error;
+    const changed = snapshot.tables.app_settings.find((row) => row.hash === added[0]);
+    const previous = baseline.tables.app_settings.find((row) => row.hash === removed[0]);
+    if (
+      changed?.setting_key !== 'runtime limit' ||
+      (previous?.setting_key !== undefined && previous.setting_key !== 'runtime limit')
+    )
+      throw error;
+    return {
+      kind: 'unattributed-runtime-limit-change',
+      settingKey: 'runtime limit',
+      previousRowHash: removed[0],
+      currentRowHash: added[0],
+    };
+  }
+}
+
+/** One fresh observation, one ownership proof. The reviewed reference never moves. */
+export function assertRecoverySnapshot(snapshot, record, { baseline, reviewed }) {
+  assert.ok(reviewed, 'Reviewed recovery snapshot is required');
+  assert.equal(reviewed.operationId, record.operation.operationId, 'Reviewed recovery operation changed');
+  assertStagingConfiguration(snapshot, reviewed);
+  const proof = assertStagingDataOwnership(snapshot, record, baseline ?? reviewed);
+  assertPreserved(reviewed, snapshot);
+  return proof;
 }
 
 export function assertPreservedInstallation(observed, expected, idle) {
@@ -89,7 +131,7 @@ export function planRetainedReuse({
   const acknowledged = r.dataProvenance?.baseline !== undefined;
   if (snapshot.pendingPersistence !== undefined)
     assert.equal(snapshot.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
-  let b, originProof;
+  let b, originProof, review;
   if (acknowledged) {
     assert.equal(r.testPhases?.prepare?.state, 'acknowledged', 'Baseline lacks an acknowledged preparation');
     assert.equal(
@@ -100,7 +142,8 @@ export function planRetainedReuse({
     assert.ok(r.workers.some((w) => w.phase === 'upgrade' && w.failed && w.closed));
     assert.ok(!r.retainedApplication.bootstrap, 'Fresh installation requires its own recovery');
     assert.ok(!(r.helmWrites ?? []).length, 'An application Helm write requires separate reconciliation');
-    assertRecoveryProvenance(r, baseline, settled, snapshot);
+    assertRecoveryProvenance(r, baseline, settled, snapshot, original.object.metadata.uid);
+    review = configurationReview(baseline, snapshot);
     originProof = retainedStagingOriginProof(r);
     assertStagingOriginStores(originProof, stores);
     assertPreservedInstallation(installation, {
@@ -137,7 +180,7 @@ export function planRetainedReuse({
       false,
       'A tree read would backfill legacy statistics; separate preparation is required',
     );
-  const proof = assertStagingDataProvenance(snapshot, r, baseline ?? snapshot);
+  const proof = assertStagingDataOwnership(snapshot, r, baseline ?? snapshot);
   const history = retainedDataHistoryFromProof(proof, r);
   const namespaceReceiptIds = fixtureNamespaceReceiptIds(r);
   assert.ok(namespaceReceiptIds, 'Partial preparation has incomplete namespace history');
@@ -173,6 +216,7 @@ export function planRetainedReuse({
       lockGeneration,
     },
     applicationBeforeHash: hash(current.record),
+    ...(review ? { configurationReview: review } : {}),
     ...(acknowledged
       ? {
           preservation: {
@@ -267,23 +311,50 @@ export function assertReuseApproval(approval, plan, now = Date.now(), toolingSou
   );
   assert.equal(window.preserveAllRecordings, true);
   assert.equal(window.newDeployment, false);
+  // The existing planHash covers configurationReview and the fixed snapshot.
   return window;
+}
+
+const preservationDifferences = new WeakMap();
+export const recoveryPreservationDifference = (error) => preservationDifferences.get(error);
+function preservationFailure(message, difference) {
+  const error = new assert.AssertionError({ message });
+  preservationDifferences.set(error, { protocol: 1, ...difference });
+  throw error;
 }
 
 export function assertPreserved(before, after) {
   assert.equal(after.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
   for (const table of retainedHistoryTables) {
-    const live = new Set((after.tables[table] ?? []).map((row) => row.hash));
-    for (const row of before.tables[table] ?? [])
-      assert.ok(live.has(row.hash), `Preserved ${table} row is missing or changed`);
+    const previous = before.tables[table] ?? [],
+      current = after.tables[table] ?? [];
+    const live = new Set(current.map((row) => row.hash));
+    const unmatched = previous.filter((row) => !live.has(row.hash));
+    if (unmatched.length)
+      preservationFailure('Preserved ' + table + ' row is missing or changed', {
+        code: 'preserved-rows-changed',
+        table,
+        baselineRows: previous.length,
+        currentRows: current.length,
+        unmatchedRows: unmatched.length,
+        rowHashes: unmatched.slice(0, 8).map((row) => row.hash),
+      });
   }
   const objects = new Map(after.objects.map((o) => [o.key, o]));
   const prior = new Map(before.objects.map((o) => [o.key, o]));
   const preservedKeys = new Set(
     [...retainedHistoryTables].flatMap((table) => (before.tables[table] ?? []).flatMap((row) => row.objects)),
   );
-  for (const key of preservedKeys)
-    if (prior.has(key)) assert.deepEqual(objects.get(key), prior.get(key), 'Preserved recording/object changed');
+  for (const key of preservedKeys) {
+    assert.ok(prior.has(key), 'Original recording/object inventory is incomplete');
+    if (hash(objects.get(key) ?? null) !== hash(prior.get(key)))
+      preservationFailure('Preserved recording/object changed', {
+        code: 'preserved-object-changed',
+        keyHash: hash(key),
+        previousHash: hash(prior.get(key)),
+        currentHash: hash(objects.get(key) ?? null),
+      });
+  }
 }
 
 /** Separate maintenance journal; the failed registry is strictly read-only.
@@ -443,12 +514,10 @@ export async function executeRetainedReuse({
   }
   await inspectIdle(maintenanceState);
   const admittedSnapshot = await readData(cached.historyAcknowledged ? maintenanceState : original);
-  assertStagingDataProvenance(
-    admittedSnapshot,
-    cached.historyAcknowledged ? view() : originalView.record,
-    baseline ?? beforeSnapshot,
-  );
-  assertPreserved(beforeSnapshot, admittedSnapshot);
+  assertRecoverySnapshot(admittedSnapshot, cached.historyAcknowledged ? view() : originalView.record, {
+    baseline,
+    reviewed: beforeSnapshot,
+  });
   await guard();
   if (inspectOnly) {
     const admitted = await journal.read();
@@ -471,13 +540,12 @@ export async function executeRetainedReuse({
   }
   if (!cached.historyAcknowledged) {
     const snapshot = await readData(original);
-    const liveProof = assertStagingDataProvenance(snapshot, originalView.record, baseline ?? beforeSnapshot);
+    const liveProof = assertRecoverySnapshot(snapshot, originalView.record, { baseline, reviewed: beforeSnapshot });
     assert.deepEqual(liveProof.retained.rows, plan.retainedDataHistory.rows, 'Retained records changed after review');
     assert.ok(
       liveProof.retained.objects.every((key) => plan.retainedDataHistory.objects.includes(key)),
       'New objects appeared after the reviewed inventory',
     );
-    assertPreserved(beforeSnapshot, snapshot);
     await change((r) => {
       r.retainedDataHistory = plan.retainedDataHistory;
       r.retainedDataHistorySeal = plan.retainedDataHistorySeal;
@@ -523,8 +591,7 @@ export async function executeRetainedReuse({
       (await journal.read()).record.executionProfileTransitions?.idle,
     );
   const snapshot = await readData(maintenanceState);
-  assertStagingDataProvenance(snapshot, view(), baseline ?? beforeSnapshot);
-  assertPreserved(beforeSnapshot, snapshot);
+  assertRecoverySnapshot(snapshot, view(), { baseline, reviewed: beforeSnapshot });
   let progress = await journal.read();
   if (!progress.record.reuseCompletion)
     await change((r) => {

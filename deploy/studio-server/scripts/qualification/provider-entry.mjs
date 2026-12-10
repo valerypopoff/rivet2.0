@@ -35,6 +35,7 @@ import { adoptProviderOverlap, startProviderOverlapProbe, startProviderBrowsers 
 import { verifyActorSource } from '../../images/qualification/verify-source.mjs';
 import { applicationInputDigest, operationToolingSource } from '../lib/release-tooling.mjs';
 import { ProviderRequestContinuity } from './provider-request-continuity.mjs';
+import { prepareProviderQualificationSettings, verifyProviderQualificationSettings } from './provider-settings.mjs';
 import { qualificationSafetyDigest, releaseQualificationPlan } from '../lib/release-qualification-policy.mjs';
 import { describeProviderPhaseReceipt, writeProviderPhaseReceipt } from '../lib/provider-phase-receipt.mjs';
 import { providerProgressStep, markProviderFailure } from '../lib/provider-progress.mjs';
@@ -194,6 +195,8 @@ export async function executeProviderPhase({
       assert.ok(reuse || bootstrapNeg?.name, 'Missing fresh bootstrap proxy NEG identity');
       return gate.readyPublic(bootstrapNeg);
     });
+    if (state.application || operation.requestContinuityProfile)
+      await step('preservation-settings', () => prepareProviderQualificationSettings(gate));
     if (state.application) await step('owned-fixture-folder', () => gate.prepareRetainedFixture());
     // Fixture writes occur once, only after auth, LB health and installed images
     // are proven. Seeding establishes OAuth before any protected app probes,
@@ -215,6 +218,8 @@ export async function executeProviderPhase({
     assert.ok(['upgrade', 'autoscaling'].includes(phase));
     await step('store-protection', () => gate.verifyStoreProtection());
     await step('authentication', () => gate.loadWorkflowKey({ webAppSession: true }));
+    if (state.application || operation.requestContinuityProfile)
+      await step('preservation-settings-verification', () => verifyProviderQualificationSettings(gate));
     if (operation.sizingRequests) {
       result = await step('sizing', () => runProviderSizing(gate), Infinity);
     } else if (phase === 'upgrade') {

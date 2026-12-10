@@ -20,6 +20,56 @@ write or missing origin proof. Those cases remain quarantined for their owning
 reconciliation procedure. Destructive reset and successful-upgrade qualification
 recovery remain separate paths.
 
+The recovery checks have distinct jobs:
+
+- Authenticate archived baseline/settled inventories against their original
+  acknowledgements, hashes, operation and namespace. Capture validates ownership
+  before acknowledging it. An old inventory need not include projects created
+  later and cannot establish that all writers stopped.
+- Check every terminal acknowledged project and retained-data ownership against
+  the fresh inventory. Missing/foreign projects remain stops.
+- Compare configuration with the exact reviewed snapshot bound to the plan hash
+  through inspection, execution, resumption and independent verification. Detect
+  additions, edits, deletions and missing tables. Never verify against fresh data
+  supplied as its own reference. Ordinary configuration comparison can span
+  successive owners of the same installation; the recovery reference remains
+  bound to its exact operation and plan.
+- Preserve every recording/history row and referenced object from the archives
+  into the review snapshot, then preserve all reviewed protected data through
+  cleanup. A retention receipt diagnoses a deletion; it cannot waive preservation.
+
+Provider preparation establishes preservation-compatible recording limits before
+fixture execution: zero age and per-endpoint retention, and an observed zero
+byte-retention limit in the actual backend/execution processes. Existing
+maintenance and capacity/spend safeguards stay active. Proxy timeout setup and
+observation finish before baseline capture. Later upgrade/autoscaling/overlap
+paths verify read-only; they cannot repair settings or inherit a manually assigned
+readiness flag. Writes use existing ETags, phase intents and no-replay handling.
+Retention and proxy observations share one running-process inventory comparison.
+Both reject changed Pod UIDs, restarted containers or changed owner membership;
+list ordering is immaterial. Parallel proxy reads all settle before a failure
+returns, preserving the first read error under the existing managed deadline.
+A failed read is never retried as a successful observation.
+
+A single historical runtime-setting discrepancy can appear in the private plan as
+configurationReview, kind unattributed-runtime-limit-change, with the known
+runtime limit key and exact old/new row hashes. This is a proposal, not proof of
+its writer. Other keys, multiple changes, missing settings and changes to other
+configuration tables stop planning. Review the exact non-secret current runtime
+policy and reconcile the original write when possible. Inspection includes this
+proposal in its result; the existing approval's planHash binds the exact proposal
+and snapshot. An approval for the previous plan cannot authorize a changed one.
+No additional confirmation hash, journal or allow-changed-settings flag is used.
+Never rewrite archives or move a reference to make validation pass.
+
+Already-missing originals stop inspection even when project/configuration checks
+could pass. Determine whether exact originals exist in independently verified
+original evidence/backups; restoration needs its own reviewed approval. Otherwise
+report the unmet preservation contract. Counts, zero pending writes, replay and
+dropping missing IDs are not substitutes. The CLI emits bounded
+rivetStagingPreservation diagnostics with table/count/hash information, without
+recording bodies, principal identities or raw object keys.
+
 1. Run `--mode inspect --operation rivet-q-RUN-ATTEMPT --settings SETTINGS
    --kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`. Supply the saved
    `--writer-proof FILE` when required. Do not supply a new bootstrap operation.

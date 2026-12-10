@@ -230,6 +230,8 @@ export function nativeKubernetes(packet) {
               name: c.name,
               ready: true,
               restartCount: 0,
+              containerID: name + '-' + i + '-' + c.name + '-container',
+              state: { running: {} },
             })),
           },
         });

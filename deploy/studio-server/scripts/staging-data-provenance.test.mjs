@@ -13,6 +13,9 @@ import {
   stagingDataMetadata,
   stagingWebAssetScript,
   assertStagingDataProvenance,
+  assertStagingDataOwnership,
+  assertStagingConfiguration,
+  assertStagingProvenanceArchive,
   readStagingDataProvenance,
   captureStagingDataProvenance,
   preserveRetainedDataHistory,
@@ -1353,4 +1356,97 @@ test('an unknown ledger state cannot be reported as zero pending persistence', a
   await assert.rejects(f.run, /Unknown recording persistence state/);
   assert.equal(f.output(), undefined);
   assert.ok(f.closed());
+});
+
+function configurationFixture() {
+  const record = {
+    operation: { operationId: 'configuration-fixture' },
+    namespaceUid: 'ns',
+    fixtureFolder: { namespaceId: 'folder', relativePath: 'configuration-fixture' },
+    fixtureCreations: [{ kind: 'project', requestId: 'request', receipt: { id: 'project' } }],
+  };
+  const snapshot = {
+    protocol: 1,
+    operationId: record.operation.operationId,
+    namespaceUid: 'ns',
+    pendingPersistence: 0,
+    tables: {
+      workflows: [{ hash: 'a'.repeat(64), workflow_id: 'project', objects: [] }],
+      app_settings: [{ hash: 'b'.repeat(64), objects: [] }],
+    },
+    objects: [],
+  };
+  return { record, snapshot };
+}
+
+for (const fault of ['edit', 'addition', 'deletion', 'missing-table', 'duplicate', 'foreign-reference']) {
+  test('configuration equality rejects ' + fault + ' independently of fixture ownership', () => {
+    const { record, snapshot: baseline } = configurationFixture();
+    const current = structuredClone(baseline);
+    if (fault === 'edit') current.tables.app_settings[0].hash = 'c'.repeat(64);
+    if (fault === 'addition') current.tables.app_settings.push({ hash: 'c'.repeat(64), objects: [] });
+    if (fault === 'deletion') current.tables.app_settings = [];
+    if (fault === 'missing-table') delete current.tables.app_settings;
+    if (fault === 'duplicate') current.tables.app_settings.push(structuredClone(current.tables.app_settings[0]));
+    if (fault === 'foreign-reference') current.namespaceUid = 'replacement';
+    assert.throws(() => assertStagingConfiguration(current, baseline));
+    assert.throws(() => assertStagingDataProvenance(current, record, baseline));
+  });
+}
+
+test('configuration equality is independent of row order but preserves table presence', () => {
+  const { snapshot: baseline } = configurationFixture();
+  baseline.tables.app_settings.push({ hash: 'c'.repeat(64), objects: [] });
+  const current = structuredClone(baseline);
+  current.tables.app_settings.reverse();
+  assertStagingConfiguration(current, baseline);
+  current.tables.runtime_library_activation = [];
+  assert.throws(() => assertStagingConfiguration(current, baseline), /configuration/);
+});
+
+test('an authenticated historical archive is not a terminal live inventory', () => {
+  const { record, snapshot: baseline } = configurationFixture();
+  record.dataProvenance = { baseline: { file: 'staging-data-baseline.json', sha256: provenanceBytesHash(baseline) } };
+  record.fixtureCreations.push({ kind: 'project', requestId: 'later-request', receipt: { id: 'later-project' } });
+  assertStagingProvenanceArchive(baseline, record, 'baseline');
+  assert.throws(() => assertStagingDataOwnership(baseline, record, baseline), /Project inventory is incomplete/);
+  const current = structuredClone(baseline);
+  current.tables.workflows.push({ hash: 'c'.repeat(64), workflow_id: 'later-project', objects: [] });
+  assertStagingDataOwnership(current, record, baseline);
+  const altered = structuredClone(baseline);
+  altered.tables.workflows = [];
+  assert.throws(() => assertStagingProvenanceArchive(altered, record, 'baseline'), /changed/);
+  delete record.dataProvenance;
+  assert.throws(() => assertStagingProvenanceArchive(baseline, record, 'baseline'), /acknowledgement/);
+});
+
+test('configuration can be preserved across retained owners without transferring recovery authority', () => {
+  const { record, snapshot } = configurationFixture();
+  const previous = structuredClone(snapshot);
+  previous.operationId = 'previous-operation';
+  assertStagingDataProvenance(snapshot, record, previous);
+  previous.tables.app_settings[0].hash = 'c'.repeat(64);
+  assert.throws(() => assertStagingDataProvenance(snapshot, record, previous), /configuration/);
+});
+
+test('archive authentication checks the actual registry using the shared checkpoint contract', () => {
+  const { record, snapshot } = configurationFixture();
+  record.actor = { uid: 'actor' };
+  record.operation.inputHash = 'c'.repeat(64);
+  record.dataProvenance = { baseline: { file: 'staging-data-baseline.json', sha256: provenanceBytesHash(snapshot) } };
+  record.recoveryCheckpoints = {
+    'staging-data-baseline.json': {
+      protocol: 1,
+      file: 'staging-data-baseline.json',
+      operationId: record.operation.operationId,
+      inputHash: record.operation.inputHash,
+      registryUid: 'original-registry',
+      namespaceUid: record.namespaceUid,
+      actorUid: record.actor.uid,
+      sha256: provenanceBytesHash(snapshot),
+      bytes: Buffer.byteLength(JSON.stringify(snapshot)),
+    },
+  };
+  assertStagingProvenanceArchive(snapshot, record, 'baseline', 'original-registry');
+  assert.throws(() => assertStagingProvenanceArchive(snapshot, record, 'baseline', 'different-registry'));
 });

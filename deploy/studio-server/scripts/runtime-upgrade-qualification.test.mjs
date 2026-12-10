@@ -567,7 +567,7 @@ for (const scenario of [
         diagnostics() {
           return { protocol: 1, requests: [], failures: structuredClone(this.failures) };
         },
-        prepareProxySettings: async () => {
+        verifyProxySettings: async () => {
           assert.ok(!requests.some((r) => r.id), 'Configure the proxy before starting protected traffic');
           proxySettingsPrepared = true;
         },
@@ -596,7 +596,7 @@ for (const scenario of [
     if (scenario === 'late-observer-report-failure')
       gate.continuityProbes = {
         failures: [],
-        prepareProxySettings: async () => {},
+        verifyProxySettings: async () => {},
         prepare: async () => {},
         startCohort: async () => {},
         observeExecutionWithdrawal: () => {},

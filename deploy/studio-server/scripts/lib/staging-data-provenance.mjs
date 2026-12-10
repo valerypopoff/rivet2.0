@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { acknowledgeStagingRecoveryCheckpoint } from './staging-recovery-checkpoint.mjs';
+import { acknowledgeStagingRecoveryCheckpoint, assertRecoveryCheckpoint } from './staging-recovery-checkpoint.mjs';
 import { stagingDataProvenanceOrigin } from './staging-bootstrap-origin.mjs';
 export { stagingDataProvenanceOrigin } from './staging-bootstrap-origin.mjs';
 import { qualificationHash } from './runtime-qualification-execution.mjs';
@@ -142,6 +142,8 @@ export async function stagingDataMetadata(historyOwners = []) {
             'expires_at',
           ])
             if (row[field] !== undefined) metadata[field] = row[field];
+          if (tablename === 'app_settings' && row.setting_key === 'runtime limit')
+            metadata.setting_key = 'runtime limit'; // Only this known reconciliation key; never values.
           if (tablename === 'workflow_revisions')
             metadata.treeNeedsBackfill = ['stats_graph_count', 'stats_total_node_count', 'stats_web_app_count'].some(
               (field) => row[field] === null || row[field] === undefined,
@@ -270,8 +272,101 @@ const workflowTables = new Set([
   'workflow_event_run_results',
 ]);
 
+/** Canonical metadata only; absent tables remain different from present empty tables. */
+export function stagingConfiguration(snapshot) {
+  assert.ok(snapshot?.tables && typeof snapshot.tables === 'object' && !Array.isArray(snapshot.tables));
+  return [...stagingConfigurationTables].sort().flatMap((table) => {
+    if (!Object.hasOwn(snapshot.tables, table)) return [];
+    const rows = snapshot.tables[table];
+    assert.ok(Array.isArray(rows) && rows.length <= 10000, 'Incomplete configuration inventory');
+    const hashes = rows
+      .map((row) => {
+        assert.match(row.hash, /^[a-f0-9]{64}$/);
+        return row.hash;
+      })
+      .sort();
+    assert.equal(new Set(hashes).size, hashes.length, 'Duplicate configuration row');
+    return [[table, hashes]];
+  });
+}
+
+/** Compare against a fixed admitted reference, never against the observation itself. */
+export function assertStagingConfiguration(snapshot, reference) {
+  assert.ok(reference, 'Configuration reference is required');
+  assert.equal(snapshot.protocol, reference.protocol, 'Configuration protocol changed');
+  assert.equal(snapshot.namespaceUid, reference.namespaceUid, 'Configuration namespace changed');
+  const previous = new Map(stagingConfiguration(reference)),
+    current = new Map(stagingConfiguration(snapshot));
+  for (const table of stagingConfigurationTables) {
+    const before = previous.get(table),
+      after = current.get(table);
+    if (JSON.stringify(before) === JSON.stringify(after)) continue;
+    const error = new assert.AssertionError({ message: 'Changed ' + table + ' configuration' });
+    error.stagingOwnership = {
+      protocol: 1,
+      code: 'changed-configuration',
+      table,
+      rowHash: after?.find((hash) => !before?.includes(hash)) ?? before?.find((hash) => !after?.includes(hash)) ?? null,
+      baselineRows: before?.length ?? 0,
+      currentRows: after?.length ?? 0,
+    };
+    throw error;
+  }
+}
+
+/** Authenticate an already validated capture, without applying a later project's scope. */
+export function assertStagingProvenanceArchive(snapshot, record, phase, registryUid) {
+  assert.ok(['baseline', 'settled'].includes(phase));
+  const ref = record.dataProvenance?.[phase];
+  assert.ok(ref, 'Original ' + phase + ' acknowledgement is required');
+  assert.equal(ref.file, 'staging-data-' + phase + '.json');
+  assert.match(ref.sha256 ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(snapshot?.protocol, 1);
+  assert.equal(snapshot.operationId, record.operation.operationId);
+  assert.equal(snapshot.namespaceUid, record.namespaceUid);
+  assert.equal(provenanceBytesHash(snapshot), ref.sha256, 'Original ' + phase + ' evidence changed');
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= 2 * 1024 * 1024, 'Original inventory exceeds its bound');
+  if (ref.observedAt !== undefined) assert.equal(snapshot.observedAt, ref.observedAt);
+  assert.ok(snapshot.tables && typeof snapshot.tables === 'object' && !Array.isArray(snapshot.tables));
+  const tables = Object.entries(snapshot.tables);
+  assert.ok(tables.length > 0 && tables.length <= 128);
+  let count = 0;
+  for (const [table, rows] of tables) {
+    assert.match(table, /^[a-z][a-z0-9_]{0,62}$/);
+    assert.ok(Array.isArray(rows) && rows.length <= 10000);
+    count += rows.length;
+    assert.ok(count <= 50000);
+    for (const row of rows) {
+      assert.match(row.hash, /^[a-f0-9]{64}$/);
+      assert.ok(Array.isArray(row.objects) && row.objects.every((key) => typeof key === 'string' && key));
+    }
+  }
+  stagingConfiguration(snapshot);
+  assert.ok(Array.isArray(snapshot.objects) && snapshot.objects.length <= 20000);
+  assert.equal(new Set(snapshot.objects.map((o) => o.key)).size, snapshot.objects.length);
+  for (const object of snapshot.objects)
+    assert.ok(
+      typeof object.key === 'string' &&
+        object.key &&
+        typeof object.etag === 'string' &&
+        object.etag &&
+        Number.isSafeInteger(object.size) &&
+        object.size >= 0,
+    );
+  const checkpoint = record.recoveryCheckpoints?.['staging-data-baseline.json'];
+  if (phase === 'baseline' && checkpoint) {
+    assertRecoveryCheckpoint(checkpoint, record.operation, registryUid);
+    assert.equal(checkpoint.namespaceUid, record.namespaceUid);
+    assert.equal(checkpoint.actorUid, record.actor?.uid);
+    assert.equal(checkpoint.sha256, ref.sha256, 'Original recovery checkpoint changed');
+    assert.equal(checkpoint.bytes, Buffer.byteLength(JSON.stringify(snapshot)));
+  }
+  return snapshot;
+}
+
 export function assertStagingDataProvenance(snapshot, record, baseline) {
-  return proveStagingDataProvenance(snapshot, record, baseline, baseline);
+  if (baseline) assertStagingConfiguration(snapshot, baseline);
+  return assertStagingDataOwnership(snapshot, record, baseline);
 }
 
 export function assertStagingBrowserAssets(record, storagePrefix) {
@@ -354,10 +449,11 @@ export async function acknowledgeStagingBrowserAssets(state, publisher) {
   });
 }
 
-function proveStagingDataProvenance(snapshot, record, baseline, configurationBaseline) {
+export function assertStagingDataOwnership(snapshot, record, baseline) {
   assert.equal(snapshot.protocol, 1);
   assert.equal(snapshot.operationId, record.operation.operationId);
   assert.equal(snapshot.namespaceUid, record.namespaceUid);
+  stagingConfiguration(snapshot);
   const creations = record.fixtureCreations ?? [];
   assert.ok(creations.length && creations.every((c) => c.receipt), 'Missing fixture creation acknowledgement');
   const projects = new Set(creations.filter((c) => c.kind === 'project').map((c) => c.receipt.id));
@@ -446,18 +542,7 @@ function proveStagingDataProvenance(snapshot, record, baseline, configurationBas
           projectScopes,
         });
       } else if (stagingConfigurationTables.has(table)) {
-        if (configurationBaseline && !configurationBaseline.tables[table]?.some((r) => r.hash === row.hash)) {
-          const error = new assert.AssertionError({ message: `Changed ${table} configuration` });
-          error.stagingOwnership = {
-            protocol: 1,
-            code: 'changed-configuration',
-            table,
-            rowHash: row.hash,
-            baselineRows: configurationBaseline.tables[table]?.length ?? 0,
-            currentRows: rows.length,
-          };
-          throw error;
-        }
+        // Configuration is never fixture-owned; equality is checked separately.
       } else if (!isStagingObservationTable(table)) throw Error(`Unowned nonempty staging table: ${table}`);
       assert.ok(Array.isArray(row.objects) && row.objects.every((k) => typeof k === 'string' && k));
       if (!allowsObjectReferences) assert.equal(row.objects.length, 0, `Unexpected object reference in ${table}`);
@@ -810,7 +895,7 @@ export const provenanceBytesHash = (value) => createHash('sha256').update(JSON.s
 // Only a journal acknowledgement can make a private inventory authoritative.
 // The fixed filename, byte bound and original operation/namespace binding also
 // apply when cleanup consumes it, not only when diagnostics first write it.
-async function readAcknowledgedStagingBaseline(record, directory) {
+async function readAcknowledgedStagingBaseline(record, directory, registryUid) {
   const ref = record.dataProvenance?.baseline;
   if (ref === undefined) return null;
   assert.equal(ref.file, 'staging-data-baseline.json', 'Unexpected baseline file');
@@ -835,30 +920,26 @@ async function readAcknowledgedStagingBaseline(record, directory) {
   } finally {
     await handle.close();
   }
-  assert.equal(provenanceBytesHash(baseline), ref.sha256, 'Baseline acknowledgement changed');
-  assert.equal(baseline.protocol, 1);
-  assert.equal(baseline.operationId, record.operation.operationId, 'Baseline operation changed');
-  assert.equal(baseline.namespaceUid, record.namespaceUid, 'Baseline namespace changed');
-  return baseline;
+  return assertStagingProvenanceArchive(baseline, record, 'baseline', registryUid);
 }
 
 /** Preserve only the ownership information that normal unpublication removes.
  * A failed/uncertain journal write leaves the existing mutation fence intact. */
 export async function preserveRetainedDataHistory(state, readData = readStagingDataProvenance, directory) {
   await state.application.owned();
-  const { record } = await state.read();
+  const { object, record } = await state.read();
   assert.ok(record.closed && record.acceptedWorkSettled, 'History requires settled accepted work');
   const existing = checkedRetainedDataHistory(record);
   // An inherited seal proves prior ownership, not that this operation's new
   // records were captured. Legacy sealed histories remain readable, but need
   // the same fresh capture before this operation removes its live references.
   if (existing?.capturedByOperationId === record.operation.operationId) return existing;
-  const baseline = await readAcknowledgedStagingBaseline(record, directory);
+  const baseline = await readAcknowledgedStagingBaseline(record, directory, object?.metadata?.uid);
   const snapshot = await readData(state);
   // Ordinary fixture removal does not own global configuration. Keep its
   // current metadata while proving retained objects against the acknowledged
   // predecessor. Public/reset checks still compare configuration to baseline.
-  const proof = proveStagingDataProvenance(snapshot, record, baseline ?? snapshot, snapshot);
+  const proof = assertStagingDataOwnership(snapshot, record, baseline ?? snapshot);
   const history = retainedDataHistoryFromProof(proof, record);
   await state.change((current) => {
     assert.equal(current.namespaceUid, record.namespaceUid);
@@ -909,7 +990,7 @@ export async function captureStagingDataProvenance(
     const snapshot = await readData(state);
     const file = `staging-data-${phase}.json`;
     if (phase === 'settled') {
-      const baseline = await readAcknowledgedStagingBaseline(record, directory);
+      const baseline = await readAcknowledgedStagingBaseline(record, directory, object.metadata.uid);
       assert.ok(baseline, 'Missing baseline acknowledgement');
       assertStagingDataProvenance(snapshot, record, baseline);
     } else {

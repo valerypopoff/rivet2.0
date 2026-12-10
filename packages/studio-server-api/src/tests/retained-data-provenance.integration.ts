@@ -15,13 +15,15 @@ import {
 } from '@aws-sdk/client-s3';
 import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-node';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
+import { createManagedWorkflowContext } from '../routes/workflows/managed/context.js';
+import { createManagedRecordingRetentionTask } from '../routes/workflows/managed/recording-retention.js';
+import { getWorkflowRecordingConfig } from '../routes/workflows/recordings-config.js';
 import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
 import { createPostgresRivetWebAppRunStore } from '../web-app-action-run-store.js';
 import { findManagedWorkflowObjectReferences } from '../routes/workflows/managed/workflow-object-references.js';
 import { createManagedWorkflowMaintenance } from '../routes/workflows/managed/maintenance.js';
 import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
 import {
-  S3ManagedWorkflowBlobStore,
   createRevisionBlobKey,
   createRecordingBlobKey,
   createRecordingTraceGenerationKey,
@@ -63,7 +65,7 @@ const { actor } = await import(
 const { verifyResetData, resetDataDifference } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-maintenance.mjs')).href
 );
-const { planRetainedReuse, executeRetainedReuse } = await import(
+const { planRetainedReuse, executeRetainedReuse, assertPreserved, assertRecoverySnapshot } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-reuse-maintenance.mjs'))
     .href
 );
@@ -76,8 +78,11 @@ const { qualificationHash } = await import(
 const { inspectRetainedReuse } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/maintain-retained-staging-reuse.mjs')).href
 );
-const { assertRetainedPreparationOrigin } = await import(
+const { assertRetainedPreparationOrigin, retainedReuseCompletion } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/retained-staging-reuse.mjs')).href
+);
+const { QUALIFICATION_RETENTION_LIMITS } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/qualification/provider-settings.mjs')).href
 );
 const { runLocalCommand } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-command.mjs')).href
@@ -366,6 +371,22 @@ try {
   registry.publishJanitorHealth();
   await state.arm(actor);
   await state.namespace({ create: true });
+  const initialScope = (await state.read()).record;
+  const imageReference = (image: { repository: string; digest: string }) => image.repository + '@' + image.digest;
+  const metadataTransport = stagingProvenanceFixture({
+    namespace: initialScope.namespace,
+    namespaceUid: initialScope.namespaceUid,
+    release: initialScope.release,
+    webImage: imageReference(state.operation.previous.images.web),
+    backendImage: imageReference(state.operation.previous.images.api),
+    exec: executeMetadataCommand,
+  });
+  const readState = (owner: { read(): Promise<unknown>; namespace(): Promise<unknown> } = state) =>
+    readStagingDataProvenance({
+      read: () => owner.read(),
+      namespace: () => owner.namespace(),
+      api: metadataTransport.api,
+    });
   const operationId = state.operation.operationId;
   const folder = await backend.createWorkflowFolderItem(operationId, '');
   const created = await backend.createWorkflowProjectItem(folder.relativePath, 'History');
@@ -466,7 +487,66 @@ try {
     );
     return handle;
   };
+  // The exact retention task is a negative control, not an exemption for data loss.
+  const retentionContext = createManagedWorkflowContext(config, undefined, { migrationMode: 'verify' });
+  fixtureCleanup.push(() => retentionContext.dispose());
+  await retentionContext.initialize();
+  let endpointLimit = 2;
+  const retentionWorker = createManagedWorkflowMaintenance({
+    pool: retentionContext.pool,
+    blobStore: retentionContext.blobStore,
+    config: { enabled: true, intervalMs: 3_600_000, leaseMs: 60_000, batchSize: 100 },
+  });
+  fixtureCleanup.push(() => retentionWorker.dispose());
+  const retentionTask = createManagedRecordingRetentionTask({
+    context: { ...retentionContext, maintenance: retentionWorker },
+    getRecordingConfig: () => ({
+      ...getWorkflowRecordingConfig(),
+      ...QUALIFICATION_RETENTION_LIMITS,
+      maxRunsPerEndpoint: endpointLimit,
+      maxTotalBytes: 0,
+    }),
+  });
+  let retentionPasses = 0;
+  retentionWorker.registerTask('workflow-recording-retention', async (lease) => {
+    await retentionTask(lease);
+    retentionPasses++;
+  });
+  const runMaintenance = async () => {
+    const previous = retentionPasses;
+    await retentionWorker.runNow();
+    assert.equal(retentionPasses, previous + 1, 'The real retention task must execute, not skip lease admission');
+  };
+  const retentionOldest = await persistRecording('retention-negative-oldest');
+  await pool.query("UPDATE workflow_recordings SET created_at=NOW()-INTERVAL '1 minute' WHERE recording_id=$1", [
+    retentionOldest.id,
+  ]);
+  const retentionBaseline = await readState();
+  const retentionLater = [
+    await persistRecording('retention-negative-newer'),
+    await persistRecording('retention-negative-newest'),
+  ];
+  await runMaintenance();
+  const afterRetention = await readState();
+  assert.equal(
+    afterRetention.tables.workflow_recordings.some(
+      (row: { recording_id: string }) => row.recording_id === retentionOldest.id,
+    ),
+    false,
+  );
+  assert.throws(() => assertPreserved(retentionBaseline, afterRetention), /Preserved workflow_recordings/);
+  assert.ok(
+    (
+      await pool.query(
+        "SELECT 1 FROM managed_object_deletion_outbox WHERE domain='workflow-recording-retention' LIMIT 1",
+      )
+    ).rowCount,
+  );
+  for (const item of retentionLater) await backend.deleteWorkflowRecording(item.id);
+  endpointLimit = QUALIFICATION_RETENTION_LIMITS.maxRunsPerEndpoint;
+  await runMaintenance();
   const handle = await persistRecording('complete');
+  const protectedBeforeTraffic = await readState();
   // Prove the whole lifecycle's maximum continuity volume, not just one run.
   // Refuse accidental growth before allocating an unbounded storage fixture.
   const volumeRuns = CI_RETAINED_MAX_TRAFFIC_SAMPLES;
@@ -480,6 +560,12 @@ try {
       }
     }),
   );
+  // Growing traffic used to exceed the default per-endpoint cap. The admitted
+  // policy keeps the oldest protected recording, without stopping other tasks.
+  await runMaintenance();
+  const protectedAfterTraffic = await readState();
+  assertPreserved(protectedBeforeTraffic, protectedAfterTraffic);
+  assert.equal(protectedAfterTraffic.tables.workflow_recordings.length, volumeRuns);
   const expendable = await persistRecording('retire-before-capture');
   await backend.deleteWorkflowRecording(expendable.id);
   const rejectedProject = structuredClone(project);
@@ -530,21 +616,6 @@ try {
     }),
   );
   const record = (await state.read()).record;
-  const imageReference = (image: { repository: string; digest: string }) => image.repository + '@' + image.digest;
-  const metadataTransport = stagingProvenanceFixture({
-    namespace: record.namespace,
-    namespaceUid: record.namespaceUid,
-    release: record.release,
-    webImage: imageReference(state.operation.previous.images.web),
-    backendImage: imageReference(state.operation.previous.images.api),
-    exec: executeMetadataCommand,
-  });
-  const readState = (owner = state) =>
-    readStagingDataProvenance({
-      read: () => owner.read(),
-      namespace: () => owner.namespace(),
-      api: metadataTransport.api,
-    });
   assert.equal(checkedRetainedDataHistory(record), null);
   const before = await readState();
   const oldAssets = before.webAssets;
@@ -631,18 +702,7 @@ try {
     },
   };
   verifyResetData(maintenanceRecord, beforeMaintenance, beforeMaintenance, beforeMaintenance);
-  const controlDeletionStore = new S3ManagedWorkflowBlobStore(config);
-  const controlDeletionWorker = createManagedWorkflowMaintenance({
-    pool,
-    blobStore: controlDeletionStore,
-    config: { enabled: true, intervalMs: 300_000, leaseMs: 60_000, batchSize: 100 },
-  });
-  try {
-    await controlDeletionWorker.runNow();
-  } finally {
-    await controlDeletionWorker.dispose();
-    controlDeletionStore.dispose();
-  }
+  await runMaintenance();
   const afterMaintenance = await readState();
   assertStagingDataProvenance(afterMaintenance, maintenanceRecord, beforeMaintenance);
   assert.throws(
@@ -669,28 +729,17 @@ try {
   ).Body!.transformToByteArray();
   assert.deepEqual(oldBytesAfter, oldBytes);
   assert.equal((await runWeb('read', newRoot, oldWeb.id)).text, "export const version = 'old';");
-  const deletionStore = new S3ManagedWorkflowBlobStore(config);
-  const deletionWorker = createManagedWorkflowMaintenance({
-    pool,
-    blobStore: deletionStore,
-    config: { enabled: true, intervalMs: 300_000, leaseMs: 60_000, batchSize: 100 },
-  });
-  try {
-    await deletionWorker.runNow();
-    for (const row of retired) {
-      assert.equal(
-        (await pool.query('SELECT status FROM managed_object_deletion_outbox WHERE object_key=$1', [row.object_key]))
-          .rows[0].status,
-        'completed',
-      );
-      await assert.rejects(
-        s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + row.object_key })),
-        (error: unknown) => (error as { name: string }).name === 'NoSuchKey',
-      );
-    }
-  } finally {
-    await deletionWorker.dispose();
-    deletionStore.dispose();
+  await runMaintenance();
+  for (const row of retired) {
+    assert.equal(
+      (await pool.query('SELECT status FROM managed_object_deletion_outbox WHERE object_key=$1', [row.object_key]))
+        .rows[0].status,
+      'completed',
+    );
+    await assert.rejects(
+      s3.send(new GetObjectCommand({ Bucket: 'rivet-release-gate', Key: 'workflows/' + row.object_key })),
+      (error: unknown) => (error as { name: string }).name === 'NoSuchKey',
+    );
   }
   assert.equal((await pool.query('SELECT count(*)::int n FROM web_app_action_runs')).rows[0].n, 1);
   assert.equal((await pool.query('SELECT count(*)::int n FROM workflow_recordings')).rows[0].n, volumeRuns);
@@ -924,6 +973,30 @@ try {
   await fourth.change((r: any) => {
     r.fixtureCreations[0].receipt.revisionId = fourthDraft.draftRevisionId;
   });
+  const runtimeBefore = await settings.write({
+    key: 'runtime limit',
+    schemaVersion: 1,
+    expectedRevision: null,
+    value: { proxyReadTimeoutSeconds: 180 },
+  });
+  assert.ok(runtimeBefore);
+  const acknowledgedBaseline = await readState(fourth);
+  const baselineHash = provenanceBytesHash(acknowledgedBaseline);
+  // Exercise the actual timing: later setup can create owned projects after
+  // prepare, but the archived baseline must never be recaptured to include them.
+  for (const name of ['Background', 'Continuity', 'Browser']) {
+    const later = await nextBackend.createWorkflowProjectItem(fourthFolder.relativePath, name);
+    await fourth.change((r: any) => {
+      r.fixtureCreations.push({ kind: 'project', requestId: randomUUID(), receipt: later });
+    });
+  }
+  const runtimeAfter = await settings.write({
+    key: 'runtime limit',
+    schemaVersion: 1,
+    expectedRevision: runtimeBefore.revision,
+    value: { proxyReadTimeoutSeconds: 3600 },
+  });
+  assert.ok(runtimeAfter);
   const failedRun = await nextBackend.evidence.begin({
     projectId: fourthProject.id,
     sourceProjectName: 'Recovered',
@@ -949,8 +1022,6 @@ try {
     },
     failedRun,
   );
-  const acknowledgedBaseline = await readState(fourth);
-  const baselineHash = provenanceBytesHash(acknowledgedBaseline);
   await fourth.change((r: any) => {
     r.closed = true;
     r.phase = 'cleaned';
@@ -1016,6 +1087,14 @@ try {
     ]);
   }
   assert.equal(inspected.plan.protocol, 2);
+  assert.equal(acknowledgedBaseline.tables.workflows.length, 1);
+  assert.equal(inspected.snapshot.tables.workflows.length, 4);
+  assert.equal(inspected.plan.configurationReview.kind, 'unattributed-runtime-limit-change');
+  const missingOriginal = structuredClone(inspected.snapshot);
+  missingOriginal.tables.workflow_recordings = missingOriginal.tables.workflow_recordings.filter(
+    (row: { recording_id: string }) => row.recording_id !== handle.id,
+  );
+  assert.throws(() => assertPreserved(acknowledgedBaseline, missingOriginal), /Preserved workflow_recordings/);
   const recoveryJournal = await maintenanceJournal(registry.api, fourth.settings.controlNamespace, inspected.plan, {
     create: true,
   });
@@ -1066,6 +1145,25 @@ try {
   await assert.rejects(executeRetainedReuse(preservedInput), /Lost maintenance completion reply/);
   assert.equal((await executeRetainedReuse(preservedInput)).outcome, 'reusable');
   assert.equal(qualificationHash((await fourth.read()).record), fourthHash);
+  const completedFourth = await fourth.application.read();
+  const fourthCompletion = retainedReuseCompletion(
+    completedFourth,
+    fourthFailed.record,
+    fourthFailed.object.metadata.uid,
+  );
+  assert.ok(fourthCompletion);
+  const verificationRecord = fourthCompletion.inheritance;
+  const verifiedData = await readState({
+    namespace: () => fourth.namespace(),
+    read: async () => ({ object: fourthFailed.object, record: verificationRecord }),
+  });
+  assertRecoverySnapshot(verifiedData, verificationRecord, { reviewed: inspected.snapshot });
+  const drifted = structuredClone(verifiedData);
+  drifted.tables.app_settings = [];
+  assert.throws(
+    () => assertRecoverySnapshot(drifted, verificationRecord, { reviewed: inspected.snapshot }),
+    /configuration/,
+  );
   const fifth = makeOwner('rivet-q-127-1', 'sha256:' + 'b'.repeat(64));
   registry.publishJanitorHealth();
   await fifth.arm(actor);

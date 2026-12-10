@@ -11,6 +11,9 @@ import {
   executeRetainedReuse,
   assertReuseApproval,
   assertPreservedInstallation,
+  assertRecoverySnapshot,
+  assertPreserved,
+  recoveryPreservationDifference,
   RETAINED_REUSE_RESUME,
 } from './lib/retained-staging-reuse-maintenance.mjs';
 import { completedRetainedReceipt } from './lib/retained-staging-application.mjs';
@@ -1039,4 +1042,125 @@ test('execution and independent verification read only the exact reviewed snapsh
   assert.deepEqual(await readRetainedReuseSnapshot(file, plan), snapshot);
   await fs.writeFile(file, JSON.stringify({ ...snapshot, tables: { workflow_recordings: [] } }));
   await assert.rejects(readRetainedReuseSnapshot(file, plan), /snapshot changed/);
+});
+
+test('later owned projects do not retroactively invalidate the archived preparation', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  const input = structuredClone(f.planning);
+  input.original.record.fixtureCreations.push({
+    kind: 'project',
+    requestId: 'later-request',
+    receipt: { id: 'later', relativePath: input.original.record.operation.operationId + '/later.rivet-project' },
+  });
+  input.snapshot.tables.workflows.push({
+    hash: 'f'.repeat(64),
+    workflow_id: 'later',
+    current_draft_revision_id: 'later-revision',
+    objects: [],
+  });
+  input.snapshot.tables.workflow_revisions.push({
+    hash: '1'.repeat(64),
+    workflow_id: 'later',
+    revision_id: 'later-revision',
+    treeNeedsBackfill: false,
+    objects: [],
+  });
+  assert.equal(input.baseline.tables.workflows.length, 1);
+  assert.equal(planRetainedReuse(input).fixtureProjects.length, 2);
+  input.snapshot.tables.workflows.pop();
+  assert.throws(() => planRetainedReuse(input), /Project inventory is incomplete/);
+});
+
+test('a runtime-setting reconciliation is an explicit proposal and never waives missing recordings', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  const input = structuredClone(f.planning);
+  input.baseline.tables.app_settings = [{ hash: 'a'.repeat(64), objects: [] }];
+  input.original.record.dataProvenance.baseline.sha256 = provenanceBytesHash(input.baseline);
+  input.snapshot.tables.app_settings = [{ hash: 'b'.repeat(64), setting_key: 'runtime limit', objects: [] }];
+  const plan = planRetainedReuse(input);
+  assert.equal(plan.configurationReview.kind, 'unattributed-runtime-limit-change');
+  const approval = { ...f.input.approval };
+  assert.throws(() => assertReuseApproval(approval, plan), /Reviewed maintenance plan changed/);
+  approval.planHash = hash(plan);
+  assertReuseApproval(approval, plan);
+  const changedPlan = structuredClone(plan);
+  changedPlan.configurationReview.currentRowHash = 'f'.repeat(64);
+  assert.throws(() => assertReuseApproval(approval, changedPlan), /Reviewed maintenance plan changed/);
+  input.snapshot.tables.workflow_recordings = [];
+  assert.throws(() => planRetainedReuse(input), /Preserved workflow_recordings/);
+});
+
+for (const fault of ['other-key', 'multiple-settings', 'missing-setting', 'missing-table']) {
+  test('configuration review cannot admit ' + fault, async (t) => {
+    const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+    const input = structuredClone(f.planning);
+    input.baseline.tables.app_settings = [{ hash: 'a'.repeat(64), objects: [] }];
+    input.original.record.dataProvenance.baseline.sha256 = provenanceBytesHash(input.baseline);
+    input.snapshot.tables.app_settings = [{ hash: 'b'.repeat(64), setting_key: 'runtime limit', objects: [] }];
+    if (fault === 'other-key') input.snapshot.tables.app_settings[0].setting_key = 'web app auth';
+    if (fault === 'multiple-settings') input.snapshot.tables.app_settings.push({ hash: 'f'.repeat(64), objects: [] });
+    if (fault === 'missing-setting') input.snapshot.tables.app_settings = [];
+    if (fault === 'missing-table') delete input.snapshot.tables.app_settings;
+    assert.throws(() => planRetainedReuse(input), /configuration/);
+  });
+}
+
+test('recovery admission and independent verification retain the same configuration reference', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  const reviewed = structuredClone(f.snapshot);
+  reviewed.tables.app_settings = [{ hash: 'a'.repeat(64), objects: [] }];
+  const current = structuredClone(reviewed);
+  assertRecoverySnapshot(current, f.original.record, { reviewed });
+  current.tables.app_settings[0].hash = 'b'.repeat(64);
+  assert.throws(() => assertRecoverySnapshot(current, f.original.record, { reviewed }), /configuration/);
+  assert.throws(() => assertRecoverySnapshot(current, f.original.record, {}), /Reviewed recovery snapshot/);
+});
+
+test('verification cannot replace the reviewed sidecar with a fresh self-reference', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  const file = await writerProofFile(t, f.snapshot);
+  const reviewed = await readRetainedReuseSnapshot(file, f.plan);
+  const changed = structuredClone(reviewed);
+  changed.tables.app_settings = [{ hash: 'f'.repeat(64), objects: [] }];
+  await fs.writeFile(file, JSON.stringify(changed));
+  await assert.rejects(readRetainedReuseSnapshot(file, f.plan), /Reviewed recovery snapshot changed/);
+});
+
+test('preservation diagnostics identify the failed boundary without recording IDs, keys or bodies', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  const changed = structuredClone(f.snapshot);
+  changed.tables.workflow_recordings = [];
+  assert.throws(
+    () => assertPreserved(f.snapshot, changed),
+    (error) => {
+      const d = recoveryPreservationDifference(error);
+      assert.equal(d.code, 'preserved-rows-changed');
+      assert.equal(d.table, 'workflow_recordings');
+      assert.equal(d.unmatchedRows, 1);
+      assert.doesNotMatch(JSON.stringify(d), /original-run|recording\.json|project\.json/);
+      return true;
+    },
+  );
+  changed.tables.workflow_recordings = structuredClone(f.snapshot.tables.workflow_recordings);
+  changed.objects = changed.objects.filter((object) => object.key !== 'recording.json');
+  assert.throws(
+    () => assertPreserved(f.snapshot, changed),
+    (error) => {
+      const d = recoveryPreservationDifference(error);
+      assert.equal(d.code, 'preserved-object-changed');
+      assert.match(d.keyHash, /^[a-f0-9]{64}$/);
+      assert.doesNotMatch(JSON.stringify(d), /original-run|recording\.json/);
+      return true;
+    },
+  );
+});
+
+test('a fixed recovery reference cannot come from a different operation in the same namespace', async (t) => {
+  const f = await failedFixture(t, undefined, undefined, { acknowledged: true });
+  const reviewed = structuredClone(f.snapshot);
+  reviewed.operationId = 'other-operation';
+  assert.throws(
+    () => assertRecoverySnapshot(f.snapshot, f.original.record, { reviewed }),
+    /Reviewed recovery operation/,
+  );
 });

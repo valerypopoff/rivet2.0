@@ -14,11 +14,12 @@ import {
   planRetainedReuse,
   executeRetainedReuse,
   assertReuseApproval,
-  assertPreserved,
+  assertRecoverySnapshot,
+  recoveryPreservationDifference,
   assertPreservedInstallation,
 } from './lib/retained-staging-reuse-maintenance.mjs';
 import { retainedReuseCompletion, assertRetainedPreparationOrigin } from './lib/retained-staging-reuse.mjs';
-import { readStagingDataProvenance, assertStagingDataProvenance } from './lib/staging-data-provenance.mjs';
+import { readStagingDataProvenance } from './lib/staging-data-provenance.mjs';
 import { readStagingOriginStores, assertStagingOriginStores } from './lib/staging-bootstrap-origin.mjs';
 import { proveStagingWriterExit } from './lib/staging-actor-observation.mjs';
 import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
@@ -342,6 +343,7 @@ export async function maintainRetainedReuse(values) {
     return {
       outcome: 'prepared',
       planHash: qualificationHash(prepared),
+      ...(prepared.configurationReview ? { configurationReview: prepared.configurationReview } : {}),
       snapshotFile: values.output + '.snapshot.json',
     };
   }
@@ -364,10 +366,8 @@ export async function maintainRetainedReuse(values) {
       namespace: () => original.namespace(),
     };
     const data = await readStagingDataProvenance(inherited);
-    assertStagingDataProvenance(data, completion.inheritance, data);
-    assert.equal(data.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
-    if (plan.protocol === 2)
-      assertPreserved(await readRetainedReuseSnapshot(values.snapshot ?? values.plan + '.snapshot.json', plan), data);
+    const reviewed = await readRetainedReuseSnapshot(values.snapshot ?? values.plan + '.snapshot.json', plan);
+    assertRecoverySnapshot(data, completion.inheritance, { reviewed });
     const context = createContext(async () => {
       await assertOriginal();
       await evidence.assertReleased();
@@ -504,6 +504,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       .then((result) => console.log(JSON.stringify(result)))
       .catch((error) => {
         console.error(`${error.name}: ${error.message}`);
+        const difference = recoveryPreservationDifference(error);
+        if (difference) console.error(JSON.stringify({ rivetStagingPreservation: difference }));
         process.exitCode = 1;
       });
 }
