@@ -111,6 +111,14 @@ in 1/7 and jev-nodes in 4/7; recompute them if the inventory changes. Existing
 deadlines, single-worker isolated managed suite and no-skip/no-retry report
 requirements remain unchanged.
 
+The retained timing fixture is independent budget evidence, not another source
+of test selection. Every declared browser file needs a measured row. Its existing
+per-row local measurement format records newer local evidence separately from
+the historical hosted observations; never label local timings as hosted results.
+When inventory or scheduling hints change, run both editor-test-shards.test.mjs
+and ci-performance.test.mjs. Estimated balance alone does not check measured
+inventory coverage or measured headroom. Missing data must keep failing.
+
 ## One checkout for validation and audits
 
 Use plain Node 24 to validate a committed revision without depending on the

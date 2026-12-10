@@ -134,6 +134,46 @@
       "caseWorkSeconds": 260.2
     },
     {
+      "file": "jev-nodes.spec.ts",
+      "caseCount": 23,
+      "caseWorkSeconds": 96.256,
+      "measurement": {
+        "kind": "local",
+        "sourceTree": "4a2956795c9fd91d3b5c9331ca1d5c703d446b9f",
+        "testSourceSha": "6647c79b115cb852d70cdee11cc2dd814d3732e3",
+        "buildSourceSha": "e8a373e270ccb14d56983f96e1bc12184d8c2a52",
+        "testSha256": "0db08fad9e3567e3d5e68d0d81d1b208506eb2cdb5f6fcdd80ec094227283a3d",
+        "platform": "win32",
+        "node": "v24.22.1",
+        "playwright": "1.62.1",
+        "passed": 23,
+        "failed": 0,
+        "skipped": 0,
+        "retries": 0,
+        "reportSha256": "323547dd8f5784a249d05b954882024a05db6c50d54f4349251ac94c8ae6c382"
+      }
+    },
+    {
+      "file": "llm-credential-names.spec.ts",
+      "caseCount": 13,
+      "caseWorkSeconds": 42.548,
+      "measurement": {
+        "kind": "local",
+        "sourceTree": "4a2956795c9fd91d3b5c9331ca1d5c703d446b9f",
+        "testSourceSha": "6647c79b115cb852d70cdee11cc2dd814d3732e3",
+        "buildSourceSha": "e8a373e270ccb14d56983f96e1bc12184d8c2a52",
+        "testSha256": "1cebffa0074bc1a79ca60f98503602cf247025261ae5b97c14f035c28773efec",
+        "platform": "win32",
+        "node": "v24.22.1",
+        "playwright": "1.62.1",
+        "passed": 13,
+        "failed": 0,
+        "skipped": 0,
+        "retries": 0,
+        "reportSha256": "323547dd8f5784a249d05b954882024a05db6c50d54f4349251ac94c8ae6c382"
+      }
+    },
+    {
       "file": "llm-temperature.spec.ts",
       "caseCount": 3,
       "caseWorkSeconds": 58.2

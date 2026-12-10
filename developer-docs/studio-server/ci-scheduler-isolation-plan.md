@@ -11,6 +11,45 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### Current checkpoint: repairing timing evidence before final-source retry
+
+Commit 6647c79b1 failed clean source validation after 137652 ms because the
+independent measured-budget fixture did not include the two newly selected
+browser files. The earlier focused selection covered ci-performance declarations
+and estimated budgets, but omitted editor-test-shards.test.mjs and its exact
+measured-inventory check. This was a coverage omission in the repair. The original
+failure remains in artifacts/save-menu-final-6647c79b1-failure.json; cleanup was
+independently confirmed. No push or cloud operation followed it.
+
+The repair uses the existing per-row local measurement format in
+editor-ci-timings-2026-12-07.json. Both added rows come from the complete passing
+36-case report: 23 jev-nodes cases / 96.256 seconds and 13 credential/pricing
+cases / 42.548 seconds. Rows identify local platform, build source, exact test
+source/tree/hash, report hash and zero failures/skips/retries. Historical hosted
+rows and top-level hosted provenance are unchanged. Local observations do not
+claim hosted performance. Keep the existing 180s/90s scheduling hints and all
+measured/estimated headroom, exact-inventory and no-skip safeguards.
+
+The first complete paired run had 20 passes and one failure in the unchanged
+Windows migration-history fixture's temporary Git clone. Its underlying cause
+remains unestablished. A trace-enabled isolated case and four untraced controls
+passed. The complete paired suite then passed all 21 tests both with trace and
+under normal untraced execution, with zero skips. No Git workaround, retry policy,
+global configuration change or fixture weakening was added. Retain the initial
+failure rather than claiming a proven permanent Git repair. Logs and traces:
+artifacts/migration-git-fixture-before.log,
+artifacts/migration-git-fixture-controls.json,
+artifacts/timing-evidence-repair-paired-trace.log,
+artifacts/migration-git-fixture-paired.trace and
+artifacts/timing-evidence-repair-paired-final.log. Repository policy and exact
+historical-evidence preservation checks also passed.
+
+The timing repair is ready for final-source commit and clean validation retry
+against the delivered source, covering affected 4/7 and 1/7 browser shards. Stop
+on the next required gate failure, including a repeated Git-fixture failure.
+Staging's missing original recordings remain unresolved; no recovery or
+production deployment may bypass that separate preservation gate.
+
 ### Current checkpoint: save/menu and browser inventory passed focused review
 
 Combined source e8a373e27 passed the full clean profile and npm/Rust audits:
