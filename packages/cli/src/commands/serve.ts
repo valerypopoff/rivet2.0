@@ -300,9 +300,10 @@ export function buildGraphProcessorOptions({
   openaiApiKey,
   openaiEndpoint,
   openaiOrganization,
+  openrouterApiKey,
 }: GraphProcessorArgs): NodeCreateProcessorOptions {
   return withProviderProcessorOptions(
-    { anthropicApiKey, customAiApiKey, googleApiKey, openaiApiKey, openaiEndpoint, openaiOrganization },
+    { anthropicApiKey, customAiApiKey, googleApiKey, openaiApiKey, openaiEndpoint, openaiOrganization, openrouterApiKey },
     {
       graph,
       inputs,

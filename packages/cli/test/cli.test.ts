@@ -656,11 +656,13 @@ test('serve processor options include only explicit provider overrides', () => {
     openaiApiKey: 'key',
     openaiEndpoint: 'https://example.test/v1',
     openaiOrganization: undefined,
+    openrouterApiKey: 'openrouter-key',
   });
 
   assert.equal(options.openAiApiKey, 'key');
   assert.equal(options.anthropicApiKey, 'anthropic-key');
   assert.equal(options.googleApiKey, 'google-key');
+  assert.equal(options.openRouterApiKey, 'openrouter-key');
   assert.equal(options.customAiApiKey, 'custom-key');
   assert.equal(options.openAiEndpoint, 'https://example.test/v1');
   assert.equal('openAiOrganization' in options, false);
@@ -675,6 +677,7 @@ test('CLI provider options map to shared LLM runtime settings', () => {
       openaiApiKey: 'openai-key',
       openaiEndpoint: undefined,
       openaiOrganization: undefined,
+      openrouterApiKey: 'openrouter-key',
     },
     { graph: 'Main' },
   );
@@ -682,6 +685,7 @@ test('CLI provider options map to shared LLM runtime settings', () => {
   assert.equal(options.openAiApiKey, 'openai-key');
   assert.equal(options.anthropicApiKey, 'anthropic-key');
   assert.equal(options.googleApiKey, 'google-key');
+  assert.equal(options.openRouterApiKey, 'openrouter-key');
   assert.equal(options.customAiApiKey, 'custom-key');
 });
 

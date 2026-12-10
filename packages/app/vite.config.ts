@@ -3,7 +3,6 @@ import type { PluginOption, UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import viteTsconfigPaths from 'vite-tsconfig-paths';
 import svgr from 'vite-plugin-svgr';
-import topLevelAwait from 'vite-plugin-top-level-await';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -195,7 +194,6 @@ export function createRivetViteConfig(options: RivetViteConfigOptions = {}): Use
       }),
       dictionaryEnBrowserPlugin(),
       cspellWordsBrowserPlugin(),
-      topLevelAwait(),
       splitVendorChunkPlugin(),
     ],
     worker: {

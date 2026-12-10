@@ -21,6 +21,7 @@ export type ProviderCliOptions = {
   openaiApiKey?: string;
   anthropicApiKey?: string;
   googleApiKey?: string;
+  openrouterApiKey?: string;
   customAiApiKey?: string;
   openaiEndpoint?: string;
   openaiOrganization?: string;
@@ -102,6 +103,7 @@ export function withCliProcessorOptions(
     | 'openAiEndpoint'
     | 'openAiKey'
     | 'openAiOrganization'
+    | 'openRouterApiKey'
     | 'projectPath'
   >,
 ): NodeCreateProcessorOptions {
@@ -112,7 +114,7 @@ export function withProviderProcessorOptions(
   providerOptions: ProviderCliOptions,
   options: Omit<
     NodeCreateProcessorOptions,
-    'anthropicApiKey' | 'customAiApiKey' | 'googleApiKey' | 'openAiApiKey' | 'openAiEndpoint' | 'openAiKey' | 'openAiOrganization'
+    'anthropicApiKey' | 'customAiApiKey' | 'googleApiKey' | 'openAiApiKey' | 'openAiEndpoint' | 'openAiKey' | 'openAiOrganization' | 'openRouterApiKey'
   >,
 ): NodeCreateProcessorOptions {
   const providerSettings: Partial<NodeCreateProcessorOptions> = {};
@@ -131,6 +133,10 @@ export function withProviderProcessorOptions(
 
   if (providerOptions.googleApiKey != null) {
     providerSettings.googleApiKey = providerOptions.googleApiKey;
+  }
+
+  if (providerOptions.openrouterApiKey != null) {
+    providerSettings.openRouterApiKey = providerOptions.openrouterApiKey;
   }
 
   if (providerOptions.customAiApiKey != null) {
@@ -164,6 +170,12 @@ export function addProviderOptions<T>(y: yargs.Argv<T>): yargs.Argv<T> {
     .option('google-api-key', {
       describe:
         'The Google Generative AI API key to use for LLM Chat nodes. If omitted, the environment variable GOOGLE_GENERATIVE_AI_API_KEY is used.',
+      type: 'string',
+      demandOption: false,
+    })
+    .option('openrouter-api-key', {
+      describe:
+        'The OpenRouter API key to use for LLM Chat nodes. If omitted, the environment variable OPENROUTER_API_KEY is used.',
       type: 'string',
       demandOption: false,
     })

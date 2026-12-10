@@ -203,6 +203,42 @@ const fixtures: readonly ProviderFixture[] = [
     },
   },
   {
+    provider: 'openrouter',
+    model: 'openai/gpt-4.1-mini',
+    secret: 'RIVET_SYNTHETIC_OPENROUTER_POLICY_KEY',
+    runtimeSettings: resolveProcessSettings({
+      openRouterApiKey: 'RIVET_SYNTHETIC_OPENROUTER_POLICY_KEY',
+    }),
+    expectedUrl: 'https://openrouter.ai/api/v1/chat/completions',
+    assertAuthentication(headers, secret) {
+      assert.equal(headers.get('authorization'), `Bearer ${secret}`);
+    },
+    assertRequestBody(body) {
+      assert.equal('response_format' in body, false);
+    },
+    response(decisionText) {
+      return {
+        id: 'gen_graph_builder_openrouter_contract',
+        created: 1_700_000_000,
+        model: 'openai/gpt-4.1-mini',
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: decisionText,
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: {
+          prompt_tokens: inputTokens,
+          completion_tokens: outputTokens,
+          total_tokens: inputTokens + outputTokens,
+        },
+      };
+    },
+  },
+  {
     provider: 'custom',
     model: 'graph-builder-custom-contract-model',
     secret: 'RIVET_SYNTHETIC_CUSTOM_POLICY_KEY',
