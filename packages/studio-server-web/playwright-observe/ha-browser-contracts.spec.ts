@@ -7,6 +7,7 @@ import { ReusableProviderGate } from '../../../deploy/studio-server/scripts/qual
 import { settleHaProbeResources } from '../../../deploy/studio-server/scripts/lib/ha-browser-actions.mjs';
 import { serializeProject, TextNodeImpl, type GraphId, type Project, type ProjectId } from '@valerypopoff/rivet2-core';
 import {
+  launchHaBrowser,
   openHaBrowserSession,
   startHaBrowserProbe,
   saveHaBrowserProject,
@@ -248,7 +249,7 @@ test('reusable browser startup uses the real key login and a cookie-protected da
   try {
     const frontend = await productionServer({ root: fileURLToPath(new URL('../dist/', import.meta.url)) });
     assets = await listenTestServer(frontend.server);
-    const anonymousBrowser = await launcher.launch({ headless: true });
+    const anonymousBrowser = await launchHaBrowser(launcher);
     const anonymous = await anonymousBrowser.newPage();
     await anonymous.goto(fixture.baseUrl);
     await expect(anonymous.locator('#gate-key')).toBeVisible();

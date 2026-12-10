@@ -51,7 +51,8 @@ The implemented path is:
   API key-login handler, a fresh cookie jar, the reusable gate and the production
   frontend asset server. Only unrelated data responses are substituted.
   Anonymous login, authenticated readiness and rejection before fixture writes
-  are checked without a new database or Kubernetes environment.
+  use the same local/CI browser launcher. They require no new database or
+  Kubernetes environment.
 
 Five controls failed on the original implementation for the intended reasons:
 missing shared authentication, HTTP 204 without a session cookie, late
