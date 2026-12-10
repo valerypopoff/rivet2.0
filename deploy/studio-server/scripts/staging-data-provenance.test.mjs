@@ -1311,6 +1311,7 @@ test('artifact scope parser covers current and legacy generation shapes with bou
   assert.equal(stagingArtifactIdentity(f.key, '../'), null);
 });
 
+// test-style: fixture-read: Verify unchanged bytes of the test-owned historical JSON baseline, never production source.
 test('historical baseline without the live counter keeps its original bytes and authority', async (t) => {
   const { record, snapshot } = await historyFixture();
   const legacy = structuredClone(snapshot);

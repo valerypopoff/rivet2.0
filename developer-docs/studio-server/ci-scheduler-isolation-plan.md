@@ -178,6 +178,13 @@ completion resumption and next preparation (artifacts/metadata-real-store.log).
 The command exited successfully after owned cleanup. The source inventory was
 1,213,163 bytes, within the unchanged 2 MiB bound.
 
+The first clean profile (e19128a6b) stopped at source test-style admission: the
+new historical JSON read lacked the existing reviewed fixture-read annotation.
+The regression reads only its own generated snapshot, not implementation text.
+Add the explicit local annotation; do not expand the source-reading allowlist
+or change the policy. Rerun the policy/focused tests and final clean profile.
+The application/real-store checks had passed; no cloud attempt followed.
+
 The final clean-commit pre-push profile remains required and is next. No push,
 hosted CI, cloud inspection, recovery or deployment is authorized in this step.
 
