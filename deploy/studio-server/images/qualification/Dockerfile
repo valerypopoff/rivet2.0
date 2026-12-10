@@ -41,6 +41,8 @@ COPY --from=kubectl-security /out/kubectl-build.txt /out/kubectl-LICENSE /opt/ri
 RUN addgroup -g 10001 qualification && adduser -D -u 10001 -G qualification qualification && \
     mkdir -p /app /qualification/private /home/qualification && chown 10001:10001 /app /qualification /qualification/private /home/qualification
 COPY source/deploy/studio-server/images/qualification/verify-toolchain.mjs /opt/rivet/verify-toolchain.mjs
+# Refresh only this security dependency; retain the cached Chromium/toolchain.
+RUN apk add --no-cache 'dbus-libs>=1.16.6-r0'
 USER 10001:10001
 RUN node /opt/rivet/verify-toolchain.mjs
 

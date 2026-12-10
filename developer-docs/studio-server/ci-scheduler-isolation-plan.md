@@ -11,6 +11,45 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### December 10 qualification actor dbus-libs security repair
+
+Publication 48543496279 on a8bdec3aa stopped at the actor image security scan:
+CVE-2026-143951 in dbus-libs 1.16.2-r2; fixed package 1.16.6-r0. Other
+source/repository/adapter gates passed; final tooling validation was skipped.
+No staging admission, recovery or deployment followed.
+
+Chromium directly links libdbus. Keep Chromium and its existing install command
+unchanged. Add a separate, root-build-time package step requiring
+dbus-libs>=1.16.6-r0 before switching to UID 10001. This prevents the old package
+from surviving a cached OS install without refreshing unrelated browser packages.
+Do not remove the shared library, bypass scanning, expand an exception list,
+change runtime permissions or refactor publication for this repair.
+
+Local validation uses the last verified actor publication as an immutable
+baseline and applies the exact new RUN instruction in a package-only derivative.
+Require an unchanged Chromium package/version and executable hash, no other
+installed package changes, a real non-root headless Playwright startup and a
+fresh scan of the derivative's exact archive using the existing scanner/policy.
+This diagnostic verifies the package boundary, not the final new-source actor.
+The final committed-source actor build/packaged checks/scan and required clean
+profile remain later delivery gates. Do not publish the local derivative.
+
+Status: targeted package repair and local checks passed. The exact RUN step
+was applied to a package-only derivative of verified actor
+qualification@sha256:1fee00e2ae187ba5e43ceebe97ff26bc4d1221bf42167182af06ab319f318055.
+Only dbus-libs changed (1.16.2-r2 to 1.16.6-r0); Chromium stayed at
+158.0.8127.107 with identical executable SHA-256. The real non-root Playwright
+launcher passed headless startup, page load and a button interaction with no
+external network or credentials. The same image's archive passed native Trivy
+0.76.1 with a fresh database: zero High/Critical findings; the original CVE
+was absent. There were 158 lower-severity findings, governed by the unchanged
+policy. Receipt: artifacts/dbus-targeted-local/summary.json; detailed assessment:
+artifacts/dbus-targeted-local/security-scan/linux-amd64/assessment.json.
+
+These are package-boundary diagnostics on the existing actor, not a new-source
+release image or final committed-source gate. The Dockerfile and this plan are
+uncommitted. No push, CI dispatch, recovery or deployment occurred.
+
 ### December 10 metadata-reader follow-up: one tested live read path
 
 **Status: focused regressions and real-store journey passed; final clean-source validation pending.** This checkpoint governs
