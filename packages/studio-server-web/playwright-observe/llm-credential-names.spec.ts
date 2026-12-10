@@ -359,7 +359,9 @@ for (const nodeName of ['Decision AI run', 'Decision AI Profile']) {
       ['OpenRouter', 'Microsoft Decision-1 (9b)', true],
       ['OpenAI', 'gpt-6-luna', false],
       ['Perplexity', 'pplx-decider-v1.1 (27b)', true],
-      ['SubQ', 'Snap 1.2', true],
+      ['SubQ', 'Snap 1.3', true],
+      ['SubQ', 'Snap latest', false],
+      ['SubQ', 'Snap 1.2 (deprecated)', true],
       ['Baseten', 'Joey-1 (2b)', true],
     ] as const) {
       await selectProvider(editor, providerName);
@@ -368,6 +370,21 @@ for (const nodeName of ['Decision AI run', 'Decision AI Profile']) {
       await model.press('Enter');
       if (showNotice) await expect(usageNotice).toBeVisible();
       else await expect(usageNotice).toHaveCount(0);
+      if (providerName === 'SubQ') {
+        const prices = pricing.getByLabel('Default token prices');
+        const expected =
+          modelLabel === 'Snap 1.3'
+            ? [
+                'Text input: $0.04',
+                'Image input: $0.08',
+                'Output: $0',
+                'Image Cost stays unknown without a text/image token breakdown.',
+              ]
+            : modelLabel === 'Snap latest'
+              ? ['Input: unknown']
+              : ['Input: $0.04', 'Output: $0'];
+        for (const text of expected) await expect(prices).toContainText(text);
+      }
       if (providerName === 'OpenAI') {
         await expect(pricing.getByLabel('Default token prices')).toContainText('Cached input (read): $0.01');
         await expect(pricing.getByLabel('Default token prices')).toContainText('Cache write: $0.125');

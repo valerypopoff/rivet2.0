@@ -19,7 +19,7 @@ createServer(async (req, res) => {
       body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } else if (typeof body === 'string') body = JSON.parse(body);
     if (
-      !['subq-snap-1.3', 'subq-snap-1.2', 'subq-snap-1.1'].includes(body.model) ||
+      !['subq-snap-1.3', 'subq-snap-latest', 'subq-snap-1.2', 'subq-snap-1.1'].includes(body.model) ||
       body.state === undefined ||
       !body.questions ||
       body.messages ||
@@ -27,7 +27,7 @@ createServer(async (req, res) => {
     )
       return fail(422, 'validation_error', 'Invalid request shape');
     const entries = Object.entries(body.questions);
-    const current = body.model === 'subq-snap-1.3';
+    const current = body.model === 'subq-snap-1.3' || body.model === 'subq-snap-latest';
     if (!entries.length || entries.length > (current ? 256 : 128) || entries.some(([id]) => [...id].length > 100))
       return fail(422, 'validation_error', 'Invalid question count or name');
     let bytes = 0;

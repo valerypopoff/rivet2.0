@@ -271,6 +271,12 @@ for (const id of ['openrouter', 'perplexity', 'subq']) {
   const provider = getClassifierProvider(id);
   test(`${provider.label} does not retry permanent request rejections or expose rejected bodies`, async () => {
     for (const status of [400, 401, 402, 403, 413, 422]) {
+      const accessMessage =
+        status === 401
+          ? /authentication failed/
+          : status === 403
+            ? /access denied.*permissions.*model access/
+            : undefined;
       let calls = 0;
       let cancellations = 0;
       const events: unknown[] = [];
@@ -295,11 +301,19 @@ for (const id of ['openrouter', 'perplexity', 'subq']) {
             );
           },
         }),
-        (error: any) => error.kind === 'http' && error.statusCode === status && !error.message.includes('private-key'),
+        (error: any) =>
+          error.kind === 'http' &&
+          error.statusCode === status &&
+          !error.message.includes('private-key') &&
+          (!accessMessage || accessMessage.test(error.message)),
       );
       assert.equal(calls, 1, `HTTP ${status} must not be retried`);
       assert.equal(cancellations, 1);
       assert.doesNotMatch(JSON.stringify(events), /private-key/);
+      if (accessMessage) {
+        assert.equal(events.length, 1);
+        assert.match((events[0] as { error: string }).error, accessMessage);
+      }
     }
   });
 

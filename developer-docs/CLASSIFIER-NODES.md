@@ -579,6 +579,10 @@ model is early-access chat. The public preview may require account credits/acces
 The picker retains `subq-snap-1.2` and `subq-snap-1.1` with deprecated labels for
 explicit saved selections; opening an existing node does not rewrite its model.
 Both inline and Profile editors use this shared catalog. New or unset SubQ models use 1.3.
+Both pickers also offer `subq-snap-latest` (Snap latest). It uses the documented
+1.3 image, question, option and request-byte limits. Its preview prices stay
+unknown because the alias can move; completed calls can use a recognized returned
+version's rates without assuming a future version has the same price.
 `subq.ts` owns the one model catalog, with the default first. Picker labels and
 the known IDs used for image support and documented pricing redirects derive from it.
 Recheck capabilities and rates before adding another model to this catalog.
@@ -594,8 +598,8 @@ host-specific branch. Node execution is required; credentials remain executor-ow
 The native response matches the shared Choice/Score/Noul validator. `subq.ts`
 owns its request mapping and capabilities. Explicit 1.3 allows 1–256 questions,
 2–2,500 options per Choice, at most 16 images and 23 MiB decoded images in total;
-its JSON body stays below 32 MiB. Legacy IDs retain 128 questions, 255 options,
-4 images, 8 MiB decoded total and a JSON body below 13 MiB. All versions allow
+its JSON body is at most 32 MiB. Legacy IDs retain 128 questions, 255 options,
+4 images, 8 MiB decoded total and a JSON body at most 13 MiB. All versions allow
 PNG/JPEG/WebP only, 4 MiB decoded per image and question names at most 100 Unicode
 code points. Shared question preparation and the Question node's authored/input
 criteria use `CLASSIFIER_LIMITS.choiceOptions` (2,500 options) so Profile
@@ -604,6 +608,10 @@ The provider checks the
 393,216-token context limit; Rivet does not estimate it from character count or
 truncate/split evidence. Unsupported images fail as a capability error before
 HTTP and can select the next profile, not damage the whole bundle.
+Provider byte limits measure the serialized UTF-8 body, not JavaScript string
+length. SubQ opts into `maxRequestBytesInclusive`; existing strict provider caps
+(including Liquid's body below 4.5 MB) keep their boundary behavior. Expanded
+preparation work remains independently bounded by the shared Core safety limits.
 
 Rivet-native images and User-message sequences use the shared numbered `[Image N]`
 text mapping, preserving captions and message boundaries. SubQ's `images` entries
@@ -617,7 +625,9 @@ Standard pricing is **$0.04 / million text input tokens**, **$0.08 / million ima
 input tokens** for 1.3, with free output. Legacy 1.2/1.1 receipts use $0.04 for all
 input tokens and free output. The release notes document retired IDs redirecting
 to 1.3: match the exact requested/returned model pair and apply the returned model's
-rates. Never infer pricing from a prefix or the moving `subq-snap-latest` alias.
+rates. A request through `subq-snap-latest` is priced only when the response names
+a recognized pinned version; an alias-valued or future-model response stays
+unknown. Never infer pricing from a prefix or assume the alias stays on 1.3.
 The model page currently shows a free promotion; these are the standard rates
 specified in the release notes, not a claim about account-specific discounts.
 
@@ -631,10 +641,9 @@ attempt costs follow the same rule. Explicit authored flat-rate Token Pricing
 overrides retain their existing semantics. Both pricing editors show the separate
 text/image default rates and explain that manual overrides apply one Input rate
 to all input tokens; copying defaults does not create a modality-aware override.
-Usage is aggregate: do not multiply
-by questions or add image tokens again. Unknown model pairs have unknown Cost.
-SubQ's documented
-400/401/402/403/422 statuses remain permanent per-request failures; 429 respects
+Usage is aggregate: do not multiply by questions or add image tokens again.
+Unknown model pairs have unknown Cost. SubQ's documented
+400/401/402/403/413/422 statuses remain permanent per-request failures; 429 respects
 Retry-After, while 503 uses the explicit non-200 retry policy. Malformed 2XX
 responses fail validation without a retry. Existing profile fallback still applies.
 HTTP 401 keeps the invalid-credentials guidance; HTTP 403 instead explains denied
@@ -648,14 +657,32 @@ SubQ stores Decisions inputs/outputs, including images, under its
 `store: false` is documented for chat/Responses, not Decisions; do not invent that
 field or promise zero retention. Organization-level ZDR is provider-managed.
 
-`SubQDecisions.test.ts` covers native wire shapes, all question types, inline and
-profile calls, credential isolation, diagnostic privacy, image formats/boundaries,
-Unicode names, exact pricing, retry/permanent errors and fallback. The
-preflight table checks the specific rejection reason and an independent zero-HTTP
-counter; an assertion thrown inside a mock fetch can otherwise be mistaken for
-the expected provider failure. Remote-image rejection has the same guard.
-The existing parameterized `jev-nodes.spec.ts` additionally checks SubQ selection, extraction,
-model preservation and persisted saved credentials in the actual hosted editor.
+`SubQDecisions.test.ts` owns the provider-specific wire format, model IDs, pricing
+pairs, image formats/limits and Unicode names. Its four inline/Profile cases cover
+image messages and explicit JSON containing valid image text; the shared pricing
+suite owns the Usage on/off matrix. One end-to-end fallback case carries an actual
+Question node's expanded criteria from a legacy Profile to the latest alias and
+checks structured attempt outcomes. Question construction boundaries belong in
+`ClassifierPreparation.test.ts`, independently of the provider.
+
+Shared credential, response-shape and transport suites own key precedence,
+diagnostic privacy, retries, permanent HTTP errors and cancellation, including
+SubQ's registry entry. The permanent-error table checks both thrown and observed
+401/403 guidance. Keep these policies out of provider-specific test copies. The
+SubQ preflight table verifies the rejection reason and an independent zero-HTTP
+counter; errors thrown inside a mock fetch must not stand in for preflight success.
+Large rejection fixtures are created per case; repeated images reuse fixture bytes
+while still counting every occurrence toward the decoded total. Keep the real
+23 MiB/one-byte-overflow test; byte-limit strictness itself uses a tiny UTF-8 fixture
+in `ClassifierExecutionPreparation.test.ts`.
+
+`jev-nodes.spec.ts` owns selection, extraction and saved credentials, with one
+representative retired-model editing flow. Core catalog/wire cases cover every
+curated ID, including both retired versions. `llm-credential-names.spec.ts` owns
+the rendered current/retired/alias prices and aggregate-usage notice in both editors.
+Do not repeat those price-panel round trips in the provider-selection flow.
+The local HTTP smoke test below deliberately keeps both inline and Profile failure
+wrappers: it verifies actual transport/parsing at a separate boundary from fetch spies.
 Local real-HTTP verification (no provider key or credits):
 
 ```sh
@@ -665,7 +692,8 @@ yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-subq-simulation.
 
 The local mock is derived from the published contract; owner-mock search requires
 Postman sign-in and was unavailable. The API discovery index had no matching SubQ
-resource. Check its eleven request receipts: four successful node calls (text and images), two 402s,
+resource. Check its thirteen request receipts: four successful node calls (text and images),
+two resolved-alias calls (text and images), two 402s,
 two 403s, 429 then success, and a slow response after the caller's timeout. This exercises
 real HTTP/client parsing, not live model quality/access. Stop the simulation after
 verification. No mock or service publication is required.

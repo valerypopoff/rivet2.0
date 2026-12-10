@@ -11,6 +11,25 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
+### Current integration checkpoint: combined SubQ and CI source awaits validation
+
+The standalone CI repair 860b518db passed its complete clean profile and audits
+against fc4eed7d2 in 525983 ms, with 752 recordings preserved, recovery resumption,
+next preparation and cleanup verified. Before pushing, local develop was found
+at unpublished application commit 6204f7d6d, outside that validated history.
+Delivery stopped and preserved that commit. The user authorized combining it.
+
+The isolated integration checkout now merges 6204f7d6d with 860b518db without
+conflicts. Local develop and remote branches have not advanced. Validate the final
+combined merge commit against fc4eed7d2: the diff now requires the full Core suite
+and an explicit browser shard. Use shard 2/7 for editor ownership, then verify
+the changed jev-nodes and llm-credential-names browser files against the same
+built source because those files are not in the ordinary CI shard inventory.
+Only after all local gates pass may develop advance; main follows required green
+develop CI. The earlier standalone passing receipt does not validate this merge.
+Stop at the first failure. Missing original staging recordings remain unresolved;
+no recovery, qualification or production deployment has started.
+
 ### Current checkpoint: provider progress simplification passed focused review
 
 Final-source commit 4f8ccaf17 failed its clean profile after 142504 ms in the

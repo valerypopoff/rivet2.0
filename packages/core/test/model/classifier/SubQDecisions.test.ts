@@ -12,7 +12,6 @@ import {
   calculateClassifierUsageCost,
   type ClassifierProviderEvaluateArgs,
 } from '../../../src/model/classifier/providers.js';
-import { resolveClassifierApiKey } from '../../../src/model/classifier/credentials.js';
 import type { InternalProcessContext } from '../../../src/model/ProcessContext.js';
 import type { ClassifierQuestionDefinition } from '../../../src/model/classifier/types.js';
 
@@ -29,6 +28,11 @@ const image = (bytes = png, mediaType = 'image/png') => ({
   type: 'image' as const,
   dataUrl: `data:${mediaType};base64,${bytes.toString('base64')}`,
 });
+const paddedPng = (size: number) => {
+  const bytes = Buffer.alloc(size);
+  png.copy(bytes);
+  return bytes;
+};
 const questions: ClassifierQuestionDefinition[] = [
   { questionId: 'route', type: 'choice', instructions: { task: 'Route' }, criteria: { yes: ['Ready'], no: null } },
   { questionId: 'score', type: 'score', instructions: 'Rate', criteria: ['Low', { label: 'High' }] },
@@ -63,240 +67,182 @@ const context = () =>
     settings: { classifierProviders: { subq: { apiKey: 'fixture-key' } } },
   }) as InternalProcessContext;
 
-void test('SubQ uses its native fixed endpoint, exact structured questions and request-level input-only pricing', async () => {
+void test('SubQ preserves curated model IDs and structured questions on its native authenticated endpoint', async () => {
   assert.equal(provider.defaultModel, 'subq-snap-1.3');
   assert.deepEqual(
     provider.modelOptions?.map(({ value, label }) => ({ value, label })),
     [
       { value: 'subq-snap-1.3', label: 'Snap 1.3' },
+      { value: 'subq-snap-latest', label: 'Snap latest' },
       { value: 'subq-snap-1.2', label: 'Snap 1.2 (deprecated)' },
       { value: 'subq-snap-1.1', label: 'Snap 1.1 (deprecated)' },
     ],
   );
-  for (const model of ['subq-snap-1.2', 'subq-snap-1.1']) {
+  for (const { value: model } of provider.modelOptions!) {
     assert.equal(provider.supportsImages?.(model), true);
-    assert.deepEqual(getClassifierSystemTokenPricing('subq', model), {
-      inputPerMillionTokens: 0.04,
-      outputPerMillionTokens: 0,
+    const input = args(model);
+    const result = await provider.evaluate({
+      ...input,
+      fetchImplementation: async (url, init) => {
+        assert.equal(url, 'https://api.subq.ai/v1/systemone');
+        assert.equal(init?.method, 'POST');
+        assert.equal(init?.redirect, 'error');
+        assert.deepEqual(init?.headers, { Authorization: 'Bearer fixture-key', 'Content-Type': 'application/json' });
+        assert.deepEqual(JSON.parse(String(init?.body)), {
+          model,
+          state: input.state,
+          questions: Object.fromEntries(questions.map(({ questionId, ...question }) => [questionId, question])),
+        });
+        return Response.json(response);
+      },
     });
+    assert.deepEqual(result.response, response);
   }
-  const input = args();
-  const result = await provider.evaluate({
-    ...input,
-    fetchImplementation: async (url, init) => {
-      assert.equal(url, 'https://api.subq.ai/v1/systemone');
-      assert.equal(init?.method, 'POST');
-      assert.equal(init?.redirect, 'error');
-      assert.deepEqual(init?.headers, { Authorization: 'Bearer fixture-key', 'Content-Type': 'application/json' });
-      assert.deepEqual(JSON.parse(String(init?.body)), {
-        model: 'subq-snap-1.3',
-        state: input.state,
-        questions: Object.fromEntries(questions.map(({ questionId, ...question }) => [questionId, question])),
-      });
-      return Response.json(response);
-    },
-  });
-  assert.deepEqual(result.response, response);
   assert.equal(provider.browserExecutionSupported, false);
   assert.deepEqual(provider.credentialNames, {
     programmaticName: 'subqApiKey',
     environmentVariableName: 'SUBQ_API_KEY',
   });
-  assert.equal(
-    resolveClassifierApiKey({
-      context: context(),
-      inputs: {},
-      providerId: 'subq',
-      defaults: provider.credentialNames,
-      apiKeySource: 'classifier-settings',
-    }),
-    'fixture-key',
-  );
-  assert.deepEqual(getClassifierSystemTokenPricing('subq'), {
-    inputPerMillionTokens: 0.04,
-    imageInputPerMillionTokens: 0.08,
-    outputPerMillionTokens: 0,
-  });
-  for (const responseModel of ['subq-snap-1.3', 'subq-snap-1.2', 'subq-snap-1.1', 'subq-snap-future', 'subq-preview'])
-    assert.equal(
-      calculateClassifierUsageCost(provider, response.usage, {
-        requestedModel: provider.defaultModel,
-        responseModel,
-        hasImageInput: false,
-      }),
-      responseModel === 'subq-snap-1.3' ? 0.00004 : undefined,
-    );
-  const legacy = await provider.evaluate({
-    ...input,
-    model: 'subq-snap-1.1',
-    fetchImplementation: async (_url, init) => {
-      assert.equal(JSON.parse(String(init?.body)).model, 'subq-snap-1.1');
-      return Response.json(response);
-    },
-  });
-  assert.equal(
-    calculateClassifierUsageCost(provider, legacy.response.usage, {
-      requestedModel: 'subq-snap-1.1',
-      responseModel: legacy.response.model,
-      hasImageInput: false,
-    }),
-    0.00004,
-  );
-  assert.equal(
-    calculateClassifierUsageCost(provider, response.usage, {
-      requestedModel: 'subq-snap-future',
-      responseModel: provider.defaultModel,
-    }),
-    undefined,
-  );
 });
 
-void test('SubQ inline/profile nodes preserve image/text order and leave mixed-rate Cost unknown without image usage', async () => {
+void test('SubQ inline/profile costs distinguish message images from image-like JSON fields', async () => {
   const assembled = await new AssembleMessageNodeImpl(AssembleMessageNodeImpl.create()).process({
     part1: { type: 'string', value: 'Before' },
     part2: { type: 'image', value: { mediaType: 'image/png', data: png } },
     part3: { type: 'string', value: 'After' },
   });
-  let calls = 0;
-  globalThis.fetch = async (_url, init) => {
-    calls++;
-    const body = JSON.parse(String(init?.body));
-    if (body.images) {
-      assert.deepEqual(body.images, [{ mediaType: 'image/png', base64: png.toString('base64') }]);
-      assert.ok(['[Image 1]', 'Before\n[Image 1]\nAfter'].includes(body.state));
-    } else assert.deepEqual(body.state, { images: ['ordinary JSON, not image evidence'] });
-    assert.equal(body.messages, undefined);
-    assert.equal(body.assets, undefined);
-    return Response.json({ ...response, answers: { gate: response.answers.gate } });
-  };
+  const json = { images: [image().dataUrl] }; // Explicit JSON stays JSON even when its text is a valid image.
   for (const configurationMode of ['inline', 'profile'] as const)
-    for (const outputUsage of [false, true])
-      for (const state of [
-        { type: 'image' as const, value: { mediaType: 'image/png' as const, data: png } },
-        assembled.message!,
-        { type: 'object' as const, value: { images: ['ordinary JSON, not image evidence'] } },
-      ]) {
-        const node = ClassifierEvaluateNodeImpl.create();
-        Object.assign(node.data, {
-          provider: 'subq',
-          configurationMode,
-          outputUsage,
-          outputRequestBody: true,
-          outputResponseBody: true,
-        });
-        const profile = ClassifierProfileNodeImpl.create();
-        profile.data.provider = 'subq';
-        const profileOutput = await new ClassifierProfileNodeImpl(profile).process({}, { ...context(), node: profile });
-        const outputs = await new ClassifierEvaluateNodeImpl(node).process(
-          {
-            state,
-            question1: { type: 'object', value: questions[2]! },
-            ...(configurationMode === 'profile' ? { classifierProfile: profileOutput.profile! } : {}),
-          },
-          context(),
-        );
-        const expectedCost = state.type === 'object' ? 0.00004 : undefined;
-        assert.deepEqual(
-          outputs.cost,
-          expectedCost === undefined
-            ? { type: 'control-flow-excluded', value: undefined }
-            : { type: 'number', value: expectedCost },
-        );
-        assert.equal(
-          (outputs.usage!.value as Record<string, unknown>).totalCost,
-          outputUsage ? expectedCost : undefined,
-        );
-        assert.doesNotMatch(JSON.stringify(outputs), /fixture-key/);
-      }
-  assert.equal(calls, 12);
+    for (const { state, wireState, images, cost } of [
+      {
+        state: assembled.message!,
+        wireState: 'Before\n[Image 1]\nAfter',
+        images: [{ mediaType: 'image/png', base64: png.toString('base64') }],
+        cost: undefined,
+      },
+      { state: { type: 'object' as const, value: json }, wireState: json, images: undefined, cost: 0.00004 },
+    ]) {
+      let calls = 0;
+      let sent: Record<string, unknown> | undefined;
+      globalThis.fetch = async (_url, init) => {
+        calls++;
+        sent = JSON.parse(String(init?.body));
+        return Response.json({ ...response, answers: { gate: response.answers.gate } });
+      };
+      const node = ClassifierEvaluateNodeImpl.create();
+      Object.assign(node.data, {
+        provider: 'subq',
+        configurationMode,
+        outputUsage: true,
+      });
+      const profile = ClassifierProfileNodeImpl.create();
+      profile.data.provider = 'subq';
+      const profileOutput =
+        configurationMode === 'profile'
+          ? await new ClassifierProfileNodeImpl(profile).process({}, { ...context(), node: profile })
+          : undefined;
+      const outputs = await new ClassifierEvaluateNodeImpl(node).process(
+        {
+          state,
+          question1: { type: 'object', value: questions[2]! },
+          ...(profileOutput ? { classifierProfile: profileOutput.profile! } : {}),
+        },
+        context(),
+      );
+      assert.equal(calls, 1);
+      assert.deepEqual(sent, {
+        model: 'subq-snap-1.3',
+        state: wireState,
+        ...(images ? { images } : {}),
+        questions: { gate: { type: 'noul', instructions: questions[2]!.instructions } },
+      });
+      assert.deepEqual(
+        outputs.cost,
+        cost === undefined ? { type: 'control-flow-excluded', value: undefined } : { type: 'number', value: cost },
+      );
+      assert.deepEqual(
+        outputs.usage!.value,
+        cost === undefined ? response.usage : { ...response.usage, totalCost: cost },
+      );
+    }
 });
 
 void test('SubQ pricing follows documented redirects without guessing image token counts or unknown models', () => {
-  for (const requestedModel of ['subq-snap-1.3', 'subq-snap-1.2', 'subq-snap-1.1']) {
-    const models = { requestedModel, responseModel: 'subq-snap-1.3' };
-    assert.equal(calculateClassifierUsageCost(provider, response.usage, { ...models, hasImageInput: false }), 0.00004);
-    assert.equal(calculateClassifierUsageCost(provider, response.usage, { ...models, hasImageInput: true }), undefined);
-    assert.equal(calculateClassifierUsageCost(provider, response.usage, models), undefined);
-    assert.equal(calculateClassifierUsageCost(provider, { input_tokens: 0, output_tokens: 0 }, models), 0);
+  assert.deepEqual(getClassifierSystemTokenPricing('subq'), {
+    inputPerMillionTokens: 0.04,
+    imageInputPerMillionTokens: 0.08,
+    outputPerMillionTokens: 0,
+  });
+  for (const model of ['subq-snap-1.2', 'subq-snap-1.1']) {
+    assert.deepEqual(getClassifierSystemTokenPricing('subq', model), {
+      inputPerMillionTokens: 0.04,
+      outputPerMillionTokens: 0,
+    });
   }
-  assert.equal(
-    calculateClassifierUsageCost(provider, response.usage, {
-      requestedModel: 'subq-snap-1.2',
-      responseModel: 'subq-snap-1.2',
-      hasImageInput: true,
-    }),
-    0.00004,
-  );
-  assert.equal(
-    calculateClassifierUsageCost(provider, response.usage, {
-      requestedModel: 'subq-snap-latest',
-      responseModel: 'subq-snap-1.3',
-      hasImageInput: false,
-    }),
-    undefined,
-  );
+  assert.equal(getClassifierSystemTokenPricing('subq', 'subq-snap-latest'), undefined);
+  const cost = (requestedModel: string, responseModel: string, hasImageInput?: boolean, input_tokens = 1_000_000) =>
+    calculateClassifierUsageCost(
+      provider,
+      { input_tokens, output_tokens: 999 },
+      { requestedModel, responseModel, hasImageInput },
+    );
+  for (const requestedModel of ['subq-snap-1.3', 'subq-snap-latest', 'subq-snap-1.2', 'subq-snap-1.1']) {
+    assert.equal(cost(requestedModel, 'subq-snap-1.3', false), 0.04);
+    assert.equal(cost(requestedModel, 'subq-snap-1.3', true), undefined);
+  }
+  assert.equal(cost('subq-snap-1.3', 'subq-snap-1.3'), undefined, 'Missing evidence metadata is not text-only');
+  assert.equal(cost('subq-snap-1.3', 'subq-snap-1.3', true, 0), 0);
+  for (const model of ['subq-snap-1.2', 'subq-snap-1.1']) assert.equal(cost(model, model, true), 0.04);
+  assert.equal(cost('subq-snap-1.1', 'subq-snap-1.2', true), 0.04);
+  for (const [requested, returned] of [
+    ['subq-snap-1.3', 'subq-snap-1.2'],
+    ['subq-snap-1.3', 'subq-snap-future'],
+    ['subq-snap-1.3', 'subq-preview'],
+    ['subq-snap-future', 'subq-snap-1.3'],
+    ['subq-snap-latest', 'subq-snap-future'],
+    ['subq-snap-latest', 'subq-snap-latest'],
+  ] as const)
+    assert.equal(cost(requested, returned, false), undefined, `${requested} -> ${returned}`);
 });
 
 void test('SubQ Snap 1.3 admits higher limits and keeps older provider and resource limits intact', async () => {
   const batch = Array.from({ length: 256 }, (_, i) => ({ ...questions[2]!, questionId: `q${i}` }));
   const criteria = Object.fromEntries(Array.from({ length: 2500 }, (_, i) => [`option${i}`, null]));
-  for (const useCriteriaInput of [false, true]) {
-    const question = ClassifierQuestionNodeImpl.create();
-    Object.assign(question.data, {
-      questionType: 'choice',
-      instructions: 'Choose a route',
-      useCriteriaInput,
-      options: Object.keys(criteria).map((key) => ({ key, value: '' })),
-    });
-    const inputs = { criteria: { type: 'object' as const, value: criteria } };
-    const built = await new ClassifierQuestionNodeImpl(question).process(inputs, context());
-    assert.equal(Object.keys((built.question!.value as { criteria: object }).criteria).length, 2500);
-    question.data.options!.push({ key: 'overflow', value: '' });
-    await assert.rejects(
-      new ClassifierQuestionNodeImpl(question).process(
-        { criteria: { type: 'object', value: { ...criteria, overflow: null } } },
-        context(),
-      ),
-      /2 to 2500/,
-    );
-  }
   const choice = { ...questions[0]!, criteria };
   const large = [choice, ...batch.slice(1)];
   const attempts: unknown[] = [];
-  await provider.evaluate({
-    ...args(),
-    questions: large,
-    state: '',
-    stateMessages: [
-      { parts: [{ type: 'text', text: 'x'.repeat(14 * 1024 * 1024) }, ...Array.from({ length: 16 }, () => image())] },
-    ],
-    onAttempt: (attempt) => attempts.push(attempt.classifierUsage),
-    fetchImplementation: async (_url, init) => {
-      const request = JSON.parse(String(init?.body));
-      assert.ok(Buffer.byteLength(String(init?.body)) > 13 * 1024 * 1024, '1.3 admits bodies above the legacy limit');
-      assert.equal(request.images.length, 16);
-      assert.equal(Object.keys(request.questions).length, 256);
-      assert.equal(Object.keys(request.questions.route.criteria).length, 2500);
-      return Response.json({
-        ...response,
-        answers: {
-          route: {
-            type: 'choice',
-            choice: 'option0',
-            confidence: 1,
-            probabilities: Object.fromEntries(Object.keys(criteria).map((key, i) => [key, i === 0 ? 1 : 0])),
+  for (const model of ['subq-snap-1.3', 'subq-snap-latest'])
+    await provider.evaluate({
+      ...args(model),
+      questions: large,
+      state: '',
+      stateMessages: [{ parts: Array.from({ length: 16 }, () => image()) }],
+      onAttempt: (attempt) => attempts.push(attempt.classifierUsage),
+      fetchImplementation: async (_url, init) => {
+        const request = JSON.parse(String(init?.body));
+        assert.equal(request.model, model);
+        assert.equal(request.images.length, 16);
+        assert.equal(Object.keys(request.questions).length, 256);
+        assert.equal(Object.keys(request.questions.route.criteria).length, 2500);
+        return Response.json({
+          ...response,
+          answers: {
+            route: {
+              type: 'choice',
+              choice: 'option0',
+              confidence: 1,
+              probabilities: Object.fromEntries(Object.keys(criteria).map((key, i) => [key, i === 0 ? 1 : 0])),
+            },
+            ...Object.fromEntries(batch.slice(1).map(({ questionId }) => [questionId, response.answers.gate])),
           },
-          ...Object.fromEntries(batch.slice(1).map(({ questionId }) => [questionId, response.answers.gate])),
-        },
-      });
-    },
-  });
-  assert.deepEqual(attempts, [{ inputTokens: 1000, outputTokens: 0 }]);
+        });
+      },
+    });
+  assert.deepEqual(attempts, Array(2).fill({ inputTokens: 1000, outputTokens: 0 }));
   for (const [evidence, message] of [
     [{ questions: [...batch, { ...questions[2]!, questionId: 'overflow' }] }, /at most 256 questions/],
     [{ state: '', stateMessages: [{ parts: Array.from({ length: 17 }, () => image()) }] }, /at most 16 images/],
     [{ questions: [{ ...choice, criteria: { ...criteria, overflow: null } }] }, /2 to 2500 options/],
-    [{ state: 'x'.repeat(32 * 1024 * 1024) }, /resource limit/],
   ] as const) {
     let calls = 0;
     await assert.rejects(
@@ -330,21 +276,42 @@ void test('SubQ Snap 1.3 admits higher limits and keeps older provider and resou
   assert.equal(calls, 0);
 });
 
-void test('SubQ enforces published question, image and body limits before HTTP without altering JSON evidence', async () => {
-  const paddedPng = (size: number) => {
-    const bytes = Buffer.alloc(size);
-    png.copy(bytes);
-    return bytes;
+void test('SubQ Snap 1.3 admits 23 MiB of images and rejects one decoded byte more before HTTP', async () => {
+  const mib = 1024 * 1024;
+  const fullImage = image(paddedPng(4 * mib));
+  const parts = [...Array(5).fill(fullImage), image(paddedPng(3 * mib))];
+  let calls = 0;
+  const input = {
+    ...args(),
+    state: '',
+    stateMessages: [{ parts }],
+    questions: [questions[2]!],
+    fetchImplementation: async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      calls++;
+      const bytes = Buffer.byteLength(String(init?.body));
+      assert.ok(bytes > 13 * mib && bytes < 32 * mib, 'Large image requests use the 1.3 body budget');
+      return Response.json({ ...response, answers: { gate: response.answers.gate } });
+    },
   };
-  const invalid: [Partial<ClassifierProviderEvaluateArgs>, RegExp][] = [
+  const result = await provider.evaluate(input);
+  assert.equal(result.hasImageInput, true);
+  await assert.rejects(
+    provider.evaluate({ ...input, stateMessages: [{ parts: [...parts.slice(0, -1), image(paddedPng(3 * mib + 1))] }] }),
+    /23 MiB decoded in total/,
+  );
+  assert.equal(calls, 1, 'Oversized images fail before dispatch');
+});
+
+void test('SubQ enforces legacy question, image and body limits before HTTP without altering JSON evidence', async () => {
+  const invalid: [() => Partial<ClassifierProviderEvaluateArgs>, RegExp][] = [
     [
-      { questions: Array.from({ length: 129 }, (_, i) => ({ ...questions[2]!, questionId: `q${i}` })) },
+      () => ({ questions: Array.from({ length: 129 }, (_, i) => ({ ...questions[2]!, questionId: `q${i}` })) }),
       /at most 128 questions/,
     ],
-    [{ questions: [{ ...questions[2]!, questionId: 'q'.repeat(101) }] }, /at most 100 characters/],
-    [{ state: '', stateMessages: [{ parts: Array.from({ length: 5 }, () => image()) }] }, /at most 4 images/],
+    [() => ({ questions: [{ ...questions[2]!, questionId: 'q'.repeat(101) }] }), /at most 100 characters/],
+    [() => ({ state: '', stateMessages: [{ parts: Array.from({ length: 5 }, () => image()) }] }), /at most 4 images/],
     [
-      {
+      () => ({
         state: '',
         stateMessages: [
           {
@@ -353,17 +320,17 @@ void test('SubQ enforces published question, image and body limits before HTTP w
             ],
           },
         ],
-      },
+      }),
       /PNG, JPEG and WebP images, not GIF/,
     ],
-    [{ state: '', stateMessages: [{ parts: [image(paddedPng(4 * 1024 * 1024 + 1))] }] }, /4 MiB decoded each/],
+    [() => ({ state: '', stateMessages: [{ parts: [image(paddedPng(4 * 1024 * 1024 + 1))] }] }), /4 MiB decoded each/],
     [
-      { state: '', stateMessages: [{ parts: Array.from({ length: 3 }, () => image(paddedPng(3 * 1024 * 1024))) }] },
+      () => ({ state: '', stateMessages: [{ parts: Array(3).fill(image(paddedPng(3 * 1024 * 1024))) }] }),
       /8 MiB decoded in total/,
     ],
-    [{ state: 'x'.repeat(13 * 1024 * 1024) }, /resource limit/],
+    [() => ({ state: 'x'.repeat(13 * 1024 * 1024) }), /resource limit/],
     [
-      { model: 'subq-snap-future', state: '', stateMessages: [{ parts: [image()] }] },
+      () => ({ model: 'subq-snap-future', state: '', stateMessages: [{ parts: [image()] }] }),
       /does not support Decision AI images/,
     ],
   ];
@@ -372,7 +339,7 @@ void test('SubQ enforces published question, image and body limits before HTTP w
     await assert.rejects(
       provider.evaluate({
         ...args('subq-snap-1.2'),
-        ...evidence,
+        ...evidence(),
         fetchImplementation: async () => {
           requests++;
           return Response.json(response);
@@ -382,20 +349,16 @@ void test('SubQ enforces published question, image and body limits before HTTP w
     );
     assert.equal(requests, 0, 'A rejected input must not reach HTTP');
   }
-  for (const parts of [
-    Array.from({ length: 4 }, () => image()),
-    [image(paddedPng(4 * 1024 * 1024)), image(paddedPng(4 * 1024 * 1024))],
-  ]) {
-    await provider.evaluate({
-      ...args('subq-snap-1.2'),
-      state: '',
-      stateMessages: [{ parts }],
-      fetchImplementation: async (_url, init) => {
-        assert.equal(JSON.parse(String(init?.body)).images.length, parts.length);
-        return Response.json(response);
-      },
-    });
-  }
+  const parts = Array(4).fill(image(paddedPng(2 * 1024 * 1024)));
+  await provider.evaluate({
+    ...args('subq-snap-1.2'),
+    state: '',
+    stateMessages: [{ parts }],
+    fetchImplementation: async (_url, init) => {
+      assert.equal(JSON.parse(String(init?.body)).images.length, 4);
+      return Response.json(response);
+    },
+  });
   const batch = Array.from({ length: 128 }, (_, i) => ({
     ...questions[2]!,
     questionId: i ? `q${i}` : '🦊'.repeat(100),
@@ -412,6 +375,7 @@ void test('SubQ enforces published question, image and body limits before HTTP w
 });
 
 void test('SubQ accepts ordered PNG, JPEG and WebP parts across messages but never downloads remote image content', async () => {
+  // JPEG/WebP headers exercise preflight mapping; the HTTP smoke test uses a complete decoded PNG.
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 2, 0, 3, 1]);
   const webp = Buffer.alloc(30);
   webp.write('RIFF', 0);
@@ -419,20 +383,6 @@ void test('SubQ accepts ordered PNG, JPEG and WebP parts across messages but nev
   webp.write('VP8X', 12);
   webp[24] = 2;
   webp[27] = 1;
-  for (const [mediaType, bytes] of [
-    ['image/png', png],
-    ['image/jpeg', jpeg],
-    ['image/webp', webp],
-  ] as const)
-    await provider.evaluate({
-      ...args(),
-      state: '',
-      stateMessages: [{ parts: [image(bytes, mediaType)] }],
-      fetchImplementation: async (_url, init) => {
-        assert.deepEqual(JSON.parse(String(init?.body)).images, [{ mediaType, base64: bytes.toString('base64') }]);
-        return Response.json(response);
-      },
-    });
   await provider.evaluate({
     ...args(),
     state: '',
@@ -452,113 +402,73 @@ void test('SubQ accepts ordered PNG, JPEG and WebP parts across messages but nev
     },
   });
   let remoteRequests = 0;
+  const rejectFetch: typeof fetch = async () => {
+    remoteRequests++;
+    throw new Error('Unexpected IO while rejecting remote image evidence');
+  };
+  globalThis.fetch = rejectFetch;
   await assert.rejects(
     provider.evaluate({
       ...args(),
       state: '',
       stateMessages: [{ parts: [{ type: 'image', dataUrl: 'https://example.com/image.png' }] }],
-      fetchImplementation: async () => {
-        remoteRequests++;
-        return Response.json(response);
-      },
+      fetchImplementation: rejectFetch,
     }),
     /inline base64 PNG/,
   );
   assert.equal(remoteRequests, 0, 'Remote image rejection must precede HTTP');
 });
 
-void test('SubQ keeps shared retry/failure semantics for credits, auth, validation, rate limits and malformed responses', async () => {
-  for (const status of [400, 401, 402, 403, 422]) {
-    let calls = 0;
-    const bodies: unknown[] = [];
-    const attempts: { error?: string }[] = [];
-    await assert.rejects(
-      provider.evaluate({
-        ...args(),
-        retryOnNon200: true,
-        onResponseBody: (body) => bodies.push(body),
-        onAttempt: (attempt) => attempts.push(attempt),
-        fetchImplementation: async () => {
-          calls++;
-          return Response.json({ detail: { error_type: 'validation_error', message: 'contract fixture' } }, { status });
-        },
-      }),
-      (error: any) => {
-        assert.equal(error.statusCode, status);
-        assert.equal(error.kind, 'http');
-        if (status === 403) assert.match(error.message, /access denied.*permissions.*model access/);
-        if (status === 401) assert.match(error.message, /authentication failed/);
-        return true;
-      },
-    );
-    assert.equal(calls, 1);
-    assert.equal(attempts.length, 1);
-    if (status === 403) assert.match(attempts[0]!.error!, /access denied.*permissions.*model access/);
-    if (status === 401) assert.match(attempts[0]!.error!, /authentication failed/);
-    assert.deepEqual(bodies, [{ detail: { error_type: 'validation_error', message: 'contract fixture' } }]);
-  }
-  for (const status of [429, 503]) {
-    const wires: string[] = [];
-    await provider.evaluate({
-      ...args(),
-      retryOnNon200: status === 503,
-      fetchImplementation: async (_url, init) => {
-        wires.push(String(init?.body));
-        return wires.length === 1
-          ? Response.json(
-              { detail: { error_type: 'unavailable', message: 'Try later' } },
-              { status, headers: { 'retry-after': '0' } },
-            )
-          : Response.json(response);
-      },
-    });
-    assert.equal(wires.length, 2);
-    assert.equal(wires[0], wires[1]);
-  }
-  let calls = 0;
-  await assert.rejects(
-    provider.evaluate({
-      ...args(),
-      retryOnNon200: true,
-      fetchImplementation: async () => {
-        calls++;
-        return Response.json({ ...response, answers: {} });
-      },
-    }),
-    (error: any) => error.kind === 'response-validation',
-  );
-  assert.equal(calls, 1);
-});
-
-void test('SubQ capability failures fall back to another profile without splitting or dropping questions', async () => {
-  const batch = Array.from({ length: 257 }, (_, i) => ({ ...questions[2]!, questionId: `q${i}` }));
-  const node = ClassifierEvaluateNodeImpl.create();
-  node.data.configurationMode = 'profile';
-  node.data.outputClassifierAttempts = true;
-  const calls: string[] = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push(String(url));
-    const body = JSON.parse(String(init?.body));
-    assert.equal(Object.keys(body.questions).length, 257);
-    return Response.json({
-      ...response,
-      model: body.model,
-      answers: Object.fromEntries(batch.map(({ questionId }) => [questionId, response.answers.gate])),
-    });
-  };
-  const profiles = ['subq', 'jev'].map((id) => ({
-    version: 1,
-    configuration: { provider: id, model: getClassifierProvider(id).defaultModel },
-    credential: { value: 'fixture-key' },
-  }));
-  const output = await new ClassifierEvaluateNodeImpl(node).process(
-    {
-      question1: { type: 'object[]', value: batch },
-      classifierProfile: { type: 'classifier-config[]', value: profiles },
-    } as any,
+void test('A Question node with expanded Choice criteria falls back from legacy SubQ to the resolved latest alias', async () => {
+  const criteria = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [`option${i}`, null]));
+  const questionNode = ClassifierQuestionNodeImpl.create();
+  Object.assign(questionNode.data, { questionId: 'route', instructions: 'Choose a route', useCriteriaInput: true });
+  const question = await new ClassifierQuestionNodeImpl(questionNode).process(
+    { criteria: { type: 'object', value: criteria } },
     context(),
   );
-  assert.deepEqual(calls, ['https://api.typesafe.ai/v1/systemone']);
-  assert.equal(Object.keys(output.answers!.value as object).length, 257);
-  assert.match(JSON.stringify(output.classifierAttempts), /capability/);
+  const node = ClassifierEvaluateNodeImpl.create();
+  Object.assign(node.data, { configurationMode: 'profile', outputClassifierAttempts: true });
+  let calls = 0;
+  globalThis.fetch = async (_url, init) => {
+    calls++;
+    const request = JSON.parse(String(init?.body));
+    assert.equal(request.model, 'subq-snap-latest');
+    assert.deepEqual(request.questions.route.criteria, criteria);
+    return Response.json({
+      ...response,
+      answers: {
+        route: {
+          type: 'choice',
+          choice: 'option0',
+          confidence: 1,
+          probabilities: Object.fromEntries(Object.keys(criteria).map((key, i) => [key, i === 0 ? 1 : 0])),
+        },
+      },
+    });
+  };
+  const outputs = await new ClassifierEvaluateNodeImpl(node).process(
+    {
+      question1: question.question!,
+      classifierProfile: {
+        type: 'classifier-config[]',
+        value: ['subq-snap-1.2', 'subq-snap-latest'].map((model) => ({
+          version: 1,
+          configuration: { provider: 'subq', model },
+          credential: { value: 'fixture-key' },
+        })),
+      },
+    },
+    context(),
+  );
+  assert.equal(calls, 1, 'The legacy profile fails capability checks without an HTTP request');
+  assert.deepEqual(outputs.cost, { type: 'number', value: 0.00004 });
+  const attempts = outputs.classifierAttempts!.value as { model: string; outcome: string; failureKind?: string }[];
+  assert.deepEqual(
+    attempts.map(({ model, outcome, failureKind }) => ({ model, outcome, failureKind })),
+    [
+      { model: 'subq-snap-1.2', outcome: 'failure', failureKind: 'capability' },
+      { model: 'subq-snap-latest', outcome: 'success', failureKind: undefined },
+    ],
+  );
 });

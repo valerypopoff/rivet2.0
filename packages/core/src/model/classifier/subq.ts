@@ -4,18 +4,19 @@ import { systemOneState, type PreparedClassifierState } from './state.js';
 /** Default first. https://docs.subq.ai/using-the-api/release-notes/ (verified 2026-12-10). */
 export const SUBQ_DECISION_MODELS = [
   { value: 'subq-snap-1.3', label: 'Snap 1.3', aggregateTokenUsageOnly: true },
+  { value: 'subq-snap-latest', label: 'Snap latest' },
   { value: 'subq-snap-1.2', label: 'Snap 1.2 (deprecated)', aggregateTokenUsageOnly: true },
   { value: 'subq-snap-1.1', label: 'Snap 1.1 (deprecated)', aggregateTokenUsageOnly: true },
 ] as const;
 
 export function subqDecisionLimits(model: string) {
-  const current = model === 'subq-snap-1.3';
+  const snap13 = model === 'subq-snap-1.3' || model === 'subq-snap-latest';
   return {
-    maxQuestions: current ? 256 : 128,
-    maxImages: current ? 16 : 4,
-    maxImageBytes: (current ? 23 : 8) * 1024 * 1024,
-    maxRequestBytes: (current ? 32 : 13) * 1024 * 1024,
-    maxChoiceOptions: current ? 2500 : 255,
+    maxQuestions: snap13 ? 256 : 128,
+    maxImages: snap13 ? 16 : 4,
+    maxImageBytes: (snap13 ? 23 : 8) * 1024 * 1024,
+    maxRequestBytes: (snap13 ? 32 : 13) * 1024 * 1024,
+    maxChoiceOptions: snap13 ? 2500 : 255,
   };
 }
 

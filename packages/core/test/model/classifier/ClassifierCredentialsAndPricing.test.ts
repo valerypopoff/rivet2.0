@@ -294,7 +294,7 @@ void test('Strict saved credentials reject inherited fields and accessors withou
 });
 
 void test('Invalid model-pricing metadata never produces a cost, even below an invalid tier threshold', () => {
-  const models = { requestedModel: 'test-model', responseModel: 'test-model' };
+  const models = { requestedModel: 'test-model', responseModel: 'test-model', hasImageInput: false };
   for (const input_tokens of [0, 1, 1_000_000]) {
     for (const aboveInputTokens of [NaN, Infinity, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       assert.equal(
@@ -319,6 +319,26 @@ void test('Invalid model-pricing metadata never produces a cost, even below an i
     }
   }
   for (const invalidRate of [NaN, Infinity, -1]) {
+    assert.equal(
+      calculateClassifierUsageCost(
+        {
+          modelPricing: [
+            {
+              models: ['test-model'],
+              pricing: {
+                inputPerMillionTokens: 1,
+                outputPerMillionTokens: 0,
+                imageInputPerMillionTokens: invalidRate,
+              },
+            },
+          ],
+        },
+        { input_tokens: 1, output_tokens: 0 },
+        models,
+      ),
+      undefined,
+      'Invalid image rates must not price text-only receipts',
+    );
     for (const tier of ['base', 'longContext']) {
       for (const rate of ['inputPerMillionTokens', 'outputPerMillionTokens']) {
         const pricing = {
