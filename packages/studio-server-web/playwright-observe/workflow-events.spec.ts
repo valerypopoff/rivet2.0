@@ -642,199 +642,214 @@ test('workflow event settings explain an outdated API without guessing retention
   await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 });
 
-test('workflow events settings persist and preserve stored events when recording is disabled', async ({ page }) => {
-  test.skip(!process.env.WORKFLOW_EVENTS_TEST_API, 'The managed integration runner owns this PostgreSQL fixture.');
-  await setup(page);
-  for (const operation of ['query', 'fields'])
-    await page.route(`**/api/workflow-events/${operation}`, async (route) => {
+test(
+  'workflow events settings persist and preserve stored events when recording is disabled',
+  { tag: '@managed-workflow-events' },
+  async ({ page }) => {
+    expect(
+      process.env.WORKFLOW_EVENTS_TEST_API,
+      'The managed integration runner owns this PostgreSQL fixture.',
+    ).toBeTruthy();
+    await setup(page);
+    for (const operation of ['query', 'fields'])
+      await page.route(`**/api/workflow-events/${operation}`, async (route) => {
+        const response = await route.fetch({
+          url: `${process.env.WORKFLOW_EVENTS_TEST_API}/api/workflow-events/${operation}`,
+        });
+        await route.fulfill({ response });
+      });
+    await page.route('**/api/app-settings/workflow-events', async (route) => {
       const response = await route.fetch({
-        url: `${process.env.WORKFLOW_EVENTS_TEST_API}/api/workflow-events/${operation}`,
+        url: `${process.env.WORKFLOW_EVENTS_TEST_API}/api/app-settings/workflow-events`,
       });
       await route.fulfill({ response });
     });
-  await page.route('**/api/app-settings/workflow-events', async (route) => {
-    const response = await route.fetch({
-      url: `${process.env.WORKFLOW_EVENTS_TEST_API}/api/app-settings/workflow-events`,
-    });
-    await route.fulfill({ response });
-  });
-  await open(page);
-  await page.getByLabel('Event name', { exact: true }).fill('workflow_event');
-  await page.getByRole('button', { name: 'Run query', exact: true }).click();
-  await expect(page.getByRole('cell', { name: 'workflow_event', exact: true })).toHaveCount(3);
-  for (const [enabled, days] of [
-    [false, 7],
-    [true, 45],
-  ] as const) {
-    await page.getByRole('button', { name: 'Close workflow events' }).click();
+    await open(page);
+    await page.getByLabel('Event name', { exact: true }).fill('workflow_event');
+    await page.getByRole('button', { name: 'Run query', exact: true }).click();
+    await expect(page.getByRole('cell', { name: 'workflow_event', exact: true })).toHaveCount(3);
+    for (const [enabled, days] of [
+      [false, 7],
+      [true, 45],
+    ] as const) {
+      await page.getByRole('button', { name: 'Close workflow events' }).click();
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      const settings = page.getByRole('dialog', { name: 'App settings', exact: true });
+      await settings.getByRole('tab', { name: 'Workflow events', exact: true }).click();
+      await expect(
+        settings.getByRole('button', { name: enabled ? 'Disabled' : 'Enabled', exact: true }),
+      ).toHaveAttribute('aria-pressed', 'true');
+      const retention = settings.getByLabel('Days retained', { exact: true });
+      await expect(retention).toHaveValue(enabled ? '7' : '30');
+      await retention.fill(String(days));
+      await settings.getByRole('button', { name: enabled ? 'Enabled' : 'Disabled', exact: true }).click();
+      await expect(retention).toHaveValue(String(days));
+      if (!enabled) {
+        await retention.fill('0');
+        await settings.getByRole('button', { name: 'Save', exact: true }).click();
+        await expect(settings.getByText('Event retention must be 1–3650 whole days.', { exact: true })).toBeVisible();
+        await retention.fill(String(days));
+      }
+      await settings.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(settings.getByText('Saved.', { exact: true })).toBeVisible();
+      await settings.getByRole('button', { name: 'Close app settings' }).click();
+      await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+      await expect(page.getByRole('cell', { name: 'workflow_event', exact: true })).toHaveCount(3);
+      await expect(page.getByText(/New event recording is disabled/)).toHaveCount(0);
+    }
+    await page.reload();
+    await authenticateIfNeeded(page);
+    await waitForDashboardReady(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'App settings', exact: true });
     await settings.getByRole('tab', { name: 'Workflow events', exact: true }).click();
-    await expect(settings.getByRole('button', { name: enabled ? 'Disabled' : 'Enabled', exact: true })).toHaveAttribute(
+    await expect(settings.getByLabel('Days retained', { exact: true })).toHaveValue('45');
+    await expect(settings.getByRole('button', { name: 'Enabled', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    const retention = settings.getByLabel('Days retained', { exact: true });
-    await expect(retention).toHaveValue(enabled ? '7' : '30');
-    await retention.fill(String(days));
-    await settings.getByRole('button', { name: enabled ? 'Enabled' : 'Disabled', exact: true }).click();
-    await expect(retention).toHaveValue(String(days));
-    if (!enabled) {
-      await retention.fill('0');
-      await settings.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect(settings.getByText('Event retention must be 1–3650 whole days.', { exact: true })).toBeVisible();
-      await retention.fill(String(days));
-    }
-    await settings.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(settings.getByText('Saved.', { exact: true })).toBeVisible();
-    await settings.getByRole('button', { name: 'Close app settings' }).click();
+  },
+);
+
+test(
+  'named event queries persist across reload, restore without running, update and delete',
+  { tag: '@managed-workflow-events' },
+  async ({ page }) => {
+    expect(process.env.WORKFLOW_EVENTS_TEST_API, 'The managed runner owns saved-query persistence.').toBeTruthy();
+    await setup(page);
+    await page.route('**/api/app-settings/workflow-event-queries', async (route) => {
+      const response = await route.fetch({
+        url: `${process.env.WORKFLOW_EVENTS_TEST_API}/api/app-settings/workflow-event-queries`,
+      });
+      await route.fulfill({ response });
+    });
+    let reads = 0;
+    await page.route('**/api/workflow-events/query', (route) => {
+      reads++;
+      return route.fulfill({ json: result() });
+    });
+    await open(page);
+    await toggleColumns(page, ['Time (UTC)', 'Data: user_id', 'Data: text']);
+    await page.getByLabel('Event name', { exact: true }).fill('workflow_step');
+    await page.getByRole('button', { name: 'Summary', exact: true }).click();
+    await chooseEventOption(page, 'Metric', 'Count distinct values');
+    await chooseEventOption(page, 'Distinct field', 'Data: user_id');
+    await page.getByLabel('Query name', { exact: true }).fill('Users by workflow');
+    await page.getByRole('button', { name: 'Save query', exact: true }).click();
+    await expect(page.getByText('Saved queries updated.', { exact: true })).toBeVisible();
+    await page.reload();
+    await authenticateIfNeeded(page);
+    await waitForDashboardReady(page);
     await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
-    await expect(page.getByRole('cell', { name: 'workflow_event', exact: true })).toHaveCount(3);
-    await expect(page.getByText(/New event recording is disabled/)).toHaveCount(0);
-  }
-  await page.reload();
-  await authenticateIfNeeded(page);
-  await waitForDashboardReady(page);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const settings = page.getByRole('dialog', { name: 'App settings', exact: true });
-  await settings.getByRole('tab', { name: 'Workflow events', exact: true }).click();
-  await expect(settings.getByLabel('Days retained', { exact: true })).toHaveValue('45');
-  await expect(settings.getByRole('button', { name: 'Enabled', exact: true })).toHaveAttribute('aria-pressed', 'true');
-});
+    await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+    const before = reads;
+    await page.getByRole('combobox', { name: 'Saved queries', exact: true }).click();
+    await expect(page.locator('.workflow-event-select__option')).toHaveCount(2);
+    await page.locator('.workflow-event-select__menu').getByText('Users by workflow', { exact: true }).click();
+    await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
+    await expect(
+      page.locator('.workflow-event-select').filter({ has: page.getByLabel('Metric', { exact: true }) }),
+    ).toContainText('Count distinct values');
+    await expect(
+      page.locator('.workflow-event-select').filter({ has: page.getByLabel('Distinct field', { exact: true }) }),
+    ).toContainText('Data: user_id');
+    expect(reads).toBe(before);
+    await page.getByRole('button', { name: 'Events', exact: true }).click();
+    await expect(page.getByRole('columnheader', { name: 'Time (UTC)', exact: true })).toHaveCount(0);
+    for (const name of ['Event', 'Project', 'Data: user_id', 'Data: text'])
+      await expect(page.getByRole('columnheader', { name, exact: true })).toBeVisible();
+    await page.getByLabel('Query name', { exact: true }).fill('Updated query');
+    await page.getByRole('button', { name: 'Update query', exact: true }).click();
+    await expect(
+      page
+        .locator('.workflow-event-select')
+        .filter({ has: page.getByRole('combobox', { name: 'Saved queries', exact: true }) }),
+    ).toContainText('Updated query');
+    await page.getByRole('button', { name: 'Delete saved query', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Saved queries', exact: true }).click();
+    await expect(page.locator('.workflow-event-select__option')).toHaveCount(1);
+    await page.getByRole('combobox', { name: 'Saved queries', exact: true }).press('Escape');
+    await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
+  },
+);
 
-test('named event queries persist across reload, restore without running, update and delete', async ({ page }) => {
-  test.skip(!process.env.WORKFLOW_EVENTS_TEST_API, 'The managed runner owns saved-query persistence.');
-  await setup(page);
-  await page.route('**/api/app-settings/workflow-event-queries', async (route) => {
-    const response = await route.fetch({
-      url: `${process.env.WORKFLOW_EVENTS_TEST_API}/api/app-settings/workflow-event-queries`,
-    });
-    await route.fulfill({ response });
-  });
-  let reads = 0;
-  await page.route('**/api/workflow-events/query', (route) => {
-    reads++;
-    return route.fulfill({ json: result() });
-  });
-  await open(page);
-  await toggleColumns(page, ['Time (UTC)', 'Data: user_id', 'Data: text']);
-  await page.getByLabel('Event name', { exact: true }).fill('workflow_step');
-  await page.getByRole('button', { name: 'Summary', exact: true }).click();
-  await chooseEventOption(page, 'Metric', 'Count distinct values');
-  await chooseEventOption(page, 'Distinct field', 'Data: user_id');
-  await page.getByLabel('Query name', { exact: true }).fill('Users by workflow');
-  await page.getByRole('button', { name: 'Save query', exact: true }).click();
-  await expect(page.getByText('Saved queries updated.', { exact: true })).toBeVisible();
-  await page.reload();
-  await authenticateIfNeeded(page);
-  await waitForDashboardReady(page);
-  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
-  await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
-  const before = reads;
-  await page.getByRole('combobox', { name: 'Saved queries', exact: true }).click();
-  await expect(page.locator('.workflow-event-select__option')).toHaveCount(2);
-  await page.locator('.workflow-event-select__menu').getByText('Users by workflow', { exact: true }).click();
-  await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
-  await expect(
-    page.locator('.workflow-event-select').filter({ has: page.getByLabel('Metric', { exact: true }) }),
-  ).toContainText('Count distinct values');
-  await expect(
-    page.locator('.workflow-event-select').filter({ has: page.getByLabel('Distinct field', { exact: true }) }),
-  ).toContainText('Data: user_id');
-  expect(reads).toBe(before);
-  await page.getByRole('button', { name: 'Events', exact: true }).click();
-  await expect(page.getByRole('columnheader', { name: 'Time (UTC)', exact: true })).toHaveCount(0);
-  for (const name of ['Event', 'Project', 'Data: user_id', 'Data: text'])
-    await expect(page.getByRole('columnheader', { name, exact: true })).toBeVisible();
-  await page.getByLabel('Query name', { exact: true }).fill('Updated query');
-  await page.getByRole('button', { name: 'Update query', exact: true }).click();
-  await expect(
-    page
-      .locator('.workflow-event-select')
-      .filter({ has: page.getByRole('combobox', { name: 'Saved queries', exact: true }) }),
-  ).toContainText('Updated query');
-  await page.getByRole('button', { name: 'Delete saved query', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Saved queries', exact: true }).click();
-  await expect(page.locator('.workflow-event-select__option')).toHaveCount(1);
-  await page.getByRole('combobox', { name: 'Saved queries', exact: true }).press('Escape');
-  await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
-});
-
-test('Combine saves a business-key join, shows typed values, and exports the current draft in one fresh read', async ({
-  page,
-}) => {
-  test.skip(!process.env.WORKFLOW_EVENTS_TEST_API, 'Disposable managed PostgreSQL is required.');
-  // Non-HTTPS LAN dashboards still have getRandomValues, but no native randomUUID.
-  await page.addInitScript(() => Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined }));
-  await setup(page);
-  const base = process.env.WORKFLOW_EVENTS_TEST_API!;
-  let joins = 0;
-  for (const suffix of [
-    'workflow-events/capabilities',
-    'workflow-events/query',
-    'app-settings/workflow-event-combinations',
-  ]) {
-    await page.route('**/api/' + suffix, async (route) => {
-      if (suffix.endsWith('/query')) {
-        if (route.request().postDataJSON().mode !== 'combine') return route.fulfill({ json: result() });
-        joins++;
-      }
-      await route.fulfill({ response: await route.fetch({ url: base + '/api/' + suffix }) });
-    });
-  }
-  await open(page);
-  const modal = page.getByRole('dialog');
-  await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
-  await chooseEventOption(page, 'Match on', 'Fields I choose');
-  for (const [i, event, key] of [
-    [1, 'combine_left', 'order_id'],
-    [2, 'combine_right', 'orderId'],
-  ] as const) {
-    const source = modal.getByRole('region', { name: 'Source ' + i, exact: true });
-    await source.getByRole('combobox', { name: 'Event name', exact: true }).fill(event);
-    for (const path of i === 1 ? [key, 'flag'] : [key]) {
-      await source.getByLabel('Data path', { exact: true }).fill(path);
-      await source.getByRole('button', { name: 'Add field' }).click();
+test(
+  'Combine saves a business-key join, shows typed values, and exports the current draft in one fresh read',
+  { tag: '@managed-workflow-events' },
+  async ({ page }) => {
+    expect(process.env.WORKFLOW_EVENTS_TEST_API, 'Disposable managed PostgreSQL is required.').toBeTruthy();
+    // Non-HTTPS LAN dashboards still have getRandomValues, but no native randomUUID.
+    await page.addInitScript(() => Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined }));
+    await setup(page);
+    const base = process.env.WORKFLOW_EVENTS_TEST_API!;
+    let joins = 0;
+    for (const suffix of [
+      'workflow-events/capabilities',
+      'workflow-events/query',
+      'app-settings/workflow-event-combinations',
+    ]) {
+      await page.route('**/api/' + suffix, async (route) => {
+        if (suffix.endsWith('/query')) {
+          if (route.request().postDataJSON().mode !== 'combine') return route.fulfill({ json: result() });
+          joins++;
+        }
+        await route.fulfill({ response: await route.fetch({ url: base + '/api/' + suffix }) });
+      });
     }
-    await chooseEventOption(page, 'Key 1 for Source ' + i, key);
-  }
-  await chooseEventOption(page, 'Field for column 1', 'Source 1 · flag');
-  await chooseEventOption(page, 'Field for column 2', 'Source 2 · orderId');
-  await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Order ID');
-  await modal.getByLabel('Query name', { exact: true }).fill('Combined browser fixture');
-  await modal.getByRole('button', { name: 'Save query', exact: true }).click();
-  await expect(modal.getByText('Saved queries updated.')).toBeVisible();
-  await modal.getByRole('button', { name: 'Close workflow events' }).click();
-  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
-  await chooseEventOption(page, 'Saved queries', 'Combined browser fixture');
-  await expect(modal.getByLabel('Event name', { exact: true }).first()).toHaveValue('combine_left');
-  expect(joins).toBe(0);
-  await modal.getByRole('button', { name: 'Run query', exact: true }).click();
-  await expect(modal.getByText(/61 combined rows/)).toBeVisible();
-  const rows = modal.locator('tbody tr');
-  await expect(rows.nth(0).getByRole('cell').nth(1)).toHaveText('"false"');
-  await expect(rows.nth(1).getByRole('cell').nth(1)).toHaveText('false');
-  await expect(rows.nth(0).getByRole('cell').nth(2)).toHaveText('"61"');
-  await modal.getByRole('button', { name: 'Next page' }).click();
-  await expect(modal.locator('tbody tr')).toHaveCount(11);
-  expect(joins).toBe(1);
-  await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Export order ID');
-  const downloading = page.waitForEvent('download');
-  await modal.getByRole('button', { name: 'Download CSV' }).click();
-  const csv = await csvRows(await downloading);
-  expect(csv).toHaveLength(62);
-  expect(csv[0]).toEqual(['Source 1 · flag', 'Export order ID']);
-  expect(csv.slice(1)).toEqual(Array.from({ length: 61 }, (_, i) => ['false', String(61 - i)]));
-  await expect(modal.getByRole('columnheader', { name: 'Order ID', exact: true })).toBeVisible();
-  expect(joins).toBe(2);
-  // A fresh access check must clear sensitive rows and never download the old result.
-  await page.route('**/api/workflow-events/query', (route) =>
-    route.fulfill({ status: 403, json: { error: 'Access revoked' } }),
-  );
-  await modal.getByRole('button', { name: 'Download CSV' }).click();
-  await expect(modal.getByRole('alert')).toContainText('Access revoked');
-  await expect(modal.locator('table')).toHaveCount(0);
-});
+    await open(page);
+    const modal = page.getByRole('dialog');
+    await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
+    await chooseEventOption(page, 'Match on', 'Fields I choose');
+    for (const [i, event, key] of [
+      [1, 'combine_left', 'order_id'],
+      [2, 'combine_right', 'orderId'],
+    ] as const) {
+      const source = modal.getByRole('region', { name: 'Source ' + i, exact: true });
+      await source.getByRole('combobox', { name: 'Event name', exact: true }).fill(event);
+      for (const path of i === 1 ? [key, 'flag'] : [key]) {
+        await source.getByLabel('Data path', { exact: true }).fill(path);
+        await source.getByRole('button', { name: 'Add field' }).click();
+      }
+      await chooseEventOption(page, 'Key 1 for Source ' + i, key);
+    }
+    await chooseEventOption(page, 'Field for column 1', 'Source 1 · flag');
+    await chooseEventOption(page, 'Field for column 2', 'Source 2 · orderId');
+    await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Order ID');
+    await modal.getByLabel('Query name', { exact: true }).fill('Combined browser fixture');
+    await modal.getByRole('button', { name: 'Save query', exact: true }).click();
+    await expect(modal.getByText('Saved queries updated.')).toBeVisible();
+    await modal.getByRole('button', { name: 'Close workflow events' }).click();
+    await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+    await chooseEventOption(page, 'Saved queries', 'Combined browser fixture');
+    await expect(modal.getByLabel('Event name', { exact: true }).first()).toHaveValue('combine_left');
+    expect(joins).toBe(0);
+    await modal.getByRole('button', { name: 'Run query', exact: true }).click();
+    await expect(modal.getByText(/61 combined rows/)).toBeVisible();
+    const rows = modal.locator('tbody tr');
+    await expect(rows.nth(0).getByRole('cell').nth(1)).toHaveText('"false"');
+    await expect(rows.nth(1).getByRole('cell').nth(1)).toHaveText('false');
+    await expect(rows.nth(0).getByRole('cell').nth(2)).toHaveText('"61"');
+    await modal.getByRole('button', { name: 'Next page' }).click();
+    await expect(modal.locator('tbody tr')).toHaveCount(11);
+    expect(joins).toBe(1);
+    await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Export order ID');
+    const downloading = page.waitForEvent('download');
+    await modal.getByRole('button', { name: 'Download CSV' }).click();
+    const csv = await csvRows(await downloading);
+    expect(csv).toHaveLength(62);
+    expect(csv[0]).toEqual(['Source 1 · flag', 'Export order ID']);
+    expect(csv.slice(1)).toEqual(Array.from({ length: 61 }, (_, i) => ['false', String(61 - i)]));
+    await expect(modal.getByRole('columnheader', { name: 'Order ID', exact: true })).toBeVisible();
+    expect(joins).toBe(2);
+    // A fresh access check must clear sensitive rows and never download the old result.
+    await page.route('**/api/workflow-events/query', (route) =>
+      route.fulfill({ status: 403, json: { error: 'Access revoked' } }),
+    );
+    await modal.getByRole('button', { name: 'Download CSV' }).click();
+    await expect(modal.getByRole('alert')).toContainText('Access revoked');
+    await expect(modal.locator('table')).toHaveCount(0);
+  },
+);
 
 async function setupMockCombine(page: Page) {
   await setup(page);

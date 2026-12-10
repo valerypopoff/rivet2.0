@@ -66,6 +66,17 @@ tests.
 The browser weight is updated from that observed local file time; hosted timing
 is still unmeasured.
 
+The first complete clean profile passed source/native, compiled process and
+retained-data checks, but its browser gate rejected three skipped
+workflow-event cases. Those cases require the separate managed PostgreSQL
+runner. Their existing ownership is now explicit through
+`@managed-workflow-events`: regular UI selection excludes that tag, and
+`test:workflow-events-managed --browser` selects it and requires its API.
+No general skip allowance was added. All three cases passed with their real
+fixture in 21.4 seconds; the new browser startup case also uses the shared
+local/CI launcher for its anonymous control. Final clean validation is repeated
+on the complete repaired source before any delivery.
+
 **Local completion and delivery gate:** final review, formatting and affected
 regressions, then the existing committed-source pre-push profile with the
 applicable browser shard. The current instruction stops after implementation

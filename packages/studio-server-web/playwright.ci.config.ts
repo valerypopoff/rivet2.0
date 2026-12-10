@@ -15,6 +15,8 @@ const suffix = shard === undefined ? '' : `-${shard[0]}`;
 export default defineConfig({
   testDir: './playwright-observe',
   testMatch,
+  // These three persistence cases belong to the existing managed PostgreSQL runner.
+  grepInvert: /@managed-workflow-events/,
   timeout: 180_000,
   expect: {
     timeout: 20_000,

@@ -40,3 +40,10 @@ test('hosted matrix and clean local selection cover the same editor shards', () 
     assert.ok(selectEditorCiShard(shard).specs.length > 0);
   }
 });
+
+test('ordinary browser configuration excludes only the explicitly managed fixture tag', async () => {
+  const { default: configuration } = await import('../../packages/studio-server-web/playwright.ci.config.ts');
+  assert.ok(configuration.grepInvert.test('workflow persistence @managed-workflow-events'));
+  assert.equal(configuration.grepInvert.test('reusable browser startup'), false);
+  assert.equal(configuration.grepInvert.test('workflow events ordinary query'), false);
+});

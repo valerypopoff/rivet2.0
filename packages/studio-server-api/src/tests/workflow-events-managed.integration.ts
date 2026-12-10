@@ -572,7 +572,13 @@ try {
       const root = path.resolve('../..');
       const child = spawn(
         process.execPath,
-        [path.join(root, '.yarn/releases/yarn-4.17.1.cjs'), 'studio-server:ui:observe', 'workflow-events.spec.ts'],
+        [
+          path.join(root, '.yarn/releases/yarn-4.17.1.cjs'),
+          'studio-server:ui:observe',
+          'workflow-events.spec.ts',
+          '--grep',
+          '@managed-workflow-events',
+        ],
         {
           cwd: root,
           stdio: 'inherit',
