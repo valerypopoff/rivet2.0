@@ -65,9 +65,7 @@ export const AIProfilePricingEditor: FC<SharedEditorProps> = ({ node, onChange, 
     return locked || (isInlineNode && current.configurationMode === 'profile') ? undefined : current;
   };
   if (isInlineNode && data.configurationMode === 'profile') return null;
-  const system:
-    | (TokenPricing & Pick<ClassifierTokenPricing, 'longContext' | 'imageInputPerMillionTokens'>)
-    | undefined = isDecision
+  const system: ClassifierTokenPricing | undefined = isDecision
     ? getClassifierSystemTokenPricing(data.provider, data.model)
     : getChatV2SystemTokenPricing((data.provider ?? 'openai') as ChatV2Provider, data.model ?? '');
   const systemOverride = validateTokenPricing(system);
@@ -87,10 +85,13 @@ export const AIProfilePricingEditor: FC<SharedEditorProps> = ({ node, onChange, 
       <div className="system-rates" aria-label="Default token prices">
         Default rates:{' '}
         {fields
-          .map(
-            ([key, label]) =>
-              `${key === 'inputPerMillionTokens' && system?.imageInputPerMillionTokens !== undefined ? 'Text input' : label}: ${system?.[key] === undefined ? 'unknown' : `$${system[key]}`}`,
-          )
+          .map(([key, label]) => {
+            const name =
+              key === 'inputPerMillionTokens' && system?.imageInputPerMillionTokens !== undefined
+                ? 'Text input'
+                : label;
+            return `${name}: ${system?.[key] === undefined ? 'unknown' : `$${system[key]}`}`;
+          })
           .join(' · ')}
         {system?.imageInputPerMillionTokens !== undefined && (
           <div>

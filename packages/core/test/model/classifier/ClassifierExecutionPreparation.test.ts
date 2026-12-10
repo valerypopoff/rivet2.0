@@ -123,6 +123,43 @@ test('Direct-provider request diagnostics retain the exact wire body and stable 
   }
 });
 
+void test('Inclusive provider byte limits admit the UTF-8 boundary while strict caps and larger bodies fail before HTTP', async () => {
+  const model = 'fixture';
+  const state = 'Evidence: é😀';
+  const wire = { model, state, questions: { q: { type: 'noul', instructions: question.instructions } } };
+  const maxRequestBytes = Buffer.byteLength(JSON.stringify(wire));
+  const config = {
+    id: 'byte-boundary',
+    label: 'Byte boundary',
+    defaultModel: model,
+    credentialNames: { programmaticName: 'fixtureKey', environmentVariableName: 'FIXTURE_KEY' },
+    endpoint: 'https://example.invalid/decisions',
+    maxRequestBytes,
+  };
+  const provider = createApiCompatibleClassifierProvider({ ...config, maxRequestBytesInclusive: true });
+  let calls = 0;
+  const input = {
+    apiKey: 'fixture',
+    model,
+    state,
+    questions: [question],
+    signal: new AbortController().signal,
+    fetchImplementation: async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      calls++;
+      assert.equal(Buffer.byteLength(String(init?.body)), maxRequestBytes);
+      return Response.json({
+        model,
+        answers: { q: { type: 'noul', noul: 0.8 } },
+        usage: { input_tokens: 1, output_tokens: 0 },
+      });
+    },
+  };
+  await provider.evaluate(input);
+  await assert.rejects(provider.evaluate({ ...input, state: `${state}x` }), /request must/);
+  await assert.rejects(createApiCompatibleClassifierProvider(config).evaluate(input), /must be smaller than/);
+  assert.equal(calls, 1);
+});
+
 test('Direct provider deadlines reject timer overflow but permit an earlier bounded deadline', async () => {
   for (const id of ['jev', 'liquid', 'openai']) {
     let calls = 0;

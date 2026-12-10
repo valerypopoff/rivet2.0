@@ -295,7 +295,9 @@ is aliased; padded/custom names and raw recording metadata remain unchanged.
 SubQ Snap uses the same registry-driven provider/settings/environment controls,
 with `subqApiKey` / `SUBQ_API_KEY` on the executor and default model
 `subq-snap-1.3`. Its shared picker retains Snap 1.2 and Snap 1.1 with deprecated labels without
-rewriting saved models. Core owns the separate typed-base64 image mapping and limits;
+rewriting saved models. Both run and Profile pickers also offer Snap latest;
+that alias has unknown preview prices, with run Cost based on the recognized
+resolved response model. Core owns the separate typed-base64 image mapping and limits;
 hosted wrappers must not duplicate it. See [SubQ integration](../CLASSIFIER-NODES.md#subq-snap-decisions)
 for pricing, retention and local verification boundaries.
 Decision AI HTTP 403 diagnostics distinguish denied model/key access from HTTP

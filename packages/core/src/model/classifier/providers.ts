@@ -176,6 +176,8 @@ export type PreparedClassifierEvaluation = {
 };
 
 type ClassifierProviderSpec = Omit<ClassifierProvider, 'evaluate' | 'evaluateInput'> & {
+  /** Existing providers use strict caps; opt in for a documented inclusive maximum. */
+  maxRequestBytesInclusive?: boolean;
   requestLimits?(model: string): { maxRequestBytes: number; maxChoiceOptions: number };
   endpoint: string;
   buildRequest(args: PreparedClassifierEvaluation): Record<string, unknown>;
@@ -200,6 +202,7 @@ export type ApiCompatibleClassifierProviderConfig = {
   modelPricing?: readonly ClassifierModelPricing[];
   supportsImages?: (model: string) => boolean;
   maxRequestBytes?: number;
+  maxRequestBytesInclusive?: boolean;
   /** Provider-owned evidence checks, independent of the descriptor's ID. */
   checkState?: ClassifierProviderSpec['checkState'];
 };
@@ -373,7 +376,7 @@ export const subqClassifierProvider: ClassifierProvider = createClassifierProvid
   defaultModel: SUBQ_DECISION_MODELS[0].value,
   modelOptions: SUBQ_DECISION_MODELS,
   modelHelp:
-    'Snap 1.3: $0.04/M text input, $0.08/M image input, free output. Aggregate usage cannot price image calls; their system Cost is unknown. Saved legacy model IDs are preserved.',
+    'Snap 1.3: $0.04/M text input, $0.08/M image input, free output. Image Cost is unknown without a text/image token breakdown. Snap latest follows the newest version; its Cost requires a recognized returned model. Saved legacy model IDs are preserved.',
   credentialNames: SUBQ_DEFAULT_CREDENTIAL_NAMES,
   browserExecutionSupported: false,
   endpoint: SUBQ_DECISIONS_ENDPOINT,
@@ -389,7 +392,8 @@ export const subqClassifierProvider: ClassifierProvider = createClassifierProvid
       pricing: { inputPerMillionTokens: 0.04, outputPerMillionTokens: 0 },
     },
   ],
-  maxRequestBytes: 32 * 1024 * 1024,
+  maxRequestBytes: subqDecisionLimits(SUBQ_DECISION_MODELS[0].value).maxRequestBytes,
+  maxRequestBytesInclusive: true,
   requestLimits: subqDecisionLimits,
   checkRequest: assertSubQDecisionLimits,
   buildRequest: ({ model, state, questions }) => ({
@@ -511,6 +515,7 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     checkState,
     checkRequest,
     requestLimits,
+    maxRequestBytesInclusive,
     ...provider
   } = spec;
   const evaluate = async (input: ClassifierProviderEvaluateArgs): Promise<ClassifierProviderEvaluationResult> => {
@@ -527,6 +532,7 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     if (typeof args.model !== 'string') throw new Error('Decision AI model must be a nonblank string.');
     const limits = requestLimits?.(args.model);
     const maxRequestBytes = limits?.maxRequestBytes ?? provider.maxRequestBytes;
+    const maxChoiceOptions = limits?.maxChoiceOptions ?? 255;
     const budget = new ClassifierValueBudget(operation.check, maxRequestBytes);
     budget.inspect(args.model);
     if (args.model.trim() === '') throw new Error('Decision AI model must be a nonblank string.');
@@ -541,7 +547,6 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     const ids = new Set<string>();
     for (const value of classifierArrayValues(args.questions, 'Questions')) {
       const question = prepareClassifierQuestion(value, budget);
-      const maxChoiceOptions = limits?.maxChoiceOptions ?? 255;
       if (question.type === 'choice' && Object.keys(question.criteria).length > maxChoiceOptions)
         throw new ClassifierProviderError(
           `${provider.label} model '${args.model}' supports at most ${maxChoiceOptions} choice options.`,
@@ -597,7 +602,7 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     operation.check();
     const result = await callClassifierHttp(
       args,
-      { ...provider, maxRequestBytes, endpoint, requestHeaders, validateResponse },
+      { ...provider, maxRequestBytes, maxRequestBytesInclusive, endpoint, requestHeaders, validateResponse },
       { model: args.model, state, questions },
       buildRequest,
       operation,
@@ -702,6 +707,7 @@ async function callClassifierHttp(
     | 'endpoint'
     | 'label'
     | 'maxRequestBytes'
+    | 'maxRequestBytesInclusive'
     | 'validateResponse'
     | 'defaultModel'
     | 'pricing'
@@ -715,7 +721,7 @@ async function callClassifierHttp(
   hasImageInput: boolean,
 ): Promise<ClassifierProviderEvaluationResult> {
   const { apiKey, fetchImplementation, retryOnNon200, retryOnNon200CooldownMs, retryOnNon200RepeatTimes } = args;
-  const { endpoint, label: providerLabel, validateResponse, maxRequestBytes } = spec;
+  const { endpoint, label: providerLabel, validateResponse, maxRequestBytes, maxRequestBytesInclusive } = spec;
   const { signal, deadline, timeoutMessage } = operation;
   const request = buildRequest(prepared);
   const requestHeaders = spec.requestHeaders?.(prepared);
@@ -727,11 +733,13 @@ async function callClassifierHttp(
   // This final wire check is distinct from validating/detaching untrusted inputs.
   assertClassifierResourceLimits(request, operation.check);
   const requestJson = JSON.stringify(request);
-  if (maxRequestBytes !== undefined && new TextEncoder().encode(requestJson).byteLength >= maxRequestBytes) {
-    throw new ClassifierProviderError(
-      `${providerLabel} request must be smaller than ${maxRequestBytes / 1_000_000} MB, including State, images, and questions. Resize images or reduce input content.`,
-      'capability',
-    );
+  if (maxRequestBytes !== undefined) {
+    const bytes = new TextEncoder().encode(requestJson).byteLength;
+    if (bytes > maxRequestBytes || (!maxRequestBytesInclusive && bytes === maxRequestBytes))
+      throw new ClassifierProviderError(
+        `${providerLabel} request ${maxRequestBytesInclusive ? 'must not exceed' : 'must be smaller than'} ${maxRequestBytes} bytes, including State, images, and questions. Resize images or reduce input content.`,
+        'capability',
+      );
   }
   let requestBody: Record<string, unknown> | undefined;
   let attemptIndex = -1;

@@ -124,6 +124,24 @@ test('Impossible Score and Choice cardinalities fail before resolving instructio
   assert.equal(calls, 0);
 });
 
+void test('Choice construction accepts 2500 authored or input options and bounds input cardinality', async () => {
+  const criteria = Object.fromEntries(Array.from({ length: 2500 }, (_, i) => [`option${i}`, null]));
+  for (const useCriteriaInput of [false, true]) {
+    const { impl, context } = fixture({
+      questionType: 'choice',
+      useCriteriaInput,
+      options: Object.keys(criteria).map((key) => ({ key, value: '' })),
+    });
+    const built = await impl.process({ criteria: { type: 'object', value: criteria } }, context);
+    assert.equal(Object.keys((built.question!.value as { criteria: object }).criteria).length, 2500);
+    if (useCriteriaInput)
+      await assert.rejects(
+        impl.process({ criteria: { type: 'object', value: { ...criteria, overflow: null } } }, context),
+        /2 to 2500/,
+      );
+  }
+});
+
 test('Question JSON depth is bounded before JSON.parse allocation, including interpolated JSON', async () => {
   const original = JSON.parse;
   let parses = 0;
