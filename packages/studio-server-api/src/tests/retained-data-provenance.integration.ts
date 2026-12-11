@@ -1097,6 +1097,24 @@ try {
     value: { proxyReadTimeoutSeconds: 180 },
   });
   assert.ok(runtimeBefore);
+  // Age only this fixture's metadata before sealing the baseline. Exercise the
+  // real two-day metadata expiry after review, without expiring the recording.
+  const agedEvidence = await pool.query(
+    `UPDATE workflow_run_evidence SET upload_until=NOW()-INTERVAL '3 days',
+     updated_at=NOW()-INTERVAL '3 days' WHERE run_id=$1 AND availability='available' RETURNING run_id`,
+    [handle.id],
+  );
+  assert.equal(agedEvidence.rowCount, 1);
+  const recordlessEvidence = await nextBackend.evidence.begin({
+    projectId: fourthProject.id,
+    sourceProjectName: 'Unavailable history',
+    sourceProjectRelativePath: fourthProject.relativePath,
+    endpointName: 'preserve-unavailable-history',
+    runKind: 'published',
+    executionIdentity: { surface: 'workflow_endpoint', graphId: fourthDocument.metadata.mainGraphId! },
+  });
+  await nextBackend.evidence.outcome(recordlessEvidence, { state: 'failed', durationMs: 1 });
+  await nextBackend.evidence.unavailable(recordlessEvidence, 'capacity');
   const acknowledgedBaseline = await readState(fourth);
   const baselineHash = provenanceBytesHash(acknowledgedBaseline);
   // Exercise the actual timing: later setup can create owned projects after
@@ -1203,6 +1221,33 @@ try {
       evidenceBeforePending.availability,
     ]);
   }
+  stage = 'evidence-metadata-expiry';
+  const reviewedBytes = JSON.stringify(inspected.snapshot);
+  await nextBackend.evidence.recover();
+  const afterEvidenceExpiry = await readState(fourth);
+  assert.equal(
+    afterEvidenceExpiry.tables.workflow_run_evidence.some((row: any) => row.run_id === handle.id),
+    false,
+  );
+  assert.deepEqual(assertPreserved(inspected.snapshot, afterEvidenceExpiry), { absentEvidenceRows: 1 });
+  const afterExpiryProof = assertRecoverySnapshot(afterEvidenceExpiry, (await fourth.read()).record, {
+    baseline: acknowledgedBaseline,
+    reviewed: inspected.snapshot,
+  });
+  assert.deepEqual(afterExpiryProof.preservation, { absentEvidenceRows: 1 });
+  const missingRecordlessEvidence = structuredClone(afterEvidenceExpiry);
+  missingRecordlessEvidence.tables.workflow_run_evidence =
+    missingRecordlessEvidence.tables.workflow_run_evidence.filter((row: any) => row.run_id !== recordlessEvidence.id);
+  assert.throws(
+    () => assertPreserved(inspected.snapshot, missingRecordlessEvidence),
+    /Preserved workflow_run_evidence/,
+  );
+  assert.equal(
+    JSON.stringify(inspected.snapshot),
+    reviewedBytes,
+    'Metadata expiry cannot rewrite the reviewed snapshot',
+  );
+  console.log(JSON.stringify({ stage, absentEvidenceRows: 1, recordlessEvidencePreserved: true }));
   assert.equal(inspected.plan.protocol, 2);
   assert.equal(acknowledgedBaseline.tables.workflows.length, 1);
   assert.equal(inspected.snapshot.tables.workflows.length, 4);
@@ -1275,7 +1320,12 @@ try {
     namespace: () => fourth.namespace(),
     read: async () => ({ object: fourthFailed.object, record: verificationRecord }),
   });
-  assertRecoverySnapshot(verifiedData, verificationRecord, { reviewed: inspected.snapshot });
+  assert.equal(
+    assertRecoverySnapshot(verifiedData, verificationRecord, { reviewed: inspected.snapshot }).preservation
+      .absentEvidenceRows,
+    1,
+  );
+  assert.equal(JSON.stringify(inspected.snapshot), reviewedBytes);
   const drifted = structuredClone(verifiedData);
   drifted.tables.app_settings = [];
   assert.throws(

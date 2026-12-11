@@ -55,6 +55,147 @@ const savedWriterProof = () => ({
   observedAt: '2026-12-09T10:28:42.037Z',
 });
 
+function evidenceExpiryInventory() {
+  const before = {
+    pendingPersistence: 0,
+    tables: {
+      workflow_recordings: [
+        { recording_id: 'run', workflow_id: 'project', hash: 'a'.repeat(64), objects: ['recording'] },
+      ],
+      workflow_run_evidence: [{ run_id: 'run', workflow_id: 'project', hash: 'b'.repeat(64), objects: [] }],
+    },
+    objects: [{ key: 'recording', size: 2, etag: 'original' }],
+  };
+  const after = structuredClone(before);
+  after.tables.workflow_run_evidence = [];
+  return { before, after };
+}
+
+test('expired evidence metadata preserves its exact recording without changing historical snapshots', () => {
+  const { before, after } = evidenceExpiryInventory();
+  const bytes = JSON.stringify(before);
+  assert.deepEqual(assertPreserved(before, after), { absentEvidenceRows: 1 });
+  assert.deepEqual(assertPreserved(before, after, { allowCompletedRetention: true }), { absentEvidenceRows: 1 });
+  assert.equal(JSON.stringify(before), bytes);
+});
+
+for (const [name, change] of [
+  [
+    'missing evidence inventory',
+    (_b, a) => {
+      delete a.tables.workflow_run_evidence;
+    },
+  ],
+  [
+    'null evidence inventory',
+    (_b, a) => {
+      a.tables.workflow_run_evidence = null;
+    },
+  ],
+  [
+    'changed present evidence',
+    (b, a) => a.tables.workflow_run_evidence.push({ ...b.tables.workflow_run_evidence[0], hash: 'c'.repeat(64) }),
+  ],
+  [
+    'replacement evidence owner',
+    (b, a) =>
+      a.tables.workflow_run_evidence.push({
+        ...b.tables.workflow_run_evidence[0],
+        workflow_id: 'foreign',
+        hash: 'c'.repeat(64),
+      }),
+  ],
+  [
+    'missing recording',
+    (_b, a) => {
+      a.tables.workflow_recordings = [];
+    },
+  ],
+  [
+    'changed recording',
+    (_b, a) => {
+      a.tables.workflow_recordings[0].hash = 'c'.repeat(64);
+    },
+  ],
+  [
+    'incomplete recording hash',
+    (b, a) => {
+      delete b.tables.workflow_recordings[0].hash;
+      delete a.tables.workflow_recordings[0].hash;
+    },
+  ],
+  [
+    'recording without artifacts',
+    (b, a) => {
+      b.tables.workflow_recordings[0].objects = [];
+      a.tables.workflow_recordings[0].objects = [];
+    },
+  ],
+  [
+    'wrong recording owner',
+    (b, a) => {
+      b.tables.workflow_recordings[0].workflow_id = a.tables.workflow_recordings[0].workflow_id = 'foreign';
+    },
+  ],
+  ['duplicate original recording', (b) => b.tables.workflow_recordings.push({ ...b.tables.workflow_recordings[0] })],
+  ['duplicate current recording', (_b, a) => a.tables.workflow_recordings.push({ ...a.tables.workflow_recordings[0] })],
+  ['duplicate original evidence', (b) => b.tables.workflow_run_evidence.push({ ...b.tables.workflow_run_evidence[0] })],
+  [
+    'duplicate current evidence',
+    (b, a) =>
+      a.tables.workflow_run_evidence.push(...[b.tables.workflow_run_evidence[0], b.tables.workflow_run_evidence[0]]),
+  ],
+  [
+    'original pending persistence',
+    (b) => {
+      b.pendingPersistence = 1;
+    },
+  ],
+  [
+    'current pending persistence',
+    (_b, a) => {
+      a.pendingPersistence = 1;
+    },
+  ],
+  [
+    'unknown original persistence',
+    (b) => {
+      delete b.pendingPersistence;
+    },
+  ],
+  [
+    'independent artifact reference',
+    (b) => {
+      b.tables.workflow_run_evidence[0].objects = ['recording'];
+    },
+  ],
+  [
+    'missing recording object',
+    (_b, a) => {
+      a.objects = [];
+    },
+  ],
+  [
+    'changed recording object',
+    (_b, a) => {
+      a.objects[0].etag = 'changed';
+    },
+  ],
+  ['duplicate object', (_b, a) => a.objects.push({ ...a.objects[0] })],
+  [
+    'unrelated history loss',
+    (b, a) => {
+      b.tables.workflow_events = [{ hash: 'd'.repeat(64), objects: [] }];
+      a.tables.workflow_events = [];
+    },
+  ],
+])
+  test('evidence expiry cannot hide ' + name, () => {
+    const { before, after } = evidenceExpiryInventory();
+    change(before, after);
+    assert.throws(() => assertPreserved(before, after), { code: 'ERR_ASSERTION' });
+  });
+
 for (const wrapped of [false, true])
   test(`saved writer proof ${wrapped ? 'receipt' : 'object'} survives node deletion with a fresh Pod check`, async (t) => {
     const proof = savedWriterProof();
@@ -228,6 +369,7 @@ async function failedFixture(
     imported = false,
     settled = false,
     expired = false,
+    metadataOnly = false,
     observeWriterExit,
     secretIdentities,
   } = {},
@@ -309,7 +451,7 @@ async function failedFixture(
       { key: recordingKey, size: 2, etag: 'recording' },
     ],
   };
-  if (expired) {
+  if (expired || metadataOnly) {
     snapshot.observedAt = '2026-12-10T01:00:00.000Z';
     snapshot.tables.managed_object_deletion_outbox = [];
     snapshot.tables.workflow_run_evidence = [
@@ -1445,6 +1587,26 @@ test('completed historical retention is reviewed once, then recovery preserves t
   const inherited = await next.application.matchingPredecessor(await f.state.application.read());
   assert.equal(inherited.retainedDataHistory.rows.workflow_recordings?.length ?? 0, 0);
   assert.equal(inherited.retainedDataHistory.rows.workflow_run_evidence.length, 1);
+});
+
+test('metadata expiry after review survives planned history admission, resumption and next ownership', async (t) => {
+  const f = await failedFixture(t, 'application', undefined, { acknowledged: true, metadataOnly: true });
+  const reviewed = JSON.stringify(f.input.beforeSnapshot),
+    planHash = hash(f.plan);
+  const read = f.input.readData;
+  f.input.readData = async () => {
+    const snapshot = await read();
+    snapshot.tables.workflow_run_evidence = [];
+    return snapshot;
+  };
+  await assert.rejects(executeRetainedReuse(f.input), /lost application/);
+  assert.equal((await executeRetainedReuse(f.input)).outcome, 'reusable');
+  const next = f.make('rivet-q-124-1');
+  next.operation.recovery = { contract: 'actor-loss-recovery-v1' };
+  const inherited = await next.application.matchingPredecessor(await f.state.application.read());
+  assert.equal(inherited.retainedDataHistory.rows.workflow_run_evidence.length, 1);
+  assert.equal(JSON.stringify(f.input.beforeSnapshot), reviewed);
+  assert.equal(hash(f.plan), planHash);
 });
 
 test('old evidence hashes expose their comparison limit without rewriting archived evidence', async (t) => {

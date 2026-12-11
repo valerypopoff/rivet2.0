@@ -11,7 +11,60 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
-### Current checkpoint: simplify the proxy's Kubernetes collection boundary
+### Current checkpoint: recording metadata expiry and read diagnostics
+
+The December 11 read-only admission failure was reproduced against saved and
+fresh metadata: six `workflow_run_evidence` rows were absent while all 219
+recordings and their 224 referenced objects retained their captured hashes.
+The installed application expires old evidence metadata independently of the
+recordings. The exact deleting process was not captured. The native assertion
+already identified the failed table, but the private reader discarded its
+structured diagnostic at process boundaries.
+
+The bounded repair keeps the existing preservation comparison and permits only
+absent metadata whose unique run/workflow identity has the same recording in
+both inventories, no independent artifact references, zero pending persistence,
+and unchanged recording objects. Present-but-changed evidence, ambiguous
+identities, recording-less evidence and other history stay protected. Archived
+snapshots, history seals, ownership and recording-retention receipts are unchanged.
+
+The working private reader is `artifacts/release-qualification-installation-v25-working`;
+the failed v24 reader and receipts remain unchanged. One sanitized failure
+representation now crosses the existing process boundaries. Failure capture
+is centralized, bounded by the owning deadline, and cannot replace the original
+failure when diagnostic-file persistence fails. The shared packet checks,
+90-second outer limit and Windows process settlement remain mandatory.
+
+Review follow-up: a missing/null evidence table is not an observed empty table,
+so it cannot qualify for the metadata-absence rule. Regression tests reproduce
+both cases. Diagnostic annotation now preserves frozen provider errors instead
+of replacing them with a TypeError, including during sibling settlement. The
+metadata diagnostic sanitizer also retains the existing null representation
+of an unknown exit code. These corrections add no retry or timeout layer.
+
+Local validation passed: 269 preservation/provenance checks, 53 private reader
+checks, and 16 process-owner/deadline checks with one expected platform skip.
+TypeScript, formatting, test-style and repository policy checks passed. The
+real PostgreSQL/MinIO lifecycle passed again in 126.338 seconds, preserving 752
+recordings through interrupted completion, resumption and next-owner preparation.
+Its containers/network were independently confirmed absent afterward.
+
+The connected regression also exposed a second comparison of planned history.
+That comparison now excludes only metadata absences already proved by the same
+preservation check; it never changes the saved plan or acknowledged history.
+The six-row original saved case passes offline with its snapshot hash unchanged.
+Evidence is in `artifacts/recovery-metadata-focused-final.tap`,
+`artifacts/recovery-metadata-real-store-final.log` and the working reader's
+`RESULTS.md`. Review follow-up results are in
+`artifacts/recovery-reassessment-focused.tap`,
+`artifacts/recovery-reassessment-real-store.log` and the reader's
+`reassessment-final.tap`. Committed-source validation and release gates remain pending.
+No CI, fresh admission, qualification, cloud recovery or deployment ran.
+See the saved
+`artifacts/application-assertion-analysis-4pPv59/REASSESSMENT.md` for scope and
+negative controls; this change does not waive later release gates.
+
+### Previous checkpoint: simplify the proxy's Kubernetes collection boundary
 
 **Implemented locally through the focused checks, December 11.** Delivery,
 the committed-source gate and cloud acceptance remain pending.

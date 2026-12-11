@@ -240,7 +240,7 @@ export async function verifyRetainedReuse({
     read: async () => ({ object: initial.object, record: completion.inheritance }),
     namespace: () => original.namespace(),
   };
-  assertRecoverySnapshot(await readData(inherited), completion.inheritance, { reviewed });
+  const proof = assertRecoverySnapshot(await readData(inherited), completion.inheritance, { reviewed });
   const context = createContext(assertCompleted);
   try {
     assert.equal(typeof context.recoveryRemaining, 'function', 'Verification requires the read-only recovery context');
@@ -258,7 +258,12 @@ export async function verifyRetainedReuse({
     await context.verifyReady();
     await observeAccepted();
     await assertCompleted();
-    return { outcome: 'reusable', qualificationPassed: false, completion: current.record.reuseCompletion };
+    return {
+      outcome: 'reusable',
+      qualificationPassed: false,
+      completion: current.record.reuseCompletion,
+      ...(proof.preservation ? { preservation: proof.preservation } : {}),
+    };
   } finally {
     await context.close();
   }

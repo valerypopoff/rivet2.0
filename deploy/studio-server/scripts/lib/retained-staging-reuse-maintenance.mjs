@@ -98,8 +98,8 @@ export function assertRecoverySnapshot(snapshot, record, { baseline, reviewed })
   assert.equal(reviewed.operationId, record.operation.operationId, 'Reviewed recovery operation changed');
   assertStagingConfiguration(snapshot, reviewed);
   const proof = assertStagingDataOwnership(snapshot, record, baseline ?? reviewed);
-  assertPreserved(reviewed, snapshot);
-  return proof;
+  const preservation = assertPreserved(reviewed, snapshot);
+  return preservation ? { ...proof, preservation } : proof;
 }
 
 export function assertPreservedInstallation(observed, expected, idle) {
@@ -435,18 +435,58 @@ function reconcileHistoricalRetention(before, after, objects) {
   return result;
 }
 
-/** Historical archives can predate ordinary retention. Only inspection may
- * reconcile completed retention; the fixed reviewed snapshot stays strict. */
+// Old snapshots need no new fields. An absent metadata mirror is harmless only
+// when its exact recording survives. Missing identities cannot prove that case.
+function preservationIndex(rows, key) {
+  const result = new Map();
+  let complete = true;
+  for (const row of rows) {
+    const id = row[key];
+    if (typeof id !== 'string' || !id) {
+      complete = false;
+      continue;
+    }
+    assert.ok(!result.has(id), 'Preserved inventory has ambiguous identities');
+    result.set(id, row);
+  }
+  return complete ? result : null;
+}
+
+/** Only historical inspection reconciles recording deletion. Every caller can
+ * recognize an expired metadata mirror; recording rows and objects stay strict. */
 export function assertPreserved(before, after, { allowCompletedRetention = false } = {}) {
   assert.equal(after.pendingPersistence, 0, 'Recording persistence is pending or unobserved');
   const objects = new Map(after.objects.map((o) => [o.key, o]));
+  assert.equal(objects.size, after.objects.length, 'Preserved object inventory has duplicates');
   const retention = allowCompletedRetention ? reconcileHistoricalRetention(before, after, objects) : null;
+  const evidenceRows = after.tables.workflow_run_evidence;
+  const evidence = Array.isArray(evidenceRows) ? preservationIndex(evidenceRows, 'run_id') : null;
+  preservationIndex(before.tables.workflow_run_evidence ?? [], 'run_id');
+  const previousRecordings = preservationIndex(before.tables.workflow_recordings ?? [], 'recording_id');
+  const currentRecordings = preservationIndex(after.tables.workflow_recordings ?? [], 'recording_id');
+  let absentEvidenceRows = 0;
+  const preservedMirror = (row) => {
+    if (before.pendingPersistence !== 0 || !evidence || evidence.has(row.run_id) || row.objects.length) return false;
+    const previous = previousRecordings?.get(row.run_id),
+      current = currentRecordings?.get(row.run_id);
+    if (!previous || !current || previous.workflow_id !== row.workflow_id || current.workflow_id !== row.workflow_id)
+      return false;
+    if (!/^[a-f0-9]{64}$/.test(previous.hash ?? '') || previous.hash !== current.hash || !previous.objects?.length)
+      return false;
+    absentEvidenceRows++;
+    return true;
+  };
   const requiredObjects = new Set();
   for (const table of retainedHistoryTables) {
     const previous = before.tables[table] ?? [],
       current = after.tables[table] ?? [];
     const live = new Set(current.map((row) => row.hash));
-    const unmatched = previous.filter((row) => !live.has(row.hash) && !retention?.rows.has(row));
+    const unmatched = previous.filter(
+      (row) =>
+        !live.has(row.hash) &&
+        !retention?.rows.has(row) &&
+        !(table === 'workflow_run_evidence' && preservedMirror(row)),
+    );
     for (const row of previous) if (!retention?.rows.has(row)) row.objects.forEach((key) => requiredObjects.add(key));
     if (unmatched.length)
       preservationFailure('Preserved ' + table + ' row is missing or changed', {
@@ -459,6 +499,7 @@ export function assertPreserved(before, after, { allowCompletedRetention = false
       });
   }
   const prior = new Map(before.objects.map((o) => [o.key, o]));
+  assert.equal(prior.size, before.objects.length, 'Original object inventory has duplicates');
   const preservedKeys = new Set(
     [...retainedHistoryTables].flatMap((table) => (before.tables[table] ?? []).flatMap((row) => row.objects)),
   );
@@ -474,7 +515,8 @@ export function assertPreserved(before, after, { allowCompletedRetention = false
       });
   }
   const changes = retention?.changes;
-  return changes && (changes.recordings || changes.projectSnapshots) ? changes : undefined;
+  const retainedChanges = changes?.recordings || changes?.projectSnapshots ? changes : undefined;
+  return absentEvidenceRows ? { ...retainedChanges, absentEvidenceRows } : retainedChanges;
 }
 
 /** Separate maintenance journal; the failed registry is strictly read-only.
@@ -662,7 +704,18 @@ export async function executeRetainedReuse({
   if (!cached.historyAcknowledged) {
     const snapshot = await readData(original);
     const liveProof = assertRecoverySnapshot(snapshot, originalView.record, { baseline, reviewed: beforeSnapshot });
-    assert.deepEqual(liveProof.retained.rows, plan.retainedDataHistory.rows, 'Retained records changed after review');
+    const expectedRows = structuredClone(plan.retainedDataHistory.rows);
+    if (liveProof.preservation?.absentEvidenceRows) {
+      // The comparison above proved these absences. Keep the sealed plan and
+      // acknowledged history intact; only this equality view excludes them.
+      const present = new Set((snapshot.tables.workflow_run_evidence ?? []).map((row) => row.identity));
+      const previous = expectedRows.workflow_run_evidence ?? [];
+      const remaining = previous.filter(([identity]) => present.has(identity));
+      assert.equal(previous.length - remaining.length, liveProof.preservation.absentEvidenceRows);
+      if (remaining.length) expectedRows.workflow_run_evidence = remaining;
+      else delete expectedRows.workflow_run_evidence;
+    }
+    assert.deepEqual(liveProof.retained.rows, expectedRows, 'Retained records changed after review');
     assert.ok(
       liveProof.retained.objects.every((key) => plan.retainedDataHistory.objects.includes(key)),
       'New objects appeared after the reviewed inventory',

@@ -170,6 +170,17 @@ only an allowlisted table, row fingerprint and bounded baseline/current counts.
 
 The real PostgreSQL/MinIO regression is
 `yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed`.
+Recovery also exercises the application's actual evidence-metadata expiry.
+A missing evidence row is acceptable only when its unique run/workflow identity
+has an unchanged recording in both sealed inventories, neither inventory has
+pending persistence, the evidence has no independent artifacts, and all recording
+objects pass the original comparison. Present-but-changed or recording-less
+evidence remains protected. A missing or null evidence table is an incomplete
+observation, not an empty ledger. This does not authorize deletion of recordings or
+rewrite historical snapshots. The preservation result reports the number of
+accepted metadata absences; ordinary recording retention keeps its separate
+receipt requirements.
+
 It is registered in the existing managed lane and exercises original data,
 normal unpublish/delete, five owners and an unowned-row rejection. It also
 publishes two frontend builds with the production publisher, verifies their

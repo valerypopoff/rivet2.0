@@ -863,9 +863,8 @@ export function noteStagingReadFailure(error, phase, report) {
 export function stagingReadFailureDiagnostic(error) {
   const diagnostic = stagingReadFailures.get(error);
   if (!diagnostic) return;
-  return {
-    phase: diagnostic.phase,
-    ...(diagnostic.reader ? { reader: stagingReaderDiagnostic(diagnostic.reader, diagnostic.reader.reader) } : {}),
+  return sanitizeStagingReadFailure({
+    ...diagnostic,
     ...(error instanceof KubernetesExecFailed
       ? {
           exitCode:
@@ -873,6 +872,27 @@ export function stagingReadFailureDiagnostic(error) {
         }
       : {}),
     ...(error instanceof KubernetesExecOutcomeUnknown ? { outcome: 'unknown' } : {}),
+  });
+}
+
+// The same allowlist applies before and after a private reader process hop.
+export function sanitizeStagingReadFailure(diagnostic) {
+  if (!['accepted-work-metrics', 'backend-metadata', 'web-assets'].includes(diagnostic?.phase)) return;
+  const reader = diagnostic.phase === 'backend-metadata' ? 'backend' : 'web';
+  return {
+    phase: diagnostic.phase,
+    ...(diagnostic.phase !== 'accepted-work-metrics' && diagnostic.reader?.reader === reader
+      ? { reader: stagingReaderDiagnostic(diagnostic.reader, reader) }
+      : {}),
+    ...(Object.hasOwn(diagnostic, 'exitCode')
+      ? {
+          exitCode:
+            Number.isSafeInteger(diagnostic.exitCode) && diagnostic.exitCode > 0 && diagnostic.exitCode <= 255
+              ? diagnostic.exitCode
+              : null,
+        }
+      : {}),
+    ...(diagnostic.outcome === 'unknown' ? { outcome: 'unknown' } : {}),
   };
 }
 

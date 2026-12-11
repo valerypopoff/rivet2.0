@@ -33,7 +33,31 @@ import { stagingArtifactIdentity, stagingOwnershipDiagnostic } from './lib/stagi
 import { ciRetainedDiagnostic } from './lib/ci-retained-diagnostics.mjs';
 import { qualificationHash } from './lib/runtime-qualification-execution.mjs';
 import { createKubernetesTransport, KubernetesExecFailed } from './lib/execution-autoscaler-kubernetes.mjs';
-import { stagingReadFailureDiagnostic } from './lib/staging-data-provenance.mjs';
+import { stagingReadFailureDiagnostic, sanitizeStagingReadFailure } from './lib/staging-data-provenance.mjs';
+
+test('serialized metadata diagnostics retain only the native safe fields', () => {
+  const input = {
+    phase: 'backend-metadata',
+    outcome: 'unknown',
+    exitCode: 1,
+    secret: 'PRIVATE',
+    reader: {
+      reader: 'backend',
+      name: 'Error',
+      site: { line: 5, column: 2 },
+      context: { stage: 'table-rows', table: 'workflow_run_evidence', rows: 3, totalRows: 4, secret: 'PRIVATE' },
+    },
+  };
+  const result = sanitizeStagingReadFailure(input);
+  assert.equal(result.reader.context.table, 'workflow_run_evidence');
+  assert.equal(result.outcome, 'unknown');
+  assert.equal(result.exitCode, 1);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|secret/);
+  assert.deepEqual(sanitizeStagingReadFailure(result), result);
+  assert.equal(sanitizeStagingReadFailure({ ...input, exitCode: null }).exitCode, null);
+  assert.equal(sanitizeStagingReadFailure({ ...input, exitCode: 'PRIVATE' }).exitCode, null);
+  assert.equal(sanitizeStagingReadFailure({ phase: 'PRIVATE' }), undefined);
+});
 
 test('oldest-browser asset ownership is bound to the actual publisher, image, installation and bytes', async () => {
   const { previous, candidate } = stagingReleasePair();
