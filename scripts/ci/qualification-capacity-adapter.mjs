@@ -2,27 +2,75 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { regionalHeadroom } from '../../deploy/studio-server/scripts/lib/staging-regional-headroom.mjs';
 import { spawnOwnedWindowsCommand, tryKill } from '../../deploy/studio-server/scripts/lib/owned-command-tree.mjs';
+import { createDeadline } from './qualification-capacity-wait.mjs';
+import { operatorReadError, operatorReadUnsettled } from './qualification-read-failure.mjs';
 
-const unsettled = () =>
-  Object.assign(new Error('Read-only operator helper settlement unconfirmed; activation prohibited'), {
-    code: 'OPERATOR_READ_UNSETTLED',
+const admissionActions = new Set(['verify-closure', 'proposed-preflight', 'full-preflight']);
+
+// The supervisor remains authoritative if a child blocks or the wall clock moves.
+// Its children receive a cutoff plus a relative cap, never a process-local clock.
+export function inheritedOperatorReadDeadline({
+  env = process.env,
+  now = Date.now,
+  monotonic,
+  action = 'reader',
+} = {}) {
+  let budget;
+  try {
+    budget = JSON.parse(env.RIVET_OPERATOR_READ_BUDGET);
+  } catch {
+    /* Rejected below. */
+  }
+  if (
+    budget?.version !== 1 ||
+    !Number.isSafeInteger(budget.cutoff) ||
+    !Number.isSafeInteger(budget.remainingMs) ||
+    budget.remainingMs <= 0 ||
+    budget.remainingMs > 300000
+  )
+    throw operatorReadError('OPERATOR_READ_BUDGET', action);
+  return createDeadline({
+    cutoff: Math.min(budget.cutoff, now() + budget.remainingMs),
+    now,
+    monotonic,
+    label: 'Inherited operator read',
   });
+}
 
 // The private Windows operator can run synchronous readers inside a kernel job.
 // A detached POSIX group alone does not contain a reader after the operator dies.
 // Other hosts must supply native cancellable reads until they have an equivalent owner.
-export async function readOperatorChild({ entry, action, cwd, context, operationDirectory }) {
+export async function readOperatorChild(options) {
+  const { action, context } = options;
+  const bounded = admissionActions.has(action) ? context.within(90000, 'Read-only admission') : context;
+  try {
+    return await readOwnedOperatorChild({ ...options, context: bounded });
+  } finally {
+    if (bounded !== context) bounded.dispose();
+  }
+}
+
+async function readOwnedOperatorChild({ entry, action, cwd, context, operationDirectory }) {
   context.check();
   assert.equal(process.platform, 'win32', 'The installed synchronous read helper requires a Windows job owner');
   assert.match(action, /^[a-z][a-z-]{0,63}$/);
+  if (!Number.isFinite(context.cutoff) || !Number.isFinite(context.remaining()))
+    throw operatorReadError('OPERATOR_READ_BUDGET', action);
   const grace = Math.min(2000, Math.floor(context.remaining() / 4));
   assert.ok(grace >= 1, 'No time remains for the operator helper to settle');
+  const remainingMs = Math.min(300000, Math.floor(context.remaining()) - 2 * grace);
+  if (remainingMs <= 0) throw operatorReadError('OPERATOR_READ_DEADLINE', action);
+  const budget = {
+    version: 1,
+    cutoff: Math.floor(Math.min(context.cutoff, Date.now() + Math.floor(context.remaining()))) - 2 * grace,
+    remainingMs,
+  };
   const args = [fileURLToPath(entry), action];
   if (operationDirectory !== undefined) args.push(operationDirectory);
   const owner = spawnOwnedWindowsCommand(process.execPath, args, {
     cwd,
     stdio: ['pipe', 'pipe', 'ignore'],
-    env: { ...process.env, RIVET_OPERATOR_READ_CHILD: '1' },
+    env: { ...process.env, RIVET_OPERATOR_READ_CHILD: '1', RIVET_OPERATOR_READ_BUDGET: JSON.stringify(budget) },
     stopOnInputClose: true,
     allowNaturalExit: true,
   });
@@ -36,40 +84,58 @@ export async function readOperatorChild({ entry, action, cwd, context, operation
   const interrupted = new Promise((_, reject) => {
     interrupt = reject;
   });
-  const stop = () => {
+  const stop = (reason) => {
+    if (stopping) return;
     stopping = true;
-    interrupt(new Error('Read-only operator helper interrupted'));
+    interrupt(reason);
   };
-  const timer = setTimeout(stop, Math.max(1, Math.floor(context.remaining()) - grace));
-  context.signal.addEventListener('abort', stop, { once: true });
-  if (context.signal.aborted) stop();
+  const abort = () =>
+    stop(
+      operatorReadError(
+        context.signal.reason?.name === 'DeadlineExpiredError' ? 'OPERATOR_READ_DEADLINE' : 'OPERATOR_READ_CANCELLED',
+        action,
+        context.signal.reason,
+      ),
+    );
+  const timer = setTimeout(
+    () => stop(operatorReadError('OPERATOR_READ_DEADLINE', action)),
+    Math.max(1, Math.floor(context.remaining()) - grace),
+  );
+  context.signal.addEventListener('abort', abort, { once: true });
+  if (context.signal.aborted) abort();
   let bytes = 0;
   const chunks = [];
   owner.stdout.on('data', (chunk) => {
     if (stopping) return;
     bytes += chunk.length;
-    if (bytes > 2 * 1024 * 1024) stop();
+    if (bytes > 2 * 1024 * 1024) stop(operatorReadError('OPERATOR_READ_OUTPUT_LIMIT', action));
     else chunks.push(chunk);
   });
+  let failure;
   try {
     const result = await Promise.race([closed, interrupted]);
     context.check();
-    assert.ok(!result.launchError, 'Could not start the read-only operator helper');
+    if (result.launchError) throw operatorReadError('OPERATOR_READ_LAUNCH', action);
     // The owner uses a nonzero exit for native job-query failures as well as
     // child failures. Only zero proves a clean job exit. Expected read errors
     // are returned separately in the private adapter's scrubbed JSON.
-    if (result.code !== 0) throw unsettled();
+    if (result.code !== 0) throw operatorReadUnsettled(undefined, action);
     let value;
     try {
       value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (!value || Array.isArray(value) || typeof value.ok !== 'boolean')
+        throw operatorReadError('OPERATOR_READ_RESPONSE', action);
     } catch {
-      throw new Error('Invalid read-only operator helper response');
+      throw operatorReadError('OPERATOR_READ_RESPONSE', action);
     }
     context.check();
     return value;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     clearTimeout(timer);
-    context.signal.removeEventListener('abort', stop);
+    context.signal.removeEventListener('abort', abort);
     if (stopping) {
       // EOF asks the still-live owner to terminate the job, prove active count
       // zero and exit 0. A forced owner kill releases the job handle, but cannot
@@ -96,7 +162,7 @@ export async function readOperatorChild({ entry, action, cwd, context, operation
           owner.stdout.destroy();
           owner.stdin.destroy();
           owner.unref();
-          throw unsettled();
+          throw operatorReadUnsettled(failure, action);
         }
       }
     }

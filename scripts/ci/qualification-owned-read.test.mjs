@@ -33,7 +33,9 @@ async function fixture(t) {
       "const assert = require('node:assert/strict');",
       "assert.equal(process.env.RIVET_OPERATOR_READ_CHILD, '1');",
       "if (process.argv[2] === 'success') { process.stdout.write(JSON.stringify({ok:true})); }",
+      "else if (['budget','verify-closure','proposed-preflight','full-preflight'].includes(process.argv[2])) { process.stdout.write(JSON.stringify({ok:true,value:JSON.parse(process.env.RIVET_OPERATOR_READ_BUDGET ?? 'null')})); }",
       "else if (process.argv[2] === 'malformed') { process.stdout.write('sensitive-test-marker'); }",
+      "else if (process.argv[2] === 'wrong-shape') { process.stdout.write(JSON.stringify({ok:'PRIVATE'})); }",
       "else if (process.argv[2] === 'oversized') { process.stdout.write(JSON.stringify('x'.repeat(2 * 1024 * 1024))); }",
       "else if (process.argv[2] === 'failed') { process.exitCode = 1; }",
       "else { require('node:child_process').spawn(process.execPath,['descendant.cjs'],{stdio:'ignore'}).unref(); setInterval(()=>{},1000); }",
@@ -85,12 +87,14 @@ test(
     const context = createDeadline({ cutoff: Date.now() + 25000 });
     try {
       assert.deepEqual(await readOperatorChild({ ...args, action: 'success', context }), { ok: true });
-      await assert.rejects(
-        readOperatorChild({ ...args, action: 'malformed', context }),
-        (err) => err.message === 'Invalid read-only operator helper response',
-      );
+      await assert.rejects(readOperatorChild({ ...args, action: 'malformed', context }), {
+        code: 'OPERATOR_READ_RESPONSE',
+      });
+      await assert.rejects(readOperatorChild({ ...args, action: 'wrong-shape', context }), {
+        code: 'OPERATOR_READ_RESPONSE',
+      });
       await assert.rejects(readOperatorChild({ ...args, action: 'oversized', context }), {
-        message: 'Read-only operator helper interrupted',
+        code: 'OPERATOR_READ_OUTPUT_LIMIT',
       });
       await assert.rejects(readOperatorChild({ ...args, action: 'failed', context }), {
         code: 'OPERATOR_READ_UNSETTLED',
@@ -126,7 +130,7 @@ for (const exhausted of [false, true])
           assert.equal(failure.code, 'OPERATOR_READ_UNSETTLED');
           await waitFor(() => portFree(port), 'Forced job owner exit did not release descendant');
         } else {
-          assert.equal(failure.message, 'Read-only operator helper interrupted');
+          assert.equal(failure.code, 'OPERATOR_READ_CANCELLED');
           assert.equal(await portFree(port), true);
         }
       } finally {
@@ -195,13 +199,51 @@ test(
       elapsed = 13_000;
       t.mock.timers.tick(elapsed);
       t.mock.timers.reset();
-      assert.equal((await failure)?.message, 'Read-only operator helper interrupted');
+      const error = await failure;
+      assert.equal(error?.code, 'OPERATOR_READ_DEADLINE');
+      assert.equal(error?.admissionPhase, 'hang');
       context.check();
       assert.equal(await portFree(port), true);
     } finally {
       t.mock.timers.reset();
       context.dispose();
       await failure;
+    }
+  },
+);
+
+test(
+  'an owned reader inherits a bounded allowance rather than a fresh five-minute clock',
+  { skip: !windows, timeout: 12000 },
+  async (t) => {
+    const args = await fixture(t);
+    const context = createDeadline({ durationMs: 10000.5 });
+    try {
+      const reply = await readOperatorChild({ ...args, action: 'budget', context });
+      assert.equal(reply.value?.version, 1);
+      assert.ok(Number.isSafeInteger(reply.value.cutoff));
+      assert.ok(reply.value.cutoff < context.cutoff);
+      assert.ok(reply.value.remainingMs > 0 && reply.value.remainingMs < 10000);
+    } finally {
+      context.dispose();
+    }
+  },
+);
+
+test(
+  'approved full preflight is capped at ninety seconds even with a longer activation window',
+  { skip: !windows, timeout: 12000 },
+  async (t) => {
+    const args = await fixture(t);
+    const context = createDeadline({ durationMs: 180000 });
+    try {
+      for (const action of ['verify-closure', 'proposed-preflight', 'full-preflight']) {
+        const reply = await readOperatorChild({ ...args, action, context });
+        assert.ok(reply.value.remainingMs > 0 && reply.value.remainingMs < 90000);
+        assert.ok(reply.value.cutoff <= Date.now() + 90000);
+      }
+    } finally {
+      context.dispose();
     }
   },
 );

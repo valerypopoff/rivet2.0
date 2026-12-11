@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { execFileSync } from 'node:child_process';
+import { readConcurrently } from './lib/read-concurrently.mjs';
 import { ReusableStagingState, reusableStagingSettings } from './lib/reusable-staging-state.mjs';
 import { coordinatorKubernetes } from './lib/reusable-staging-coordinator.mjs';
 import { privateCloudEvidence, deploymentGoogleToken } from './lib/private-cloud-evidence.mjs';
@@ -219,9 +220,7 @@ export async function verifyRetainedReuse({
   await original.application.verifyReuseContract();
   assertRetainedPreparationOrigin(initial.object, completion.inheritance);
   const assertCompleted = async () => {
-    await assertOriginal();
-    await assertReleased();
-    const observed = await original.application.read();
+    const [, , observed] = await readConcurrently([assertOriginal, assertReleased, () => original.application.read()]);
     assert.equal(observed.object.metadata.uid, current.object.metadata.uid, 'Recovered application identity changed');
     assert.equal(
       qualificationHash(observed.record),

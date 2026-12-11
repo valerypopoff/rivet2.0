@@ -11,7 +11,181 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
-### Current checkpoint: recording metadata expiry and read diagnostics
+### Current checkpoint: bounded staging admission and useful failures
+
+**Implemented and tested locally, December 11; delivery and live acceptance pending.** This checkpoint
+supersedes the execution order below, preserving completed repairs and evidence.
+The user has now authorized delivery through develop/main and rollout to
+production, including confirmed repairs needed along the way. This supersedes
+the earlier stop-before-CI/qualification/deployment limits for this release.
+Advance only after each required gate passes; desktop application build failures
+remain non-blocking for this server release. The next delivery source includes
+both user server commits and the admission repair. Validate its final immutable
+commit against `65cad6aa2` with browser shard `2/7` (Workflow events) before
+pushing. No new qualification or deployment has started at this checkpoint.
+Validated source `65cad6aa2` passed its final local profile, develop/main gates
+and tooling publication `48781991271`. That historical packet selected application
+build `48657444769`; it is not eligible for the upcoming deployment described
+below. Independent artifact verification subsequently passed through
+Yarn. A fresh packet was prepared without approval or dispatch. The v26 reader's
+fresh read-only admission failed after 88.862 seconds; qualification,
+recovery and deployment were not started. Staging reusability remains unproved.
+
+Saved evidence: `artifacts/admission-v26-65cad6aa2-20261211-01`, the v26 reader's
+`timings.private.jsonl`, and
+`artifacts/admission-v26-diagnosis-5XmDjS/REPORT.md`. The two existing offline
+controls in that report reproduce the generic timeout and an earlier specific
+error hidden by a delayed sibling. They prove diagnostic defects, not the exact
+Kubernetes/Helm request active when the live reader was terminated. Registry,
+target and infrastructure checks passed; application storage identity and
+provenance reads completed, but application verification and final fences did not.
+
+Reassessment corrections:
+
+- Keep the existing process containment. There is already one inspection
+  scheduler in `approved-preflight.mjs`; the enclosing process supervises its
+  lifetime. Moving synchronous input/fence reads into the outer event loop could
+  block its deadline, or require more worker actions. Removing that layer is not
+  part of this repair. Keep independent workers for native I/O and the regression
+  proving that a blocked caller cannot prevent a registry read from completing.
+- One authoritative budget does not mean one timer. Keep the parent wall and
+  monotonic limits, inherited child bounds and Windows job termination. Admission
+  must finish within the existing 90 seconds, clipped to any shorter caller or
+  approval bound. The live child readers currently restart 300-second clocks.
+  Propagate the caller's cutoff and remaining allowance through the existing
+  owned-reader boundary; validate them and include startup time. Never serialize
+  process-local `performance.now()` values as a shared clock. No child may renew
+  the work allowance. Do not impose a new 90-second limit on separately approved
+  recovery cleanup or change the existing capacity-sample limits.
+- Account for nested helper settlement, final input/identity checks and terminal
+  error delivery inside that budget. The existing supervisor shutdown reserve
+  stays inside the parent limit. A work cancellation cannot remove the remaining
+  allowance for proving helper exit. If settlement is unconfirmed, report it and
+  block activation; do not wait beyond 90 seconds or infer success from a forced
+  kill. At expiry, late success and partial group completion remain failures.
+- Preserve useful failure details through both callers. The private diagnostic
+  path uses a safe failure envelope, but `run-packet-qualification.mjs` currently
+  replaces a negative reply with a generic assertion. Reuse one bounded failure
+  contract and decoder for that approved caller and the diagnostic caller. Keep
+  raw provider output, credentials, secret values and signed URLs private.
+- Broad read caching is not justified. Record phase starts and completions using
+  the existing private trace, bound to the operation/action/PID. Trace files are
+  diagnostic only, never admission authority. Failure to persist them cannot
+  replace the primary error. Only coalesce demonstrably redundant reads within
+  the same protected verification step, with before/after call-count evidence.
+  Retain distinct freshness checks, poll refreshes and the fresh final fence.
+  Do not share observations across attempts or replace them with saved receipts.
+
+Implementation order after authorization:
+
+1. Extend the existing Windows-owned and connected reader regressions with the
+   two saved controls. Require a precise deadline/cancellation/output-limit
+   reason and action, not merely any rejection. Instrument the actual application
+   verification path with saved records and controlled transport latency to
+   identify its expensive calls; retain the real validators and reader routing.
+2. Repair deadline inheritance in `qualification-capacity-adapter.mjs` and both
+   installed reader entries (`packet-site-reader.mjs` and private
+   `reader-entry.mjs`). Use the existing deadline abstraction. Cover
+   `verify-closure`, `proposed-preflight` and the actual `full-preflight` packet
+   caller; all retain their strict action, packet and approval guards. Missing or
+   malformed admission bounds must fail closed, not select a new five-minute
+   allowance. Do not change the native Windows owner or add another launcher.
+3. Preserve the first operational cause in the existing coordinator. On a failed
+   group, cancel its siblings using a child cancellation scope, then await all
+   owned helpers. Keep the cause immutable and record uncertain settlement as a
+   separate blocking condition. Distinguish a work deadline, caller cancellation,
+   output overflow, malformed response and owner/settlement failure. Extend the
+   existing safe envelope; do not add a streamed stdout protocol, a diagnostic
+   service, or a second error format. If a reader is forcibly stopped, report the
+   supervisor's known action/reason and leave an unknown subphase unknown.
+4. Use the measured call graph to remove only proven duplicate fetches. Reuse
+   existing validators against the same bounded observation where that preserves
+   their freshness contract. Keep every source/packet binding, original failed
+   receipt, cluster/namespace/store/secret UID, owner/completion/lock check,
+   production exclusion/health check, closed-admission check, data/settings
+   preservation rule and original-workflow non-replay guarantee. If a proposed
+   removal cannot preserve these conditions, keep the read. This step must not
+   broaden the metadata-expiry exception or refactor recovery execution.
+5. Pass focused local gates before any new live attempt: actual Windows process
+   ownership and descendant exit, all three admission entrypoints, deterministic
+   latency/call-count controls, late success, slower startup, clock adjustments,
+   exhausted/malformed inherited bounds, early failure plus a hanging sibling,
+   cancellation with time left for settlement, unconfirmed settlement, changed
+   owner/journal/settings/packet at the final fence, failed diagnostic writes,
+   output bounds and secret redaction. The final checks and shutdown are charged
+   to the same 90-second limit. Run the normal final-source gates before delivery;
+   repeat real-store tests only if preservation/domain behavior changes. These
+   local controls cannot establish live GCP performance or staging reusability.
+
+The next deployment must include the user's committed server changes
+`15402c107c8ba1d7df36fc5087ffd4b092e68f30` (Workflow events date ranges) and
+`579bcb28a3348eb834587d65ab58207fc1291362` (preserve unused saved-query fields).
+Local develop contains both; freshly inspected GitHub develop and main still
+point to `65cad6aa2`. The delivery source must descend from both commits and
+include the reviewed admission repair. Run the existing final-source local gate,
+push through develop CI, merge into main after its required checks pass, then
+select a new successful main Build Images run containing both commits. Verify
+the selected manifest's source ancestry before preparing the next packet and
+retain that source/image binding through staging qualification and production.
+
+The native source-compatibility validator rejects old application build
+`48657444769` for the required source with `RIVET_APPLICATION_REBUILD_REQUIRED`.
+New application images and their normal gates are required; a tooling-only
+publication cannot add these server changes to old images. The old packet,
+manifest, readers, snapshots and recovery receipts remain historical evidence
+without modification or relabelling. Follow tooling publication/artifact checks
+where required and bind a new private reader and packet to the final clean
+source. The source-inclusion inspection itself performed no push or cloud action;
+the latest user authorization above now governs the release execution.
+
+Completion requires one subsequently authorized fresh read-only admission to
+pass every check and worker-settlement requirement within 90 seconds. Do not
+rerun unchanged cloud checks to debug this boundary, increase the timeout, open
+admission, recreate/replay fixtures, replay recovery, or start qualification or
+deployment as part of this repair. If the fixed reader still fails, stop and use
+its bounded phase/cause evidence.
+
+Implementation: the existing failure envelope and inspection scheduler now live
+in `scripts/ci/qualification-read-failure.mjs` and
+`scripts/ci/qualification-admission-inspection.mjs`; the new private v27 working
+reader imports them. The Windows owner is unchanged. Children inherit a rounded
+cutoff and capped allowance with work/reply/shutdown time inside the parent
+budget. Both callers preserve structured failures; sibling cancellation retains
+the first cause and reports uncertain settlement separately. Independent
+original-identity, lock and application observations overlap within each
+completion fence using the existing `readConcurrently` helper. All validations,
+distinct freshness checks and later fence reads remain. No cross-attempt cache
+or broad removal of identity/Helm reads was introduced.
+
+The three initial regression controls failed before the repair and passed after
+it. The corrected private reader suite passed 46 checks, including all three
+admission routes, while the shared failure/scheduler suites passed 16 checks.
+All nine canonical source-check commands passed with test concurrency capped at
+four. The main suite recorded 1,941 passes, ten expected skips and no failures;
+the remaining source commands also passed. The real PostgreSQL/MinIO lifecycle
+passed in 153.815 seconds, preserving 752 recordings through acknowledged
+recovery, interrupted completion, resumption and real next-owner preparation.
+Its uniquely labelled containers and network were independently confirmed absent.
+
+The broad gate first exposed a Windows missing-executable diagnostic mismatch.
+The existing executable restriction is unchanged; it now reports standard
+`ENOENT`, and all 54 applicable command/owner tests passed (two platform skips).
+A subsequent default-parallel run encountered a local shallow Git-clone failure.
+That fixture passed in isolation, and the complete source-check list passed with
+bounded test parallelism. The exact transient Git cause remains unconfirmed;
+no fixture bypass, retry loop or longer timeout was added. Preserve both failed
+logs. Evidence: `artifacts/admission-v27-private-final.tap`,
+`artifacts/admission-v27-command-final.tap`,
+`artifacts/admission-v27-bounded-source-result.json`,
+`artifacts/admission-v27-real-store-result.json`, and
+`artifacts/admission-v27-real-store-cleanup.json`.
+
+The original v26 reader, receipts and snapshots are unchanged. The v27 reader is
+local-only and still needs a final clean-source binding before live use. No
+commit, push, CI, live admission, recovery, qualification or deployment was
+performed by this task.
+
+### Previous checkpoint: recording metadata expiry and read diagnostics
 
 The December 11 read-only admission failure was reproduced against saved and
 fresh metadata: six `workflow_run_evidence` rows were absent while all 219

@@ -121,7 +121,8 @@ import {serveQualificationSiteReader} from ${JSON.stringify(new URL('./packet-si
 await serveQualificationSiteReader({
   read:async action=>{if(action==='installation-identity') return ${JSON.stringify(identity)};throw Error();},
   inspectApprovedScope:async ({directory})=>{
-    const {requestSha256}=JSON.parse(await fs.readFile(path.join(directory,'site-check-fixture.json'),'utf8'));
+    const {requestSha256,failure}=JSON.parse(await fs.readFile(path.join(directory,'site-check-fixture.json'),'utf8'));
+    if(failure)throw Object.assign(new Error('PRIVATE fixture detail'),{readerFailure:failure});
     return {requestSha256, activationReady:true};
   }
 });`,
@@ -131,7 +132,20 @@ await serveQualificationSiteReader({
       /outside the operation directory/,
     );
     // A missing protected site check is a settled read error; it must not masquerade as an orphaned child.
-    assert.throws(() => cli('prepare', '--reader', reader), /Installation read failed: prepare-context/);
+    assert.throws(() => cli('prepare', '--reader', reader), /"phase":"prepare-context"/);
+    await put('site-check-fixture.json', {
+      failure: { phase: 'recovery-application', kind: 'DeadlineExpiredError', reason: 'deadline-expired' },
+    });
+    assert.throws(
+      () => cli('prepare', '--reader', reader),
+      (error) => {
+        const output = String(error.stderr);
+        assert.ok(output.includes('"phase":"recovery-application"'));
+        assert.ok(output.includes('"reason":"deadline-expired"'));
+        assert.ok(!output.includes('PRIVATE fixture detail'));
+        return true;
+      },
+    );
     await put('site-check-fixture.json', { requestSha256: scope.requestSha256 });
     assert.equal(JSON.parse(cli('prepare', '--reader', reader)).scopePrepared, true);
   } else assert.equal((await run('prepare')).scopePrepared, true);

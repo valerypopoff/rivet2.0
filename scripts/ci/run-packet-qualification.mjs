@@ -12,6 +12,7 @@ import {
 import { createDeadline, readCapacityPolicy } from './qualification-capacity-wait.mjs';
 import { createQualificationGithubApi } from './qualification-github-api.mjs';
 import { runOperator } from './qualification-operator.mjs';
+import { operatorReadValue, operatorReadUnsettled, safeReadFailure } from './qualification-read-failure.mjs';
 import { assertPreparedRelease, readPreparedRelease } from './qualification-packet-binding.mjs';
 
 const approvalName = 'CAPACITY-WAIT-APPROVAL.private.json';
@@ -178,8 +179,7 @@ async function cli() {
     children.add(task);
     try {
       const reply = await task;
-      assert.equal(reply?.ok, true, 'Installation read failed: ' + action);
-      return reply.value;
+      return operatorReadValue(reply, action);
     } catch (error) {
       if (error.code === 'OPERATOR_READ_UNSETTLED') unsettled = true;
       throw error;
@@ -210,6 +210,7 @@ async function cli() {
   const cancel = () => controller.abort(new Error('Staging activation cancelled'));
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
+  let failure;
   try {
     return await runPacketQualification({
       mode,
@@ -219,11 +220,14 @@ async function cli() {
       signal: controller.signal,
       progress: (value) => console.log(JSON.stringify(value)),
     });
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
     await Promise.allSettled([...children]); // Owned children have a finite stop/settlement window.
-    assert.ok(!unsettled, 'Installation reader settlement unconfirmed');
+    if (unsettled) throw operatorReadUnsettled(failure, 'inspection');
   }
 }
 
@@ -239,6 +243,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
         error.code === 'ERR_ASSERTION' && error.generatedMessage === false
           ? error.message.split('\n')[0]
           : 'Inspect the private installation and operation receipts.';
-      console.error('Staging operator stopped. ' + message);
+      const detail =
+        error.readerFailure || String(error.code).startsWith('OPERATOR_READ_')
+          ? JSON.stringify(safeReadFailure(error, 'inspection'))
+          : message;
+      console.error('Staging operator stopped. ' + detail);
       process.exitCode = 1;
     });

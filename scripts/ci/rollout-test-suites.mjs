@@ -104,6 +104,8 @@ export const rolloutSourceTests = [
   'scripts/ci/qualification-capacity-wait.test.mjs',
   'scripts/ci/qualification-capacity-adapter.test.mjs',
   'scripts/ci/qualification-owned-read.test.mjs',
+  'scripts/ci/qualification-read-failure.test.mjs',
+  'scripts/ci/qualification-admission-inspection.test.mjs',
   'scripts/ci/qualification-operator.test.mjs',
   'scripts/ci/prepare-qualification-packet.test.mjs',
   'scripts/ci/run-packet-qualification.test.mjs',

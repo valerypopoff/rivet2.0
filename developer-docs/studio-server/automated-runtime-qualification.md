@@ -508,6 +508,21 @@ the qualified installation during the wait stops activation. The review's
 90-second limit includes helper shutdown. The host must confirm settlement
 within the approval deadline before it reports a passing preflight.
 
+Owned installation readers inherit the caller's cutoff and remaining allowance;
+they cannot restart a five-minute clock. Admission reads are capped at 90 seconds
+including process startup, final fences, failure delivery and helper shutdown,
+and shorter caller/approval deadlines still apply. Separately approved recovery
+cleanup and capacity samples keep their existing limits. The
+[shared failure contract](../../scripts/ci/qualification-read-failure.mjs) carries
+safe phase/reason details through the diagnostic and approved packet paths. The
+[inspection scheduler](../../scripts/ci/qualification-admission-inspection.mjs)
+cancels siblings after the first failure and waits for their process settlement.
+Unconfirmed settlement remains blocking without discarding the original cause.
+The private trace records phase starts and completions; it grants no authority.
+Independent original-identity, cloud-lock and application observations overlap
+within each completion fence. Every fence still obtains fresh observations and
+the existing validators and final identity/input checks remain mandatory.
+
 The operator sends at most one dispatch within its recorded 60-second run
 identification window. If its journal or credentials take too long, it cannot
 send late. If GitHub may have received the request, use the original receipt

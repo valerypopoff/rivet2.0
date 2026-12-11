@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { inspectQualificationRelease } from './prepare-qualification-packet.mjs';
-import { createDeadline } from './qualification-capacity-wait.mjs';
+import { inheritedOperatorReadDeadline } from './qualification-capacity-adapter.mjs';
+import { safeReadFailure } from './qualification-read-failure.mjs';
 import { assertPreparedRelease } from './qualification-packet-binding.mjs';
 import { inspectStagingRecovery } from '../../deploy/studio-server/scripts/inspect-retained-staging-quarantine.mjs';
 
@@ -95,15 +96,18 @@ export async function serveQualificationSiteReader(site) {
   assert.ok(process.env.RIVET_OPERATOR_READ_CHILD === '1' && !process.stdout.isTTY, 'Expected the owned read helper');
   const [action, directory, ...extra] = process.argv.slice(2);
   assert.equal(extra.length, 0);
-  const deadline = createDeadline({ durationMs: 300000, label: 'Installation read' });
+  let deadline;
   try {
-    const value = await deadline.run(() => readQualificationSiteAction({ action, directory, site, deadline }));
+    deadline = inheritedOperatorReadDeadline({ action });
+    deadline.check();
+    const value = await readQualificationSiteAction({ action, directory, site, deadline });
+    deadline.check();
     process.stdout.write(JSON.stringify({ ok: true, value }));
-  } catch {
+  } catch (error) {
     // Site errors can contain private signed URLs, Helm configuration and credentials.
-    process.stdout.write(JSON.stringify({ ok: false }));
+    process.stdout.write(JSON.stringify({ ok: false, failure: safeReadFailure(error, action) }));
     // Clean exit proves the owned reader settled. Its negative reply still blocks activation.
   } finally {
-    deadline.dispose();
+    deadline?.dispose();
   }
 }

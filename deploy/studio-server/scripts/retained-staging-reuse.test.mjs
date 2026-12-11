@@ -941,6 +941,53 @@ test('a new owner appearing during secret reads invalidates completed verificati
   assert.ok(v.methods.every((method) => method === 'GET'));
 });
 
+test('completed verification overlaps independent fence reads and still refreshes later fences', async (t) => {
+  const v = await completedVerification(t, true);
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let began;
+  const firstStarted = new Promise((resolve) => {
+    began = resolve;
+  });
+  const started = [];
+  let checking = false,
+    applicationReads = 0;
+  const original = v.options.assertOriginal,
+    unlocked = v.options.assertReleased;
+  const read = v.options.original.application.read.bind(v.options.original.application);
+  v.options.assertOriginal = async () => {
+    checking = true;
+    started.push('original');
+    began();
+    await held;
+    return original();
+  };
+  v.options.assertReleased = async () => {
+    started.push('lock');
+    return unlocked();
+  };
+  v.options.original.application.read = async () => {
+    if (checking) {
+      started.push('application');
+      applicationReads++;
+    }
+    return read();
+  };
+  const pending = verifyRetainedReuse(v.options);
+  try {
+    await Promise.race([firstStarted, pending]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(started.slice(0, 3), ['original', 'lock', 'application']);
+  } finally {
+    release();
+    await pending;
+  }
+  assert.ok(applicationReads > 1, 'Later fences must still request fresh application state');
+  assert.ok(v.methods.every((method) => method === 'GET'));
+});
+
 for (const fault of [
   'secret-replaced',
   'new-owner',

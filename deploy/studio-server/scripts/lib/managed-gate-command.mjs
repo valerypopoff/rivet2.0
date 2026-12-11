@@ -97,7 +97,7 @@ async function executeManagedGateCommand(
         .find((key) => key.toUpperCase() === 'PATH');
       program = findExecutableOnPath(program, { ...env, PATH: env[pathKey] });
       if (!program || !program.toLowerCase().endsWith('.exe'))
-        throw Error('Owned release executable is unavailable on this runner.');
+        throw Object.assign(Error('Owned release executable is unavailable on this runner.'), { code: 'ENOENT' });
     }
     const spawnOptions = {
       cwd,
