@@ -37,7 +37,7 @@ intended assertion. That case passed unchanged in isolation; the lint failure's
 cause is unresolved. That Kubernetes verification attempt did not pass and
 is not a production qualification receipt. The November 30 follow-up fixed
 lost native-command diagnostics and repeated the case with the originally
-selected Helm version; see [the investigation](deployment-operations.md#windows-helm-lint-investigation-30-november-2026).
+selected Helm version; see [the investigation](archive/deployment-operations.md#windows-helm-lint-investigation-30-november-2026).
 The full follow-up Kubernetes verification passed (1,404 tests, four existing
 skips, and all lint/render checks). Passing reruns must not be described as a
 root-cause fix or production qualification.

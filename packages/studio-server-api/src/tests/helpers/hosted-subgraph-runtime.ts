@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
@@ -10,14 +10,13 @@ import { Pool } from 'pg';
 import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
 import { startAsyncWorkflowProcess } from './workflow-async-process.js';
+import { createHostedStores } from './hosted-subgraph-docker.js';
 import type { seedHostedSubgraphFixture } from './hosted-subgraph-fixture.js';
 import { runtimeTestRepo } from './runtime-test-entry.js';
 
 /** No ambient service URLs, database, bucket, credentials or production data. */
 export async function startHostedSubgraphRuntime(topology: 'single-host' | 'replicated' = 'single-host') {
-  const owned: string[] = [];
-  const ownedVolumes = new Set<string>();
-  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 120_000 }).trim();
+  const stores = createHostedStores();
   let api: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
   let executor: ReturnType<typeof spawn> | undefined;
   let proxy: http.Server | undefined;
@@ -25,6 +24,7 @@ export async function startHostedSubgraphRuntime(topology: 'single-host' | 'repl
   let s3: S3Client | undefined;
   const sockets = new Set<net.Socket>();
   let logs = '';
+  let executorIncarnation = '';
   const close = async () => {
     const errors: unknown[] = [];
     const attempt = async (cleanup: () => unknown | Promise<unknown>) => {
@@ -48,56 +48,30 @@ export async function startHostedSubgraphRuntime(topology: 'single-host' | 'repl
     }
     await attempt(() => api?.close());
     await attempt(() => pool?.end());
-    s3?.destroy();
-    // These containers have no host/named mounts. Remove their image-created
-    // anonymous volumes too; otherwise every browser run leaks a PostgreSQL disk.
-    for (const id of owned.reverse()) await attempt(() => docker('rm', '-fv', id));
-    if (ownedVolumes.size) {
-      await attempt(() => {
-        const remaining = new Set(docker('volume', 'ls', '--format', '{{.Name}}').split(/\r?\n/));
-        for (const volume of ownedVolumes) assert.ok(!remaining.has(volume), `Test volume was not removed: ${volume}`);
-      });
-    }
+    await attempt(() => s3?.destroy());
+    await attempt(stores.close);
     if (errors.length) throw new AggregateError(errors, 'Hosted Subgraph fixture cleanup failed');
   };
   try {
-    const launch = (port: number, ...args: string[]) => {
-      const id = docker(
-        'run',
-        '-d',
-        '--name',
-        `rivet-hosted-subgraph-${randomUUID()}`,
-        '-p',
-        `127.0.0.1::${port}`,
-        ...args,
-      );
-      owned.push(id);
-      const mounts = JSON.parse(docker('inspect', '--format', '{{json .Mounts}}', id)) as Array<{
-        Type: string;
-        Name?: string;
-      }>;
-      for (const mount of mounts) if (mount.Type === 'volume' && mount.Name) ownedVolumes.add(mount.Name);
-      return Number(
-        docker('inspect', '--format', `{{(index (index .NetworkSettings.Ports "${port}/tcp") 0).HostPort}}`, id),
-      );
-    };
-    const dbPort = launch(
+    const dbPort = stores.launch(
       5432,
+      '/var/lib/postgresql/data',
       '-e',
       'POSTGRES_HOST_AUTH_METHOD=trust',
       '-e',
       'POSTGRES_DB=subgraph',
       'postgres:16.8-alpine',
     );
-    const s3Port = launch(
+    const s3Port = stores.launch(
       9000,
+      '/data',
       '-e',
       'MINIO_ROOT_USER=subgraphfixture',
       '-e',
       'MINIO_ROOT_PASSWORD=subgraphfixturesecret',
       'alpine/minio:RELEASE.2025-10-15T17-29-55Z@sha256:cf23643a6cf9ce159c57643ceb88279e431262282428c9e0bf3a7ef1a97e84b4',
       'server',
-      '/tmp/minio',
+      '/data',
     );
     const connectionString = `postgres://postgres@127.0.0.1:${dbPort}/subgraph`;
     pool = new Pool({ connectionString, connectionTimeoutMillis: 1_000 });
@@ -193,59 +167,78 @@ export async function startHostedSubgraphRuntime(topology: 'single-host' | 'repl
     const executorPort = (reservation.address() as net.AddressInfo).port;
     await new Promise<void>((resolve) => reservation.close(() => resolve()));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('RIVET_')));
-    executor = spawn(
-      process.execPath,
-      [
-        path.join(runtimeTestRepo, 'packages/studio-server-executor/dist/executor-bundle.cjs'),
-        '--host',
-        '127.0.0.1',
-        '--port',
-        String(executorPort),
-      ],
-      {
-        env: {
-          ...env,
-          RIVET_KEY: 'async-fixture-key',
-          ...(topology === 'replicated'
-            ? {
-                RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
-                RIVET_EXECUTOR_RUNTIME_CONFIG_URL: `${baseUrl}/internal/executor-runtime-config`,
-                RIVET_HA_PROTOCOL: '1',
-              }
-            : {
-                RIVET_EXECUTION_ENVIRONMENT_API_URL: `${baseUrl}/api/workflows/execution-environment`,
-                RIVET_LLM_PROFILE_HEALTH_API_URL: `${baseUrl}/api/workflows/llm-profile-health`,
-              }),
+    const startExecutor = async () => {
+      executorIncarnation = randomUUID();
+      executor = spawn(
+        process.execPath,
+        [
+          ...(process.platform === 'win32'
+            ? [
+                '--require',
+                path.join(runtimeTestRepo, 'packages/studio-server-api/src/tests/helpers/executor-signal-fixture.cjs'),
+              ]
+            : []),
+          path.join(runtimeTestRepo, 'packages/studio-server-executor/dist/executor-bundle.cjs'),
+          '--host',
+          '127.0.0.1',
+          '--port',
+          String(executorPort),
+        ],
+        {
+          env: {
+            ...env,
+            RIVET_KEY: 'async-fixture-key',
+            ...(topology === 'replicated'
+              ? {
+                  RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
+                  RIVET_EXECUTOR_RUNTIME_CONFIG_URL: `${baseUrl}/internal/executor-runtime-config`,
+                  RIVET_HA_PROTOCOL: '1',
+                }
+              : {
+                  RIVET_EXECUTION_ENVIRONMENT_API_URL: `${baseUrl}/api/workflows/execution-environment`,
+                  RIVET_LLM_PROFILE_HEALTH_API_URL: `${baseUrl}/api/workflows/llm-profile-health`,
+                }),
+          },
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-    executor.stdout!.on('data', (chunk) => {
-      logs += chunk;
-    });
-    executor.stderr!.on('data', (chunk) => {
-      logs += chunk;
-    });
-    executor.on('error', (error) => {
-      logs += error;
-    });
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const socket = net.connect(executorPort, '127.0.0.1');
-          socket.once('connect', () => {
-            socket.destroy();
-            resolve();
+      );
+      executor.stdout!.on('data', (chunk) => {
+        logs += chunk;
+      });
+      executor.stderr!.on('data', (chunk) => {
+        logs += chunk;
+      });
+      executor.on('error', (error) => {
+        logs += error;
+      });
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const socket = net.connect(executorPort, '127.0.0.1');
+            socket.once('connect', () => {
+              socket.destroy();
+              resolve();
+            });
+            socket.once('error', reject);
           });
-          socket.once('error', reject);
-        });
-        break;
-      } catch {
-        if (attempt > 300 || executor.exitCode !== null) throw new Error(`Hosted executor startup failed: ${logs}`);
-        await delay(100);
+          break;
+        } catch {
+          if (attempt > 300 || executor.exitCode !== null) throw new Error(`Hosted executor startup failed: ${logs}`);
+          await delay(100);
+        }
       }
-    }
+    };
+    await startExecutor();
+    const executorPath = () =>
+      topology === 'replicated'
+        ? `/ws/executor/owner/subgraph-fixture/${executorIncarnation}`
+        : '/ws/executor/internal';
     proxy.on('upgrade', (req, socket, head) => {
+      // A replacement cannot resume an old owner's session at its stale URL.
+      if (topology === 'replicated' && req.url?.split('?')[0] !== executorPath()) {
+        socket.end('HTTP/1.1 410 Gone\r\nConnection: close\r\n\r\n');
+        return;
+      }
       const upstream = http.request({
         hostname: '127.0.0.1',
         port: executorPort,
@@ -274,14 +267,36 @@ export async function startHostedSubgraphRuntime(topology: 'single-host' | 'repl
     });
     return {
       baseUrl,
-      executorWsUrl:
-        baseUrl.replace('http:', 'ws:') +
-        (topology === 'replicated' ? '/ws/executor/owner/subgraph-fixture' : '/ws/executor/internal'),
+      get executorWsUrl() {
+        return baseUrl.replace('http:', 'ws:') + executorPath();
+      },
       fixture,
       serviceHeaders,
       operatorHeaders,
       requests,
       cookie: { name: 'rivet_ui_token', value: token('ui-session'), domain: '127.0.0.1', path: '/' },
+      async restartBackend() {
+        const started = performance.now();
+        if (executor && executor.exitCode === null && executor.signalCode === null) {
+          const exited = once(executor, 'exit');
+          const timeout = setTimeout(() => executor!.kill('SIGKILL'), 15_000);
+          if (process.platform === 'win32') executor.send('rivet-test-sigterm');
+          else executor.kill('SIGTERM');
+          try {
+            const [code, signal] = await exited;
+            assert.equal(code, 0, `Executor failed to stop gracefully (${signal ?? code})`);
+          } finally {
+            clearTimeout(timeout);
+          }
+        }
+        for (const socket of sockets) socket.destroy();
+        api = await api!.restart();
+        await startExecutor();
+        const ready = await fetch(baseUrl + '/api/workflows/tree', { headers: operatorHeaders });
+        assert.equal(ready.status, 200);
+        await ready.body?.cancel();
+        return { milliseconds: Math.round(performance.now() - started) };
+      },
       moveOnNextAccess() {
         moveOnNextAccess = true;
       },
@@ -291,7 +306,11 @@ export async function startHostedSubgraphRuntime(topology: 'single-host' | 'repl
       close,
     };
   } catch (error) {
-    await close();
+    try {
+      await close();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Hosted Subgraph startup and cleanup failed', { cause: error });
+    }
     throw error;
   }
 }

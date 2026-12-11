@@ -55,7 +55,7 @@ optional pinned Cloud SQL Auth Proxy. Hosted setup can materialize its binary
 from a generation-pinned storage object and verifies its checksum. Local use can
 instead name an existing pinned executable. Private configuration stays outside
 deployment archives; non-secret binding evidence stays inside the attempt.
-See the [operating contract](deployment-operations.md#hosted-recording-storage-coordination).
+See the [operating contract](archive/deployment-operations.md#hosted-recording-storage-coordination).
 
 Native Windows testing established two necessary process details beyond the
 original small-helper extraction: strict CLI descendants need a creation-time

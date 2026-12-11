@@ -9,6 +9,23 @@ export const kubernetesApiTestFiles = [
   'src/tests/kubernetes-hosted-evaluation-gate.test.ts',
 ];
 
+export const deployApiTestFiles = [
+  'src/tests/docker-launcher-env.test.ts',
+  'src/tests/docker-launcher.test.ts',
+  'src/tests/proxy-image-contract.test.ts',
+];
+
+// Retain historical qualification probes and fixture-harness tests for manual
+// investigation. They do not exercise serving code on the native deploy path.
+export const manualApiTestFiles = [
+  'src/tests/ha-background-admission.test.ts',
+  'src/tests/managed-fixture-cleanup-failure.test.ts',
+  'src/tests/managed-fixture-lifecycle.test.ts',
+  'src/tests/managed-fixture-unsettled.test.ts',
+  'src/tests/managed-history-cleanup-native.test.ts',
+  'src/tests/recording-storage-transition.test.ts',
+];
+
 export const defaultApiTestFiles = [
   'src/tests/active-http-executions.test.ts',
   'src/tests/api-profile.test.ts',
@@ -18,8 +35,6 @@ export const defaultApiTestFiles = [
   'src/tests/bundle-merge-plan.test.ts',
   'src/tests/bundle-merge-suggestions.test.ts',
   'src/tests/catalog-worker.test.ts',
-  'src/tests/docker-launcher-env.test.ts',
-  'src/tests/docker-launcher.test.ts',
   'src/tests/duplicate-project-repair.test.ts',
   'src/tests/editor-bridge.test.ts',
   'src/tests/endpoint-release-graphs.test.ts',
@@ -34,7 +49,6 @@ export const defaultApiTestFiles = [
   'src/tests/filesystem-publication-transactions.test.ts',
   'src/tests/filesystem-recordings-root.test.ts',
   'src/tests/fixture-safety.test.ts',
-  'src/tests/ha-background-admission.test.ts',
   'src/tests/ha-bundle-archives.test.ts',
   'src/tests/ha-control-plane.test.ts',
   'src/tests/ha-latest-peer-replay.test.ts',
@@ -85,11 +99,7 @@ export const defaultApiTestFiles = [
   'src/tests/managed-execution-cache.test.ts',
   'src/tests/managed-execution-invalidation.test.ts',
   'src/tests/managed-execution-service.test.ts',
-  'src/tests/managed-fixture-cleanup-failure.test.ts',
-  'src/tests/managed-fixture-lifecycle.test.ts',
-  'src/tests/managed-fixture-unsettled.test.ts',
   'src/tests/managed-health.test.ts',
-  'src/tests/managed-history-cleanup-native.test.ts',
   'src/tests/managed-maintenance.test.ts',
   'src/tests/managed-mappers.test.ts',
   'src/tests/managed-operations.test.ts',
@@ -126,7 +136,6 @@ export const defaultApiTestFiles = [
   'src/tests/project-bundle.test.ts',
   'src/tests/project-reference-summary.test.ts',
   'src/tests/project-references.test.ts',
-  'src/tests/proxy-image-contract.test.ts',
   'src/tests/public-endpoint-lookups.test.ts',
   'src/tests/publication-inspector.test.ts',
   'src/tests/published-capacity-load.test.ts',
@@ -140,7 +149,6 @@ export const defaultApiTestFiles = [
   'src/tests/recording-recompression.test.ts',
   'src/tests/recording-statistics-sql.test.ts',
   'src/tests/recording-statistics.test.ts',
-  'src/tests/recording-storage-transition.test.ts',
   'src/tests/recording-workflow-scope.test.ts',
   'src/tests/recordings-store.test.ts',
   'src/tests/reference-inspection.test.ts',

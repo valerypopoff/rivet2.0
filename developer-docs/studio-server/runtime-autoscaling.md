@@ -1,8 +1,104 @@
-# Drain-aware runtime autoscaling
+# Runtime autoscaling
 
-## Scope and delivery status
+[Production](release.md) scales its execution StatefulSet between two and
+seven workers. Each requests two CPUs and 4 GiB and admits at most 32 published
+runs. The CPU target stays at 75%. Disposable staging uses one CPU and 4 GiB
+for a single fixed worker. Its timing cannot predict production capacity.
 
-The optional [300-second request-continuity profile](production-update-continuity.md)
+At deploy time the production job queries the Kubernetes custom metrics API
+for `rivet_published_execution_active_runs` on this release's execution pods.
+A readable per-pod sample, including zero, adds an HPA Pods metric with a target
+of 19 runs per worker (60% of the admission limit rounded down). The
+[HPA uses the larger replica recommendation](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/#scaling-on-multiple-metrics).
+An absent adapter, missing sample or unavailable read permission keeps CPU-only
+scaling and logs that choice. The next deployment checks again. A failed
+metric after activation can inhibit scale-down. Monitor adapter health and
+capacity rejections, especially while calls wait on external I/O.
+
+The chart defaults `autoscaling.execution.targetActiveRunsPerPod` to zero.
+The deployer can enable it when the adapter publishes a Pods metric through
+`custom.metrics.k8s.io/v1beta2` or `v1beta1`, the deployer can read the gauge
+in `rivet` and the HPA controller can consume it. The production discovery
+check on December 12 exposed only the resource metrics API. No adapter was
+installed as part of this change.
+
+An upgrade renders the live worker and proxy counts so Helm avoids resetting
+either workload to its minimum. The HPA can change those counts again during
+the migration hook. The execution HPA waits for five minutes of lower
+recommendations before removing capacity, then removes at most one worker per
+150 seconds. A rolling replacement can overlap that removal. At the two-worker
+floor, allow for a single serving worker during an upgrade.
+
+The preStop delay is 120 seconds for execution, five seconds for control and
+420 seconds for the proxy.
+Shutdown grace is a ceiling for the complete termination sequence. Kubernetes
+can finish earlier when the running work has settled.
+
+## Local rollout measurements
+
+A December 12 Node check held 64 loopback HTTP requests open behind two
+instances of the compiled admission controller. Both reached 32 active runs.
+The 65th request received `capacity-exceeded`. Both accepted new requests once
+the waits finished and all permits were released. A target of 19 gives a raw
+recommendation of four workers for 64 runs. This calculation excludes HPA
+sampling, scheduling delay and cold starts. The live custom metric remains
+unmeasured.
+
+The December 12, 2026 check used a disposable single-node Kind cluster,
+Kubernetes 1.36.4, Helm 3.22.1, Metrics Server, PostgreSQL and MinIO. It
+exercised the chart, real API images, migration hook, proxy, published smoke
+project and recording readback. The single-node fixture omitted cloud routing,
+zone spread and required pod anti-affinity. This is a local functional check.
+Production traffic capacity and GKE scheduling time remain unmeasured.
+
+The first load ramp used a deliberately small 250m CPU request. Published
+traffic drove the HPA from two to four to seven ready workers. Helm retained
+all seven at the start of the upgrade. Raising the request to two CPUs and
+4 GiB per worker on this node left replacements waiting for memory until the
+HPA scaled in. That upgrade took 11m22s including smoke. Reserve enough
+capacity for the migration Job alongside the running workers.
+
+The final upgrade changed pod annotations to force replacements on the
+same locally built image. Both old and new workers had the full 120-second
+drain. Helm took 402.2s including the wait for the migration Job to fit.
+Authenticated smoke and recording readback brought the total to 403.3s.
+Pods were sampled about every 2.6s. The HPA reduced the desired count from
+three to two during replacement, leaving one worker serving for part of
+the rollout. Kubernetes could still count terminating pods as ready.
+
+The client targeted 12 published echo requests per second and verified the
+unique input in each response. All 4,280 requests from complete five-second
+sampling intervals inside that upgrade returned the expected output.
+Across the whole exercise, 17,136 of 17,137 echo requests succeeded. One
+client fetch failed between the second and third upgrades while the pods
+were stable. Its cause is unresolved. No execution was retried. Long
+requests and the former 300-second continuity guarantee remain unverified.
+
+For a separate scale-out check, both workers started ready with the managed
+two-CPU and 4 GiB requests. The client continued the echo traffic and added
+a published workflow with a 175ms CPU-bound Code node for 75 seconds. The
+target was 24 additional requests per second with at most 14 in flight.
+All 1,621 CPU-bound runs returned the expected result. Median latency was
+185ms and p95 was 197ms. The HPA reached 117% of requested CPU against its
+75% target, requested four workers after 41s and had four ready after 46s.
+This measures a short CPU burst. The earlier seven-worker maximum was
+observed with the smaller CPU request.
+
+Across three replacements of the singleton, the interval between successful
+authenticated `/api/config` responses spanning each restart was 12.7–13.7s.
+Probes ran about every 900ms with a 10s timeout. These are observed response
+gaps, including a timed-out probe per restart. The first live cutover still
+inherits the old pod's longer lifecycle hook.
+
+## Legacy OnDelete controller
+
+The earlier journal-based controller and paired pools remain application
+runtime for legacy installations. Preserve the image's embedded import closure
+when deleting release tooling after the observation period.
+
+### Scope and delivery status
+
+The optional [300-second request-continuity profile](archive/production-update-continuity.md)
 also qualifies long requests admitted during real proxy HPA removal. On first
 adoption the deployment journal pauses proxy scale-down before creating its
 ingress bridge, retains scale-up, and lets the owning Helm rollout restore the
@@ -11,7 +107,7 @@ accepted-work guards are unchanged.
 
 Opt-in implementation, not a general GKE capacity certificate. One installation
 was enabled through the explicitly approved operation-scoped maintenance waiver
-recorded in [runtime qualification](runtime-ha-qualification.md); that exception
+recorded in [runtime qualification](archive/runtime-ha-qualification.md); that exception
 does not manufacture provider qualification for this policy or other installs.
 Existing/local/non-HA installations keep their behavior. Ordinary HA execution
 HPA still adds capacity only. The new controller replaces that HPA when enabled;
@@ -72,7 +168,7 @@ as `HA_AUTOSCALING_CHECKS`; do not fabricate receipts from unit tests or reuse
 another image's results. Publication, provider tests and rollout need separate
 approval. None are performed by local verification.
 
-Use the separate [qualification publication workflow](runtime-ha-qualification.md)
+Use the separate [qualification publication workflow](archive/runtime-ha-qualification.md)
 after the exact isolated experiment and cleanup. It attaches evidence to the
 original successful main candidate without rebuilding its tested images. It does
 not run GCP tests or deploy workloads; install the qualified replicated bridge
@@ -310,7 +406,7 @@ fence-patch response with an unavailable cleanup read and checks lease expiry
 before replacement-controller recovery, without replaying the successful patch.
 
 Legacy unfinished `fencing` records without step provenance remain observation-only.
-They require the explicit [fence recovery procedure](deployment-operations.md#recovering-an-inherited-execution-startup-fence).
+They require the explicit [fence recovery procedure](archive/deployment-operations.md#recovering-an-inherited-execution-startup-fence).
 An old image/policy cannot be replaced to bypass an unfinished journal. Confirmed
 repair evidence retained by an older controller is scoped to its exact retirement
 target, not authority for a later ordinal's retirement.
@@ -480,7 +576,7 @@ retirement. Preserve the journal and live work and resume the exact operation
 after capacity is healthy; never scale ordinals manually or delete the journal.
 Sampling cannot guarantee zero errors for arbitrary spikes after the last sample.
 Outside an owned deployment, normal automatic scale-up and safe retirement remain
-enabled. See [deployment operations](deployment-operations.md).
+enabled. See [deployment operations](archive/deployment-operations.md).
 Local rehearsal identity uses the API image reference, not only chart version;
 production continues to use the exact promoted manifest digest. V2 provider
 evidence additionally requires live and paused upgrade scale-up checks; v1

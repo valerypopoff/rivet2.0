@@ -1,0 +1,66 @@
+# One-time administrator setup in rivet-staging. Deploy never applies this file.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rivet-staging-app
+  labels:
+    rivet.dev/qualification-route: 'true'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rivet-release-ci
+  namespace: rivet-staging-app
+rules:
+  - apiGroups: ['']
+    resources: [configmaps, secrets, pods, persistentvolumeclaims, services, serviceaccounts]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, statefulsets/scale]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.gke.io]
+    resources: [healthcheckpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Helm hooks install the schema guard and the legacy chart has a suspended autoscaler.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list]
+  - apiGroups: ['']
+    resources: [pods/exec]
+    resourceNames: [rivet-rivet-ha-execution-0, rivet-rivet-ha-execution-1]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rivet-release-ci
+  namespace: rivet-staging-app
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rivet-release-ci
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: rivet-staging-coordinator@unstructured-448515.iam.gserviceaccount.com

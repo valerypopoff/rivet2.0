@@ -14,11 +14,10 @@ metadata:
 spec:
   serviceName: {{ ternary (printf "%s-maintenance" (include "rivet.fullname" .)) (include "rivet.backendHeadlessServiceName" .) (default false .haMaintenance) }}
   replicas: {{ .Values.replicaCount.backend }}
-  # HA peers bootstrap together. Only the release owner may replace OnDelete pods
-  # after incarnation-bound retirement; ordinary Helm updates cannot kill work.
+  # The simple release path delegates replacement to the StatefulSet controller.
   podManagementPolicy: {{ ternary "Parallel" "OrderedReady" .Values.ha.enabled }}
   updateStrategy:
-    type: {{ ternary "OnDelete" "RollingUpdate" .Values.ha.enabled }}
+    type: {{ ternary .Values.ha.rolloutStrategy "RollingUpdate" .Values.ha.enabled }}
   selector:
     matchLabels:
       {{- include "rivet.componentLabels" (dict "root" . "component" "backend") | nindent 6 }}
@@ -34,7 +33,7 @@ spec:
         {{- include "rivet.vaultAnnotations" . | nindent 8 }}
     spec:
       {{- include "rivet.pod.imagePullSecrets" . | nindent 6 }}
-      terminationGracePeriodSeconds: {{ .Values.lifecycle.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ (include "rivet.backendLifecycle" . | fromJson).terminationGracePeriodSeconds }}
       {{- include "rivet.pod.placement" (dict "root" . "component" "backend") | nindent 6 }}
       {{- include "rivet.pod.workloadSecurityContext" . | nindent 6 }}
       {{- if .Values.compatibility.legacyStartupSettingsFiles }}

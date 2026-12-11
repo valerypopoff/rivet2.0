@@ -13,12 +13,21 @@ spec:
     name: {{ include "rivet.executionName" . }}
   minReplicas: {{ .Values.autoscaling.execution.minReplicas }}
   maxReplicas: {{ .Values.autoscaling.execution.maxReplicas }}
-  {{- if .Values.ha.enabled }}
+  {{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "OnDelete") }}
   # Automatic scale-down would terminate an accepted owner without its handshake.
   # Add capacity automatically; remove capacity only through owned retirement.
   behavior:
     scaleDown:
       selectPolicy: Disabled
+  {{- else if .Values.ha.enabled }}
+  # Parallel pod management can otherwise retire several workers at once.
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 150
   {{- end }}
   metrics:
     - type: Resource
@@ -27,4 +36,13 @@ spec:
         target:
           type: Utilization
           averageUtilization: {{ .Values.autoscaling.execution.targetCPUUtilizationPercentage }}
+    {{- if gt (int .Values.autoscaling.execution.targetActiveRunsPerPod) 0 }}
+    - type: Pods
+      pods:
+        metric:
+          name: rivet_published_execution_active_runs
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.autoscaling.execution.targetActiveRunsPerPod | quote }}
+    {{- end }}
 {{- end }}

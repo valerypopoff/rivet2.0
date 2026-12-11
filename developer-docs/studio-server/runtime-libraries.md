@@ -52,7 +52,7 @@ preparation retain the existing managed owner. The API shutdown path now include
 this drain in its existing grace period before disposal; an ordinary SIGTERM still
 has a finite deadline and is **not** a no-loss rolling-upgrade guarantee. A planned
 retirement must await the acknowledgement before terminating the pod. See the
-[HA implementation status](./ha-rolling-upgrades.md).
+[HA implementation status](archive/ha-rolling-upgrades.md).
 
 Planned worker retirement also rejects unresolved claim, activation or failure-
 handling evidence after its process promise settles. An empty active-work count

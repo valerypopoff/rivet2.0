@@ -8,10 +8,13 @@ on:
   pull_request:
     branches:
       - develop
+      - staging
       - main
+  workflow_dispatch: null
 
 concurrency:
-  group: build-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: build-${{ github.event_name }}-${{ github.event.pull_request.number ||
+    github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -19,16 +22,41 @@ permissions:
   contents: read
 
 jobs:
-  source-contracts:
-    uses: ./.github/workflows/studio-server-source-contracts.yml
+  changes:
+    name: Classify changes
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      product: ${{ steps.classify.outputs.product }}
+      workspace: ${{ steps.classify.outputs.workspace }}
+      studio: ${{ steps.classify.outputs.studio }}
+      deploy_tooling: ${{ steps.classify.outputs.deploy_tooling }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.1
+      - id: classify
+        run: node scripts/ci/ci-change-policy.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Check documentation links for docs-only changes
+        if: steps.classify.outputs.product == 'false' && steps.classify.outputs.covered_by_pr != 'true'
+        run: node scripts/checks/check-doc-links.mjs
 
   compiled-artifacts:
-    needs: source-contracts
+    needs: changes
+    if: needs.changes.outputs.workspace == 'true'
     name: Compile workspace
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
+        with:
+          node-version: 24.22.1
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Compile workspace"
       - name: Install dependencies
@@ -42,7 +70,7 @@ jobs:
       - name: Verify compiled workspace exports
         run: yarn check:compiled-workspace-exports
       - name: Upload compiled dependencies
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
           name: build-dependencies-${{ github.sha }}
           path: |
@@ -59,6 +87,7 @@ jobs:
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Compile workspace"
+    timeout-minutes: 20
 
   package-tests:
     name: Test ${{ matrix.label }}
@@ -84,14 +113,14 @@ jobs:
           - label: App 4/4
             command: test:app --shard-index 3 --shard-count 4
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Test ${{ matrix.label }}"
       - name: Install dependencies
         run: node scripts/ci/install-dependencies.mjs
       - name: Download compiled dependencies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: build-dependencies-${{ github.sha }}
           # upload-artifact stores these paths relative to their common
@@ -110,6 +139,7 @@ jobs:
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Test ${{ matrix.label }}"
+    timeout-minutes: 20
 
   supporting-tests:
     name: Test ${{ matrix.label }}
@@ -125,14 +155,14 @@ jobs:
           - label: App Executor and CLI
             command: test:app-executor && yarn test:cli
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Test ${{ matrix.label }}"
       - name: Install dependencies
         run: node scripts/ci/install-dependencies.mjs
       - name: Download compiled dependencies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: build-dependencies-${{ github.sha }}
           path: packages
@@ -145,27 +175,29 @@ jobs:
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Test ${{ matrix.label }}"
+    timeout-minutes: 20
 
   frontend-build:
     name: Compile desktop frontend and CLI
     needs: compiled-artifacts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Compile desktop frontend and CLI"
       - name: Install dependencies
         run: node scripts/ci/install-dependencies.mjs
       - name: Download compiled dependencies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: build-dependencies-${{ github.sha }}
           path: packages
       - name: Verify restored compiled dependencies
         run: yarn check:compiled-workspace-exports
       - name: Build desktop frontend and CLI
-        run: yarn workspace @valerypopoff/rivet-app run build && yarn workspace @valerypopoff/rivet2-cli run build
+        run: yarn workspace @valerypopoff/rivet-app run build && yarn workspace
+          @valerypopoff/rivet2-cli run build
         env:
           NODE_OPTIONS: --max_old_space_size=6000
       - name: Seal desktop frontend artifact
@@ -173,7 +205,7 @@ jobs:
         run: node scripts/ci/desktop-web-artifact.mjs create
       - name: Upload desktop frontend
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
           name: rivet-desktop-web-${{ github.sha }}
           path: |
@@ -185,8 +217,11 @@ jobs:
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Compile desktop frontend and CLI"
+    timeout-minutes: 20
 
   package-lint:
+    needs: changes
+    if: needs.changes.outputs.workspace == 'true'
     name: Lint ${{ matrix.label }}
     runs-on: ubuntu-latest
     strategy:
@@ -196,16 +231,16 @@ jobs:
         include:
           - label: Runtime packages
             command: >-
-              yarn workspace @valerypopoff/rivet2-core run lint &&
-              yarn workspace @valerypopoff/rivet2-node run lint &&
-              yarn workspace @valerypopoff/rivet2-evaluations run lint
+              yarn workspace @valerypopoff/rivet2-core run lint && yarn
+              workspace @valerypopoff/rivet2-node run lint && yarn workspace
+              @valerypopoff/rivet2-evaluations run lint
           - label: Editor and tooling
             command: >-
-              yarn workspace @valerypopoff/rivet-app run lint &&
-              yarn workspace @valerypopoff/rivet-app-executor run lint &&
-              yarn workspace @valerypopoff/rivet2-cli run lint
+              yarn workspace @valerypopoff/rivet-app run lint && yarn workspace
+              @valerypopoff/rivet-app-executor run lint && yarn workspace
+              @valerypopoff/rivet2-cli run lint
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Lint ${{ matrix.label }}"
@@ -217,12 +252,15 @@ jobs:
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Lint ${{ matrix.label }}"
+    timeout-minutes: 20
 
   static-validation:
+    needs: changes
+    if: needs.changes.outputs.product == 'true'
     name: Static repository validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Static repository validation"
@@ -230,24 +268,25 @@ jobs:
         run: node scripts/ci/install-dependencies.mjs
       - name: Verify fresh Yarn PnP dependency map
         run: yarn check:pnp:fresh
-      - name: Verify image and launcher contracts
-        # These source-only checks need no compiled workspace exports. Catch
-        # Dockerfile contract drift on the PR, before the main image build.
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/proxy-image-contract.test.ts
       - name: Docs typecheck
         run: yarn test:docs
+      - name: Install actionlint
+        run: bash scripts/ci/install-actionlint.sh
       - name: Test style
         run: yarn test:style
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Static repository validation"
+    timeout-minutes: 20
 
   javascript-audit:
+    needs: changes
+    if: needs.changes.outputs.product == 'true'
     name: Audit JavaScript dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Audit JavaScript dependencies"
@@ -260,20 +299,22 @@ jobs:
         run: node scripts/ci/job-timing.mjs finish "Audit JavaScript dependencies"
 
   rust-audit:
+    needs: changes
+    if: needs.changes.outputs.product == 'true'
     name: Audit Rust dependencies
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.21.1
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Audit Rust dependencies"
       - name: Restore cargo-audit binary
         id: cargo-audit-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.cargo/bin/cargo-audit
           key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.22.2
@@ -296,6 +337,7 @@ jobs:
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Audit Rust dependencies"
+    timeout-minutes: 20
 
   build:
     if: always()
@@ -308,33 +350,37 @@ jobs:
       - static-validation
       - javascript-audit
       - rust-audit
+      - changes
+      - studio-server
     runs-on: ubuntu-latest
     steps:
       - name: Require every Build gate
+        shell: node {0}
         env:
-          COMPILE_RESULT: ${{ needs.compiled-artifacts.result }}
-          TEST_RESULT: ${{ needs.package-tests.result }}
-          SUPPORTING_TEST_RESULT: ${{ needs.supporting-tests.result }}
-          FRONTEND_RESULT: ${{ needs.frontend-build.result }}
-          LINT_RESULT: ${{ needs.package-lint.result }}
-          STATIC_RESULT: ${{ needs.static-validation.result }}
-          JAVASCRIPT_AUDIT_RESULT: ${{ needs.javascript-audit.result }}
-          RUST_RESULT: ${{ needs.rust-audit.result }}
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          for result in "$COMPILE_RESULT" "$TEST_RESULT" "$SUPPORTING_TEST_RESULT" "$FRONTEND_RESULT" "$LINT_RESULT" "$STATIC_RESULT" "$JAVASCRIPT_AUDIT_RESULT" "$RUST_RESULT"; do
-            test "$result" = success
-          done
-      - uses: actions/checkout@v6
-        if: always()
-        with:
-          sparse-checkout: scripts/ci/job-timing.mjs
-          sparse-checkout-cone-mode: false
-      - name: Report Build critical path
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          started_at="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)"
-          node scripts/ci/job-timing.mjs finish-at "$started_at" "Build critical path"
+          const results = JSON.parse(process.env.RESULTS);
+          const { product, workspace, studio, deploy_tooling } = results.changes.outputs;
+          if (results.changes.result !== 'success' ||
+              ![product,workspace,studio,deploy_tooling].every(flag => ['true','false'].includes(flag))) {
+            throw Error('Incomplete change classification');
+          }
+          for (const [name, job] of Object.entries(results)) {
+            if (name === 'changes') continue;
+            const selected = name === 'studio-server' ? studio :
+              ['static-validation','javascript-audit','rust-audit'].includes(name) ? product : workspace;
+            if (job.result !== (selected === 'true' ? 'success' : 'skipped')) {
+              throw Error(name + ': ' + job.result);
+            }
+          }
+    timeout-minutes: 5
+
+  studio-server:
+    needs: [changes, compiled-artifacts]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.studio == 'true' &&
+      (needs.compiled-artifacts.result == 'success' || needs.changes.outputs.workspace == 'false')
+    uses: ./.github/workflows/studio-server-verification-jobs.yml
+    with:
+      compiled_dependencies: ${{ needs.compiled-artifacts.result == 'success' }}
+      deploy_tooling: ${{ needs.changes.outputs.deploy_tooling == 'true' }}

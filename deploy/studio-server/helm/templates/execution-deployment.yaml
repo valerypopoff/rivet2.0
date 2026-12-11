@@ -20,12 +20,19 @@ metadata:
     rivet.dev/execution-pool: {{ $pool | quote }}
     {{- end }}
 spec:
+  {{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "RollingUpdate") .Release.IsUpgrade }}
+  {{- /* Preserve HPA capacity during upgrade, including the first OnDelete
+         transition. Dropping an existing replicas field resets it to one. */}}
+  {{- $live := lookup "apps/v1" "StatefulSet" .Release.Namespace $name | default dict }}
+  replicas: {{ max .Values.autoscaling.execution.minReplicas (dig "spec" "replicas" .Values.replicaCount.execution $live) }}
+  {{- else }}
   replicas: {{ ternary .Values.replicaCount.execution .Values.ha.executionPools.retiringReplicas (or (not $pool) (eq $pool .Values.ha.executionPools.active)) }}
+  {{- end }}
   {{- if .Values.ha.enabled }}
   serviceName: {{ include "rivet.executionName" . }}-headless
   podManagementPolicy: Parallel
   updateStrategy:
-    type: OnDelete
+    type: {{ .Values.ha.rolloutStrategy }}
   {{- else }}
   strategy:
     type: RollingUpdate

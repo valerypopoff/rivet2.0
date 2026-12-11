@@ -351,7 +351,7 @@ This version preparation does not publish packages, enable optional rollout
 features, change Helm/schema metadata or deploy to GCP. New rollout timings and
 provider qualification remain separate from local validation. See the
 [prepared release summary](BUILD-AND-CI.md#prepared-release-versions-2026-11-04)
-and [rollout implementation status](studio-server/rolling-update-performance-plan.md).
+and [rollout implementation status](studio-server/archive/rolling-update-performance-plan.md).
 
 ## Version update: 2026-10-29 — isolated debugging and scoped cost inspection
 
@@ -398,7 +398,7 @@ the public family. Existing `workspace:` ranges and Yarn resolutions remain
 unchanged. This version-only preparation does not change Helm metadata or add
 another schema migration. The already implemented managed migrations 17/18,
 rollback floor 17 and their deployment/adoption safeguards still apply; see
-[deployment operation contracts](studio-server/deployment-operations.md).
+[deployment operation contracts](studio-server/archive/deployment-operations.md).
 No packages are published and no production changes are authorized by a version
 bump. See the [prepared release matrix](BUILD-AND-CI.md#prepared-release-versions-2026-10-27).
 

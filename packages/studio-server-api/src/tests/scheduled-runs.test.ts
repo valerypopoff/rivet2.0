@@ -830,6 +830,25 @@ test('busy workers still reconcile due work without claiming beyond their local 
   while (service.activeCount) await new Promise((resolve) => setImmediate(resolve));
 });
 
+test('a due scheduled run survives a persisted control restart and runs late exactly once', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedule-restart-'));
+  let now = initial;
+  const file = path.join(root, 's.sqlite');
+  let store = createLegacyScheduleFixture(file, () => now);
+  t.after(async () => {
+    await store.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const schedule = await store.save(draft({ schedule: { kind: 'once', localTime: '2026-01-01T00:01' } }));
+  await store.close();
+  now = initial + 60_000 + 150_000;
+  store = createLegacyScheduleFixture(file, () => now);
+  const due = await store.tick('replacement');
+  assert.equal(due?.occurrence.scheduleId, schedule.id);
+  assert.equal(due?.occurrence.scheduledAt, initial + 60_000);
+  assert.equal(await store.tick('other-worker'), undefined);
+});
+
 test('downtime skips or catches up only latest; restoration pauses copied schedules', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-schedules-'));
   let now = initial;

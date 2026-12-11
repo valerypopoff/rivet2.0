@@ -826,68 +826,19 @@ void test('images and local launchers build directly from the monorepo workspace
 
 void test('CI and production launchers publish and run the Studio Server image set from one commit', () => {
   const imageBuildWorkflow = readRepoFile('.github/workflows/studio-server-images.yml').replace(/\r\n/g, '\n');
-  const haScenarioWorkflow = readRepoFile('.github/workflows/studio-server-ha-scenario.yml').replace(/\r\n/g, '\n');
-  const verificationWorkflow = readRepoFile('.github/workflows/studio-server-verify.yml').replace(/\r\n/g, '\n');
-  const verificationJobs = readRepoFile('.github/workflows/studio-server-verification-jobs.yml').replace(/\r\n/g, '\n');
   const prodCompose = readRepoFile('deploy/studio-server/compose/docker-compose.yml');
   const prodDockerLauncher = readRepoFile('deploy/studio-server/scripts/prod-docker.mjs');
   const packageJson = readRepoJson<{
     packageManager: string;
     scripts: Record<string, string>;
   }>('package.json');
-  const promotionIndex = /\r?\n  promote-images:\r?\n/.exec(imageBuildWorkflow)?.index ?? -1;
-
-  assert.ok(promotionIndex > 0, 'expected a final image promotion job');
-  assert.match(imageBuildWorkflow, /permissions:\s*\n\s+actions: read\s*\n\s+contents: read\s*\n\s+packages: write/);
-  assert.doesNotMatch(imageBuildWorkflow, /cloud-hosted-rivet2-wrapper/);
-  assert.match(verificationWorkflow, /push:\r?\n\s+branches:\r?\n\s+- develop/);
-  assert.match(verificationWorkflow, /pull_request:\r?\n\s+branches:\r?\n\s+- develop/);
-  assert.doesNotMatch(verificationWorkflow, /codex\/import-studio-server/);
-  assert.match(verificationJobs, /node \.yarn\/releases\/yarn-4\.17\.1\.cjs install --immutable --immutable-cache/);
-  // check-ci-workflows.mjs owns checkout depth and ordered migration-evidence
-  // preparation; this image contract must not prescribe a second history policy.
-  assert.match(verificationJobs, /api-tests:[\s\S]*--shard-index \$\{\{ matrix\.shard \}\} --shard-count 4/);
-  assert.match(verificationJobs, /host-compatibility:[\s\S]*studio-server:verify:host-compatibility/);
-  assert.match(verificationJobs, /repository-contracts:[\s\S]*studio-server:verify:production-cutover/);
-  assert.match(verificationJobs, /deployment-contracts:[\s\S]*studio-server:verify:kubernetes/);
-  assert.match(verificationJobs, /\n  verify:\n[\s\S]*Require every applicable Studio Server gate/);
-  assert.match(packageJson.scripts['studio-server:test'], /studio-server:verify:migration-ledger/);
+  assert.match(imageBuildWorkflow, /scan-container-images\.mjs/);
+  assert.match(imageBuildWorkflow, /sha-\$\{\{ github\.sha \}\}/);
+  assert.match(imageBuildWorkflow, /studio-server-images-\$\{\{ github\.sha \}\}/);
+  assert.doesNotMatch(imageBuildWorkflow, /promote-images:|qualification-validation:/);
   assert.equal(packageJson.packageManager, 'yarn@4.17.1');
-  assert.equal(packageJson.scripts.preinstall, 'node scripts/checks/check-package-manager.mjs');
-  assert.equal(packageJson.scripts['build:all'], 'yarn build');
-  assert.equal(packageJson.scripts.prod, undefined);
-  assert.match(
-    imageBuildWorkflow,
-    /SOURCE_TAG: candidate-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/,
-  );
-  assert.match(imageBuildWorkflow, /type=raw,value=\$\{\{ env\.SOURCE_TAG \}\}/);
-  assert.match(imageBuildWorkflow, /continue-on-error: true/);
-  assert.match(imageBuildWorkflow, /steps\.build\.outcome == 'failure'/);
-  assert.match(imageBuildWorkflow, /docker buildx imagetools create/);
-  // check-ci-workflows owns orchestration admission; this contract owns image identity.
-  assert.match(haScenarioWorkflow, /gate_script=studio-server:verify:kubernetes:managed-live/);
-  assert.match(haScenarioWorkflow, /gate_script=studio-server:verify:kubernetes:managed-disruption/);
-  assert.ok(imageBuildWorkflow.includes("type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}"));
-  assert.doesNotMatch(
-    `${imageBuildWorkflow}\n${haScenarioWorkflow}\n${verificationWorkflow}\n${verificationJobs}`,
-    /resolve-rivet|RIVET_REPO_|build-contexts|rivet_source|rivet_dependency_metadata|(?:^|\s)wrapper\//m,
-  );
-
-  for (const [service, platforms] of [
-    ['proxy', 'linux/amd64,linux/arm64'],
-    ['web', 'linux/amd64,linux/arm64'],
-    ['api', 'linux/amd64'],
-    ['executor', 'linux/amd64'],
-  ] as const) {
-    assert.match(
-      imageBuildWorkflow,
-      new RegExp(
-        `- service: ${service}\\s+dockerfile: deploy/studio-server/images/${service}/Dockerfile\\s+image: ghcr\\.io/valerypopoff/rivet2\\.0-studio-server/${service}\\s+platforms: ${platforms.replace(/\//g, '\\/')}`,
-      ),
-    );
-    if (service !== 'executor')
-      assert.ok(prodCompose.includes(`ghcr.io/valerypopoff/rivet2.0-studio-server/${service}`));
-  }
+  for (const service of ['proxy', 'web', 'api', 'executor'])
+    assert.match(imageBuildWorkflow, new RegExp('service: ' + service));
 
   assert.equal(packageJson.scripts['studio-server:prod'], 'node deploy/studio-server/scripts/start-server.mjs prod');
   for (const command of ['prebuilt', 'config', 'services', 'restart', 'custom']) {
@@ -983,12 +934,11 @@ void test('Compose explicitly initializes every writable storage mount before ru
   }
 });
 
-void test('Compose and candidate smoke keep metrics enabled only on the direct API path', () => {
+void test('Compose keeps metrics enabled only on the direct API path', () => {
   const composeTopologies = [
     ['production', readRepoFile('deploy/studio-server/compose/docker-compose.yml')],
     ['development', readRepoFile('deploy/studio-server/compose/docker-compose.dev.yml')],
   ] as const;
-  const candidateSmoke = readRepoFile('deploy/studio-server/scripts/candidate-image-smoke.mjs');
 
   for (const [topology, compose] of composeTopologies) {
     assert.match(
@@ -998,11 +948,4 @@ void test('Compose and candidate smoke keep metrics enabled only on the direct A
     );
     assert.doesNotMatch(composeServiceBlock(compose, 'proxy'), /RIVET_METRICS_ENABLED/);
   }
-
-  assert.match(candidateSmoke, /RIVET_METRICS_ENABLED: 'true'/);
-  assert.match(
-    candidateSmoke,
-    /async function assertDirectApiMetrics\([\s\S]*?http:\/\/127\.0\.0\.1:8080\/metrics[\s\S]*?\[\.\.\.composeArgs, 'exec', '-T', 'backend', 'node', '-e', probeScript\]/,
-  );
-  assert.match(candidateSmoke, /await assertDirectApiMetrics\(composeArgs, env\);/);
 });

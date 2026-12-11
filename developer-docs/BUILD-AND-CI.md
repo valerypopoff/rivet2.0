@@ -19,16 +19,13 @@ runtime. Node `22.22.3` currently regresses synchronous CommonJS loading under
 Yarn Plug'n'Play's ESM loader on Linux, which breaks both `tsx` tests and the
 Docusaurus build; do not advance this pin without rerunning those CI gates.
 
-Studio Server verification and managed release jobs explicitly override the
-shared setup to Node `24`. Validate server changes on that runtime as well;
-the default workspace pin is not the server CI runtime.
+The shared compiler, Studio Server verification and managed release jobs use
+Node `24.22.1`. Validate server changes on that runtime as well.
 
-Release Rivet selects the repository's checksum-verified Helm pin with
-`yarn studio-server:setup:k8s-tools --github-env` in both provider jobs, before
-Google authentication. This writes the absolute `RIVET_K8S_HELM_BIN` override
-after checking the installed version, so an Ubuntu runner's preinstalled Helm
-cannot change deployment command semantics. Keep the staging-host and production
-steps together; the ordinary local setup command retains its existing PATH/override behavior.
+**Deploy Studio Server** and the selected deployment tests use
+`scripts/ci/install-native-provider-tools.sh` to install matching pinned Helm
+and kubectl binaries. The deploy job authenticates to Google after setup and
+uses a private, per-run kubeconfig.
 
 ### Rust
 
@@ -116,8 +113,9 @@ instead of knowing Rivet's internal workspace order:
 These scripts intentionally do not build docs, tests, the desktop app, or the
 CLI unless that package is part of the named target.
 
-The source-only production-cutover verification lane runs the pod-local backend
-retirement coordinator and supervisor subprocess regressions. The build-backed
+The repository-contract job uses `yarn node --test` for the storage restore
+participant, backend retirement coordinator and supervisor. The restore test
+requires Yarn's Plug'n'Play loader to resolve PostgreSQL. The build-backed
 Studio Server editor lane runs `studio-server:verify:executor-retirement` only
 after restoring and verifying same-commit Core/Node exports. The root server test
 command also runs it after the build. This real subprocess test must not run in
@@ -126,19 +124,11 @@ The Node debugger lane tests admission racing async
 authorization and preserves authorization on accepted sockets while retiring.
 These tests do not deploy or restart a Kubernetes installation; a passing local
 retirement test is not a mixed-version zero-downtime upgrade certificate. See
-[HA acceptance gates](./studio-server/ha-rolling-upgrades.md).
+[HA acceptance gates](studio-server/archive/ha-rolling-upgrades.md).
 
-The image release's disposable Kind job also runs the integrated HA workload
-certificate. It fetches the candidate's exact immutable predecessor manifest,
-uses mixed-version qualification only when that predecessor has HA evidence,
-and otherwise records bootstrap-only qualification. Sustained traffic,
-two-ready-backend observations, editor resumption, debugger mesh controls,
-accepted hosted Evaluations, early-output recording completion, shared export
-downloads and exact UID-fenced replacements must all pass. The resulting
-`ha-evidence.json` is required by that job and consumed during manifest promotion;
-missing/partial evidence cannot silently enable rolling production upgrades.
-An uncommitted local image rehearsal is runtime evidence, not a source-bound
-production certificate. It never authorizes changing GCP by itself.
+The release workflow verifies a staging upgrade from the installed production
+version. See [Studio Server releases](studio-server/release.md) and the
+[local rollout measurements](studio-server/runtime-autoscaling.md#local-rollout-measurements).
 
 ### `yarn bench:build-timing`
 
@@ -354,12 +344,11 @@ type-check them; `.mjs` helpers statically imported by these tests need a
 colocated `.d.mts` declaration. Keep the declaration with the helper in the
 same commit. Wait for every command's final exit code before reporting success.
 
-Standalone Studio Server verification considers deletions, both paths of a
-rename and changes to the checked-in Yarn runtime. Moving a deployment file
-out of the deployment tree still requires verification. The public `verify`
-check accepts skipped work only when classification succeeds and explicitly
-marks the change irrelevant. Build Images uses its own push path filters.
-Every image build requires full verification and Kind evidence.
+Build considers deletions and both paths of a rename when selecting deployment
+tests. Moving a deployment file out of the deployment tree still selects them.
+The required `build` summary checks successful classification and every selected
+suite. It rejects unexpected skips or a missing decision. Build Images runs
+separately on relevant main changes and publishes the scanned image digests.
 
 The root App runner builds Core's ESM prerequisite locally (or validates the
 same-commit artifact in CI), then explicitly executes every discovered TS/TSX
@@ -1007,12 +996,8 @@ its fixture verifies that normal runtime maintenance remains included.
 The ordinary API build still type-checks tests and operator tools. API and
 executor Dockerfiles copy deployment tooling after application compilation,
 preserving that cache across rollout-only repairs.
-The API then bundles the autoscaler runtime closure and the fast candidate smoke
-boots its actual packaged command as non-root/read-only without cloud access.
-The separate minimal cleanup-worker image is scanned and published alongside the
-qualification actor; changing its mounted driver bundle does not add application
-or browser layers to the cleanup worker. See
-[fast staging failure](studio-server/automated-runtime-qualification.md#fast-failure-before-and-during-staging).
+The API still bundles the autoscaler runtime for older installations. The
+qualification actor, cleanup worker and their packaging checks are frozen.
 The shared image-layout guard checks actual instruction order, not just the
 presence of a manifest string: root inputs, Yarn cache, package-manager check
 and every workspace manifest must precede installation; packages, scripts and
@@ -1107,65 +1092,53 @@ Workflows live under [`.github/workflows/`](../.github/workflows/).
 
 ### Develop, staging and main
 
-| Event                      | Workflows and scope                                                                                                                                 |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Push to `develop`          | Repository-wide **Build** plus changed-path **Verify Studio Server**                                                                                |
-| PR into `staging`          | **Verify Studio Server** against the proposed merge; no general Build/desktop/Rust matrix                                                           |
-| Relevant push to `staging` | **Build Images**, including full Studio Server verification, four candidate images, container smoke and the Kind upgrade and recovery gates |
-| Push to `main`             | Repository-wide **Build**; relevant image changes also run **Build Images** and its applicable release gates                                        |
+| Event | Studio Server checks |
+| --- | --- |
+| Pull request into `develop`, `staging` or `main` | **Build** classifies the tested merge tree and reports the required `build` summary |
+| Push to `develop` | **Build** can defer Studio-only work to an open develop-to-main PR testing the identical tree |
+| Push to `main` | **Build** and a separate **Build Images** classifier for the four scanned services |
+| Manual release | **Deploy Studio Server** takes one main SHA, stages it and waits for production approval |
 
-Build Images runs the source checks once. After they succeed, the four candidate
-images, full Studio Server verification and the main-only qualification-image
-publisher can run in parallel. Standalone verification and standalone tooling
-publication each retain their own source checks. A failed, skipped or cancelled
-source job blocks candidate builds. A failed candidate build blocks promotion.
-All image builds, including
-staging, tags, schedules and manual runs, require a proven Kind upgrade and both
-recovery scenarios. The protected provider, capacity and hosted Evaluation
-checks are separate manual options. See the
-[source-check plan and validation record](./studio-server/image-build-source-checks-plan.md).
+Developer Markdown changes under `developer-docs/` and the root README and
+AGENTS files take the link-check path. Studio-only changes skip the general
+workspace matrix. CLI or public docs alone skip Studio Server except for
+package manifests. Shared and unknown product changes retain both suites.
+A missing PR comparison keeps develop checks. Desktop producers, main builds
+and the PR merge result always retain their own selected checks. Manual Build
+and unclassifiable diffs run full verification.
 
-Promotion is gated by verification, candidate rehearsals and container vulnerability
-scans of every published architecture at the exact candidate digest. Staging publishes
-the staging branch and short-SHA aliases, never `latest` or the durable production
-release pointer. Alias retags are not atomic and are not evidence that a run passed.
-The managed staging and production rollout selects a successful main image build
-in [**Release Rivet**](./studio-server/automated-runtime-qualification.md).
-For a staging VM, wait for the intended **Build Images** run to succeed, then use
-`yarn studio-server:staging` from the clean matching staging checkout. It checks
-existing data mounts/volumes, commit labels and immutable digests before recreating
-the current VM stack; it does not start a storage conversion. See
-[the VM procedure](./studio-server/development.md#deploying-a-verified-staging-build-to-a-vm)
-for environment/TLS handling and production-data risks.
+The shared compiler supplies Core, Node, Evaluations and the executor bundle
+once. Studio Server consumes the same-run artifact before building its own
+services. Studio-only and manual verification build their dependencies directly.
+The classifier selects deployment tests for `deploy/`, `.github/`, `scripts/ci/`,
+the workflow and entry-point validators, and the managed schema version source.
+This lane owns `yarn test:ci-tooling`, native Helm renders, smoke, packaging,
+proxy and Docker launcher tests. The root style suite keeps the policy checks.
 
-### Independent rollout-tool repairs
+The four API shards run the default product tests. The API manifest separately
+tracks three active deploy tests, manual harness tests and the historical
+Kubernetes suite. Use the Node 24 workspace to run the active deployment checks
+with the pinned Helm binary available.
 
-Rollout-only scripts and the qualification actor and janitor recipes use the
-tooling publisher. Changing just the janitor Dockerfile still selects Studio Server
-verification on develop or a relevant PR. It does not start the four application builds.
-Every local module bundled into the API autoscaler, including
-`kubernetes-response-error.mjs`, selects **Build Images** on a staging or main push.
-The packaging test checks the bundler's actual inputs against both the push rules
-and the rule that permits reuse of an existing image.
+```sh
+yarn test:ci-tooling
+yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke.test.mjs deploy/studio-server/images/lib/prepare-runtime-packages.test.mjs
+node deploy/studio-server/scripts/run-api-tests.mjs --deploy-tooling
+```
 
-Shared Docker build inputs also select verification and application builds. These
-include `.dockerignore`, the base TypeScript configuration, the package-manager
-check, the timing helper imported by the build wrapper, and the workspace
-manifests used by the immutable install. Editing only CLI source or documentation
-prose does not select a Studio Server image build.
-General PR checks remain unchanged. Use the existing **Publish qualification images** workflow,
-optionally passing `application_build_run_id` for an early compatibility check,
-then select that tooling run and an existing verified application build in
-**Release Rivet**. The release verifies unchanged application inputs and binds
-the exact tooling identity through staging, publication and production. Runtime,
-chart, dependency, application-image recipe or application-build-workflow changes
-require a new application build. The same applies when the application scanner,
-scan verifier, HA candidate admission or HA scenario runner changes. Select a
-successful application build that ran those checks at their revised versions.
-The initial pipeline migration therefore uses
-normal application-build validation once. Local tests do not publish tooling or
-authorize GCP work. See
-[release inputs and evidence](./studio-server/automated-runtime-qualification.md#application-builds-and-independent-tooling).
+For an investigation, `node deploy/studio-server/scripts/run-api-tests.mjs --manual`
+runs the historical API harness tests. The candidate scan verifier, qualification
+image publisher and old autoscaler packaging suites are manual. The root container
+security suite still covers the scanner and runtime image hardening.
+Legacy qualification remains frozen until
+two or three new production releases have succeeded. See the
+[release guide](studio-server/release.md) for approval, backups, rollback and
+authenticated smoke checks.
+
+### Historical qualification notes
+
+The following candidate download and rehearsal observations describe the
+retained manual tooling. They impose no additional release steps.
 
 ### Candidate image download failures
 
@@ -1289,9 +1262,8 @@ longer requires `dependenciesMeta` or an unplugged package copy.
 Container dependencies have a separate fail-closed gate; Yarn/Cargo audits do not
 cover NGINX or Alpine packages. Each runtime-image build scans its immutable
 digest with pinned Trivy as soon as it is available, retaining sanitized reports
-for the service/run/attempt. After manifest assembly, `scan-images` verifies those
-reports against this attempt's exact source, digests and complete platform set.
-Both stages fail closed and block image promotion on
+for the service/run/attempt. The manifest job needs all four scans to pass before
+it assembles `images.json`. The scanner blocks publication of that manifest on
 High/Critical findings (including unfixed ones), incomplete reports or scanner
 errors. There is no container exception or allow-failure path. See
 [Container security](./studio-server/container-security.md) for local commands,
@@ -1628,19 +1600,17 @@ work behind it is parallelized.
 6. `rust-audit` runs independently. It restores the pinned `cargo-audit 0.22.2`
    binary from a runner/architecture/version cache and compiles it only on a
    cache miss; the advisory database itself is still refreshed by the audit.
-7. The lightweight `build` aggregator fails unless compilation, every test and
-   lint shard, desktop/CLI compilation, static validation, JavaScript audit, and Rust audit all succeeded.
+7. The lightweight `build` aggregator requires successful classification, Studio
+   Server verification, compilation, every selected test and lint shard,
+   desktop/CLI builds, static validation and both dependency audits.
 
 Each substantive job records its wall time through
 [`scripts/ci/job-timing.mjs`](../scripts/ci/job-timing.mjs). The helper writes a
-compact duration to `GITHUB_STEP_SUMMARY`. The final `build` aggregator also
-reads the Actions run start time and reports the complete Build critical path.
-Use the per-job durations to distinguish runner work from orchestration or
-runner queueing when evaluating the optimization target.
-The final Build and Studio Server aggregators check out only that standalone
-timing helper. Sparse checkout must not be used in test/build consumer jobs;
-classification separately uses complete Git commit trees, not the working tree,
-to find changed paths.
+compact duration to `GITHUB_STEP_SUMMARY`. Compare those durations with total
+time in the Actions run view to identify queueing or orchestration delays.
+The Build and Studio Server summaries only read upstream results. They require
+no checkout, tooling installation or external API request. Classification uses
+Git commit trees to find changed paths.
 
 Desktop push releases share a cancellable per-branch lane, while each manual release has its own lane. A later push therefore cancels only an older push release, never a manual release. The final Pages transaction remains separately serialized across channels.
 
@@ -1658,52 +1628,16 @@ rule applies to the shared frontend and three native desktop-release artifacts. 
 gate artifacts instead include `github.run_attempt`, preserving evidence from
 each retry rather than replacing it.
 
-The Studio Server verifier applies the same restore rule. Its build job uploads
-compiled workspace outputs from `packages/`; the API shards, pure-web tests, and
-deployment-contract jobs must download that artifact beneath `packages/`, never
-the repository root. `upload-artifact` preserves paths relative to their common
-ancestor, so restoring at the root would move `packages/core/dist` to
-`core/dist` and make consumers fail module resolution even though the build job
-succeeded. `check-ci-workflows.mjs` guards both fan-outs.
+Studio Server verification restores compiled outputs under `packages/`, which
+matches the paths captured by `upload-artifact`. Every consumer checks compiled
+workspace exports before executing its tests.
 
-Studio Server deployment contracts fan out into three isolated lanes after that
-build: managed storage/schema checks, deployment/Helm contracts and gateway/proxy
-checks. The final `verify` job requires the complete matrix to succeed.
-The real CLI journeys in `deployment-command.test.mjs` run in a Node test suite
-with concurrency bounded to three. Each journey owns a unique checkout, stand-in
-state/lock, simulated clock, receipts and child processes; its individual commands,
-interruption/recovery steps and assertions remain ordered. Do not share that
-mutable fixture between concurrent journeys or increase every deployment test's
-concurrency globally. The 20-minute CI deadline, per-command timeout, backup,
-lost-acknowledgement and no-write-replay assertions are unchanged.
-Other checks keep their existing ordering, including the proxy's real DNS-cache
-expiry and outage/recovery waits. No check is removed or converted to a warning.
-
-Local Node 24.21.0 Linux verification (2026-10-28) passes all 24 real CLI cases
-with no skips in 10m21s (`artifacts/deployment-command-concurrent-linux.log`).
-The test container has networking disabled; no Kubernetes cluster or cloud
-qualification is involved. The fixture-lock, operation-safety and CI support set
-passes 46 tests (`artifacts/deployment-command-concurrency-support.log`).
-
-The subsequent GitHub deployment lane passed in 11m33s. A separate repository
-contract failure happened before any checks: its full-history checkout stalled
-for the entire 15-minute job. That job now checks out only the current commit
-(five-minute checkout limit), then runs `scripts/ci/prepare-migration-history.mjs`
-before the unchanged migration-ledger verifier. Preparation fetches only the
-reviewed migration commit at depth three, without tags, other branches or
-historical blobs, and has a three-minute Git deadline/four-minute step limit.
-The shared pins in `deploy/studio-server/migration/evidence.mjs` identify the
-source, subtree import and consolidation commits. Preparation verifies parent
-links, source-tree identity and recursive tree availability; missing evidence
-fails the job, never skips the ledger or falls back to fetching all history.
-The real shallow-clone regression checks that HEAD, the working tree and remote
-refs stay unchanged. A server without partial-clone support may send blobs too;
-the exact-commit/depth and time bounds still apply.
-Inspection disables lazy fetching and all transport protocols, including on
-older Git versions, so a cache probe cannot secretly fetch unbounded history.
-Ancestry is read from raw commit headers: `git show --no-patch` can still
-prefetch historical diff blobs in a partial clone. The ledger itself also runs
-with transports disabled, so verification never downloads additional history.
+The integration matrix covers managed storage, PostgreSQL migrations, scheduled
+runs and gateway behavior. The deployment command journeys, release qualification
+matrix, historical monorepo import ledger and production cutover suite remain
+available manually. Routine CI no longer fetches the historical migration commit.
+Keep database schema migration and VM-to-managed data-copy tests in the active
+integration matrix.
 
 The repository-contract checkout uses `filter: blob:none` plus non-cone sparse
 patterns `/*` and five exact negative paths under `packages/app/sidecars/pnpm/`.
@@ -1722,7 +1656,7 @@ the reduced payload now has a bounded five-minute allowance, within the unchange
 speedup. The real filtered-clone regression proves the excluded blob is not
 downloaded, while HEAD, tracked inventory, source and cache remain intact.
 
-Local checkout verification runs all repository-contract commands in a fresh,
+The historical October checkout experiment ran the previous contract suite in a fresh,
 cloud-isolated Linux clone with the exact exclusions and no preinstalled workspace
 dependencies: offline immutable install, pinned migration evidence, the 517-file
 ledger, production-cutover regressions, test style and repository structure.
@@ -1751,12 +1685,10 @@ Windows and offline Linux Node 24.21.0. A separate fresh filtered, shallow check
 passes the real 517-file ledger with the explicit bounded fetch, unchanged HEAD
 and about 2.6 MB of Git objects (including the selected ledger destination files).
 
-`scripts/checks/check-ci-workflows.mjs` owns the checkout-depth, fetch deadlines
-and evidence-before-ledger ordering contract. The API proxy/image contract does
-not duplicate that policy: its old `fetch-depth: 0` assertion contradicted the
-bounded preparation and caused API shard 1 to fail after the repository job had
-passed. Verify changes here with the complete `proxy-image-contract.test.ts`
-suite as well as the CI-performance regressions and workflow-policy checker.
+The active workflow check uses actionlint, verifies pinned actions and requires
+bounded job timeouts. Image and launcher behavior lives in the change-selected
+deploy job. The earlier API shard failure from conflicting checkout-history
+assertions is historical.
 
 A macOS job with no assigned runner and no steps/logs is distinct from a build
 failure. GitHub may annotate it with hosted-runner acquisition/internal-server
@@ -2372,7 +2304,7 @@ records the version baselines and rebuilds for the public npm and Desktop tracks
 
 Check `yarn verify:desktop-version`, `yarn check:npm-publish-versions` and an
 immutable Yarn install. The CLI Docker fallback follows the public npm family.
-For rollout, follow the [schema 23 maintenance cutover](studio-server/deployment-operations.md#schema-23-shared-recording-snapshots).
+For rollout, follow the [schema 23 maintenance cutover](studio-server/archive/deployment-operations.md#schema-23-shared-recording-snapshots).
 The cutover verifies the checkpoint and restored copy before migrating. Once
 the new managed services start, sharing and bounded compaction run automatically.
 
@@ -2635,7 +2567,7 @@ workspace ranges and Yarn resolutions alone. Do not bump Helm or schema numbers
 for this metadata change. The release already includes managed schema 18 and its
 rollback-compatible floor 17; migration 17 adoption may require maintenance from
 older installations. Ordinary backup, migration and exact-image release gates
-remain mandatory. See [deployment operation contracts](studio-server/deployment-operations.md).
+remain mandatory. See [deployment operation contracts](studio-server/archive/deployment-operations.md).
 These versions are local release preparation, not publication or deployment.
 
 Validate with `node scripts/sync-desktop-version.mjs --check`,

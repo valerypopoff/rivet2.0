@@ -2,8 +2,8 @@
 
 Runtime images are a separate dependency boundary from Yarn and Cargo. Passing
 those audits does not certify NGINX, Alpine libraries or binaries copied into a
-container. Build Images now requires `scan-images` before promotion, alongside
-the existing functional, migration and HA gates. Scanning does not deploy anything.
+container. Build Images scans each component digest before making it available
+to the release manifest job. Scanning does not deploy anything.
 
 ## Qualification BusyBox floor: December 2, 2026
 
@@ -351,21 +351,15 @@ its normal CI scan before publication; the toolchain check does not replace it.
 
 ## Release gate
 
-- Each image-build lane resolves its completed candidate tag to an immutable
-  digest and immediately scans all of that service's architectures. Reused
-  proxy images also receive a fresh scan. The component receipt binds the image,
-  service, source SHA and pinned scanner; the same run/attempt owns its artifact.
-- After the candidate manifest is assembled, `scan-images` downloads those
-  receipts and runs `verify-container-scan.mjs`. It verifies the manifest's source
-  SHA against `GITHUB_SHA`, requires the exact platform set, and reassesses the
-  sanitized reports against every declared immutable digest. A producer's success
-  or `passed: true` alone is insufficient; wrong identities, incomplete evidence,
-  stale scans/databases and altered assessments fail closed. Kind and promotion
-  still require this final gate. This separates scan scheduling from the release
-  decision without weakening the vulnerability policy.
-- Proxy and web scan both Linux amd64 and arm64; API and executor scan amd64.
-  Workflow validation compares this coverage with the actual build matrix.
-  An architecture cannot be added to publication without extending the scan.
+- Each main image job scans the immutable digest returned by its build and
+  records sanitized reports for that service, run and attempt. A scan failure
+  prevents that job from handing the digest to the manifest job. All four
+  components must succeed before the workflow can publish `images.json`.
+- Proxy and web scan both Linux amd64 and arm64. API and executor scan amd64.
+  Keep `imagePlatforms` in the scanner aligned with the image build matrix.
+- The former candidate-manifest verification and qualification publication
+  tests remain available manually. The active security suite tests component
+  digests, platform selection, report assessment and runtime hardening directly.
 - Trivy 0.76.1 is itself digest-pinned. It runs in a temporary non-privileged,
   read-only-root container, without the Docker socket. Registry credentials are
   passed as environment variables, not command-line values or reports.
@@ -413,8 +407,8 @@ node scripts/ci/scan-container-images.mjs --archive artifacts/container-security
 Create the archive's parent directory first. Native command failures must stop
 the sequence; in PowerShell check `$LASTEXITCODE` after each command. Remote
 mode accepts `--image repository@sha256:... --platform linux/amd64` instead of
-`--archive`. CI mode uses `--manifest ... --service proxy --source-sha <40-char-sha>`
-(or `GITHUB_SHA`) and derives all required platforms. Archive scans bind evidence
+`--archive`. CI mode uses `--image repository@sha256:... --service proxy --source-sha <40-char-sha>`
+and derives all required platforms. Archive scans bind evidence
 to the archive SHA-256 and analyzed image ID, not a tag.
 
 The default cache is `artifacts/container-security-cache`; `--cache <directory>`

@@ -221,19 +221,31 @@ readinessProbe:
 {{- include "rivet.pod.preStopWithDelay" (dict "root" . "delay" $lifecycle.preStopDelaySeconds) -}}
 {{- end -}}
 
+{{- define "rivet.backendLifecycle" -}}
+{{- $result := dict "preStopDelaySeconds" .Values.lifecycle.preStopDelaySeconds "terminationGracePeriodSeconds" .Values.lifecycle.terminationGracePeriodSeconds -}}
+{{- range $key, $value := .Values.lifecycle.backend -}}
+{{- if not (has $key (list "preStopDelaySeconds" "terminationGracePeriodSeconds")) -}}
+{{- fail (printf "Unknown lifecycle.backend field %s" $key) -}}
+{{- end -}}
+{{- $_ := set $result $key $value -}}
+{{- end -}}
+{{- toJson $result -}}
+{{- end -}}
+
 {{- define "rivet.pod.preStop" -}}
 {{- include "rivet.pod.preStopWithDelay" (dict "root" . "delay" .Values.lifecycle.preStopDelaySeconds) -}}
 {{- end -}}
 
 {{- define "rivet.pod.backendPreStop" -}}
-{{- if and .Values.ha.enabled (not .Values.workflowSchema.maintenanceValidation) -}}
+{{- $lifecycle := include "rivet.backendLifecycle" . | fromJson -}}
+{{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "OnDelete") (not .Values.workflowSchema.maintenanceValidation) -}}
 lifecycle:
   preStop:
     exec:
       # Older images retain the conservative delay when the helper is absent.
-      command: ["/bin/sh", "-c", {{ printf "node /opt/rivet/prestop-backend.mjs %v || sleep %v" .Values.lifecycle.preStopDelaySeconds .Values.lifecycle.preStopDelaySeconds | quote }}]
+      command: ["/bin/sh", "-c", {{ printf "node /opt/rivet/prestop-backend.mjs %v || sleep %v" $lifecycle.preStopDelaySeconds $lifecycle.preStopDelaySeconds | quote }}]
 {{- else -}}
-{{- include "rivet.pod.preStop" . -}}
+{{- include "rivet.pod.preStopWithDelay" (dict "root" . "delay" $lifecycle.preStopDelaySeconds) -}}
 {{- end -}}
 {{- end -}}
 

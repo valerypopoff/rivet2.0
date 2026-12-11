@@ -57,7 +57,7 @@ callable transition lifetime with this standalone wrapper. The latter optionally
 accepts `--configuration <private file>` before `--`; existing environment-based
 local invocation remains supported. Protected bootstrap, pinned proxy transport,
 native cancellation, retained observers and activation requirements are documented
-in [deployment operations](deployment-operations.md#hosted-recording-storage-coordination).
+in [deployment operations](archive/deployment-operations.md#hosted-recording-storage-coordination).
 This shared automation is implemented locally; fresh hosted production preflight
 and an authorized automated rollout remain separate verification gates.
 The wrapper accepts that entry point only. Its backup stages have durable release

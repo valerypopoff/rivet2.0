@@ -12,7 +12,11 @@
       containerPort: {{ .Values.service.backendHealth.targetPort }}
     {{- end }}
   {{- include "rivet.pod.apiProbes" (dict "root" . "port" (ternary "exec-health" "execution-http" .Values.ha.enabled)) | nindent 2 }}
+  {{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "OnDelete") }}
   {{- include "rivet.pod.backendPreStop" . | nindent 2 }}
+  {{- else }}
+  {{- include "rivet.pod.preStop" . | nindent 2 }}
+  {{- end }}
   env:
     {{- if .Values.autoscaling.executionController.enabled }}
     - name: RIVET_EXECUTION_STARTUP_FENCE

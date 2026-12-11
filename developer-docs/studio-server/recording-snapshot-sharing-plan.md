@@ -166,7 +166,7 @@ retention budget. Use object inventory for physical storage savings.
    project files.
 
 [Managed migration policy](../../packages/studio-server-api/src/routes/workflows/managed/schema-migrations.ts) ·
-[Maintenance cutover](deployment-operations.md#schema-23-shared-recording-snapshots) ·
+[Maintenance cutover](archive/deployment-operations.md#schema-23-shared-recording-snapshots) ·
 [Managed restore drill](../../deploy/studio-server/scripts/kubernetes-managed-restore-drill.mjs) ·
 [Legacy restore scope](../../packages/studio-server-api/src/legacy-restore/scope.ts)
 

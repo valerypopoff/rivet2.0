@@ -8,7 +8,7 @@ standalone disconnect behavior is unchanged. Reconnection sends a capability and
 cursor, never another run command. Missing owner/cursor evidence is an unknown
 outcome, not authorization to replay. Installation/pod/incarnation routing belongs
 to the Studio Server API, not GraphProcessor. See the
-[HA implementation gates](./studio-server/ha-rolling-upgrades.md); these component
+[HA implementation gates](studio-server/archive/ha-rolling-upgrades.md); these component
 tests are not a mixed-version deployment certificate.
 
 This is the detailed event/storage reference. The shorter canonical ownership guide
@@ -69,7 +69,7 @@ to prevent a late upgrade escaping the fence. Externally owned WebSocket servers
 must enforce their own upgrade admission, as before.
 
 This protocol is a prerequisite, not a backend-replica or Kubernetes availability
-claim. See the [HA implementation status](./studio-server/ha-rolling-upgrades.md)
+claim. See the [HA implementation status](studio-server/archive/ha-rolling-upgrades.md)
 for verified seams and remaining rollout/ownership gates. Standalone desktop
 execution does not opt into supervised retirement.
 

@@ -1,0 +1,10 @@
+{
+  "project": "wartime-storyteller",
+  "region": "europe-central2",
+  "cluster": "rivet-staging",
+  "namespace": "rivet-staging-app",
+  "release": "rivet",
+  "url": "https://rivet-staging.34.158.230.75.sslip.io",
+  "githubEnvironment": "rivet-managed-staging",
+  "smokeSecret": "rivet-staging"
+}

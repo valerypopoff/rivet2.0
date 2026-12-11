@@ -11,12 +11,12 @@ No GCP changes, paid rehearsal, image publication or production rollout are
 authorized by this document. Existing HA and local development behavior remain
 the defaults; this profile requires explicit selection and qualification.
 
-See [deployment operations](deployment-operations.md) for the supported, narrowly
+See [deployment operations](archive/deployment-operations.md) for the supported, narrowly
 scoped maintenance exception and its frozen recovery checkpoint. Historical
 experiment results below remain unchanged; they do not become certificates
 because an operator accepted maintenance interruption.
 
-The [qualification publication sequence](runtime-ha-qualification.md) keeps
+The [qualification publication sequence](archive/runtime-ha-qualification.md) keeps
 post-build provider evidence bound to the original candidate without rebuilding
 its images. An installed unqualified manifest cannot be enriched in place:
 produce a new compatible candidate naming it as predecessor, qualify that pair,
@@ -611,7 +611,7 @@ permanent deployment identity.
 
 ## Source anchors
 
-- [Current HA protocol and ownership](ha-rolling-upgrades.md)
+- [Current HA protocol and ownership](archive/ha-rolling-upgrades.md)
 - [Public/developer routing and trust boundaries](access-and-routing.md)
 - [Sizing evidence requirements](resource-sizing.md)
 - `deploy/studio-server/images/proxy/default.conf.template`

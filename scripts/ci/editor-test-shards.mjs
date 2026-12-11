@@ -2,6 +2,7 @@
 // same-source runs 47794066256 and 47797310798, rounded up to five seconds. These estimates
 // balance work across runners; they never select or omit individual cases.
 const weightedSpecs = [
+  ['backend-restart.spec.ts', 120],
   ['explicit-bundles.spec.ts', 190],
   ['bundle-merge.spec.ts', 375],
   ['bundle-comparison.spec.ts', 350],
@@ -64,18 +65,22 @@ const weightedSpecs = [
 ];
 
 export const editorCiSpecs = Object.freeze(weightedSpecs.map(([spec]) => spec));
-// This real PostgreSQL/MinIO/API/executor suite must not cold-start its four
-// control workers alongside a second browser journey on the same runner.
-const isolatedSpec = 'hosted-subgraph-auth.spec.ts';
+// Both suites launch actual PostgreSQL, MinIO, API and executor processes.
+// Run them serially on the existing single-worker shard.
+const isolatedSpecs = ['backend-restart.spec.ts', 'hosted-subgraph-auth.spec.ts'];
 const groups = Array.from({ length: 6 }, () => ({ specs: [], seconds: 0, workers: 2 }));
 for (const [spec, seconds] of [...weightedSpecs]
-  .filter(([spec]) => spec !== isolatedSpec)
+  .filter(([spec]) => !isolatedSpecs.includes(spec))
   .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
   const group = groups.reduce((best, candidate) => (candidate.seconds < best.seconds ? candidate : best));
   group.specs.push(spec);
   group.seconds += seconds;
 }
-groups.push({ specs: [isolatedSpec], seconds: weightedSpecs.find(([spec]) => spec === isolatedSpec)[1], workers: 1 });
+groups.push({
+  specs: isolatedSpecs,
+  seconds: weightedSpecs.reduce((total, [file, seconds]) => total + (isolatedSpecs.includes(file) ? seconds : 0), 0),
+  workers: 1,
+});
 export const editorCiShards = Object.freeze(
   groups.map((group) =>
     Object.freeze({

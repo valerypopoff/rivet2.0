@@ -2,1141 +2,125 @@ name: Build Images
 
 on:
   push:
-    branches:
-      - staging
-      - main
-    paths:
-      - '.dockerignore'
-      - '.github/actions/setup-yarn/**'
-      - '.github/actions/build-cache-runtime/**'
-      - '.github/workflows/studio-server-images.yml'
-      - '.github/workflows/studio-server-ha-scenario.yml'
-      - '.github/workflows/studio-server-kubernetes-adapters.yml'
-      - 'scripts/ci/ha-*.mjs'
-      - 'scripts/ci/install-native-provider-tools.sh'
-      - '.pnp.cjs'
-      - '.pnp.loader.mjs'
-      - '.yarn/**'
-      - '.yarnrc.yml'
-      - 'deploy/studio-server/**'
-      - 'package.json'
-      - 'packages/*/package.json'
-      - 'packages/app/**'
-      - 'packages/app-executor/**'
-      - 'packages/core/**'
-      - 'packages/evaluations/**'
-      - 'packages/node/**'
-      - 'packages/studio-server-*/**'
-      - 'scripts/build-wrapper-target.mjs'
-      - 'scripts/checks/check-package-manager.mjs'
-      - 'scripts/ci-timing.mjs'
-      - 'scripts/ci/scan-container-images.mjs'
-      - 'scripts/ci/verify-container-scan.mjs'
-      - 'tsconfig.base.json'
-      - 'yarn.lock'
-      # Rollout/test-tool repairs publish through Publish qualification images.
-      # The embedded autoscaler closure is application runtime and remains here.
-      - '!deploy/studio-server/scripts/**'
-      - 'deploy/studio-server/scripts/kind-retained-budget.mjs'
-      - '!deploy/studio-server/images/qualification/**'
-      - '!deploy/studio-server/images/janitor/Dockerfile'
-      - '!packages/studio-server-api/src/tests/**'
-      - 'deploy/studio-server/scripts/lib/execution-autoscaler*.mjs'
-      - 'deploy/studio-server/scripts/lib/kubernetes-response-error.mjs'
-      - 'deploy/studio-server/scripts/lib/release-operation-journal.mjs'
-      - 'deploy/studio-server/scripts/lib/release-operation-state.mjs'
-      - 'deploy/studio-server/scripts/lib/read-concurrently.mjs'
-    tags:
-      - 'v*'
-  schedule:
-    - cron: '17 3 * * 2'
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      installed_predecessor_digest:
-        description: Optional exact installed manifest digest for main qualification. Publication freshness remains bound to the current registry head.
-        required: false
-        default: ''
-        type: string
-      run_managed_kubernetes_disruption:
-        description: Run the slower managed Kubernetes disruption scenarios after the smoke gate.
-        required: false
-        default: false
-        type: boolean
-      run_managed_kubernetes_provider_gate:
-        description: Deploy the immutable candidate images to the protected managed-Kubernetes staging environment and run the provider gate.
-        required: false
-        default: false
-        type: boolean
-      run_managed_kubernetes_capacity_gate:
-        description: After the provider gate deploys candidate images, certify bounded published-endpoint capacity in protected staging.
-        required: false
-        default: false
-        type: boolean
-      run_managed_kubernetes_capacity_observe:
-        description: After the provider gate deploys candidate images, record protected staging capacity observations without certifying or promoting them.
-        required: false
-        default: false
-        type: boolean
-      run_managed_kubernetes_evaluation_gate:
-        description: After the provider gate deploys candidate images, run the protected hosted-Evaluation worker-loss and cancellation certificate.
-        required: false
-        default: false
-        type: boolean
-      run_managed_kubernetes_evaluation_joint_capacity_gate:
-        description: With the hosted-Evaluation certificate, also certify bounded public endpoint capacity while a durable Evaluation trial is active. Do not select the separate capacity gate.
-        required: false
-        default: false
-        type: boolean
-      allow_release_lineage_bootstrap:
-        description: Allow a non-rollbackable bootstrap only when exact automatic predecessor recovery is impossible.
-        required: false
-        default: false
-        type: boolean
 
 permissions:
-  actions: read
   contents: read
   packages: write
 
 concurrency:
-  group: build-images-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
-
-env:
-  IMAGE_NAMESPACE: ghcr.io/valerypopoff/rivet2.0-studio-server
+  group: studio-server-images-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
-  source-contracts:
-    uses: ./.github/workflows/studio-server-source-contracts.yml
-
-  qualification-actor:
-    name: Build and scan the exact-source qualification actor / publish
-    needs: source-contracts
-    if: ${{ github.ref == 'refs/heads/main' }}
-    concurrency:
-      group: rivet-qualification-image-publication-${{ github.repository }}
-      cancel-in-progress: false
+  changes:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.classify.outputs.studio_images }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          persist-credentials: false
-      - uses: ./deploy/studio-server/scripts/actions/publish-qualification-images
+          sparse-checkout: scripts/ci/ci-change-policy.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          cache-mode: ${{ vars.RIVET_QUALIFICATION_CACHE || 'gha' }}
+          node-version: 24.22.1
+      - id: classify
+        run: node scripts/ci/ci-change-policy.mjs
 
-  verify-repository:
-    needs: source-contracts
-    uses: ./.github/workflows/studio-server-verification-jobs.yml
-    with:
-      report_critical_path: true
-    concurrency:
-      group: verify-studio-server-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: ${{ (github.event_name == 'push' && github.ref_type == 'branch') || github.event_name == 'pull_request' }}
-
-  build-and-push:
-    needs: source-contracts
+  images:
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-      INSTALLED_PREDECESSOR_DIGEST: ${{ github.ref == 'refs/heads/main' && (inputs.installed_predecessor_digest || vars.RIVET_INSTALLED_PREDECESSOR_DIGEST) || '' }}
-      ALLOW_RELEASE_LINEAGE_BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_release_lineage_bootstrap == true }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           - service: proxy
-            dockerfile: deploy/studio-server/images/proxy/Dockerfile
-            image: ghcr.io/valerypopoff/rivet2.0-studio-server/proxy
             platforms: linux/amd64,linux/arm64
           - service: web
-            dockerfile: deploy/studio-server/images/web/Dockerfile
-            image: ghcr.io/valerypopoff/rivet2.0-studio-server/web
             platforms: linux/amd64,linux/arm64
           - service: api
-            dockerfile: deploy/studio-server/images/api/Dockerfile
-            image: ghcr.io/valerypopoff/rivet2.0-studio-server/api
             platforms: linux/amd64
           - service: executor
-            dockerfile: deploy/studio-server/images/executor/Dockerfile
-            image: ghcr.io/valerypopoff/rivet2.0-studio-server/executor
             platforms: linux/amd64
-
     steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: ${{ matrix.service == 'proxy' && '0' || '1' }}
-          filter: ${{ matrix.service == 'proxy' && 'blob:none' || '' }}
-
-      - name: Set Up QEMU
-        if: ${{ contains(matrix.platforms, 'linux/arm64') }}
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
-
-      - name: Set Up Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-
-      - name: Log In to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.1
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: contains(matrix.platforms, 'linux/arm64')
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Node for image proof and scans
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Resolve unchanged proxy image
-        if: ${{ matrix.service == 'proxy' }}
-        id: reuse
-        run: node deploy/studio-server/scripts/prepare-component-image.mjs
-      - name: Retain proxy source provenance
-        if: ${{ matrix.service == 'proxy' }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          name: studio-server-proxy-origin-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/component-image-origin/proxy.json
-          if-no-files-found: error
-      - name: Prepare Docker Metadata
-        if: ${{ steps.reuse.outputs.reused != 'true' }}
-        id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
-        with:
-          images: ${{ matrix.image }}
-          tags: |
-            type=raw,value=${{ env.SOURCE_TAG }}
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-
-      - name: Build and Push ${{ matrix.service }}
-        if: ${{ steps.reuse.outputs.reused != 'true' }}
+      - name: Build and push once
         id: build
-        continue-on-error: true
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          file: ${{ matrix.dockerfile }}
+          file: deploy/studio-server/images/${{ matrix.service }}/Dockerfile
           platforms: ${{ matrix.platforms }}
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ghcr.io/valerypopoff/rivet2.0-studio-server/${{ matrix.service }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
-
-      - name: Refresh GHCR Login Before Retry
-        if: ${{ steps.build.outcome == 'failure' }}
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Retry Build and Push ${{ matrix.service }}
-        if: ${{ steps.build.outcome == 'failure' }}
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: ${{ matrix.platforms }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
-
-      - name: Scan every published architecture immediately
-        shell: bash
+      - name: Scan every published architecture
         env:
-          SCAN_REPOSITORY: ${{ matrix.image }}
-          SCAN_SERVICE: ${{ matrix.service }}
+          IMAGE: ghcr.io/valerypopoff/rivet2.0-studio-server/${{ matrix.service }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SERVICE: ${{ matrix.service }}
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          digest="$(docker buildx imagetools inspect "${SCAN_REPOSITORY}:${SOURCE_TAG}" --format '{{.Manifest.Digest}}')"
-          node scripts/ci/scan-container-images.mjs \
-            --image "${SCAN_REPOSITORY}@${digest}" --service "$SCAN_SERVICE" \
-            --source-sha "$GITHUB_SHA" --output "artifacts/container-security/${SCAN_SERVICE}"
-      - name: Retain container vulnerability evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+          node scripts/ci/scan-container-images.mjs --image "$IMAGE@$DIGEST" --service "$SERVICE" --source-sha "$GITHUB_SHA" --output "artifacts/container-security/$SERVICE"
+          mkdir -p artifacts/images
+          jq -n --arg repository "$IMAGE" --arg digest "$DIGEST" '{repository: $repository, digest: $digest}' > "artifacts/images/$SERVICE.json"
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
         with:
-          name: container-security-${{ matrix.service }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            artifacts/container-security/${{ matrix.service }}/**/trivy.json
-            artifacts/container-security/${{ matrix.service }}/**/assessment.json
-            artifacts/container-security/${{ matrix.service }}/result.json
+          name: image-${{ matrix.service }}-${{ github.sha }}
+          path: artifacts/images/${{ matrix.service }}.json
           if-no-files-found: error
-          retention-days: 30
-
-  release-manifest:
-    name: Create candidate release manifest
-    needs:
-      - build-and-push
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-      RELEASE_MANIFEST: artifacts/studio-server-release-manifest/candidate-release-manifest.json
-      CURRENT_PRODUCTION_MANIFEST: artifacts/studio-server-release-manifest/current-production-release-manifest.json
-      RELEASE_MANIFEST_REPOSITORY: ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest
-      ALLOW_RELEASE_LINEAGE_BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_release_lineage_bootstrap == true }}
-      INSTALLED_PREDECESSOR_DIGEST: ${{ github.ref == 'refs/heads/main' && (inputs.installed_predecessor_digest || vars.RIVET_INSTALLED_PREDECESSOR_DIGEST) || '' }}
-    steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - name: Set Up Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Log In to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Resolve exact production predecessor
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          node deploy/studio-server/scripts/release-manifest-oci.mjs pull \
-            --reference "${RELEASE_MANIFEST_REPOSITORY}:production" \
-            --output "$CURRENT_PRODUCTION_MANIFEST" \
-            --allow-missing
-
-          if [[ -s "$CURRENT_PRODUCTION_MANIFEST" ]]; then
-            echo "Candidate will be bound to the durable production release-manifest pointer."
-            exit 0
-          fi
-
-          if [[ "$GITHUB_REF" == refs/heads/* && "$GITHUB_REF" != 'refs/heads/main' ]]; then
-            echo "::error::The production release-manifest pointer is missing. A non-main branch may read it but must not repair or bootstrap production lineage. Run the documented recovery from main before rebuilding this candidate."
-            exit 1
-          fi
-
-          # Manifest CLIs accept evidence only inside the checkout. Keep each
-          # recovery attempt isolated without making valid artifacts fail validation.
-          mkdir -p "$GITHUB_WORKSPACE/artifacts"
-          recovery_root="$(mktemp -d "$GITHUB_WORKSPACE/artifacts/rivet-release-lineage-recovery.XXXXXX")"
-          artifact_rows="$recovery_root/artifacts.tsv"
-          trap 'rm -rf "$recovery_root"' EXIT
-
-          declare -A promoted_digests=()
-          promoted_image_count=0
-          for service in proxy web api executor; do
-            image="${IMAGE_NAMESPACE}/${service}:latest"
-            inspect_diagnostics="$recovery_root/inspect-$service.log"
-            if digest="$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}' 2>"$inspect_diagnostics")"; then
-              if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-                echo "::error::Promoted image $image returned an invalid digest: $digest"
-                exit 1
-              fi
-              promoted_digests["$service"]="$digest"
-              promoted_image_count="$((promoted_image_count + 1))"
-            else
-              printf '%s\n' "$digest" >> "$inspect_diagnostics"
-              if ! node --input-type=module -e '
-                import fs from "node:fs";
-                import { isMissingRegistryManifestError } from "./deploy/studio-server/scripts/release-manifest-oci.mjs";
-                process.exit(isMissingRegistryManifestError(fs.readFileSync(process.argv[1], "utf8"), process.argv[2]) ? 0 : 1);
-              ' "$inspect_diagnostics" "$image"; then
-                echo "::error::Could not inspect promoted image $image; refusing to treat a registry failure as a missing release."
-                cat "$inspect_diagnostics" >&2
-                exit 1
-              fi
-            fi
-          done
-
-          if [[ "$promoted_image_count" -eq 0 ]]; then
-            echo "::notice::No promoted images or release manifest exist; creating the initial bootstrap release."
-            exit 0
-          fi
-
-          if [[ "$promoted_image_count" -ne 4 ]]; then
-            echo "::error::The durable production release-manifest pointer is missing and only $promoted_image_count of 4 promoted latest images exist. Refusing to infer a partial predecessor."
-            exit 1
-          fi
-
-          artifact_query_succeeded=false
-          for attempt in 1 2 3; do
-            if gh api --paginate \
-              "/repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.expired == false and (.name | startswith("studio-server-release-manifest-")) and .workflow_run.head_branch == "main" and .workflow_run.repository_id == .workflow_run.head_repository_id) | [.id, .workflow_run.head_sha] | @tsv' \
-              > "$artifact_rows"; then
-              artifact_query_succeeded=true
-              break
-            fi
-            sleep "$((attempt * 2))"
-          done
-          if [[ "$artifact_query_succeeded" != true ]]; then
-            echo "::error::Could not inspect retained release-manifest artifacts after three attempts."
-            exit 1
-          fi
-
-          recovered=false
-          while IFS=$'\t' read -r artifact_id artifact_head_sha; do
-            [[ "$artifact_id" =~ ^[0-9]+$ ]] || continue
-            [[ "$artifact_head_sha" =~ ^[a-f0-9]{40}$ ]] || continue
-            artifact_dir="$recovery_root/artifact-$artifact_id"
-            artifact_zip="$recovery_root/artifact-$artifact_id.zip"
-            mkdir -p "$artifact_dir"
-
-            artifact_downloaded=false
-            for attempt in 1 2 3; do
-              if gh api "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "$artifact_zip"; then
-                artifact_downloaded=true
-                break
-              fi
-              sleep "$((attempt * 2))"
-            done
-            if [[ "$artifact_downloaded" != true ]]; then
-              echo "::error::Could not download retained release-manifest artifact $artifact_id after three attempts."
-              exit 1
-            fi
-            if ! unzip -q "$artifact_zip" -d "$artifact_dir"; then
-              echo "::error::Retained release-manifest artifact $artifact_id is not a valid zip archive."
-              exit 1
-            fi
-
-            while IFS= read -r -d '' manifest; do
-              if ! manifest_digest="$(node deploy/studio-server/scripts/create-release-manifest.mjs digest --input "$manifest" 2>/dev/null)"; then
-                continue
-              fi
-
-              matches_promoted_images=true
-              for service in proxy web api executor; do
-                if ! jq -e \
-                  --arg service "$service" \
-                  --arg repository "${IMAGE_NAMESPACE}/${service}" \
-                  --arg digest "${promoted_digests[$service]}" \
-                  --arg source_repository "$GITHUB_REPOSITORY" \
-                  --arg source_sha "$artifact_head_sha" \
-                  '.state == "promoted" and .source.repository == $source_repository and .source.ref == "refs/heads/main" and .source.sha == $source_sha and .images[$service].repository == $repository and .images[$service].digest == $digest' \
-                  "$manifest" >/dev/null; then
-                  matches_promoted_images=false
-                  break
-                fi
-              done
-              if [[ "$matches_promoted_images" != true ]]; then
-                continue
-              fi
-
-              manifest_reference="${RELEASE_MANIFEST_REPOSITORY}:manifest-${manifest_digest#sha256:}"
-              node deploy/studio-server/scripts/release-manifest-oci.mjs push \
-                --reference "$manifest_reference" \
-                --input "$manifest"
-              node deploy/studio-server/scripts/release-manifest-oci.mjs retag \
-                --source "$manifest_reference" \
-                --destination "${RELEASE_MANIFEST_REPOSITORY}:production"
-              cp "$manifest" "$CURRENT_PRODUCTION_MANIFEST"
-              echo "::notice::Recovered the missing durable production pointer from retained artifact $artifact_id after verifying all four promoted image digests."
-              recovered=true
-              break
-            done < <(find "$artifact_dir" -type f -name '*.json' -print0)
-
-            if [[ "$recovered" == true ]]; then
-              break
-            fi
-          done < "$artifact_rows"
-
-          if [[ "$recovered" == true ]]; then
-            exit 0
-          fi
-
-          if [[ "$ALLOW_RELEASE_LINEAGE_BOOTSTRAP" != "true" ]]; then
-            {
-              echo "### One-time Studio Server release-lineage bootstrap required"
-              echo
-              echo "Four legacy promoted images exist, but no durable or retained manifest proves their source, chart, schema, and image set as one rollback-safe release."
-              echo
-              echo "Another push or rerun cannot reconstruct that historical evidence. If losing automated rollback to this pre-lineage release is acceptable, open [Build Images](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/studio-server-images.yml), choose **Run workflow** on \`main\`, enable \`allow_release_lineage_bootstrap\`, and leave unrelated options at their defaults."
-              echo
-              echo "The successful bootstrap creates the durable \`release-manifest:production\` pointer. Later releases use that pointer normally and do not require this exception."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::One-time release-lineage bootstrap required. Promoted images exist, but no retained manifest can prove their rollback metadata. Another push cannot repair missing historical evidence; see the job summary for the explicit manual bootstrap action."
-            exit 1
-          fi
-          echo "::warning::Explicitly starting a new release lineage while promoted images already exist. This transition is non-rollbackable through the automated forward-rollback command."
-      - name: Download proxy provenance
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: studio-server-proxy-origin-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/component-image-origin
-      - name: Materialize immutable candidate manifest
-        shell: bash
-        run: |
-          set -euo pipefail
-          image_specs=()
-          for service in proxy web api executor; do
-            image="${IMAGE_NAMESPACE}/${service}:${SOURCE_TAG}"
-            digest="$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')"
-            if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-              echo "::error::Could not resolve immutable digest for $image: $digest"
-              exit 1
-            fi
-            image_specs+=("${service}=${IMAGE_NAMESPACE}/${service}@${digest}")
-          done
-          image_specs_csv="$(IFS=,; echo "${image_specs[*]}")"
-          predecessor_args=()
-          if [[ -s "$CURRENT_PRODUCTION_MANIFEST" ]]; then
-            predecessor_args=(--predecessor "$CURRENT_PRODUCTION_MANIFEST")
-          fi
-          if [[ -n "$INSTALLED_PREDECESSOR_DIGEST" ]]; then
-            if [[ "$GITHUB_REF" != 'refs/heads/main' || ! "$INSTALLED_PREDECESSOR_DIGEST" =~ ^sha256:[a-f0-9]{64}$ || ! -s "$CURRENT_PRODUCTION_MANIFEST" ]]; then
-              echo "::error::Explicit installed lineage requires main, an exact SHA256 manifest digest and a known publication head."
-              exit 1
-            fi
-            installed_predecessor="$(dirname "$RELEASE_MANIFEST")/installed-predecessor.json"
-            node deploy/studio-server/scripts/release-manifest-oci.mjs pull \
-              --reference "${RELEASE_MANIFEST_REPOSITORY}:manifest-${INSTALLED_PREDECESSOR_DIGEST#sha256:}" \
-              --output "$installed_predecessor"
-            actual_digest="$(node deploy/studio-server/scripts/create-release-manifest.mjs digest --input "$installed_predecessor")"
-            if [[ "$actual_digest" != "$INSTALLED_PREDECESSOR_DIGEST" ]]; then
-              echo "::error::Installed predecessor artifact does not match the reviewed digest."
-              exit 1
-            fi
-            predecessor_args=(--predecessor "$installed_predecessor" --publication-head "$CURRENT_PRODUCTION_MANIFEST")
-          fi
-          origin_args=()
-          if jq -e '. != null' artifacts/component-image-origin/proxy.json >/dev/null; then
-            jq '{proxy: .origin}' artifacts/component-image-origin/proxy.json > artifacts/component-image-origin/origins.json
-            origin_args=(--image-origins artifacts/component-image-origin/origins.json)
-          fi
-          node deploy/studio-server/scripts/create-release-manifest.mjs create \
-            --output "$RELEASE_MANIFEST" \
-            --source-repository "$GITHUB_REPOSITORY" \
-            --source-ref "$GITHUB_REF" \
-            --source-sha "$GITHUB_SHA" \
-            --workflow "$GITHUB_WORKFLOW" \
-            --run-id "$GITHUB_RUN_ID" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --image "$image_specs_csv" \
-            "${origin_args[@]}" \
-            "${predecessor_args[@]}"
-      - name: Upload candidate release manifest
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          name: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.RELEASE_MANIFEST }}
-          if-no-files-found: error
-          retention-days: 14
-
-  scan-images:
-    name: Scan runtime image (${{ matrix.service }})
-    needs: [release-manifest]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [proxy, web, api, executor]
-    steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - name: Set Up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Download candidate release manifest
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/studio-server-release-manifest
-      - name: Download component scan evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+          overwrite: true
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+        if: always()
         with:
           name: container-security-${{ matrix.service }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/container-security/${{ matrix.service }}
-      - name: Verify every scanned digest and architecture
-        run: >-
-          node scripts/ci/verify-container-scan.mjs
-          --manifest artifacts/studio-server-release-manifest/candidate-release-manifest.json
-          --service ${{ matrix.service }}
-          --input artifacts/container-security/${{ matrix.service }}
+          if-no-files-found: ignore
+          retention-days: 30
 
-  fast-container-smoke:
-    name: Smoke candidate images
-    needs:
-      - build-and-push
-      - release-manifest
+  manifest:
+    needs: images
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    env:
-      SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-      STUDIO_SERVER_CANDIDATE_MANIFEST: artifacts/studio-server-release-manifest/candidate-release-manifest.json
+    timeout-minutes: 5
     steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: ./.github/actions/setup-yarn
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          node-version: 24
-      - name: Install Workspace Dependencies
-        run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
-      - name: Log In to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Download candidate release manifest
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+          node-version: 24.22.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/studio-server-release-manifest
-      - name: Exercise Candidate Image Set
-        run: yarn studio-server:verify:candidate-images
-  kubernetes-adapters:
-    needs: source-contracts
-    uses: ./.github/workflows/studio-server-kubernetes-adapters.yml
-
-  managed-kubernetes-provider-gate:
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.run_managed_kubernetes_provider_gate == true || inputs.run_managed_kubernetes_capacity_gate == true || inputs.run_managed_kubernetes_capacity_observe == true || inputs.run_managed_kubernetes_evaluation_gate == true || inputs.run_managed_kubernetes_evaluation_joint_capacity_gate == true) && !(inputs.run_managed_kubernetes_capacity_gate == true && inputs.run_managed_kubernetes_capacity_observe == true) }}
-    needs:
-      - build-and-push
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    environment:
-      name: rivet-managed-staging
-    concurrency:
-      # This environment is intentionally mutated by a candidate deployment.
-      # Keep every protected provider/capacity/Evaluation certificate exclusive
-      # across manual dispatches and refs; never cancel an in-flight drill.
-      group: rivet-managed-staging-certificates
-      cancel-in-progress: false
-    env:
-      SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-      RIVET_K8S_PROVIDER_GATE_CONTEXT: ${{ vars.RIVET_K8S_STAGING_CONTEXT }}
-      RIVET_K8S_PROVIDER_GATE_ALLOW_CONTEXT: ${{ vars.RIVET_K8S_STAGING_CONTEXT }}
-      RIVET_K8S_PROVIDER_GATE_CONFIRM: deploy-staging
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_SERVER: ghcr.io
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_USERNAME: ${{ github.actor }}
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - name: Validate Managed Kubernetes Certificate Selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${{ inputs.run_managed_kubernetes_evaluation_joint_capacity_gate }}" != "true" ]]; then
-            exit 0
-          fi
-          if [[ "${{ inputs.run_managed_kubernetes_evaluation_gate }}" != "true" ]]; then
-            echo "::error::The joint capacity certificate requires run_managed_kubernetes_evaluation_gate=true."
-            exit 1
-          fi
-          if [[ "${{ inputs.run_managed_kubernetes_capacity_gate }}" == "true" || "${{ inputs.run_managed_kubernetes_capacity_observe }}" == "true" ]]; then
-            echo "::error::The joint capacity certificate replaces the separate capacity gate or observation run."
-            exit 1
-          fi
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-
-      - name: Set Up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+          pattern: image-*-${{ github.sha }}
+          path: artifacts/images
+          merge-multiple: true
+      - run: node deploy/studio-server/images.mjs combine "$GITHUB_SHA" artifacts/studio-server-images/images.json
+      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
         with:
-          node-version: 24
-
-      - name: Install Workspace Dependencies
-        run: |
-          corepack enable
-          yarn install --immutable
-
-      - name: Set Up Kubernetes Tools
-        run: yarn studio-server:setup:k8s-tools
-
-      - name: Define Protected Staging File Paths
-        shell: bash
-        run: |
-          set -euo pipefail
-          {
-            echo "KUBECONFIG=$RUNNER_TEMP/rivet-managed-staging.kubeconfig"
-            echo "RIVET_K8S_PROVIDER_GATE_CONFIG_FILE=$RUNNER_TEMP/rivet-managed-provider-gate.json"
-            echo "RIVET_K8S_PROVIDER_GATE_VALUES_FILE=$RUNNER_TEMP/rivet-managed-provider-values.yaml"
-          } >> "$GITHUB_ENV"
-
-      - name: Restore Protected Staging Configuration
-        shell: bash
-        env:
-          RIVET_K8S_STAGING_KUBECONFIG_B64: ${{ secrets.RIVET_K8S_STAGING_KUBECONFIG_B64 }}
-          RIVET_K8S_STAGING_CONFIG_B64: ${{ secrets.RIVET_K8S_STAGING_CONFIG_B64 }}
-          RIVET_K8S_STAGING_VALUES_B64: ${{ secrets.RIVET_K8S_STAGING_VALUES_B64 }}
-          RIVET_K8S_STAGING_INTERRUPTION_MANIFESTS_TGZ_B64: ${{ secrets.RIVET_K8S_STAGING_INTERRUPTION_MANIFESTS_TGZ_B64 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          : "${RIVET_K8S_STAGING_KUBECONFIG_B64:?Missing protected staging kubeconfig}"
-          : "${RIVET_K8S_STAGING_CONFIG_B64:?Missing protected staging gate config}"
-          : "${RIVET_K8S_STAGING_VALUES_B64:?Missing protected staging Helm values}"
-          if [ -n "${RIVET_K8S_STAGING_INTERRUPTION_MANIFESTS_TGZ_B64:-}" ]; then
-            archive="$RUNNER_TEMP/rivet-managed-provider-interruptions.tgz"
-            printf '%s' "$RIVET_K8S_STAGING_INTERRUPTION_MANIFESTS_TGZ_B64" | base64 --decode > "$archive"
-            if tar -tzf "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-              echo "::error::Provider gate interruption archive contains an unsafe path"
-              exit 1
-            fi
-            if tar -tvzf "$archive" | grep -Eq '^[lh]'; then
-              echo "::error::Provider gate interruption archive must not contain symbolic or hard links"
-              exit 1
-            fi
-            tar -xzf "$archive" -C "$RUNNER_TEMP" --no-same-owner --no-same-permissions
-            rm -f "$archive"
-          fi
-          printf '%s' "$RIVET_K8S_STAGING_KUBECONFIG_B64" | base64 --decode > "$KUBECONFIG"
-          printf '%s' "$RIVET_K8S_STAGING_CONFIG_B64" | base64 --decode > "$RIVET_K8S_PROVIDER_GATE_CONFIG_FILE"
-          printf '%s' "$RIVET_K8S_STAGING_VALUES_B64" | base64 --decode > "$RIVET_K8S_PROVIDER_GATE_VALUES_FILE"
-
-      - name: Resolve Candidate Image Digests
-        shell: bash
-        run: |
-          set -euo pipefail
-          for service in proxy web api executor; do
-            image="${IMAGE_NAMESPACE}/${service}:${SOURCE_TAG}"
-            digest="$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')"
-            if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-              echo "::error::Could not resolve immutable digest for $image: $digest"
-              exit 1
-            fi
-            upper_service="$(tr '[:lower:]' '[:upper:]' <<< "$service")"
-            echo "RIVET_K8S_PROVIDER_GATE_${upper_service}_IMAGE_REPOSITORY=${IMAGE_NAMESPACE}/${service}" >> "$GITHUB_ENV"
-            echo "RIVET_K8S_PROVIDER_GATE_${upper_service}_IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
-          done
-
-      - name: Run Managed Kubernetes Provider Gate
-        run: yarn studio-server:verify:kubernetes:managed-provider
-
-      - name: Upload Managed Kubernetes Provider Gate Artifacts
-        if: ${{ always() }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          # Do not collide with, or replace, diagnostics from an earlier retry.
-          name: managed-kubernetes-provider-gate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/kubernetes-managed-provider-gate
-          if-no-files-found: warn
-          retention-days: 14
-
-  managed-kubernetes-capacity-gate:
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.run_managed_kubernetes_evaluation_joint_capacity_gate != true && (inputs.run_managed_kubernetes_capacity_gate == true || inputs.run_managed_kubernetes_capacity_observe == true) && needs.build-and-push.result == 'success' && (needs.managed-kubernetes-provider-gate.result == 'success' || (inputs.run_managed_kubernetes_capacity_gate == true && inputs.run_managed_kubernetes_capacity_observe == true && needs.managed-kubernetes-provider-gate.result == 'skipped')) }}
-    needs:
-      - build-and-push
-      - managed-kubernetes-provider-gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    environment:
-      name: rivet-managed-staging
-    concurrency:
-      group: rivet-managed-staging-certificates
-      cancel-in-progress: false
-    env:
-      SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-      RIVET_K8S_PROVIDER_GATE_CONTEXT: ${{ vars.RIVET_K8S_STAGING_CONTEXT }}
-      RIVET_K8S_PROVIDER_GATE_ALLOW_CONTEXT: ${{ vars.RIVET_K8S_STAGING_CONTEXT }}
-      RIVET_K8S_PROVIDER_GATE_CONFIRM: deploy-staging
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_SERVER: ghcr.io
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_USERNAME: ${{ github.actor }}
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-      RIVET_K8S_CAPACITY_GATE_CONFIRM: certify-staging
-      RIVET_K8S_CAPACITY_GATE_MODE: ${{ inputs.run_managed_kubernetes_capacity_gate == true && 'certify' || 'observe' }}
-    steps:
-      - name: Validate Capacity Run Selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${{ inputs.run_managed_kubernetes_capacity_gate }}" == "true" && "${{ inputs.run_managed_kubernetes_capacity_observe }}" == "true" ]]; then
-            echo "::error::Choose either the capacity certificate or capacity observation run, not both."
-            exit 1
-          fi
-
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-
-      - name: Set Up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-
-      - name: Install Workspace Dependencies
-        run: |
-          corepack enable
-          yarn install --immutable
-
-      - name: Set Up Kubernetes Tools
-        run: yarn studio-server:setup:k8s-tools
-
-      - name: Define Protected Staging File Paths
-        shell: bash
-        run: |
-          set -euo pipefail
-          {
-            echo "KUBECONFIG=$RUNNER_TEMP/rivet-managed-staging.kubeconfig"
-            echo "RIVET_K8S_PROVIDER_GATE_CONFIG_FILE=$RUNNER_TEMP/rivet-managed-provider-gate.json"
-            echo "RIVET_K8S_PROVIDER_GATE_VALUES_FILE=$RUNNER_TEMP/rivet-managed-provider-values.yaml"
-          } >> "$GITHUB_ENV"
-
-      - name: Restore Protected Staging Configuration
-        shell: bash
-        env:
-          RIVET_K8S_STAGING_KUBECONFIG_B64: ${{ secrets.RIVET_K8S_STAGING_KUBECONFIG_B64 }}
-          RIVET_K8S_STAGING_CONFIG_B64: ${{ secrets.RIVET_K8S_STAGING_CONFIG_B64 }}
-          RIVET_K8S_STAGING_VALUES_B64: ${{ secrets.RIVET_K8S_STAGING_VALUES_B64 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          : "${RIVET_K8S_STAGING_KUBECONFIG_B64:?Missing protected staging kubeconfig}"
-          : "${RIVET_K8S_STAGING_CONFIG_B64:?Missing protected staging gate config}"
-          : "${RIVET_K8S_STAGING_VALUES_B64:?Missing protected staging Helm values}"
-          printf '%s' "$RIVET_K8S_STAGING_KUBECONFIG_B64" | base64 --decode > "$KUBECONFIG"
-          printf '%s' "$RIVET_K8S_STAGING_CONFIG_B64" | base64 --decode > "$RIVET_K8S_PROVIDER_GATE_CONFIG_FILE"
-          printf '%s' "$RIVET_K8S_STAGING_VALUES_B64" | base64 --decode > "$RIVET_K8S_PROVIDER_GATE_VALUES_FILE"
-
-      - name: Resolve Candidate Image Digests
-        shell: bash
-        run: |
-          set -euo pipefail
-          for service in proxy web api executor; do
-            image="${IMAGE_NAMESPACE}/${service}:${SOURCE_TAG}"
-            digest="$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')"
-            if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-              echo "::error::Could not resolve immutable digest for $image: $digest"
-              exit 1
-            fi
-            upper_service="$(tr '[:lower:]' '[:upper:]' <<< "$service")"
-            echo "RIVET_K8S_PROVIDER_GATE_${upper_service}_IMAGE_REPOSITORY=${IMAGE_NAMESPACE}/${service}" >> "$GITHUB_ENV"
-            echo "RIVET_K8S_PROVIDER_GATE_${upper_service}_IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
-          done
-
-      - name: Run Published Endpoint Capacity
-        run: yarn studio-server:verify:kubernetes:managed-capacity
-
-      - name: Generate Capacity Calibration Review
-        if: ${{ always() }}
-        run: >-
-          node deploy/studio-server/scripts/kubernetes-published-capacity-review.mjs
-          artifacts/kubernetes-managed-provider-gate/published-capacity/capacity-report.json
-          artifacts/kubernetes-managed-provider-gate/published-capacity/capacity-review.md
-
-      - name: Upload Published Capacity Evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          name: managed-kubernetes-capacity-${{ inputs.run_managed_kubernetes_capacity_gate == true && 'certificate' || 'observe' }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/kubernetes-managed-provider-gate/published-capacity
-          if-no-files-found: warn
-          retention-days: 90
-  managed-kubernetes-evaluation-gate:
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && (inputs.run_managed_kubernetes_evaluation_gate == true || inputs.run_managed_kubernetes_evaluation_joint_capacity_gate == true) && inputs.run_managed_kubernetes_capacity_observe != true && needs.build-and-push.result == 'success' && needs.managed-kubernetes-provider-gate.result == 'success' && (needs.managed-kubernetes-capacity-gate.result == 'success' || needs.managed-kubernetes-capacity-gate.result == 'skipped') }}
-    needs:
-      - build-and-push
-      - managed-kubernetes-provider-gate
-      # A capacity run and this worker-loss certificate share the protected
-      # staging release. Do not let a forced Evaluation worker loss race the
-      # public-capacity measurement. An observe run is isolated from this
-      # destructive certificate, rather than silently combining two studies.
-      - managed-kubernetes-capacity-gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    environment:
-      name: rivet-managed-staging
-    concurrency:
-      group: rivet-managed-staging-certificates
-      cancel-in-progress: false
-    env:
-      SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-      RIVET_K8S_PROVIDER_GATE_CONTEXT: ${{ vars.RIVET_K8S_STAGING_CONTEXT }}
-      RIVET_K8S_PROVIDER_GATE_ALLOW_CONTEXT: ${{ vars.RIVET_K8S_STAGING_CONTEXT }}
-      RIVET_K8S_PROVIDER_GATE_CONFIRM: deploy-staging
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_SERVER: ghcr.io
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_USERNAME: ${{ github.actor }}
-      RIVET_K8S_PROVIDER_GATE_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-      RIVET_K8S_EVALUATION_GATE_CONFIRM: disrupt-staging-editor-backend
-      RIVET_K8S_EVALUATION_JOINT_CAPACITY_CONFIRM: ${{ inputs.run_managed_kubernetes_evaluation_joint_capacity_gate == true && 'certify-joint-public-evaluation-capacity' || '' }}
-    steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - name: Set Up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Install Workspace Dependencies
-        run: |
-          corepack enable
-          yarn install --immutable
-      - name: Set Up Kubernetes Tools
-        run: yarn studio-server:setup:k8s-tools
-      - name: Define Protected Staging File Paths
-        shell: bash
-        run: |
-          set -euo pipefail
-          {
-            echo "KUBECONFIG=$RUNNER_TEMP/rivet-managed-staging.kubeconfig"
-            echo "RIVET_K8S_PROVIDER_GATE_CONFIG_FILE=$RUNNER_TEMP/rivet-managed-provider-gate.json"
-            echo "RIVET_K8S_PROVIDER_GATE_VALUES_FILE=$RUNNER_TEMP/rivet-managed-provider-values.yaml"
-          } >> "$GITHUB_ENV"
-      - name: Restore Protected Staging Configuration
-        shell: bash
-        env:
-          RIVET_K8S_STAGING_KUBECONFIG_B64: ${{ secrets.RIVET_K8S_STAGING_KUBECONFIG_B64 }}
-          RIVET_K8S_STAGING_CONFIG_B64: ${{ secrets.RIVET_K8S_STAGING_CONFIG_B64 }}
-          RIVET_K8S_STAGING_VALUES_B64: ${{ secrets.RIVET_K8S_STAGING_VALUES_B64 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          test -n "$RIVET_K8S_STAGING_KUBECONFIG_B64" || { echo "Missing protected staging kubeconfig"; exit 1; }
-          test -n "$RIVET_K8S_STAGING_CONFIG_B64" || { echo "Missing protected staging gate config"; exit 1; }
-          test -n "$RIVET_K8S_STAGING_VALUES_B64" || { echo "Missing protected staging Helm values"; exit 1; }
-          printf '%s' "$RIVET_K8S_STAGING_KUBECONFIG_B64" | base64 --decode > "$KUBECONFIG"
-          printf '%s' "$RIVET_K8S_STAGING_CONFIG_B64" | base64 --decode > "$RIVET_K8S_PROVIDER_GATE_CONFIG_FILE"
-          printf '%s' "$RIVET_K8S_STAGING_VALUES_B64" | base64 --decode > "$RIVET_K8S_PROVIDER_GATE_VALUES_FILE"
-      - name: Resolve Candidate Image Digests
-        shell: bash
-        run: |
-          set -euo pipefail
-          for service in proxy web api executor; do
-            image="$IMAGE_NAMESPACE/$service:$SOURCE_TAG"
-            digest="$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}')"
-            if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-              echo "::error::Could not resolve immutable digest for $image: $digest"
-              exit 1
-            fi
-            upper_service="$(tr '[:lower:]' '[:upper:]' <<< "$service")"
-            echo "RIVET_K8S_PROVIDER_GATE_${upper_service}_IMAGE_REPOSITORY=${IMAGE_NAMESPACE}/${service}" >> "$GITHUB_ENV"
-            echo "RIVET_K8S_PROVIDER_GATE_${upper_service}_IMAGE_DIGEST=${digest}" >> "$GITHUB_ENV"
-          done
-      - name: Certify Hosted Evaluation Durability
-        run: yarn studio-server:verify:kubernetes:managed-evaluations
-      - name: Generate Joint Capacity Calibration Review
-        if: ${{ always() && inputs.run_managed_kubernetes_evaluation_joint_capacity_gate == true && inputs.run_managed_kubernetes_evaluation_gate == true && inputs.run_managed_kubernetes_capacity_gate != true && inputs.run_managed_kubernetes_capacity_observe != true }}
-        run: >-
-          node deploy/studio-server/scripts/kubernetes-published-capacity-review.mjs
-          artifacts/kubernetes-managed-provider-gate/published-capacity/capacity-report.json
-          artifacts/kubernetes-managed-provider-gate/published-capacity/capacity-review.md
-      - name: Upload Hosted Evaluation Evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          name: managed-kubernetes-evaluation-gate-${{ github.run_id }}-${{ github.run_attempt }}
-          # A joint certificate is one logical study. Retain the parent
-          # lifecycle evidence alongside the child capacity report/review.
-          path: |
-            artifacts/kubernetes-managed-provider-gate/hosted-evaluations
-            artifacts/kubernetes-managed-provider-gate/published-capacity
-          if-no-files-found: warn
-          retention-days: 90
-  qualification-validation:
-    needs: [qualification-actor, verify-repository, kubernetes-adapters, release-manifest]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.qualification-actor.result == 'success' && needs.verify-repository.result == 'success' && needs.kubernetes-adapters.result == 'success' && needs.release-manifest.result == 'success' }}
-    uses: ./.github/workflows/studio-server-finalize-tooling.yml
-    with:
-      application_artifact: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
-
-  release-complete:
-    name: Require complete main qualification and promotion
-    needs: [qualification-validation, promote-images]
-    if: ${{ always() && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.run_managed_kubernetes_capacity_observe == true) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    permissions: {}
-    steps:
-      - name: Reject skipped or unsuccessful release gates
-        env:
-          QUALIFICATION_RESULT: ${{ needs.qualification-validation.result }}
-          PROMOTION_RESULT: ${{ needs.promote-images.result }}
-        run: >-
-          node -e 'const assert = require("node:assert/strict"); assert.equal(process.env.QUALIFICATION_RESULT, "success", "Qualification validation must succeed"); assert.equal(process.env.PROMOTION_RESULT, "success", "Image promotion must succeed");'
-
-  promote-images:
-    needs:
-      - source-contracts
-      - verify-repository
-      - build-and-push
-      - release-manifest
-      - scan-images
-      - fast-container-smoke
-      - kubernetes-adapters
-      - managed-kubernetes-provider-gate
-      - managed-kubernetes-capacity-gate
-      - managed-kubernetes-evaluation-gate
-      - qualification-validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    if: >-
-      ${{ always() &&
-      needs.source-contracts.result == 'success' &&
-      needs.verify-repository.result == 'success' &&
-      needs.build-and-push.result == 'success' &&
-      needs.release-manifest.result == 'success' &&
-      needs.scan-images.result == 'success' &&
-      needs.fast-container-smoke.result == 'success' &&
-      needs.kubernetes-adapters.result == 'success' &&
-      (github.ref != 'refs/heads/main' || needs.qualification-validation.result == 'success') &&
-      (needs.managed-kubernetes-provider-gate.result == 'success' || needs.managed-kubernetes-provider-gate.result == 'skipped') &&
-      (needs.managed-kubernetes-capacity-gate.result == 'success' || needs.managed-kubernetes-capacity-gate.result == 'skipped') &&
-      (needs.managed-kubernetes-evaluation-gate.result == 'success' || needs.managed-kubernetes-evaluation-gate.result == 'skipped') &&
-      (github.event_name != 'workflow_dispatch' || inputs.run_managed_kubernetes_capacity_observe != true) }}
-    env:
-      SOURCE_TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-      CANDIDATE_RELEASE_MANIFEST: artifacts/studio-server-release-manifest/candidate-release-manifest.json
-      PROMOTED_RELEASE_MANIFEST: artifacts/studio-server-release-manifest/promoted-release-manifest.json
-      CURRENT_PRODUCTION_MANIFEST: artifacts/studio-server-release-manifest/current-production-release-manifest.json
-      RELEASE_MANIFEST_REPOSITORY: ghcr.io/valerypopoff/rivet2.0-studio-server/release-manifest
-    steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-
-      - name: Download candidate release manifest
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: studio-server-candidate-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/studio-server-release-manifest
-
-      - name: Set Up Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-
-      - name: Log In to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Prepare Release Metadata
-        id: release-meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
-        with:
-          images: ${{ env.IMAGE_NAMESPACE }}/proxy
-          tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=ref,event=branch
-            type=ref,event=tag
-            type=sha,format=short
-
-      - name: Confirm branch still points to this release
-        id: branch_freshness
-        if: ${{ github.ref_type == 'branch' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          current_sha="$(git ls-remote origin "$GITHUB_REF" | awk 'NR == 1 { print $1 }')"
-          if [[ ! "$current_sha" =~ ^[a-f0-9]{40}$ ]]; then
-            echo "::error::Could not resolve the current branch head for $GITHUB_REF."
-            exit 1
-          fi
-          if [[ "$current_sha" == "$GITHUB_SHA" ]]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "current=false" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF" == 'refs/heads/staging' ]]; then
-            echo "::error::This staging run built $GITHUB_SHA, but staging now points to $current_sha. The run cannot certify a VM candidate for the current staging head."
-            exit 1
-          fi
-          echo "::warning::Skipping mutable branch image aliases: this run built $GITHUB_SHA, but $GITHUB_REF now points to $current_sha."
-
-      - name: Download component integration evidence
-        if: ${{ github.ref == 'refs/heads/main' }}
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: qualification-tooling-validation-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/component-integration
-
-      - name: Attest promoted release manifest
-        if: ${{ github.ref_type != 'branch' || steps.branch_freshness.outputs.current == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node deploy/studio-server/scripts/release-manifest-oci.mjs pull \
-            --reference "${RELEASE_MANIFEST_REPOSITORY}:production" \
-            --output "$CURRENT_PRODUCTION_MANIFEST" \
-            --allow-missing
-          current_args=()
-          if [[ -s "$CURRENT_PRODUCTION_MANIFEST" ]]; then
-            current_args=(--current "$CURRENT_PRODUCTION_MANIFEST")
-          fi
-          integration_args=()
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            integration_args=(--integration-evidence artifacts/component-integration/validation.json)
-          fi
-          node deploy/studio-server/scripts/create-release-manifest.mjs promote \
-            --input "$CANDIDATE_RELEASE_MANIFEST" \
-            --output "$PROMOTED_RELEASE_MANIFEST" \
-            --workflow "$GITHUB_WORKFLOW" \
-            --run-id "$GITHUB_RUN_ID" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            "${current_args[@]}" "${integration_args[@]}"
-
-      - name: Publish immutable release manifest
-        if: ${{ github.ref_type != 'branch' || steps.branch_freshness.outputs.current == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          manifest_digest="$(node deploy/studio-server/scripts/create-release-manifest.mjs digest --input "$PROMOTED_RELEASE_MANIFEST")"
-          manifest_reference="${RELEASE_MANIFEST_REPOSITORY}:manifest-${manifest_digest#sha256:}"
-          node deploy/studio-server/scripts/release-manifest-oci.mjs push \
-            --reference "$manifest_reference" \
-            --input "$PROMOTED_RELEASE_MANIFEST"
-          echo "PROMOTED_MANIFEST_REFERENCE=$manifest_reference" >> "$GITHUB_ENV"
-
-      - name: Promote Complete Image Set
-        if: ${{ github.ref_type != 'branch' || steps.branch_freshness.outputs.current == 'true' }}
-        shell: bash
-        env:
-          PROXY_RELEASE_TAGS: ${{ steps.release-meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-
-          tag_suffixes=()
-          while IFS= read -r tag; do
-            [ -n "$tag" ] || continue
-            prefix="${IMAGE_NAMESPACE}/proxy:"
-            if [[ "$tag" != "$prefix"* ]]; then
-              echo "::error::Unexpected release tag from metadata action: $tag"
-              exit 1
-            fi
-            tag_suffixes+=("${tag#"$prefix"}")
-          done <<< "$PROXY_RELEASE_TAGS"
-
-          if [ "${#tag_suffixes[@]}" -eq 0 ]; then
-            echo "::error::No release image tags were generated"
-            exit 1
-          fi
-
-          for service in proxy web api executor; do
-            source_image="${IMAGE_NAMESPACE}/${service}:${SOURCE_TAG}"
-            destination_args=()
-            for suffix in "${tag_suffixes[@]}"; do
-              destination_args+=(--tag "${IMAGE_NAMESPACE}/${service}:${suffix}")
-            done
-
-            for attempt in 1 2 3; do
-              if docker buildx imagetools create "${destination_args[@]}" "$source_image"; then
-                break
-              fi
-              if [ "$attempt" -eq 3 ]; then
-                echo "::error::Failed to promote $service after $attempt attempts"
-                exit 1
-              fi
-              sleep "$((attempt * 5))"
-            done
-          done
-
-      - name: Advance durable production release pointer
-        if: ${{ github.ref == 'refs/heads/main' && steps.branch_freshness.outputs.current == 'true' }}
-        run: |
-          node deploy/studio-server/scripts/release-manifest-oci.mjs retag \
-            --source "$PROMOTED_MANIFEST_REFERENCE" \
-            --destination "${RELEASE_MANIFEST_REPOSITORY}:production"
-
-      - name: Upload promoted release manifest
-        if: ${{ github.ref_type != 'branch' || steps.branch_freshness.outputs.current == 'true' }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          name: studio-server-release-manifest-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.PROMOTED_RELEASE_MANIFEST }}
+          name: studio-server-images-${{ github.sha }}
+          path: artifacts/studio-server-images/images.json
           if-no-files-found: error
           retention-days: 90
+          overwrite: true

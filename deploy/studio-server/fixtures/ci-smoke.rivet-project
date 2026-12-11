@@ -1,0 +1,28 @@
+version: 4
+data:
+  metadata:
+    id: 98d32fda-07af-4aa0-a0ef-86117430201e
+    title: CI smoke
+    description: Dedicated release smoke fixture. Returns its input without external services.
+    mainGraphId: aaf39d28-612a-4a80-ab62-4ee7b7b91ac8
+  graphs:
+    aaf39d28-612a-4a80-ab62-4ee7b7b91ac8:
+      metadata:
+        id: aaf39d28-612a-4a80-ab62-4ee7b7b91ac8
+        name: Echo
+        description: ''
+      nodes:
+        '[input-node]:graphInput "Input"':
+          data:
+            dataType: string
+            id: input
+          outgoingConnections:
+            - data->"Output" output-node/value
+          visualData: 0/0/300/null//
+        '[output-node]:graphOutput "Output"':
+          data:
+            dataType: string
+            id: output
+          visualData: 360/0/300/null//
+  plugins: []
+  references: []

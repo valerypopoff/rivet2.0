@@ -504,8 +504,13 @@
   (dict "path" "autoscaling.execution.minReplicas" "value" .Values.autoscaling.execution.minReplicas)
   (dict "path" "autoscaling.execution.maxReplicas" "value" .Values.autoscaling.execution.maxReplicas)
   (dict "path" "autoscaling.execution.targetCPUUtilizationPercentage" "value" .Values.autoscaling.execution.targetCPUUtilizationPercentage)
+  (dict "path" "autoscaling.execution.targetActiveRunsPerPod" "value" .Values.autoscaling.execution.targetActiveRunsPerPod)
 -}}
 {{- include "rivet.assertNonNegativeWholeNumber" $field -}}
+{{- end -}}
+{{- $activeTarget := int .Values.autoscaling.execution.targetActiveRunsPerPod -}}
+{{- if and (gt $activeTarget 0) (or (not .Values.ha.enabled) (ne .Values.ha.rolloutStrategy "RollingUpdate") (not .Values.metrics.enabled) (ne $publishedExecutionAdmissionMode "enforce") (ge $activeTarget $publishedExecutionMaxActiveRuns)) -}}
+{{- fail "autoscaling.execution.targetActiveRunsPerPod requires native HA scaling, metrics, and a target below the enforced admission limit" -}}
 {{- end -}}
 {{- $postgresPort := int .Values.postgres.port -}}
 {{- if or (lt $postgresPort 1) (gt $postgresPort 65535) -}}
@@ -556,8 +561,9 @@
 {{- if and (eq .Values.ha.controlPlane.mode "singleton-overlap") (not .Values.ha.enabled) -}}
 {{- fail "singleton-overlap requires ha.enabled=true" -}}
 {{- end -}}
-{{- if and .Values.ha.stagingSingleExecution (or (not .Values.ha.enabled) (and (not .Values.workflowSchema.maintenanceValidation) (not .Values.autoscaling.executionController.enabled)) (not (regexMatch "^rivet-staging-[a-z0-9-]+$" .Release.Namespace))) -}}
-{{- fail "ha.stagingSingleExecution requires HA with the execution controller in a rivet-staging-* namespace" -}}
+{{- $singleNative := and (eq .Release.Namespace "rivet-staging-app") (eq .Values.ha.rolloutStrategy "RollingUpdate") (eq (int .Values.replicaCount.execution) 1) (eq (int .Values.autoscaling.execution.minReplicas) 1) (eq (int .Values.autoscaling.execution.maxReplicas) 1) -}}
+{{- if and .Values.ha.stagingSingleExecution (or (not .Values.ha.enabled) (not (regexMatch "^rivet-staging-[a-z0-9-]+$" .Release.Namespace)) (not (or .Values.workflowSchema.maintenanceValidation .Values.autoscaling.executionController.enabled $singleNative))) -}}
+{{- fail "ha.stagingSingleExecution requires staging HA, with a fixed one-worker HPA in rivet-staging-app for native rollouts" -}}
 {{- end -}}
 {{- if .Values.ha.enabled -}}
 {{- if gt (len (include "rivet.fullname" .)) 40 -}}
@@ -770,6 +776,22 @@
 {{- end -}}
 {{- if lt (int .Values.lifecycle.terminationGracePeriodSeconds) (add (int .Values.lifecycle.shutdownGraceSeconds) (int .Values.lifecycle.preStopDelaySeconds) 25) -}}
 {{- fail "lifecycle.terminationGracePeriodSeconds must allow shutdownGraceSeconds, preStopDelaySeconds, and a 25-second finalization margin" -}}
+{{- end -}}
+{{- if not (has .Values.ha.rolloutStrategy (list "OnDelete" "RollingUpdate")) -}}
+{{- fail "ha.rolloutStrategy must be OnDelete or RollingUpdate" -}}
+{{- end -}}
+{{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "RollingUpdate") (or (not .Values.autoscaling.execution.enabled) .Values.autoscaling.executionController.enabled .Values.ha.executionPools.enabled) -}}
+{{- fail "Native rolling updates require the execution HPA, with the legacy execution controller and paired pools disabled" -}}
+{{- end -}}
+{{- if not (kindIs "map" .Values.lifecycle.backend) -}}
+{{- fail "lifecycle.backend must be an object" -}}
+{{- end -}}
+{{- $backendLifecycle := include "rivet.backendLifecycle" . | fromJson -}}
+{{- range $key, $value := $backendLifecycle -}}
+{{- include "rivet.assertNonNegativeWholeNumber" (dict "path" (printf "lifecycle.backend.%s" $key) "value" $value) -}}
+{{- end -}}
+{{- if lt (int $backendLifecycle.terminationGracePeriodSeconds) (add (int $backendLifecycle.preStopDelaySeconds) (int .Values.lifecycle.shutdownGraceSeconds) 25) -}}
+{{- fail "Effective backend termination grace must cover backend preStop, shutdown grace, and finalization" -}}
 {{- end -}}
 {{- if not (kindIs "map" .Values.lifecycle.proxy) -}}
 {{- fail "lifecycle.proxy must be an object" -}}
@@ -1056,12 +1078,18 @@
 {{- end -}}
 
 {{- if .Values.release.production.enabled -}}
+{{- if not (has .Values.release.production.mode (list "legacy" "simple")) -}}
+{{- fail "release.production.mode must be legacy or simple" -}}
+{{- end -}}
+{{- if eq .Values.release.production.mode "legacy" -}}
 {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.release.production.manifestDigest) -}}
 {{- fail "release.production.manifestDigest must be the canonical sha256 digest of a promoted release manifest" -}}
+{{- end -}}
 {{- end -}}
 {{- if not (regexMatch "^[a-f0-9]{40}$" .Values.release.production.sourceSha) -}}
 {{- fail "release.production.sourceSha must be the 40-character lowercase Git commit from a promoted release manifest" -}}
 {{- end -}}
+{{- if eq .Values.release.production.mode "legacy" -}}
 {{- if empty .Values.release.production.verification.workflow -}}
 {{- fail "release.production.verification.workflow is required for a production release manifest" -}}
 {{- end -}}
@@ -1081,6 +1109,7 @@
 {{- end -}}
 {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.release.production.chart.contentDigest) -}}
 {{- fail "release.production.chart.contentDigest must be a sha256 digest from a promoted release manifest" -}}
+{{- end -}}
 {{- end -}}
 {{- if ne (int .Values.release.production.database.managedWorkflowSchemaVersion) $schemaMaximumVersion -}}
 {{- fail "release.production.database.managedWorkflowSchemaVersion must equal workflowSchema.compatibility.maximumVersion" -}}

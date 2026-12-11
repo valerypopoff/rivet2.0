@@ -1,0 +1,87 @@
+name: Deploy Studio Server
+run-name: Deploy ${{ inputs.sha }} via staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA with successful main Build and Build Images runs
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+# Share the existing release lock during the 2–3 release observation period.
+concurrency:
+  group: rivet-release-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  CANDIDATE_SHA: ${{ inputs.sha }}
+
+jobs:
+  staging:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: rivet-managed-staging
+    outputs:
+      staged: ${{ steps.stage.outputs.staged }}
+    steps:
+      - &checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &yarn
+        uses: ./.github/actions/setup-yarn
+        with:
+          node-version: 24.22.1
+      - &deps
+        name: Install deploy dependencies
+        run: yarn install --immutable --immutable-cache --mode=skip-build
+      - &tools
+        name: Install pinned Helm and kubectl
+        env:
+          KUBECTL_VERSION: v1.36.6
+          HELM_VERSION: v3.22.1
+        run: bash scripts/ci/install-native-provider-tools.sh --github-env
+      - &auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.RIVET_GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.RIVET_GOOGLE_SERVICE_ACCOUNT }}
+      - &gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        with:
+          install_components: gke-gcloud-auth-plugin
+      - name: Rebuild staging, upgrade and smoke
+        id: stage
+        run: |
+          gh auth setup-git
+          yarn node deploy/studio-server/deploy.mjs --sha "$CANDIDATE_SHA" --environment staging
+
+  production:
+    needs: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: rivet-production
+    steps:
+      - *checkout
+      - *yarn
+      - *deps
+      - *tools
+      - *auth
+      - *gcloud
+      - name: Verify predecessor, back up Cloud SQL, upgrade and smoke
+        env:
+          RIVET_STAGED: ${{ needs.staging.outputs.staged }}
+        run: |
+          gh auth setup-git
+          yarn node deploy/studio-server/deploy.mjs --sha "$CANDIDATE_SHA" --environment production

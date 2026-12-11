@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { assertStudioServerReleaseManifest } from '../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs';
+import { createRequire } from 'node:module';
 import { ensureWindowsScanner, nativeScannerEnvironment } from './native-container-scanner.mjs';
 
 export const nginxImage = 'nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598';
@@ -29,6 +29,11 @@ const severities = new Set(['UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 const nonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
 
 export function candidateScanTargets(input, service, expectedSha) {
+  // Frozen manifest support is loaded only for legacy callers. The main
+  // component-image scanner must not load qualification or publication code.
+  const { assertStudioServerReleaseManifest } = createRequire(import.meta.url)(
+    '../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs',
+  );
   const manifest = assertStudioServerReleaseManifest(input);
   assert.equal(manifest.state, 'candidate', 'Scan the candidate before promotion');
   assert.match(expectedSha, /^[a-f0-9]{40}$/, 'Expected source SHA is required');

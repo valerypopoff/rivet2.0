@@ -21,10 +21,8 @@ const studioFiles = new Set([
 ]);
 
 const studioRuntimePrefixes = [
+  '.github/',
   '.yarn/',
-  '.github/actions/setup-yarn/',
-  '.github/actions/build-cache-runtime/',
-  '.github/workflows/studio-server-',
   'deploy/studio-server/',
   'packages/app/',
   'packages/app-executor/',
@@ -111,6 +109,24 @@ function matches(pathName, prefixes) {
   return rootDependencyFiles.has(pathName) || prefixes.some((prefix) => pathName.startsWith(prefix));
 }
 
+const isDeveloperDoc = (file) => /^(?:developer-docs\/.+|AGENTS|README)\.md$/.test(file);
+
+// Skip entire suites only for known independent inputs. Unknown and empty
+// diffs keep verification. Public docs can also produce a desktop release.
+export function buildSelection(files, full = false) {
+  const paths = files
+    .map((file) => file.replaceAll('\\', '/').replace(/^\.\//, ''))
+    .filter((file) => !isDeveloperDoc(file));
+  const product = full || files.length === 0 || paths.length > 0;
+  const workspace =
+    full ||
+    files.length === 0 ||
+    paths.some((file) => !/^packages\/studio-server-|^deploy\/studio-server\//.test(file));
+  const studio =
+    full || files.length === 0 || paths.some((file) => !/^packages\/(?:docs|cli)\/(?!package\.json$)/.test(file));
+  return { product, workspace, studio };
+}
+
 export function classifyChangedPaths(changedPaths) {
   const normalized = [...new Set(changedPaths.map((value) => value.replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
   const studio = normalized.some(
@@ -118,6 +134,15 @@ export function classifyChangedPaths(changedPaths) {
       studioFiles.has(file) || /^packages\/[^/]+\/package\.json$/.test(file) || matches(file, studioRuntimePrefixes),
   );
   return {
+    deployTooling: normalized.some(
+      (file) =>
+        file.startsWith('deploy/') ||
+        file.startsWith('.github/') ||
+        file.startsWith('scripts/ci/') ||
+        file.startsWith('scripts/checks/check-ci-workflows.') ||
+        file.startsWith('scripts/checks/check-rollout-entrypoints.') ||
+        file.endsWith('/schema-migrations.ts'),
+    ),
     studioServer: studio,
     studioImages: studio,
     desktop: normalized.some((pathName) => matches(pathName, desktopPrefixes)),
@@ -132,11 +157,14 @@ function readEvent() {
   return eventPath && fs.existsSync(eventPath) ? JSON.parse(fs.readFileSync(eventPath, 'utf8')) : {};
 }
 
-function resolveDiffRange(eventName, event) {
+export function resolveDiffRange(eventName, event, env = process.env) {
   if (eventName === 'pull_request' || eventName === 'pull_request_target') {
-    return event.pull_request?.base?.sha && event.pull_request?.head?.sha
-      ? [event.pull_request.base.sha, event.pull_request.head.sha]
-      : null;
+    const base = event.pull_request?.base?.sha;
+    const head =
+      eventName === 'pull_request' && /^refs\/pull\/\d+\/merge$/.test(env.GITHUB_REF)
+        ? env.GITHUB_SHA
+        : event.pull_request?.head?.sha;
+    return base && head ? [base, head] : null;
   }
   if (eventName === 'push') {
     const before = event.before;
@@ -147,6 +175,30 @@ function resolveDiffRange(eventName, event) {
     return [before, after];
   }
   return null;
+}
+
+// Deduplicate only the develop push. The PR always tests GitHub's merge
+// result, and main still supplies independent release and desktop evidence.
+export function coveredByPullRequest(
+  env,
+  read = (route) =>
+    JSON.parse(
+      execFileSync('gh', ['api', route], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] }),
+    ),
+  localTree = () => execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim(),
+) {
+  const { GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_SHA: head, GITHUB_REPOSITORY: repo, GH_TOKEN: token } = env;
+  if (event !== 'push' || ref !== 'refs/heads/develop' || !token || !repo || !head) return false;
+  try {
+    const prs = read(`repos/${repo}/pulls?state=open&head=${repo.split('/')[0]}:develop&base=main`);
+    const pr = prs.find((p) => p.head?.repo?.full_name === repo && p.head.sha === head && p.merge_commit_sha);
+    if (!pr) return false;
+    const merge = read(`repos/${repo}/git/commits/${pr.merge_commit_sha}`);
+    return merge.parents[0]?.sha === pr.base.sha && merge.parents[1]?.sha === head && merge.tree.sha === localTree();
+  } catch {
+    console.log('PR comparison unavailable. Running the normal develop checks.');
+    return false;
+  }
 }
 
 export function listChangedPaths(base, head, cwd = rootDir) {
@@ -204,6 +256,7 @@ function main() {
   const changedPaths = runEverything ? [] : listChangedPaths(range[0], range[1]);
   const classification = runEverything
     ? {
+        deployTooling: true,
         studioServer: true,
         studioImages: true,
         desktop: true,
@@ -219,6 +272,17 @@ function main() {
       String(value),
     );
   }
+  const selection = buildSelection(changedPaths, runEverything);
+  const covered = !runEverything && selection.studio && !selection.workspace && coveredByPullRequest(process.env);
+  if (covered) {
+    console.log(
+      'The open develop to main PR tests this identical tree. Deferring Studio Server checks to its merge run.',
+    );
+    selection.product = false;
+    selection.studio = false;
+  }
+  appendOutput('covered_by_pr', String(covered));
+  for (const [key, enabled] of Object.entries(selection)) appendOutput(key, String(enabled));
   appendOutput('changed_count', String(changedPaths.length));
   console.log(
     `[ci-change-policy] ${runEverything ? 'Full verification requested.' : `Classified ${changedPaths.length} changed paths.`}`,

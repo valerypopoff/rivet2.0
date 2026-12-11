@@ -4,7 +4,28 @@ PostgreSQL and S3-compatible storage are the supported server stores. Kubernetes
 is optional; single-machine commands use Docker Compose without starting a cluster.
 [Supported Server Stack](./server-stack.md) covers single-machine containers and
 the shared release contract. Release commands require explicit `--context` and
-never change the current kubeconfig context.
+never change the current kubeconfig context on the legacy path.
+
+The active [release workflow](release.md) uses committed installation values and
+a private per-run kubeconfig. Native releases select `ha.rolloutStrategy:
+RollingUpdate`, disable paired execution pools and the legacy execution
+controller, and use the execution HPA. Both HA tiers remain StatefulSets:
+execution replaces one worker at a time, without a Deployment surge. Proxy/web
+Deployments keep `maxUnavailable: 0` and `maxSurge: 1`. The single control backend
+may briefly pause editor/dashboard/control API access. Its separate
+`lifecycle.backend` values use a 5-second preStop and 150-second grace, while
+execution and proxy retain their longer drain windows. Legacy default values
+remain OnDelete until the new workflow has completed 2–3 real releases.
+
+The [native execution HPA](runtime-autoscaling.md) scales both ways. The chart
+preserves the live execution and proxy replica counts on upgrade. Allow enough
+memory and distinct nodes for all requested workers. With placement or capacity
+constraints the StatefulSet waits for a replacement to become ready before it
+continues. The release deadline allows for seven serial replacements at 270
+seconds of grace each plus startup. Resetting staging has a separate 15-minute
+deadline because draining the proxy alone can take more than five minutes.
+
+## Legacy OnDelete installations
 
 The opt-in [runtime-HA/singleton developer profile](runtime-ha-singleton-control-plan.md)
 keeps six proxies and two published execution pods, with one web and one combined
@@ -16,7 +37,7 @@ singleton deployment. A developer-only pause is expected; destructive restores
 remain separately disruptive. Retired per-pod runtime-library cache claims are
 retained for recovery; they are not silently deleted or counted as storage savings.
 Runtime autoscaling remains opt-in, must retain at least two execution replicas,
-and may not set its maximum below the initial count. Native HA execution HPA
+and may not set its maximum below the initial count. OnDelete execution HPA
 scale-down stays disabled. The separate opt-in
 [drain-aware controller](runtime-autoscaling.md) enables automatic capacity
 removal through owned retirement rather than killing accepted runs; it requires
@@ -155,7 +176,7 @@ custom endpoint inputs. Local MinIO/release-gate overlays are deliberate disposa
 fixtures, not universal cloud defaults, and retain their explicit local settings.
 
 Backend HA is opt-in and requires immutable release evidence described in the
-[browser-aware HA contract](./ha-rolling-upgrades.md#production-browser-version-continuity).
+[browser-aware HA contract](archive/ha-rolling-upgrades.md#production-browser-version-continuity).
 HA web pods use the configured object-storage Secret references to retain
 compressed immutable frontend files across pod replacement. No database or UI
 key is projected into web pods. Keep `web-assets/` outside object-expiration
@@ -165,7 +186,7 @@ explicit maintenance conversion. Brief restore/bundle-preparation interruption
 while their singleton owner is replaced is expected.
 
 The broader availability guarantees are described in the
-[HA rolling-upgrade contract and acceptance gates](./ha-rolling-upgrades.md).
+[HA rolling-upgrade contract and acceptance gates](archive/ha-rolling-upgrades.md).
 Regional GKE Gateway installations have an opt-in
 `helm/overlays/gke-ha.yaml` frontend policy: six proxy replicas, hard three-zone
 spread, `nodeTaintsPolicy: Honor` and required hostname separation. The optional
@@ -173,17 +194,17 @@ spread, `nodeTaintsPolicy: Honor` and required hostname separation. The optional
 or `Ignore`; the GKE guard requires `Honor`, while generic profiles retain the
 omitted default. Honor needs Kubernetes 1.26+ with the topology node-inclusion
 feature enabled (GA in 1.33). Its higher placement/capacity requirement
-is deliberate; see the [GKE policy and qualification boundary](./ha-rolling-upgrades.md#gke-frontend-availability-policy-qualified-global-edge-pair).
+is deliberate; see the [GKE policy and qualification boundary](archive/ha-rolling-upgrades.md#gke-frontend-availability-policy-qualified-global-edge-pair).
 The exact promoted `1a00f3293` to `35c317ddb` image pair passed isolated GKE,
 PostgreSQL and GCS qualification through a global GKE Gateway, including real
 serving-node consolidation. That does not qualify the existing regional
 production Gateway's withdrawal behavior; see the [read-only production
-handoff boundary](./gcp-ha-staging.md#production-handoff-boundary-found-by-read-only-inspection).
+handoff boundary](archive/gcp-ha-staging.md#production-handoff-boundary-found-by-read-only-inspection).
 The subsequent regional primary/browser upgrade passed, but recovery exposed an
 18-second shared-DNS outage after GKE evicted both DNS replicas. This is a real
 availability gap, separate from the later operator management-stream timeout;
 regional zero-downtime qualification remains blocked. See the
-[regional closure and DNS evidence](./gcp-ha-staging.md#regional-closure-and-dns-failure-analysis-2026-10-19).
+[regional closure and DNS evidence](archive/gcp-ha-staging.md#regional-closure-and-dns-failure-analysis-2026-10-19).
 The proxy mitigation is now implemented locally: shared upstream zones retain
 known peers during transient DNS refresh failure instead of resolving on the
 request path. The controlled-DNS Docker regression checks all three shipped
@@ -327,7 +348,7 @@ restoring the normal OnDelete environment; they accept no work and alone skip th
 preStop propagation sleep. Ordinary serving pods retain the full drain timings.
 The command waits for actual final release settlement before completing its
 ownership journal, not merely Helm success. See the exact
-[maintenance-plan, backup and settlement contracts](deployment-operations.md).
+[maintenance-plan, backup and settlement contracts](archive/deployment-operations.md).
 Only the co-located executor's exact GET bootstrap-configuration route passes
 the application barrier; its existing loopback and dual-token checks still
 apply. Client authorization and graph execution stay denied. Blocking bootstrap
@@ -414,7 +435,7 @@ Wait for the Helm upgrade to complete before switching an endpoint to internal-o
 Do not manually scale a default singleton backend. The opt-in HA composition
 adds signed owner routing and bounded debugger relays while keeping each accepted
 execution process-local. Enable it only through the guarded release command and
-its certified [HA contract](./ha-rolling-upgrades.md), not a raw Helm upgrade.
+its certified [HA contract](archive/ha-rolling-upgrades.md), not a raw Helm upgrade.
 
 Publication commands use the project identity and publication version from the
 single Project Settings read; commands that publish or restore executable draft
@@ -1881,7 +1902,7 @@ edge, rather than treating Kubernetes readiness alone as load-balancer health.
 The non-HA backend remains a validated singleton. Do not raise that composition's
 backend replica count or bypass its validation. The opt-in `ha.enabled` composition
 uses separate OnDelete owners, signed incarnation-fenced editor routing and shared
-coordination; see [HA rolling upgrades](ha-rolling-upgrades.md). It requires its
+coordination; see [HA rolling upgrades](archive/ha-rolling-upgrades.md). It requires its
 guarded release path and qualification, not simply more replicas on the singleton
 Service. Existing singleton-to-HA conversion still needs a separately reviewed
 maintenance transition.

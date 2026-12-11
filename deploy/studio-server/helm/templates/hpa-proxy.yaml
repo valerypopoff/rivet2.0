@@ -13,7 +13,7 @@ spec:
     name: {{ include "rivet.proxyServiceName" . }}
   minReplicas: {{ .Values.autoscaling.proxy.minReplicas }}
   maxReplicas: {{ .Values.autoscaling.proxy.maxReplicas }}
-  {{- if or .Values.autoscaling.executionController.enabled .Values.autoscaling.proxy.scaleDownPaused }}
+  {{- if or .Values.autoscaling.executionController.enabled .Values.autoscaling.proxy.scaleDownPaused (and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "RollingUpdate")) }}
   behavior:
     scaleDown:
       {{- if .Values.autoscaling.proxy.scaleDownPaused }}

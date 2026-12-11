@@ -637,10 +637,21 @@ requests are real HTTP requests, never Playwright mocks, and have no operator
 cookie. The test proxy preserves those actual service headers rather than repairing
 missing/wrong credentials; negative requests verify that distinction. Each repeated
 run must deliver fresh root completion and Subgraph result events, not merely retain
-the previous run's successful node styling. The fixture removes only its own child
-processes, exact containers and their image-created anonymous volumes, and verifies
-that the recorded test volumes are gone. It never prunes Docker or deletes unrelated
-volumes. Diagnostic attachment failures cannot skip runtime cleanup.
+the previous run's successful node styling.
+
+The `hosted-subgraph-auth`, `hosted-save-as` and `backend-restart` browser tests
+share a test-scoped Playwright runtime. PostgreSQL and MinIO use disposable
+`tmpfs` data directories and `--rm`. The fixture stops its children and removes
+its containers after success, failure or timeout, even if diagnostics fail.
+Before launch it records a unique `rivet.test.hosted-subgraph=<uuid>` owner in
+the current Playwright run's temporary directory. Both the CI and observe
+runners check unfinished owners at teardown so a worker crash during setup
+cannot strand a running store. Cleanup targets only matching container IDs
+and keeps the images cached for future runs.
+
+If the whole runner is killed or Docker is unavailable, inspect
+`docker ps -a --filter label=rivet.test.hosted-subgraph` and confirm the owning
+test has ended before removing its exact IDs. Other runs may still be active.
 
 To reproduce locally, build the API and hosted executor first, serve the web
 preview on loopback, then run:
@@ -1021,7 +1032,7 @@ a shared database are not changed.
 This function change alters the verified schema fingerprint. Schema-16 images
 cannot verify/restart against schema 17, so the rollback floor is 17 and adoption
 requires the supported maintenance upgrade, not a widened compatibility window
-or a manual live SQL patch. See [deployment contracts](deployment-operations.md#schema-17-folder-parent-repair).
+or a manual live SQL patch. See [deployment contracts](archive/deployment-operations.md#schema-17-folder-parent-repair).
 
 `verify-managed-workflow-schema.mjs` runs the real schema-16 failure, transactional
 repair, invalid-input rollback, nested/root/ordinary-folder moves, wildcard names,
