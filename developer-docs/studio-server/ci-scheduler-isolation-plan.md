@@ -11,7 +11,153 @@ controller-availability and independent-recovery implementation history; the
 latest checkpoint below governs the remaining staging work. This document does
 not authorize a new run, reset or deployment.
 
-### Current checkpoint: normal retention is part of the recovery contract
+### Current checkpoint: simplify the proxy's Kubernetes collection boundary
+
+**Implemented locally through the focused checks, December 11.** Delivery,
+the committed-source gate and cloud acceptance remain pending.
+This checkpoint supersedes the execution status of the older checkpoints below.
+Keep their completed repairs and evidence; do not repeat their cloud campaigns.
+
+Implementation: `lib/proxy-kubernetes-inventory.mjs` now owns the finite kind
+mapping, CLI request and validated collection result. All seven collection reads
+for six kinds in `proxy-continuity-kubernetes.mjs` use it. The bridge fixture now
+returns real CLI-shaped `List` values with correct item API versions. Invalid
+inventories fail before permission checks or writes; retiring Pods retain their
+existing owner-specific rules.
+
+Review follow-up: the native-client regression now covers all six kinds,
+selectors, empty results, two-page collection and a failed second page. The
+review also reproduced an adjacent route-admission gap: an empty inventory
+passed the universal coverage check. Admission now requires the captured route
+UID in the list before checking other routes, with missing/replacement controls.
+The pre-fix control is `artifacts/proxy-inventory-route-before-fix.log`.
+Envelope diagnostics include the expected and observed API version/kind.
+The connected typed-list test also exposed a policy reread that depended on
+optional item `kind`. The policy owner now supplies the known NetworkPolicy kind
+without rewriting saved observations. The regression retains omitted metadata
+through partial handoff, continuation and cleanup; pre-fix evidence is
+`artifacts/proxy-inventory-typed-owner-before-fix.log`.
+
+Adjacent cloud-boundary review: malformed or repeated Compute inventory pages
+could appear pending or keep pagination running, and HTTP observations did not
+inherit managed phase cancellation. Reproduced locally in
+`artifacts/proxy-cloud-boundary-before-fix.log` and
+`artifacts/proxy-observation-cancellation-before-fix.log`. The cloud reader now
+validates page/optional-item shapes and string tokens, rejects token cycles,
+and retains valid empty results. Cloud and public-proxy requests share the
+existing phase signal without changing request limits or retry policy. Endpoint
+health reads use `readConcurrently` so started siblings settle before failure.
+No new API client, retry layer or cloud campaign was added. Regressions use the
+existing local HTTP fixture and deterministic cancellation/settlement barriers.
+The settlement fixture uses full provider group URLs and propagates an earlier
+observer failure immediately rather than waiting for an unreachable barrier.
+
+Focused evidence: the full bridge adapter reproduced the original failure
+before the repair (`artifacts/proxy-inventory-before-fix.log`). After review,
+all 63 proxy, bridge, continuity and concurrent-read tests passed in 3.53 seconds;
+the expanded native kubectl regression passed in 7.07 seconds. No checks were
+skipped in these runs. Test-style, repository structure, formatting and repository
+policy checks also passed. Current logs: `artifacts/proxy-adjacent-audit-tests.log`,
+`artifacts/proxy-adjacent-audit-native.log`, `artifacts/proxy-adjacent-audit-policy.log`.
+The native regression is in the existing `provider-tool-contracts.test.mjs`
+suite already selected by the native-provider profile; no extra cluster or
+separate CI campaign was added. Steps 1–4 below are implemented; step 5 starts
+with remaining final-source validation when delivery is requested. No commit,
+push, CI, recovery or deployment was started by this implementation.
+
+Release Rivet [48682153186](https://github.com/valerypopoff/rivet2.0/actions/runs/48682153186)
+on `d42412d114a45a03e088d0a489b538e0b76a4748` passed preparation, then failed in
+`rollout-handoff`: `Incomplete bridge network inventory`, actual `List`, expected
+`ServiceList`. The hash-verified actor error identifies
+`lib/proxy-continuity-kubernetes.mjs`'s `bridgeAccess` list reader. Settlement,
+cleanup and verifyCleanup passed, but the run reports retained staging quarantined.
+Admission closed; publication and production deployment were skipped. Neither
+the failed qualification nor earlier successful preflight is reuse approval.
+
+#### Root cause and bounded scope
+
+The component consumes `kubectl get -o json` but assumes the raw Kubernetes API's
+typed collection envelope. Its bridge test fabricates `ServiceList` and
+`NetworkPolicyList` directly, bypassing the native client that produces `List`.
+[Kubernetes documents this distinction](https://kubernetes.io/docs/reference/using-api/api-concepts/#collections).
+The same component also reads Pod, ReplicaSet, Node and HTTPRoute collections
+through unchecked `.items` access. That is an adjacent validation gap, not proof
+that those inventories were incomplete in this run.
+
+The simplification is **one small CLI collection reader for this component**.
+The proxy/bridge code should receive validated resource arrays, not interpret
+transport envelopes separately at each site. Do not add a general Kubernetes
+client, pagination engine, new recovery framework, retries, timeouts or cluster.
+
+1. **Reproduce at the actual boundary.** Preserve the failed actor log. Add a
+   focused check using the pinned native kubectl and the existing local HTTP
+   Kubernetes fixture, without a Kubernetes cluster. Cover Services and
+   NetworkPolicies; add the latter's discovery entry to that fixture only if
+   required. Prove the old bridge reader rejects the actual client output for
+   the documented envelope reason, before changing it. A handwritten typed-list
+   response alone does not reproduce this defect.
+2. **Normalize once; validate rather than merely accept more strings.** Use a
+   finite kind/resource mapping for the component's six collection kinds:
+   Service, NetworkPolicy, Pod, ReplicaSet, Node and HTTPRoute. Accept either the
+   expected typed collection or `apiVersion: v1, kind: List`. For a generic list,
+   require each item's explicit expected kind/API version; only a validated
+   typed envelope may supply omitted item type metadata. Require an array,
+   complete pagination, resource names/UIDs, and the expected namespace for
+   namespaced resources. Reject foreign/mixed resources, duplicates, nested
+   collections and deletion-in-progress where the owning operation requires a
+   live resource. Require the captured route UID in the route inventory before
+   checking coverage. Preserve existing live/retiring-pod semantics at their owner;
+   do not reject intentionally draining pods in the generic decoder. A valid
+   empty list remains valid; each caller owns its required cardinality.
+3. **Use the reader at all seven collection sites in this component.** Replace
+   the bridge-local parser and the Pod/ReplicaSet/Node/HTTPRoute `.items` reads.
+   Return the original resource objects; do not invent resource versions or
+   rewrite their contents. Preserve namespace/UID fences, full route coverage,
+   backend health, bridge permissions, dry-run checks and guarded writes. Leave
+   collection pagination with kubectl; reject a surviving continuation token.
+   Diagnostic messages identify the resource, expected/actual envelope and
+   failed invariant without dumping specifications, credentials or item data.
+4. **Make fixtures faithful and cover the connected path.** Change the existing
+   bridge fixture to the native client's generic envelope by default. Pair its
+   complete bridge orchestration test with the real-kubectl collection check.
+   Add compact typed/generic controls for nonempty and empty results, incorrect
+   kinds/API versions, missing item type in a generic list, pagination, mixed
+   namespace and duplicate identities. Exercise the real client's selectors,
+   empty list, pagination and failure on a later page. Assert rejection precedes permission
+   changes or deployment writes. Keep failure/cancellation settlement checks;
+   do not substitute a newly copied mock for the boundary being repaired.
+5. **Validate and deliver the tooling repair.** Run focused checks first, then
+   the relevant existing clean local profile with the native regression included.
+   Check the final diff through the existing tooling/application compatibility
+   validator. These paths are currently tooling-only; preserve that boundary.
+   After local gates pass, deliver through develop and main, then build/scan and
+   publish qualification tooling. Reuse application build `48657444769` only if
+   the actual final committed trees pass compatibility. No application rebuild
+   is required merely to repair a tool, but never override a failed comparison.
+6. **Inspect the new failed operation before reuse.** With validated tooling,
+   inspect `rivet-q-48682153186-1` read-only and preserve its original evidence.
+   Establish its actual installation, writer, storage and retained-data state;
+   do not assume the candidate was or was not installed. Follow the existing
+   guarded recovery contract if required. Update the private successor binding
+   only from this operation's verified closure. Then require fresh preflight,
+   one new staging qualification, complete responses/recordings and verified
+   idle before protected production preflight. Do not resume the failed run or
+   reuse its failure as a qualified result.
+
+Adjacent audit: `staging-recovery-report`, `staging-quarantine-catalog-readers`,
+`assertCiKindOwner` and the Kind metrics reader consume direct HTTP API responses
+(the metrics path uses `kubectl get --raw`). Their typed-list checks are not the
+same confirmed defect. Do not broaden them merely to make all readers identical.
+Any additional migration needs evidence of a reachable CLI caller, not a matching
+`List` string. Keep this repair in the release path that actually failed.
+
+Completion criteria: one collection decoder replaces seven local interpretations;
+the original native-client discrepancy is reproduced and fixed locally;
+malformed/incomplete inventories still block writes; no new cloud prerequisite
+or runtime application code is added. Full rollout readiness still requires the
+subsequent successful staging and production gates.
+
+### Previous checkpoint: normal retention is part of the recovery contract
 
 Command-runner follow-up: the existing managed runner now always owns its process
 tree, independent of output settings. This removes the implicit

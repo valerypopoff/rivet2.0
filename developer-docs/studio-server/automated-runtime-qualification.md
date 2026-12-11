@@ -1514,6 +1514,52 @@ through every Ready proxy; valid HPA growth is accepted, zero capacity and faile
 individual routes are not. This avoids waiting for the local two-proxy fixture
 count when the reviewed provider installation has one proxy.
 
+### Proxy collection reads during continuity
+
+The [proxy inventory reader](../../deploy/studio-server/scripts/lib/proxy-kubernetes-inventory.mjs)
+owns the six collection kinds used by proxy continuity. It reads through the
+existing managed kubectl command and accepts the client's `v1/List` wrapper as
+well as the expected typed API collection. A generic list must identify each
+item's kind and API version explicitly; only a valid typed envelope supplies
+omitted item type metadata.
+Later isolation-policy reads use their known NetworkPolicy kind rather than
+requiring that optional field in the preserved observation.
+
+The reader rejects missing items, incomplete pagination, mixed kinds/API versions,
+foreign namespaces and duplicate names or UIDs. It returns the original objects.
+Readiness, permitted draining Pods, live bridge-network resources and deletion
+authority remain checks of their existing owners. Kubectl retains pagination
+and command handling; this adds no retries, timeout changes or API client.
+The route-coverage check also requires the captured route UID in the inventory;
+an empty list or a replacement route cannot satisfy it vacuously. Envelope
+errors report the expected and observed API version/kind without resource data.
+
+`proxy-continuity-transition.test.mjs` exercises the full bridge path with native
+CLI-shaped inventories and proves malformed inventories fail before permission
+checks or writes. `provider-tool-contracts.test.mjs` uses the pinned real kubectl
+against the existing local HTTP fixture to cover all six resource kinds, label
+selectors, empty results and pagination. A failed second page must reject the
+whole read. It runs in the existing native-provider profile without a
+Kubernetes cluster. These local proofs do not qualify a release or authorize
+reuse of quarantined staging.
+
+The adjacent regional Compute reader validates page objects and optional item
+arrays before selecting a backend. It follows string continuation tokens once,
+rejects repeated tokens and malformed pages, and permits an omitted `items`
+field for an empty result. This follows the
+[regional backend list contract](https://cloud.google.com/compute/docs/reference/rest/v1/regionBackendServices/list);
+it does not impose Kubernetes collection kinds on a Google response. All pages
+must finish before endpoint-health reads begin.
+
+Cloud and public-proxy HTTP observations share the existing managed phase's
+cancellation signal as well as their existing 15-second request limits. An
+aborted phase cannot start another page or retry, and retains its original
+cancellation reason. Endpoint-health reads use the existing bounded concurrent
+reader, which settles all started siblings before returning an error. The
+read-only Compute retry policy, workload mutation guards and cleanup deadlines
+are unchanged. Local regressions cover malformed/later pages, repeated tokens,
+valid empty and paginated HTTP responses, cancellation and sibling settlement.
+
 ### Optional retained application
 
 Provider PostgreSQL and MinIO fixtures request **250m CPU / 1 GiB RAM each**,

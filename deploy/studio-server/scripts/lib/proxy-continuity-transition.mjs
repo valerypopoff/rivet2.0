@@ -320,7 +320,8 @@ export function createProxyContinuityTransition({
       });
     }
     for (const original of state.accessBasis?.policies ?? []) {
-      observe(identity(original), {}, (live) => {
+      // A typed list can omit per-item kind; this basis contains only policies.
+      observe({ ...identity(original), kind: 'NetworkPolicy' }, {}, (live) => {
         assert.equal(identity(live).uid, original.metadata.uid, 'Bridge isolation policy replaced');
         assert.deepEqual(live.spec, original.spec, 'Bridge isolation policy changed');
       });

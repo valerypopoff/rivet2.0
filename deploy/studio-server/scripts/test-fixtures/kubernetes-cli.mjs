@@ -22,6 +22,7 @@ const apiResources = {
   'policy/v1': ['PodDisruptionBudget'],
   'rbac.authorization.k8s.io/v1': ['Role', 'RoleBinding'],
   'gateway.networking.k8s.io/v1': ['HTTPRoute', 'Gateway'],
+  'networking.k8s.io/v1': ['NetworkPolicy'],
   'networking.gke.io/v1': ['HealthCheckPolicy', 'GCPBackendPolicy'],
 };
 const resourceName = (kind) =>

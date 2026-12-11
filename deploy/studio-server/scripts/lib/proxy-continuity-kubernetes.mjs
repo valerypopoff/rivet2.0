@@ -6,8 +6,9 @@ import { sendGuardedPatch } from './guarded-kubernetes-patch.mjs';
 import { performance } from 'node:perf_hooks';
 import { assertProtectedProxyTemplate, installedProxyTemplate } from './request-continuity.mjs';
 import { parseReleaseResources } from './deployment-readiness.mjs';
-import { runManagedGateCommand } from './managed-gate-command.mjs';
+import { managedGateSignal, runManagedGateCommand } from './managed-gate-command.mjs';
 import { planProxyBridgeAccess, probeProxyApplicationPaths } from './proxy-bridge-access.mjs';
+import { readProxyInventory } from './proxy-kubernetes-inventory.mjs';
 import {
   createProxyContinuityTransition,
   assertProxyContinuityBaseline,
@@ -77,6 +78,8 @@ export function createComputeBackendObserver(
   let token,
     expires = 0;
   const request = async (path, body) => {
+    const owner = managedGateSignal();
+    owner?.throwIfAborted();
     if (!token || now() >= expires) {
       token = await accessToken();
       expires = now() + 300000;
@@ -85,23 +88,30 @@ export function createComputeBackendObserver(
     // Reuse its original 15-second request budget, never replay a cloud mutation.
     const deadline = performance.now() + 15000;
     for (let attempt = 0; ; attempt++) {
+      owner?.throwIfAborted();
       const remaining = deadline - performance.now();
       assert.ok(remaining > 0, 'Compute backend observation failed: request deadline exceeded');
       try {
+        const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(remaining)));
         const response = await fetchImpl(`https://compute.googleapis.com/compute/v1/projects/${project}/${path}`, {
           method: body ? 'POST' : 'GET',
           redirect: 'error',
-          signal: AbortSignal.timeout(Math.max(1, Math.ceil(remaining))),
+          signal: owner ? AbortSignal.any([owner, timeout]) : timeout,
           headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
           ...(body ? { body: JSON.stringify(body) } : {}),
         });
-        if (response.status === 200) return await response.json();
+        if (response.status === 200) {
+          const result = await response.json();
+          owner?.throwIfAborted();
+          return result;
+        }
         await response.body?.cancel().catch(() => {});
         assert.ok(
           attempt < 2 && [429, 500, 502, 503, 504].includes(response.status),
           'Compute backend observation failed',
         );
       } catch (error) {
+        owner?.throwIfAborted();
         const code = error.cause?.code ?? error.code;
         if (
           attempt >= 2 ||
@@ -130,12 +140,28 @@ export function createComputeBackendObserver(
       assert.match(zone, new RegExp(`^${region}-[a-z]$`));
       return `projects/${project}/zones/${zone}/networkEndpointGroups/${neg}`;
     });
-    const all = [];
+    const all = [],
+      pages = new Set();
     let page;
     do {
       const result = await request(
         `regions/${region}/backendServices${page ? `?pageToken=${encodeURIComponent(page)}` : ''}`,
       );
+      assert.ok(
+        result &&
+          typeof result === 'object' &&
+          !Array.isArray(result) &&
+          (result.items === undefined ||
+            (Array.isArray(result.items) &&
+              result.items.every((item) => item && typeof item === 'object' && !Array.isArray(item)))),
+        'Invalid regional backend inventory page',
+      );
+      assert.ok(
+        result.nextPageToken === undefined || typeof result.nextPageToken === 'string',
+        'Invalid regional backend page token',
+      );
+      assert.ok(!result.nextPageToken || !pages.has(result.nextPageToken), 'Repeated regional backend page token');
+      if (result.nextPageToken) pages.add(result.nextPageToken);
       all.push(...(result.items ?? []));
       page = result.nextPageToken;
     } while (page);
@@ -188,8 +214,8 @@ export function createComputeBackendObserver(
       backend.timeoutSec >= minimumRequestSeconds,
       'Provider request timeout is shorter than the protected request',
     );
-    const health = await Promise.all(
-      attachedGroups.map(async (group) => {
+    const health = await readConcurrently(
+      attachedGroups.map((group) => async () => {
         const result = await request(`regions/${region}/backendServices/${backend.name}/getHealth`, {
           group: `https://www.googleapis.com/compute/v1/${group}`,
         });
@@ -269,9 +295,12 @@ export function createKubernetesProxyContinuity({
     return raw.trim() ? JSON.parse(raw) : undefined;
   };
   const nsUid = async () => JSON.parse((await kube(['get', 'namespace', namespace, '-o', 'json'])).stdout).metadata.uid;
-  const pods = async (instance) =>
-    JSON.parse((await kube(['get', 'pods', '-l', `app.kubernetes.io/instance=${instance}`, '-o', 'json'])).stdout)
-      .items;
+  const inventory = (kind, selector) =>
+    readProxyInventory(kube, kind, {
+      ...(kind === 'Node' ? {} : { namespace }),
+      ...(selector === undefined ? {} : { selector }),
+    });
+  const pods = (instance) => inventory('Pod', `app.kubernetes.io/instance=${instance}`);
   const until = async (label, check, deadline = now() + timeoutMs) => {
     let pending;
     const withinDeadline = () =>
@@ -294,14 +323,17 @@ export function createKubernetesProxyContinuity({
     }
   };
   const publicProbe = async (state, probe, token) => {
+    const owner = managedGateSignal();
+    owner?.throwIfAborted();
     const route = state.route ?? (await read({ kind: 'HTTPRoute', name: network.routeName }));
     assert.equal(route.spec.hostnames.length, 1);
     const url = new URL(`https://${route.spec.hostnames[0]}`);
     assert.ok(!url.username && !url.password && url.pathname === '/');
+    const timeout = AbortSignal.timeout(15000);
     return probeProxyApplicationPaths({
       origin: url,
       fetchImpl,
-      signal: AbortSignal.timeout(15000),
+      signal: owner ? AbortSignal.any([owner, timeout]) : timeout,
       headers: probe ? { 'X-Rivet-Continuity-Probe': token } : {},
     });
   };
@@ -327,7 +359,7 @@ export function createKubernetesProxyContinuity({
       throw new ProxyPoolNotReady(`Proxy Deployment ${name} has Pods without Ready/NEG readiness`);
     if (new Set(selected.map((p) => p.spec.nodeName)).size < Math.min(minimum, 2))
       throw new ProxyPoolNotReady(`Proxy Deployment ${name} is not spread across two nodes`);
-    const sets = JSON.parse((await kube(['get', 'replicasets.apps', '-o', 'json'])).stdout).items;
+    const sets = await inventory('ReplicaSet');
     const owned = new Set(
       sets
         .filter((r) =>
@@ -343,7 +375,7 @@ export function createKubernetesProxyContinuity({
       ),
       'Proxy pod is not owned by the captured Deployment',
     );
-    const nodes = JSON.parse((await kube(['get', 'nodes', '-o', 'json'])).stdout).items;
+    const nodes = await inventory('Node');
     const zones = selected.map(
       (p) => nodes.find((n) => n.metadata.name === p.spec.nodeName)?.metadata.labels?.['topology.kubernetes.io/zone'],
     );
@@ -367,21 +399,14 @@ export function createKubernetesProxyContinuity({
     namespaceUid: nsUid,
     read,
     async bridgeAccess(bridge, baseline) {
-      const list = async (resource, kind) => {
-        const value = JSON.parse((await kube(['get', resource, '-o', 'json'])).stdout);
-        assert.equal(value.kind, kind + 'List', 'Incomplete bridge network inventory');
-        assert.ok(Array.isArray(value.items) && !value.metadata?.continue, 'Incomplete bridge network inventory');
-        for (const item of value.items) {
-          assert.equal(item.metadata.namespace, namespace);
-          assert.ok(item.metadata.uid && !item.metadata.deletionTimestamp);
-          if (item.kind !== undefined) assert.equal(item.kind, kind);
-        }
-        return value.items;
-      };
       const [services, policies] = await readConcurrently([
-        () => list('services', 'Service'),
-        () => list('networkpolicies.networking.k8s.io', 'NetworkPolicy'),
+        () => inventory('Service'),
+        () => inventory('NetworkPolicy'),
       ]);
+      assert.ok(
+        [...services, ...policies].every((item) => !item.metadata.deletionTimestamp),
+        'Terminating bridge network resource',
+      );
       const access = planProxyBridgeAccess({
         bridge,
         baseline,
@@ -414,9 +439,11 @@ export function createKubernetesProxyContinuity({
     },
     async baseline({ deadline } = {}) {
       const route = await read({ kind: 'HTTPRoute', name: network.routeName });
-      const routes = JSON.parse(
-        (await kube(['get', 'httproutes.gateway.networking.k8s.io', '-o', 'json'])).stdout,
-      ).items;
+      const routes = await inventory('HTTPRoute');
+      assert.ok(
+        routes.some((item) => item.metadata.uid === route.metadata.uid),
+        'Captured proxy route is missing from route inventory',
+      );
       assert.ok(
         routes
           .filter((r) =>
@@ -530,7 +557,7 @@ export function createKubernetesProxyContinuity({
         () => observeBackend(service),
         () => pods(target === 'bridge' ? state.name : config.release),
         () => publicProbe(state, probe, token),
-        async () => JSON.parse((await kube(['get', 'replicasets.apps', '-o', 'json'])).stdout).items,
+        () => inventory('ReplicaSet'),
         () => read({ kind: 'Deployment', name: target === 'bridge' ? state.name : proxyName }),
         ...(target === 'bridge' ? [async () => observeBackend(await servingService('normal'))] : []),
       ]);

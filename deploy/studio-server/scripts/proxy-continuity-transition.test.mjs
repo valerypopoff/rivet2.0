@@ -9,7 +9,9 @@ import {
   proxyContinuitySettled,
 } from './lib/proxy-continuity-transition.mjs';
 import { createComputeBackendObserver, createKubernetesProxyContinuity } from './lib/proxy-continuity-kubernetes.mjs';
+import { proxyInventoryItems, readProxyInventory } from './lib/proxy-kubernetes-inventory.mjs';
 import { assertContinuityAcceptance } from './lib/request-continuity.mjs';
+import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
 import {
   assertGkeProxyBackendHealth,
   hasReadyGkeNegGate,
@@ -46,10 +48,210 @@ const config = {
   },
 };
 const object = (kind, name, spec) => ({
-  apiVersion: 'v1',
+  apiVersion:
+    {
+      Deployment: 'apps/v1',
+      NetworkPolicy: 'networking.k8s.io/v1',
+      HTTPRoute: 'gateway.networking.k8s.io/v1',
+      Gateway: 'gateway.networking.k8s.io/v1',
+      GCPBackendPolicy: 'networking.gke.io/v1',
+      HealthCheckPolicy: 'networking.gke.io/v1',
+      HorizontalPodAutoscaler: 'autoscaling/v2',
+      PodDisruptionBudget: 'policy/v1',
+    }[kind] ?? 'v1',
   kind,
   metadata: { name, namespace: 'fixture', uid: `uid-${name}`, resourceVersion: '1' },
   spec,
+});
+
+test('proxy inventories accept typed API and generic kubectl lists without rewriting resources', () => {
+  for (const [kind, apiVersion] of [
+    ['Service', 'v1'],
+    ['NetworkPolicy', 'networking.k8s.io/v1'],
+    ['Pod', 'v1'],
+    ['ReplicaSet', 'apps/v1'],
+    ['Node', 'v1'],
+    ['HTTPRoute', 'gateway.networking.k8s.io/v1'],
+  ]) {
+    const scope = kind === 'Node' ? {} : { namespace: 'fixture' };
+    const item = { kind, apiVersion, metadata: { name: 'member', uid: 'uid', ...scope } };
+    for (const envelope of [
+      { kind: 'List', apiVersion: 'v1' },
+      { kind: `${kind}List`, apiVersion },
+    ]) {
+      const items = [item];
+      assert.equal(proxyInventoryItems({ ...envelope, metadata: { continue: '' }, items }, kind, scope), items);
+      assert.deepEqual(proxyInventoryItems({ ...envelope, items: [] }, kind, scope), []);
+    }
+    const untyped = { metadata: item.metadata };
+    assert.equal(proxyInventoryItems({ kind: `${kind}List`, apiVersion, items: [untyped] }, kind, scope)[0], untyped);
+  }
+  const pod = {
+    apiVersion: 'v1',
+    kind: 'Pod',
+    metadata: { name: 'retiring', uid: 'retiring', namespace: 'fixture', deletionTimestamp: '2026-01-01T00:00:00Z' },
+  };
+  assert.equal(
+    proxyInventoryItems({ apiVersion: 'v1', kind: 'List', items: [pod] }, 'Pod', { namespace: 'fixture' })[0],
+    pod,
+  );
+});
+
+test('proxy inventories reject malformed, foreign and incomplete observations', () => {
+  const valid = {
+    apiVersion: 'v1',
+    kind: 'List',
+    metadata: {},
+    items: [{ apiVersion: 'v1', kind: 'Service', metadata: { name: 'service', uid: 'uid', namespace: 'fixture' } }],
+  };
+  assert.equal(proxyInventoryItems(valid, 'Service', { namespace: 'fixture' }).length, 1);
+  const faults = [
+    [
+      (x) => {
+        x.kind = 'PodList';
+      },
+      /collection envelope/,
+    ],
+    [
+      (x) => {
+        x.apiVersion = 'wrong/v1';
+      },
+      /expected v1\/List or v1\/ServiceList; got wrong\/v1\/List/,
+    ],
+    [
+      (x) => {
+        delete x.items;
+      },
+      /missing items/,
+    ],
+    [
+      (x) => {
+        x.items = {};
+      },
+      /missing items/,
+    ],
+    [
+      (x) => {
+        x.metadata = [];
+      },
+      /malformed collection metadata/,
+    ],
+    ...['next', 0, false, null].map((value) => [
+      (x) => {
+        x.metadata.continue = value;
+      },
+      /incomplete pagination/,
+    ]),
+    [
+      (x) => {
+        x.metadata.remainingItemCount = 1;
+      },
+      /remaining items/,
+    ],
+    [
+      (x) => {
+        delete x.items[0].kind;
+      },
+      /item kind/,
+    ],
+    [
+      (x) => {
+        delete x.items[0].apiVersion;
+      },
+      /item API version/,
+    ],
+    [
+      (x) => {
+        x.items[0].kind = 'Pod';
+      },
+      /item kind/,
+    ],
+    [
+      (x) => {
+        x.items[0].apiVersion = 'apps/v1';
+      },
+      /item API version/,
+    ],
+    [
+      (x) => {
+        x.items[0].metadata.namespace = 'foreign';
+      },
+      /item namespace/,
+    ],
+    [
+      (x) => {
+        delete x.items[0].metadata.uid;
+      },
+      /item identity/,
+    ],
+    [
+      (x) => {
+        delete x.items[0].metadata.name;
+      },
+      /item identity/,
+    ],
+    [
+      (x) => {
+        x.items.push(structuredClone(x.items[0]));
+      },
+      /duplicate item identity/,
+    ],
+    [
+      (x) => {
+        x.items.push({ ...structuredClone(x.items[0]), metadata: { ...x.items[0].metadata, name: 'other' } });
+      },
+      /duplicate item identity/,
+    ],
+    [
+      (x) => {
+        x.items[0].items = [];
+      },
+      /malformed item/,
+    ],
+    [
+      (x) => {
+        x.items = [null];
+      },
+      /malformed item/,
+    ],
+  ];
+  for (const [change, message] of faults) {
+    const input = structuredClone(valid);
+    change(input);
+    assert.throws(() => proxyInventoryItems(input, 'Service', { namespace: 'fixture' }), message);
+  }
+});
+
+test('proxy inventory requests are scoped and preserve command failures', async () => {
+  const commands = [];
+  const kube = async (args) => {
+    commands.push(args);
+    return { stdout: JSON.stringify({ apiVersion: 'v1', kind: 'List', items: [] }) };
+  };
+  await readProxyInventory(kube, 'Pod', { namespace: 'fixture', selector: 'app=owned' });
+  await readProxyInventory(kube, 'Node');
+  assert.deepEqual(commands, [
+    ['--namespace', 'fixture', 'get', 'pods', '-l', 'app=owned', '-o', 'json'],
+    ['get', 'nodes', '-o', 'json'],
+  ]);
+  for (const [kind, options] of [
+    ['__proto__', {}],
+    ['Service', {}],
+    ['Node', { namespace: 'foreign' }],
+    ['Pod', { namespace: 'fixture', selector: 'bad\nselector' }],
+  ])
+    await assert.rejects(readProxyInventory(() => assert.fail('Invalid request reached transport'), kind, options));
+  const original = new Error('kubectl failed');
+  await assert.rejects(
+    readProxyInventory(
+      async () => {
+        throw original;
+      },
+      'Service',
+      { namespace: 'fixture' },
+    ),
+    (error) => error === original,
+  );
 });
 function admitRouteDefaults(resource) {
   if (resource.kind === 'HTTPRoute')
@@ -886,6 +1088,7 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     changeServiceOnRead,
     timeoutReadDelay = 0,
     staleServiceRead = false;
+  let inventoryFault;
   const types = {
     services: 'Service',
     'deployments.apps': 'Deployment',
@@ -933,7 +1136,12 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     if (action === 'get' && type === 'namespace') result = { metadata: { uid: 'ns-uid' } };
     else if (action === 'get' && type === 'nodes')
       result = {
+        apiVersion: 'v1',
+        kind: 'List',
+        metadata: {},
         items: ['a', 'b', 'a', 'b'].map((z, i) => ({
+          apiVersion: 'v1',
+          kind: 'Node',
           metadata: {
             name: `node${i}`,
             uid: `nodeuid${i}`,
@@ -944,6 +1152,9 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     else if (action === 'get' && type === 'pods') {
       const instance = args[args.indexOf('-l') + 1].split('=')[1];
       result = {
+        apiVersion: 'v1',
+        kind: 'List',
+        metadata: {},
         items: [...f.live.values()]
           .filter(
             (r) =>
@@ -995,15 +1206,32 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
         }
       }
     } else if (action === 'get' && ['services', 'networkpolicies.networking.k8s.io'].includes(type) && name === '-o') {
-      result = { kind: types[type] + 'List', items: [...f.live.values()].filter((r) => r.kind === types[type]) };
+      result = {
+        apiVersion: 'v1',
+        kind: 'List',
+        metadata: {},
+        items: [...f.live.values()].filter((r) => r.kind === types[type]),
+      };
     } else if (action === 'get' && type === 'httproutes.gateway.networking.k8s.io' && name === '-o') {
-      result = { items: [...f.live.values()].filter((r) => r.kind === 'HTTPRoute') };
+      result = {
+        apiVersion: 'v1',
+        kind: 'List',
+        metadata: {},
+        items: [...f.live.values()].filter((r) => r.kind === 'HTTPRoute'),
+      };
     } else if (action === 'get' && type === 'replicasets.apps') {
       result = {
+        apiVersion: 'v1',
+        kind: 'List',
+        metadata: {},
         items: [...f.live.values()]
           .filter((r) => r.kind === 'Deployment')
           .map((d) => ({
+            apiVersion: 'apps/v1',
+            kind: 'ReplicaSet',
             metadata: {
+              name: `${d.metadata.name}-rs`,
+              namespace: 'fixture',
               uid: `${d.metadata.uid}-rs`,
               ownerReferences: [{ kind: 'Deployment', controller: true, uid: d.metadata.uid }],
             },
@@ -1081,6 +1309,8 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
       f.live.delete(key);
       result = {};
     } else throw Error(`Unexpected fixture command ${action}`);
+    if (inventoryFault?.resource === type && action === 'get' && name === '-o')
+      result = inventoryFault.change(structuredClone(result));
     return { exitCode: 0, stdout: JSON.stringify(result) };
   };
   const adapterOptions = {
@@ -1132,6 +1362,48 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
   assert.equal(commands.length, before, 'Invalid inspection bounds cannot start cluster observations');
   assert.equal((await adapter.inspect()).actualBackendServiceDrainSeconds, 60);
   assert.equal(clock, 60000, 'Observe normal growth without rejecting or crediting the draining predecessor');
+  for (const [resource, change, reason] of [
+    ['services', (list) => ({ ...list, metadata: { continue: 'next' } }), /incomplete pagination/],
+    [
+      'services',
+      (list) => {
+        list.items[0].metadata.namespace = 'foreign';
+        return list;
+      },
+      /unexpected item namespace/,
+    ],
+    [
+      'services',
+      (list) => {
+        list.items[0].metadata.deletionTimestamp = '2026-01-01T00:00:00Z';
+        return list;
+      },
+      /Terminating bridge network resource/,
+    ],
+    [
+      'httproutes.gateway.networking.k8s.io',
+      (list) => ({ ...list, items: [] }),
+      /Captured proxy route is missing from route inventory/,
+    ],
+    [
+      'httproutes.gateway.networking.k8s.io',
+      (list) => {
+        list.items[0].metadata.uid = 'replacement-route';
+        return list;
+      },
+      /Captured proxy route is missing from route inventory/,
+    ],
+  ]) {
+    inventoryFault = { resource, change };
+    const start = commands.length;
+    await assert.rejects(adapter.inspect(), reason);
+    assert.ok(
+      commands.slice(start).every((raw) => ['get', 'exec'].includes(raw[0] === '--namespace' ? raw[2] : raw[0])),
+      'Invalid inventory must fail before authorization checks or writes',
+    );
+    assert.equal(f.live.size, baselineObjectCount);
+  }
+  inventoryFault = undefined;
   deniedNetworkPermission = true;
   await assert.rejects(adapter.inspect(), /permission is missing/);
   deniedNetworkPermission = false;
@@ -1203,7 +1475,20 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     },
   });
   const originalRoute = structuredClone(f.live.get('HTTPRoute/route').spec);
+  // Typed API lists may omit item type metadata. Preserve those original
+  // objects in the saved policy basis, including across a partial handoff.
+  inventoryFault = {
+    resource: 'networkpolicies.networking.k8s.io',
+    change: (list) => ({
+      ...list,
+      apiVersion: 'networking.k8s.io/v1',
+      kind: 'NetworkPolicyList',
+      items: list.items.map(({ kind, apiVersion, ...item }) => item),
+    }),
+  };
   await assert.rejects(waitForBridgePolicy.prepare(f.operation), /Timed out.*bridge backend request timeout is 30s/i);
+  inventoryFault = undefined;
+  assert.equal(f.operation.record.proxyContinuity.accessBasis.policies[0].kind, undefined);
   assert.deepEqual(f.live.get('HTTPRoute/route').spec, originalRoute);
   assert.equal(f.operation.record.proxyContinuity.mutations?.bridge, undefined);
   pendingPolicyReads = 1;
@@ -1219,6 +1504,20 @@ test('Kubernetes adapter runs the full owned handoff with NEG admission, live po
     autoscaling: { proxy: { minReplicas: 4, scaleDownPaused: true, handoffFromMinReplicas: 2 } },
   });
   await adapter.verify(f.operation);
+  const cancelled = new AbortController();
+  const cancellationReason = Error('Public proxy observation cancelled');
+  const cancelledAdapter = createKubernetesProxyContinuity({
+    ...adapterOptions,
+    fetchImpl: async (_url, options) => {
+      cancelled.abort(cancellationReason);
+      assert.equal(options.signal.aborted, true, 'Public proxy requests must share phase cancellation');
+      throw options.signal.reason;
+    },
+  });
+  await assert.rejects(
+    withManagedGateSignal(cancelled.signal, () => cancelledAdapter.verify(f.operation)),
+    (error) => error === cancellationReason,
+  );
   // After the initial four-Pod handoff, two remaining healthy zones and a
   // public 200 still do not prove four available serving proxies.
   bridgePodLimit = 2;
@@ -1754,6 +2053,129 @@ test('native proxy overlap tolerates pending replacements only with an actual zo
   }
 });
 
+test('Compute inventory rejects malformed or repeating pages instead of reporting a pending backend', async (t) => {
+  for (const [name, pages, reason] of [
+    ['array page', [[]], /Invalid regional backend inventory page/],
+    ['null page', [null], /Invalid regional backend inventory page/],
+    ['non-array items', [{ items: {} }], /Invalid regional backend inventory page/],
+    ['null items', [{ items: null }], /Invalid regional backend inventory page/],
+    ['invalid backend item', [{ items: [null] }], /Invalid regional backend inventory page/],
+    ['non-string token', [{ items: [], nextPageToken: 0 }], /Invalid regional backend page token/],
+    ['malformed later page', [{ nextPageToken: 'next' }, []], /Invalid regional backend inventory page/],
+    ['repeated token', [{ nextPageToken: 'next' }, { nextPageToken: 'next' }], /Repeated regional backend page token/],
+  ]) {
+    await t.test(name, async () => {
+      let calls = 0;
+      const observe = createComputeBackendObserver(config.network, {
+        accessToken: async () => 'local-only',
+        fetchImpl: async (_url, options) => {
+          assert.equal(options.method, 'GET', 'Incomplete inventory must not start endpoint health reads');
+          // Bound the pre-fix cycle reproducer as well as the repaired path.
+          if (calls >= pages.length) return Response.json({}, { status: 403 });
+          return Response.json(pages[calls++]);
+        },
+      });
+      await assert.rejects(observe(regionalEndpointFixture().service, { allowPending: true }), reason);
+      assert.equal(calls, pages.length);
+    });
+  }
+});
+
+test('Compute observations honor phase cancellation without requesting or retrying more pages', async () => {
+  for (const stage of ['before-token', 'after-token', 'after-page', 'transport-failure']) {
+    const controller = new AbortController();
+    const reason = Error(`cancelled ${stage}`);
+    let tokens = 0,
+      requests = 0;
+    if (stage === 'before-token') controller.abort(reason);
+    const observe = createComputeBackendObserver(config.network, {
+      accessToken: async () => {
+        tokens++;
+        if (stage === 'after-token') controller.abort(reason);
+        return 'local-only';
+      },
+      fetchImpl: async (_url, options) => {
+        requests++;
+        controller.abort(reason);
+        if (stage === 'transport-failure') throw Object.assign(Error('reset'), { code: 'ECONNRESET' });
+        assert.equal(options.signal.aborted, true, 'The HTTP request must share phase cancellation');
+        return Response.json({ nextPageToken: 'next' });
+      },
+    });
+    await assert.rejects(
+      withManagedGateSignal(controller.signal, () =>
+        observe(regionalEndpointFixture().service, { allowPending: true }),
+      ),
+      (error) => error === reason,
+    );
+    assert.equal(tokens, stage === 'before-token' ? 0 : 1);
+    assert.equal(requests, ['before-token', 'after-token'].includes(stage) ? 0 : 1);
+  }
+});
+
+test(
+  'Compute health settles concurrent reads before propagating the original failure',
+  { timeout: 5000 },
+  async (t) => {
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    t.after(() => release());
+    let started;
+    const waiting = new Promise((resolve) => {
+      started = resolve;
+    });
+    const original = Error('Endpoint health read failed');
+    const groups = ['a', 'b'].map(
+      (zone) =>
+        `https://www.googleapis.com/compute/v1/projects/fixture-project/zones/europe-central2-${zone}/networkEndpointGroups/current-neg`,
+    );
+    const observe = createComputeBackendObserver(config.network, {
+      accessToken: async () => 'local-only',
+      fetchImpl: async (_url, options) => {
+        if (options.method === 'GET')
+          return Response.json({
+            items: [
+              {
+                name: 'backend',
+                id: '123',
+                loadBalancingScheme: 'EXTERNAL_MANAGED',
+                timeoutSec: 300,
+                healthChecks: ['check'],
+                backends: groups.map((group) => ({ group })),
+              },
+            ],
+          });
+        if (JSON.parse(options.body).group.endsWith(groups[0])) throw original;
+        started();
+        await held;
+        return Response.json({ healthStatus: [] });
+      },
+    });
+    let settled = false;
+    const observed = observe(regionalEndpointFixture().service).then(
+      () => {
+        settled = true;
+      },
+      (error) => {
+        settled = true;
+        return error;
+      },
+    );
+    await Promise.race([
+      waiting,
+      observed.then((error) => {
+        throw error ?? Error('Health reads never started');
+      }),
+    ]);
+    await new Promise(setImmediate);
+    assert.equal(settled, false, 'One failed endpoint cannot abandon an active sibling read');
+    release();
+    assert.equal(await observed, original);
+  },
+);
+
 test('only transient read-only Compute transport failures retry within the original request budget', async () => {
   for (const [code, expected] of [
     ['ECONNRESET', 2],
@@ -1843,6 +2265,7 @@ test('real regional Compute HTTP reads distinguish pending attachment, unhealthy
       );
     } else {
       assert.equal(request.method, 'GET');
+      const page = new URL(request.url, 'http://fixture.invalid').searchParams.get('pageToken');
       const backend = {
         name: 'actual-backend',
         id: '123',
@@ -1861,9 +2284,16 @@ test('real regional Compute HTTP reads distinguish pending attachment, unhealthy
         ).map((group) => ({ group })),
       };
       response.end(
-        JSON.stringify({
-          items: mode === 'missing' ? [] : mode === 'ambiguous' ? [backend, { ...backend, id: '456' }] : [backend],
-        }),
+        JSON.stringify(
+          mode === 'empty'
+            ? {}
+            : mode === 'paginated' && !page
+              ? { nextPageToken: 'next page+/=' }
+              : {
+                  items:
+                    mode === 'missing' ? [] : mode === 'ambiguous' ? [backend, { ...backend, id: '456' }] : [backend],
+                },
+        ),
       );
     }
   });
@@ -1879,6 +2309,16 @@ test('real regional Compute HTTP reads distinguish pending attachment, unhealthy
       fetch(`http://127.0.0.1:${server.address().port}${new URL(url).pathname}${new URL(url).search}`, options),
   });
   assert.equal(assertGkeProxyBackendHealth(f.pods, f.service, await observe(f.service)).length, 2);
+  mode = 'paginated';
+  const beforePages = calls.length;
+  assert.equal(assertGkeProxyBackendHealth(f.pods, f.service, await observe(f.service)).length, 2);
+  assert.deepEqual(
+    calls
+      .slice(beforePages)
+      .filter((c) => c.method === 'GET')
+      .map((c) => new URL(c.path, 'http://fixture.invalid').searchParams.get('pageToken')),
+    [null, 'next page+/='],
+  );
   mode = 'transient';
   assert.equal(assertGkeProxyBackendHealth(f.pods, f.service, await observe(f.service)).length, 2);
   assert.equal(unavailable.size, 2, 'Both backend-list GET and read-only getHealth POST may recover');
@@ -1898,7 +2338,7 @@ test('real regional Compute HTTP reads distinguish pending attachment, unhealthy
   await assert.rejects(observe(f.service, { allowPending: true }), /duplicate endpoint group/);
   mode = 'missing-zone';
   assert.equal((await observe(f.service, { allowPending: true })).healthy, false);
-  for (const pending of ['missing', 'no-check']) {
+  for (const pending of ['missing', 'empty', 'no-check']) {
     mode = pending;
     assert.equal((await observe(f.service, { allowPending: true })).healthy, false);
     await assert.rejects(observe(f.service), /exactly one|health checks/);

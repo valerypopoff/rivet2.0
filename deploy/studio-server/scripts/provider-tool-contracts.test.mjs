@@ -37,9 +37,140 @@ import { CiRetainedKindGate } from './ci-retained-lifecycle.mjs';
 import { stagingReleasePair } from './test-fixtures/release-pair.mjs';
 import { autoscalerPolicy } from './lib/execution-autoscaler.mjs';
 import { actorRecoveryApplicationValues } from './fixtures/actor-recovery-values.mjs';
+import { readProxyInventory } from './lib/proxy-kubernetes-inventory.mjs';
 
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url));
 const evidence = { workflow: 'Build Images', runId: '123', runAttempt: 1 };
+
+test(
+  'native kubectl collections reach the proxy inventory reader without typed-list assumptions',
+  { timeout: 30000 },
+  async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-proxy-inventory-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const errors = [];
+    const namespace = 'proxy-inventory';
+    const selector = 'rivet.dev/proxy-inventory=true';
+    const servicePath = `/api/v1/namespaces/${namespace}/services`;
+    const pages = [];
+    let failContinuation = false;
+    const f = await fixture(t, operation(), {
+      intercept(packet) {
+        try {
+          assert.equal(packet.req.method, 'GET', 'Inventory verification must remain read-only');
+          assertFixtureRequest(packet.req);
+          if (packet.url.pathname === servicePath) {
+            assert.equal(packet.url.searchParams.get('labelSelector'), selector);
+            const continuation = packet.url.searchParams.get('continue') ?? '';
+            assert.ok(['', 'second'].includes(continuation), 'Unexpected inventory continuation');
+            pages.push(continuation);
+            if (continuation && failContinuation) {
+              packet.res.statusCode = 403;
+              packet.result({
+                apiVersion: 'v1',
+                kind: 'Status',
+                status: 'Failure',
+                reason: 'Forbidden',
+                code: 403,
+                message: 'inventory continuation denied',
+              });
+            } else {
+              packet.result({
+                apiVersion: 'v1',
+                kind: 'ServiceList',
+                metadata: {
+                  resourceVersion: '1',
+                  continue: continuation ? '' : 'second',
+                  ...(!continuation ? { remainingItemCount: 1 } : {}),
+                },
+                items: [packet.objects.get(`${servicePath}/${continuation ? 'second' : 'owned'}`)],
+              });
+            }
+            return true;
+          }
+          return cliDiscovery(packet) || nativeKubernetes(packet);
+        } catch (error) {
+          errors.push(error);
+          packet.res.statusCode = 500;
+          packet.result({ message: error.message });
+          return true;
+        }
+      },
+    });
+    const cases = [
+      ['Service', 'v1', servicePath],
+      ['NetworkPolicy', 'networking.k8s.io/v1', `/apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies`],
+      ['Pod', 'v1', `/api/v1/namespaces/${namespace}/pods`],
+      ['ReplicaSet', 'apps/v1', `/apis/apps/v1/namespaces/${namespace}/replicasets`],
+      ['Node', 'v1', '/api/v1/nodes'],
+      [
+        'HTTPRoute',
+        'gateway.networking.k8s.io/v1',
+        `/apis/gateway.networking.k8s.io/v1/namespaces/${namespace}/httproutes`,
+      ],
+    ];
+    for (const [kind, apiVersion, collection] of cases) {
+      f.store(`${collection}/owned`, {
+        kind,
+        apiVersion,
+        metadata: {
+          name: 'owned',
+          ...(kind === 'Node' ? {} : { namespace }),
+          uid: `uid-${kind}`,
+          labels: { 'rivet.dev/proxy-inventory': 'true' },
+        },
+        spec: {},
+      });
+    }
+    f.store(`${servicePath}/second`, {
+      ...f.objects.get(`${servicePath}/owned`),
+      metadata: { name: 'second', namespace, uid: 'uid-second', labels: { 'rivet.dev/proxy-inventory': 'true' } },
+    });
+    const before = JSON.stringify([...f.objects]);
+    const kubeconfig = path.join(directory, 'kubeconfig.json');
+    await fs.writeFile(
+      kubeconfig,
+      JSON.stringify({
+        apiVersion: 'v1',
+        kind: 'Config',
+        clusters: [{ name: 'local', cluster: { server: f.origin } }],
+        users: [],
+        contexts: [{ name: 'local', context: { cluster: 'local' } }],
+        'current-context': 'local',
+      }),
+    );
+    const deadline = performance.now() + 20000;
+    const kube = async (args) => {
+      const timeoutMs = Math.floor(deadline - performance.now());
+      assert.ok(timeoutMs > 0, 'Native inventory test deadline expired');
+      const result = await run(
+        process.env.RIVET_K8S_KUBECTL_BIN || 'kubectl',
+        ['--kubeconfig', kubeconfig, '--request-timeout=5s', ...args],
+        { capture: true, timeoutMs },
+      );
+      const raw = JSON.parse(result.stdout);
+      assert.equal(raw.kind, 'List', 'The pinned native client must exercise the original discrepancy');
+      return result;
+    };
+    for (const [kind] of cases) {
+      const items = await readProxyInventory(kube, kind, { ...(kind === 'Node' ? {} : { namespace }), selector });
+      assert.deepEqual(
+        items.map((item) => item.metadata.uid),
+        kind === 'Service' ? ['uid-Service', 'uid-second'] : [`uid-${kind}`],
+      );
+    }
+    assert.deepEqual(pages, ['', 'second'], 'The real client must collect both pages');
+    assert.deepEqual(
+      await readProxyInventory(kube, 'NetworkPolicy', { namespace, selector: 'rivet.dev/proxy-inventory=missing' }),
+      [],
+    );
+    failContinuation = true;
+    await assert.rejects(readProxyInventory(kube, 'Service', { namespace, selector }), /inventory continuation denied/);
+    assert.deepEqual(pages, ['', 'second', '', 'second']);
+    assert.deepEqual(errors, []);
+    assert.equal(JSON.stringify([...f.objects]), before, 'Inventory reading must not change fixture resources');
+  },
+);
 
 test('native Helm accepts the actual compact idle and active CI fixture, including separate edge and execution spread', async (t) => {
   const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-compact-values-'));
