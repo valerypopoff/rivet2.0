@@ -4,6 +4,78 @@ import path from 'node:path';
 import { stagingOwner } from './reusable-staging-state.mjs';
 import { observeStagingJanitor } from './staging-janitor-health.mjs';
 import { assertStagingHandoffComplete } from './staging-recovery-contract.mjs';
+import { RetainedStagingApplication } from './retained-staging-application.mjs';
+import { assertStagingTarget } from './staging-target-identity.mjs';
+
+/** Shared read-only identity gate for preparation and its hosted diagnostic. */
+export function inspectHostedStagingTargets({ production, staging, kubeconfig, run, phase }) {
+  phase.name = 'production-identity';
+  const productionRead = setupKubernetes(production, kubeconfig, run);
+  const system = productionRead('namespace', 'kube-system', null);
+  const namespace = productionRead('namespace', production.namespace, null);
+  assert.ok(system?.metadata.uid && !system.metadata.deletionTimestamp);
+  assert.equal(namespace?.metadata.uid, production.namespaceUid, 'Production namespace changed before preparation');
+  assert.ok(!namespace.metadata.deletionTimestamp);
+  const clusterServer = run('kubectl', [
+    '--kubeconfig',
+    kubeconfig,
+    '--context',
+    production.context,
+    'config',
+    'view',
+    '--minify',
+    '-o',
+    'jsonpath={.clusters[0].cluster.server}',
+  ]).trim();
+  const productionExclusion = {
+    projectId: production.projectId,
+    region: production.region,
+    clusterName: production.clusterName,
+    clusterUid: system.metadata.uid,
+    clusterServer,
+    namespace: production.namespace,
+    namespaceUid: namespace.metadata.uid,
+  };
+  if (staging.productionExclusion)
+    assert.deepEqual(staging.productionExclusion, productionExclusion, 'Stored production exclusion changed');
+  const settings = { ...staging, productionExclusion };
+  assertStagingTarget(settings);
+  phase.name = 'cluster-identity';
+  const read = setupKubernetes(settings, kubeconfig, run);
+  const stagingSystem = read('namespace', 'kube-system', null);
+  assert.equal(stagingSystem?.metadata?.uid, settings.clusterUid, 'Staging context points to another cluster');
+  assert.ok(!stagingSystem.metadata.deletionTimestamp, 'Staging cluster identity is terminating');
+  return { settings, read };
+}
+
+/** The actual retained contract, with one unchanged sixty-second observation. */
+export async function verifyHostedRetainedReuse(settings, read, monotonicNow = () => performance.now()) {
+  if (!settings.retainedApplication) return { bootstrap: true };
+  const deadline = monotonicNow() + 60000;
+  const remaining = () => {
+    const ms = Math.min(15000, Math.floor(deadline - monotonicNow()));
+    if (ms <= 0) throw Object.assign(Error('Retained reuse admission deadline expired'), { code: 'ETIMEDOUT' });
+    return ms;
+  };
+  const application = new RetainedStagingApplication({
+    settings,
+    operation: { retainedApplication: settings.retainedApplication },
+    api: {
+      json: async (method, resource) => {
+        assert.equal(method, 'GET');
+        const match = resource.match(/^\/api\/v1\/namespaces\/([^/]+)\/configmaps\/([^/]+)$/);
+        assert.ok(match, 'Reuse admission only reads existing control records');
+        assert.equal(match[1], settings.controlNamespace);
+        const value = await read('configmap', match[2], match[1], undefined, remaining());
+        remaining();
+        return value;
+      },
+    },
+  });
+  const result = await application.verifyReuseContract();
+  remaining();
+  return result;
+}
 
 export function setupKubernetes(settings, kubeconfig, run) {
   return (resource, name, namespace = settings.controlNamespace, selector, timeoutMs) => {

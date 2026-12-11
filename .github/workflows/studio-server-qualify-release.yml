@@ -48,7 +48,7 @@ on:
         type: boolean
         default: false
       staging_quota_only:
-        description: Read regional quotas with the hosted staging identity. Requires deploy_production=false and no release selectors.
+        description: Read regional quotas and retained reuse prerequisites with the hosted staging identity. Requires deploy_production=false and no release selectors.
         type: boolean
         default: false
 
@@ -75,7 +75,7 @@ concurrency:
 jobs:
   staging-quota:
     if: ${{ inputs.staging_quota_only }}
-    name: Check staging quota access
+    name: Check staging access and retained reuse
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: rivet-managed-staging
@@ -90,16 +90,28 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Install diagnostic dependencies
+        run: corepack yarn install --immutable
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.RIVET_GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.RIVET_GOOGLE_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        with:
+          install_components: gke-gcloud-auth-plugin,kubectl
       - name: Read shared regional CPU and disk counters
         run: |
           set -euo pipefail
           gcloud compute regions describe europe-central2 --project=wartime-storyteller --format=json |
             jq -e '[.quotas[] | select(.metric == "CPUS" or .metric == "SSD_TOTAL_GB") | {metric,usage,limit}] | select(length == 2)'
+      - name: Read the actual hosted retained reuse contract
+        timeout-minutes: 2
+        env:
+          RIVET_DEPLOYMENT_CONFIGURATION: ${{ secrets.RIVET_DEPLOYMENT_CONFIGURATION }}
+        run: corepack yarn node deploy/studio-server/scripts/read-hosted-staging-prerequisites.mjs
 
   built:
     name: Built — validate immutable inputs

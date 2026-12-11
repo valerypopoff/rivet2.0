@@ -8,22 +8,21 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseAllDocuments } from 'yaml';
 import { packageReusableStaging, assertStagingJanitorAccount } from './package-reusable-staging.mjs';
 import { privateCloudEvidence } from './lib/private-cloud-evidence.mjs';
-import { RetainedStagingApplication } from './lib/retained-staging-application.mjs';
 import { assertActionsQualificationWindow } from './lib/runtime-qualification-execution.mjs';
 import { waitForStagingJanitor, observeStagingJanitor } from './lib/staging-janitor-health.mjs';
 import { stagingOwner, stagingSettingsShape } from './lib/reusable-staging-state.mjs';
 import { assertStagingSetupAccess } from './lib/staging-coordinator-access.mjs';
 import {
-  setupKubernetes,
   assertClosedSetupInventory,
   saveStagingSetup,
   closeStagingSetup,
   assertSetupJanitorUpdate,
+  inspectHostedStagingTargets,
+  verifyHostedRetainedReuse,
 } from './lib/hosted-staging-setup.mjs';
 import { deploymentFailureDetails } from './lib/deployment-diagnostics.mjs';
 import { sizingInput } from './lib/resource-sizing.mjs';
 import { qualificationOnlyInput } from './lib/release-execution-mode.mjs';
-import { assertStagingTarget } from './lib/staging-target-identity.mjs';
 import { verifyStagingIsolation } from './lib/staging-isolation-policy.mjs';
 import { regionalHeadroom, RegionalHeadroomError } from './lib/staging-regional-headroom.mjs';
 import { readInstalledRecovery, readStagingDiskInputs, retainedDiskFields } from './lib/staging-disk-observation.mjs';
@@ -66,7 +65,8 @@ function failureCode(error) {
   )
     return 'permission_denied';
   if (error.code === 'ENOENT') return 'command_unavailable';
-  if (error.code === 'ETIMEDOUT') return 'command_timeout';
+  if (error.code === 'ETIMEDOUT' || /context deadline exceeded|i\/o timeout|TLS handshake timeout|Client.Timeout/i.test(String(error.stderr ?? '')))
+    return 'command_timeout';
   return 'setup_failed';
 }
 
@@ -87,7 +87,7 @@ export async function prepareHostedRelease(mode, options = {}) {
   }
 }
 
-async function preparationFailure(error, phase) {
+export async function preparationFailure(error, phase) {
   const failures = [error];
   const primary = error instanceof AggregateError ? error.cause ?? error.errors[0] : error;
   const detail = { phase: phase.name, code: failureCode(primary), ...deploymentFailureDetails(error) };
@@ -99,9 +99,11 @@ async function preparationFailure(error, phase) {
       failures.push(failure);
     }
   }
+  let durable = false;
   if (phase.authenticated && phase.cloud) {
     try {
       await phase.cloud.put(`setup/${phase.operationId}/${filename}`, Buffer.from(JSON.stringify(detail)));
+      durable = true;
     } catch (failure) {
       failures.push(failure);
     }
@@ -109,7 +111,7 @@ async function preparationFailure(error, phase) {
   const wrapped = new Error(
     primary instanceof RegionalHeadroomError
       ? `Initial staging provisioning has insufficient regional quota: ${primary.message}.`
-      : `Hosted release preparation failed at ${phase.name} (${detail.code}); inspect private setup evidence.`,
+      : `Hosted release preparation failed at ${phase.name} (${detail.code}); ${durable ? 'inspect private setup evidence' : 'durable private setup evidence is unavailable'}.`,
     { cause: failures.length === 1 ? error : new AggregateError(failures, 'Setup and diagnostic persistence failed') },
   );
   // Only this fixed message is public. Native command errors remain in the private cause/receipt.
@@ -235,61 +237,16 @@ async function prepareHostedReleaseWork(
     phase.authenticated = true;
     credentials(p);
     credentials(s);
-    phase.name = 'production-identity';
-    const productionRead = setupKubernetes(p, kubeconfig, run);
-    const productionSystem = productionRead('namespace', 'kube-system', null);
-    const productionNamespace = productionRead('namespace', p.namespace, null);
-    assert.ok(productionSystem?.metadata.uid && !productionSystem.metadata.deletionTimestamp);
-    assert.equal(productionNamespace?.metadata.uid, p.namespaceUid, 'Production namespace changed before preparation');
-    assert.ok(!productionNamespace.metadata.deletionTimestamp);
-    const productionServer = run('kubectl', [
-      '--kubeconfig',
-      kubeconfig,
-      '--context',
-      p.context,
-      'config',
-      'view',
-      '--minify',
-      '-o',
-      'jsonpath={.clusters[0].cluster.server}',
-    ]).trim();
-    const productionExclusion = {
-      projectId: p.projectId,
-      region: p.region,
-      clusterName: p.clusterName,
-      clusterUid: productionSystem.metadata.uid,
-      clusterServer: productionServer,
-      namespace: p.namespace,
-      namespaceUid: productionNamespace.metadata.uid,
-    };
-    if (s.productionExclusion)
-      assert.deepEqual(s.productionExclusion, productionExclusion, 'Stored production exclusion changed');
-    const settings = { ...initial, productionExclusion };
-    assertStagingTarget(settings);
-    phase.name = 'cluster-identity';
-    const read = setupKubernetes(s, kubeconfig, run);
-    const system = read('namespace', 'kube-system', null);
-    assert.equal(system?.metadata?.uid, s.clusterUid, 'Staging context points to another cluster');
-    assert.ok(!system.metadata.deletionTimestamp, 'Staging cluster identity is terminating');
+    const { settings, read } = inspectHostedStagingTargets({ production: p, staging: initial, kubeconfig, run, phase });
+    // Both live identities and production exclusion are now established. Early
+    // read failures may persist private diagnostics, never a lock or setup write.
+    const cloud = cloudEvidence({ bucket: configuration.evidenceBucket, prefix: 'qualification' });
+    phase.cloud = cloud;
+    const operationId = `rivet-q-${environment.GITHUB_RUN_ID}-${environment.GITHUB_RUN_ATTEMPT}`;
+    phase.operationId = operationId;
     if (settings.retainedApplication) {
       phase.name = 'retained-reuse-contract';
-      const deadline = monotonicNow() + 60000;
-      const application = new RetainedStagingApplication({
-        settings,
-        operation: { retainedApplication: settings.retainedApplication },
-        api: {
-          json: async (method, resource) => {
-            assert.equal(method, 'GET');
-            const match = resource.match(/^\/api\/v1\/namespaces\/([^/]+)\/configmaps\/([^/]+)$/);
-            assert.ok(match, 'Reuse admission only reads existing control records');
-            assert.equal(match[1], settings.controlNamespace);
-            const remaining = Math.min(15000, Math.floor(deadline - monotonicNow()));
-            assert.ok(remaining > 0, 'Retained reuse admission deadline expired');
-            return read('configmap', match[2], match[1], undefined, remaining);
-          },
-        },
-      });
-      await application.verifyReuseContract();
+      await verifyHostedRetainedReuse(settings, read, monotonicNow);
     }
     await verifyStagingIsolation(settings, async (resource) => {
       const parts = resource.split('/');
@@ -372,10 +329,6 @@ async function prepareHostedReleaseWork(
         throw new RegionalHeadroomError(receipt.initialProvisioning.quotas);
     }
     phase.name = 'package';
-    const cloud = cloudEvidence({ bucket: configuration.evidenceBucket, prefix: 'qualification' });
-    phase.cloud = cloud;
-    const operationId = `rivet-q-${environment.GITHUB_RUN_ID}-${environment.GITHUB_RUN_ATTEMPT}`;
-    phase.operationId = operationId;
     const owner = Buffer.from(
       JSON.stringify({
         operationId,

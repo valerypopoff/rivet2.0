@@ -139,9 +139,14 @@ assert.equal(quotaProbe.environment, 'rivet-managed-staging');
 assert.deepEqual(quotaProbe.permissions, { contents: 'read', 'id-token': 'write' });
 assert.match(quotaProbe.steps[0].env.VALID, /!inputs\.deploy_production/);
 assert.match(
-  quotaProbe.steps.at(-1).run,
+  findStep(quotaProbe, 'Read shared regional CPU and disk counters', 'Hosted staging diagnostic').run,
   /gcloud compute regions describe europe-central2 --project=wartime-storyteller/,
 );
+const reuseProbe = findStep(quotaProbe, 'Read the actual hosted retained reuse contract', 'Hosted staging diagnostic');
+assert.equal(reuseProbe.run, 'corepack yarn node deploy/studio-server/scripts/read-hosted-staging-prerequisites.mjs');
+assert.equal(reuseProbe.env.RIVET_DEPLOYMENT_CONFIGURATION, '${{ secrets.RIVET_DEPLOYMENT_CONFIGURATION }}');
+assert.equal(reuseProbe['timeout-minutes'], 2);
+assert.equal(quotaProbe['timeout-minutes'], 5);
 assert.match(automaticQualification.jobs.deploy.if, /!inputs\.staging_quota_only/);
 assert.equal(automaticQualification.concurrency['cancel-in-progress'], false);
 assert.equal(

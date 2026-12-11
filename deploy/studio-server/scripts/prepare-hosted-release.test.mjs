@@ -5,14 +5,15 @@ import fs from 'node:fs/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { prepareHostedRelease, cleanupHostedStagingSetup } from './prepare-hosted-release.mjs';
+import { prepareHostedRelease, cleanupHostedStagingSetup, preparationFailure } from './prepare-hosted-release.mjs';
+import { readHostedStagingPrerequisites } from './read-hosted-staging-prerequisites.mjs';
 import { waitForStagingJanitor, observeStagingJanitor } from './lib/staging-janitor-health.mjs';
 import { stagingCoordinatorControlRole, stagingCoordinatorRunnerRole } from './lib/staging-coordinator-access.mjs';
 import { spawnSync } from 'node:child_process';
 import { stagingIsolationObjects } from './lib/staging-isolation-policy.mjs';
 import { regionalHeadroom } from './lib/staging-regional-headroom.mjs';
 import { diskFixture, retainedClaimFixture } from './test-fixtures/staging-disks.mjs';
-import { setupKubernetes, assertClosedSetupInventory } from './lib/hosted-staging-setup.mjs';
+import { setupKubernetes, assertClosedSetupInventory, verifyHostedRetainedReuse } from './lib/hosted-staging-setup.mjs';
 import { nativeStagingOriginProof } from './lib/staging-bootstrap-origin.mjs';
 
 function addRetainedReuseEvidence(fixture) {
@@ -56,6 +57,154 @@ function addRetainedReuseEvidence(fixture) {
 }
 
 const setupCause = (error) => (error.cause instanceof AggregateError ? error.cause.errors[0] : error.cause ?? error);
+
+test('reuse reads keep one deadline, reject late results and preserve native failures', async (t) => {
+  const f = await fixture(t);
+  const settings = {
+    ...f.configuration.staging,
+    retainedApplication: {
+      protocol: 1,
+      namespace: 'rivet-staging-persistent',
+      recordName: 'rivet-staging-application',
+    },
+  };
+  const data = retainedClaimFixture(settings);
+  addRetainedReuseEvidence(data);
+  let time = 0;
+  const reads = [];
+  const read = (_kind, name, namespace, selector, timeout) => {
+    assert.equal(namespace, settings.controlNamespace);
+    assert.equal(selector, undefined);
+    assert.ok(timeout > 0 && timeout <= 15000);
+    reads.push(name);
+    return name === settings.retainedApplication.recordName ? data.configmap : data.previous;
+  };
+  assert.equal((await verifyHostedRetainedReuse(settings, read, () => time)).bootstrap, false);
+  assert.deepEqual(reads, [settings.retainedApplication.recordName, data.previous.metadata.name]);
+  await assert.rejects(
+    verifyHostedRetainedReuse(
+      settings,
+      async (...args) => {
+        const value = read(...args);
+        await Promise.resolve();
+        time = 60000;
+        return value;
+      },
+      () => time,
+    ),
+    /deadline expired/,
+  );
+  time = 0;
+  const failure = Object.assign(Error('native read failed'), { stderr: 'context deadline exceeded' });
+  await assert.rejects(
+    verifyHostedRetainedReuse(
+      settings,
+      () => {
+        throw failure;
+      },
+      () => time,
+    ),
+    (e) => e === failure,
+  );
+});
+
+for (const fault of [undefined, 'wrong-production', 'reuse-read'])
+  test(`hosted read-only diagnostic shares the live target and reuse gates: ${fault ?? 'healthy'}`, async (t) => {
+    const f = await fixture(t),
+      s = f.configuration.staging;
+    s.retainedApplication = {
+      protocol: 1,
+      namespace: 'rivet-staging-persistent',
+      recordName: 'rivet-staging-application',
+    };
+    const data = retainedClaimFixture(s);
+    addRetainedReuseEvidence(data);
+    const reads = [],
+      diagnostics = [];
+    const environment = {
+      ...f.environment,
+      RIVET_QUALIFICATION_DEPLOY_PRODUCTION: 'false',
+      RIVET_DEPLOYMENT_CONFIGURATION: JSON.stringify(f.configuration),
+    };
+    const failure = Object.assign(Error('native request failed'), { stderr: 'context deadline exceeded' });
+    const result = readHostedStagingPrerequisites({
+      environment,
+      cloudEvidence: () => ({
+        put: async (name, bytes) => diagnostics.push({ name, value: JSON.parse(bytes) }),
+        acquire: () => assert.fail('A read-only diagnostic cannot acquire a lock'),
+      }),
+      run: (bin, args, env, timeout) => {
+        assert.equal(env.RIVET_DEPLOYMENT_CONFIGURATION, undefined);
+        assert.ok(timeout > 0 && timeout <= 85000);
+        if (bin === 'gcloud') {
+          assert.deepEqual(args.slice(0, 3), ['container', 'clusters', 'get-credentials']);
+          return '';
+        }
+        assert.equal(bin, 'kubectl');
+        assert.ok(args.includes('get') || args.includes('view'), 'No application or setup writes');
+        if (args.includes('production-context')) {
+          if (args.includes('view')) return 'https://production.invalid';
+          return JSON.stringify({
+            metadata: {
+              uid: args.includes('kube-system')
+                ? 'production-cluster-uid'
+                : fault === 'wrong-production'
+                  ? 'changed'
+                  : 'production-uid',
+            },
+          });
+        }
+        if (args.includes('kube-system')) return JSON.stringify({ metadata: { uid: s.clusterUid } });
+        const at = args.indexOf('get');
+        assert.equal(args[at + 1], 'configmap');
+        assert.ok(timeout <= 15000, 'The shared retained read keeps its original command allowance');
+        const name = args[at + 2];
+        reads.push(name);
+        if (fault === 'reuse-read') throw failure;
+        return JSON.stringify(name === s.retainedApplication.recordName ? data.configmap : data.previous);
+      },
+    });
+    if (!fault) {
+      assert.deepEqual(await result, {
+        readOnly: true,
+        retainedReusePassed: true,
+        sourceSha: f.environment.GITHUB_SHA,
+        qualificationPassed: false,
+        deploymentStarted: false,
+      });
+      assert.equal(reads.length, 2);
+      assert.deepEqual(diagnostics, []);
+    } else {
+      await assert.rejects(result, (error) => {
+        if (fault === 'reuse-read') {
+          assert.equal(setupCause(error), failure);
+          assert.match(error.message, /command_timeout/);
+        }
+        return true;
+      });
+      assert.equal(diagnostics.length, fault === 'wrong-production' ? 0 : 1);
+      if (diagnostics.length) {
+        assert.match(diagnostics[0].name, /^setup\/read-only-123-1\/preparation-failure.json$/);
+        assert.equal(diagnostics[0].value.phase, 'retained-reuse-contract');
+      }
+    }
+  });
+
+test('failed private evidence delivery cannot replace an early preparation failure', async () => {
+  const original = Error('original retained read failed');
+  const wrapped = await preparationFailure(original, {
+    name: 'retained-reuse-contract',
+    authenticated: true,
+    operationId: 'read-only-123-1',
+    cloud: {
+      put: async () => {
+        throw Error('diagnostic unavailable');
+      },
+    },
+  });
+  assert.equal(setupCause(wrapped), original);
+  assert.match(wrapped.message, /durable private setup evidence is unavailable/);
+});
 
 test('empty collection reads remain explicit while missing named objects stay nullable', () => {
   const empty = { items: [], metadata: { resourceVersion: '' } };
@@ -139,6 +288,9 @@ for (const fault of ['quarantined', 'missing-origin', 'incomplete-history'])
     });
     for (const step of ['pool-shapes', 'quota', 'acquire', 'upload', 'create-code', 'apply'])
       assert.ok(!f.events.includes(step), `Rejected reuse must not reach ${step}`);
+    const diagnostic = f.privateEvidence.find((value) => value.name.endsWith('/preparation-failure.json'));
+    assert.ok(diagnostic, 'Early reuse rejection must survive loss of the hosted runner');
+    assert.equal(JSON.parse(diagnostic.bytes).phase, 'retained-reuse-contract');
   });
 
 // test-style: fixture-read: checks only generated private job configuration and packages.
@@ -211,8 +363,8 @@ async function fixture(t, failedStep) {
   const job = path.join(directory, 'rivet-staging');
   const readManifest = (file) => JSON.parse(readFileSync(path.join(job, file), 'utf8'));
   const action = (step) => {
-    // Identity observation is read-only. Compilation still precedes every
-    // remote write, including the evidence lock.
+    // Compilation precedes shared setup writes and the evidence lock. Private
+    // failure diagnostics are allowed after both live identities are verified.
     if (['acquire', 'upload', 'receipt', 'create-code', 'apply'].includes(step)) {
       assert.ok(existsSync(path.join(job, 'package/driver/provider.mjs')));
       assert.ok(existsSync(path.join(job, 'package/driver/driver.json')));
@@ -473,7 +625,10 @@ async function fixture(t, failedStep) {
           },
           saveDirectory: async () => action('upload'),
           put: async (name, bytes) => {
-            action('receipt');
+            if (name.endsWith('/preparation-failure.json')) {
+              assert.ok(events.includes('production-identity') && events.includes('cluster-identity'));
+              events.push('diagnostic');
+            } else action('receipt');
             this.privateEvidence ??= [];
             this.privateEvidence.push({ name, bytes });
             if (this.failEvidence) throw new Error('fixture evidence failure');
@@ -1066,7 +1221,7 @@ test('provider failures do not retry mutations or release a lock with uncertain 
         assert.match(error.cause.message, new RegExp(`fixture ${step} failure`));
         return true;
       });
-      assert.equal(f.events.filter((e) => e !== 'receipt').at(-1), step);
+      assert.equal(f.events.filter((e) => !['receipt', 'diagnostic'].includes(e)).at(-1), step);
       assert.equal(f.events.filter((event) => event === step).length, 1);
       assert.ok(!f.events.includes('release'));
       assert.equal(existsSync(f.jobEnv), false);
@@ -1082,7 +1237,7 @@ test('a valid-looking context for the wrong cluster stops before locking or Kube
     return true;
   });
   assert.deepEqual(
-    f.events.filter((e) => e !== 'receipt'),
+    f.events.filter((e) => !['receipt', 'diagnostic'].includes(e)),
     [
       'credentials',
       'credentials',
@@ -1103,7 +1258,7 @@ test('an unresolved or incomplete staging inventory preserves the existing clean
       if (mode === 'malformed') f.registries = [{ data: { record: 'invalid-json' } }];
       if (mode === 'incomplete') f.registryContinuation = 'next';
       await assert.rejects(f.prepare());
-      assert.equal(f.events.filter((e) => e !== 'receipt').at(-1), 'registries');
+      assert.equal(f.events.filter((e) => !['receipt', 'diagnostic'].includes(e)).at(-1), 'registries');
       assert.ok(!f.events.includes('acquire') && !f.events.includes('apply') && !f.events.includes('release'));
       assert.equal((await f.cleanup()).state, 'not-started');
     });

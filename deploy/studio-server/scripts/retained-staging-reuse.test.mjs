@@ -38,6 +38,7 @@ import { objectDigest } from './lib/guarded-kubernetes-patch.mjs';
 import { proveStagingWriterExit, stagingWriterPath } from './lib/staging-actor-observation.mjs';
 import { stagingVmDeletionFixture } from './test-fixtures/staging-vm-deletion.mjs';
 import { stagingWriterStopped } from './lib/staging-recovery-contract.mjs';
+import { verifyHostedRetainedReuse } from './lib/hosted-staging-setup.mjs';
 
 async function writerProofFile(t, contents) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-writer-proof-'));
@@ -1407,6 +1408,25 @@ for (const imported of [false, true])
           assert.equal(inherited.retainedDataHistory.rows.workflow_recordings.length, 1);
           assert.equal(JSON.parse(current.completion.data.record).reuseCompletion.protocol, 2);
           assert.equal(JSON.parse(current.completion.data.record).reuseCompletion.qualificationPassed, false);
+          const hostedReads = [];
+          const hosted = await verifyHostedRetainedReuse(
+            f.state.settings,
+            (kind, name, namespace, selector, timeout) => {
+              assert.equal(kind, 'configmap');
+              assert.equal(namespace, f.state.settings.controlNamespace);
+              assert.equal(selector, undefined);
+              assert.ok(timeout > 0 && timeout <= 15000);
+              hostedReads.push(name);
+              return f.state.api.json('GET', `/api/v1/namespaces/${namespace}/configmaps/${name}`);
+            },
+          );
+          assert.equal(hosted.bootstrap, false);
+          assert.ok(hostedReads.includes(current.record.reuseCompletion.journalName));
+          assert.equal(
+            hash((await f.state.read()).record),
+            before,
+            'Hosted admission must preserve the original failure',
+          );
           assert.equal((await verifyRetainedStagingCleanup(f.state)).retainedApplication.phase, 'quarantined');
         },
       );

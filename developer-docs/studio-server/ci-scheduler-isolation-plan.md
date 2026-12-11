@@ -13,6 +13,36 @@ not authorize a new run, reset or deployment.
 
 ### Current checkpoint: bounded staging admission and useful failures
 
+**Current rollout checkpoint, December 11:** main `a3898ed5d` passed Build
+`48806214811` and Build Images `48806214938` (38 successes/four expected skips).
+Both required user server commits are included. Private reader v31 subsequently
+passed admission in74.462s after scoped duplicate-read and logging repairs.
+Staging-only run `48817424572/1` then failed in hosted preparation at
+`retained-reuse-contract`, before setup/actor execution; admission is closed and
+production was skipped. Fresh maintained reads verified the retained contract,
+the failed operation's registry absence and zero runner Jobs/Pods. The exact
+hosted exception is not recoverable from its artifacts: the early failure was
+written only to the ephemeral runner before private cloud diagnostics existed.
+The Cloud audit read was inconclusive, not proof of an application defect.
+
+Remaining order: preserve early failure evidence only after both live target
+identities pass; share the existing target/reuse reads with the existing manual
+hosted diagnostic (no new workflow/input or qualification mechanism); cover
+failure persistence, identity rejection, strict deadlines and completed-recovery
+journal reads locally. Then deliver through develop/main, run that read-only
+probe with the real CI identity and inspect its private cause before another
+staging qualification. Reuse build48806214938 only after the native application
+input compatibility and new tooling publication checks pass. The focused target,
+reuse, recovery-transition and diagnostic regressions passed 262 cases locally;
+repository policy also passed after replacing its positional quota-step check
+with named quota/reuse checks. Final immutable-source validation and hosted
+diagnosis remain pending. Do not replay the
+failed workflow or renew its frozen scope, and do not advance production without
+successful staging, independent reusable-idle checks and protected preflight.
+
+The following admission/delivery notes are historical; the checkpoint above
+governs current rollout status and source selection.
+
 **Delivery follow-up, December 11:** validated `b9752e221` passed develop Build
 `48797124110`, but Verify Studio Server `48797123739` failed in the managed
 Workflow events integration at its old expected retention rejection. User
