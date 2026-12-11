@@ -49,11 +49,7 @@ import {
   initializeAppSettingsRepositories,
 } from '../app-settings/settings-repository.js';
 import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
-import {
-  workflowEventSettingsRepository,
-  writeWorkflowEventSettings,
-  readLiveWorkflowEventSettings,
-} from '../workflow-events/settings.js';
+import { workflowEventSettingsRepository, writeWorkflowEventSettings } from '../workflow-events/settings.js';
 import { createServerWorkflowEventService, disposeWorkflowEvents } from '../workflow-events/runtime.js';
 import { verifyCombine } from './helpers/workflow-event-combine.js';
 import { appSettingsRouter, createCombineSettingsRouter } from '../routes/app-settings.js';
@@ -163,7 +159,7 @@ try {
   await verifyManagedWorkflowSchema(admin);
   await verifyRunOutcomeMigration(admin);
   assert.deepEqual((await migrateManagedWorkflowSchema(admin)).appliedVersions, []);
-  const store = new WorkflowEventStore(writer, reader, () => readLiveWorkflowEventSettings().retentionDays);
+  const store = new WorkflowEventStore(writer, reader);
   await verifyCombine(admin, store);
   await verifyWorkflowEventRunOutcomes(admin, store);
   const receipts = await Promise.all(
@@ -188,7 +184,7 @@ try {
       };
     },
   } as unknown as Pool;
-  const lost = await new WorkflowEventStore(lostWriter, reader, 30).append(event('lost'), 'test');
+  const lost = await new WorkflowEventStore(lostWriter, reader).append(event('lost'), 'test');
   assert.equal(lost.error?.outcome, 'unknown');
   assert.equal((await store.append(event('lost'), 'test')).error, null);
 
@@ -520,7 +516,7 @@ try {
       await lock.query('ROLLBACK');
       lock.release();
     }
-    const lostStore = new WorkflowEventStore(lostWriter, reader, 30);
+    const lostStore = new WorkflowEventStore(lostWriter, reader);
     await checkNonfatalWrite('lost-acknowledgement', (e, ms) => lostStore.append(e, 'failure-test', {}, ms), 'unknown');
     await checkNonfatalWrite(
       'unexpected-transport-failure',

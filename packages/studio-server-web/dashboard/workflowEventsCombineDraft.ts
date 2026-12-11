@@ -12,6 +12,7 @@ import {
   decodeEventField,
   encodeEventField,
   initialWorkflowEventRange,
+  parseWorkflowEventRange,
   newWorkflowEventQueryId,
   restoreEventFilter,
   toTypedEventFilter,
@@ -44,11 +45,9 @@ export function addCombineSource(d: CombineDraft): CombineDraft {
   return { ...d, sources: [...d.sources, { ...newSource(n), keys: d.sources[0]!.keys.map(() => '') }] };
 }
 export const newCombineDraft = (): CombineDraft => {
-  const range = initialWorkflowEventRange(),
-    sources = [newSource(1), newSource(2)];
+  const sources = [newSource(1), newSource(2)];
   return {
-    from: new Date(range.from).toISOString(),
-    to: new Date(range.to).toISOString(),
+    ...initialWorkflowEventRange(),
     match: 'run',
     sources,
     columns: sources.map((s) => ({ alias: s.id, key: JSON.stringify({ kind: 'time' }), label: s.label + ' time' })),
@@ -91,7 +90,7 @@ export function captureCombine(d: CombineDraft): CombineQuery {
   if (names.includes('') || new Set(names).size !== names.length) throw new Error('Give each source a unique name.');
   if (!headings.length || headings.includes('') || new Set(headings).size !== headings.length)
     throw new Error('Choose columns with unique headings.');
-  if (!(Date.parse(d.from) < Date.parse(d.to))) throw new Error('Choose a valid time range.');
+  const range = parseWorkflowEventRange(d.from, d.to);
   const options = resultFields(d),
     byRef = new Map(options.map((o) => [o.name, o]));
   const lookup = (name: string) => {
@@ -121,8 +120,7 @@ export function captureCombine(d: CombineDraft): CombineQuery {
   });
   return {
     mode: 'combine',
-    from: d.from,
-    to: d.to,
+    ...range,
     match: d.match,
     sources,
     columns: d.columns.map((c) => ({

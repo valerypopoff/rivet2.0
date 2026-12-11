@@ -475,6 +475,113 @@ test('closing cancels CSV, temporary errors preserve rows and revoked access cle
   expect(downloads).toBe(0);
 });
 
+test.describe('Workflow event date ranges', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test('workflow events filter exact historical and future dates and show empty matches normally', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-11-01T06:30:42.123Z'));
+    await setup(page);
+    const queries: { from: string; to: string }[] = [];
+    await page.route('**/api/workflow-events/query', (route) => {
+      queries.push(route.request().postDataJSON());
+      return route.fulfill({ json: result([]) });
+    });
+    await open(page);
+    await expect(page.getByText('No matching stored events.', { exact: true })).toBeVisible();
+    expect(queries).toEqual([
+      expect.objectContaining({ from: '2026-10-31T06:31:00.000Z', to: '2026-11-01T06:31:00.000Z' }),
+    ]);
+    const future = await page.evaluate(() => {
+      const from = new Date();
+      from.setHours(0, 0, 0, 0);
+      const to = new Date(from);
+      to.setDate(to.getDate() + 3);
+      const input = (date: Date) =>
+        new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      return { from: input(from), to: input(to) };
+    });
+    for (const range of [future, { from: '1800-01-01T00:00', to: '1800-01-02T00:00' }]) {
+      await page.getByLabel('From (local time)', { exact: true }).fill(range.from);
+      await page.getByLabel('To (exclusive, local time)', { exact: true }).fill(range.to);
+      const expected = await page.evaluate(
+        ({ from, to }) => ({ from: new Date(from).toISOString(), to: new Date(to).toISOString() }),
+        range,
+      );
+      const before = queries.length;
+      await page.getByRole('button', { name: 'Run query', exact: true }).click();
+      await expect.poll(() => queries.length).toBe(before + 1);
+      expect(queries.at(-1)).toMatchObject(expected);
+      await expect(page.getByText('No matching stored events.', { exact: true })).toBeVisible();
+      await expect(page.getByText(/Choose a valid range within event retention/)).toHaveCount(0);
+    }
+  });
+
+  test('local date edits reject skipped clock times and prepare Events, Combine and field suggestions consistently', async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date('2026-03-08T07:30:42Z'));
+    await setupMockCombine(page);
+    const queries: { mode: string; from: string; to: string }[] = [];
+    const fields: { mode?: string; from: string; to: string }[] = [];
+    await page.route('**/api/workflow-events/query', (route) => {
+      const q = route.request().postDataJSON();
+      queries.push(q);
+      return route.fulfill({
+        json:
+          q.mode === 'combine'
+            ? { mode: 'combine', queriedAt: '2026-03-08T07:30:42Z', invalidKeys: [0, 0], rows: [] }
+            : result(),
+      });
+    });
+    await page.route('**/api/workflow-events/fields', (route) => {
+      fields.push(route.request().postDataJSON());
+      return route.fulfill({ json: { sampled: true, truncated: false, fields: [], eventNames: [] } });
+    });
+    await open(page);
+    await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+    for (const mode of ['events', 'combine']) {
+      if (mode === 'combine') {
+        await page.getByRole('button', { name: 'Combine events', exact: true }).click();
+        for (const n of [1, 2])
+          await page
+            .getByRole('region', { name: `Source ${n}`, exact: true })
+            .getByRole('combobox', { name: 'Event name', exact: true })
+            .fill(`parts-${n}`);
+      }
+      const from = page.getByLabel('From (local time)', { exact: true });
+      const to = page.getByLabel('To (exclusive, local time)', { exact: true });
+      await from.fill('2026-03-08T02:30');
+      await to.fill('2026-03-08T03:30');
+      await expect(from).toHaveValue('2026-03-08T02:30');
+      const before = queries.length;
+      await page.getByRole('button', { name: 'Run query', exact: true }).click();
+      await expect(page.getByText('Choose a valid local date and time.', { exact: true })).toBeVisible();
+      expect(queries).toHaveLength(before);
+      const suggest = page
+        .getByRole('region', { name: 'Source 1', exact: true })
+        .getByRole('button', { name: 'Suggest fields' });
+      if (mode === 'combine') {
+        const beforeFields = fields.length;
+        await suggest.click();
+        await expect(page.getByText('Choose a valid local date and time.', { exact: true })).toBeVisible();
+        expect(fields).toHaveLength(beforeFields);
+      }
+      await from.fill('2026-03-08T01:30:00.123');
+      await to.fill('2026-03-08T03:30:00.456');
+      const expected = { from: '2026-03-08T06:30:00.123Z', to: '2026-03-08T07:30:00.456Z' };
+      if (mode === 'combine') {
+        await suggest.click();
+        await expect.poll(() => fields.filter((q) => q.mode === 'combine').length).toBe(1);
+        expect(fields.at(-1)).toMatchObject(expected);
+        await expect(suggest).toBeEnabled();
+      }
+      await page.getByRole('button', { name: 'Run query', exact: true }).click();
+      await expect.poll(() => queries.length).toBe(before + 1);
+      expect(queries.at(-1)).toMatchObject({ mode, ...expected });
+    }
+  });
+});
+
 test('workflow events filters, summaries, escaped details and retained modal state', async ({ page }) => {
   await setup(page);
   const queries: Record<string, unknown>[] = [];

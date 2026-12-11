@@ -3,7 +3,7 @@ import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events
 import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { compileEventQuery, parseEventQuery } from '../workflow-events/query.js';
+import { compileEventQuery, parseEventQueryDefinition } from '../workflow-events/query.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from '../workflow-events/outcome-view.js';
 import { legacyWorkflowEventRetentionDays } from '../workflow-events/config.js';
 import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
@@ -67,12 +67,15 @@ test('event query rejects invalid ranges, deep or excessive filters and malforme
   for (const input of [
     null,
     { ...base, from: base.to },
+    { ...base, from: base.to, to: base.from },
+    { ...base, from: 'not-a-date' },
+    { ...base, to: '2026-12-01T00:00:00+25:00' },
     { ...base, sql: 'DROP TABLE workflow_events' },
     { ...base, mode: 'summary', metric: 'distinct' },
     { ...base, filter: { combinator: 'and', rules: Array(33).fill(rule) } },
     ...['\0', '\ud800'].map((value) => ({ ...base, filter: { ...rule, value } })),
   ]) {
-    assert.throws(() => parseEventQuery(input, 30, now));
+    assert.throws(() => parseEventQueryDefinition(input));
   }
   for (const cursor of [
     'garbage',
@@ -86,7 +89,7 @@ test('event values and paths remain SQL parameters; literal text wildcard escapi
   const value = "%' OR 1=1 --\\_";
   const path = ["a.b'", '__proto__'];
   const compiled = compileEventQuery(
-    parseEventQuery({ ...base, filter: { field: { kind: 'data', path }, operator: 'contains', value } }, 30, now),
+    parseEventQueryDefinition({ ...base, filter: { field: { kind: 'data', path }, operator: 'contains', value } }),
   );
   assert.ok(!compiled.text.includes(value));
   assert.ok(!compiled.text.includes(path[0]!));
@@ -104,14 +107,10 @@ test('run-result conditions enforce their enum and numeric types before reaching
     ['runDurationMs', Infinity],
   ] as const) {
     assert.throws(() =>
-      parseEventQuery(
-        {
-          ...base,
-          filter: { field: { kind: 'metadata', name }, operator: 'eq', value: invalid },
-        },
-        30,
-        now,
-      ),
+      parseEventQueryDefinition({
+        ...base,
+        filter: { field: { kind: 'metadata', name }, operator: 'eq', value: invalid },
+      }),
     );
   }
   for (const [name, value] of [
@@ -119,14 +118,10 @@ test('run-result conditions enforce their enum and numeric types before reaching
     ['runDurationMs', 0],
   ] as const) {
     assert.doesNotThrow(() =>
-      parseEventQuery(
-        {
-          ...base,
-          filter: { field: { kind: 'metadata', name }, operator: 'eq', value },
-        },
-        30,
-        now,
-      ),
+      parseEventQueryDefinition({
+        ...base,
+        filter: { field: { kind: 'metadata', name }, operator: 'eq', value },
+      }),
     );
   }
 });
@@ -198,34 +193,39 @@ test('legacy event settings preserve retention on upgrade and saved retention ig
   }
 });
 
-test('an existing event reader applies changed retention without recreating its pool', async () => {
+test('saved retention changes do not reject date filters before or after SQL', async () => {
   await withMemoryAppSettings(async () => {
     let connections = 0;
+    let duringQuery: (() => Promise<unknown>) | undefined;
     const pool = {
       connect: async () => {
         connections++;
-        return { query: async () => ({ rows: [] }), release() {} };
+        return {
+          query: async () => {
+            await duringQuery?.();
+            return { rows: [] };
+          },
+          release() {},
+        };
       },
     } as unknown as Pool;
-    const store = new WorkflowEventStore(pool, pool, () => readLiveWorkflowEventSettings().retentionDays);
+    const store = new WorkflowEventStore(pool, pool);
     await writeWorkflowEventSettings(
       { enabled: false, retentionDays: 30 },
       workflowEventSettingsRepository.readSync().revision,
     );
     const query = { ...base, from: new Date(now - 8 * 86400000).toISOString() };
     await store.query(query);
-    await writeWorkflowEventSettings(
-      { enabled: false, retentionDays: 7 },
-      workflowEventSettingsRepository.readSync().revision,
-    );
-    await assert.rejects(store.query(query), /retention/);
-    assert.equal(connections, 1);
-    await writeWorkflowEventSettings(
-      { enabled: false, retentionDays: 30 },
-      workflowEventSettingsRepository.readSync().revision,
-    );
+    duringQuery = () =>
+      writeWorkflowEventSettings(
+        { enabled: false, retentionDays: 7 },
+        workflowEventSettingsRepository.readSync().revision,
+      );
     await store.query(query);
-    assert.equal(connections, 2);
+    duringQuery = undefined;
+    assert.equal(readLiveWorkflowEventSettings().retentionDays, 7);
+    await store.query(query);
+    assert.equal(connections, 3);
   });
 });
 
@@ -404,7 +404,7 @@ test('ambiguous completion and failed duplicate lookup cannot report a definite 
         release() {},
       }),
     } as unknown as Pool;
-    const result = await new WorkflowEventStore(pool, pool, 30).append(event, 'test');
+    const result = await new WorkflowEventStore(pool, pool).append(event, 'test');
     assert.equal(result.error?.outcome, scenario === 'statement-rejected' ? 'rejected' : 'unknown', scenario);
     assert.ok(!JSON.stringify(result).includes('private'));
   }
@@ -423,7 +423,7 @@ test('cancelling during database setup cannot start a new event write', async ()
       release() {},
     }),
   } as unknown as Pool;
-  const store = new WorkflowEventStore(pool, pool, 30);
+  const store = new WorkflowEventStore(pool, pool);
   const result = await store.append(event, 'test', {}, 3000, controller.signal);
   assert.equal(statements.length, 1, 'Cancellation before INSERT must leave event storage untouched.');
   assert.ok(statements[0]!.startsWith('SELECT set_config'));
@@ -469,6 +469,28 @@ const combination: CombineQuery = {
   })),
   columns: [{ alias: 'a', label: 'Time', field: { kind: 'time' } }],
 };
+test('event and Combine ranges compare fractional seconds and offsets without millisecond truncation', () => {
+  for (const [from, to, valid] of [
+    ['2026-12-01T00:00:00.123456Z', '2026-12-01T00:00:00.123457Z', true],
+    ['2026-12-01T04:00:00.123456+04:00', '2026-12-01T00:00:00.123457Z', true],
+    ['2026-12-01T00:00:00Z', '2026-12-01T00:00:00.000001Z', true],
+    ['2026-12-01T00:00:00.999999Z', '2026-12-01T00:00:01Z', true],
+    ['2026-12-01T00:00:00.123457Z', '2026-12-01T00:00:00.123456Z', false],
+    ['2026-12-01T00:00:00.123456Z', '2026-12-01T00:00:00.1234560Z', false],
+    ['2026-12-01T04:00:00.123456+04:00', '2026-12-01T00:00:00.123456Z', false],
+  ] as const) {
+    const range = { from, to };
+    for (const parse of [
+      () => parseEventQueryDefinition({ ...base, ...range }),
+      () => parseCombine({ ...combination, ...range }),
+    ]) {
+      if (valid) {
+        const query = parse();
+        assert.deepEqual([query.from, query.to], [from, to]);
+      } else assert.throws(parse, /valid date range/);
+    }
+  }
+});
 test('Combine validates one shared condition budget, typed keys, alias ownership and expansion on both execute and save', () => {
   const rule = { field: { kind: 'data', path: ['literal.key'] }, operator: 'exists' };
   const items = [
@@ -489,7 +511,6 @@ test('Combine validates one shared condition budget, typed keys, alias ownership
   }
   const old = { ...combination, from: '2020-01-01T00:00:00Z', to: '2020-01-02T00:00:00Z' };
   assert.equal(parseCombine(old).from, old.from);
-  assert.throws(() => parseCombine(old, 30), /retention/);
 });
 test(
   'Combine holds the only reader through dispatched SQL and checks cancellation, timeout and drain before any following query',
@@ -497,7 +518,7 @@ test(
   async (t) => {
     let now = performance.now();
     t.mock.method(performance, 'now', () => now);
-    for (const stop of ['abort', 'drain', 'deadline', 'oversize', 'retention'] as const) {
+    for (const stop of ['abort', 'drain', 'deadline', 'oversize'] as const) {
       let open!: () => void,
         dispatched!: () => void,
         discarded = false;
@@ -525,8 +546,7 @@ test(
         },
       };
       const pool = { connect: async () => client } as unknown as Pool;
-      let days = 30;
-      const store = new WorkflowEventStore(pool, pool, () => days);
+      const store = new WorkflowEventStore(pool, pool);
       const task = store.combine(
         { ...combination, from: new Date(Date.now() - 2 * 86400000).toISOString() },
         owner.signal,
@@ -538,16 +558,13 @@ test(
         if (stop === 'deadline') now += 5001;
         if (stop === 'abort') owner.abort();
         if (stop === 'drain') store.closeAdmission();
-        if (stop === 'retention') days = 1;
         assert.equal(store.reads.active, 1);
       } finally {
         open();
       }
       await assert.rejects(
         task,
-        { abort: /abort/i, drain: /draining/, deadline: /timed out/, oversize: /candidate/, retention: /retention/ }[
-          stop
-        ],
+        { abort: /abort/i, drain: /draining/, deadline: /timed out/, oversize: /candidate/ }[stop],
       );
       assert.equal(store.reads.active, 0);
       assert.ok(discarded);
@@ -607,31 +624,30 @@ test('inferred field definitions cannot enlarge a saved collection past its rest
   assert.throws(() => parseSavedCombine(raw), /256 KiB/);
 });
 
-test('readers discard results when retention shrinks or their store is replaced during SQL', async () => {
+test('readers discard results when their store is replaced during SQL', async () => {
   const range = { from: new Date(now - 2 * 86400000).toISOString(), to: base.to };
-  for (const mode of ['events', 'summary', 'fields', 'combineFields'] as const) {
-    for (const change of ['owner', 'retention'] as const) {
-      let days = 30,
-        replaced = false,
-        discarded = false;
-      const pool = {
-        connect: async () => ({
-          query: async () => {
-            if (change === 'owner') replaced = true;
-            else days = 1;
-            return { rows: [] };
-          },
-          release: (discard: boolean) => {
-            discarded = discard;
-          },
-        }),
-      } as unknown as Pool;
-      const store = new WorkflowEventStore(pool, pool, () => days);
-      const check = () => {
-        if (replaced) throw Error('Storage changed');
-      };
-      const read =
-        mode === 'combineFields'
+  for (const mode of ['events', 'summary', 'fields', 'combine', 'combineFields'] as const) {
+    let replaced = false,
+      discarded = false;
+    const pool = {
+      connect: async () => ({
+        query: async () => {
+          replaced = true;
+          return { rows: [] };
+        },
+        release: (discard: boolean) => {
+          discarded = discard;
+        },
+      }),
+    } as unknown as Pool;
+    const store = new WorkflowEventStore(pool, pool);
+    const check = () => {
+      if (replaced) throw Error('Storage changed');
+    };
+    const read =
+      mode === 'combine'
+        ? store.combine({ ...combination, ...range }, undefined, check)
+        : mode === 'combineFields'
           ? store.combineFields(
               { ...range, mode: 'combine', selector: combination.sources[0]!.selector },
               undefined,
@@ -640,10 +656,9 @@ test('readers discard results when retention shrinks or their store is replaced 
           : mode === 'fields'
             ? store.fields(range, undefined, check)
             : store.query({ ...range, mode }, undefined, check);
-      await assert.rejects(read, change === 'owner' ? /storage changed/i : /retention/);
-      assert.ok(discarded);
-      assert.equal(store.reads.active, 0);
-    }
+    await assert.rejects(read, /storage changed/i);
+    assert.ok(discarded);
+    assert.equal(store.reads.active, 0);
   }
 });
 
@@ -675,7 +690,7 @@ test(
         },
       }),
     } as unknown as Pool;
-    const store = new WorkflowEventStore(pool, pool, () => 30);
+    const store = new WorkflowEventStore(pool, pool);
     const read = store.query({ ...base, includeRunMetadata: true }, owner.signal);
     try {
       await Promise.race([started, read.then(() => assert.fail('Expected a pending rollback'))]);

@@ -18,7 +18,7 @@ import {
   resultFields,
   type CombineDraft,
 } from './workflowEventsCombineDraft';
-import { localTime } from './workflowEventsQuery';
+import { localTime, parseWorkflowEventRange } from './workflowEventsQuery';
 import { CombineEventSource, recentCombineSources } from './CombineEventSource';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
 import { savedCombineResource } from './appSettingsApi';
@@ -129,7 +129,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
       const selector = s.selector;
       const result = await workflowEventsRequest(
         'fields',
-        { mode: 'combine', from: d.from, to: d.to, selector },
+        { mode: 'combine', ...parseWorkflowEventRange(d.from, d.to), selector },
         signal,
       );
       signal.throwIfAborted();
@@ -235,7 +235,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
                 type="datetime-local"
                 step="0.001"
                 value={localTime(d[k])}
-                onChange={(e) => modify({ [k]: e.target.value ? new Date(e.target.value).toISOString() : '' })}
+                onChange={(e) => modify({ [k]: e.target.value })}
               />
             </label>
           ))}

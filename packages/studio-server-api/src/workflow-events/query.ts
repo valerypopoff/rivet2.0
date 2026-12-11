@@ -4,6 +4,7 @@ import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   outcomeFilter,
   needsOutcomeView,
+  isWorkflowEventRange,
   WORKFLOW_EVENT_METADATA_FIELDS,
   type WorkflowEventField,
   type WorkflowEventQuery,
@@ -88,7 +89,7 @@ export const eventMetadataColumns: Readonly<Record<string, string | undefined>> 
   operationId: 'operation_id',
 };
 
-/** Validate the portable definition independently of today's retention window. */
+/** Validate an executable or saved definition; dates filter rows, not retention policy. */
 export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
   // Bound tree traversal before recursive schema validation.
   let count = 0,
@@ -125,28 +126,15 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
       throw new EventQueryError('Select a valid run result.');
   };
   if (q.filter) checkRunFields(q.filter);
-  const start = Date.parse(q.from),
-    end = Date.parse(q.to);
-  if (start >= end) throw new EventQueryError('Choose a valid date range.');
+  checkEventRange(q);
   if (q.mode === 'summary' && q.metric === 'distinct' && !q.distinctField)
     throw new EventQueryError('Select a distinct field.');
   if (q.mode === 'summary' && q.cursor) throw new EventQueryError('Summary queries do not use event cursors.');
   return q;
 }
 
-export function parseEventQuery(input: unknown, retentionDays: number, now = Date.now()): WorkflowEventQuery {
-  const q = parseEventQueryDefinition(input);
-  checkEventRetention(q, retentionDays, now);
-  return q;
-}
-
-export function checkEventRetention(
-  q: Pick<WorkflowEventQuery, 'from' | 'to'>,
-  retentionDays: number,
-  now = Date.now(),
-) {
-  if (Date.parse(q.from) < now - retentionDays * 86400000 || Date.parse(q.to) > now + 86400000)
-    throw new EventQueryError('Choose a valid range within event retention.');
+export function checkEventRange(q: Pick<WorkflowEventQuery, 'from' | 'to'>): void {
+  if (!isWorkflowEventRange(q.from, q.to)) throw new EventQueryError('Choose a valid date range.');
 }
 
 export function sqlEventField(f: WorkflowEventField, param: (value: unknown) => string, alias = ''): string {

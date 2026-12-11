@@ -27,6 +27,17 @@ export const WORKFLOW_EVENT_RUN_RESULT_LABELS = {
 export function isWorkflowEventRunField(field: WorkflowEventField): boolean {
   return field.kind === 'metadata' && Object.hasOwn(WORKFLOW_EVENT_RUN_FIELD_TYPES, field.name);
 }
+/** Compare validated absolute ISO dates without losing sub-millisecond precision. */
+export function isWorkflowEventRange(from: string, to: string): boolean {
+  const start = Date.parse(from),
+    end = Date.parse(to);
+  if (start !== end) return start < end;
+  if (!Number.isFinite(start)) return false;
+  // Equal milliseconds imply the same UTC second. Canonical decimal fractions
+  // compare lexically, including values with different numbers of digits.
+  const fraction = (value: string) => (/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1] ?? '').replace(/0+$/, '');
+  return fraction(from) < fraction(to);
+}
 export type WorkflowEventField =
   | { kind: 'data'; path: string[] }
   | { kind: 'metadata'; name: (typeof WORKFLOW_EVENT_METADATA_FIELDS)[number] };

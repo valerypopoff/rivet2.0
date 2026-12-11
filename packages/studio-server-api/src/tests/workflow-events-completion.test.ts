@@ -100,7 +100,7 @@ for (const phase of ['setup', 'duplicate insert'] as const) {
             };
           },
         } as unknown as Pool;
-        const store = new WorkflowEventStore(pool, pool, 30);
+        const store = new WorkflowEventStore(pool, pool);
         const pending = store.completeRun(storedCompletion, 'test', owner.signal).finally(() => {
           settled = true;
         });
@@ -144,7 +144,7 @@ test('duplicate completion lookup uses the remaining original deadline', async (
       };
     },
   } as unknown as Pool;
-  await new WorkflowEventStore(pool, pool, 30).completeRun(storedCompletion, 'test');
+  await new WorkflowEventStore(pool, pool).completeRun(storedCompletion, 'test');
   assert.deepEqual(timeouts, ['2000', '700']);
 });
 

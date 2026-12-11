@@ -6,6 +6,9 @@ import { listenTestServer } from './helpers/http-server-harness.js';
 import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from '../workflow-events/routes.js';
 import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
 import { workflowEventFailure } from '@valerypopoff/rivet2-core';
+import type { Pool } from 'pg';
+import { WorkflowEventStore } from '../workflow-events/store.js';
+import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 
 test('internal event writes require both trusted credentials before parsing and retain caller deadline', async () => {
   const previous = process.env.RIVET_KEY;
@@ -55,6 +58,88 @@ test('internal event writes require both trusted credentials before parsing and 
     await server.close();
     if (previous === undefined) delete process.env.RIVET_KEY;
     else process.env.RIVET_KEY = previous;
+  }
+});
+
+test('event reads accept historical and future date filters and return empty matches over HTTP', async () => {
+  const statements: unknown[][] = [];
+  const pool = {
+    connect: async () => ({
+      query: async (sql: string, values: unknown[] = []) => {
+        statements.push(values);
+        return {
+          rows: sql.startsWith('WITH k0')
+            ? [{ invalid: [0, 0], matches: [] }]
+            : sql.startsWith('SELECT COUNT(*)')
+              ? [{ count: '0', excluded: '0' }]
+              : [],
+        };
+      },
+      release() {},
+    }),
+  } as unknown as Pool;
+  const store = new WorkflowEventStore(pool, pool);
+  const app = express();
+  app.use(
+    '/api/workflow-events',
+    createWorkflowEventsRouter(() => store, true),
+  );
+  app.use(
+    (
+      error: { status?: number; message: string },
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      res.status(error.status ?? 500).json({ error: error.message });
+    },
+  );
+  const server = await listenTestServer(createServer(app));
+  const combine: Pick<CombineQuery, 'match' | 'sources' | 'columns'> = {
+    match: 'run',
+    sources: ['a', 'b'].map((id) => ({
+      id,
+      label: id,
+      selector: { kind: 'event', eventName: id },
+      required: true,
+      pick: 'latest',
+      keys: [],
+      fields: [],
+    })),
+    columns: [{ alias: 'a', label: 'Time', field: { kind: 'time' } }],
+  };
+  const now = Date.now();
+  try {
+    for (const range of [
+      { from: '2000-01-01T00:00:00Z', to: '2000-01-02T00:00:00Z' },
+      { from: new Date(now).toISOString(), to: new Date(now + 3 * 86400000).toISOString() },
+      { from: '2026-12-01T04:00:00.123456+04:00', to: '2026-12-01T00:00:00.123457Z' },
+    ]) {
+      for (const [path, body] of [
+        ['query', { ...range, mode: 'events' }],
+        ['query', { ...range, mode: 'summary', metric: 'count' }],
+        ['fields', range],
+        ['query', { ...range, mode: 'combine', ...combine }],
+        ['fields', { ...range, mode: 'combine', selector: combine.sources[0]!.selector }],
+      ] as const) {
+        const before = statements.length;
+        const response = await fetch(`${server.baseUrl}/api/workflow-events/${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        assert.equal(response.status, 200, `${path}: ${JSON.stringify(body)}`);
+        const result = (await response.json()) as { rows?: unknown[]; groups?: unknown[]; fields?: unknown[] };
+        assert.deepEqual(path === 'fields' ? result.fields : result.rows, []);
+        if ('mode' in body && body.mode === 'summary') assert.deepEqual(result.groups, [{ keys: [], count: '0' }]);
+        assert.ok(
+          statements.slice(before).some((values) => values.includes(range.from) && values.includes(range.to)),
+          'The original bounds reach SQL parameters',
+        );
+      }
+    }
+  } finally {
+    await server.close();
   }
 });
 

@@ -35,8 +35,10 @@ Look up both events and run completions by primary key after admitting event IDs
 This applies when a run result or duration is used as a key, filter or output.
 Keep the correlated `LIMIT 1` on those lookups. Without it PostgreSQL can hash the
 whole completion table for a small report. Reports and field suggestions recheck
-storage availability and a tightened retention policy before returning data.
-Reuse the existing event reader, authorization, retention and ordinary SQL predicates. Keep all of this out of event recording and completion.
+storage availability before returning data. Date bounds are filters over existing
+rows, independent of retention settings or the current time. Reuse the existing
+event reader, authorization and ordinary SQL predicates. Keep all of this out of
+event recording and completion.
 The additional saved collection has its own ETag and optional restore key. Only
 a qualified control or combined process registers it. There is no migration.
 
@@ -58,15 +60,30 @@ remains authoritative when validating executed and saved definitions.
 
 ### Ordinary Events and Summary reads
 
-Events, Summary and field suggestions recheck the active store, cancellation and
-the current retention window while reading and before returning results. A retention
-reduction can invalidate an in-flight report. Any dispatched SQL and transaction
-cleanup must settle before the reader's permit is released. These checks use
-in-process state and add no SQL to workflow execution or event recording.
+Events, Summary, Combine and field suggestions accept any valid ordered absolute
+dates, including historical dates outside retention and future end dates. The
+interval remains inclusive at From and exclusive at To. A range with no matching
+stored events returns an empty result, not a retention error. Retention controls
+background deletion only; it does not clamp dates or invalidate an in-flight read.
+Rows older than the configured retention can remain visible until cleanup deletes
+them. Reads still recheck the active store and cancellation before returning results.
+Any dispatched SQL and transaction cleanup must settle before the reader's permit
+is released. These checks use in-process state and add no SQL to workflow
+execution or event recording.
 
 Restoring an ordinary saved query preserves its exact date bounds, including
 fractional seconds. The editor displays local time, and edits support millisecond
-precision. Queries using run results or run time in columns, filters or summaries
+precision. `isWorkflowEventRange` in `studio-server-shared/workflow-events-types.ts`
+compares absolute bounds without truncating fractional seconds; equal instants
+with different offsets or trailing zeros still form an invalid range. Events,
+Combine and field discovery
+use the same browser range preparation. Keep local date edits as text until
+submission, and reject invalid calendar dates or times skipped by a daylight-saving
+change instead of silently normalizing them. Format controls using local calendar
+fields so historical offsets with seconds round-trip correctly. Unedited saved
+bounds remain exact.
+
+Queries using run results or run time in columns, filters or summaries
 require a completion snapshot. The browser rejects an absent or changed snapshot
 on subsequent pages and abandons the CSV before offering a file. An authorization
 denial clears displayed ordinary results and discovered fields while preserving
@@ -211,9 +228,12 @@ metadata filters. They are display/query evidence, never access authority.
   second click cannot compete with its own read for the single analytics slot.
   Draft editing and dismissal remain available; another client may still cause
   an explicit busy response.
-  The initial range is approximately 24 hours, with a one-minute minimum margin
-  inside the shortest supported retention period. Minute rounding cannot make
-  that first request older than the one-day retention cutoff.
+  The initial range spans 24 hours at the date inputs' minute precision, with its
+  exclusive end rounded up to include the current minute. It is independent of
+  the retention setting. Both Events and Combine retain absolute UTC instants in
+  their default drafts and convert to local time only for display. Do not round-trip
+  default bounds through unzoned local time: the repeated daylight-saving hour can
+  shift them by an hour.
 - Retention captures the saved day count once per pass, uses the existing
   maintenance lease and deletes at most 10,000 oldest expired rows per pass.
   It continues when new writes are disabled. Bursts beyond that cleanup rate
@@ -287,8 +307,8 @@ Choose Unsaved query to save the current form under a different name.
 Definitions retain absolute dates, filters, comparison types, result mode,
 grouping and the selected display columns. Selecting a definition restores the form and
 cancels obsolete reads; it does not execute a query. Existing results stay
-labelled until Run query replaces them. Reusing an old date range still applies
-the normal retention checks; users can edit its dates. No result data or page
+labelled until Run query replaces them. Reusing an old date range queries whatever
+matching rows still exist, without a retention or future-date gate. No result data or page
 cursor is stored.
 
 `workflow-events/saved-queries.ts` owns validation and the optional, control-only
@@ -334,6 +354,8 @@ disabled and 30 days. These versioned PostgreSQL settings survive restart and
 synchronize across API roles through the existing settings backend. No environment
 variable enables or overrides recording, and no server restart is required. Already accepted
 writes may settle after disabling; retained events remain readable.
+Days retained governs cleanup, not the dates users can query. Queries can return
+older rows until cleanup removes them, or an empty result after they are removed.
 
 `/api/app-settings/workflow-events` uses the existing operator authentication,
 ETag/If-Match conflict protection and settings Save/Revert UI. Old restore
@@ -378,9 +400,9 @@ The maintained gates are Core node tests, API `workflow-events*.test.ts`,
 PostgreSQL container and tests real commits, duplicate/changed reuse, lost
 acknowledgements, typed queries, byte/microsecond pagination, read cancellation,
 the editor adapter, an actual isolated worker, retention fencing and backup data.
-Retention checks cover legacy settings upgrade, invalid/stale saves, live reader
-updates, bounded cleanup while recording is disabled, and Settings persistence
-after a browser reload.
+Retention checks cover legacy settings upgrade, invalid/stale saves, independence
+of reads from retention updates, bounded cleanup while recording is disabled, and
+Settings persistence after a browser reload.
 
 The API tests share a controlled reader fixture for ordinary queries and field
 discovery. They check retention changes, store replacement, and cancellation
@@ -389,6 +411,12 @@ exact saved ranges and CSV encoding. Playwright checks actual downloads, stale U
 responses and denied access. The managed browser run also exercises the complete
 saved business-key join against PostgreSQL. It requires the disposable API and
 is skipped in a browser-only run.
+
+Date-range HTTP regressions cover historical, future and sub-millisecond bounds
+across Events, Summary, Combine and both field-discovery paths without clamping.
+Browser checks use a fixed clock in `America/New_York` to cover the repeated and
+skipped daylight-saving hours, historical offsets with seconds, and empty matches.
+Keep precise saved-query round trips in the web unit suite.
 
 The managed PostgreSQL fixture reuses one completion ledger for ordinary and
 Combine query plans. Inspect executed completion lookups and account for loop
@@ -508,7 +536,6 @@ unchanged. Managed settled/timing delivery retains one projection revision:
 resetting the session or selecting a different run during the settled callback
 discards that old delivery's remaining timing update. The editor classifies this
 completion as an observational event, not another resource-settlement command.
-
 
 ### Run-result release qualification
 

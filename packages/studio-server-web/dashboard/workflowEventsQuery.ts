@@ -12,6 +12,7 @@ import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   WORKFLOW_EVENT_METADATA_FIELDS,
   isWorkflowEventRunField,
+  isWorkflowEventRange,
 } from '../../studio-server-shared/workflow-events-types';
 
 export const encodeEventField = (field: WorkflowEventField) => JSON.stringify(field);
@@ -33,13 +34,10 @@ export function newWorkflowEventQueryId(): string {
 }
 
 export function initialWorkflowEventRange(now = Date.now()) {
-  const localInput = (time: number) =>
-    new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const end = Math.ceil(now / 60000) * 60000;
   return {
-    // Leave at least a minute within the minimum one-day retention window.
-    // Rounding down a full day makes even the first request out of range.
-    from: localInput(Math.ceil((now - 86400000 + 60000) / 60000) * 60000),
-    to: localInput(Math.ceil(now / 60000) * 60000),
+    from: new Date(end - 86400000).toISOString(),
+    to: new Date(end).toISOString(),
   };
 }
 
@@ -173,18 +171,31 @@ export function removeWorkflowEventField(draft: WorkflowEventQueryDraft & { colu
   };
 }
 
-// A restored instant may carry finer precision than JavaScript Date or a local input.
-const absoluteEventTime = (value: string, parsed: number) =>
-  /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : new Date(parsed).toISOString();
+const eventTimeOffset = /(?:Z|[+-]\d{2}:\d{2})$/i;
+const absoluteEventTime = (value: string) => {
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) throw new Error('Choose a valid date range.');
+  // A restored instant may carry finer precision than Date or a local input.
+  if (eventTimeOffset.test(value)) return value;
+  const local = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(value);
+  const absolute = new Date(parsed).toISOString();
+  if (!local || localTime(absolute) !== `${local[1]}:${local[2] ?? '00'}.${(local[3] ?? '').padEnd(3, '0')}`)
+    throw new Error('Choose a valid local date and time.');
+  return absolute;
+};
+
+export function parseWorkflowEventRange(from: string, to: string) {
+  const range = { from: absoluteEventTime(from), to: absoluteEventTime(to) };
+  if (!isWorkflowEventRange(range.from, range.to)) throw new Error('Choose a valid date range.');
+  return range;
+}
 
 /** The same projection drives submission and stale-result detection. */
 export function buildWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns?: string[] },
   types: ReadonlyMap<string, string>,
 ): WorkflowEventQuery {
-  const start = Date.parse(draft.from),
-    end = Date.parse(draft.to);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) throw new Error('Choose a valid date range.');
+  const range = parseWorkflowEventRange(draft.from, draft.to);
   const visual = toEventFilter(draft.filters, types);
   const extra: WorkflowEventFilter[] = [];
   for (const [name, value] of [
@@ -209,8 +220,7 @@ export function buildWorkflowEventQuery(
     })
       ? { includeRunMetadata: true }
       : {}),
-    from: absoluteEventTime(draft.from, start),
-    to: absoluteEventTime(draft.to, end),
+    ...range,
     mode: draft.mode,
     ...(draft.eventName ? { eventName: draft.eventName } : {}),
     ...(filter ? { filter } : {}),
@@ -306,7 +316,10 @@ export function restoreEventFilter<F>(
 }
 
 export const localTime = (value: string) => {
-  if (!value) return '';
+  if (!eventTimeOffset.test(value)) return value;
   const d = new Date(value);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, -1);
+  if (!Number.isFinite(d.getTime())) return '';
+  // Historical offsets can include seconds, which getTimezoneOffset truncates.
+  const pad = (n: number, size = 2) => String(n).padStart(size, '0');
+  return `${pad(d.getFullYear(), 4)}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
 };

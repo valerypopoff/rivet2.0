@@ -9,6 +9,7 @@ import {
   decodeEventField,
   encodeEventField,
   initialWorkflowEventRange,
+  localTime,
   removeWorkflowEventField,
   toEventFilter,
   workflowEventQueryIdentity,
@@ -180,12 +181,26 @@ test('a failed later CSV page or expired export deadline cannot produce a partia
   assert.equal(calls, 2);
 });
 
-test('initial minute-precision range stays inside the minimum one-day retention window', () => {
-  for (const now of [Date.UTC(2026, 11, 1, 12), Date.UTC(2026, 11, 1, 12, 0, 59, 999)]) {
-    const range = initialWorkflowEventRange(now);
-    assert.ok(Date.parse(range.from) >= now - 86400000 + 60000);
-    assert.ok(Date.parse(range.from) <= now - 86400000 + 120000);
-    assert.ok(Date.parse(range.to) >= now);
+test('initial minute-precision range spans 24 hours across daylight-saving transitions', (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  for (const zone of ['UTC', 'America/New_York']) {
+    process.env.TZ = zone;
+    for (const time of [
+      '2026-12-01T12:00:00Z',
+      '2026-12-01T12:00:59.999Z',
+      '2026-11-01T06:30:42.123Z',
+      '2026-11-02T06:30:42.123Z',
+    ]) {
+      const now = Date.parse(time);
+      const range = initialWorkflowEventRange(now);
+      assert.equal(Date.parse(range.to) - Date.parse(range.from), 86400000, `${zone}: ${time}`);
+      assert.ok(Date.parse(range.to) >= now, `${zone}: ${time}`);
+      assert.ok(Date.parse(range.to) < now + 60000, `${zone}: ${time}`);
+    }
   }
 });
 
@@ -204,12 +219,59 @@ test('event filters preserve typed values and literal path segments', () => {
     assert.ok(toEventFilter({ combinator: 'or', rules: [{ field, operator, value: '' }] }, new Map()));
 });
 
+test('local date edits reject skipped clock times without rewriting the displayed draft', (t) => {
+  const previous = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  const draft: WorkflowEventQueryDraft = {
+    from: '2026-03-08T02:30',
+    to: '2026-03-09T02:30',
+    eventName: '',
+    source: '',
+    projectId: '',
+    mode: 'events',
+    metric: 'count',
+    distinct: '',
+    groups: ['', ''],
+    filters: { combinator: 'and', rules: [] },
+  };
+  const combine = newCombineDraft();
+  combine.sources.forEach((s) => {
+    s.selector = { kind: 'event', eventName: s.id };
+  });
+  assert.equal(localTime(draft.from), draft.from);
+  for (const range of [
+    { from: draft.from, to: draft.to },
+    { from: '2026-02-30T01:00', to: '2026-03-04T01:00' },
+    { from: '', to: draft.to },
+  ]) {
+    assert.throws(() => buildWorkflowEventQuery({ ...draft, ...range }, new Map()), /valid.*date/);
+    assert.throws(() => captureCombine({ ...combine, ...range }), /valid.*date/);
+  }
+  for (const [from, to, expected] of [
+    ['2026-03-08T01:30:00.123', '2026-03-08T03:30:00.456', ['2026-03-08T06:30:00.123Z', '2026-03-08T07:30:00.456Z']],
+    ['1800-01-01T01:30:00.123', '1800-01-01T03:30:00.456', ['1800-01-01T06:26:02.123Z', '1800-01-01T08:26:02.456Z']],
+  ] as const) {
+    const range = { from, to };
+    for (const q of [
+      buildWorkflowEventQuery({ ...draft, ...range }, new Map()),
+      captureCombine({ ...combine, ...range }),
+    ])
+      assert.deepEqual([q.from, q.to], expected);
+    assert.equal(localTime(expected[0]), from);
+  }
+  assert.equal(localTime('not-a-dateZ'), '');
+});
+
 test('saved queries round-trip filters, value types, date range, grouping and display columns', () => {
   const user = encodeEventField({ kind: 'data', path: ['a.b', 'user_id'] });
   const active = encodeEventField({ kind: 'data', path: ['active'] });
   const draft = {
-    from: '2026-12-01T00:00:00.123456Z',
-    to: '2026-12-01T05:00:00.456+04:00',
+    from: '2026-12-01T04:00:00.123456+04:00',
+    to: '2026-12-01T00:00:00.123457Z',
     eventName: 'event',
     source: 'editor-server',
     projectId: 'project',
@@ -390,6 +452,8 @@ test('Combine keeps alias identity, typed paths and headers across save and edit
   const d = newCombineDraft(),
     f = { kind: 'data' as const, path: ['id.with.dot'] },
     key = JSON.stringify(f);
+  d.from = '2026-12-01T04:00:00.123456+04:00';
+  d.to = '2026-12-01T00:00:00.123457Z';
   for (const [i, s] of d.sources.entries()) {
     s.selector = { kind: 'event', eventName: 'business-' + i };
     s.fields = [{ field: f, type: 'number' }];

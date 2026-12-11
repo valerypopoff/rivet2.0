@@ -10,7 +10,14 @@ import type {
   WorkflowEventField,
   WorkflowEventRule,
 } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
-import { eventFieldSchema, eventRuleSchema, EventQueryError, portableString, sqlEventComparison } from './query.js';
+import {
+  checkEventRange,
+  eventFieldSchema,
+  eventRuleSchema,
+  EventQueryError,
+  portableString,
+  sqlEventComparison,
+} from './query.js';
 
 const text = (length: number) => z.string().min(1).max(length).refine(portableString);
 const id = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/);
@@ -60,14 +67,6 @@ const schema = z.strictObject({
 const fail = (s: string): never => {
   throw new EventQueryError(s);
 };
-export function checkCombineRange(q: { from: string; to: string }, days?: number) {
-  const start = Date.parse(q.from),
-    end = Date.parse(q.to),
-    now = Date.now();
-  if (!(start < end)) fail('Choose a valid date range.');
-  if (days !== undefined && (start < now - days * 86400000 || end > now + 86400000))
-    fail('Choose a valid range within event retention.');
-}
 export function visitRules<F>(
   tree: CombineConditions<F> | undefined,
   visit: (rule: Omit<WorkflowEventRule, 'field'> & { field: F }) => void,
@@ -76,7 +75,7 @@ export function visitRules<F>(
   if ('rules' in tree) tree.rules.forEach((child) => visitRules(child, visit));
   else visit(tree);
 }
-export function parseCombine(input: unknown, days?: number): CombineQuery {
+export function parseCombine(input: unknown): CombineQuery {
   let nodes = 0,
     leaves = 0;
   const walk = (item: unknown, depth: number) => {
@@ -95,7 +94,7 @@ export function parseCombine(input: unknown, days?: number): CombineQuery {
   const parsed = schema.safeParse(input);
   if (!parsed.success) throw new EventQueryError('Complete the sources, match keys, columns and conditions.');
   const q: CombineQuery = parsed.data;
-  checkCombineRange(q, days);
+  checkEventRange(q);
   const unique = (items: string[]) => new Set(items).size === items.length;
   if (
     !unique(q.sources.map((s) => s.id)) ||

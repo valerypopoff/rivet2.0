@@ -16,7 +16,13 @@ import {
   type WorkflowEventRow,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { z } from 'zod';
-import { checkEventRetention, compileEventQuery, eventTimeSql, EventQueryError, parseEventQuery } from './query.js';
+import {
+  checkEventRange,
+  compileEventQuery,
+  eventTimeSql,
+  EventQueryError,
+  parseEventQueryDefinition,
+} from './query.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
 import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from './outcome-view.js';
@@ -114,11 +120,7 @@ export class WorkflowEventStore {
   constructor(
     readonly writePool: Pool,
     readonly readPool: Pool,
-    private readonly retention: number | (() => number),
   ) {}
-  get retentionDays(): number {
-    return typeof this.retention === 'function' ? this.retention() : this.retention;
-  }
   closeAdmission() {
     this.#closed = true;
   }
@@ -329,39 +331,29 @@ export class WorkflowEventStore {
       }
     });
   }
-  #readAccess(
-    initialDays: number,
-    validateRange: (days: number) => void,
-    signal?: AbortSignal,
-    verifyAvailable?: () => void,
-  ) {
+  #readAccess(signal?: AbortSignal, verifyAvailable?: () => void) {
     return () => {
       this.#available();
       signal?.throwIfAborted();
       verifyAvailable?.();
-      const days = this.retentionDays;
-      if (days < initialDays) validateRange(days);
     };
   }
   async combine(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
     const deadline = performance.now() + 5000;
-    const { parseCombine, checkCombineRange } = await import('./combine-definition.js');
+    const { parseCombine } = await import('./combine-definition.js');
     const { readCombine } = await import('./combine-read.js');
-    const days = this.retentionDays;
-    const q = parseCombine(input, days);
-    const check = this.#readAccess(days, (current) => checkCombineRange(q, current), signal, verifyAvailable);
+    const q = parseCombine(input);
+    const check = this.#readAccess(signal, verifyAvailable);
     return this.#read(signal, (client) => readCombine(client, q, deadline, check));
   }
   async combineFields(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
-    const { scopeSchema, checkCombineRange } = await import('./combine-definition.js');
+    const { scopeSchema } = await import('./combine-definition.js');
     const { candidateProbe } = await import('./combine-read.js');
     const parsed = scopeSchema.safeParse(input);
     if (!parsed.success) throw new EventQueryError('Choose a source and a date range for field discovery.');
     const q = parsed.data;
-    const days = this.retentionDays;
-    const validateRange = (current: number) => checkCombineRange(q, current);
-    validateRange(days);
-    const check = this.#readAccess(days, validateRange, signal, verifyAvailable);
+    checkEventRange(q);
+    const check = this.#readAccess(signal, verifyAvailable);
     const probe = candidateProbe(q.selector, q.from, q.to, 33);
     let predicate = '';
     if (q.selector.kind === 'node') {
@@ -391,9 +383,8 @@ export class WorkflowEventStore {
     });
   }
   async query(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void): Promise<WorkflowEventQueryResult> {
-    const days = this.retentionDays;
-    const q = parseEventQuery(input, days);
-    const check = this.#readAccess(days, (current) => checkEventRetention(q, current), signal, verifyAvailable);
+    const q = parseEventQueryDefinition(input);
+    const check = this.#readAccess(signal, verifyAvailable);
     const result = await this.#read(signal, async (client) => {
       check();
       let transaction = false;

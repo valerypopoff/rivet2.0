@@ -8,7 +8,7 @@ import { WorkflowEventStore } from './store.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
 import { recordStudioMetrics } from '../metrics.js';
 import { createHttpError } from '../utils/httpError.js';
-import { isWorkflowEventRecordingEnabled, readLiveWorkflowEventSettings } from './settings.js';
+import { isWorkflowEventRecordingEnabled } from './settings.js';
 import {
   createWorkflowEventRunTracker,
   WorkflowEventCompletionQueue,
@@ -59,7 +59,7 @@ export function getWorkflowEventStore() {
         WORKFLOW_EVENT_READER_LIMIT,
       );
       leases = [writer, reader];
-      store = new WorkflowEventStore(writer.pool, reader.pool, () => readLiveWorkflowEventSettings().retentionDays);
+      store = new WorkflowEventStore(writer.pool, reader.pool);
     } catch (error) {
       void writer.release();
       throw error;
