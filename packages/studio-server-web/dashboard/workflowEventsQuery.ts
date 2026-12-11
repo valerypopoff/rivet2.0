@@ -247,6 +247,7 @@ export function workflowEventQueryIdentity(query: WorkflowEventQuery): string {
 export function captureWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns: string[] },
   types: ReadonlyMap<string, string>,
+  customFields: readonly WorkflowEventField[],
 ): SavedWorkflowEventQuery['definition'] {
   const {
     includeRunMetadata: _projection,
@@ -254,8 +255,8 @@ export function captureWorkflowEventQuery(
     ...query
   } = buildWorkflowEventQuery({ ...draft, source: '', projectId: '' }, types);
   const columns = draft.columns.map(decodeEventColumn);
-  const used = new Map<string, WorkflowEventField>();
-  const remember = (field: WorkflowEventField) => used.set(encodeEventField(field), field);
+  const savedFields = new Map<string, WorkflowEventField>();
+  const remember = (field: WorkflowEventField) => savedFields.set(encodeEventField(field), field);
   const walk = (filter: WorkflowEventFilter) => {
     if ('rules' in filter) filter.rules.forEach(walk);
     else remember(filter.field);
@@ -266,12 +267,13 @@ export function captureWorkflowEventQuery(
   columns.forEach((column) => {
     if (typeof column !== 'string') remember(column);
   });
+  customFields.forEach(remember);
   return {
     query,
     source: draft.source,
     projectId: draft.projectId,
     columns,
-    fieldTypes: [...used].map(([key, field]) => ({
+    fieldTypes: [...savedFields].map(([key, field]) => ({
       field,
       type: types.get(key) === 'number' ? 'number' : types.get(key) === 'boolean' ? 'boolean' : 'string',
     })),
@@ -297,9 +299,13 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
     filters: restored && 'rules' in restored ? restored : { combinator: 'and', rules: restored ? [restored] : [] },
     columns: definition.columns.map(encodeEventColumn),
   };
-  const fields = definition.fieldTypes.map(({ field, type }) => ({ field, types: [type] }));
+  const fields = definition.fieldTypes.map(({ field, type }) => {
+    if (!['string', 'number', 'boolean'].includes(type)) throw new Error('Invalid saved field type.');
+    return { field: decodeEventField(encodeEventField(field)), types: [type] };
+  });
   // Validate restored controls before replacing the current draft.
   const types = new Map(fields.map(({ field, types }) => [encodeEventField(field), types[0]!]));
+  if (types.size !== fields.length) throw new Error('Duplicate saved field.');
   buildWorkflowEventQuery(draft, types);
   return { draft, fields };
 }

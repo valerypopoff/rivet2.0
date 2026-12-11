@@ -254,7 +254,10 @@ test('saved queries survive reload and old dates; invalid and stale writes prese
         source: '',
         projectId: '',
         columns: ['time', 'event', 'project'],
-        fieldTypes: [],
+        fieldTypes: [
+          { field: { kind: 'data', path: ['unused_count'] }, type: 'number' },
+          { field: { kind: 'data', path: ['literal.dot'] }, type: 'boolean' },
+        ],
       },
     };
     await assert.rejects(writeSavedWorkflowEventQueries({ queries: [item] }), { status: 428 });

@@ -221,10 +221,19 @@ export function useWorkflowEventsController(open: boolean) {
   function addField(pathText: string, type: string) {
     try {
       const field = parseEventDataPath(pathText);
+      const name = encodeEventField(field);
+      if (
+        !manualFields.some((item) => encodeEventField(item.field) === name) &&
+        manualFields.filter((item) => item.field.kind === 'data').length >= 256
+      ) {
+        setError('Use at most 256 custom fields. Remove one before adding another.');
+        return false;
+      }
       setManualFields((previous) => [
-        ...previous.filter((item) => encodeEventField(item.field) !== encodeEventField(field)).slice(-255),
+        ...previous.filter((item) => encodeEventField(item.field) !== name),
         { field, types: [type] },
       ]);
+      setError('');
       return true;
     } catch {
       setError('Enter a field path, or a JSON array of path segments (at most eight).');
@@ -273,7 +282,12 @@ export function useWorkflowEventsController(open: boolean) {
       setManualFields((previous) => previous.filter((item) => encodeEventField(item.field) !== name));
       setDraft((previous) => removeWorkflowEventField(previous, name));
     },
-    captureQuery: () => captureWorkflowEventQuery(draft, types),
+    captureQuery: () =>
+      captureWorkflowEventQuery(
+        draft,
+        types,
+        manualFields.map(({ field }) => field),
+      ),
     restoreQuery: (definition: SavedWorkflowEventQuery['definition']) => {
       const restored = restoreWorkflowEventQuery(definition);
       cancelExport();

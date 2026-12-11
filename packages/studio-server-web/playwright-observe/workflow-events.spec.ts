@@ -1,6 +1,7 @@
 import { test, expect, type Page, type Download } from '@playwright/test';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type { CombineQuery } from '../../studio-server-shared/workflow-events-combine';
+import type { SavedWorkflowEventQueries } from '../../studio-server-shared/workflow-events-types';
 import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { installProjectSettingsRoutes, createProjectSettingsRouteTrackers } from './helpers/projectSettingsObserve';
 import { ensureHaBrowserActionsVisible } from '../../../deploy/studio-server/scripts/lib/ha-browser-probe.mjs';
@@ -817,6 +818,140 @@ test(
     );
   },
 );
+
+test('saved event queries retain unused custom fields through reopen, update and reload', async ({ page }) => {
+  await setup(page);
+  let stored: SavedWorkflowEventQueries = { queries: [] };
+  let revision = 0,
+    reads = 0;
+  await page.route('**/api/app-settings/workflow-event-queries', (route) => {
+    if (route.request().method() === 'PATCH') {
+      stored = route.request().postDataJSON();
+      revision++;
+    }
+    return route.fulfill({ headers: { etag: `"queries-${revision}"` }, json: stored });
+  });
+  await page.route('**/api/workflow-events/query', (route) => {
+    reads++;
+    return route.fulfill({ json: result() });
+  });
+  await open(page);
+  await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+  const declared = [
+    { field: { kind: 'data' as const, path: ['planned_count'] }, type: 'number' },
+    { field: { kind: 'data' as const, path: ['planned_flag'] }, type: 'boolean' },
+    { field: { kind: 'data' as const, path: ['literal.dot'] }, type: 'string' },
+  ];
+  for (const { field, type } of declared) {
+    await chooseEventOption(page, 'Field type', type);
+    await page.getByLabel('Data field path', { exact: true }).fill(JSON.stringify(field.path));
+    await page.getByRole('button', { name: 'Add field', exact: true }).click();
+  }
+  await page.getByLabel('Query name', { exact: true }).fill('Planned fields');
+  await page.getByRole('button', { name: 'Save query', exact: true }).click();
+  await expect.poll(() => revision).toBe(1);
+  expect(stored.queries[0]!.definition.fieldTypes).toEqual(declared);
+  await expect(page.getByText('Saved queries updated.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close workflow events' }).click();
+  const beforeReopen = reads;
+  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+  await expect.poll(() => reads).toBe(beforeReopen + 1);
+  await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
+  const before = reads;
+  await chooseEventOption(page, 'Saved queries', 'Planned fields');
+  const custom = page.getByRole('region', { name: 'Custom fields', exact: true });
+  await expect(custom.getByRole('listitem')).toHaveCount(3);
+  for (const { field, type } of declared) {
+    const item = custom.getByRole('listitem').filter({ hasText: field.path[0]! });
+    await expect(item.getByText(type, { exact: true })).toBeVisible();
+  }
+  expect(reads).toBe(before);
+  await page.getByRole('button', { name: 'Update query', exact: true }).click();
+  await expect.poll(() => revision).toBe(2);
+  expect(stored.queries[0]!.definition.fieldTypes).toEqual(declared);
+  await custom.getByRole('button', { name: 'Remove custom field planned_flag', exact: true }).click();
+  await page.getByRole('button', { name: 'Update query', exact: true }).click();
+  await expect.poll(() => revision).toBe(3);
+  expect(stored.queries[0]!.definition.fieldTypes).toEqual([declared[0], declared[2]]);
+  await page.reload();
+  await authenticateIfNeeded(page);
+  await waitForDashboardReady(page);
+  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+  await chooseEventOption(page, 'Saved queries', 'Planned fields');
+  await expect(custom.getByRole('listitem')).toHaveCount(2);
+  await expect(custom.getByRole('button', { name: 'Remove custom field planned_flag', exact: true })).toHaveCount(0);
+  for (const n of [0, 2]) {
+    const { field, type } = declared[n]!;
+    await expect(
+      custom.getByRole('listitem').filter({ hasText: field.path[0]! }).getByText(type, { exact: true }),
+    ).toBeVisible();
+  }
+});
+
+test('custom-field limits preserve existing fields and allow replacement and explicit removal', async ({ page }) => {
+  await setup(page);
+  const stored: SavedWorkflowEventQueries = {
+    queries: [
+      {
+        id: '12345678-1234-4234-8234-123456789abc',
+        name: 'Full field catalog',
+        definition: {
+          query: { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', mode: 'events' },
+          source: '',
+          projectId: '',
+          columns: ['time', 'event', 'project'],
+          fieldTypes: [
+            { field: { kind: 'metadata', name: 'runDurationMs' }, type: 'number' },
+            ...Array.from({ length: 256 }, (_, n) => ({
+              field: { kind: 'data' as const, path: [`field_${n}`] },
+              type: 'number' as const,
+            })),
+          ],
+        },
+      },
+    ],
+  };
+  await page.route('**/api/app-settings/workflow-event-queries', (route) =>
+    route.fulfill({ headers: { etag: '"full"' }, json: stored }),
+  );
+  let reads = 0;
+  await page.route('**/api/workflow-events/query', (route) => {
+    reads++;
+    return route.fulfill({ json: result() });
+  });
+  await open(page);
+  await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+  const before = reads;
+  await chooseEventOption(page, 'Saved queries', 'Full field catalog');
+  const custom = page.getByRole('region', { name: 'Custom fields', exact: true });
+  await expect(custom.getByRole('listitem')).toHaveCount(256);
+  const path = page.getByLabel('Data field path', { exact: true });
+  await path.fill('new_field');
+  await page.getByRole('button', { name: 'Add field', exact: true }).click();
+  await expect(
+    page.getByText('Use at most 256 custom fields. Remove one before adding another.', { exact: true }),
+  ).toBeVisible();
+  await expect(path).toHaveValue('new_field');
+  await expect(custom.getByRole('listitem')).toHaveCount(256);
+  await expect(custom.getByRole('button', { name: 'Remove custom field field_0', exact: true })).toBeVisible();
+  await chooseEventOption(page, 'Field type', 'boolean');
+  await path.fill('field_0');
+  await page.getByRole('button', { name: 'Add field', exact: true }).click();
+  await expect(path).toHaveValue('');
+  await expect(custom.getByRole('listitem')).toHaveCount(256);
+  const replaced = custom.getByRole('listitem').filter({
+    has: page.getByRole('button', { name: 'Remove custom field field_0', exact: true }),
+  });
+  await expect(replaced.getByText('boolean', { exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await custom.getByRole('button', { name: 'Remove custom field field_1', exact: true }).click();
+  await path.fill('new_field');
+  await page.getByRole('button', { name: 'Add field', exact: true }).click();
+  await expect(custom.getByRole('listitem')).toHaveCount(256);
+  await expect(custom.getByRole('button', { name: 'Remove custom field new_field', exact: true })).toBeVisible();
+  await expect(replaced.getByText('boolean', { exact: true })).toBeVisible();
+  expect(reads).toBe(before);
+});
 
 test(
   'named event queries persist across reload, restore without running, update and delete',

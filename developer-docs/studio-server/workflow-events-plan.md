@@ -1,11 +1,16 @@
 # Workflow events: implementation and qualification plan
 
-Status: **implemented; local qualification passed; not deployed**, 1 December 2026.
-Source baseline: `6c9581f34` on `develop`.
-Reassessed against the execution, transport, pool and query owners on the same
-date. The confirmed scope and nonfatal write policy below supersede earlier
+Status: **implemented; latest query/save fixes verified locally**, 11 December 2026.
+Initial source baseline: `6c9581f34` on `develop`.
+The initial scope was reassessed against the execution, transport, pool and query
+owners on 1 December. The confirmed scope and nonfatal write policy below supersede earlier
 proposed defaults. Later approved additions are included: saved queries,
 configurable columns, CSV download, and UI-managed recording/retention settings.
+
+The [current query/save follow-up](#current-query-and-saved-field-follow-up)
+records the December 11 fixes and their focused checks. Its date-filter contract
+supersedes older retention-gated read behavior in this plan. Earlier qualification
+receipts remain historical evidence, not a fresh deployment claim.
 
 The user selected PostgreSQL JSONB and a native explorer using React Query
 Builder. This plan adds a Server-only **Record event** node and a **Workflow
@@ -1344,3 +1349,37 @@ The final browser receipt is `commit-browser.log`; it also confirms cancellation
 retention fencing and backup checks. Hosted CI, exact-image qualification and
 production rollout remain separate delivery steps. No private settings or
 operator artifacts belong in this commit.
+
+## Current query and saved-field follow-up
+
+Implemented and locally verified on 11 December 2026. The date-filter update was
+committed as `15402c107`; the saved-field repair follows it. No event-table,
+settings-version or database migration is required.
+
+- Date bounds filter stored rows independently of retention. Historical and
+  future ranges can return empty results. Retention still controls background
+  deletion; store identity, cancellation, admission and resource limits remain.
+  Exact saved fractions are preserved, defaults span 24 hours across clock
+  changes, and invalid local calendar or skipped clock times are rejected.
+- Saving retains the union of referenced fields and explicitly added custom
+  fields, including unused declarations, their types and literal path segments.
+  Unused sampled suggestions are excluded. Restoring validates every definition,
+  type and duplicate identity before replacing the form. Removed unused fields
+  do not return on a later save.
+- The existing 256-custom-field limit now reports a rejected addition without
+  trimming the catalog or clearing the input. Replacing an existing type is
+  allowed at the limit, and metadata definitions do not consume these slots.
+
+Validation passed: 17 web unit tests, 21 focused API tests with memory settings
+and controlled reader fixtures, and four headless Playwright checks using mocked
+API routes. Browser coverage includes save/reopen/update/reload, explicit removal,
+all three field types, the full-catalog boundary, ordinary query behavior and
+denied-access cleanup. Web type checking, repository policy and formatting checks
+also passed. The API persistence regression uses the existing collection format;
+it proves that unused field definitions survive its save/read cycle.
+
+Ignored receipts: `artifacts/events-custom-fields-api.log`,
+`artifacts/events-custom-review-web.log`,
+`artifacts/events-custom-review-browser.log` and
+`artifacts/events-custom-review-policy.log`. Live PostgreSQL integration,
+release qualification and deployment were not rerun for this follow-up.

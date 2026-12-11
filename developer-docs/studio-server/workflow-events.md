@@ -305,8 +305,22 @@ creates a definition; selecting it offers Update query and Delete saved query.
 Choose Unsaved query to save the current form under a different name.
 
 Definitions retain absolute dates, filters, comparison types, result mode,
-grouping and the selected display columns. Selecting a definition restores the form and
-cancels obsolete reads; it does not execute a query. Existing results stay
+grouping, selected display columns and every explicitly added custom field, even
+when it is not yet used by a filter, summary or column. Save the union of referenced
+fields and declared custom fields in `fieldTypes`, deduplicated by field identity.
+Preserve each field's declared type and literal path segments. Unused sampled
+suggestions are not saved automatically; removing an unused custom field excludes
+it from the next saved definition. This uses the existing settings format.
+
+Validate every saved field definition and type, including unused entries, and
+reject duplicate identities before replacing the current draft. Adding a new
+custom field at the 256-data-field limit keeps the existing catalog and input
+intact and reports the limit. Updating an existing field's type still works at
+the limit; metadata definitions do not consume custom-field slots. Never trim
+restored fields to make room for a new one.
+
+Selecting a definition restores the form and cancels obsolete reads; it does not
+execute a query. Existing results stay
 labelled until Run query replaces them. Reusing an old date range queries whatever
 matching rows still exist, without a retention or future-date gate. No result data or page
 cursor is stored.

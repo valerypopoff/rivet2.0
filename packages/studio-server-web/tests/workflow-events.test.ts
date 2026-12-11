@@ -269,6 +269,11 @@ test('local date edits reject skipped clock times without rewriting the displaye
 test('saved queries round-trip filters, value types, date range, grouping and display columns', () => {
   const user = encodeEventField({ kind: 'data', path: ['a.b', 'user_id'] });
   const active = encodeEventField({ kind: 'data', path: ['active'] });
+  const unused = [
+    { field: { kind: 'data' as const, path: ['planned_count'] }, type: 'number' },
+    { field: { kind: 'data' as const, path: ['planned_flag'] }, type: 'boolean' },
+    { field: { kind: 'data' as const, path: ['literal.dot'] }, type: 'string' },
+  ];
   const draft = {
     from: '2026-12-01T04:00:00.123456+04:00',
     to: '2026-12-01T00:00:00.123457Z',
@@ -297,15 +302,44 @@ test('saved queries round-trip filters, value types, date range, grouping and di
   const types = new Map([
     [user, 'number'],
     [active, 'boolean'],
+    ...unused.map(({ field, type }) => [encodeEventField(field), type] as const),
+    [encodeEventField({ kind: 'data', path: ['suggested_only'] }), 'number'],
   ]);
-  const saved = captureWorkflowEventQuery(draft, types);
+  const customFields = [decodeEventField(user), ...unused.map(({ field }) => field)];
+  const saved = captureWorkflowEventQuery(draft, types, customFields);
   assert.deepEqual([saved.query.from, saved.query.to], [draft.from, draft.to]);
+  assert.deepEqual(saved.fieldTypes, [
+    { field: decodeEventField(user), type: 'number' },
+    { field: decodeEventField(active), type: 'boolean' },
+    ...unused,
+  ]);
   const restored = restoreWorkflowEventQuery(JSON.parse(JSON.stringify(saved)));
   const restoredTypes = new Map(restored.fields.map(({ field, types }) => [encodeEventField(field), types[0]!]));
-  assert.deepEqual(captureWorkflowEventQuery(restored.draft, restoredTypes), saved);
+  const restoredFields = restored.fields.map(({ field }) => field);
+  assert.deepEqual(captureWorkflowEventQuery(restored.draft, restoredTypes, restoredFields), saved);
+  assert.deepEqual(
+    captureWorkflowEventQuery(restored.draft, restoredTypes, restoredFields.slice(0, -1)).fieldTypes,
+    saved.fieldTypes.slice(0, -1),
+    'Removed unused fields must not return just because their types remain available',
+  );
   assert.deepEqual(saved.columns, ['event', decodeEventField(user), decodeEventField(active)]);
   assert.deepEqual(restoreWorkflowEventQuery({ ...saved, columns: [] }).draft.columns, []);
   assert.ok(!('cursor' in saved.query) && !('limit' in saved.query));
+  for (const entry of [
+    { field: { kind: 'data', path: 'not-an-array' }, type: 'number' },
+    { field: { kind: 'data', path: ['unused'] }, type: 'unsupported' },
+    saved.fieldTypes[0],
+  ])
+    assert.throws(() =>
+      restoreWorkflowEventQuery(
+        JSON.parse(
+          JSON.stringify({
+            ...saved,
+            fieldTypes: [...saved.fieldTypes, entry],
+          }),
+        ),
+      ),
+    );
 });
 test('unfinished rules reject instead of silently broadening a query', () => {
   const field = encodeEventField({ kind: 'data', path: ['x'] });
