@@ -1,7 +1,8 @@
 name: Measure standalone tooling budget check
 
 on:
-  workflow_dispatch:
+  # Frozen during the native release observation period. No entry point calls this workflow.
+  workflow_call:
     inputs:
       tooling_sha:
         description: Exact tooling SHA; focused diagnostics may use a branch
@@ -13,9 +14,8 @@ on:
         default: ''
       focused_case:
         description: Run one diagnostic; recovery includes the mixed-version packaged-actor lifecycle.
-        type: choice
+        type: string
         default: full
-        options: [full, idle, recovery, browser, scheduling]
       browser_diagnostic_run_id:
         description: Required for a full lifecycle pilot; successful same-source mixed-version browser diagnostic.
         type: string

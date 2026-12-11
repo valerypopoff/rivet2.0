@@ -3,8 +3,10 @@ name: Studio Server verification jobs
 on:
   workflow_call:
     inputs:
-      report_critical_path:
-        description: Report elapsed time here when the caller has no final verification job.
+      compiled_dependencies:
+        type: boolean
+        default: false
+      deploy_tooling:
         type: boolean
         default: false
 
@@ -21,17 +23,26 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup-yarn
         with:
-          node-version: 24
+          node-version: 24.22.1
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Build Studio Server"
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
+      - name: Restore shared compilation from this Build
+        if: inputs.compiled_dependencies
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: build-dependencies-${{ github.sha }}
+          path: packages
+      - name: Build shared dependencies for standalone and Studio-only runs
+        if: ${{ !inputs.compiled_dependencies }}
+        run: yarn studio-server:build:dependencies
       - name: Build Studio Server
-        run: yarn studio-server:build
+        run: yarn studio-server:build:services
       - name: Verify compiled workspace dependencies
         run: yarn check:compiled-workspace-exports
       - name: Upload compiled Studio Server dependencies
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
           name: studio-server-build-${{ github.sha }}
           path: |
@@ -75,13 +86,13 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup-yarn
         with:
-          node-version: 24
+          node-version: 24.22.1
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "API tests ${{ matrix.label }}/4"
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
       - name: Download compiled Studio Server dependencies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: studio-server-build-${{ github.sha }}
           # upload-artifact stores these selected paths relative to their shared
@@ -93,7 +104,8 @@ jobs:
           node deploy/studio-server/scripts/build-execution-owner.mjs --restore
           yarn check:compiled-workspace-exports
       - name: Run API test shard
-        run: node deploy/studio-server/scripts/run-api-tests.mjs --shard-index ${{ matrix.shard }} --shard-count 4
+        run: node deploy/studio-server/scripts/run-api-tests.mjs --shard-index ${{
+          matrix.shard }} --shard-count 4
         env:
           # Rehearsal subprocesses consume this verified same-commit tsc build,
           # avoiding hundreds of repeated source transformations across restarts.
@@ -132,13 +144,13 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup-yarn
         with:
-          node-version: 24
+          node-version: 24.22.1
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Studio Server web tests"
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
       - name: Download compiled Studio Server dependencies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: studio-server-build-${{ github.sha }}
           # See the API shard restore above: preserve package-defined export paths.
@@ -194,14 +206,15 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup-yarn
         with:
-          node-version: 24
+          node-version: 24.22.1
       - name: Start timing
-        run: node scripts/ci/job-timing.mjs start "Studio Server editor regressions (${{ matrix.shard }})"
+        run: node scripts/ci/job-timing.mjs start "Studio Server editor regressions (${{
+          matrix.shard }})"
       - name: Install dependencies
         timeout-minutes: 3
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
       - name: Download compiled Studio Server dependencies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: studio-server-build-${{ github.sha }}
           path: packages
@@ -250,7 +263,7 @@ jobs:
         run: yarn studio-server:ui:ci
       - name: Upload Playwright failure artifacts
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
           name: studio-server-editor-regression-${{ github.sha }}-${{ matrix.label }}
           path: artifacts/playwright
@@ -268,7 +281,8 @@ jobs:
           docker rm -f "$CONTAINER_ID"
       - name: Report timing
         if: always()
-        run: node scripts/ci/job-timing.mjs finish "Studio Server editor regressions (${{ matrix.shard }})"
+        run: node scripts/ci/job-timing.mjs finish "Studio Server editor regressions
+          (${{ matrix.shard }})"
 
   host-compatibility:
     name: Studio Server host compatibility
@@ -278,7 +292,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup-yarn
         with:
-          node-version: 24
+          node-version: 24.22.1
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Studio Server host compatibility"
       - name: Verify hosted compatibility
@@ -315,18 +329,17 @@ jobs:
             !/packages/app/sidecars/pnpm/pnpm-x86_64-unknown-linux-gnu
       - uses: ./.github/actions/setup-yarn
         with:
-          node-version: 24
+          node-version: 24.22.1
       - name: Start timing
         run: node scripts/ci/job-timing.mjs start "Studio Server repository contracts"
-      - name: Prepare migration Git evidence
-        timeout-minutes: 4
-        run: node scripts/ci/prepare-migration-history.mjs
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
-      - name: Verify migration ledger
-        run: yarn studio-server:verify:migration-ledger
-      - name: Verify production cutover
-        run: yarn studio-server:verify:production-cutover
+      - name: Verify storage restore and the backend process supervisor
+        run: yarn node --test packages/studio-server-bootstrap/legacy-restore-participant.test.mjs
+          deploy/studio-server/images/api/backend-supervisor.test.mjs
+          deploy/studio-server/images/api/backend-retirement.test.mjs
+      - name: Test executor URL selection and recording evidence
+        run: yarn workspace @valerypopoff/rivet-studio-server-executor run test:source
       - name: Verify test style
         run: yarn studio-server:verify:test-style
       - name: Verify repository structure
@@ -335,43 +348,27 @@ jobs:
         if: ${{ !cancelled() && env.RIVET_CI_JOB_STARTED_AT != '' }}
         run: node scripts/ci/job-timing.mjs finish "Studio Server repository contracts"
 
-  deployment-command-tests:
-    name: Studio Server deployment command journeys
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: ./.github/actions/setup-yarn
-        with:
-          node-version: 24
-      - name: Install source-test dependencies
-        run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache --mode=skip-build
-      - name: Set Up Kubernetes Tools
-        run: yarn studio-server:setup:k8s-tools --github-env
-      - name: Run deployment command journeys
-        run: yarn node --test deploy/studio-server/scripts/deployment-command.test.mjs
-
-  deployment-contracts:
-    name: Studio Server deployment contracts (${{ matrix.lane }})
+  integration-tests:
+    name: Studio Server integrations (${{ matrix.lane }})
     needs: build-studio-server
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        lane: [managed, migration, deployment, gateway]
+        lane: [managed, migration, gateway]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup-yarn
         with:
-          node-version: 24
+          node-version: 24.22.1
       - name: Start timing
-        run: node scripts/ci/job-timing.mjs start "Studio Server deployment contracts (${{ matrix.lane }})"
+        run: node scripts/ci/job-timing.mjs start "Studio Server integrations
+          (${{ matrix.lane }})"
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
       - name: Download compiled Studio Server dependencies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: studio-server-build-${{ github.sha }}
           # See the API shard restore above: preserve package-defined export paths.
@@ -380,26 +377,27 @@ jobs:
         run: |
           node deploy/studio-server/scripts/build-execution-owner.mjs --restore
           yarn check:compiled-workspace-exports
-      - name: Set Up Kubernetes Tools
-        if: matrix.lane == 'deployment'
-        run: yarn studio-server:setup:k8s-tools
       - name: Verify compiled migrations on PostgreSQL
         if: matrix.lane == 'managed'
         run: yarn node deploy/studio-server/scripts/verify-managed-workflow-schema.mjs
       - name: Verify incoming references and resumable backfill on PostgreSQL
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:references-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:references-managed
       - name: Verify managed-only project, endpoint and recording storage
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:storage-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:storage-managed
       - name: Verify retained-history ownership on PostgreSQL and MinIO
         if: matrix.lane == 'managed'
         timeout-minutes: 3
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:retained-provenance-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:retained-provenance-managed
       - name: Verify frozen endpoint publication and restore
         if: matrix.lane == 'managed'
         timeout-minutes: 4
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:endpoint-releases-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:endpoint-releases-managed
       - name: Verify async endpoint completion with managed storage
         if: matrix.lane == 'managed'
         env:
@@ -407,22 +405,28 @@ jobs:
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:async-managed
       - name: Verify managed scheduler claims and safe schedule import
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:scheduled-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:scheduled-managed
       - name: Verify live execution policy synchronization and accepted work
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:published-execution-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:published-execution-managed
       - name: Verify bounded resource monitoring history and recovery
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:resource-monitoring-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:resource-monitoring-managed
       - name: Verify PostgreSQL recording families, presence and query bounds
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:statistics-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:statistics-managed
       - name: Verify durable workflow events and bounded analytics
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:workflow-events-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:workflow-events-managed
       - name: Verify recording crash recovery and immutable handoffs
         if: matrix.lane == 'managed'
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run test:recording-durability-managed
+        run: yarn workspace @valerypopoff/rivet-studio-server-api run
+          test:recording-durability-managed
       - name: Verify compiled migration runtime
         if: matrix.lane == 'migration'
         shell: bash
@@ -440,16 +444,15 @@ jobs:
         if: matrix.lane == 'migration'
         # The producer already built this exact commit. Keep the complete suite
         # and its fresh child processes, without rebuilding the API in this lane.
-        run: node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-studio-server-api exec tsx src/tests/workflow-storage-migration-managed.integration.ts
-      - name: Verify Kubernetes and deployment contracts
-        if: matrix.lane == 'deployment'
-        run: yarn studio-server:verify:kubernetes --ci-deployment-lane
+        run: node .yarn/releases/yarn-4.17.1.cjs workspace
+          @valerypopoff/rivet-studio-server-api exec tsx
+          src/tests/workflow-storage-migration-managed.integration.ts
       - name: Verify proxy DNS outages, browser continuity and address recovery
         if: matrix.lane == 'gateway'
         run: node deploy/studio-server/scripts/verify-proxy-dns.mjs
       - name: Upload proxy DNS browser diagnostics
         if: always() && matrix.lane == 'gateway'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         with:
           name: proxy-dns-browser-${{ github.sha }}
           path: artifacts/playwright/
@@ -463,7 +466,8 @@ jobs:
         run: node deploy/studio-server/scripts/verify-trusted-client-proxy.mjs
       - name: Report timing
         if: always()
-        run: node scripts/ci/job-timing.mjs finish "Studio Server deployment contracts (${{ matrix.lane }})"
+        run: node scripts/ci/job-timing.mjs finish "Studio Server integrations
+          (${{ matrix.lane }})"
 
   verify:
     if: always()
@@ -474,54 +478,41 @@ jobs:
       - editor-regression
       - host-compatibility
       - repository-contracts
-      - deployment-command-tests
-      - deployment-contracts
+      - integration-tests
+      - deploy-tooling
     runs-on: ubuntu-latest
     steps:
-      - name: Require every applicable Studio Server gate
-        shell: bash
+      - name: Require all selected checks
+        shell: node {0}
         env:
-          BUILD_RESULT: ${{ needs.build-studio-server.result }}
-          API_RESULT: ${{ needs.api-tests.result }}
-          WEB_RESULT: ${{ needs.web-tests.result }}
-          EDITOR_REGRESSION_RESULT: ${{ needs.editor-regression.result }}
-          HOST_RESULT: ${{ needs.host-compatibility.result }}
-          REPOSITORY_RESULT: ${{ needs.repository-contracts.result }}
-          DEPLOYMENT_COMMAND_RESULT: ${{ needs.deployment-command-tests.result }}
-          DEPLOYMENT_RESULT: ${{ needs.deployment-contracts.result }}
+          RESULTS: ${{ toJSON(needs) }}
+          DEPLOY_TOOLING: ${{ inputs.deploy_tooling }}
         run: |
-          for result in "$BUILD_RESULT" "$API_RESULT" "$WEB_RESULT" "$EDITOR_REGRESSION_RESULT" "$HOST_RESULT" "$REPOSITORY_RESULT" "$DEPLOYMENT_COMMAND_RESULT" "$DEPLOYMENT_RESULT"; do
-            test "$result" = success || exit 1
-          done
-      - name: Check out integration receipt validator
-        id: receipt_checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: { persist-credentials: false }
+          for (const [name, job] of Object.entries(JSON.parse(process.env.RESULTS))) {
+            const skipped = name === 'deploy-tooling' && process.env.DEPLOY_TOOLING !== 'true';
+            if (job.result !== (skipped ? 'skipped' : 'success')) throw Error(name + ': ' + job.result);
+          }
+    timeout-minutes: 5
+
+  deploy-tooling:
+    if: ${{ inputs.deploy_tooling }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-yarn
-        with: { node-version: 24.22.1 }
+        with:
+          node-version: 24.22.1
       - run: yarn install --immutable --immutable-cache --mode=skip-build
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: writer-settlement-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/integration
-      - name: Bind the completed component integration gates
+      - name: Install pinned Helm for chart tests
         env:
-          INTEGRATION_JOB_RESULTS: >-
-            {"build":"${{ needs.build-studio-server.result }}","api":"${{ needs.api-tests.result }}","web":"${{ needs.web-tests.result }}","browser":"${{ needs.editor-regression.result }}","host":"${{ needs.host-compatibility.result }}","repository":"${{ needs.repository-contracts.result }}","deploymentCommand":"${{ needs.deployment-command-tests.result }}","deployment":"${{ needs.deployment-contracts.result }}"}
-        run: yarn node scripts/ci/record-integration-run.mjs artifacts/integration/writer-settlement.json artifacts/integration/integration.json
-      - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
-        with:
-          name: component-integration-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/integration/integration.json
-          if-no-files-found: error
-      - name: Report Studio Server verification critical path
-        # The full checkout must survive setup-yarn's post-job cache action.
-        if: ${{ !cancelled() && inputs.report_critical_path && steps.receipt_checkout.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          started_at="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)"
-          node scripts/ci/job-timing.mjs finish-at "$started_at" "Studio Server verification critical path"
+          KUBECTL_VERSION: v1.36.6
+          HELM_VERSION: v3.22.1
+        run: bash scripts/ci/install-native-provider-tools.sh --github-env
+      - name: Test CI tooling and image helper contracts
+        run: yarn test:ci-tooling
+      - name: Test the active deployment, smoke and image packaging
+        run: yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke.test.mjs
+          deploy/studio-server/images/lib/prepare-runtime-packages.test.mjs
+      - name: Test the proxy image and Docker launcher
+        run: node deploy/studio-server/scripts/run-api-tests.mjs --deploy-tooling

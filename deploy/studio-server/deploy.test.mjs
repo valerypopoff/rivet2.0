@@ -1,0 +1,549 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { parse, parseAllDocuments, stringify } from 'yaml';
+import {
+  assertNoBridge,
+  installation,
+  nativeBaseline,
+  deploy,
+  stagedRelease,
+  stagedCandidate,
+  requirePredecessor,
+  stagingValues,
+  upgradeAndSmoke,
+} from './deploy.mjs';
+import { resolveImages, services, validateImages } from './images.mjs';
+
+const sha = 'a'.repeat(40);
+const predecessor = 'b'.repeat(40);
+const images = Object.fromEntries(
+  services.map((name) => [
+    name,
+    { repository: `ghcr.io/valerypopoff/rivet2.0-studio-server/${name}`, digest: `sha256:${'c'.repeat(64)}` },
+  ]),
+);
+
+test('image resolution requires a successful exact-SHA main build and immutable service images', () => {
+  const manifest = { formatVersion: 1, sha, images, schema: { current: 25, rollbackMinimum: 23 } };
+  assert.equal(validateImages(manifest, sha), manifest);
+  assert.throws(() => validateImages(manifest, predecessor), /another commit/);
+  assert.throws(
+    () => validateImages({ ...manifest, images: { ...images, api: { ...images.api, digest: 'latest' } } }, sha),
+    /Missing api digest/,
+  );
+  assert.throws(
+    () =>
+      resolveImages(sha, 'unused', {
+        repository: 'owner/repo',
+        command: () =>
+          JSON.stringify({
+            workflow_runs: [
+              { head_sha: sha, head_branch: 'develop', conclusion: 'success', status: 'completed', event: 'push' },
+            ],
+          }),
+      }),
+    /No successful main build.yml/,
+  );
+});
+
+test('a schema expansion leaves the predecessor able to serve after an atomic rollback', () => {
+  const current = {
+    sha: predecessor,
+    values: {
+      images,
+      ha: { rolloutStrategy: 'RollingUpdate' },
+      workflowSchema: { compatibility: { minimumVersion: 25, maximumVersion: 25 } },
+      release: { production: { mode: 'simple' } },
+    },
+  };
+  const baseline = nativeBaseline(current, { images: {}, ha: {} }, { current: 26, rollbackMinimum: 23 });
+  assert.deepEqual(baseline.workflowSchema.compatibility, { minimumVersion: 25, maximumVersion: 26 });
+  assert.equal(baseline.workflowSchema.migrationJob.enabled, false);
+  assert.deepEqual(baseline.images, images);
+  assert.equal(baseline.release.production.sourceSha, predecessor);
+  assert.throws(() => nativeBaseline(current, {}, { current: 26, rollbackMinimum: 26 }), /maintenance release/);
+});
+
+test('fresh staging initializes the predecessor schema even when its production hook was disabled', () => {
+  const production = {
+    images,
+    ha: { executionPools: { enabled: true } },
+    resources: { execution: { requests: { cpu: '2', memory: '4Gi' } } },
+    release: { production: { database: { managedWorkflowSchemaVersion: 25 } } },
+    workflowSchema: { compatibility: { minimumVersion: 25, maximumVersion: 25 }, migrationJob: { enabled: false } },
+    appSettings: { legacyImport: {} },
+    env: {},
+    vault: { enabled: false, secretPath: 'private/production' },
+  };
+  const { values: config, support } = installation('staging');
+  const original = structuredClone(production);
+  const staged = stagingValues(production);
+  assert.deepEqual(production, original);
+  assert.deepEqual(staged.vault, { enabled: false });
+  assert.equal(staged.requestContinuity.enabled, false);
+  assert.equal(staged.ha.executionPools.enabled, false);
+  assert.equal(staged.autoscaling.executionController.suspended, true);
+  assert.deepEqual(staged.resources.execution.requests, { cpu: '1', memory: '4Gi' });
+  assert.equal(staged.workflowSchema.migrationJob.enabled, true);
+  assert.equal(production.workflowSchema.migrationJob.enabled, false);
+  assert.deepEqual(staged.images, images);
+  assert.equal(staged.postgres.host, 'staging-postgres');
+  assert.equal(config.objectStorage.accessKeySecretKey, staged.objectStorage.accessKeySecretKey);
+  assert.equal(config.objectStorage.secretKeySecretKey, staged.objectStorage.secretKeySecretKey);
+  const resources = parseAllDocuments(support).map((document) => document.toJS());
+  const service = (name) =>
+    resources.find((resource) => resource.kind === 'Deployment' && resource.metadata.name === name).spec.template.spec
+      .containers[0];
+  assert.ok(service('staging-postgres').args.includes(`max_connections=${config.postgres.maxConnections}`));
+  const policy = resources.find((r) => r.kind === 'HealthCheckPolicy');
+  const route = resources.find((r) => r.kind === 'HTTPRoute');
+  assert.equal(policy.spec.targetRef.name, route.spec.rules[0].backendRefs[0].name);
+  assert.equal(policy.spec.default.config.httpHealthCheck.requestPath, '/readyz');
+  const credentials = service('staging-minio').env.map((entry) => entry.valueFrom.secretKeyRef.key);
+  assert.deepEqual(credentials, [config.objectStorage.accessKeySecretKey, config.objectStorage.secretKeySecretKey]);
+});
+
+const candidate = { formatVersion: 1, sha, images, schema: { current: 25, rollbackMinimum: 23 } };
+const repository = 'owner/repo';
+const workflowEnv = {
+  GITHUB_ACTIONS: 'true',
+  GITHUB_REF: 'refs/heads/main',
+  GITHUB_RUN_ID: '42',
+  GITHUB_REPOSITORY: repository,
+  GITHUB_SHA: 'f'.repeat(40),
+  GITHUB_WORKFLOW_REF: repository + '/.github/workflows/deploy-studio-server.yml@refs/heads/main',
+};
+
+test('production uses the staged manifest in this run and rechecks the installed revision', () => {
+  const current = { sha: predecessor, revision: 103 };
+  const staged = stagedRelease(candidate, current, workflowEnv);
+  const env = { ...workflowEnv, RIVET_STAGED: JSON.stringify(staged) };
+  assert.deepEqual(stagedCandidate(sha, env).candidate, candidate);
+  requirePredecessor(staged, current);
+  assert.throws(() => requirePredecessor(staged, { ...current, revision: 105 }), /Production changed/);
+  assert.throws(() => requirePredecessor(staged, { ...current, sha }), /Production changed/);
+  assert.throws(() => stagedCandidate(predecessor, env), /another commit/);
+  assert.throws(() => stagedCandidate(sha, { ...env, GITHUB_RUN_ID: '43' }), /another workflow run/);
+  assert.throws(() => stagedCandidate(sha, { ...env, GITHUB_SHA: sha }), /another workflow revision/);
+  assert.throws(() => stagedCandidate(sha, workflowEnv), /Staging must succeed/);
+  assert.throws(() => stagedCandidate(sha, { ...env, GITHUB_ACTIONS: '' }), /protected/);
+});
+
+function buildRuns(workflow) {
+  return [
+    {
+      id: 7,
+      head_sha: sha,
+      head_branch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      path: '.github/workflows/' + workflow,
+      head_repository: { full_name: repository },
+    },
+  ];
+}
+
+test('one run stages the real predecessor, then backs up and deploys the same images after approval', async () => {
+  // test-style: fixture-read: synthesize the Helm get values --all response from chart defaults.
+  const defaults = parse(fs.readFileSync('deploy/studio-server/helm/values.yaml', 'utf8'));
+  const previousImages = { ...images, api: { ...images.api, digest: 'sha256:' + 'd'.repeat(64) } };
+  const current = {
+    ...defaults,
+    images: previousImages,
+    ha: { ...defaults.ha, rolloutStrategy: 'RollingUpdate' },
+    release: {
+      production: {
+        enabled: true,
+        mode: 'simple',
+        sourceSha: predecessor,
+        database: { managedWorkflowSchemaVersion: 25 },
+      },
+    },
+  };
+  const events = [];
+  let revision = 103;
+  let approved = false;
+  let backupAllowed = false;
+  let cluster;
+  let stagingInstall;
+  const command = (binary, args, options) => {
+    if (binary === 'gh') {
+      if (args[0] === 'run') {
+        assert.equal(args[1], 'download');
+        events.push('download');
+        fs.writeFileSync(path.join(args.at(-1), 'images.json'), JSON.stringify(candidate));
+        return '';
+      }
+      assert.equal(args[0], 'api');
+      assert.equal(args.length, 2);
+      if (args[1].endsWith('/environments/rivet-production'))
+        return JSON.stringify({ protection_rules: approved ? [{ type: 'required_reviewers', reviewers: [{}] }] : [] });
+      return JSON.stringify({ workflow_runs: buildRuns(args[1].split('/workflows/')[1].split('/')[0]) });
+    }
+    if (binary === 'tar') {
+      const chart = path.join(args.at(-1), 'deploy/studio-server/helm');
+      fs.mkdirSync(chart, { recursive: true });
+      fs.writeFileSync(path.join(chart, 'values.yaml'), stringify(defaults));
+    }
+    if (binary === 'helm') {
+      if (args[0] === 'get') return JSON.stringify(current);
+      if (args[0] === 'history') return JSON.stringify([{ revision, status: 'deployed' }]);
+      if (args[0] === 'upgrade') {
+        const fresh = args.includes('--install');
+        const file = args[args.indexOf(fresh ? '-f' : '--values') + 1];
+        const release = parse(fs.readFileSync(file, 'utf8'));
+        assert.deepEqual(release.images, fresh ? previousImages : images);
+        assert.ok(args.includes('--atomic') && args.includes('--wait'));
+        assert.equal(args[args.indexOf('--timeout') + 1], cluster === 'rivet-staging' ? '15m' : '40m');
+        if (fresh) stagingInstall = release;
+        if (cluster === 'rivet-staging') {
+          for (const key of ['replicaCount', 'resources', 'lifecycle', 'autoscaling', 'rollout'])
+            assert.deepEqual(release[key], stagingInstall[key]);
+          assert.equal(release.autoscaling.execution.maxReplicas, 1);
+          assert.equal(release.lifecycle.terminationGracePeriodSeconds, 150);
+          assert.equal(release.rollout.minReadySeconds, 10);
+        }
+        events.push(fresh ? 'predecessor' : cluster + ' upgrade');
+      }
+    }
+    if (binary === 'gcloud') {
+      if (args[0] === 'container') cluster = args[3];
+      if (args[0] === 'sql' && args[2] === 'create') {
+        assert.equal(args[args.indexOf('--instance') + 1], 'rivet-and-support-db');
+        assert.ok(!args.includes('--async'));
+        if (!backupAllowed) throw Error('Backup failed');
+        events.push('backup');
+      }
+      if (args[0] === 'sql' && args[2] === 'list') return '1234';
+      assert.notEqual(args[0], 'secrets');
+    }
+    if (binary === 'kubectl') {
+      if (args[0] === 'config') return cluster;
+      if (args.includes('delete')) {
+        assert.equal(cluster, 'rivet-staging');
+        assert.ok(args.includes('rivet-staging-app'));
+        if (args.includes('--all')) {
+          const resources = args[args.indexOf('delete') + 1].split(',');
+          for (const kind of ['pvc', 'secrets', 'deployments', 'statefulsets', 'jobs'])
+            assert.ok(resources.includes(kind));
+          events.push(cluster + ' reset');
+        }
+      }
+      if (args.includes('create')) {
+        assert.equal(cluster, 'rivet-staging');
+        assert.equal(options.quiet, true);
+        const secret = JSON.parse(options.input);
+        assert.equal(secret.metadata.name, 'rivet-staging');
+        assert.match(secret.stringData.encryptionKey, /^[a-f0-9]{64}$/);
+        assert.notEqual(secret.stringData.RIVET_KEY, secret.stringData.postgresPassword);
+      }
+      if (cluster === 'rivet-cluster') assert.ok(!args.some((a) => ['apply', 'create', 'patch', 'delete'].includes(a)));
+      if (args.includes('secret'))
+        return JSON.stringify({ data: { RIVET_KEY: Buffer.from('fixture').toString('base64') } });
+      if (args.includes('deployments,services,httproutes,pods')) return '{"items":[]}';
+    }
+    return '';
+  };
+  const smokeTest = async ({ key, seed, readinessTimeoutMs }) => {
+    assert.equal(key, 'fixture');
+    assert.equal(seed, cluster === 'rivet-staging');
+    events.push(readinessTimeoutMs === 300_000 ? 'predecessor smoke' : cluster + ' smoke');
+  };
+  const options = { sha, command, test: smokeTest };
+  const staged = await deploy({ ...options, environment: 'staging', env: workflowEnv });
+  const promote = () =>
+    deploy({ ...options, environment: 'production', env: { ...workflowEnv, RIVET_STAGED: JSON.stringify(staged) } });
+  await assert.rejects(promote(), /reviewer approval/);
+  approved = true;
+  revision++;
+  await assert.rejects(promote(), /Production changed/);
+  revision--;
+  await assert.rejects(promote(), /Backup failed/);
+  backupAllowed = true;
+  await promote();
+  assert.deepEqual(events, [
+    'download',
+    'rivet-staging reset',
+    'predecessor',
+    'predecessor smoke',
+    'rivet-staging upgrade',
+    'rivet-staging smoke',
+    'backup',
+    'rivet-cluster upgrade',
+    'rivet-cluster smoke',
+  ]);
+});
+
+test('a newer red, pending or foreign build cannot authorize images', () => {
+  for (const workflow of ['build.yml', 'studio-server-images.yml']) {
+    for (const outcome of [{ conclusion: 'failure' }, { status: 'in_progress', conclusion: null }]) {
+      const calls = [];
+      const command = (...args) => {
+        assert.equal(args[0], 'api');
+        const name = args.at(-1).split('/workflows/')[1].split('/')[0];
+        calls.push(name);
+        const runs = buildRuns(name);
+        if (name === workflow) runs.push({ ...runs[0], id: 8, ...outcome });
+        return JSON.stringify({ workflow_runs: runs });
+      };
+      assert.throws(() => resolveImages(sha, 'unused', { repository, command }), /No successful main/);
+      assert.equal(calls.at(-1), workflow);
+    }
+  }
+  assert.throws(
+    () =>
+      resolveImages(sha, 'unused', {
+        repository,
+        command: () =>
+          JSON.stringify({
+            workflow_runs: [{ ...buildRuns('build.yml')[0], head_repository: { full_name: 'fork/repo' } }],
+          }),
+      }),
+    /No successful main/,
+  );
+});
+
+test('fresh staging after 25 to 26 rollback initializes version 25, then widens again for the next upgrade', () => {
+  const chart = 'deploy/studio-server/helm';
+  // test-style: fixture-read: render the installed release defaults and migration Job.
+  const defaults = parse(fs.readFileSync(chart + '/values.yaml', 'utf8'));
+  const current = {
+    sha: predecessor,
+    values: { ...defaults, images, workflowSchema: { compatibility: { minimumVersion: 25, maximumVersion: 25 } } },
+  };
+  const config = installation('production');
+  const next = { ...config.values, release: { production: { sourceSha: sha } } };
+  const expansion = { current: 26, rollbackMinimum: 23 };
+  const rollback = nativeBaseline(current, next, expansion);
+  assert.equal(rollback.release.production.chartSourceSha, sha);
+  assert.equal(rollback.release.production.imageSchemaVersion, 25);
+  const installed = {
+    ...defaults,
+    ...rollback,
+    ha: { ...defaults.ha, ...rollback.ha },
+    appSettings: { ...defaults.appSettings, ...rollback.appSettings },
+  };
+  const rebuilt = stagingValues(installed);
+  assert.deepEqual(rebuilt.workflowSchema.compatibility, { minimumVersion: 25, maximumVersion: 25 });
+  assert.equal(rebuilt.release.production.database.managedWorkflowSchemaVersion, 25);
+  const helm =
+    process.env.HELM_BIN ??
+    (process.platform === 'win32' ? '.data/tools/helm/v3.20.1/win32-x64/windows-amd64/helm.exe' : 'helm');
+  const rendered = execFileSync(helm, ['template', 'rivet', chart, '-n', 'rivet-staging-app', '-f', '-'], {
+    encoding: 'utf8',
+    input: stringify(rebuilt),
+  });
+  const resources = parseAllDocuments(rendered)
+    .map((doc) => doc.toJS())
+    .filter(Boolean);
+  const job = resources.find((res) => res.kind === 'Job' && res.metadata.name.endsWith('schema-migration'));
+  const workloads = resources.filter((doc) => ['Deployment', 'StatefulSet'].includes(doc.kind));
+  assert.equal(workloads.length, 4);
+  assert.equal(resources.find((doc) => doc.kind === 'PersistentVolumeClaim').spec.storageClassName, 'standard-rwo');
+  for (const workload of workloads) {
+    assert.equal(workload.spec.replicas, 1);
+    assert.equal(workload.spec.template.spec.terminationGracePeriodSeconds, 150);
+  }
+  assert.deepEqual(
+    resources
+      .filter((doc) => doc.kind === 'HorizontalPodAutoscaler')
+      .map((doc) => [doc.spec.minReplicas, doc.spec.maxReplicas]),
+    [[1, 1]],
+  );
+  assert.throws(
+    () =>
+      execFileSync(helm, ['template', 'rivet', chart, '-n', 'rivet', '-f', '-'], {
+        input: stringify(rebuilt),
+        stdio: 'pipe',
+      }),
+    /Command failed/,
+  );
+  assert.match(
+    job.spec.template.spec.containers[0].args[0],
+    /SCHEMA_MIN_VERSION="25" RIVET_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION="25"/,
+  );
+  const retry = nativeBaseline({ sha: predecessor, values: rebuilt }, next, expansion);
+  assert.equal(retry.workflowSchema.migrationJob.enabled, false);
+  assert.equal(retry.workflowSchema.compatibility.maximumVersion, 26);
+  assert.equal(nativeBaseline({ sha: predecessor, values: installed }, next, expansion), undefined);
+});
+
+test('bridge workloads and even zero-weight route references block the one-time preflight', () => {
+  assertNoBridge({ items: [{ metadata: { name: 'rivet-proxy' } }] });
+  assert.throws(() => assertNoBridge({ items: [{ metadata: { name: 'proxy-bridge' } }] }), /Bridge resources/);
+  assert.throws(
+    () =>
+      assertNoBridge({
+        items: [
+          {
+            metadata: { name: 'public' },
+            spec: { rules: [{ backendRefs: [{ name: 'rivet-pc-65223e8d3a', weight: 0 }] }] },
+          },
+        ],
+      }),
+    /still references/,
+  );
+});
+
+test('upgrade failure belongs to Helm atomic rollback; smoke failure rolls back the captured revision', async () => {
+  const calls = [];
+  const options = {
+    release: 'rivet',
+    namespace: 'rivet',
+    chart: 'chart',
+    values: 'values.yaml',
+    previousRevision: 103,
+  };
+  await assert.rejects(
+    () =>
+      upgradeAndSmoke({
+        ...options,
+        previousRevision: undefined,
+        command: () => assert.fail('Cannot upgrade without a rollback revision'),
+      }),
+    /deployed Helm revision is required/,
+  );
+  await assert.rejects(
+    () =>
+      upgradeAndSmoke({
+        ...options,
+        command: () => {
+          throw Error('atomic failure');
+        },
+        test: () => assert.fail('Smoke must not run'),
+      }),
+    /atomic failure/,
+  );
+  await assert.rejects(
+    () =>
+      upgradeAndSmoke({
+        ...options,
+        command: (bin, args) => calls.push(args),
+        test: () => {
+          throw Error('product failure');
+        },
+      }),
+    /product failure/,
+  );
+  assert.ok(calls[0].includes('--atomic'));
+  assert.deepEqual(calls[1].slice(0, 3), ['rollback', 'rivet', '103']);
+});
+
+test('rollback failure is reported and does not produce a successful deployment', async () => {
+  await assert.rejects(
+    () =>
+      upgradeAndSmoke({
+        release: 'rivet',
+        namespace: 'rivet',
+        chart: 'chart',
+        values: 'values.yaml',
+        previousRevision: 103,
+        command: (bin, args) => {
+          if (args[0] === 'rollback') throw Error('rollback unavailable');
+        },
+        test: () => {
+          throw Error('smoke unavailable');
+        },
+      }),
+    /Smoke failed and Helm rollback failed/,
+  );
+});
+
+test('production chart rolls both HA tiers, retains proxy draining and migrations, and rejects mutable images', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-simple-chart-'));
+  try {
+    const valuesFile = path.join(folder, 'images.json');
+    fs.writeFileSync(
+      valuesFile,
+      JSON.stringify({
+        images,
+        release: {
+          production: { enabled: true, mode: 'simple', sourceSha: sha, database: { managedWorkflowSchemaVersion: 25 } },
+        },
+      }),
+    );
+    const helm =
+      process.env.HELM_BIN ??
+      (process.platform === 'win32' ? '.data/tools/helm/v3.20.1/win32-x64/windows-amd64/helm.exe' : 'helm');
+    const args = [
+      'template',
+      'rivet',
+      'deploy/studio-server/helm',
+      '-n',
+      'rivet',
+      '-f',
+      'deploy/studio-server/installations/production.values.yaml',
+      '-f',
+      valuesFile,
+    ];
+    const render = (extra = []) =>
+      parseAllDocuments(execFileSync(helm, [...args, ...extra], { encoding: 'utf8' }))
+        .map((doc) => doc.toJS())
+        .filter(Boolean);
+    const documents = render();
+    const states = documents.filter((doc) => doc.kind === 'StatefulSet');
+    assert.ok(states.length >= 2);
+    for (const state of states) assert.equal(state.spec.updateStrategy.type, 'RollingUpdate');
+    const backend = states.find((state) => state.metadata.labels['app.kubernetes.io/component'] === 'backend');
+    assert.equal(backend.spec.template.spec.terminationGracePeriodSeconds, 150);
+    const drain = (resource) => resource.spec.template.spec.containers[0].lifecycle.preStop.exec.command.at(-1);
+    assert.equal(drain(backend), 'sleep 5');
+    const proxy = documents.find(
+      (doc) => doc.kind === 'Deployment' && doc.metadata.labels['app.kubernetes.io/component'] === 'proxy',
+    );
+    assert.equal(proxy.spec.template.spec.terminationGracePeriodSeconds, 600);
+    assert.equal(drain(proxy), 'sleep 420');
+    assert.equal(proxy.spec.strategy.rollingUpdate.maxUnavailable, 0);
+    assert.equal(proxy.spec.strategy.rollingUpdate.maxSurge, 1);
+    assert.ok(documents.some((doc) => doc.kind === 'PodDisruptionBudget'));
+    assert.ok(
+      documents.some(
+        (doc) => doc.kind === 'Job' && doc.metadata.annotations['helm.sh/hook'] === 'pre-install,pre-upgrade',
+      ),
+    );
+    const execution = states.find((state) => state.metadata.labels['app.kubernetes.io/component'] === 'execution');
+    assert.equal(drain(execution), 'sleep 120');
+    assert.equal(execution.spec.template.spec.terminationGracePeriodSeconds, 270);
+    const hpa = documents.find(
+      (doc) => doc.kind === 'HorizontalPodAutoscaler' && doc.spec.scaleTargetRef.name === execution.metadata.name,
+    );
+    assert.equal(hpa.spec.scaleTargetRef.kind, 'StatefulSet');
+    assert.equal(hpa.spec.minReplicas, 2);
+    assert.equal(hpa.spec.maxReplicas, 7);
+    assert.equal(hpa.spec.metrics.length, 1);
+    assert.equal(hpa.spec.metrics[0].resource.target.averageUtilization, 75);
+    const optional = render(['--set', 'autoscaling.execution.targetActiveRunsPerPod=19']).find(
+      (doc) => doc.kind === 'HorizontalPodAutoscaler' && doc.spec.scaleTargetRef.name === execution.metadata.name,
+    );
+    assert.deepEqual(optional.spec.metrics, [
+      ...hpa.spec.metrics,
+      {
+        type: 'Pods',
+        pods: {
+          metric: { name: 'rivet_published_execution_active_runs' },
+          target: { type: 'AverageValue', averageValue: '19' },
+        },
+      },
+    ]);
+    assert.throws(() => render(['--set', 'autoscaling.execution.targetActiveRunsPerPod=32']), /Command failed/);
+    assert.throws(() => render(['--set', 'autoscaling.execution.targetActiveRunsPerPod=-1']), /Command failed/);
+    assert.deepEqual(hpa.spec.behavior.scaleDown, {
+      stabilizationWindowSeconds: 300,
+      policies: [{ type: 'Pods', value: 1, periodSeconds: 150 }],
+    });
+    const upgrade = render(['--is-upgrade']).find(
+      (doc) => doc.kind === 'StatefulSet' && doc.metadata.name === execution.metadata.name,
+    );
+    assert.equal(upgrade.spec.replicas, hpa.spec.minReplicas);
+    assert.throws(() => render(['--set', 'images.api.digest=']), /Command failed/);
+    assert.throws(() => render(['--set', 'autoscaling.execution.enabled=false']), /Command failed/);
+    assert.throws(() => render(['--set', 'autoscaling.executionController.enabled=true']), /Command failed/);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});

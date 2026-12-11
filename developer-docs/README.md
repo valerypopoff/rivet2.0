@@ -1,5 +1,7 @@
 # Rivet Developer Docs
 
+[Studio Server releases: deploy, roll back and restore](./studio-server/release.md). Legacy qualification plans are archived.
+
 Maintainer-facing documentation for the current Rivet 2 monorepo.
 
 Start here when changing architecture, runtime behavior, package boundaries, build

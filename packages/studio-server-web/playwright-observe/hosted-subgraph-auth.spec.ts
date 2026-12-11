@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { startHostedSubgraphRuntime } from '../../studio-server-api/src/tests/helpers/hosted-subgraph-runtime';
+import { expect } from '@playwright/test';
+import { hostedSubgraphTest } from './hostedSubgraphTest';
 import type { WorkflowTreeResponse } from '../../studio-server-shared/workflow-types';
 import {
   mockHostedEditorBootstrap,
@@ -13,14 +13,15 @@ import { collectProjectBundle } from '../../studio-server-api/src/routes/workflo
 import { zipSync, strToU8 } from 'fflate';
 import { ExecutorReliableInbox } from '@valerypopoff/rivet2-core';
 
+const test = hostedSubgraphTest('single-host');
 test.use({ actionTimeout: 20_000 });
 
 test('structural authoring preserves real PostgreSQL/MinIO data after lost create, copy, upload and bundle acknowledgements', async ({
   page,
   context,
+  runtime,
 }, testInfo) => {
   test.setTimeout(240_000);
-  const runtime = await startHostedSubgraphRuntime();
   let releaseTree!: () => void;
   const initialTree = new Promise<void>((resolve) => (releaseTree = resolve));
   const writes = new Map<string, number>();
@@ -158,17 +159,17 @@ test('structural authoring preserves real PostgreSQL/MinIO data after lost creat
     await testInfo.attach('isolated-runtime-log', { body: runtime.logs, contentType: 'text/plain' });
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     await context.close();
-    await runtime.close();
   }
 });
 
 for (const topology of ['single-host', 'replicated'] as const) {
+  const test = hostedSubgraphTest(topology);
   test(`hosted Node (${topology}) executes same-bundle targets with the real UI gate and live cached-target policy`, async ({
     page,
     context,
+    runtime,
   }, testInfo) => {
     test.setTimeout(240_000);
-    const runtime = await startHostedSubgraphRuntime(topology);
     try {
       const { caller, target } = runtime.fixture;
       const executorEvents: Array<{
@@ -430,11 +431,7 @@ for (const topology of ['single-host', 'replicated'] as const) {
         await testInfo.attach('isolated-runtime-log', { body: runtime.logs, contentType: 'text/plain' });
         await page.unrouteAll({ behavior: 'ignoreErrors' });
       } finally {
-        try {
-          await context.close();
-        } finally {
-          await runtime.close();
-        }
+        await context.close();
       }
     }
   });
@@ -443,9 +440,9 @@ for (const topology of ['single-host', 'replicated'] as const) {
 test('moving a bundle reparents the persisted PostgreSQL tree and survives a dashboard reload', async ({
   page,
   context,
+  runtime,
 }, testInfo) => {
   test.setTimeout(180_000);
-  const runtime = await startHostedSubgraphRuntime();
   try {
     let droppedMoveAcknowledgement = false;
     let moveRequests = 0;
@@ -606,12 +603,8 @@ test('moving a bundle reparents the persisted PostgreSQL tree and survives a das
     await expect(destination.getByRole('button', { name: /Hosted Subgraph fixture bundle$/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /Hosted Subgraph fixture bundle$/ })).toHaveCount(1);
   } finally {
-    try {
-      await testInfo.attach('isolated-runtime-log', { body: runtime.logs, contentType: 'text/plain' });
-      await page.unrouteAll({ behavior: 'ignoreErrors' });
-      await context.close();
-    } finally {
-      await runtime.close();
-    }
+    await testInfo.attach('isolated-runtime-log', { body: runtime.logs, contentType: 'text/plain' });
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await context.close();
   }
 });

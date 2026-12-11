@@ -307,5 +307,5 @@ cluster. The restore lock was checked against a disposable PostgreSQL database.
 The exact GKE rehearsal and live production capacity remain release gates.
 
 [Steady overlap contract](developer-backend-overlap.md) ·
-[Provider qualification](automated-runtime-qualification.md) ·
-[Online rollout planning](deployment-operations.md#online-rollout-planning)
+[Provider qualification](archive/automated-runtime-qualification.md) ·
+[Online rollout planning](archive/deployment-operations.md#online-rollout-planning)

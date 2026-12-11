@@ -167,6 +167,8 @@ autoscaling:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 75
+    # Zero keeps CPU-only scaling when no per-pod custom metric is available.
+    targetActiveRunsPerPod: 0
 
 service:
   proxy:
@@ -279,6 +281,9 @@ staleUploadRetention:
 release:
   production:
     enabled: false
+    # legacy retains the frozen qualification command's evidence contract.
+    # simple uses the successful main build, source SHA and pinned images.
+    mode: legacy
     manifestDigest: ''
     sourceSha: ''
     verification:
@@ -295,6 +300,8 @@ release:
 lifecycle:
   # Optional proxy-only overrides; absent fields inherit the global lifecycle.
   proxy: {}
+  # Control-plane-only overrides. Execution and proxy drain windows are separate.
+  backend: {}
   health:
     refreshSeconds: 5
     checkTimeoutSeconds: 3
@@ -429,6 +436,9 @@ compatibility:
 # Durable upload/extraction scratch for the single control backend; not a new controller or Job.
 ha:
   enabled: false
+  # Native StatefulSet replacement. The legacy controller needs OnDelete and
+  # must be disabled when selecting RollingUpdate; use the execution HPA.
+  rolloutStrategy: OnDelete
   # Explicit idle-staging exception. Never valid in a production namespace.
   stagingSingleExecution: false
   executionPools:

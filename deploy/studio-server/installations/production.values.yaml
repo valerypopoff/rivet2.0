@@ -1,0 +1,118 @@
+# Captured read-only from production revision 103; no secret values.
+appSettings:
+  encryptionKeySecretName: rivet-encryption-key
+auth:
+  keySecretName: rivet-shared-key
+autoscaling:
+  execution:
+    maxReplicas: 7
+  proxy:
+    enabled: true
+    maxReplicas: 4
+  web:
+    maxReplicas: 4
+    minReplicas: 2
+availability:
+  gkeGateway: true
+  gkeGatewayProfile: compact
+  podAntiAffinity:
+    required: true
+  topologySpread:
+    nodeTaintsPolicy: Honor
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+env:
+  RIVET_TRUST_INCOMING_FORWARDED_HEADERS: 'true'
+gateway:
+  mode: embedded
+ha:
+  controlPlane:
+    mode: singleton
+  enabled: true
+  peerLimit: 4
+  rolloutStrategy: RollingUpdate
+legacyRestore:
+  storageClassName: standard
+lifecycle:
+  preStopDelaySeconds: 120
+  proxy:
+    preStopDelaySeconds: 420
+    terminationGracePeriodSeconds: 600
+  terminationGracePeriodSeconds: 270
+  backend:
+    preStopDelaySeconds: 5
+    terminationGracePeriodSeconds: 150
+metrics:
+  enabled: true
+objectStorage:
+  accessKeySecretKey: S3_ACCESS_KEY_ID
+  accessKeySecretName: rivet-s3
+  bucket: rivet-storage
+  endpoint: https://storage.googleapis.com
+  forcePathStyle: true
+  region: europe-central2
+  secretKeySecretKey: S3_SECRET_ACCESS_KEY
+  secretKeySecretName: rivet-s3
+postgres:
+  database: rivet-support-db
+  host: 10.82.80.3
+  maxConnections: 306
+  passwordSecretKey: DB_PASSWORD
+  passwordSecretName: rivet-db-password
+  username: app_user
+publishedExecutionAdmission:
+  maxActiveRunsPerPod: 32
+  mode: enforce
+resourceLimitAcknowledgements:
+  api:
+    ephemeralStorage: Migration Job and legacy API node-ephemeral limit deferred
+      until staging high-water marks are measured.
+    memory: Migration Job and legacy API memory limit deferred until their
+      high-water marks are measured.
+  backend:
+    ephemeralStorage: Combined backend node-ephemeral limit deferred until shared
+      workspace and library high-water marks are measured.
+    memory: Combined control API and editor executor memory limit deferred until
+      their joint high-water mark is measured.
+  execution:
+    ephemeralStorage: Execution API node-ephemeral limit deferred until
+      representative published runs establish a safe ceiling.
+    memory: Execution API memory limit deferred until representative published runs
+      establish a safe ceiling.
+  proxy:
+    ephemeralStorage: Proxy ephemeral-storage limit remains deferred until this GKE
+      workload is measured; Autopilot admission is reviewed separately.
+    memory: Proxy memory limit remains deferred until this GKE workload is measured;
+      no new arbitrary cap is introduced.
+  web:
+    ephemeralStorage: Web node-ephemeral limit deferred until the low-volume
+      control-plane profile is measured.
+    memory: Web memory limit deferred until the low-volume control-plane profile is
+      measured.
+resources:
+  execution:
+    requests:
+      cpu: '2'
+      memory: 4Gi
+  proxy:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+  web:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+rollout:
+  minReadySeconds: 120
+vault:
+  dotenvTemplate: |
+    {{- with secret "secret/data/rivet/prod/dotenv" -}}
+    {{- range $key, $value := .Data.data }}
+    {{ $key }}={{ $value | toJSON }}
+    {{- end }}
+    {{- end }}
+  role: rivet-prod
+  secretPath: secret/data/rivet/prod/dotenv
+workflowSchema:
+  migrationJob:
+    enabled: true

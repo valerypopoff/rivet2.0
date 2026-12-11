@@ -209,7 +209,7 @@ The November 3 trial was rejected during installation: the existing required
 Pod anti-affinity needs at least **500m CPU and 512Mi memory** on general-purpose
 Autopilot. Resolve that placement/resource choice explicitly; changing or
 removing a staging assertion cannot bypass GKE admission. See the
-[existing availability guidance](production-ha-cutover.md#apply-and-recover).
+[existing availability guidance](archive/production-ha-cutover.md#apply-and-recover).
 
 Effective Helm values, including installation overrides, own the intended
 requests and limits. Staging does not choose them or require a separate sizing

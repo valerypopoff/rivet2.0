@@ -26,24 +26,6 @@ on:
       manifest_digest:
         description: Exact verified published qualified manifest; not permission to deploy.
         value: ${{ jobs.publish.outputs.manifest_digest }}
-  workflow_dispatch:
-    inputs:
-      tooling_run_id:
-        description: Optional main tooling publication used by the successful staging operation.
-        type: string
-        default: ''
-      build_run_id:
-        description: Successful main Build Images run whose exact candidate was qualified in isolated GKE.
-        required: true
-        type: string
-      runtime_control_declaration:
-        description: Sanitized provider declaration JSON for ordinary seven-pod upgrade (v2) or topology adoption (v1); never credentials or project contents.
-        required: true
-        type: string
-      runtime_autoscaling_declaration:
-        description: Sanitized provider declaration JSON for the exact autoscaler policy; never credentials or project contents.
-        required: true
-        type: string
 
 permissions:
   actions: read

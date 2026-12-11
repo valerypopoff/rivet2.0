@@ -210,7 +210,7 @@ yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/latest
 ```
 
 These are local protocol/packaging checks, not a completed Kubernetes or provider
-qualification. See [deployment operation contracts](deployment-operations.md#latest-debugger-qualification-compatibility)
+qualification. See [deployment operation contracts](archive/deployment-operations.md#latest-debugger-qualification-compatibility)
 for the separate mixed-server-version adoption limitation.
 
 ### Explicit bundle changes
@@ -805,7 +805,7 @@ maintenance-mode chart rendering, reserved reader identity rejection and
 namespace-scoped schema guard configuration. A real old-to-new maintenance
 cutover still requires disposable-cluster rehearsal before promotion; static
 rendering cannot prove scheduling, RBAC authorization or termination behavior.
-The separately approved [explicit maintenance route](deployment-operations.md#explicit-maintenance-route-including-forward-schema-changes)
+The separately approved [explicit maintenance route](archive/deployment-operations.md#explicit-maintenance-route-including-forward-schema-changes)
 may waive HA qualification, including for a forward schema change, but requires
 a verified frozen checkpoint and candidate migration on an isolated restored
 copy. That exception records waived qualification, not provider-test success.
@@ -1978,7 +1978,7 @@ editor CI shards via `scripts/ci/editor-test-shards.mjs`; keep that inventory an
 its coverage assertion in sync when renaming or adding browser scenarios.
 Canvas-only checks need no Kubernetes rehearsal. Autoscaler journal/recovery
 changes have their own local HTTP/Helm/ownership checks and
-[production recovery approval boundary](deployment-operations.md#recovering-an-inherited-execution-startup-fence);
+[production recovery approval boundary](archive/deployment-operations.md#recovering-an-inherited-execution-startup-fence);
 committing or pushing the source never applies that recovery to a live cluster.
 
 ## Versioning
@@ -1991,7 +1991,7 @@ drift between the API, web, executor, shared, and bootstrap manifests; root
 The [recording latency assessment](recording-latency-repair-plan.md) retains the
 recorded performance evidence; a version bump is not qualification evidence.
 Version updates do not enable optional rollout features or establish new
-GKE qualification; see the [performance implementation status](rolling-update-performance-plan.md).
+GKE qualification; see the [performance implementation status](archive/rolling-update-performance-plan.md).
 Bump all five manifests together even when only one workspace has runtime
 changes; run the repository-structure check before building a release candidate.
 See the [December 2 release preparation](release-preparation-2026-12-02.md) and

@@ -3,6 +3,27 @@
 Status: implemented and validated locally, 2026-11-13. Staging qualification and
 production deployment remain separate release steps through the normal pipeline.
 
+### Native singleton restart (December 12, 2026)
+
+The executor now tells idle editors that the owner is retiring on SIGTERM,
+including when no earlier retirement command ran. The idle editor releases
+its old socket immediately so the singleton can exit, then looks up its new
+owner. A pending or uncertain run stays bound to its original owner. The
+editor never resubmits a run during discovery.
+
+Run `yarn studio-server:ui:observe backend-restart.spec.ts` against the built
+preview. This test moves a node without saving, gracefully stops the executor,
+restarts the control API and executor, and waits for the replacement session's
+ready frame. It runs the graph once, saves and reloads the project through
+the API, and compares the saved position with the original unsaved checkpoint.
+The fixture provides the loopback proxy and owner URL. PostgreSQL, MinIO,
+configuration requests, session cookies, execution and project storage are real.
+Its attached restart time excludes pod scheduling and Kubernetes lifecycle hooks.
+On December 12 the process restart took 25.1 seconds in the five-test editor
+shard and 27.8 seconds through Playwright's remote browser server on loopback.
+Both runs passed with the prebuilt API. Kubernetes control API response gaps
+are measured [separately](runtime-autoscaling.md#local-rollout-measurements).
+
 ### Idle owner discovery during an upgrade (December 6, 2026)
 
 The focused Linux diagnostic reproduced an idle editor stuck with Run disabled
@@ -42,7 +63,7 @@ retain the zero-reload check. The automatic reconnection browser regression
 still runs without reload. This is a first-rollout compatibility limitation,
 not accepted-run replay or a general reconnect workaround. The rollout gate
 stays open until actual qualification passes. See the
-[current reliability plan](ci-release-reliability-plan.md).
+[current reliability plan](archive/ci-release-reliability-plan.md).
 
 ## Implementation decisions and validation
 

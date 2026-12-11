@@ -3,8 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Linter } from 'eslint';
 
-// The production entry point is not exercised by the staging actor. Check its
-// lexical bindings before publishing rather than discovering missing imports in prod.
+// Check the release scripts' lexical bindings before running an installation.
 export function rolloutEntryPointMessages(source, file = 'entrypoint.mjs') {
   return new Linter().verify(
     source,
@@ -36,8 +35,8 @@ export function rolloutEntryPointMessages(source, file = 'entrypoint.mjs') {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let errors = 0;
-  for (const name of ['deploy-kubernetes-release', 'deploy-qualified-production', 'prepare-qualified-deployment']) {
-    const file = `deploy/studio-server/scripts/${name}.mjs`;
+  for (const name of ['deploy', 'images', 'smoke']) {
+    const file = `deploy/studio-server/${name}.mjs`;
     const messages = rolloutEntryPointMessages(fs.readFileSync(file, 'utf8'), file);
     errors += messages.length;
     for (const message of messages) console.error(`${file}:${message.line}:${message.column}: ${message.message}`);

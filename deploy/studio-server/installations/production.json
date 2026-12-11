@@ -1,0 +1,11 @@
+{
+  "project": "wartime-storyteller",
+  "region": "europe-central2",
+  "cluster": "rivet-cluster",
+  "namespace": "rivet",
+  "release": "rivet",
+  "url": "https://storyteller-rivet.litnet.com",
+  "githubEnvironment": "rivet-production",
+  "cloudSqlInstance": "rivet-and-support-db",
+  "smokeSecret": "rivet-shared-key"
+}

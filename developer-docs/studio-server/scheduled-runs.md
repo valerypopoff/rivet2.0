@@ -8,6 +8,11 @@ The calendar-icon sidebar action immediately before Settings opens
 control-plane work, not browser timers or public endpoint self-requests. Closing
 the browser does not stop work; the server must be online.
 
+Short control-backend downtime is treated as lateness: a due occurrence can still
+run up to five minutes late, including with the skip policy. After that window,
+skip records a missed occurrence and latest catches up only the latest one. A
+restart never replays an accepted/running occurrence whose outcome is uncertain.
+
 ## Dashboard controls
 
 The list and separate Add/Edit dialogs participate in the shared Studio Server
@@ -254,7 +259,7 @@ blocks planned retirement, even with zero active tasks. It never relabels graph
 success, overwrites interruption evidence, or retries execution. Failure evidence
 is retained for operator reconciliation; a later successful poll cannot certify
 an earlier unknown result. Ordinary forced shutdown retains its grace deadline.
-The [HA implementation status](./ha-rolling-upgrades.md) distinguishes these
+The [HA implementation status](archive/ha-rolling-upgrades.md) distinguishes these
 prerequisites from a verified multi-replica rolling upgrade.
 
 Full local worker capacity does not stop due-time/lease housekeeping. A full

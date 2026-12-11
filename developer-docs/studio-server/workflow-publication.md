@@ -1260,7 +1260,7 @@ qualify and complete `--online-editor-adoption <receipt.json>` on the installed
 images first. This moves editor ownership while keeping the current execution
 pool and schema in place. Then qualify the application upgrade against the
 settled topology.
-See [online rollout planning](deployment-operations.md#online-rollout-planning).
+See [online rollout planning](archive/deployment-operations.md#online-rollout-planning).
 
 The object reference verifier includes captured
 artifacts during reconciliation and deletion. Legacy restore includes both

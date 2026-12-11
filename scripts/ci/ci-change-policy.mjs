@@ -21,10 +21,8 @@ const studioFiles = new Set([
 ]);
 
 const studioRuntimePrefixes = [
+  '.github/',
   '.yarn/',
-  '.github/actions/setup-yarn/',
-  '.github/actions/build-cache-runtime/',
-  '.github/workflows/studio-server-',
   'deploy/studio-server/',
   'packages/app/',
   'packages/app-executor/',
@@ -111,6 +109,24 @@ function matches(pathName, prefixes) {
   return rootDependencyFiles.has(pathName) || prefixes.some((prefix) => pathName.startsWith(prefix));
 }
 
+const isDeveloperDoc = (file) => /^(?:developer-docs\/.+|AGENTS|README)\.md$/.test(file);
+
+// Skip entire suites only for known independent inputs. Unknown and empty
+// diffs keep verification. Public docs can also produce a desktop release.
+export function buildSelection(files, full = false) {
+  const paths = files
+    .map((file) => file.replaceAll('\\', '/').replace(/^\.\//, ''))
+    .filter((file) => !isDeveloperDoc(file));
+  const product = full || files.length === 0 || paths.length > 0;
+  const workspace =
+    full ||
+    files.length === 0 ||
+    paths.some((file) => !/^packages\/studio-server-|^deploy\/studio-server\//.test(file));
+  const studio =
+    full || files.length === 0 || paths.some((file) => !/^packages\/(?:docs|cli)\/(?!package\.json$)/.test(file));
+  return { product, workspace, studio };
+}
+
 export function classifyChangedPaths(changedPaths) {
   const normalized = [...new Set(changedPaths.map((value) => value.replaceAll('\\', '/').replace(/^\.\//, '')))].sort();
   const studio = normalized.some(
@@ -118,6 +134,15 @@ export function classifyChangedPaths(changedPaths) {
       studioFiles.has(file) || /^packages\/[^/]+\/package\.json$/.test(file) || matches(file, studioRuntimePrefixes),
   );
   return {
+    deployTooling: normalized.some(
+      (file) =>
+        file.startsWith('deploy/') ||
+        file.startsWith('.github/') ||
+        file.startsWith('scripts/ci/') ||
+        file.startsWith('scripts/checks/check-ci-workflows.') ||
+        file.startsWith('scripts/checks/check-rollout-entrypoints.') ||
+        file.endsWith('/schema-migrations.ts'),
+    ),
     studioServer: studio,
     studioImages: studio,
     desktop: normalized.some((pathName) => matches(pathName, desktopPrefixes)),
@@ -132,11 +157,14 @@ function readEvent() {
   return eventPath && fs.existsSync(eventPath) ? JSON.parse(fs.readFileSync(eventPath, 'utf8')) : {};
 }
 
-function resolveDiffRange(eventName, event) {
+export function resolveDiffRange(eventName, event, env = process.env) {
   if (eventName === 'pull_request' || eventName === 'pull_request_target') {
-    return event.pull_request?.base?.sha && event.pull_request?.head?.sha
-      ? [event.pull_request.base.sha, event.pull_request.head.sha]
-      : null;
+    const base = event.pull_request?.base?.sha;
+    const head =
+      eventName === 'pull_request' && /^refs\/pull\/\d+\/merge$/.test(env.GITHUB_REF)
+        ? env.GITHUB_SHA
+        : event.pull_request?.head?.sha;
+    return base && head ? [base, head] : null;
   }
   if (eventName === 'push') {
     const before = event.before;
@@ -204,6 +232,7 @@ function main() {
   const changedPaths = runEverything ? [] : listChangedPaths(range[0], range[1]);
   const classification = runEverything
     ? {
+        deployTooling: true,
         studioServer: true,
         studioImages: true,
         desktop: true,
@@ -219,6 +248,8 @@ function main() {
       String(value),
     );
   }
+  const selection = buildSelection(changedPaths, runEverything);
+  for (const [key, enabled] of Object.entries(selection)) appendOutput(key, String(enabled));
   appendOutput('changed_count', String(changedPaths.length));
   console.log(
     `[ci-change-policy] ${runEverything ? 'Full verification requested.' : `Classified ${changedPaths.length} changed paths.`}`,

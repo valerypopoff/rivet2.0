@@ -1,9 +1,35 @@
 # GitHub Actions performance
 
+The active pipeline is described in [Studio Server releases](release.md).
+Earlier qualification and retained-staging timings below are historical.
+Measure the next hosted PR and merge-to-healthy-smoke interval separately
+from approval wait time. The job ceilings are failure bounds.
+
+The December 12 revision classifies changes before compiling. Developer
+Markdown needs only classification, link validation and the required summary.
+Studio-only changes skip unrelated workspace jobs. Develop pushes and PR
+merge results run independently even if their trees match. Shared changes compile
+Core, Node, Evaluations and the editor executor bundle once on Node 24.22.1.
+Studio Server restores those outputs from the same Build. Standalone runs
+compile the dependencies locally. Every main push builds all four images
+so each successful image run provides the SHA-specific release manifest.
+
+The deploy-tooling job runs on a clean checkout. The
+[first hosted run](https://github.com/valerypopoff/rivet2.0/actions/runs/48893581917/job/150367368836)
+exposed a scanner test that assumed `artifacts/` already existed. Its temporary
+executable now lives in the system temp directory. The scanner still writes
+actual scan receipts beneath `artifacts/` and creates that directory itself.
+
+The seventh editor shard runs the two real
+PostgreSQL/MinIO fixtures serially. The restart test has a provisional
+120-second scheduling weight. The hosted timing table remains unchanged.
+The historical command journeys, release harness tests and Git import ledger
+are manual. See [the current CI matrix](../BUILD-AND-CI.md#develop-staging-and-main).
+
 Optimize measured critical paths without dropping coverage, weakening release
 gates or reusing an unverified build from another commit. Standard GitHub-hosted
 runners for public repositories are free; these changes need no paid runner.
-Branch targeting, signing and protected deployment safeguards remain unchanged.
+The main PR rule and production review apply independently of scheduling.
 
 ## December 7 editor scheduling correction
 
@@ -70,7 +96,7 @@ suite once. After it succeeds, the service-image matrix, full verification and
 main-only qualification-image publisher can start in parallel. Every image
 release still requires both Kind recovery scenarios and a proven HA upgrade.
 A standalone Studio Server verification or tooling publication owns its own
-source check. See the [implementation and validation record](image-build-source-checks-plan.md).
+source check. See the [implementation and validation record](archive/image-build-source-checks-plan.md).
 
 Read the verification duration from the final `verify` job. On a standalone
 run, this includes the wait for the public required check, even on a change
@@ -624,7 +650,7 @@ recovery observation windows. Bundler replacement and additional browser
 parallelism are lower priorities until a current critical path justifies them.
 
 The next main optimization is implemented locally in
-[earlier HA CI preparation](ha-ci-early-preparation-plan.md). The shared
+[earlier HA CI preparation](archive/ha-ci-early-preparation-plan.md). The shared
 `studio-server-ha-scenario.yml` keeps one upgrade proof and both recovery proofs.
 Only the upgrade runner can prepare early, with exact-run admission and clean
 fallback before admission; recovery runners keep their native prerequisites.
@@ -823,7 +849,7 @@ were removed; the existing development stack and build cache were preserved.
 Evidence is under ignored `artifacts/ci-early-scans-20261122/`. Hosted timings and
 exact-image scans remain the next normal CI run's responsibility.
 
-## Rollout and chart contracts
+## Historical rollout and chart contracts
 
 The required deployment-command job starts after the source contracts pass, in
 parallel with Studio compilation. It runs the complete `deployment-command.test.mjs`
@@ -1336,7 +1362,7 @@ storage/plugin settings are fixture-owned, failures include the request trace,
 and the workflow explicitly exports the pinned Helm path before native tests.
 The new native cases took about eight seconds together. This is measured local
 test time, not a promise about hosted checkout, downloads or total workflow time.
-See [the preparation contract audit](automated-runtime-qualification.md#local-provider-preparation-contracts).
+See [the preparation contract audit](archive/automated-runtime-qualification.md#local-provider-preparation-contracts).
 
 The Kind matrix now requires successful runtime scans. The independent managed
 Kubernetes check runs in the shorter `lostAcknowledgement` lane, using that
@@ -1370,7 +1396,7 @@ First failure visibility is separate from managed-command shutdown, actual clean
 and lock closure. No progress record can claim that a writer has stopped.
 
 Local evidence and the measured/proposed distinction are recorded in the
-[release performance plan](release-workflow-performance-plan.md). A network-disabled
+[release performance plan](archive/release-workflow-performance-plan.md). A network-disabled
 clean Node 24 fixture passed the early gate without application outputs; a fresh
 local builder reused an external cache while preserving the archive/configuration
 ID and invalidating changed input. Hosted GHA cache hits and end-to-end workflow
@@ -1468,7 +1494,7 @@ Schema-changing HA image
 qualification runs both image-owned recording and revision repositories and binds their
 receipts into the certificate; an old-image startup verifier alone is insufficient.
 Unchanged-schema candidates avoid those extra image workers. See the
-[rolling DB contract](deployment-operations.md#rolling-database-compatibility-contract)
+[rolling DB contract](archive/deployment-operations.md#rolling-database-compatibility-contract)
 for budgets, local image/source checks and evidence limits.
 
 Fast incoming-reference unit tests are registered in the deterministic API test

@@ -1,8 +1,10 @@
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zipSync, strToU8 } from 'fflate';
-import { startHostedSubgraphRuntime } from '../../studio-server-api/src/tests/helpers/hosted-subgraph-runtime';
+import { hostedSubgraphTest } from './hostedSubgraphTest';
+
+const test = hostedSubgraphTest('single-host');
 
 for (const mode of ['delete', 'upload'] as const) {
   for (const outcome of ['committed', 'unknown'] as const) {
@@ -103,9 +105,12 @@ for (const mode of ['delete', 'upload'] as const) {
 
 // Source-host profile, like desktop-project-bundle.spec.ts: the real workspace
 // and HostedIOProvider are mounted without making hosted Save As a public menu.
-test('hosted Save As opens a separate identity and the next save updates only that copy', async ({ page, context }) => {
+test('hosted Save As opens a separate identity and the next save updates only that copy', async ({
+  page,
+  context,
+  runtime,
+}) => {
   test.setTimeout(240_000);
-  const runtime = await startHostedSubgraphRuntime();
   const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').replaceAll('\\', '/');
   const app = path.resolve(web, '../app/src').replaceAll('\\', '/');
   const saves: Array<{ projectId: string; path: string; saveIntent: string }> = [];
@@ -235,13 +240,9 @@ test('hosted Save As opens a separate identity and the next save updates only th
     expect(await load(source.absolutePath)).toEqual(before);
   } finally {
     try {
-      await page.unrouteAll({ behavior: 'wait' });
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
     } finally {
-      try {
-        await context.close();
-      } finally {
-        await runtime.close();
-      }
+      await context.close();
     }
   }
 });

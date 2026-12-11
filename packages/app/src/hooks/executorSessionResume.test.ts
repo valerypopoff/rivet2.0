@@ -462,9 +462,11 @@ test('only positively idle retired owners discover a new executor, without repla
   old.emitMessage({ message: 'executor-owner-retiring', data: { protocol: 1 }, rivetSequence: 1 });
   await Promise.resolve();
   assert.equal(discoveries, 0);
+  assert.equal(old.readyState, FakeWebSocket.OPEN);
   session.resolvePendingGraphExecution(pending.requestId, {});
   await pending.promise;
   old.emitMessage({ message: 'executor-owner-retiring', data: { protocol: 1 }, rivetSequence: 2 });
+  assert.equal(old.readyState, FakeWebSocket.CLOSED);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(discoveries, 1);
   const fresh = FakeWebSocket.instances.at(-1)!;

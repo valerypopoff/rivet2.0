@@ -462,6 +462,17 @@ export function createExecutorSessionRuntime(options: {
     clearReconnectTimeout();
 
     if (currentSocket || (currentTarget && currentStatus !== 'idle')) {
+      // Between close() and onclose, or after a discovery timeout, the host
+      // can request its cached URL again. Only refresh metadata for that URL.
+      if (
+        currentTarget &&
+        executorSessionTargetsEqual(currentTarget, nextTarget) &&
+        retiredIdleOwnerUrl === nextTarget.url &&
+        (currentSocket || !idleHandoff)
+      ) {
+        discoverIdleOwner(currentSocketGeneration);
+        return;
+      }
       if (
         currentTarget &&
         executorSessionTargetsEqual(currentTarget, nextTarget) &&
@@ -472,9 +483,7 @@ export function createExecutorSessionRuntime(options: {
           socketReadyState: currentSocket.readyState,
           target: getExecutorSessionTargetLabel(nextTarget),
         });
-        // An open socket may still be replaying diagnostics or discovering a
-        // retiring owner's replacement. Reuse cannot acknowledge either step.
-        if (retiredIdleOwnerUrl === nextTarget.url) discoverIdleOwner(currentSocketGeneration);
+        // An open socket may still be replaying diagnostics.
         notifySessionStateChanged();
         return;
       }
@@ -794,6 +803,9 @@ export function createExecutorSessionRuntime(options: {
               ) {
                 retiredIdleOwnerUrl = socketTarget.url;
                 discoverIdleOwner(currentSocketGeneration);
+                // A singleton cannot start its replacement until this pod exits.
+                // Release the idle socket now instead of waiting for a new URL.
+                socket.close();
               }
               return false;
             }

@@ -6,37 +6,57 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { classifyChangedPaths, listChangedPaths, ensureDiffCommits } from './ci-change-policy.mjs';
+import {
+  buildSelection,
+  classifyChangedPaths,
+  listChangedPaths,
+  ensureDiffCommits,
+  resolveDiffRange,
+} from './ci-change-policy.mjs';
 
-// Build Images always verifies the application; only relevant changes need the real scheduler.
-test('only scheduler or chart changes select the thin cluster check', () => {
-  for (const file of [
-    'packages/studio-server-api/src/serve.ts',
-    'packages/app/src/hooks/useRemoteExecutor.ts',
-    'package.json',
-    'yarn.lock',
-    'deploy/studio-server/scripts/lib/proxy-bridge-access.mjs',
-  ])
-    assert.equal(classifyChangedPaths([file]).kubernetesScheduling, false, file);
-  for (const file of [
-    'deploy/studio-server/helm/templates/proxy.yaml',
-    'deploy/studio-server/scripts/verify-ha-scheduling.mjs',
-    'deploy/studio-server/scripts/lib/ha-scheduling-fixture.mjs',
-  ])
-    assert.equal(classifyChangedPaths([file]).kubernetesScheduling, true, file);
+test('pull requests classify the tested merge tree relative to the base', () => {
+  const pr = { base: { sha: 'base' }, head: { sha: 'head' } };
+  assert.deepEqual(
+    resolveDiffRange('pull_request', { pull_request: pr }, { GITHUB_REF: 'refs/pull/123/merge', GITHUB_SHA: 'merge' }),
+    ['base', 'merge'],
+  );
 });
-test('early HA inputs retain their Studio Server, image and Kubernetes classifications', () => {
+
+test('build skips only independent suites and keeps manual, unknown and empty changes conservative', () => {
+  const both = { product: true, workspace: true, studio: true };
+  assert.deepEqual(buildSelection(['developer-docs/studio-server/release.md', 'README.md', 'AGENTS.md']), {
+    product: false,
+    workspace: false,
+    studio: false,
+  });
+  assert.deepEqual(buildSelection(['packages/studio-server-api/src/server.ts', 'developer-docs/test.md']), {
+    ...both,
+    workspace: false,
+  });
+  assert.deepEqual(buildSelection(['deploy/studio-server/helm/values.yaml']), { ...both, workspace: false });
+  assert.deepEqual(buildSelection(['packages/docs/docs/x.md', 'packages/cli/src/file.ts']), { ...both, studio: false });
+  assert.deepEqual(buildSelection(['packages/cli/package.json']), both);
+  assert.deepEqual(buildSelection(['packages/studio-server-web/src/test.ts', 'packages/core/src/index.ts']), both);
+  assert.deepEqual(buildSelection(['developer-docs/x.md'], true), both);
+  assert.deepEqual(buildSelection(['scripts/new-script.mjs']), both);
+  assert.deepEqual(buildSelection([]), both);
+});
+
+test('deployment changes include CI helpers and the schema manifest source', () => {
   for (const file of [
-    '.github/workflows/studio-server-ha-scenario.yml',
-    'scripts/ci/ha-scenario-run.mjs',
-    'scripts/ci/ha-candidate-admission.mjs',
-    'scripts/ci/ha-browser-runtime.mjs',
-  ]) {
-    const selected = classifyChangedPaths([file]);
-    assert.equal(selected.studioServer, true);
-    assert.equal(selected.studioImages, true);
-    assert.equal(selected.fullKubernetes, true);
-  }
+    'deploy/studio-server/smoke.mjs',
+    '.github/workflows/build.yml',
+    'scripts/ci/install-native-provider-tools.sh',
+    'scripts/ci/scan-container-images.mjs',
+    'packages/studio-server-api/src/routes/workflows/managed/schema-migrations.ts',
+  ])
+    assert.equal(classifyChangedPaths([file]).deployTooling, true);
+  for (const file of [
+    'packages/studio-server-api/src/server.ts',
+    'developer-docs/studio-server/release.md',
+    'package.json',
+  ])
+    assert.equal(classifyChangedPaths([file]).deployTooling, false);
 });
 
 test('shallow classification fetches exact distant endpoints without downloading intervening history', () => {
@@ -123,25 +143,26 @@ test('deleted and moved deployment files still require verification of their ori
     const moved = listChangedPaths(base, 'HEAD', directory);
     assert.ok(moved.includes(original));
     assert.ok(moved.includes('moved.yaml'));
-    assert.equal(classifyChangedPaths(moved).fullKubernetes, true);
+    assert.equal(classifyChangedPaths(moved).deployTooling, true);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test('Yarn runtime and Kubernetes fixture changes retain their classifications', () => {
+test('Yarn runtime changes select dependent packages and deploy fixtures select deployment tests', () => {
   const yarn = classifyChangedPaths(['.yarn/releases/yarn-4.17.1.cjs']);
   assert.equal(yarn.studioServer, true);
   assert.equal(yarn.desktop, true);
   assert.equal(yarn.npm, true);
   assert.equal(
-    classifyChangedPaths(['deploy/studio-server/kubernetes-test/local-dependencies.yaml']).fullKubernetes,
+    classifyChangedPaths(['deploy/studio-server/kubernetes-test/local-dependencies.yaml']).deployTooling,
     true,
   );
 });
 
 test('Studio Server application changes do not trigger desktop or npm releases', () => {
   assert.deepEqual(classifyChangedPaths(['packages/studio-server-api/src/server.ts']), {
+    deployTooling: false,
     studioServer: true,
     studioImages: true,
     desktop: false,
@@ -153,6 +174,7 @@ test('Studio Server application changes do not trigger desktop or npm releases',
 
 test('shared runtime changes trigger every dependent deliverable', () => {
   assert.deepEqual(classifyChangedPaths(['packages/core/src/index.ts']), {
+    deployTooling: false,
     studioServer: true,
     studioImages: true,
     desktop: true,
@@ -164,6 +186,7 @@ test('shared runtime changes trigger every dependent deliverable', () => {
 
 test('desktop application changes trigger its hosted and desktop consumers', () => {
   assert.deepEqual(classifyChangedPaths(['packages/app/src/App.tsx']), {
+    deployTooling: false,
     studioServer: true,
     studioImages: true,
     desktop: true,
@@ -175,6 +198,7 @@ test('desktop application changes trigger its hosted and desktop consumers', () 
 
 test('public documentation changes trigger only the desktop documentation release', () => {
   assert.deepEqual(classifyChangedPaths(['packages/docs/docs/intro.md']), {
+    deployTooling: false,
     studioServer: false,
     studioImages: false,
     desktop: true,
@@ -184,27 +208,9 @@ test('public documentation changes trigger only the desktop documentation releas
   });
 });
 
-test('Helm values are classified as Studio Server and Kubernetes inputs', () => {
-  const result = classifyChangedPaths(['deploy/studio-server/helm/rivet/values.yaml']);
-  assert.equal(result.studioServer, true);
-  assert.equal(result.studioImages, true);
-  assert.equal(result.fullKubernetes, true);
-  assert.equal(result.desktop, false);
-});
-
-test('proxy and production Compose inputs retain their image and Kubernetes classifications', () => {
-  for (const changedPath of [
-    'deploy/studio-server/images/proxy/default.conf.template',
-    'deploy/studio-server/compose/docker-compose.yml',
-    'deploy/studio-server/scripts/prod-docker.mjs',
-  ]) {
-    const result = classifyChangedPaths([changedPath]);
-    assert.equal(result.studioImages, true, changedPath);
-    assert.equal(result.fullKubernetes, true, changedPath);
-  }
-});
 test('publishable CLI changes trigger npm without rebuilding desktop or Studio Server images', () => {
   assert.deepEqual(classifyChangedPaths(['packages/cli/src/index.ts']), {
+    deployTooling: false,
     studioServer: false,
     studioImages: false,
     desktop: false,
@@ -216,6 +222,7 @@ test('publishable CLI changes trigger npm without rebuilding desktop or Studio S
 
 test('developer documentation does not launch release workflows', () => {
   assert.deepEqual(classifyChangedPaths(['developer-docs/BUILD-AND-CI.md']), {
+    deployTooling: false,
     studioServer: false,
     studioImages: false,
     desktop: false,

@@ -638,9 +638,12 @@ const rivetDebugger = startDebuggerServer({
 });
 
 process.on('SIGTERM', () => {
+  editorAcceptedWork.beginDrain();
+  // A native rolling update sends SIGTERM without a prior retirement command.
+  // Idle editors can discover the replacement. Retained runs keep their owner.
+  resumableSessions?.beginRetirement();
   rivetDebugger.webSocketServer.close();
   void shutdownSharedAppExecutorCodeWorkerPool();
-  editorAcceptedWork.beginDrain();
   void editorAcceptedWork
     .drain()
     .then(() => getAppExecutorHostOptions().onShutdown?.())

@@ -13,11 +13,11 @@ installations with paired execution pools. It admits a verified replacement
 before withdrawing the singleton editor and keeps the original application
 images and schema. That route requires its own live provider evidence.
 The maintained provider runner now has an opt-in overlap suite; see
-[automated qualification](automated-runtime-qualification.md). Local runner/Helm
+[automated qualification](archive/automated-runtime-qualification.md). Local runner/Helm
 regressions do not replace the outstanding exact-image GKE qualification.
 This is planned-upgrade continuity, not node-failure HA or whole-UI availability.
 Schema-changing overlap qualifications must also satisfy the
-[rolling database contract](deployment-operations.md#rolling-database-compatibility-contract).
+[rolling database contract](archive/deployment-operations.md#rolling-database-compatibility-contract).
 DB compatibility does not qualify same-node placement, lock handover or editor
 session continuity, and passing those overlap checks does not certify a migration.
 The web server remains independent and single-instance. No GCP changes are part

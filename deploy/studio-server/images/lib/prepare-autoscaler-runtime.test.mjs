@@ -21,7 +21,10 @@ test('the actual autoscaler bundle boots without source files or rollout impleme
     new URL('../../../../.github/workflows/studio-server-images.yml', import.meta.url),
   );
   for (const input of inputs) {
-    assert.ok(selectsPushPath(workflow, input), 'Packaged autoscaler input must trigger Build Images: ' + input);
+    assert.ok(
+      !workflow.on.push.paths || selectsPushPath(workflow, input),
+      'Packaged autoscaler input must trigger Build Images: ' + input,
+    );
     assert.equal(isToolingOnlyPath(input), false, 'Packaged autoscaler input cannot reuse old images: ' + input);
   }
   assert.ok(inputs.some((input) => input.endsWith('/release-operation-state.mjs')));

@@ -7,6 +7,7 @@ const privateQualificationArtifacts = process.env.RIVET_QUALIFICATION_BROWSER_AR
 
 export default defineConfig({
   testDir: './playwright-observe',
+  globalSetup: './playwright-observe/hostedStoreCleanup.ts',
   grepInvert: process.env.WORKFLOW_EVENTS_TEST_API ? undefined : /@managed-workflow-events/,
   timeout: 180_000,
   expect: {

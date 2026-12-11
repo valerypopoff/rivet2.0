@@ -1,7 +1,8 @@
 name: Release Rivet
 
 on:
-  workflow_dispatch:
+  # Frozen during the native release observation period. No entry point calls this workflow.
+  workflow_call:
     inputs:
       build_run_id:
         description: Successful main Build Images run for a new staging qualification. Leave empty when reusing a qualified publication.

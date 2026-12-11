@@ -1,0 +1,22 @@
+# Disposable staging; data lives in rivet-staging-app.
+appSettings:
+  encryptionKeySecretName: rivet-staging
+auth:
+  keySecretName: rivet-staging
+objectStorage:
+  accessKeySecretKey: accessKeyId
+  accessKeySecretName: rivet-staging
+  bucket: rivet-staging
+  endpoint: http://staging-minio.rivet-staging-app.svc.cluster.local:9000
+  forcePathStyle: true
+  region: us-east-1
+  secretKeySecretKey: secretAccessKey
+  secretKeySecretName: rivet-staging
+postgres:
+  database: rivet
+  host: staging-postgres
+  maxConnections: 306
+  passwordSecretKey: postgresPassword
+  passwordSecretName: rivet-staging
+  sslMode: disable
+  username: rivet

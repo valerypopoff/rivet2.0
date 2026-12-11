@@ -98,7 +98,7 @@ deadlines are unchanged.
 Deterministic regressions cover both the crossing and blocked-permit cases.
 The compiled endpoint pilot also records bounded worker-state transitions at
 replacement readiness so a future failure can distinguish warming, retirement
-and fencing. The [release plan](ci-scheduler-isolation-plan.md#main-follow-up-process-replacement-observation-december-7)
+and fencing. The [release plan](archive/ci-scheduler-isolation-plan.md#main-follow-up-process-replacement-observation-december-7)
 tracks the real Linux process check and the still-required release qualification.
 
 - [x] Logical reservations alone launch no workers and refresh no idle deadline.

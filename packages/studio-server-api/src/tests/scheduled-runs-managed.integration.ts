@@ -61,6 +61,35 @@ try {
   await verifyManagedWorkflowSchema(pool);
   a = ScheduledRunStore.postgres(new Pool(config));
   b = ScheduledRunStore.postgres(new Pool(config));
+  // A real replacement opens another PostgreSQL connection after an occurrence
+  // became due during a normal control restart. No wall-clock sleep is needed.
+  const restartSchedule = await a.save({
+    name: 'Restart lateness',
+    description: '',
+    projectId: 'restart-fixture',
+    version: 'latest',
+    enabled: true,
+    timeZone: 'UTC',
+    schedule: { kind: 'daily', time: '12:00' },
+    record: false,
+    timeoutMinutes: 1,
+    missed: 'skip',
+  });
+  const dueAt = Number(
+    (await pool.query('SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint - 150000 AS due')).rows[0].due,
+  );
+  await pool.query(
+    "UPDATE rivet_schedules SET next_at=$1, json=jsonb_set(json::jsonb, '{nextAt}', to_jsonb($1::bigint))::text WHERE id=$2",
+    [dueAt, restartSchedule.id],
+  );
+  await a.close();
+  a = ScheduledRunStore.postgres(new Pool(config));
+  const resumed = await a.tick('replacement-after-restart');
+  assert.equal(resumed?.occurrence.scheduleId, restartSchedule.id);
+  assert.equal(resumed?.occurrence.scheduledAt, dueAt);
+  assert.equal(await b.tick('competing-replacement'), undefined);
+  await a.cancel(resumed!.occurrence.id);
+  await a.delete(restartSchedule.id, restartSchedule.revision);
   const createKey = randomUUID(),
     runKey = randomUUID();
   const s = await a.save(

@@ -1,16 +1,6 @@
 name: Publish qualification images
 
 on:
-  workflow_dispatch:
-    inputs:
-      application_build_run_id:
-        description: Successful main application build to qualify the exact tooling against.
-        type: string
-        required: true
-      browser_diagnostic_run_id:
-        description: Deprecated diagnostic input; deployment acceptance is performed in staging.
-        type: string
-        required: false
   workflow_call:
     inputs:
       application_build_run_id:

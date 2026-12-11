@@ -1,0 +1,132 @@
+# The staging reset deletes these PVCs before every fresh predecessor install.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: staging-postgres
+spec:
+  storageClassName: standard-rwo
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 10Gi }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: staging-minio
+spec:
+  storageClassName: standard-rwo
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 10Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: staging-postgres
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: staging-postgres }
+  template:
+    metadata:
+      labels: { app: staging-postgres }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
+          args: [-c, max_connections=306]
+          env:
+            - { name: POSTGRES_DB, value: rivet }
+            - { name: POSTGRES_USER, value: rivet }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: rivet-staging, key: postgresPassword } }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: [pg_isready, -U, rivet, -d, rivet] }
+            periodSeconds: 2
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: '2', memory: 2Gi }
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: staging-postgres } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: staging-postgres
+spec:
+  selector: { app: staging-postgres }
+  ports: [{ port: 5432, targetPort: 5432 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: staging-minio
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: staging-minio }
+  template:
+    metadata:
+      labels: { app: staging-minio }
+    spec:
+      initContainers:
+        - name: bucket
+          image: alpine/minio:RELEASE.2025-10-15T17-29-55Z@sha256:cf23643a6cf9ce159c57643ceb88279e431262282428c9e0bf3a7ef1a97e84b4
+          command: [/bin/sh, -ec, 'mkdir -p /data/rivet-staging']
+          volumeMounts: [{ name: data, mountPath: /data }]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: '1', memory: 512Mi }
+      containers:
+        - name: minio
+          image: alpine/minio:RELEASE.2025-10-15T17-29-55Z@sha256:cf23643a6cf9ce159c57643ceb88279e431262282428c9e0bf3a7ef1a97e84b4
+          args: [server, /data]
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom: { secretKeyRef: { name: rivet-staging, key: accessKeyId } }
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: rivet-staging, key: secretAccessKey } }
+          ports: [{ containerPort: 9000 }]
+          readinessProbe:
+            httpGet: { path: /minio/health/ready, port: 9000 }
+            periodSeconds: 2
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: '2', memory: 2Gi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: staging-minio } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: staging-minio
+spec:
+  selector: { app: staging-minio }
+  ports: [{ port: 9000, targetPort: 9000 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: rivet
+spec:
+  parentRefs:
+    - { name: qualification, namespace: rivet-staging-edge, sectionName: https }
+  hostnames: [rivet-staging.34.158.230.75.sslip.io]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      backendRefs: [{ name: rivet-rivet-proxy, port: 80 }]
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: rivet-proxy
+spec:
+  targetRef: { group: '', kind: Service, name: rivet-rivet-proxy }
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck: { portSpecification: USE_SERVING_PORT, requestPath: /readyz }

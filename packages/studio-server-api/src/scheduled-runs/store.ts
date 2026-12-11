@@ -17,6 +17,10 @@ export type ClaimedRun = { occurrence: ScheduledOccurrence; draft: ScheduledRunD
 export type ScheduledRunScope = 'all' | 'latest' | 'published';
 const decode = <T>(row: Row): T => JSON.parse(row.json);
 const active = ['queued', 'claimed', 'running'];
+// A normal control-backend restart may drain work before its replacement starts.
+// Treat short downtime as lateness for both policies; longer outages still obey
+// the user's skip/latest choice and never replay every missed occurrence.
+const restartLatenessMs = 5 * 60_000;
 
 /** SQL transactions own all queue decisions. Never await execution/storage IO in
  * this transaction. PostgreSQL's lock coordinates all serving replicas. */
@@ -305,7 +309,7 @@ export class ScheduledRunStore {
             ? Math.max(s.nextAt!, latestOccurrence(s.schedule, s.timeZone, now) ?? s.nextAt!)
             : s.nextAt!;
         const id = `${s.id}:${s.revision}:${at}`;
-        if (s.missed === 'skip' && now - at > 60_000) {
+        if (s.missed === 'skip' && now - at > restartLatenessMs) {
           await this.writeRun(
             q,
             {

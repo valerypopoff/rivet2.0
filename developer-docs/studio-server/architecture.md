@@ -1082,7 +1082,7 @@ content-addressed build to installation-scoped S3 before readiness, then serves
 current HTML and any retained version's import/CSS/worker graph. The dashboard's
 iframe is pinned to its build; browser code receives no storage credentials.
 Files are never silently expired or replaced, so an old tab needs neither a
-reload nor an old pod. See the [browser continuity contract](ha-rolling-upgrades.md#production-browser-version-continuity)
+reload nor an old pod. See the [browser continuity contract](archive/ha-rolling-upgrades.md#production-browser-version-continuity)
 for bounds, retention policy, authentication and release certification. Ordinary
 static/non-HA and development servers keep their existing entry points.
 

@@ -1,96 +1,17 @@
+# Manual compatibility entry point. Build owns all automatic PR/develop checks.
 name: Verify Studio Server
-
 on:
-  push:
-    branches:
-      - develop
-  pull_request:
-    branches:
-      - develop
-      - staging
   workflow_dispatch:
   workflow_call:
     inputs:
       force:
-        description: Run every Studio Server verification job regardless of changed paths.
-        required: false
-        default: false
         type: boolean
-
+        default: true
 permissions:
-  actions: read
   contents: read
-
-concurrency:
-  group: verify-studio-server-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ (github.event_name == 'push' && github.ref_type == 'branch') || github.event_name == 'pull_request' }}
-
+  actions: read
 jobs:
-  source-contracts:
-    if: needs.changes.outputs.relevant == 'true'
-    needs: changes
-    uses: ./.github/workflows/studio-server-source-contracts.yml
-
-  changes:
-    name: Classify Studio Server changes
-    runs-on: ubuntu-latest
-    outputs:
-      relevant: ${{ steps.classify.outputs.studio_server }}
-    steps:
-      - name: Check Out Repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          fetch-depth: 1
-          sparse-checkout: scripts/ci/ci-change-policy.mjs
-          sparse-checkout-cone-mode: false
-      - name: Set Up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-      - name: Classify changed paths
-        id: classify
-        env:
-          RIVET_CI_FORCE: ${{ inputs.force == true }}
-        run: node scripts/ci/ci-change-policy.mjs
-
   full-verification:
-    needs: source-contracts
     uses: ./.github/workflows/studio-server-verification-jobs.yml
-
-  verify:
-    if: always()
-    needs: [changes, source-contracts, full-verification]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require the classified verification result
-        shell: node {0}
-        env:
-          CLASSIFICATION_RESULT: ${{ needs.changes.result }}
-          RELEVANT: ${{ needs.changes.outputs.relevant }}
-          SOURCE_RESULT: ${{ needs.source-contracts.result }}
-          VERIFICATION_RESULT: ${{ needs.full-verification.result }}
-        run: |
-          const { CLASSIFICATION_RESULT, RELEVANT, SOURCE_RESULT, VERIFICATION_RESULT } = process.env;
-          const expected = RELEVANT === 'true' ? 'success' : RELEVANT === 'false' ? 'skipped' : undefined;
-          if (CLASSIFICATION_RESULT !== 'success' || !expected || SOURCE_RESULT !== expected || VERIFICATION_RESULT !== expected) {
-            throw new Error(`Verification incomplete (classification=${CLASSIFICATION_RESULT}, relevant=${RELEVANT}, source=${SOURCE_RESULT}, verification=${VERIFICATION_RESULT})`);
-          }
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        id: timing_checkout
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 2
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci/job-timing.mjs
-          sparse-checkout-cone-mode: false
-      - name: Report Studio Server verification critical path
-        if: ${{ !cancelled() && steps.timing_checkout.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          started_at="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)"
-          node scripts/ci/job-timing.mjs finish-at "$started_at" "Studio Server verification critical path"
+    with:
+      deploy_tooling: true

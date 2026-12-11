@@ -17,7 +17,7 @@ Desktop Tauri/Cargo metadata, the CLI Docker default, workspace lockfile and PnP
 map must agree with these versions. All five Server packages, including
 bootstrap, share one product version as required by repository validation.
 
-The [staging idle-footprint profile](staging-costs.md) is already applied to the
+The [staging idle-footprint profile](archive/staging-costs.md) is already applied to the
 separate certificate-controller release. Its source profile and operating
 instructions accompany this commit; it does not require an application feature
 version of its own.
@@ -33,7 +33,7 @@ The runtime and schema owners remain authoritative: see
 [workflow events](workflow-events.md),
 [run-result qualification](workflow-event-run-outcomes-plan.md),
 [adaptive worker pools](adaptive-execution-pools.md), and
-[deployment operations](deployment-operations.md). The version bump does not
+[deployment operations](archive/deployment-operations.md). The version bump does not
 change their behavior, accepted performance evidence or rollout safeguards.
 
 ## CI corrections
@@ -250,6 +250,6 @@ The December 3 read-only recheck found staging still quarantined and six of six
 production Pods ready on the installed predecessor. The subsequent release
 verified the schema 23 → 25 image pair, recovered staging, and checked fresh
 regional CPU availability. It reused Build Images `46970467960` with separately
-verified tooling. The [completed release plan](release-reliability-plan-2026-12-03.md)
+verified tooling. The [completed release plan](archive/release-reliability-plan-2026-12-03.md)
 records staging qualification, production preflight, deployment and the
 independent installation check.
