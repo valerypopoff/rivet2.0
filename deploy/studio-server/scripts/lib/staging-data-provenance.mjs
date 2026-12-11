@@ -30,6 +30,9 @@ export const stagingObservationTables = Object.freeze([
   'resource_monitoring_minutes',
   'managed_maintenance_leases',
   'managed_reconciliation_state',
+  // Scanner observations, including diagnostic subject keys, are not blob
+  // references or deletion authority. Actual data and outbox checks stay separate.
+  'managed_reconciliation_findings',
   'runtime_library_replica_status',
 ]);
 export const isStagingObservationTable = (table) => stagingObservationTables.includes(table);
@@ -127,6 +130,28 @@ export async function stagingDataMetadata(historyOwners = [], observationTables 
           ),
           'Unexpected object reference column in observation table',
         );
+        if (tablename === 'managed_reconciliation_findings') {
+          a.equal(
+            columns
+              .map(({ column_name }) => column_name)
+              .sort()
+              .join(','),
+            [
+              'domain',
+              'kind',
+              'subject_key',
+              'first_seen_at',
+              'last_seen_at',
+              'last_observed_generation',
+              'last_completed_observed_generation',
+              'consecutive_complete_scans',
+              'resolved_at',
+            ]
+              .sort()
+              .join(','),
+            'Reconciliation findings schema changed',
+          );
+        }
         result.tables[tablename] = [];
         continue;
       }

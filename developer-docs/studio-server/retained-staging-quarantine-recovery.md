@@ -140,6 +140,30 @@ An empty observation array in a fresh snapshot is this projection, not evidence
 that the physical table is empty. No observations are deleted, and archived
 snapshots and their acknowledged hashes retain their original representation.
 
+`managed_reconciliation_findings` belongs to that same observation class as
+`managed_reconciliation_state`. Its `subject_key` is a scanner finding, not an
+owned blob reference: findings cannot authorize deletion, relax object ownership,
+or explain missing recordings. The collector verifies the exact known column
+set before projecting findings out of the preservation comparison. It leaves
+physical rows untouched. Unknown tables and schema changes still fail closed.
+Historical snapshot bytes/hashes remain unchanged; only the existing comparison
+policy recognizes this table. The connected PostgreSQL/MinIO regression seeds
+nonempty findings before collection and verifies their survival through recovery
+and next-owner preparation, alongside all recordings and stored objects.
+
+The December 11 read-only staging summary observed two open workflow findings of
+kind `unreferenced-object-candidate`, with no missing-reference or recording/run
+findings. That observation diagnoses the classifier omission; it does not approve
+those candidates for deletion or replace fresh data-preservation admission.
+
+Local repair validation: 242 focused checks passed with no skips. The real
+PostgreSQL/MinIO journey passed with 752 recordings and all three seeded findings
+preserved through recovery and next-owner preparation. TypeScript, test policy,
+formatting and documentation links passed; independent Docker queries found no
+remaining fixture containers or networks. These are local repair results, not
+fresh staging admission or release qualification. The changed shared tooling
+must be delivered before a cloud qualification can use this classification.
+
 ### Local recovery after the original VM was deleted
 
 For initial recovery planning, the clean reviewed local commit can be used without

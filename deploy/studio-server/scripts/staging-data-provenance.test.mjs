@@ -214,9 +214,35 @@ test('retention projection permits only the real deletion trigger changes and ex
   assert.equal((await read({ ...deleted, manifest_json: {} })).retentionDeleted, false);
 });
 
+const reconciliationFinding = () => ({
+  domain: 'workflows',
+  kind: 'unreferenced-object-candidate',
+  subject_key: 'private-recording-key',
+  first_seen_at: '2026-01-01T00:00:00Z',
+  last_seen_at: '2026-01-01T00:00:00Z',
+  last_observed_generation: 1,
+  last_completed_observed_generation: 1,
+  consecutive_complete_scans: 1,
+  resolved_at: null,
+});
+
+test('reconciliation findings are observations even when populated with diagnostic object keys', async () => {
+  const f = await collect({ tables: { managed_reconciliation_findings: [reconciliationFinding()] } });
+  await f.run;
+  assert.deepEqual(JSON.parse(f.output()).tables.managed_reconciliation_findings, []);
+  assert.ok(
+    !f.commands.some((sql) => sql.startsWith('SELECT to_jsonb') && sql.includes('managed_reconciliation_findings')),
+  );
+  assert.ok(!f.output().includes('private-recording-key'));
+  assert.ok(f.closed());
+});
+
 test('known observation tables are projected before row and byte limits without querying their contents', async () => {
   const rows = Array.from({ length: 10001 }, () => ({ counter: 1, private_value: 'not-provenance' }));
-  const f = await collect({ tables: Object.fromEntries(stagingObservationTables.map((name) => [name, rows])) });
+  const f = await collect({
+    tables: Object.fromEntries(stagingObservationTables.map((name) => [name, rows])),
+    tableColumns: { managed_reconciliation_findings: Object.keys(reconciliationFinding()) },
+  });
   await f.run;
   const metadata = JSON.parse(f.output());
   for (const table of stagingObservationTables) {
@@ -227,6 +253,20 @@ test('known observation tables are projected before row and byte limits without 
   assert.ok(!f.output().includes('not-provenance'));
   assert.ok(f.closed());
 });
+
+for (const change of ['missing', 'extra'])
+  test(`reconciliation findings reject a ${change} schema column`, async () => {
+    const columns = Object.keys(reconciliationFinding());
+    if (change === 'missing') columns.splice(columns.indexOf('subject_key'), 1);
+    else columns.push('unreviewed_payload');
+    const f = await collect({
+      tables: { managed_reconciliation_findings: [reconciliationFinding()] },
+      tableColumns: { managed_reconciliation_findings: columns },
+    });
+    await assert.rejects(f.run, /Reconciliation findings schema changed/);
+    assert.equal(f.output(), undefined);
+    assert.ok(f.closed());
+  });
 
 for (const table of ['workflow_recordings', 'resource_monitoring_unknown'])
   test('protected and unknown table limits remain strict: ' + table, async () => {
@@ -1364,13 +1404,29 @@ test('only a fresh installation or its inherited origin can establish provenance
 });
 
 test('non-artifact tables cannot introduce object ownership into the handoff', () => {
-  for (const table of ['app_settings', 'resource_monitoring_instances', 'workflow_namespace_receipts']) {
+  for (const table of [
+    'app_settings',
+    'resource_monitoring_instances',
+    'workflow_namespace_receipts',
+    'managed_reconciliation_findings',
+  ]) {
     const f = retiredObjectFixture();
     f.snapshot.tables[table] = [
       { hash: 'a'.repeat(64), operation_id: 'create', objects: ['workflows/not-an-artifact'] },
     ];
     assert.throws(() => assertStagingDataProvenance(f.snapshot, f.record, f.snapshot), /Unexpected object reference/);
   }
+});
+
+test('historical reconciliation findings never authorize object ownership or rewrite historical bytes', () => {
+  const f = retiredObjectFixture();
+  f.snapshot.tables.managed_reconciliation_findings = [{ hash: 'd'.repeat(64), objects: [] }];
+  const original = JSON.stringify(f.snapshot);
+  const proof = assertStagingDataProvenance(f.snapshot, f.record, f.snapshot);
+  assert.deepEqual(proof.retained.objects, [f.key]);
+  assert.equal(JSON.stringify(f.snapshot), original);
+  f.snapshot.tables.managed_reconciliation_findings_archive = [{ hash: 'e'.repeat(64), objects: [] }];
+  assert.throws(() => assertStagingDataProvenance(f.snapshot, f.record, f.snapshot), /Unowned nonempty staging table/);
 });
 
 test('retired keys survive the real history handoff after their objects disappear', async () => {

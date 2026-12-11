@@ -37,6 +37,23 @@ test('the real maintenance journal carries the inspected release name through cr
   );
 });
 
+test('changing reconciliation observations cannot hide a changed stored object or rewrite the original snapshot', () => {
+  const f = fixture();
+  f.snapshot.tables.managed_reconciliation_findings = [{ hash: 'c'.repeat(64), objects: [] }];
+  const original = JSON.stringify(f.snapshot);
+  f.record.dataProvenance.baseline.sha256 = provenanceBytesHash(f.snapshot);
+  f.record.dataProvenance.settled.sha256 = provenanceBytesHash(f.snapshot);
+  const current = structuredClone(f.snapshot);
+  current.tables.managed_reconciliation_findings = [
+    { hash: 'd'.repeat(64), objects: [] },
+    { hash: 'e'.repeat(64), objects: [] },
+  ];
+  verifyResetData(f.record, f.snapshot, f.snapshot, current);
+  assert.equal(JSON.stringify(f.snapshot), original);
+  current.objects[0].etag = 'changed-object';
+  assert.throws(() => verifyResetData(f.record, f.snapshot, f.snapshot, current), /Staging data changed/);
+});
+
 test('maintenance cloud reads keep the operation deadline through response bodies and caller cancellation', async () => {
   let remaining = 10;
   let calls = 0;

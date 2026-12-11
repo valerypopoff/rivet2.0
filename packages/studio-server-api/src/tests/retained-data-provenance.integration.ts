@@ -378,6 +378,14 @@ try {
     (installation,incarnation,bucket_at,revision,samples,summary)
     SELECT 'provenance-observation-fixture','fixture',n,1,'[]'::jsonb,'{}'::jsonb
     FROM generate_series(1,10001) AS n`);
+  // Real scanners can populate this before the next retained recovery. These
+  // diagnostic keys must never become artifact ownership or cleanup authority.
+  await pool.query(`INSERT INTO managed_reconciliation_findings
+    (domain,kind,subject_key,last_observed_generation)
+    VALUES
+      ('workflows','unreferenced-object-candidate','provenance-finding/retained-one',1),
+      ('workflows','missing-referenced-object','provenance-finding/retained-two',1),
+      ('evaluations','recording-without-run','provenance-finding/retained-three',1)`);
   const registry = await retained({ after: (fn: () => unknown) => fixtureCleanup.push(fn) });
   // Image identities are owned fixture inputs, not inferred by the reader stub.
   const imageInputs = {
@@ -669,6 +677,7 @@ try {
   assert.equal(checkedRetainedDataHistory(record), null);
   const before = await readState();
   assert.deepEqual(before.tables.resource_monitoring_minutes, []);
+  assert.deepEqual(before.tables.managed_reconciliation_findings, []);
   const oldAssets = before.webAssets;
   console.log(JSON.stringify({ stage: 'before-first-capture', retiredObjects: retired.length, liveReferences: 0 }));
   assertStagingDataProvenance(before, record, before);
@@ -1260,6 +1269,35 @@ try {
     ).rows[0].count,
   );
   assert.equal(observationRows, 10001, 'Recovery must preserve the physical monitoring history');
+  const findingRows = (
+    await pool.query(`SELECT domain,kind,subject_key,last_observed_generation
+    FROM managed_reconciliation_findings WHERE subject_key LIKE 'provenance-finding/%'
+    ORDER BY subject_key`)
+  ).rows;
+  assert.deepEqual(
+    findingRows,
+    [
+      {
+        domain: 'workflows',
+        kind: 'unreferenced-object-candidate',
+        subject_key: 'provenance-finding/retained-one',
+        last_observed_generation: '1',
+      },
+      {
+        domain: 'evaluations',
+        kind: 'recording-without-run',
+        subject_key: 'provenance-finding/retained-three',
+        last_observed_generation: '1',
+      },
+      {
+        domain: 'workflows',
+        kind: 'missing-referenced-object',
+        subject_key: 'provenance-finding/retained-two',
+        last_observed_generation: '1',
+      },
+    ],
+    'Recovery and next-owner preparation must preserve reconciliation findings',
+  );
   console.log(
     JSON.stringify({ stage: 'legacy-import-next-admission', outcome: 'passed', preservedRecordings: volumeRuns }),
   );
