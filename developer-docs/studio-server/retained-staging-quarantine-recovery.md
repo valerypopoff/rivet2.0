@@ -164,6 +164,22 @@ remaining fixture containers or networks. These are local repair results, not
 fresh staging admission or release qualification. The changed shared tooling
 must be delivered before a cloud qualification can use this classification.
 
+Independent completed-recovery verification uses the exact `verifyRetainedReuse`
+entry shared with CLI `--mode verify`. Secret loading is separate from active
+ownership: ordinary actors still require their active owner, while this read-only
+entry binds reads to the completed journal, unchanged idle application UID/record
+and released lock before and after access. It preserves all secret UID checks
+and refuses registry credential rotation. It never reacquires an owner or replays
+cleanup. Regressions cover both receipt protocols, changed completion/secret/
+settings, a new owner before or during reads, failed readiness and a reacquired
+lock. The real PostgreSQL/MinIO journey runs the same verification entry after
+completion with actual preservation reads and controlled provider/readiness seams.
+Local validation passed 377 checks (one existing opt-in skip), API TypeScript,
+policy/docs/format checks and the real-store journey preserving 752 recordings.
+The regression also invokes the former owner-only secrets call after completion
+and confirms that it still fails: only the completion-bound verification path is
+changed. A fresh read-only hosted verification is still required.
+
 ### Local recovery after the original VM was deleted
 
 For initial recovery planning, the clean reviewed local commit can be used without

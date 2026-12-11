@@ -81,7 +81,7 @@ const { proveStagingWriterExit } = await import(
 const { qualificationHash } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs')).href
 );
-const { inspectRetainedReuse } = await import(
+const { inspectRetainedReuse, verifyRetainedReuse, RetainedReuseContext } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/maintain-retained-staging-reuse.mjs')).href
 );
 const { assertRetainedPreparationOrigin, retainedReuseCompletion } = await import(
@@ -1005,6 +1005,57 @@ try {
   assert.equal(restored.outcome, 'reusable');
   assert.equal(idleAdmitted, true);
   assert.equal(qualificationHash((await third.read()).record), hashFailed, 'Recovery must preserve the failed record');
+  // Exercise the same independent verification entry as the CLI after ownership
+  // has been released. Storage and preservation reads remain real; Kubernetes
+  // secret lookup and public readiness remain the fixture's provider seams.
+  const verificationSecrets: Record<string, Record<string, string>> = {
+    'rivet-release-gate-postgres': { password: 'fixture-password' },
+    'rivet-release-gate-object-storage': { accessKeyId: 'fixture-access', secretAccessKey: 'fixture-secret' },
+    'rivet-release-gate-settings': { encryptionKey: 'fixture-encryption' },
+    'rivet-release-gate-auth': { RIVET_KEY: 'fixture-key' },
+  };
+  const verifiedState = Object.create(third);
+  verifiedState.api = {
+    json: (method: string, url: string) => {
+      assert.equal(method, 'GET', 'Independent verification cannot write Kubernetes');
+      const name = url.slice(url.lastIndexOf('/') + 1),
+        data = verificationSecrets[name];
+      if (url.startsWith(`/api/v1/namespaces/${failed.record.namespace}/secrets/`) && data)
+        return {
+          metadata: { name, uid: name + '-uid' },
+          data: Object.fromEntries(
+            Object.entries(data).map(([key, value]) => [key, Buffer.from(value).toString('base64')]),
+          ),
+        };
+      return third.api.json(method, url);
+    },
+  };
+  verifiedState.application = Object.create(third.application);
+  verifiedState.application.state = verifiedState;
+  const independent = await verifyRetainedReuse({
+    original: verifiedState,
+    current: await third.application.read(),
+    plan,
+    reviewed: importSnapshot,
+    assertOriginal: async () => assert.equal(qualificationHash((await third.read()).record), hashFailed),
+    assertReleased: async () => assert.equal(locked, false),
+    observeAccepted: async () => {},
+    readData: readState,
+    readStores: async () => stores,
+    createContext: (assertFenced: () => Promise<unknown>) => {
+      const context = new RetainedReuseContext(verifiedState, {
+        directory,
+        remaining: () => 120000,
+        wait: async (_label: string, check: () => Promise<unknown>) => check(),
+        kubeconfig: 'unused',
+        token: async () => 'fixture-token',
+        assertFenced,
+      });
+      context.verifyReady = async () => {};
+      return context;
+    },
+  });
+  assert.equal(independent.outcome, 'reusable');
   const fourth = makeOwner('rivet-q-126-1', 'sha256:' + 'b'.repeat(64));
   stage = 'recovered-next-owner';
   registry.publishJanitorHealth();

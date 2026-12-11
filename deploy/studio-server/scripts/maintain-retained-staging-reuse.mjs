@@ -35,6 +35,7 @@ import { operationToolingSource } from './lib/release-tooling.mjs';
 import { withManagedGateSignal } from './lib/managed-gate-command.mjs';
 import { createComputeBackendObserver } from './lib/proxy-continuity-kubernetes.mjs';
 import { pollStagingReadiness } from './lib/staging-readiness-poll.mjs';
+import { loadRetainedSecrets } from './lib/retained-staging-access.mjs';
 
 const help =
   'Staging recording-preserving recovery: --mode inspect|admit|execute|verify --operation rivet-q-RUN-ATTEMPT [--bootstrap-operation rivet-q-RUN-ATTEMPT] --settings FILE --kubeconfig FILE --bucket BUCKET --output NEW_FILE [--writer-proof FILE] [--plan FILE --approval FILE --snapshot FILE]. No deployment or recording deletion. Inspect/admit/verify are read-only.';
@@ -193,6 +194,74 @@ export async function inspectRetainedReuse({
     ...archived,
   });
   return { plan, snapshot, ...archived };
+}
+
+/** The mode=verify branch: completion-bound reads, never cleanup or acquisition. */
+export async function verifyRetainedReuse({
+  original,
+  current,
+  plan,
+  reviewed,
+  createContext,
+  assertOriginal,
+  assertReleased,
+  observeAccepted,
+  readData = readStagingDataProvenance,
+  readStores = readStagingOriginStores,
+}) {
+  const initial = await original.read();
+  assert.equal(initial.object.metadata.uid, plan.scope.registryUid);
+  assert.equal(qualificationHash(initial.record), plan.scope.originalRecordHash);
+  const completion = retainedReuseCompletion(current, initial.record, initial.object.metadata.uid);
+  assert.ok(completion);
+  assert.equal(current.record.reuseCompletion.planHash, qualificationHash(plan), 'Completion belongs to another plan');
+  assert.equal(qualificationHash(reviewed), plan.snapshotHash, 'Reviewed recovery snapshot changed');
+  await original.application.verifyReuseContract();
+  assertRetainedPreparationOrigin(initial.object, completion.inheritance);
+  const assertCompleted = async () => {
+    await assertOriginal();
+    await assertReleased();
+    const observed = await original.application.read();
+    assert.equal(observed.object.metadata.uid, current.object.metadata.uid, 'Recovered application identity changed');
+    assert.equal(
+      qualificationHash(observed.record),
+      qualificationHash(current.record),
+      'Application changed during verification',
+    );
+    assert.equal(observed.record.phase, 'idle');
+    assert.ok(!observed.record.owner, 'Recovered installation has a new owner');
+    retainedReuseCompletion(observed, initial.record, initial.object.metadata.uid);
+    return observed;
+  };
+  await assertCompleted();
+  assertStagingOriginStores(completion.receipt.originProof, await readStores(original));
+  const inherited = {
+    ...original,
+    read: async () => ({ object: initial.object, record: completion.inheritance }),
+    namespace: () => original.namespace(),
+  };
+  assertRecoverySnapshot(await readData(inherited), completion.inheritance, { reviewed });
+  const context = createContext(assertCompleted);
+  try {
+    assert.equal(typeof context.recoveryRemaining, 'function', 'Verification requires the read-only recovery context');
+    // Loading does not grant ownership. The completed journal and immutable
+    // application identity fence the same secret-identity reader used by actors.
+    await context.assertProofContext();
+    await loadRetainedSecrets(context, await assertCompleted());
+    await context.assertProofContext();
+    if (plan.protocol === 2)
+      assertPreservedInstallation(
+        await observePreservedInstallation(context),
+        plan.preservation.installation,
+        JSON.parse(current.completion.data.record).executionProfileTransitions?.idle,
+      );
+    await context.verifyReady();
+    await observeAccepted();
+    await assertCompleted();
+    return { outcome: 'reusable', qualificationPassed: false, completion: current.record.reuseCompletion };
+  } finally {
+    await context.close();
+  }
 }
 
 export async function maintainRetainedReuse(values) {
@@ -359,53 +428,19 @@ export async function maintainRetainedReuse(values) {
   assert.equal(plan.scope.registryUid, initial.object.metadata.uid);
   assert.equal(plan.scope.originalRecordHash, qualificationHash(initial.record));
   if (values.mode === 'verify') {
-    const completion = retainedReuseCompletion(current, initial.record, initial.object.metadata.uid);
-    assert.ok(completion);
-    assert.equal(
-      current.record.reuseCompletion.planHash,
-      qualificationHash(plan),
-      'Completion belongs to another plan',
-    );
-    await original.application.verifyReuseContract();
-    assertRetainedPreparationOrigin(initial.object, completion.inheritance);
-    assertStagingOriginStores(completion.receipt.originProof, await readStagingOriginStores(original));
-    const inherited = {
-      ...original,
-      read: async () => ({ object: initial.object, record: completion.inheritance }),
-      namespace: () => original.namespace(),
-    };
-    const data = await readStagingDataProvenance(inherited);
     const reviewed = await readRetainedReuseSnapshot(values.snapshot ?? values.plan + '.snapshot.json', plan);
-    assertRecoverySnapshot(data, completion.inheritance, { reviewed });
-    const context = createContext(async () => {
-      await assertOriginal();
-      await evidence.assertReleased();
+    const result = await verifyRetainedReuse({
+      original,
+      current,
+      plan,
+      reviewed,
+      createContext,
+      assertOriginal,
+      assertReleased: () => evidence.assertReleased(),
+      observeAccepted,
     });
-    try {
-      await context.retainedSecrets();
-      if (plan.protocol === 2)
-        assertPreservedInstallation(
-          await observePreservedInstallation(context),
-          plan.preservation.installation,
-          JSON.parse(current.completion.data.record).executionProfileTransitions?.idle,
-        );
-      await context.verifyReady();
-      await evidence.assertReleased();
-      await observeAccepted();
-      await assertOriginal();
-      const confirmedApplication = await original.application.read();
-      assert.equal(confirmedApplication.object.metadata.uid, current.object.metadata.uid);
-      assert.equal(
-        qualificationHash(confirmedApplication.record),
-        qualificationHash(current.record),
-        'Application changed during verification',
-      );
-      await evidence.assertReleased();
-      await save({ outcome: 'reusable', qualificationPassed: false, completion: current.record.reuseCompletion });
-      return { outcome: 'reusable', qualificationPassed: false };
-    } finally {
-      await context.close();
-    }
+    await save(result);
+    return { outcome: result.outcome, qualificationPassed: false };
   }
   await observeAccepted();
   const journal = await maintenanceJournal(api, settings.controlNamespace, plan, { create: values.mode === 'execute' });

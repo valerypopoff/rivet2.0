@@ -31,7 +31,10 @@ import {
   readRetainedRecoveryProvenance,
   observePreservedInstallation,
   inspectRetainedReuse,
+  verifyRetainedReuse,
+  RetainedReuseContext,
 } from './maintain-retained-staging-reuse.mjs';
+import { objectDigest } from './lib/guarded-kubernetes-patch.mjs';
 import { proveStagingWriterExit, stagingWriterPath } from './lib/staging-actor-observation.mjs';
 import { stagingVmDeletionFixture } from './test-fixtures/staging-vm-deletion.mjs';
 import { stagingWriterStopped } from './lib/staging-recovery-contract.mjs';
@@ -220,7 +223,14 @@ async function failedFixture(
   t,
   failure,
   toolingSource,
-  { acknowledged = false, imported = false, settled = false, expired = false, observeWriterExit } = {},
+  {
+    acknowledged = false,
+    imported = false,
+    settled = false,
+    expired = false,
+    observeWriterExit,
+    secretIdentities,
+  } = {},
 ) {
   const f = await retained(t),
     state = f.state;
@@ -250,6 +260,7 @@ async function failedFixture(
   });
   await state.application.change((r) => {
     r.manifestDigest = state.operation.predecessorManifestDigest;
+    if (secretIdentities) r.secrets = secretIdentities;
   });
   await state.application.finish({
     healthy: false,
@@ -337,7 +348,9 @@ async function failedFixture(
     ? {
         manifestDigest: state.operation.predecessorManifestDigest,
         version: 2,
-        valuesDigest: 'f'.repeat(64),
+        valuesDigest: objectDigest({
+          release: { production: { manifestDigest: state.operation.predecessorManifestDigest } },
+        }),
       }
     : undefined;
   const settledSnapshot = settled ? structuredClone(snapshot) : undefined;
@@ -664,6 +677,180 @@ test('the planner checks proof protocol, time and bound identities for both proo
   }
   assert.deepEqual(f.calls, []);
 });
+
+async function completedVerification(t, acknowledged) {
+  const secrets = {
+    'rivet-release-gate-postgres': { password: 'test-password' },
+    'rivet-release-gate-object-storage': { accessKeyId: 'test-access', secretAccessKey: 'test-secret' },
+    'rivet-release-gate-settings': { encryptionKey: 'test-encryption' },
+    'rivet-release-gate-auth': { RIVET_KEY: 'test-key' },
+  };
+  const identities = Object.fromEntries(Object.keys(secrets).map((name) => [name, name + '-uid']));
+  const f = await failedFixture(t, undefined, undefined, { acknowledged, secretIdentities: identities });
+  await executeRetainedReuse(f.input);
+  const current = await f.state.application.read();
+  assert.equal(current.record.phase, 'idle');
+  assert.equal(current.record.owner, undefined);
+  for (const [name, data] of Object.entries(secrets))
+    f.objects.set(`/api/v1/namespaces/${f.original.record.namespace}/secrets/${name}`, {
+      metadata: { name, uid: identities[name] },
+      data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, Buffer.from(v).toString('base64')])),
+    });
+  const calls = [],
+    methods = [];
+  const readApi = {
+    json: (method, ...args) => {
+      methods.push(method);
+      assert.equal(method, 'GET', 'Verification must never change Kubernetes');
+      return f.api.json(method, ...args);
+    },
+  };
+  const state = Object.create(f.state);
+  state.api = readApi;
+  state.application = Object.create(f.state.application);
+  state.application.state = state;
+  const owned = state.application.owned.bind(state.application);
+  state.application.owned = async () => {
+    calls.push('owned');
+    return owned();
+  };
+  const image = { repository: 'registry.test/api', digest: 'sha256:' + 'a'.repeat(64) };
+  const images = {
+    api: image,
+    web: { ...image, repository: 'registry.test/web' },
+    proxy: { ...image, repository: 'registry.test/proxy' },
+  };
+  state.operation = { ...state.operation, candidate: { images } };
+  const values = { release: { production: { manifestDigest: f.plan.scope.manifestDigest } } };
+  let context;
+  const options = {
+    original: state,
+    current,
+    plan: f.plan,
+    reviewed: f.snapshot,
+    assertOriginal: f.input.assertOriginal,
+    assertReleased: f.input.assertLockReleased,
+    observeAccepted: async () => {
+      calls.push('accepted');
+    },
+    readData: f.input.readData,
+    readStores: f.input.readStores,
+    createContext: (assertFenced) => {
+      context = new RetainedReuseContext(state, {
+        directory: os.tmpdir(),
+        remaining: () => 120000,
+        wait: async (_label, check) => check(),
+        kubeconfig: 'unused',
+        token: async () => 'test-token',
+        assertFenced,
+      });
+      context.cleanupManifest = { images };
+      context.verifyRetainedInstallation = async () => {
+        context.lastVerifiedHelmVersion = 2;
+        return values;
+      };
+      context.pods = async () =>
+        Object.entries({
+          backend: ['api', 'backend'],
+          execution: ['api', 'api'],
+          web: ['web', 'web'],
+          proxy: ['proxy', 'proxy'],
+          autoscaler: ['api', 'autoscaler'],
+        }).map(([role, [name, container]]) => ({
+          metadata: { uid: role, labels: { 'app.kubernetes.io/component': role } },
+          spec: { containers: [{ name: container, image: images[name].repository + '@' + images[name].digest }] },
+        }));
+      context.verifyReady = async () => {
+        calls.push('ready');
+      };
+      return context;
+    },
+  };
+  return { f, options, calls, methods, secrets, context: () => context, readApi };
+}
+
+for (const acknowledged of [false, true])
+  test(`completed recovery verifier reads bound secrets without acquiring an idle application (${acknowledged ? 'acknowledged' : 'legacy'})`, async (t) => {
+    const v = await completedVerification(t, acknowledged);
+    assert.equal((await verifyRetainedReuse(v.options)).outcome, 'reusable');
+    assert.deepEqual(v.calls, ['ready', 'accepted']);
+    assert.ok(v.methods.length > 0 && v.methods.every((m) => m === 'GET'));
+    assert.equal(v.context().secrets.rivetKey, 'test-key');
+    // This is the exact former verify-branch call: it must still reject an idle
+    // application rather than be weakened to make read-only verification pass.
+    await assert.rejects(v.context().retainedSecrets(), /Expected values to be strictly deep-equal/);
+    await assert.rejects(v.options.original.application.owned(), 'Normal ownership checks must still reject idle');
+  });
+
+test('a new owner appearing during secret reads invalidates completed verification', async (t) => {
+  const v = await completedVerification(t, true);
+  const read = v.readApi.json;
+  v.readApi.json = async (method, url, ...args) => {
+    const result = await read(method, url, ...args);
+    if (url.endsWith('/secrets/rivet-release-gate-auth'))
+      await v.f.state.application.change((r) => {
+        r.owner = { operationId: 'new-owner' };
+        r.phase = 'owned';
+      });
+    return result;
+  };
+  await assert.rejects(verifyRetainedReuse(v.options), /Application changed during verification/);
+  assert.ok(!v.calls.includes('ready'));
+  assert.ok(v.methods.every((method) => method === 'GET'));
+});
+
+for (const fault of [
+  'secret-replaced',
+  'new-owner',
+  'completion-changed',
+  'lock-reacquired',
+  'settings-changed',
+  'readiness-failed',
+])
+  test(`completed recovery verification rejects ${fault} without writing`, async (t) => {
+    const v = await completedVerification(t, true);
+    if (fault === 'secret-replaced')
+      v.f.objects.get(
+        `/api/v1/namespaces/${v.f.original.record.namespace}/secrets/rivet-release-gate-auth`,
+      ).metadata.uid = 'foreign';
+    if (fault === 'new-owner')
+      await v.f.state.application.change((r) => {
+        r.owner = { operationId: 'another-operation' };
+        r.phase = 'owned';
+      });
+    if (fault === 'completion-changed') v.options.current.record.reuseCompletion.completionHash = 'a'.repeat(64);
+    if (fault === 'lock-reacquired')
+      v.options.assertReleased = async () => {
+        throw Error('Lock reacquired');
+      };
+    if (fault === 'settings-changed')
+      v.options.readData = async () => {
+        const data = await v.f.input.readData();
+        data.tables.app_settings = [{ hash: 'f'.repeat(64), objects: [] }];
+        return data;
+      };
+    if (fault === 'readiness-failed') {
+      const create = v.options.createContext;
+      v.options.createContext = (fence) => {
+        const c = create(fence);
+        c.verifyReady = async () => {
+          throw Error('Readiness failed');
+        };
+        return c;
+      };
+    }
+    const expected = {
+      'secret-replaced': /foreign/,
+      'new-owner': /Retained staging must complete recovery/,
+      'completion-changed': /Reuse completion changed/,
+      'lock-reacquired': /Lock reacquired/,
+      'settings-changed': /configuration/,
+      'readiness-failed': /Readiness failed/,
+    };
+    await assert.rejects(verifyRetainedReuse(v.options), expected[fault]);
+    assert.ok(!v.calls.includes('owned'));
+    assert.ok(v.methods.every((m) => m === 'GET'));
+  });
 
 for (const failure of [undefined, 'folder', 'readiness', 'application', 'lock'])
   test(`failed bootstrap -> partial prepare -> supported recovery -> real next admission (${failure ?? 'ordinary'})`, async (t) => {

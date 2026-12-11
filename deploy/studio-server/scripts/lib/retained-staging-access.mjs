@@ -51,89 +51,90 @@ export async function loadRetainedWorkflowKey(gate, { waitForRoute = false } = {
     : await signIn();
   gate.secrets = { rivetKey };
 }
+export async function loadRetainedSecrets(gate, application) {
+  const fields = {
+    'rivet-release-gate-postgres': { password: 'postgresPassword' },
+    'rivet-release-gate-object-storage': {
+      accessKeyId: 'objectStorageAccessKey',
+      secretAccessKey: 'objectStorageSecretKey',
+    },
+    'rivet-release-gate-settings': { encryptionKey: 'settingsEncryptionKey' },
+    'rivet-release-gate-auth': { RIVET_KEY: 'rivetKey' },
+  };
+  const identities = {},
+    values = {};
+
+  const target = gate.operation?.installed?.qualificationValues;
+  if (target?.ha?.executionPools?.maxSurgeReplicas > 0 && application.record.secrets) {
+    const postgres = await gate.state.api.json(
+      'GET',
+      `/apis/apps/v1/namespaces/${gate.config.namespace}/deployments/release-gate-postgres`,
+    );
+    const args = postgres?.spec?.template?.spec?.containers?.[0]?.args ?? [];
+    const configured = args.filter((arg) => /^max_connections=[0-9]+$/.test(arg));
+    assert.ok(
+      configured.length === 1 && Number(configured[0].split('=')[1]) >= target.postgres.maxConnections,
+      'Prepare the retained staging PostgreSQL connection allowance before starting the surge qualification; it is never resized automatically',
+    );
+    assert.ok(
+      !postgres.metadata.deletionTimestamp &&
+        postgres.spec.replicas === 1 &&
+        postgres.status?.observedGeneration >= postgres.metadata.generation &&
+        postgres.status.replicas === 1 &&
+        postgres.status.updatedReplicas === 1 &&
+        postgres.status.readyReplicas === 1,
+      'Wait for the retained staging PostgreSQL preparation to settle before starting qualification',
+    );
+  }
+  for (const [name, mapping] of Object.entries(fields)) {
+    const secret = await gate.state.api.json('GET', `/api/v1/namespaces/${gate.config.namespace}/secrets/${name}`);
+    assert.ok(secret?.metadata.uid && !secret.metadata.deletionTimestamp);
+    identities[name] = secret.metadata.uid;
+    if (application.record.secrets) assert.equal(secret.metadata.uid, application.record.secrets[name]);
+    for (const [key, target] of Object.entries(mapping)) {
+      assert.ok(secret.data?.[key]);
+      values[target] = Buffer.from(secret.data[key], 'base64').toString('utf8');
+      assert.ok(values[target]);
+    }
+  }
+  if (gate.settings.registrySecret) {
+    const name = 'rivet-release-gate-registry';
+    const source = await gate.state.api.json(
+      'GET',
+      `/api/v1/namespaces/${gate.settings.runnerNamespace}/secrets/${gate.settings.registrySecret.name}`,
+    );
+    assert.equal(source?.metadata.uid, gate.settings.registrySecret.uid);
+    assert.ok(!source.metadata.deletionTimestamp);
+    assert.equal(source.type, 'kubernetes.io/dockerconfigjson');
+    assert.deepEqual(Object.keys(source.data), ['.dockerconfigjson']);
+    const targetPath = `/api/v1/namespaces/${gate.config.namespace}/secrets/${name}`;
+    const target = await gate.state.api.json('GET', targetPath);
+    assert.ok(target?.metadata.uid && !target.metadata.deletionTimestamp);
+    assert.equal(target.type, source.type);
+    if (application.record.secrets) assert.equal(target.metadata.uid, application.record.secrets[name]);
+    identities[name] = target.metadata.uid;
+    if (!isDeepStrictEqual(target.data, source.data)) {
+      assert.ok(!gate.recoveryRemaining, 'Registry credential rotation requires reviewed preparation before recovery');
+      assert.equal(
+        target.metadata.uid,
+        application.record.secrets?.[name],
+        'Registry Secret is not yet identity-bound',
+      );
+      assert.ok(target.metadata.resourceVersion);
+      await gate.assertProofContext();
+      const updated = await gate.state.api.json('PUT', targetPath, { ...target, data: source.data });
+      assert.equal(updated.metadata.uid, target.metadata.uid);
+    }
+  }
+  gate.secrets = values;
+  return { identities };
+}
+
 // Shared read/verification functions. The recovery context does not inherit
 // the actor's workflow execution, browser, seeding or upgrade implementation.
 export const retainedStagingAccess = {
   async retainedSecrets() {
-    const fields = {
-      'rivet-release-gate-postgres': { password: 'postgresPassword' },
-      'rivet-release-gate-object-storage': {
-        accessKeyId: 'objectStorageAccessKey',
-        secretAccessKey: 'objectStorageSecretKey',
-      },
-      'rivet-release-gate-settings': { encryptionKey: 'settingsEncryptionKey' },
-      'rivet-release-gate-auth': { RIVET_KEY: 'rivetKey' },
-    };
-    const identities = {},
-      values = {};
-    const application = await this.state.application.owned();
-    const target = this.operation?.installed?.qualificationValues;
-    if (target?.ha?.executionPools?.maxSurgeReplicas > 0 && application.record.secrets) {
-      const postgres = await this.state.api.json(
-        'GET',
-        `/apis/apps/v1/namespaces/${this.config.namespace}/deployments/release-gate-postgres`,
-      );
-      const args = postgres?.spec?.template?.spec?.containers?.[0]?.args ?? [];
-      const configured = args.filter((arg) => /^max_connections=[0-9]+$/.test(arg));
-      assert.ok(
-        configured.length === 1 && Number(configured[0].split('=')[1]) >= target.postgres.maxConnections,
-        'Prepare the retained staging PostgreSQL connection allowance before starting the surge qualification; it is never resized automatically',
-      );
-      assert.ok(
-        !postgres.metadata.deletionTimestamp &&
-          postgres.spec.replicas === 1 &&
-          postgres.status?.observedGeneration >= postgres.metadata.generation &&
-          postgres.status.replicas === 1 &&
-          postgres.status.updatedReplicas === 1 &&
-          postgres.status.readyReplicas === 1,
-        'Wait for the retained staging PostgreSQL preparation to settle before starting qualification',
-      );
-    }
-    for (const [name, mapping] of Object.entries(fields)) {
-      const secret = await this.state.api.json('GET', `/api/v1/namespaces/${this.config.namespace}/secrets/${name}`);
-      assert.ok(secret?.metadata.uid && !secret.metadata.deletionTimestamp);
-      identities[name] = secret.metadata.uid;
-      if (application.record.secrets) assert.equal(secret.metadata.uid, application.record.secrets[name]);
-      for (const [key, target] of Object.entries(mapping)) {
-        assert.ok(secret.data?.[key]);
-        values[target] = Buffer.from(secret.data[key], 'base64').toString('utf8');
-        assert.ok(values[target]);
-      }
-    }
-    if (this.settings.registrySecret) {
-      const name = 'rivet-release-gate-registry';
-      const source = await this.state.api.json(
-        'GET',
-        `/api/v1/namespaces/${this.settings.runnerNamespace}/secrets/${this.settings.registrySecret.name}`,
-      );
-      assert.equal(source?.metadata.uid, this.settings.registrySecret.uid);
-      assert.ok(!source.metadata.deletionTimestamp);
-      assert.equal(source.type, 'kubernetes.io/dockerconfigjson');
-      assert.deepEqual(Object.keys(source.data), ['.dockerconfigjson']);
-      const targetPath = `/api/v1/namespaces/${this.config.namespace}/secrets/${name}`;
-      const target = await this.state.api.json('GET', targetPath);
-      assert.ok(target?.metadata.uid && !target.metadata.deletionTimestamp);
-      assert.equal(target.type, source.type);
-      if (application.record.secrets) assert.equal(target.metadata.uid, application.record.secrets[name]);
-      identities[name] = target.metadata.uid;
-      if (!isDeepStrictEqual(target.data, source.data)) {
-        assert.ok(
-          !this.recoveryRemaining,
-          'Registry credential rotation requires reviewed preparation before recovery',
-        );
-        assert.equal(
-          target.metadata.uid,
-          application.record.secrets?.[name],
-          'Registry Secret is not yet identity-bound',
-        );
-        assert.ok(target.metadata.resourceVersion);
-        await this.assertProofContext();
-        const updated = await this.state.api.json('PUT', targetPath, { ...target, data: source.data });
-        assert.equal(updated.metadata.uid, target.metadata.uid);
-      }
-    }
-    this.secrets = values;
-    return { identities };
+    return loadRetainedSecrets(this, await this.state.application.owned());
   },
   async verifyRetainedInstallation(manifest = this.currentManifest) {
     await this.assertProofContext();
