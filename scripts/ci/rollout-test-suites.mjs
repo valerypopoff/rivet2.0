@@ -30,6 +30,7 @@ export const rolloutSourceTests = [
   'deploy/studio-server/scripts/ci-actor-lifecycle.test.mjs',
   'deploy/studio-server/scripts/retained-staging-maintenance.test.mjs',
   'deploy/studio-server/scripts/retained-staging-reuse.test.mjs',
+  'deploy/studio-server/scripts/staging-vm-deletion.test.mjs',
   'deploy/studio-server/scripts/staging-bootstrap-origin.test.mjs',
   'deploy/studio-server/scripts/staging-data-provenance.test.mjs',
   'deploy/studio-server/scripts/ha-browser-transport.test.mjs',

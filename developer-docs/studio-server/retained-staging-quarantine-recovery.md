@@ -140,6 +140,32 @@ An empty observation array in a fresh snapshot is this projection, not evidence
 that the physical table is empty. No observations are deleted, and archived
 snapshots and their acknowledged hashes retain their original representation.
 
+### Local recovery after the original VM was deleted
+
+For initial recovery planning, the clean reviewed local commit can be used without
+publishing another actor image. This does not qualify a release or change the
+separate published-tooling requirements for cloud qualification or interrupted
+recovery resumption. Application images and their build evidence remain unchanged.
+
+The existing `--writer-proof` input also accepts protocol 1 with kind
+`provider-vm-deleted`, the original `writer` and `node`, `observedAt`, and a
+`provider` object containing `projectId`, `zone`, decimal-string `instanceId`,
+Compute `operationId`, exact original Node audit `bindingAt`, and ISO `from`/`until`
+audit bounds (at most 31 days). Reads select that exact event and only required
+identity fields; they do not enumerate the Node's complete status history.
+These fields are lookup hints, never self-asserted authority. The local command
+re-reads authenticated Google audit records for the original Node UID, cluster,
+provider path and numeric VM ID, matching successful deletion start/completion,
+and a current exact-VM 404/notFound. It requires fresh original actor absence and
+Node absence on every exit check. Missing permission, incomplete pagination,
+unknown identities, failed deletion or budget exhaustion stops recovery. Older
+Ready-node proofs retain their existing representation and validation.
+
+Run `yarn node --test deploy/studio-server/scripts/staging-vm-deletion.test.mjs
+deploy/studio-server/scripts/retained-staging-reuse.test.mjs` for the focused
+provider/maintenance regressions. Provider tests use controlled HTTP responses;
+fresh read-only inspection must prove actual cloud evidence before execution.
+
 1. Run `--mode inspect --operation rivet-q-RUN-ATTEMPT --settings SETTINGS
 --kubeconfig KUBECONFIG --bucket BUCKET --output NEW_PLAN.json`. Supply the saved
    `--writer-proof FILE` when required. Do not supply a new bootstrap operation.

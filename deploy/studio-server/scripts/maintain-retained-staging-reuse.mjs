@@ -22,6 +22,7 @@ import { retainedReuseCompletion, assertRetainedPreparationOrigin } from './lib/
 import { readStagingDataProvenance, stagingReadFailureDiagnostic } from './lib/staging-data-provenance.mjs';
 import { readStagingOriginStores, assertStagingOriginStores } from './lib/staging-bootstrap-origin.mjs';
 import { proveStagingWriterExit } from './lib/staging-actor-observation.mjs';
+import { verifyStagingVmDeletion } from './lib/staging-vm-deletion.mjs';
 import { waitForRetainedAcceptedWork } from './lib/retained-staging-cleanup.mjs';
 import { RetainedStagingRecoveryContext } from './lib/retained-staging-recovery-context.mjs';
 import { inspectRetainedIdleTransition } from './lib/retained-execution-profile.mjs';
@@ -260,7 +261,14 @@ export async function maintainRetainedReuse(values) {
   const lockOwner = Buffer.from(
     JSON.stringify({ operationId: operation.operationId, sourceSha: operationToolingSource(operation) }),
   );
-  const writerExit = await proveStagingWriterExit(api, initial.record.actor, initial.record.actorNode, previousExit);
+  const verifyVmDeletion = (proof, node) => verifyStagingVmDeletion(proof, node, settings, { token, remaining });
+  const writerExit = await proveStagingWriterExit(
+    api,
+    initial.record.actor,
+    initial.record.actorNode,
+    previousExit,
+    verifyVmDeletion,
+  );
   const assertOriginal = async () => {
     const latest = await original.read();
     assert.equal(latest.object.metadata.uid, initial.object.metadata.uid);
@@ -404,7 +412,7 @@ export async function maintainRetainedReuse(values) {
   let activeState = original;
   const context = createContext(async () => {
     await assertOriginal();
-    await proveStagingWriterExit(api, initial.record.actor, initial.record.actorNode, writerExit);
+    await proveStagingWriterExit(api, initial.record.actor, initial.record.actorNode, writerExit, verifyVmDeletion);
     const progress = (await journal.read()).record;
     if (progress.lockReleaseIssued) await evidence.assertReleased();
     else await evidence.assertOwner(plan.scope.lockGeneration, lockOwner);
@@ -452,7 +460,8 @@ export async function maintainRetainedReuse(values) {
         readData: (state) => readStagingDataProvenance(state ?? activeState),
         readStores: () => readStagingOriginStores(original),
         assertOriginal,
-        assertWriterExit: (proof) => proveStagingWriterExit(api, initial.record.actor, initial.record.actorNode, proof),
+        assertWriterExit: (proof) =>
+          proveStagingWriterExit(api, initial.record.actor, initial.record.actorNode, proof, verifyVmDeletion),
         assertLock: (generation) => evidence.assertOwner(generation, lockOwner),
         releaseLock: (generation) => evidence.release(generation),
         assertLockReleased: () => evidence.assertReleased(),
