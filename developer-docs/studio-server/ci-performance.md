@@ -14,6 +14,12 @@ Studio Server restores those outputs from the same Build. Standalone runs
 compile the dependencies locally. Every main push builds all four images
 so each successful image run provides the SHA-specific release manifest.
 
+The deploy-tooling job runs on a clean checkout. The
+[first hosted run](https://github.com/valerypopoff/rivet2.0/actions/runs/48893581917/job/150367368836)
+exposed a scanner test that assumed `artifacts/` already existed. Its temporary
+executable now lives in the system temp directory. The scanner still writes
+actual scan receipts beneath `artifacts/` and creates that directory itself.
+
 The seventh editor shard runs the two real
 PostgreSQL/MinIO fixtures serially. The restart test has a provisional
 120-second scheduling weight. The hosted timing table remains unchanged.

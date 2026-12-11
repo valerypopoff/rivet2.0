@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -225,7 +226,7 @@ test('native archive scans keep the container policy and reject ambient scanner 
       TMP: 'scratch',
     },
   );
-  const directory = await fs.mkdtemp(path.join(root, 'artifacts/native-scanner-pin-'));
+  const directory = await fs.mkdtemp(path.join(tmpdir(), 'native-scanner-pin-'));
   try {
     const file = path.join(directory, 'trivy.exe');
     await fs.writeFile(file, 'untrusted executable');
