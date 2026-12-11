@@ -14,6 +14,7 @@ import { retainedStagingOriginProof, assertStagingOriginStores } from './staging
 import { cleanQuarantinedStagingFixtures } from './retained-staging-cleanup.mjs';
 import { RETAINED_REUSE, retainedStagingReuseEvidence } from './retained-staging-reuse.mjs';
 import { stagingArtifactIdentity } from './staging-object-ownership.mjs';
+import { assertStagingWriterExitProof } from './staging-actor-observation.mjs';
 
 function assertFailed(original, current) {
   const record = original.record;
@@ -191,9 +192,7 @@ export function planRetainedReuse({
   for (const row of snapshot.tables.workflow_namespace_receipts ?? []) namespaceReceiptIds.push(row.operation_id);
   const allIds = fixtureNamespaceReceiptIds({ fixtureNamespaceReceiptIds: namespaceReceiptIds });
   assert.ok(allIds, 'Live namespace history is incomplete');
-  assert.equal(writerExit?.kind, 'absent-on-ready-node');
-  assert.deepEqual(writerExit.writer, r.actor);
-  assert.deepEqual(writerExit.node, r.actorNode);
+  assertStagingWriterExitProof(writerExit, r.actor, r.actorNode);
   assert.match(lockGeneration, /^[1-9][0-9]*$/);
   const origin = originProof?.origin ?? {
     namespaceUid: b.namespaceUid,
@@ -509,6 +508,7 @@ export async function executeRetainedReuse({
   now = Date.now,
 }) {
   assert.equal(typeof inspectIdle, 'function', 'Read-only idle admission is required before cleanup');
+  assert.equal(typeof assertWriterExit, 'function', 'Live writer-exit verification is required before cleanup');
   const originalView = await original.read();
   const applicationSnapshot = await application.read();
   assert.equal(hash(originalView.record), plan.scope.originalRecordHash);

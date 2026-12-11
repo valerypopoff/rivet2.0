@@ -33,6 +33,8 @@ import {
   inspectRetainedReuse,
 } from './maintain-retained-staging-reuse.mjs';
 import { proveStagingWriterExit, stagingWriterPath } from './lib/staging-actor-observation.mjs';
+import { stagingVmDeletionFixture } from './test-fixtures/staging-vm-deletion.mjs';
+import { stagingWriterStopped } from './lib/staging-recovery-contract.mjs';
 
 async function writerProofFile(t, contents) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-writer-proof-'));
@@ -218,7 +220,7 @@ async function failedFixture(
   t,
   failure,
   toolingSource,
-  { acknowledged = false, imported = false, settled = false, expired = false } = {},
+  { acknowledged = false, imported = false, settled = false, expired = false, observeWriterExit } = {},
 ) {
   const f = await retained(t),
     state = f.state;
@@ -322,13 +324,14 @@ async function failedFixture(
   bootstrapRecord.retainedApplication.bootstrap = true;
   bootstrapRecord.operation.operationId = 'rivet-q-120-1';
   bootstrap.data.record = JSON.stringify(bootstrapRecord);
-  const writerExit = {
+  let writerExit = {
     protocol: 1,
     kind: 'absent-on-ready-node',
     writer: original.record.actor,
     node: original.record.actorNode,
     observedAt: new Date().toISOString(),
   };
+  if (observeWriterExit) writerExit = await observeWriterExit(original.record, state.settings);
   const baseline = acknowledged ? structuredClone(snapshot) : undefined;
   const installation = acknowledged
     ? {
@@ -536,6 +539,131 @@ async function failedFixture(
     },
   };
 }
+
+async function plannedVmRecovery(t, acknowledged = true) {
+  let vm;
+  const f = await failedFixture(t, undefined, undefined, {
+    acknowledged,
+    observeWriterExit: async (record, settings) => {
+      vm = stagingVmDeletionFixture({
+        writer: record.actor,
+        node: record.actorNode,
+        settings: { ...settings, clusterName: 'staging' },
+      });
+      const file = await writerProofFile(t, { at: vm.proof.observedAt, proof: vm.proof });
+      return proveStagingWriterExit(
+        vm.api,
+        vm.proof.writer,
+        vm.proof.node,
+        await readRetainedWriterProof(file),
+        vm.verify,
+      );
+    },
+  });
+  const inspected = await inspectRetainedReuse({
+    ...f.planning,
+    writerExit: f.plan.writerExit,
+    evidence: {
+      read: async (_name, options) => {
+        assert.equal(options.sha256, provenanceBytesHash(f.input.baseline));
+        return { bytes: Buffer.from(JSON.stringify(f.input.baseline)) };
+      },
+    },
+    readBootstrap: async () => {
+      assert.equal(acknowledged, false, 'An acknowledged baseline cannot fall back to bootstrap');
+      return f.planning.bootstrap;
+    },
+    inspectInstallation: f.input.inspectInstallation,
+    readStores: f.input.readStores,
+    readData: f.input.readData,
+  });
+  assert.deepEqual(inspected.plan, f.plan);
+  const input = {
+    ...f.input,
+    plan: inspected.plan,
+    beforeSnapshot: inspected.snapshot,
+    approval: { ...f.input.approval, planHash: hash(inspected.plan) },
+    assertWriterExit: (proof) => proveStagingWriterExit(vm.api, vm.proof.writer, vm.proof.node, proof, vm.verify),
+  };
+  return { f, vm, inspected, input };
+}
+
+for (const acknowledged of [false, true])
+  test(`VM deletion proof crosses saved input, observer, CLI planning, executor and next admission (${acknowledged ? 'acknowledged' : 'legacy'})`, async (t) => {
+    const { f, vm, inspected, input } = await plannedVmRecovery(t, acknowledged);
+    assert.deepEqual(inspected.plan.writerExit, vm.proof);
+    assert.equal((await executeRetainedReuse(input)).outcome, 'reusable');
+    assert.deepEqual(f.calls, ['project', 'folder', 'idle', 'guards', 'lock']);
+    assert.ok(vm.calls() > 3, 'Every execution guard must re-observe authenticated provider evidence');
+    const current = await f.state.application.read();
+    await f.state.application.verifyReuseContract();
+    const next = f.make('rivet-q-124-1');
+    assert.ok((await next.application.matchingPredecessor(current)).dataProvenanceOrigin);
+    assert.equal(hash((await f.state.read()).record), hash(f.original.record), 'Original failure stays immutable');
+  });
+
+for (const failure of ['actor-present', 'deletion-failed', 'verifier-missing'])
+  test(`VM deletion planning never replaces live execution verification: ${failure}`, async (t) => {
+    const { f, vm, input } = await plannedVmRecovery(t);
+    if (failure === 'actor-present') vm.pod({ metadata: vm.proof.writer });
+    if (failure === 'deletion-failed') vm.last.protoPayload.status = { code: 7 };
+    if (failure === 'verifier-missing') delete input.assertWriterExit;
+    await assert.rejects(
+      executeRetainedReuse(input),
+      /live or paused cleanup owner|VM deletion failed|Live writer-exit verification/,
+    );
+    assert.deepEqual(f.calls, [], 'Failed verification cannot perform even the first cleanup action');
+    assert.equal((await f.state.application.read()).record.phase, 'quarantined');
+  });
+
+test('a returning original writer blocks the next recovery action after one acknowledged action', async (t) => {
+  const { f, vm, input } = await plannedVmRecovery(t);
+  const request = input.gate.requestWorkflow;
+  input.gate.requestWorkflow = async (...args) => {
+    const result = await request(...args);
+    if (f.calls.includes('project')) vm.pod({ metadata: vm.proof.writer });
+    return result;
+  };
+  await assert.rejects(executeRetainedReuse(input), /live or paused cleanup owner/);
+  assert.deepEqual(f.calls, ['project']);
+});
+
+test('a provider proof does not widen the separate automatic actor-loss takeover contract', () => {
+  const proof = stagingVmDeletionFixture().proof;
+  const record = {
+    actor: proof.writer,
+    actorNode: proof.node,
+    operation: { recovery: {} },
+    writerStopped: { ...proof, actor: proof.writer },
+  };
+  assert.equal(stagingWriterStopped(record), false);
+});
+
+test('the planner checks proof protocol, time and bound identities for both proof types', async (t) => {
+  const f = await failedFixture(t);
+  for (const change of [
+    (p) => {
+      p.protocol = 2;
+    },
+    (p) => {
+      p.observedAt = 0;
+    },
+    (p) => {
+      p.writer.uid = 'foreign';
+    },
+    (p) => {
+      p.node.uid = 'foreign';
+    },
+    (p) => {
+      p.kind = 'unsupported';
+    },
+  ]) {
+    const writerExit = structuredClone(f.planning.writerExit);
+    change(writerExit);
+    assert.throws(() => planRetainedReuse({ ...f.planning, writerExit }), /Verified writer/);
+  }
+  assert.deepEqual(f.calls, []);
+});
 
 for (const failure of [undefined, 'folder', 'readiness', 'application', 'lock'])
   test(`failed bootstrap -> partial prepare -> supported recovery -> real next admission (${failure ?? 'ordinary'})`, async (t) => {

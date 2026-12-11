@@ -185,6 +185,27 @@ Node absence on every exit check. Missing permission, incomplete pagination,
 unknown identities, failed deletion or budget exhaustion stops recovery. Older
 Ready-node proofs retain their existing representation and validation.
 
+The observer and preservation planner use the same maintenance-proof format
+validator. A plan records either supported proof without renaming its kind;
+the format validator itself never establishes physical exit. Execution rebuilds
+the canonical plan and requires live writer-exit verification at every mutation
+guard. Saved JSON or an approved plan cannot replace authenticated provider
+reads. Connected regressions cover saved input through the real CLI planner,
+executor and next-owner admission for acknowledged and legacy recovery, plus
+failed provider evidence, a returning actor and a missing verifier. The separate
+automatic actor-loss takeover contract remains Ready-node-only: it has no VM
+deletion verifier and cannot inherit this local-maintenance capability.
+The real PostgreSQL/MinIO recovery journey also uses this proof and re-verifies
+the provider evidence through controlled authenticated HTTP responses at its
+execution guards. It keeps the physical database, object storage, recordings and
+next-owner transition real; it is not evidence of a fresh GCP recovery.
+
+Local proof-to-planner repair validation passed 448 checks with two existing
+platform/opt-in skips and the API TypeScript check. The connected regression
+reproduced the exact kind mismatch against the pre-fix planner and passes with
+the shared validator. The real-store journey passed with 752 recordings and all
+seeded findings preserved. These results do not replace fresh hosted admission.
+
 Run `yarn node --test deploy/studio-server/scripts/staging-vm-deletion.test.mjs
 deploy/studio-server/scripts/retained-staging-reuse.test.mjs` for the focused
 provider/maintenance regressions. Provider tests use controlled HTTP responses;

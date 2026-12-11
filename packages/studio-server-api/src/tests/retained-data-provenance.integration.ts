@@ -72,6 +72,12 @@ const { planRetainedReuse, executeRetainedReuse, assertPreserved, assertRecovery
 const { maintenanceJournal } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/maintain-retained-staging.mjs')).href
 );
+const { stagingVmDeletionFixture } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/test-fixtures/staging-vm-deletion.mjs')).href
+);
+const { proveStagingWriterExit } = await import(
+  pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/staging-actor-observation.mjs')).href
+);
 const { qualificationHash } = await import(
   pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs')).href
 );
@@ -929,13 +935,12 @@ try {
   const failed = await third.read();
   const hashFailed = qualificationHash(failed.record);
   const importSnapshot = await readState(third);
-  const writerExit = {
-    protocol: 1,
-    kind: 'absent-on-ready-node',
+  const deletedVm = stagingVmDeletionFixture({
     writer: failed.record.actor,
     node: failed.record.actorNode,
-    observedAt: new Date().toISOString(),
-  };
+    settings: { ...third.settings, clusterName: 'staging' },
+  });
+  const writerExit = await deletedVm.run();
   const stores = ['release-gate-minio', 'release-gate-postgres'].map((name) => ({
     name,
     claimUid: name + '-fixture',
@@ -980,7 +985,8 @@ try {
     readData: readState,
     readStores: async () => stores,
     assertOriginal: async () => assert.equal(qualificationHash((await third.read()).record), hashFailed),
-    assertWriterExit: async () => {},
+    assertWriterExit: (proof: unknown) =>
+      proveStagingWriterExit(deletedVm.api, failed.record.actor, failed.record.actorNode, proof, deletedVm.verify),
     assertLock: async () => assert.ok(locked),
     releaseLock: async () => {
       locked = false;
@@ -1190,7 +1196,8 @@ try {
     assertOriginal: async () => {
       assert.equal(qualificationHash((await fourth.read()).record), fourthHash);
     },
-    assertWriterExit: async () => {},
+    assertWriterExit: (proof: unknown) =>
+      proveStagingWriterExit(deletedVm.api, failed.record.actor, failed.record.actorNode, proof, deletedVm.verify),
     assertLock: async () => assert.equal(locked, true),
     releaseLock: async () => {
       locked = false;

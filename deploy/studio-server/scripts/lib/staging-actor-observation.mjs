@@ -61,6 +61,24 @@ export async function stagingWriterNode(api, writer) {
   return { name: node.metadata.name, uid: node.metadata.uid };
 }
 
+/** Validate the shared maintenance proof format, not its authority. Planning
+ * consumes an observed proof; execution must still re-observe it before writes. */
+export function assertStagingWriterExitProof(proof, writer, node) {
+  assert.equal(proof?.protocol, 1, 'Verified writer proof protocol changed');
+  assert.deepEqual(proof.writer, writer, 'Verified writer identity changed');
+  assert.deepEqual(proof.node, node, 'Verified writer node changed');
+  assert.ok(['absent-on-ready-node', 'provider-vm-deleted'].includes(proof.kind), 'Verified writer proof kind changed');
+  assert.ok(
+    typeof proof.observedAt === 'string' && Number.isFinite(Date.parse(proof.observedAt)),
+    'Verified writer observation time is invalid',
+  );
+  if (proof.kind === 'provider-vm-deleted')
+    assert.ok(
+      proof.provider && typeof proof.provider === 'object' && !Array.isArray(proof.provider),
+      'VM deletion evidence hints are missing',
+    );
+}
+
 /** A missing API object on an unreachable node is not physical process exit. */
 export async function proveStagingWriterExit(api, writer, node, previous, verifyVmDeletion) {
   const pod = await api.json('GET', stagingWriterPath(writer));
@@ -76,9 +94,7 @@ export async function proveStagingWriterExit(api, writer, node, previous, verify
   );
   assert.ok(node?.name && node.uid, 'Writer node exit proof is missing');
   if (previous) {
-    assert.equal(previous.protocol, 1, 'Verified writer proof protocol changed');
-    assert.deepEqual(previous.writer, writer, 'Verified writer identity changed');
-    assert.deepEqual(previous.node, node, 'Verified writer node changed');
+    assertStagingWriterExitProof(previous, writer, node);
     if (previous.kind === 'provider-vm-deleted') {
       assert.equal(typeof verifyVmDeletion, 'function', 'Authenticated VM deletion verifier is required');
       assert.equal(
@@ -87,13 +103,7 @@ export async function proveStagingWriterExit(api, writer, node, previous, verify
         'Original Node name is still present; VM deletion recovery is blocked',
       );
       await verifyVmDeletion(previous, node);
-    } else {
-      assert.equal(previous.kind, 'absent-on-ready-node', 'Verified writer proof kind changed');
     }
-    assert.ok(
-      typeof previous.observedAt === 'string' && Number.isFinite(Date.parse(previous.observedAt)),
-      'Verified writer observation time is invalid',
-    );
     return previous;
   }
   const current = await api.json('GET', `/api/v1/nodes/${encodeURIComponent(node.name)}`);
