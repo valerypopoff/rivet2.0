@@ -14,26 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  changes:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      images: ${{ steps.classify.outputs.studio_images }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          sparse-checkout: scripts/ci/ci-change-policy.mjs
-          sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24.22.1
-      - id: classify
-        run: node scripts/ci/ci-change-policy.mjs
-
   images:
-    needs: changes
-    if: needs.changes.outputs.images == 'true'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:

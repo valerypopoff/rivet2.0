@@ -348,7 +348,7 @@ Build considers deletions and both paths of a rename when selecting deployment
 tests. Moving a deployment file out of the deployment tree still selects them.
 The required `build` summary checks successful classification and every selected
 suite. It rejects unexpected skips or a missing decision. Build Images runs
-separately on relevant main changes and publishes the scanned image digests.
+on every main push and publishes the scanned image digests.
 
 The root App runner builds Core's ESM prerequisite locally (or validates the
 same-commit artifact in CI), then explicitly executes every discovered TS/TSX
@@ -1095,16 +1095,15 @@ Workflows live under [`.github/workflows/`](../.github/workflows/).
 | Event | Studio Server checks |
 | --- | --- |
 | Pull request into `develop`, `staging` or `main` | **Build** classifies the tested merge tree and reports the required `build` summary |
-| Push to `develop` | **Build** can defer Studio-only work to an open develop-to-main PR testing the identical tree |
-| Push to `main` | **Build** and a separate **Build Images** classifier for the four scanned services |
+| Push to `develop` | **Build** checks the push even with an open PR |
+| Push to `main` | **Build** and **Build Images** for every commit pushed to main, including documentation-only merges |
 | Manual release | **Deploy Studio Server** takes one main SHA, stages it and waits for production approval |
 
 Developer Markdown changes under `developer-docs/` and the root README and
 AGENTS files take the link-check path. Studio-only changes skip the general
 workspace matrix. CLI or public docs alone skip Studio Server except for
 package manifests. Shared and unknown product changes retain both suites.
-A missing PR comparison keeps develop checks. Desktop producers, main builds
-and the PR merge result always retain their own selected checks. Manual Build
+Each push and PR runs its selected checks independently. Manual Build
 and unclassifiable diffs run full verification.
 
 The shared compiler supplies Core, Node, Evaluations and the executor bundle
@@ -1130,8 +1129,8 @@ For an investigation, `node deploy/studio-server/scripts/run-api-tests.mjs --man
 runs the historical API harness tests. The candidate scan verifier, qualification
 image publisher and old autoscaler packaging suites are manual. The root container
 security suite still covers the scanner and runtime image hardening.
-Legacy qualification remains frozen until
-two or three new production releases have succeeded. See the
+Retire frozen qualification tooling after the first successful production release
+and legacy chart paths after the second. See the
 [release guide](studio-server/release.md) for approval, backups, rollback and
 authenticated smoke checks.
 

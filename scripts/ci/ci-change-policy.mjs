@@ -177,30 +177,6 @@ export function resolveDiffRange(eventName, event, env = process.env) {
   return null;
 }
 
-// Deduplicate only the develop push. The PR always tests GitHub's merge
-// result, and main still supplies independent release and desktop evidence.
-export function coveredByPullRequest(
-  env,
-  read = (route) =>
-    JSON.parse(
-      execFileSync('gh', ['api', route], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] }),
-    ),
-  localTree = () => execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim(),
-) {
-  const { GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_SHA: head, GITHUB_REPOSITORY: repo, GH_TOKEN: token } = env;
-  if (event !== 'push' || ref !== 'refs/heads/develop' || !token || !repo || !head) return false;
-  try {
-    const prs = read(`repos/${repo}/pulls?state=open&head=${repo.split('/')[0]}:develop&base=main`);
-    const pr = prs.find((p) => p.head?.repo?.full_name === repo && p.head.sha === head && p.merge_commit_sha);
-    if (!pr) return false;
-    const merge = read(`repos/${repo}/git/commits/${pr.merge_commit_sha}`);
-    return merge.parents[0]?.sha === pr.base.sha && merge.parents[1]?.sha === head && merge.tree.sha === localTree();
-  } catch {
-    console.log('PR comparison unavailable. Running the normal develop checks.');
-    return false;
-  }
-}
-
 export function listChangedPaths(base, head, cwd = rootDir) {
   // Treat renames as deletion + addition so moving a file outside a package
   // still verifies the package that lost it. NUL delimiters preserve filenames.
@@ -273,15 +249,6 @@ function main() {
     );
   }
   const selection = buildSelection(changedPaths, runEverything);
-  const covered = !runEverything && selection.studio && !selection.workspace && coveredByPullRequest(process.env);
-  if (covered) {
-    console.log(
-      'The open develop to main PR tests this identical tree. Deferring Studio Server checks to its merge run.',
-    );
-    selection.product = false;
-    selection.studio = false;
-  }
-  appendOutput('covered_by_pr', String(covered));
   for (const [key, enabled] of Object.entries(selection)) appendOutput(key, String(enabled));
   appendOutput('changed_count', String(changedPaths.length));
   console.log(

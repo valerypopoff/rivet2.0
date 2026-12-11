@@ -24,9 +24,6 @@ permissions:
 jobs:
   changes:
     name: Classify changes
-    permissions:
-      contents: read
-      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -41,10 +38,8 @@ jobs:
           node-version: 24.22.1
       - id: classify
         run: node scripts/ci/ci-change-policy.mjs
-        env:
-          GH_TOKEN: ${{ github.token }}
       - name: Check documentation links for docs-only changes
-        if: steps.classify.outputs.product == 'false' && steps.classify.outputs.covered_by_pr != 'true'
+        if: steps.classify.outputs.product == 'false'
         run: node scripts/checks/check-doc-links.mjs
 
   compiled-artifacts:

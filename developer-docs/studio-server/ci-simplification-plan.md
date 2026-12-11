@@ -19,8 +19,9 @@ dispatch. Production was still revision 103. Its public route targeted
   4 GiB of execution memory, a five-second preStop and 150 seconds of grace.
   The proxy inherits those limits. Staging uses ten seconds of minimum readiness.
   The 15-minute staging and 40-minute production Helm limits are separate.
-  Both jobs have a 90-minute ceiling. Check live state after cancellation,
-  especially if an atomic rollback reaches that deadline.
+  Staging has a 90-minute job ceiling. Production allows 180 minutes for
+  the backup, initial native baseline, candidate upgrade and potential rollback.
+  Check live state after cancellation before retrying.
 - Staging recreates all release data, credentials, support workloads and Helm
   revisions. The namespace and administrator-owned role persist. This limits CI
   writes to the installation and avoids cluster-wide namespace creation rights.
@@ -128,12 +129,12 @@ same upgrade against disposable data.
 
 ## Phase 5: Remove the cutover code
 
-After the first production deploy is `deployed` and its smoke passed:
+After the first healthy production release, tag the deployed revision before cleanup.
 
-- Delete the route-detach block that names `rivet-staging-main-7d030b114`.
+- Remove the one-time bridge check and route-detach block that names `rivet-staging-main-7d030b114`.
   Confirm the two retained routes are detached. Remove the temporary route
   Role, binding and its specific admission exception.
-- Split `nativeBaseline()`. Keep the schema-window check: a candidate whose
+- Split `nativeBaseline()`. Preserve the rollback window. A candidate whose
   rollback floor is above the installed schema still refuses, and a schema
   expansion still widens the installed read window before the migration hook.
   Delete the branch that exists only to switch `OnDelete` to `RollingUpdate`.
@@ -145,33 +146,22 @@ After the first production deploy is `deployed` and its smoke passed:
 
 ## Phase 6: Delete the frozen system
 
-Wait for two or three successful, distinct production releases through
-`deploy-studio-server.yml`. Never count preflight, retries or staging-only runs.
+Count distinct SHAs deployed by `deploy-studio-server.yml` with passing
+production smoke. Exclude staging, preflights and retries. Keep cleanup in
+separate PRs.
 
-Follow imports from the running entry points before deleting files. The
-execution autoscaler image imports `release-operation-journal.mjs`,
-`release-operation-state.mjs`, `read-concurrently.mjs`, and
-`kubernetes-response-error.mjs`. Keep that closure.
-
-Remove the following after that review.
-
-- the four workflows unhooked in Phase 1, plus
-  `studio-server-finalize-tooling.yml`, `studio-server-actor-recovery.yml`,
-  `studio-server-kubernetes-adapters.yml`, `studio-server-ha-scenario.yml`,
-  and `studio-server-source-contracts.yml`
-- qualification, retained staging, proxy-bridge, and HA-gate scripts under
-  `deploy/studio-server/scripts/`, except the autoscaler closure
-- `requestContinuity` and the proxy-bridge chart branches, including
-  `overlays/gke-proxy-continuity.yaml` and `overlays/managed-release-gate.yaml`
-- the qualification images and the staging janitor
-
-Then remove those paths from `check-ci-workflows.mjs`'s frozen list. Update
-`release.md` so it no longer tells operators to keep the legacy workflows.
-
-`studio-server-ha-scenario.yml` is not kept as a nightly job. Lease behavior
-stays covered by the existing API tests. A nightly cluster job would be a
-second pipeline.
-
+1. **After the first successful release**, remove the nine frozen workflows
+   and manual `studio-server-verify.yml` entry point. Remove the frozen list
+   from `check-ci-workflows.mjs`, qualification-only scripts and tests,
+   the unused manual test selection and obsolete classifier outputs. Trace
+   imports from active CI, local development and runtime entry points first.
+   Keep the controller image's imports until the image retires.
+2. **After the second successful release**, remove the legacy chart mode,
+   request continuity, paired execution pools and execution controller with
+   its image and any remaining exclusive dependencies. Verify the next
+   predecessor upgrade in staging.
+3. Retire the archived qualification docs and references after their
+   consumers are gone. The tagged revision preserves the original files.
 
 ## Acceptance
 
@@ -181,4 +171,4 @@ second pipeline.
 - A normal same-schema production run takes one backup, upgrades once, and
   checks the authenticated application without publishing a fixture.
 - Record distinct successful production SHA and run links before deletion.
-  Preserve the autoscaler runtime dependency closure through retirement.
+  Preserve active runtime and local development dependencies throughout cleanup.

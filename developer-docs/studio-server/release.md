@@ -4,13 +4,16 @@
 
 1. Merge a green PR to `main`. The [main ruleset](https://github.com/valerypopoff/rivet2.0/rules/29329084)
    requires the GitHub Actions `build` summary. Wait for **Build** and **Build Images**
-   on the merged SHA. For a change that skipped images, run **Build Images**
-   manually on that same main commit. Tags alone do not qualify a release.
+   on the merged SHA. Every main push builds and scans all four images. Verify
+   that `studio-server-images-<sha>` contains `images.json`.
 2. On **Actions → Deploy Studio Server → Run workflow**, select `main` and
    paste the full lowercase SHA. This is the only input. The
    [one-time access setup](ci-simplification-plan.md#activation) is in place.
    Before the first run, review the [read-only preflight](ci-simplification-plan.md#preflight-read-only).
 3. Check the staging smoke line for the published execution and its recording.
+   Pick a low-traffic window and check `kubectl -n rivet get statefulsets` in
+   production. Prefer four or fewer execution workers for the first cutover.
+   If all seven are running, wait for demand to fall and the HPA to scale down.
    Announce a short control API and editor interruption. In **Review deployments**,
    `valerypopoff` approves `rivet-production` in the same run. A second dispatch
    starts staging over. The first cutover can interrupt long requests in flight.
@@ -73,7 +76,8 @@ runs can start up to five minutes late. The editor restart test checks reconnect
 unsaved edits, execution and save. Staging has one worker and cannot certify
 production capacity or 300-second request continuity.
 
-Keep the frozen workflows, scripts, images and janitor until **2–3 successful
-production releases through this workflow**. Staging, preflight and reruns of
-the same release do not count. Follow [the retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
+After the **first successful production release**, tag the working revision
+before removing frozen workflows and unused tooling. Retire legacy chart and
+controller paths after the **second**. Staging, preflight and reruns of the same
+release do not count. Follow [the retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
 before removing runtime imports. [Archived runbooks](archive/README.md) are historical.

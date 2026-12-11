@@ -11,41 +11,11 @@ import {
   classifyChangedPaths,
   listChangedPaths,
   ensureDiffCommits,
-  coveredByPullRequest,
   resolveDiffRange,
 } from './ci-change-policy.mjs';
 
-test('only a matching develop push can defer to an open PR testing the identical merge tree', () => {
-  const env = {
-    GITHUB_REF: 'refs/heads/develop',
-    GITHUB_SHA: 'push',
-    GITHUB_EVENT_NAME: 'push',
-    GITHUB_REPOSITORY: 'owner/repo',
-    GH_TOKEN: 'fixture',
-  };
-  const pr = {
-    head: { repo: { full_name: env.GITHUB_REPOSITORY }, sha: 'push' },
-    base: { sha: 'base' },
-    merge_commit_sha: 'merge',
-  };
-  const merge = { parents: [{ sha: 'base' }, { sha: 'push' }], tree: { sha: 'same' } };
-  const read = (route) => (route.endsWith('/git/commits/merge') ? merge : [pr]);
-  const tree = () => 'same';
-  assert.ok(coveredByPullRequest(env, read, tree));
-  assert.ok(!coveredByPullRequest(env, read, () => 'different'));
-  assert.ok(!coveredByPullRequest({ ...env, GITHUB_REF: 'refs/heads/main' }, read, tree));
-  assert.ok(!coveredByPullRequest({ ...env, GITHUB_EVENT_NAME: 'pull_request' }, read, tree));
-  assert.ok(
-    !coveredByPullRequest(
-      env,
-      () => {
-        throw Error('unavailable');
-      },
-      tree,
-    ),
-  );
-  merge.parents[1].sha = 'stale';
-  assert.ok(!coveredByPullRequest(env, read, tree));
+test('pull requests classify the tested merge tree relative to the base', () => {
+  const pr = { base: { sha: 'base' }, head: { sha: 'head' } };
   assert.deepEqual(
     resolveDiffRange('pull_request', { pull_request: pr }, { GITHUB_REF: 'refs/pull/123/merge', GITHUB_SHA: 'merge' }),
     ['base', 'merge'],

@@ -7,12 +7,12 @@ from approval wait time. The job ceilings are failure bounds.
 
 The December 12 revision classifies changes before compiling. Developer
 Markdown needs only classification, link validation and the required summary.
-Studio-only changes skip unrelated workspace jobs. A develop push can defer
-Studio-only checks to a develop-to-main PR with an identical merge tree.
-A missing or stale comparison keeps push checks. Shared changes compile
+Studio-only changes skip unrelated workspace jobs. Develop pushes and PR
+merge results run independently even if their trees match. Shared changes compile
 Core, Node, Evaluations and the editor executor bundle once on Node 24.22.1.
 Studio Server restores those outputs from the same Build. Standalone runs
-compile the dependencies locally. Main image jobs skip unrelated changes.
+compile the dependencies locally. Every main push builds all four images
+so each successful image run provides the SHA-specific release manifest.
 
 The seventh editor shard runs the two real
 PostgreSQL/MinIO fixtures serially. The restart test has a provisional

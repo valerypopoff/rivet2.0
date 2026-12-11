@@ -14,7 +14,7 @@ permissions:
   actions: read
   id-token: write
 
-# Share the existing release lock during the 2–3 release observation period.
+# Serialize the whole release, including the production approval wait.
 concurrency:
   group: rivet-release-${{ github.repository }}
   cancel-in-progress: false
@@ -69,7 +69,8 @@ jobs:
   production:
     needs: staging
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Allow the backup, first-cutover baseline, upgrade and atomic rollback to finish.
+    timeout-minutes: 180
     environment:
       name: rivet-production
     steps:

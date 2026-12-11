@@ -6,7 +6,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse, parseAllDocuments, stringify } from 'yaml';
 import {
-  activeRunTarget,
   assertNoBridge,
   installation,
   nativeBaseline,
@@ -149,40 +148,6 @@ function buildRuns(workflow) {
   ];
 }
 
-test('execution scaling needs a readable per-pod gauge on this installation, even at zero load', () => {
-  const config = installation('production');
-  const metric = 'rivet_published_execution_active_runs';
-  const pod = { kind: 'Pod', namespace: config.namespace, name: 'execution-0' };
-  const gauge = { describedObject: pod, metric: { name: metric }, value: '0' };
-  const response =
-    (...items) =>
-    () =>
-      JSON.stringify({ items });
-  assert.equal(activeRunTarget(config, 'prod', response(gauge)), 19);
-  assert.equal(
-    activeRunTarget(config, 'prod', (_bin, args) => {
-      if (args.at(-1).includes('v1beta2')) throw Error('unsupported');
-      return response({ describedObject: pod, metricName: metric, value: '32' })();
-    }),
-    19,
-  );
-  assert.equal(
-    activeRunTarget(config, 'prod', () => {
-      throw Error('no adapter');
-    }),
-    0,
-  );
-  assert.equal(activeRunTarget(config, 'prod', response()), 0);
-  assert.equal(
-    activeRunTarget(
-      config,
-      'prod',
-      response({ ...gauge, metric: { name: 'other' } }, { ...gauge, describedObject: { ...pod, namespace: 'other' } }),
-    ),
-    0,
-  );
-});
-
 test('one run stages the real predecessor, then backs up and deploys the same images after approval', async () => {
   // test-style: fixture-read: synthesize the Helm get values --all response from chart defaults.
   const defaults = parse(fs.readFileSync('deploy/studio-server/helm/values.yaml', 'utf8'));
@@ -280,7 +245,7 @@ test('one run stages the real predecessor, then backs up and deploys the same im
       if (cluster === 'rivet-cluster') assert.ok(!args.some((a) => ['apply', 'create', 'patch', 'delete'].includes(a)));
       if (args.includes('secret'))
         return JSON.stringify({ data: { RIVET_KEY: Buffer.from('fixture').toString('base64') } });
-      if (args.includes('deployments,services,httproutes,pods') || args.includes('--raw')) return '{"items":[]}';
+      if (args.includes('deployments,services,httproutes,pods')) return '{"items":[]}';
     }
     return '';
   };

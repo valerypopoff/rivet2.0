@@ -5,22 +5,18 @@ seven workers. Each requests two CPUs and 4 GiB and admits at most 32 published
 runs. The CPU target stays at 75%. Disposable staging uses one CPU and 4 GiB
 for a single fixed worker. Its timing cannot predict production capacity.
 
-At deploy time the production job queries the Kubernetes custom metrics API
-for `rivet_published_execution_active_runs` on this release's execution pods.
-A readable per-pod sample, including zero, adds an HPA Pods metric with a target
-of 19 runs per worker (60% of the admission limit rounded down). The
-[HPA uses the larger replica recommendation](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/#scaling-on-multiple-metrics).
-An absent adapter, missing sample or unavailable read permission keeps CPU-only
-scaling and logs that choice. The next deployment checks again. A failed
-metric after activation can inhibit scale-down. Monitor adapter health and
-capacity rejections, especially while calls wait on external I/O.
+Production uses CPU-only scaling. The December 12 check found only the
+resource metrics API. The deploy command never probes for an adapter or
+changes scaling policy. Two workers can admit up to 64 concurrent runs.
+External calls may fill those slots at low CPU. Monitor real concurrency
+and admission rejections before changing the two-worker minimum.
 
 The chart defaults `autoscaling.execution.targetActiveRunsPerPod` to zero.
-The deployer can enable it when the adapter publishes a Pods metric through
-`custom.metrics.k8s.io/v1beta2` or `v1beta1`, the deployer can read the gauge
-in `rivet` and the HPA controller can consume it. The production discovery
-check on December 12 exposed only the resource metrics API. No adapter was
-installed as part of this change.
+If an adapter later exposes `rivet_published_execution_active_runs` for
+execution pods and the HPA controller can read it, set the target explicitly
+in `production.values.yaml`. A target of 19 leaves about 40% headroom per
+worker. The [HPA uses the larger replica recommendation](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/#scaling-on-multiple-metrics).
+An unavailable metric after activation can inhibit scale-down.
 
 An upgrade renders the live worker and proxy counts so Helm avoids resetting
 either workload to its minimum. The HPA can change those counts again during

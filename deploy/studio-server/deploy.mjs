@@ -317,41 +317,6 @@ function smokeKey(config, context, command) {
   return Buffer.from(value.data.RIVET_KEY, 'base64').toString('utf8').trim();
 }
 
-// A scraped Prometheus gauge alone does not mean the HPA can read it.
-// Query production's live execution pods before choosing the second metric.
-export function activeRunTarget(config, context, command = run) {
-  const metric = 'rivet_published_execution_active_runs';
-  const selector = encodeURIComponent(
-    `app.kubernetes.io/instance=${config.release},app.kubernetes.io/component=execution`,
-  );
-  for (const version of ['v1beta2', 'v1beta1']) {
-    const url = `/apis/custom.metrics.k8s.io/${version}/namespaces/${config.namespace}/pods/*/${metric}?labelSelector=${selector}`;
-    try {
-      const { items } = json(command, 'kubectl', ['--context', context, 'get', '--raw', url], {
-        quiet: true,
-        timeout: 10_000,
-      });
-      if (
-        items.some(
-          ({ describedObject: pod, metricName, metric: info, value }) =>
-            pod?.kind === 'Pod' &&
-            pod.namespace === config.namespace &&
-            pod.name &&
-            (info?.name ?? metricName) === metric &&
-            typeof value === 'string' &&
-            value.length > 0,
-        )
-      ) {
-        // Leave headroom for the time between a scrape and new ready pods.
-        return Math.floor(config.values.publishedExecutionAdmission.maxActiveRunsPerPod * 0.6);
-      }
-    } catch {
-      // The custom metrics API is optional, including read access for this job.
-    }
-  }
-  return 0;
-}
-
 const stagingProfile = {
   replicaCount: { web: 1, backend: 1, execution: 1, proxy: 1 },
   autoscaling: {
@@ -462,14 +427,6 @@ export async function deploy({ sha, environment, preflight = false, command = ru
       values.autoscaling.execution.enabled = true;
       values.autoscaling.executionController = { enabled: false };
       values.workflowSchema.compatibility = schema;
-    } else {
-      const target = activeRunTarget(config, productionContext, command);
-      values.autoscaling.execution.targetActiveRunsPerPod = target;
-      console.log(
-        target
-          ? `Execution HPA uses CPU and ${target} active runs per worker.`
-          : 'No per-pod active-run metric available. Execution HPA uses CPU.',
-      );
     }
     const valuesFile = path.join(folder, 'candidate.yaml');
     const baseline = nativeBaseline({ ...current, values: predecessor }, values, candidate.schema);

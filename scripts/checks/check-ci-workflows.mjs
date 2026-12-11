@@ -4,8 +4,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseDocument } from 'yaml';
 
-// These workflows are frozen for the 2-3-release observation period. They are
-// neither called by Build Images nor by Deploy Studio Server. Do not harden them.
+// Frozen until the first successful production deployment. Neither Build Images
+// nor Deploy Studio Server calls these workflows.
 const frozen = new Set([
   'studio-server-qualify-release.yml',
   'studio-server-runtime-qualification.yml',
