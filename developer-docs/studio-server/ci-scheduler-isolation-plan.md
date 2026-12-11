@@ -13,6 +13,20 @@ not authorize a new run, reset or deployment.
 
 ### Current checkpoint: bounded staging admission and useful failures
 
+**Delivery follow-up, December 11:** validated `b9752e221` passed develop Build
+`48797124110`, but Verify Studio Server `48797123739` failed in the managed
+Workflow events integration at its old expected retention rejection. User
+commit `15402c107` deliberately removed that read restriction; one standalone
+integration assertion and a development-doc sentence retained the old contract.
+The local generic profile did not execute this feature-specific PostgreSQL suite.
+The bounded repair updates that assertion to prove historical/future read access
+after the live retention change, retaining the separate leased-deletion checks.
+Run the exact failed `test:workflow-events-managed` command locally, then the final
+immutable-source profile before pushing the repair. Do not advance main from the
+failed Verify run or substitute the already-passing Build result. Both required
+server commits remain ancestors of the next source; staging and production still
+require the later gates below. No cloud qualification/deployment has started.
+
 **Implemented and tested locally, December 11; delivery and live acceptance pending.** This checkpoint
 supersedes the execution order below, preserving completed repairs and evidence.
 The user has now authorized delivery through develop/main and rollout to

@@ -25,14 +25,18 @@ bounded storage/query contracts and local qualification results. The feature
 is disabled by default, including in the local stack. Enable it in Settings →
 Workflow events → Event recording and Save. The managed setting is shared by
 API roles; no environment edit or restart is needed. Days retained is saved in
-the same Settings tab and controls both query access and leased cleanup. Do not
+the same Settings tab and controls leased cleanup. Valid query ranges remain
+independent of that policy; deleted events do not reappear. Do not
 edit private credentials to exercise the feature.
 
 `yarn workspace @valerypopoff/rivet-studio-server-api test:workflow-events-managed`
 owns a disposable PostgreSQL fixture. Add `--browser` to the underlying `tsx`
 command when checking a built web preview; it runs the repository's headless
 Playwright runner against real event data. The ordinary correctness run does
-not need `--measure` or the longer `--query-study` qualification.
+not need `--measure` or the longer `--query-study` qualification. Run this exact
+managed suite locally when changing Workflow events queries, settings or their
+integration fixture. The general clean pre-push profile's retained-data journey
+and fast event tests do not replace it.
 
 ## Isolated latest-debugger verification
 

@@ -369,9 +369,26 @@ try {
   assert.equal(capabilities.canRecord, false);
   assert.equal(capabilities.canCombine, true);
   assert.equal(capabilities.retentionDays, 7);
-  await assert.rejects(
-    store.query({ ...range(), from: new Date(Date.now() - 8 * 86400000).toISOString() }),
-    /retention/,
+  // Retention controls deletion, not query eligibility, even after a live settings change.
+  assert.equal(
+    (
+      await store.query({
+        ...range(),
+        eventName: 'workflow_event',
+        from: new Date(Date.now() - 8 * 86400000).toISOString(),
+      })
+    ).rows.length,
+    beforeDisable,
+  );
+  assert.deepEqual(
+    (
+      await store.query({
+        ...range(),
+        from: new Date(Date.now() + 2 * 86400000).toISOString(),
+        to: new Date(Date.now() + 3 * 86400000).toISOString(),
+      })
+    ).rows,
+    [],
   );
   const blocked = await createServerWorkflowEventService('test').sink.append(
     'workflow_event',

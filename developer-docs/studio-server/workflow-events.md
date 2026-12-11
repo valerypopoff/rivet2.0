@@ -428,6 +428,11 @@ is skipped in a browser-only run.
 
 Date-range HTTP regressions cover historical, future and sub-millisecond bounds
 across Events, Summary, Combine and both field-discovery paths without clamping.
+The real PostgreSQL integration also reads across the retention boundary after
+a live reduction to seven days and accepts an empty future range. Its separate
+leased-cleanup cases still verify deletion. Run `test:workflow-events-managed`
+locally for query/settings changes; the generic clean profile does not run this
+standalone feature integration.
 Browser checks use a fixed clock in `America/New_York` to cover the repeated and
 skipped daylight-saving hours, historical offsets with seconds, and empty matches.
 Keep precise saved-query round trips in the web unit suite.
