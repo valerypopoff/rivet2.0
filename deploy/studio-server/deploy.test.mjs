@@ -95,15 +95,17 @@ test('fresh staging initializes the predecessor schema even when its production 
   assert.equal(config.objectStorage.accessKeySecretKey, staged.objectStorage.accessKeySecretKey);
   assert.equal(config.objectStorage.secretKeySecretKey, staged.objectStorage.secretKeySecretKey);
   const resources = parseAllDocuments(support).map((document) => document.toJS());
-  const service = (name) =>
-    resources.find((resource) => resource.kind === 'Deployment' && resource.metadata.name === name).spec.template.spec
-      .containers[0];
-  assert.ok(service('staging-postgres').args.includes(`max_connections=${config.postgres.maxConnections}`));
+  const pod = (name) =>
+    resources.find((resource) => resource.kind === 'Deployment' && resource.metadata.name === name).spec.template.spec;
+  assert.ok(pod('staging-postgres').containers[0].args.includes(`max_connections=${config.postgres.maxConnections}`));
   const policy = resources.find((r) => r.kind === 'HealthCheckPolicy');
   const route = resources.find((r) => r.kind === 'HTTPRoute');
   assert.equal(policy.spec.targetRef.name, route.spec.rules[0].backendRefs[0].name);
   assert.equal(policy.spec.default.config.httpHealthCheck.requestPath, '/readyz');
-  const credentials = service('staging-minio').env.map((entry) => entry.valueFrom.secretKeyRef.key);
+  const minio = pod('staging-minio');
+  assert.equal(minio.securityContext.fsGroup, 101);
+  assert.equal(minio.initContainers[0].image, minio.containers[0].image);
+  const credentials = minio.containers[0].env.map((entry) => entry.valueFrom.secretKeyRef.key);
   assert.deepEqual(credentials, [config.objectStorage.accessKeySecretKey, config.objectStorage.secretKeySecretKey]);
 });
 

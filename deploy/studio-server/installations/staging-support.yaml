@@ -73,6 +73,8 @@ spec:
     metadata:
       labels: { app: staging-minio }
     spec:
+      # Both containers use the image's minio group on a fresh root-owned disk.
+      securityContext: { fsGroup: 101 }
       initContainers:
         - name: bucket
           image: alpine/minio:RELEASE.2025-10-15T17-29-55Z@sha256:cf23643a6cf9ce159c57643ceb88279e431262282428c9e0bf3a7ef1a97e84b4
