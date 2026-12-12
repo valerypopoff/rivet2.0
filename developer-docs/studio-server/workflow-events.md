@@ -11,21 +11,20 @@ target. It collapses the actions again; open modals and their retained state are
 Pointer clicks do not move focus to the replacement toggle. Keyboard activation
 retains that focus transfer so Enter/Space navigation remains usable.
 
-The [final run result and run time implementation](workflow-event-run-outcomes-plan.md)
+The [final run result and run time implementation](#root-run-results-and-run-time)
 adds one completion record per root, reusing the identity in existing events
 without changing their INSERT. It covers typed filtering, stable outcome values
 during pagination/CSV and matching Run Activity duration while preserving event
 retention semantics. Its qualification closed on 2 December 2026 with the
 user-accepted latency deviation documented at the end of this guide.
 
-**Combine events is enabled for supported control-plane servers.** The
-[release decision and HTTP 429 investigation](./workflow-events-combine-plan.md#release-decision)
-record the accepted latency evidence and the 4,000-request admission comparison.
-The [run-outcome follow-up](./workflow-events-combine-plan.md#review-of-reports-that-use-run-outcomes)
-covers the completion-table lookup and concurrent outcome reports.
-The same 16-run limit returned HTTP 429 only for deliberate overload in the
-follow-up study. Recording can be switched off while retained events remain
-queryable. Older servers do not advertise Combine. There is no environment switch.
+**Combine events is available on supported control-plane servers.**
+The outcome lookup joins retained events to the root completion record.
+In the 4,000-request comparison at 15 requests per second all expected events
+and completions were present. The 16-run limit returned HTTP 429 only during
+deliberate overload. This measured workload does not establish a general limit.
+Recording can be switched off while retained events remain queryable.
+Older servers do not advertise Combine. There is no environment switch.
 
 The control-plane router owns capability negotiation. `combine-definition.ts`
 validates execution and saved definitions. `combine-read.ts` admits scoped
@@ -74,6 +73,21 @@ a failed refresh cannot leave an old answer on screen. CSV never replaces
 the displayed results. Both paths validate the response against the requested
 measure, grouping and event count before displaying or exporting it.
 
+**Entities** appears first because the server shares entity definitions across
+reports. The divider separates these definitions from **Saved reports** and
+the report editor. Selecting a report leaves the entity library intact.
+Changing an entity saves only the shared definition. The **Saved** indicator
+beside the report applies only to report edits. Deleting a saved report
+leaves its settings in an unsaved draft and shows **Report deleted**.
+
+Selecting an entity lists the saved reports that use it for
+**One contribution per** or **Within each**. **Remove entity** stays disabled
+until the last dependency is removed. The server also checks these references
+on every library write. A group, condition or measurement uses the underlying
+field directly. For example, removing Story leaves reports grouped by
+`story.id` if that was its identifying field. If a draft loses its contributor,
+choose another one to keep using the same measurement.
+
 ### Building a report
 
 1. Select the event name and time range. **Find fields** samples recent
@@ -84,20 +98,29 @@ measure, grouping and event count before displaying or exporting it.
    can use `story.id`. New entities remember the identifier's field type for
    use in conditions and measures when a sample is unavailable. An explicit
    custom field overrides discovery. Typed JSON IDs stay distinct in SQL
-   regardless of the picker type. Select an entity chip to rename or remove
-   it. Renaming preserves the report's subject and measure. Update or delete
-   any saved reports that use that entity for their histories before removing it.
-3. Choose what to **Analyze**, the **Property** and, for a history of field
-   values, the **Measure**. **Show** summarizes the resulting observations.
-   **Break down by** splits the histories before measurement. Choose a named
-   entity or a field. Leave it empty for a single population.
+   regardless of the picker type. To rename an entity, select its chip, edit
+   the name and click **Update entity**. This preserves the report's subject
+   and measure.
+3. Start with **Group results by**. Pick the story, team or other grouping
+   you want to compare. **No grouping** uses one population.
+4. Choose **One contribution per**. For example, a player with three
+   playthroughs contributes once as a Player and three times as a Playthrough.
+   For **Interval**, select **Within each** to keep consecutive pairs inside
+   the same history.
+5. Select **What to measure**. When a field needs to be reduced to a single
+   value, choose how under **For each player, take**. **Across players, show**
+   combines those values. Both labels follow the selected contributor.
+   Entities named Event or Interval have an **(entity)** suffix in the
+   contributor picker and use **ID** in the explanation.
+   The sentence below the controls describes the draft as it changes, including
+   any pause cutoff. Editing these settings does not run the report.
 
-| Question                                                            | Analyze                      | Property and measure                  | Show         | Break down by |
-| ------------------------------------------------------------------- | ---------------------------- | ------------------------------------- | ------------ | ------------- |
-| How far does a player get in each story across all attempts?        | Player                       | `thread.currentScene` → Highest value | Average      | Story         |
-| How far does each playthrough get?                                  | Playthrough                  | `thread.currentScene` → Highest value | Distribution | Story         |
-| How long is an average gap, with equal weight for each gap?         | Intervals within Playthrough | Elapsed time                          | Average      | Story         |
-| How long is an average gap, with equal weight for each playthrough? | Playthrough                  | Time between events · Average         | Average      | Story         |
+| Question                                                            | Group results by | One contribution per             | What to measure               | For each contributor, take | Across contributors, show |
+| ------------------------------------------------------------------- | ---------------- | -------------------------------- | ----------------------------- | -------------------------- | ------------------------- |
+| How far does a player get in each story across all attempts?        | Story            | Player                           | `thread.currentScene`         | Highest value              | Average                   |
+| How far does each playthrough get?                                  | Story            | Playthrough                      | `thread.currentScene`         | Highest value              | Distribution              |
+| How long is an average gap, with equal weight for each gap?         | Story            | Interval within each Playthrough | Elapsed time                  | —                          | Average                   |
+| How long is an average gap, with equal weight for each playthrough? | Story            | Playthrough                      | Time between events · Average | —                          | Average                   |
 
 An entity supplies one observation per ID in each breakdown group. Events
 supply one observation per matching record. Intervals supply one per adjacent
@@ -124,10 +147,14 @@ Distribution rows show frequencies. Durations use seconds and timestamps use UTC
 `studio-server-shared/workflow-events-analytics.ts` defines property types and
 allowed statistics for both the controls and API. `EntityAnalyticsPanel.tsx`
 and `EntityMeasurements.tsx` use the existing field picker, condition editor,
-foldable sections and CSV writer. `useEntityAnalytics.ts` owns requests and
-settings. `workflowEventsQuery.ts` supplies field labels and scalar types
-for both modes. Refreshing a sample preserves types used by active conditions
-and measurements. A denied read or save clears both modes' unrelated suggestions
+foldable sections and CSV writer. `entityReportText.tsx` derives visible and
+accessible labels and the live description from the draft. These display
+strings are separate from the stored property and statistic keys.
+`useEntityAnalytics.ts` owns requests and settings. `workflowEventsQuery.ts`
+supplies field labels and scalar types for both modes. `retainAnalysisFields`
+keeps inferred field types in the draft when a field comes from the entity
+library alone. They survive fresh discovery and changes in another session.
+A denied read or save clears both modes' unrelated suggestions
 while retaining the schema needed to edit the drafts.
 
 Control servers advertise `canAnalyze`. POST `/api/workflow-events/query` with
@@ -716,8 +743,4 @@ candidate `7b77c26aa`. The strict timing reports remain failed, and the general
 A short instrumented diagnostic did not reproduce the large difference and
 did not establish a safe application fix. It is not a passing qualification
 receipt. The small 100-event burst also remains a reliability observation, not
-a statistically qualified latency claim. Both temporary VMs and their disks
-were deleted. See the [run-result plan](./workflow-event-run-outcomes-plan.md)
-for exact scope, retained receipts and acceptance details. Further timing
-investigation is optional and is not a blocker for this qualification. Normal
-release and deployment checks remain separate.
+a statistically qualified latency claim.

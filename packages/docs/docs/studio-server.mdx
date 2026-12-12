@@ -275,8 +275,8 @@ Do not replace a running file/SQLite installation with the new images in place.
 Export or transfer data with its previous working release first; keep old data
 and encryption keys until the new server is verified. The UI restore above
 accepts the original version-1 legacy backup, not arbitrary SQLite snapshots.
-For other sources use the
-[verified migration procedure](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/vm-to-managed-migration.md).
+For a complete filesystem copy or an intact SQLite generation, follow the
+[offline migration and verification procedure](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/vm-to-managed-migration.md#offline-cli-sequence).
 
 Old file/SQLite Compose, bare-host and tunnel server launch commands are retired. Existing
 running containers are not stopped or deleted by this change.

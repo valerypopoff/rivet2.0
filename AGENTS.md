@@ -30,6 +30,15 @@ When adding Studio Server features or making significant changes, load the relev
 
 After the feature is implemented or changes are made and tested, update the relevant Markdown docs under `developer-docs/studio-server/`.
 
+## Documentation
+
+Update the guide that owns the behavior when changing code. Keep public setup,
+current contracts, reproducible checks, recovery steps and the reasons behind
+important decisions. Put unresolved Studio Server work in the existing backlog.
+Keep implementation plans, run logs and completed investigations out of tracked
+docs. Git history preserves previous versions. When retiring a guide, update
+its incoming links and check any repository or migration rules that name it.
+
 ## Kubernetes
 
 Don't use the Kubernetes rehearsal for small UI changes and keep verification lighter unless the change is actually Kubernetes-related

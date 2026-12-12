@@ -38,8 +38,6 @@ open finishes before its deletion is applied, so a late load cannot reopen the
 deleted member. The same ordering covers ordinary project deletion.
 Queued commands read the current workspace store directly, so a load completed
 in the previous command is visible before React renders the next frame.
-The [bundle actions separation record](bundle-actions-separation-plan.md)
-documents the behavior contract and local verification.
 
 ## Explicit Studio Server containers
 
@@ -195,7 +193,6 @@ selected Older project blobs and visible direct definitions, never whole-bundle
 execution closures or dataset blobs. Reads propagate cancellation/deadlines; parsed
 immutable references have an eight-entry/64 MiB serialized-size cache. This needs
 no schema migration, indexing, backfill or background job. See the
-[implementation and acceptance plan](bundle-comparison-plan.md) and
 [editor bridge](editor-bridge.md) for the ownership contract.
 The user-facing matching, editing and navigation guide is
 [Comparing Studio Server bundles](../../packages/docs/docs/user-guide/working-with-projects.md#comparing-studio-server-bundles).
@@ -401,10 +398,6 @@ the merged revisions; no backfill, schema migration, new worker or Kubernetes
 change is required. Filesystem/SQLite and extracted Desktop bundles retain their
 existing capability boundary and do not expose this action.
 
-Implementation and validation details are tracked in the
-[bundle merge plan](bundle-merge-plan.md). UI ownership, baseline characterization
-and validation are recorded in the
-[Bundle Merge controller refactor](bundle-merge-controller-refactor-plan.md).
 Regression owners are
 bundle-merge-plan.test.ts, bundle-merge-suggestions.test.ts, managed-bundle-merge.test.ts, the real local
 PostgreSQL/MinIO bundle-merge contract, web bundle-merge.test.ts, existing hosted
@@ -1002,8 +995,7 @@ implementation boundaries, not a claim that a deployment has already been upgrad
 | Keep existing portable artifacts, desktop runtimes and storage compatibility paths working                                            | Existing import/Node contracts retained; unsupported backends advertise no new container actions                 |
 
 Coordinated publication and endpoint cutover remain outside this container plan.
-Merge-back between copies is specified separately in the
-[Bundle merge implementation plan](bundle-merge-plan.md) and is implemented for
+Merge-back between copies is implemented for
 managed saved drafts with only needed project/graph correspondences. Container-level download
 reuses the existing portable archive
 and job owner rather than introducing another transfer format or scheduler.
@@ -1032,7 +1024,7 @@ a shared database are not changed.
 This function change alters the verified schema fingerprint. Schema-16 images
 cannot verify/restart against schema 17, so the rollback floor is 17 and adoption
 requires the supported maintenance upgrade, not a widened compatibility window
-or a manual live SQL patch. See [deployment contracts](archive/deployment-operations.md#schema-17-folder-parent-repair).
+or a manual live SQL patch. See [recovery](release.md#failure-and-recovery).
 
 `verify-managed-workflow-schema.mjs` runs the real schema-16 failure, transactional
 repair, invalid-input rollback, nested/root/ordinary-folder moves, wildcard names,
@@ -1089,9 +1081,7 @@ existing body validation. Folder/project creation, project copying and project
 upload call the guarded structural owner directly; there is no alternate HTTP
 write path or storage-mode selector. The old move, rename and delete handlers
 retain their parsers and schemas but contain only the compatibility rejection.
-Trusted internal catalog calls retain their explicit API. The
-[project-tree route cleanup record](project-tree-route-refactor-plan.md)
-documents the preserved admission, result and recovery contracts.
+Trusted internal catalog calls retain their explicit API.
 
 One managed transaction owns the topology lock, receipt check, identity checks,
 catalog operation and durable result. The catalog reuses that transaction; it
@@ -1846,9 +1836,7 @@ Each run gets isolated dependency projects and datasets; mutations do not leak
 into another run or another version of the same project.
 Root runs project live dependency node/graph events into matching bundle tabs,
 including inactive tabs, in Browser, desktop Node and hosted Node editor mode.
-The [execution-routing refactoring plan](./execution-routing-refactoring-plan.md)
-consolidates identity, admission, lifetime and display-state ownership around this
-behavior. Its shared binding/admission/canonical-store implementation is described
+Shared binding, admission and canonical-store responsibilities are described
 in [Execution coordination](../EXECUTION-COORDINATION.md); existing command and
 recording ownership remains unchanged.
 The dated [functional baseline](../EXECUTION-ROUTING-BEHAVIOR-BASELINE.md) is the
@@ -2236,7 +2224,7 @@ yarn workspace @valerypopoff/rivet-app-executor exec tsx --test bin/executor.pro
 cargo test --manifest-path packages/app/src-tauri/Cargo.toml --offline project_bundle --no-default-features
 yarn workspace @valerypopoff/rivet-studio-server-api exec tsx --test src/tests/project-bundle.test.ts src/tests/project-bundle-sqlite.test.ts src/tests/sqlite-workflow-backend.test.ts src/tests/managed-execution-service.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/kubernetes-contract.test.ts src/tests/proxy-image-contract.test.ts
-node --test deploy/studio-server/scripts/staging-docker.test.mjs deploy/studio-server/scripts/local-upgrade-rehearsal-safety.test.mjs
+node --test deploy/studio-server/scripts/staging-docker.test.mjs
 node --test scripts/ci/api-test-shards.test.mjs
 $env:PLAYWRIGHT_HEADLESS='1'
 $env:PLAYWRIGHT_SLOW_MO='0'
@@ -2324,8 +2312,7 @@ every writable API storage directory and its ownership loop covers exactly those
 mounts, independent of directory order. The export root must receive private 0700
 permissions. New storage mounts must extend this coverage, not preserve an old
 literal shell-loop snapshot. Include this test when changing export deployment.
-The SQLite fixture installs an isolated serving selection; supervisor startup and
-migration validation remain covered by the local-upgrade tests.
+Use the [managed migration tests](development.md#storage-verification-commands) for import and recovery.
 
 For managed end-to-end verification, reuse the existing opt-in owned-services gate:
 

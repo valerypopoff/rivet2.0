@@ -628,7 +628,9 @@
         {
           "path": "developer-docs/studio-server/refactor-history.md",
           "migrationMode": "100644",
-          "migrationBlob": "b57eab63e4b653d02524b88629ebc0fd10d3394c"
+          "migrationBlob": "b57eab63e4b653d02524b88629ebc0fd10d3394c",
+          "currentPath": "developer-docs/studio-server/architecture.md",
+          "currentReason": "The architecture guide records current boundaries and the reasons for them."
         }
       ]
     },
@@ -684,7 +686,9 @@
         {
           "path": "developer-docs/studio-server/wrapper-managed-code-runner-speed-plan.md",
           "migrationMode": "100644",
-          "migrationBlob": "5ff63d1cae3e6e017bc8bfd2b94601ea2aecc345"
+          "migrationBlob": "5ff63d1cae3e6e017bc8bfd2b94601ea2aecc345",
+          "currentPath": "developer-docs/studio-server/runtime-libraries.md",
+          "currentReason": "The runtime library guide documents Code node execution, snapshot ownership and verification."
         }
       ]
     },
@@ -860,7 +864,9 @@
         {
           "path": "developer-docs/studio-server/audits/kubernetes-managed-mode.md",
           "migrationMode": "100644",
-          "migrationBlob": "3f8583737eefff724576c144f26e4a5cc28cf239"
+          "migrationBlob": "3f8583737eefff724576c144f26e4a5cc28cf239",
+          "currentPath": "developer-docs/studio-server/kubernetes.md",
+          "currentReason": "The Kubernetes guide owns managed storage, routing and deployment requirements."
         }
       ]
     },
@@ -874,7 +880,9 @@
         {
           "path": "developer-docs/studio-server/audits/loc-reduction.md",
           "migrationMode": "100644",
-          "migrationBlob": "3249b10adf81db750f711a58ed2a27a46bb779c6"
+          "migrationBlob": "3249b10adf81db750f711a58ed2a27a46bb779c6",
+          "currentPath": "developer-docs/studio-server/repo-structure.md",
+          "currentReason": "The repository guide documents module ownership and boundaries after consolidation."
         }
       ]
     },

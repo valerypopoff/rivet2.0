@@ -38,7 +38,7 @@ packages/
   studio-server-bootstrap/  Server/executor runtime initialization
 deploy/studio-server/       Images, Compose, Helm, launchers and deployment checks
 developer-docs/   These internal docs
-refactor-history.md  Consolidated record of completed refactors and residual watchlist
+CONTRIBUTING.md      Local setup, checks and pull requests
 .github/         CI workflows and release scripts
 ```
 
@@ -271,22 +271,16 @@ Based on the current code, the highest-risk/highest-value refactor areas are:
 - serialization contracts in `packages/core/src/utils/serialization/`
 - debugger/server protocol surfaces between app, app-executor, and node
 
-Completed refactors and the residual watchlist live in
-[`../refactor-history.md`](../refactor-history.md). Use that history to see
-which seams already changed and which small watchlist items were intentionally
-deferred.
-
 ## How To Use These Docs
 
 Recommended reading order:
 
-1. [../refactor-history.md](../refactor-history.md) for completed refactors and deferred watchlist items
-2. [APP-ARCHITECTURE.md](./APP-ARCHITECTURE.md) for desktop IDE structure and state flows
-3. [CORE-ENGINE.md](./CORE-ENGINE.md) for the runtime model and execution engine
-4. [EXECUTION-DATA-FLOW.md](./EXECUTION-DATA-FLOW.md) for how execution data, graph views, subgraph runs, and the run switcher interact
-5. [PLUGIN-SYSTEM.md](./PLUGIN-SYSTEM.md) for node/plugin registration and loading behavior
-6. [PACKAGES.md](./PACKAGES.md) for package-by-package operational detail
-7. [REPO-FILE-TREE.md](./REPO-FILE-TREE.md) for source-layout and cleanup guardrails
-8. [BUILD-AND-CI.md](./BUILD-AND-CI.md) for build, release, and publish workflows
+1. [APP-ARCHITECTURE.md](./APP-ARCHITECTURE.md) for desktop IDE structure and state flows
+2. [CORE-ENGINE.md](./CORE-ENGINE.md) for the runtime model and execution engine
+3. [EXECUTION-DATA-FLOW.md](./EXECUTION-DATA-FLOW.md) for how execution data, graph views, subgraph runs, and the run switcher interact
+4. [PLUGIN-SYSTEM.md](./PLUGIN-SYSTEM.md) for node/plugin registration and loading behavior
+5. [PACKAGES.md](./PACKAGES.md) for package-by-package operational detail
+6. [REPO-FILE-TREE.md](./REPO-FILE-TREE.md) for source-layout and cleanup guardrails
+7. [BUILD-AND-CI.md](./BUILD-AND-CI.md) for build, release, and publish workflows
 
 When planning refactors, treat these docs as a map of current seams and constraints, not a guarantee that every area is cleanly isolated.

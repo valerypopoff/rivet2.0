@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import {
   allowedStatistics,
   propertyInfo,
@@ -10,6 +11,16 @@ import {
 import { type AnalysisDraft, type AnalysisFields, propertyNames } from './entityAnalytics';
 import { encodeEventField } from './workflowEventsQuery';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
+import { reportWording } from './entityReportText';
+
+function ReportSelect(props: ComponentProps<typeof WorkflowEventSelect>) {
+  return (
+    <label>
+      {props.label}
+      <WorkflowEventSelect {...props} />
+    </label>
+  );
+}
 
 export function EntityMeasurements({
   draft: d,
@@ -61,84 +72,71 @@ export function EntityMeasurements({
     } else selectProperty(value as AnalysisProperty);
   };
   const propertyOption = (key: AnalysisProperty) => ({ value: key, label: propertyInfo(key).label });
+  const groups = [...named, ...options.filter((o) => !identifiers.has(o.value))];
+  const { measureLabel, statisticLabel, description } = reportWording(d, {
+    entity: selected?.label,
+    group: groups.find((o) => o.value === d.breakdown)?.label,
+    groupIsEntity: identifiers.has(d.breakdown),
+    field: options.find((o) => o.value === d.input)?.label,
+    type,
+  });
   return (
     <>
       <div className="workflow-events-controls analytics-measures">
-        <label>
-          Analyze
-          <WorkflowEventSelect
-            label="Analyze"
-            value={subjects}
-            onChange={chooseSubject}
-            options={[
-              { value: 'events', label: 'Events' },
-              ...named,
-              { value: 'intervals', label: 'Intervals', isDisabled: !named.length },
-            ]}
-          />
-        </label>
+        <ReportSelect
+          label="Group results by"
+          searchable
+          value={d.breakdown}
+          onChange={(breakdown) => update({ breakdown })}
+          options={[{ value: '', label: 'No grouping' }, ...groups]}
+        />
+        <ReportSelect
+          label="One contribution per"
+          value={subjects}
+          onChange={chooseSubject}
+          options={[
+            { value: 'events', label: 'Event' },
+            ...named.map((o) => (/^(event|interval)$/i.test(o.label) ? { ...o, label: o.label + ' (entity)' } : o)),
+            { value: 'intervals', label: 'Interval', isDisabled: !named.length },
+          ]}
+        />
         {unit === 'interval' && (
-          <label>
-            Within
-            <WorkflowEventSelect
-              label="Within"
-              value={d.entity}
-              onChange={(entity) => update({ entity })}
-              options={named}
-            />
-          </label>
-        )}
-        <label>
-          Property
-          <WorkflowEventSelect
-            label="Property"
-            searchable
-            value={input === 'none' ? d.property : d.input}
-            onChange={chooseProperty}
-            options={[
-              ...propertyNames
-                .filter((key) => propertyInfo(key).unit === unit && propertyInfo(key).input === 'none')
-                .map(propertyOption),
-              ...options,
-            ]}
+          <ReportSelect
+            label="Within each"
+            value={d.entity}
+            onChange={(entity) => update({ entity })}
+            options={named}
           />
-        </label>
+        )}
+        <ReportSelect
+          label="What to measure"
+          className="analytics-property"
+          searchable
+          value={input === 'none' ? d.property : d.input}
+          onChange={chooseProperty}
+          options={[
+            ...propertyNames
+              .filter((key) => propertyInfo(key).unit === unit && propertyInfo(key).input === 'none')
+              .map(propertyOption),
+            ...options,
+          ]}
+        />
         {input !== 'none' && unit !== 'event' && (
-          <label>
-            Measure
-            <WorkflowEventSelect
-              label="Measure"
-              value={d.property}
-              onChange={(v) => selectProperty(v as AnalysisProperty, d.input)}
-              options={measures(type).map(propertyOption)}
-            />
-          </label>
+          <ReportSelect
+            label={measureLabel}
+            value={d.property}
+            onChange={(v) => selectProperty(v as AnalysisProperty, d.input)}
+            options={measures(type).map(propertyOption)}
+          />
         )}
         {d.property !== 'events' && (
-          <label>
-            Show
-            <WorkflowEventSelect
-              label="Show"
-              value={d.statistic}
-              onChange={(v) => update({ statistic: v as Statistic })}
-              options={allowedStatistics(d.property, type).map((value) => ({ value, label: statistics[value] }))}
-            />
-          </label>
-        )}
-        <label>
-          Break down by
-          <WorkflowEventSelect
-            label="Break down by"
-            searchable
-            value={d.breakdown}
-            onChange={(breakdown) => update({ breakdown })}
-            options={[
-              { value: '', label: 'No breakdown' },
-              ...named,
-              ...options.filter((o) => !identifiers.has(o.value)),
-            ]}
+          <ReportSelect
+            label={statisticLabel}
+            value={d.statistic}
+            onChange={(v) => update({ statistic: v as Statistic })}
+            options={allowedStatistics(d.property, type).map((value) => ({ value, label: statistics[value] }))}
           />
-        </label>
+        )}
       </div>
       {usesGaps && (
         <div className="workflow-events-controls">
@@ -155,14 +153,8 @@ export function EntityMeasurements({
           </label>
         </div>
       )}
-      <p className="analytics-help">
-        {unit === 'event'
-          ? 'Each matching event contributes once.'
-          : unit === 'interval'
-            ? `Each consecutive pair of matching events within the same ${selected?.label ?? 'entity'} contributes once.`
-            : `Each ${selected?.label ?? 'entity'} contributes one value${usesGaps ? ' calculated from its own intervals' : ''}.`}
-        {d.breakdown && ' Each group is analyzed separately.'}
-        {usesGaps && ' Gaps use event recording times. Histories with fewer than two events have no gaps.'}
+      <p className="analytics-help analytics-description" aria-live="polite" aria-atomic="true">
+        {description}
       </p>
     </>
   );

@@ -28,40 +28,12 @@ envelopes without an extra HTTP tree notification; restoration and publication
 notify the existing tree owner after a successful command. Storage adapters keep
 their independent invalidations and commit safeguards.
 
-On a single VM, the optional Compose TLS listener terminates public HTTPS and
-forwards public HTTPS or private-host HTTP over loopback to this same nginx
-gate. It overwrites forwarded host, protocol, client IP, and Rivet trust
-headers before the inner gate signs API requests. The private hostname still
-requires a network/firewall restriction; the hostname alone is not a trust
-boundary. The Kubernetes production chart defaults to no in-chart proxy or
-Ingress (`gateway.mode: external`); DevOps owns the replacement route and auth
-boundary. The disposable local/release-gate overlays explicitly use the old
-`gateway.mode: embedded` proxy. See [Kubernetes external gateway contract](./kubernetes.md#external-gateway-contract)
-before exposing the cluster Services publicly.
-
-### Future work: enforce private-host isolation on a single VM
-
-The VM Compose proxy currently publishes HTTP on all host interfaces and uses
-the request's `Host` header to select either the public redirect or the
-private-host HTTP site. A caller who can reach the VM's origin port 80 can
-choose the private hostname in that header; private DNS alone does not restrict
-access. Whether this is externally reachable depends on the VM's actual
-network/firewall rules and has not been established by the local or
-Cloudflare-routed health checks. This is not, by itself, a bypass of Rivet's
-existing UI or endpoint authentication, and the inner proxy still rejects
-`/internal/` routes. The previous host-level nginx setup had the same
-host-header boundary.
-
-Before relying on the VM private hostname as internal-only, design and enforce
-an actual network boundary: for example, a private-interface listener or a
-source-address allowlist on the private server block. A port-only firewall rule
-cannot distinguish the two sites when public HTTP redirects and private HTTP
-share the same origin address and port. Preserve public HTTP-to-HTTPS redirects,
-public HTTPS, existing auth, and trusted-header handling. Verify from outside
-the trusted network that a forged private `Host` header is denied, while a
-trusted internal client still works; cover IPv4 and IPv6 and add a behavioral
-VM proxy regression test. This isolation change is deferred; current
-deployments must not treat the private hostname itself as access control.
+Hosted production and disposable staging use an embedded proxy. A cluster
+with an external gateway needs the [same access checks](kubernetes.md#external-gateway-contract).
+Forward the trusted origin and client identity only after validating them at
+the boundary. Private DNS and a Host header alone cannot restrict access to
+an internal site. Enforce the boundary on the listener or network and test it
+from both outside and inside the trusted network.
 
 The current runtime split keeps:
 
@@ -119,7 +91,7 @@ The API does not install a catch-all body parser. Each body-consuming route owns
 
 The process limits decoded JSON and URL-encoded reception to four simultaneous parsers and `1 GiB` of aggregate body reservations. A known uncompressed `Content-Length` reserves only that many bytes; unknown-length or compressed requests reserve the route's full decoded allowance because they can inflate during parsing. After successful parsing and temporary-buffer cleanup, the reservation shrinks to the verified decoded byte length. An async handler retains those bytes until its work settles—even when the client disconnects—while releasing the short-lived parser slot. A custom parser that does not report its decoded size retains its conservative reservation. This prevents graph duration or a durable save from becoming an unaccounted body-owner.
 
-When only reader slots are occupied, up to `64` requests per process can wait for at most `1 second`. Uncontended admission stays synchronous. Waiting requests are paused without attaching a body accumulator or decoder, and own neither a reader nor a byte reservation. Admission attempts are FIFO; each grant rechecks byte capacity and deadlines. An insufficient byte budget rejects immediately, including at grant time, so long-running handlers cannot create a separate memory-wait queue. Queue overflow or expiry keeps the existing `503` contract. This queue is independent of **Concurrent runs per execution replica** and does not reserve a workflow execution slot. See the [implementation and validation record](http-body-admission-queue-plan.md).
+When only reader slots are occupied, up to `64` requests per process can wait for at most `1 second`. Uncontended admission stays synchronous. Waiting requests are paused without attaching a body accumulator or decoder, and own neither a reader nor a byte reservation. Admission attempts are FIFO; each grant rechecks byte capacity and deadlines. An insufficient byte budget rejects immediately, including at grant time, so long-running handlers cannot create a separate memory-wait queue. Queue overflow or expiry keeps the existing `503` contract. This queue is independent of **Concurrent runs per execution replica** and does not reserve a workflow execution slot.
 
 The existing body-admission metrics now include `rivet_http_body_admission_queued_requests`, `rivet_http_body_admission_queue_limit`, and `rivet_http_body_admission_wait_seconds` (outcome: `admitted`, `capacity_exceeded`, `wait_expired`, `receive_timeout`, or `cancelled`). The rejection counter increases only when a request is actually rejected; an absorbed burst is not a rejection.
 
@@ -165,9 +137,7 @@ Important local-Docker wiring note:
 The opt-in runtime-HA/singleton-control profile routes public proxy health to
 execution and cold-starts proxy configuration from execution's authenticated,
 read-only `/internal/app-settings/proxy-config`. Execution exposes no settings
-writes or developer routes. Replicated/default proxies keep their old health and
-configuration targets for mixed-image bridge compatibility. See the
-[profile and ownership transfer](runtime-ha-singleton-control-plan.md).
+writes or developer routes. Verify both worker and control readiness during [releases](release.md).
 
 All three shipped proxy templates route through named, shared-memory upstream
 groups with background DNS refresh (30-second validity, five-second resolver
@@ -321,14 +291,7 @@ The wrapper API currently exposes these groups behind `/api`:
 - `/api/app-settings/web-app-auth`
   - guarded app-settings helper behind `Settings` -> `Web apps` auth mode, `Settings` -> `OAuth` provider/session settings, and `Settings` -> `Rivet Server UI access` admin settings
 
-`routes/app-settings.ts` also registers the local-upgrade and VM-migration HTTP
-modules on its existing router. Both require a signed-in operator independently
-of trusted-client bypass; non-GET requests, including HEAD, retain migration
-intent/origin checks. Setup and prepare have explicit setup guards before the
-remaining local prefix guard; the VM prefix guard remains ahead of all routes.
-They share the 16 KiB parser, except local preparation uses 1 MiB. Ordinary
-settings retain their separate 100 MiB parser and do not require migration intent.
-See the [HTTP separation record](app-settings-http-separation-plan.md).
+Use the [restore panel or offline importer](vm-to-managed-migration.md) to migrate a legacy installation.
 
 Current tree-response note:
 
@@ -415,8 +378,6 @@ fingerprints, secret selection, state checks, origins, allowlists and responses.
 The helpers receive operation inputs and never cache settings or register routes.
 Both production HTTP routers retain the app's request settings snapshot;
 long-lived authorization still leaves that snapshot to check current policy.
-The [extraction record](oauth-mechanics-refactor-plan.md) describes compatibility
-requirements, source/prebuilt checks and the owned browser/provider fixture.
 
 The browser/editor surface is protected by the proxy asking the API whether the current request is allowed. The bootstrap mode is intentionally deployment-owned and comes from `.env` or Kubernetes/Vault-provided env:
 
@@ -572,7 +533,7 @@ in `execution.ts`, which re-exports the same web-app router instances for existi
 callers. The shared HTTP support module preserves the distinct workflow and
 web-app error contracts; it does not wrap the handlers or add request work.
 The app's dynamic path dispatch, OAuth callback ordering and profile mounts are
-unchanged. See the [HTTP separation record](web-app-http-separation-plan.md).
+unchanged.
 
 Web-app action requests use the same `ManagedCodeRunner`, dataset provider, project path, project-reference loader, and browser request `context.headers` shape as published workflow execution, but the wrapper strips sensitive browser/session headers before graph execution. In particular, `cookie`, `authorization`, `proxy-authorization`, `x-forwarded-authorization`, `x-rivet-proxy-auth`, and `x-rivet-token-free-host` are not exposed to web-app action graphs or the Fetch-style action request. The wrapper does not pass `inputs` for web-app actions; Rivet maps the declarative UI state into graph inputs according to the clicked button's action definition.
 
@@ -650,43 +611,7 @@ that work for rejected requests, while authentication, private/not-found `404`s,
 capacity `429`s and retry guidance are preserved. Preparation and the complete
 background tail retain the permit and shutdown registration. Public managed
 lookups still make one fresh metadata query; this is not a database-admission
-limit. See the [implementation and verification contract](published-endpoint-admission-plan.md).
-
-## Filesystem execution hot path
-
-When `Settings` -> `Storage` uses `Local folders`, the published/latest routes keep a local derived warm path on the API process:
-
-- a startup-warmed endpoint index for published/latest endpoint pointers
-- an authoritative uncached filesystem execution source behind that cache, so degraded requests can still resolve through the real publication rules
-- a lazy materialization cache for raw project and dataset contents plus the parsed `Project` and attached data for the current file signature
-- per-request reconstruction of `NodeDatasetProvider`, while warm hits reuse the cached parsed workflow instead of reparsing YAML every time
-
-Those caches are accelerators only:
-
-- the filesystem tree remains authoritative
-- out-of-band edits are still honored without restart
-- freshness comes from validation against the filesystem rather than from a watcher
-- global validation covers workflow-tree directories and workflow settings sidecars
-- selected published endpoint pointers also validate the live-backed inputs that can change published eligibility without a settings edit
-
-Current filesystem debug-header semantics are:
-
-- `x-workflow-cache=hit`
-  - the warmed endpoint index was still fresh and served the endpoint pointer directly
-- `x-workflow-cache=miss`
-  - the index had to rebuild because startup warmup had not happened yet or tracked filesystem state changed
-- `x-workflow-cache=bypass`
-  - the cache intentionally fell back to uncached filesystem resolution/materialization because cached state was uncertain
-  - correctness wins over latency in that degraded mode, so the request should stay correct even though it is colder and slower
-
-Operationally:
-
-- the API warms endpoint pointers at startup, so the first request after a clean API start should already avoid the full recursive workflow-tree scan
-- after a project-affecting mutation or an out-of-band tree-shape change, the next request can be a single rebuild `miss`, and the following request should be warm again
-- latest-route saves that only change live project contents refresh materialization without needing to dirty the endpoint index
-- referenced-project loading for published references still uses the existing compatibility path; this filesystem cache pass only accelerates published/latest endpoint execution
-
-In local Docker, those reads still happen against `/workflows`, which is normally a bind mount of the host workflows directory. On Windows/Docker Desktop, that bind-mounted filesystem path can still add noticeable fixed overhead, but the warmed endpoint/materialization path removes the old full-scan-plus-full-reload cost from steady-state trivial requests.
+limit.
 
 ## Managed execution hot path
 
@@ -897,7 +822,7 @@ Kubernetes support note:
 
 `yarn studio-server:dev` preserves the nginx routing and auth model described above.
 
-`yarn studio-server:dev:local` does not recreate that proxy boundary. It starts the services directly and serves the web app from Vite on `http://localhost:5174`.
+When debugging individual services through Vite, account for the missing trusted proxy.
 
 Current Vite wiring in that mode:
 

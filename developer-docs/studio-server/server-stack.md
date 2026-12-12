@@ -55,8 +55,7 @@ Automatic project-reference inspection is separately opt-in. Set
 control backend and explicitly disables execution; migration does not inherit
 the setting. It changes no storage identity or credentials. Apply environment
 changes to the existing installation; an already-running API needs recreation.
-See the [reference recovery plan](reference-recovery-plan.md) for the retained
-limits and outstanding production qualification. Kubernetes uses the chart-owned
+Kubernetes uses the chart-owned
 `referenceRecovery.enabled`; its production overlay prepares activation on the
 next qualified rollout. This is separate from changing a live production release.
 

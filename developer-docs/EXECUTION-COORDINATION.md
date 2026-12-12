@@ -490,94 +490,8 @@ the seed, step and root, so the exact metadata-only sequence can be replayed.
 Existing real browser suites cover desktop bundle IO, hosted Node, Remote Debugger,
 recording replay, Run Activity, local recordings and evaluations.
 
-### Local comparison receipts (2026-10-24)
-
-The source baseline is `1ebeef366`; receipts are ignored diagnostic artifacts, not
-release or provider certificates. Counts below overlap and must not be summed as
-unique scenarios.
-
-| Baseline IDs / boundary                                                                                                             | Result and receipt                                                                                                                                                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MEM-01–03, LOC-01–08, REM-01–10, SES-01–03, REC-01–04, STA-01–05                                                                    | 269 focused unit/adapter/workspace tests pass in `artifacts/execution-refactor-final-unit.log`; original policies retained except the dated GAP corrections in the baseline                                                                                                                                                                                                                     |
-| Snapshot data/ref/selection, save and Run Activity seams                                                                            | 202 adjacent regressions pass in `artifacts/execution-refactor-adjacent-unit.log`                                                                                                                                                                                                                                                                                                               |
-| Desktop bundle, both hosted topologies, complete remote observation matrix, repeated playback, local recordings, evaluation history | 41 headless UI checks pass in `artifacts/execution-refactor-final-acceptance-ui.log`                                                                                                                                                                                                                                                                                                            |
-| Final lifetime hardening                                                                                                            | 12 headless checks pass in `artifacts/execution-refactor-final-lifetime-ui.log`, including a gated live Browser run: same-path replacement fences display without cancelling accepted work; a following node still executes exactly once                                                                                                                                                        |
-| Admission before acceptance versus live execution                                                                                   | The strengthened desktop/bundle UI sequence passes twice in `artifacts/execution-refactor-preparation-green-ui.log`: replacement during environment preparation prevents obsolete code from starting, while replacement after start lets accepted work finish without stale display writes. The pre-fix failure is retained separately as `artifacts/execution-refactor-preparation-red-ui.log` |
-| Complete Run recordings modal                                                                                                       | All 74 checks pass in `artifacts/execution-refactor-final-recordings-ui.log`, including actual activity rows and Decision AI request/response diagnostics                                                                                                                                                                                                                                       |
-| Real local Node WebSocket/bundle execution                                                                                          | `executor.projectBundle.test.mts` passes in `artifacts/execution-refactor-native.log`; not a packaged sidecar qualification                                                                                                                                                                                                                                                                     |
-| Domain boundary and static checks                                                                                                   | Two boundary-policy regressions, app typecheck/lint, test-style guard, automatic shard discovery and documentation links pass                                                                                                                                                                                                                                                                   |
-
-The protected execution benchmark preserves outputs and ordered events
-(`artifacts/execution-refactor-benchmark.log`). Its timings are mixed, and its
-existing shallow-capture comparison is not a full old/new editor architecture
-benchmark; no blanket speedup or production latency claim follows. The general
-file-tree checker still reports pre-existing long-relative-import debt (396 in
-the starting HEAD versus its 154 baseline); this refactor does not rebaseline it.
-
-UI fixture corrections preserve assertions: the request label already says
-Decision AI, and a drag test waits for dnd-kit's 50 ms click-capture
-quarantine before issuing a single Play/Close command. No modifying command retry
-is used to conceal dropped input. The drag/close sequence also passes three
-consecutive repeats.
-
-The follow-up review adds `useRemoteExecutor.test.tsx`, a mounted real-hook/FakeWebSocket
-integration covering replacement before the first frame, accepted results, progress,
-storage callbacks, once-only response traces, early-output cancellation and terminal
-cleanup without stale snapshot writes. The request-helper sequence separately covers
-unknown/legacy frames, abort-versus-terminal and isolation from another request.
-The follow-up's 301 tests pass in `artifacts/execution-coordination-review-unit.log`;
-app typecheck/lint, boundary-policy regressions, test-style/shard discovery and local
-doc links also pass. These include existing request, evaluation-accounting and trace
-tests, not 301 newly added tests. Pre-fix helper and mounted-hook failures are retained
-separately in `execution-coordination-review-request-red.log` and
-`execution-coordination-review-hook-red.log`.
-All 27 local headless browser checks pass in `artifacts/execution-coordination-review-ui.log`
-(desktop bundle execution, Browser/Node recording outcomes and the complete shared
-Remote Debugger lifecycle/replay matrix). No provider or production qualification
-is implied by this local review.
-
-Local receipts live under `artifacts/execution-refactor-*`. UI tests must run
-against stable sources: hot reload disposes a real fixture's sockets and invalidates
-an in-flight lifecycle experiment. Browser fixture checks do not qualify packaged
-desktop binaries, GKE, production upgrades or provider zero downtime.
-
-### Completion audit of the remaining consolidation (2026-10-24)
-
-The P0–P6 delivery map in the saved plan now describes implemented local code,
-including P4's shared transitions, not only canonical storage. No parallel legacy
-map-writer API remains. Evaluation journal ingress has the same captured binding
-and workspace retirement fence as the other asynchronous display adapters.
-
-- `artifacts/execution-p4-final-unit.log`: 504 unit/adapter/workspace tests pass,
-  including independent-store full-snapshot/reference parity after every event.
-- `artifacts/execution-p4-full-ui.log`: all 115 headless browser checks pass across
-  desktop bundle IO, both hosted topologies, remote observation, playback, local
-  recordings, evaluation-history paging and the full Run recordings modal.
-- `artifacts/execution-p4-evaluation-unit.log` and
-  `artifacts/execution-p4-final-ui.log`: all 11 final focused unit checks and all
-  27 post-fix headless browser checks pass. Counts overlap the broad matrix.
-- App typecheck/lint, three boundary-policy checks, test-style and doc links pass.
-  Native Node/WebSocket bundle execution passes in `execution-p4-native.log`.
-  The protected benchmark preserves outputs and ordered events in
-  `execution-p4-benchmark.log`; concurrent local timings do not establish a speedup.
-
-At this audit, four additional legacy checks (`evaluation-metrics`, prompt cancellation and Node
-pruning) require a live local Compose backend. The isolated Vite fixture environment
-cannot initialize their persistent evaluation storage (HTTP 500) or enable their
-project rows, so they fail before exercising execution. These checks are unverified,
-not counted as passes, and no application assertion was weakened to bypass setup.
-Receipts and startup traces are in `execution-p4-adjacent-ui.log` and
-`artifacts/playwright/p4-adjacent/`. Running those checks with their required backend,
-packaged desktop verification and any provider/release qualification remain distinct
-from this completed local source refactor. No production or cloud changes occurred.
-
-The later integrated qualification closed all four Compose gaps; see
-[the qualification follow-up](studio-server/feature-readiness-refactoring.md#integrated-qualification-follow-up-2026-10-24).
-Packaged Windows Browser and Node execution were subsequently exercised through
-the native UI; see the
-[native qualification closure](studio-server/feature-readiness-refactoring.md#native-qualification-closure-and-delivery-review-2026-10-24).
-The initial Node startup failure was an occupied test port, not a passing source-fixture
-result or a demonstrated application defect. This does not qualify GKE deployment.
+See the [shared editor verification guide](studio-server/feature-readiness-refactoring.md#verification)
+for the cross-host checks.
 
 ### Post-consolidation review (2026-10-24)
 
@@ -633,21 +547,6 @@ Final app typecheck, changed-file lint/formatting, boundary-policy regressions,
 test-style, local doc links and `git diff --check` pass. Earlier live-Compose and
 packaged/provider qualification limits still apply. These receipts cover local
 verification only; they do not authorize publication or production/cloud changes.
-
-### Commit handoff
-
-This change set contains the source refactor and its follow-up fixes on `develop`.
-Saved project, bundle, recording and database formats remain unchanged. The retained
-baseline stays frozen, with explicit dated corrections linked to the implementation.
-Ignored verification artifacts and unrelated line-ending-only checkout noise are
-not release inputs. Publication, packaged desktop/provider qualification and the
-four live-Compose checks described above remain separate from this source handoff.
-Commit preparation reran all 187 tests in changed/new App test files
-(`artifacts/execution-commit-unit.log`), App typecheck, changed-file lint/formatting,
-the three boundary regressions, test-style, doc links and diff hygiene. Only docs
-and the boundary check's diagnostic wording changed during preparation; the final
-18-check browser receipt and post-integration 12-check Remote Debugger receipt
-above still cover the unchanged runtime source.
 
 ### Bounded presentation performance follow-up (2026-10-25)
 

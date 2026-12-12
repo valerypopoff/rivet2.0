@@ -54,9 +54,7 @@ The Studio Server packages are private Yarn workspaces. Container images,
 the Helm chart, migration fixtures, and deployment scripts live in
 [`deploy/studio-server/`](deploy/studio-server/README.md).
 
-The repo also includes `developer-docs/`, which documents current architecture
-and integration contracts, and `refactor-history.md`, which consolidates
-completed refactor notes and residual watchlist items.
+See [Contributing](CONTRIBUTING.md) for local checks and [Developer docs](developer-docs/README.md) for architecture and package boundaries.
 
 ## Getting started with local development
 
@@ -89,8 +87,8 @@ Studio Server is the self-hosted browser editor and workflow-serving platform.
 It includes project/folder management, endpoint and web-app publication, run
 recordings and replay, Evaluations, remote debugging, and runtime libraries.
 Its supported storage is PostgreSQL and S3-compatible storage. Docker Compose and
-Kubernetes deploy the same application. Local storage uses PostgreSQL/MinIO; external storage uses operator-provided
-services. Desktop and standalone Node graph execution are unchanged.
+Kubernetes deploy the same application. Local storage uses PostgreSQL/MinIO.
+External storage uses operator-provided services. Desktop and standalone Node graph execution are unchanged.
 
 Use the same repo-root Yarn installation as the desktop app. Server commands are
 namespaced separately from `yarn dev`, which starts the desktop app:
@@ -102,13 +100,13 @@ namespaced separately from `yarn dev`, which starts the desktop app:
 | `yarn studio-server:staging:local-storage` / `:external-storage` | Stage immutable candidate images with installation confirmation.                         |
 | `yarn studio-server:prod:local-storage` / `:external-storage`    | Deploy promoted immutable images with installation confirmation.                         |
 | `yarn studio-server:build`                                       | Build Studio Server and its shared runtime dependencies.                                 |
-| `yarn studio-server:kubernetes:release`                          | Install/upgrade a single-machine or cluster deployment from a promoted release manifest. |
+| `yarn studio-server:dev:kubernetes-test` | Start the local Kubernetes development stack. |
 
-Single-machine deployment needs Docker/Compose and private shared `.env` configuration;
-follow [Supported Server Stack](developer-docs/studio-server/server-stack.md).
-Production requires installation identity and a promoted
-manifest. Older Compose installations must export/transfer with their previous
-release first; changing launch commands does not migrate their data.
+For self-hosting, follow the [server installation guide](deploy/studio-server/README.md).
+Compose staging and production need an installation identity and an immutable
+manifest. For an existing file or SQLite installation, read the
+[migration guide](developer-docs/studio-server/vm-to-managed-migration.md) before upgrading.
+Maintainers deploy the hosted service through [GitHub Actions](developer-docs/studio-server/release.md).
 
 For code ownership and local verification, start with
 [Repository Structure](developer-docs/studio-server/repo-structure.md) and
@@ -255,7 +253,6 @@ Useful current developer docs:
 - [Studio Server Development And Verification](developer-docs/studio-server/development.md)
 - [Plugin System](developer-docs/PLUGIN-SYSTEM.md)
 - [Execution Data Flow](developer-docs/EXECUTION-DATA-FLOW.md)
-- [Refactor History](refactor-history.md)
 
 The public docs site lives in `packages/docs`.
 

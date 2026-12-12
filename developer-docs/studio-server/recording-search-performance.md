@@ -6,12 +6,10 @@
 deletion and statistics HTTP handlers. It registers directly on the existing
 workflow router, after its cache policy and behind the app's operator-auth
 boundary. Search/cache/storage algorithms stay in their existing modules.
-The [separation record](recording-http-separation-plan.md) documents the preserved
-cancellation, pagination and response contracts and local validation.
 
-## Request-ID search improvements — November 11, 2026
+## Request-ID search
 
-The [implementation plan and measurements](recording-request-id-search-plan.md)
+The managed request-ID optimizations
 target **Any -> `$.request_id == value`** without schema, index, artifact-format
 or backfill changes. Managed searches now read minimal candidates, count once,
 and hydrate display/child metadata only for matches. The controller retains the
@@ -210,7 +208,7 @@ previous success file cannot fail a valid rerun or masquerade as fresh evidence.
 
 ## All-workflow scope
 
-The [Run recordings controller refactor](run-recordings-controller-refactor-plan.md)
+The Run recordings controller
 separates root browsing/search into `useRecordingRunsQuery.ts` and child-family
 loading into `useRecordingSubRuns.ts`. The parent retains catalog, session,
 selection and deletion coordination. This changes ownership, not the behavior

@@ -101,8 +101,7 @@ background status refresh. Stale saves fail with a conflict. An uncertain write
 is read back once; the browser does not automatically repeat it. The runtime-library
 replica list above the field does not report this setting's convergence.
 
-See the [implementation and validation plan](published-execution-concurrency-plan.md)
-for rollout compatibility and the one-time release acceptance exercise.
+See [resource sizing](resource-sizing.md) for the relation between admission and worker count.
 
 ## API and source of truth
 

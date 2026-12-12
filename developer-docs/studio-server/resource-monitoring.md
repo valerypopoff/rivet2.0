@@ -335,8 +335,7 @@ limits. It does not change worker counts, reservations or admission policy.
 Include the installation's private recovery adapter in the normal release
 readiness review: it must validate the actual installed schema and the candidate
 checkpoint with the matching source-owned verifier. Schema-specific adapters may
-need updating; widening a version assertion is not validation. Follow
-[checkpoint schema preparation](archive/deployment-operations.md#keep-the-checkpoint-schema-current).
+need updating. Verify schema compatibility before [deployment](release.md).
 Telemetry tables have no application-table foreign keys and remain outside the
 legacy application restore's destructive table list.
 

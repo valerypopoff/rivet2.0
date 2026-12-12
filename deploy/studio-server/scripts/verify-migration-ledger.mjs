@@ -74,6 +74,34 @@ const rootDestinations = new Map([
  */
 const currentDestinationSuccessors = new Map([
   [
+    'developer-docs/studio-server/audits/kubernetes-managed-mode.md',
+    {
+      path: 'developer-docs/studio-server/kubernetes.md',
+      reason: 'The Kubernetes guide owns managed storage, routing and deployment requirements.',
+    },
+  ],
+  [
+    'developer-docs/studio-server/audits/loc-reduction.md',
+    {
+      path: 'developer-docs/studio-server/repo-structure.md',
+      reason: 'The repository guide documents module ownership and boundaries after consolidation.',
+    },
+  ],
+  [
+    'developer-docs/studio-server/refactor-history.md',
+    {
+      path: 'developer-docs/studio-server/architecture.md',
+      reason: 'The architecture guide records current boundaries and the reasons for them.',
+    },
+  ],
+  [
+    'developer-docs/studio-server/wrapper-managed-code-runner-speed-plan.md',
+    {
+      path: 'developer-docs/studio-server/runtime-libraries.md',
+      reason: 'The runtime library guide documents Code node execution, snapshot ownership and verification.',
+    },
+  ],
+  [
     '.github/workflows/studio-server-verify.yml',
     {
       path: '.github/workflows/studio-server-verification-jobs.yml',

@@ -141,7 +141,7 @@ test('denied event access removes unrelated analytics suggestions and keeps the 
   await expect(page.locator('datalist option[value="workflow_step"]')).toHaveCount(1);
   const analytics = page.getByRole('button', { name: 'Entity analytics', exact: true });
   await analytics.click();
-  await chooseEventOption(page, 'Property', 'Data: user_id');
+  await chooseEventOption(page, 'What to measure', 'Data: user_id');
   await page.route('**/api/workflow-events/query', (route) =>
     route.fulfill({ status: 403, json: { error: 'Access revoked' } }),
   );
@@ -149,9 +149,9 @@ test('denied event access removes unrelated analytics suggestions and keeps the 
   await expect(page.getByRole('alert')).toContainText('Access revoked');
   await analytics.click();
   await expect(page.locator('#analytics-names option')).toHaveCount(0);
-  await expect(eventSelectControl(page, 'Property')).toContainText('Data: user_id');
-  await expect(eventSelectControl(page, 'Show')).toContainText('Average');
-  await eventSelectControl(page, 'Property').click();
+  await expect(eventSelectControl(page, 'What to measure')).toContainText('Data: user_id');
+  await expect(eventSelectControl(page, 'Across events, show')).toContainText('Average');
+  await eventSelectControl(page, 'What to measure').click();
   const menu = page.locator('.workflow-event-select__menu');
   await expect(menu).toBeVisible();
   await expect(menu.getByText('Data: text')).toHaveCount(0);
@@ -226,6 +226,145 @@ test('a retained analytics draft cannot overwrite a newer report after switching
   await expect(page.getByText('Saved', { exact: true })).toHaveCount(0);
 });
 
+test('report controls read from grouping to summary and follow the selected contributor', async ({ page }) => {
+  await setup(page, { analytics: true });
+  await page.route('**/api/app-settings/workflow-event-analytics', (route) =>
+    route.fulfill({
+      json: {
+        entities: [
+          { name: 'User', field: { kind: 'data', path: ['thread', 'userId'] } },
+          { name: 'Thread', field: { kind: 'data', path: ['thread', 'id'] } },
+          { name: 'Story', field: { kind: 'data', path: ['story', 'title'] } },
+        ],
+        reports: [],
+      },
+    }),
+  );
+  await page.route('**/api/workflow-events/fields', (route) =>
+    route.fulfill({
+      json: {
+        sampled: true,
+        truncated: false,
+        eventNames: ['turn'],
+        fields: [{ field: { kind: 'data', path: ['thread', 'currentScene'] }, types: ['number'] }],
+      },
+    }),
+  );
+  await open(page);
+  await expect(page.locator('datalist option[value="turn"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Entity analytics', exact: true }).click();
+  const panel = page.locator('.entity-analytics');
+  await expect(panel.locator(':scope > section:first-child')).toContainText('Entities');
+  await expect(
+    panel.locator(':scope > section:first-child + hr + div').getByRole('combobox', { name: 'Saved reports' }),
+  ).toBeVisible();
+  const description = page.locator('.analytics-description');
+  await expect(description).toHaveText('Count matching events.');
+  await expect(page.getByLabel('Report name', { exact: true })).toBeEnabled();
+  await chooseEventOption(page, 'Group results by', 'Story');
+  await chooseEventOption(page, 'One contribution per', 'User');
+  await chooseEventOption(page, 'What to measure', 'Data: thread › currentScene');
+  await chooseEventOption(page, 'For each user, take', 'Highest value');
+  const controls = page.locator('.analytics-measures').getByRole('combobox');
+  expect(await controls.evaluateAll((inputs) => inputs.map((el) => el.getAttribute('aria-label')))).toEqual([
+    'Group results by',
+    'One contribution per',
+    'What to measure',
+    'For each user, take',
+    'Across users, show',
+  ]);
+  await expect(description).toHaveText(
+    'For each Story, find the highest value of thread › currentScene for each user, then calculate the average across users.',
+  );
+  await description.scrollIntoViewIfNeeded();
+  await expect(description).toBeInViewport();
+  await chooseEventOption(page, 'One contribution per', 'Thread');
+  await chooseEventOption(page, 'Across threads, show', 'Distribution');
+  await expect(description).toContainText('for each thread, then show how many threads contributed each value.');
+  await chooseEventOption(page, 'What to measure', 'Time between events · Average');
+  await chooseEventOption(page, 'Across threads, show', 'Average');
+  await expect(description).toContainText(
+    'average time between consecutive matching events for each thread, then calculate the average across threads.',
+  );
+  await chooseEventOption(page, 'One contribution per', 'Interval');
+  await expect(eventSelectControl(page, 'Across intervals, show')).toContainText('Average');
+  await expect(description).toContainText(
+    'For each Story, measure the elapsed time between consecutive matching events within each thread, then calculate the average across intervals.',
+  );
+});
+
+test('Entity analytics keeps report edits separate from changes to shared entities', async ({ page }) => {
+  await setup(page, { analytics: true });
+  const player = { kind: 'data', path: ['player'] };
+  const story = { kind: 'data', path: ['story'] };
+  const thread = { kind: 'data', path: ['thread'] };
+  const source = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z' };
+  const reports = ['count', 'elapsed'].map((property, i) => ({
+    id: `e58d250b-40c6-4832-9b08-db35ff03271${i}`,
+    name: i ? 'Delays' : 'Turns',
+    query: { mode: 'analytics', source, entity: player, breakdown: story, property, statistic: 'average' },
+    fields: [{ field: story, type: 'string' }],
+  }));
+  let library = {
+    entities: [
+      { name: 'Player', field: player },
+      { name: 'Story', field: story },
+      { name: 'Thread', field: thread },
+      { name: 'Score', field: { kind: 'data', path: ['score'] }, type: 'number' },
+    ],
+    reports,
+  };
+  await page.route('**/api/app-settings/workflow-event-analytics', (route) => {
+    if (route.request().method() === 'PATCH') library = route.request().postDataJSON();
+    return route.fulfill({ headers: { etag: '"library"' }, json: library });
+  });
+  await open(page);
+  const analytics = page.getByRole('button', { name: 'Entity analytics', exact: true });
+  await analytics.click();
+  const entities = page.getByRole('region', { name: 'Entities' });
+  const remove = entities.getByRole('button', { name: 'Remove entity' });
+  await chooseEventOption(page, 'Group results by', 'Story');
+  await chooseEventOption(page, 'One contribution per', 'Thread');
+  await chooseEventOption(page, 'What to measure', 'Data: score');
+  await chooseEventOption(page, 'For each thread, take', 'Highest value');
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  library.entities = library.entities.filter((e) => e.name !== 'Score');
+  await analytics.click();
+  await expect(page.locator('.analytics-description')).toContainText('highest value of score for each thread');
+  await entities.getByRole('button', { name: /^Story/ }).click();
+  await remove.click();
+  await expect(entities.getByRole('button', { name: /^Story/ })).toHaveCount(0);
+  await expect(page.getByText('Saved', { exact: true })).toHaveCount(0);
+  await expect(eventSelectControl(page, 'Group results by')).toContainText('Data: story');
+  await entities.getByRole('button', { name: /^Thread/ }).click();
+  await remove.click();
+  await expect(entities.getByRole('button', { name: /^Thread/ })).toHaveCount(0);
+  await expect(page.locator('.analytics-description')).toContainText('Choose an entity');
+  await chooseEventOption(page, 'One contribution per', 'Player');
+  await expect(eventSelectControl(page, 'For each player, take')).toContainText('Highest value');
+  await entities.getByRole('button', { name: /^Player/ }).click();
+  await expect(remove).toBeDisabled();
+  await expect(entities).toContainText('Turns');
+  await expect(entities).toContainText('Delays');
+  await entities.getByLabel('Entity name', { exact: true }).fill('Event');
+  await entities.getByRole('button', { name: 'Update entity' }).click();
+  await expect(eventSelectControl(page, 'One contribution per')).toContainText('Event (entity)');
+  await expect(eventSelectControl(page, 'For each Event ID, take')).toContainText('Highest value');
+  await expect(page.locator('.analytics-description')).toContainText('average across Event IDs');
+  expect(library.reports).toEqual(reports);
+  await chooseEventOption(page, 'Saved reports', 'Delays');
+  await expect(eventSelectControl(page, 'Within each')).toContainText('Event');
+  await expect(eventSelectControl(page, 'Group results by')).toContainText('Data: story');
+  await entities.getByRole('button', { name: /^Event Data/ }).click();
+  await page.getByRole('button', { name: 'Delete saved report' }).click();
+  await expect(page.getByText('Report deleted', { exact: true })).toBeVisible();
+  await expect(entities).not.toContainText('Delays');
+  await expect(remove).toBeDisabled();
+  await chooseEventOption(page, 'Saved reports', 'Turns');
+  await page.getByRole('button', { name: 'Delete saved report' }).click();
+  await expect(remove).toBeEnabled();
+});
+
 test('Entity analytics keeps event drafts separate and ignores abandoned reads', async ({ page }) => {
   const queries = await setup(page, { analytics: true });
   await page.route('**/api/app-settings/workflow-event-analytics', (route) =>
@@ -258,8 +397,12 @@ test('Entity analytics keeps event drafts separate and ignores abandoned reads',
   await analytics.click();
   await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('original');
   await page.getByLabel('Event name', { exact: true }).fill('turn');
-  await chooseEventOption(page, 'Analyze', 'Intervals');
+  await chooseEventOption(page, 'One contribution per', 'Interval');
+  await expect(eventSelectControl(page, 'Within each')).toContainText('Player');
   await page.getByLabel(/Ignore pauses/).fill('30');
+  await expect(page.locator('.analytics-description')).toContainText(
+    'Measure the elapsed time between consecutive matching events within each player, then calculate the average across intervals. Ignore gaps of 30 minutes or longer.',
+  );
   const pending = page.waitForRequest('**/api/workflow-events/query');
   await page.getByRole('button', { name: 'Run report' }).click();
   expect((await pending).postDataJSON()).toMatchObject({
@@ -321,29 +464,33 @@ test(
     await page.getByLabel('Entity name', { exact: true }).fill('Playthrough');
     await chooseEventOption(page, 'Identified by', 'Data: thread › id');
     await page.getByRole('button', { name: 'Add entity' }).click();
-    await expect(eventSelectControl(page, 'Analyze')).toContainText('Playthrough');
-    await chooseEventOption(page, 'Property', 'Data: thread › currentScene');
-    await chooseEventOption(page, 'Measure', 'Highest value');
-    await chooseEventOption(page, 'Break down by', 'Data: story › id');
+    await expect(eventSelectControl(page, 'One contribution per')).toContainText('Playthrough');
+    await chooseEventOption(page, 'What to measure', 'Data: thread › currentScene');
+    await chooseEventOption(page, 'For each playthrough, take', 'Highest value');
+    await chooseEventOption(page, 'Group results by', 'Data: story › id');
     await page.getByLabel('Report name', { exact: true }).fill('Depth');
     await page.getByRole('button', { name: 'Save report' }).click();
     await expect(page.getByRole('button', { name: 'Update report' })).toBeEnabled();
     await page.reload();
     await enter();
-    await chooseEventOption(page, 'Property', 'Data: thread › id');
-    await expect(eventSelectControl(page, 'Show')).toContainText('Average');
+    await chooseEventOption(page, 'What to measure', 'Data: thread › id');
+    await expect(eventSelectControl(page, 'Across events, show')).toContainText('Average');
     await chooseEventOption(page, 'Saved reports', 'Depth');
-    await expect(eventSelectControl(page, 'Measure')).toContainText('Highest value');
+    await expect(eventSelectControl(page, 'For each playthrough, take')).toContainText('Highest value');
+    await expect(page.locator('.analytics-description')).toContainText(
+      'highest value of thread › currentScene for each playthrough, then calculate the average across playthroughs.',
+    );
     await page.getByRole('button', { name: 'Run report' }).click();
     const table = page.getByRole('table', { name: 'Analytics results' });
     await expect(table.getByRole('cell')).toHaveText(['"A"', '4', '2']);
-    await chooseEventOption(page, 'Analyze', 'Events');
+    await chooseEventOption(page, 'One contribution per', 'Event');
     await page.getByRole('button', { name: /^Playthrough/ }).click();
     await page.getByLabel('Entity name', { exact: true }).fill('Attempt');
-    await page.getByRole('button', { name: 'Rename entity' }).click();
+    await page.getByRole('button', { name: 'Update entity' }).click();
     await expect(page.getByRole('button', { name: /^Attempt/ })).toBeVisible();
-    await expect(eventSelectControl(page, 'Analyze')).toContainText('Events');
-    await chooseEventOption(page, 'Analyze', 'Intervals');
+    await expect(eventSelectControl(page, 'One contribution per')).toContainText('Event');
+    await chooseEventOption(page, 'One contribution per', 'Interval');
+    await expect(page.locator('.analytics-description')).toContainText('within each attempt');
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Export CSV' }).click();
     const rows = await csvRows(await download);

@@ -6,10 +6,10 @@
    requires the GitHub Actions `build` summary. Wait for **Build** and **Build Images**
    on the merged SHA. Every main push builds and scans all four images. Verify
    that `studio-server-images-<sha>` contains `images.json`.
-2. On **Actions → Deploy Studio Server → Run workflow**, select `main` and
-   paste the full lowercase SHA. This is the only input. The
-   [one-time access setup](ci-simplification-plan.md#activation) is in place.
-   To inspect the planned resources, run the [read-only preflight](ci-simplification-plan.md#preflight-read-only).
+2. Review the [preflight](#read-only-preflight) for changes to infrastructure,
+   storage or deployment policy. In **Actions → Deploy Studio Server → Run workflow**,
+   select `main` and paste the full lowercase SHA. The jobs use separate
+   [deployment identities](kubernetes.md#hosted-release-access).
 3. Check the staging smoke line for the published execution and its recording.
    Pick a low-traffic window and check `kubectl -n rivet get statefulsets` in
    production. Prefer four or fewer execution workers.
@@ -19,6 +19,23 @@
    starts staging over.
 4. Check the production smoke line and Helm revision. Count a release only when
    the new production revision is deployed and healthy.
+
+## Read-only preflight
+
+Set `SHA` to the full merged commit, use a clean checkout and authenticate
+`gh`, Git, `gcloud` and the GKE auth plugin. Use Node 24, Helm 3 and
+`kubectl`. These checks use the operator's identity. They render both
+environments locally without applying resources.
+
+```sh
+export GITHUB_REPOSITORY=valerypopoff/rivet2.0
+yarn node deploy/studio-server/deploy.mjs --environment production --sha "$SHA" --preflight
+yarn node deploy/studio-server/deploy.mjs --environment staging --sha "$SHA" --preflight
+```
+
+Compare the installed and candidate selectors, secret references, migration
+hooks, resource requests and autoscaling limits. Keep the rendered files
+under `artifacts/ci-simplification/$SHA/` private.
 
 ## What runs
 
@@ -57,9 +74,10 @@ releases need one upgrade. Compatible schema expansions first prepare a
 rollback revision using the installed images. Changes outside
 the rollback window require a maintenance release.
 
-### Needed feature — production execution smoke
+### Production execution smoke
 
-Provision a dedicated, permanently published echo workflow in production.
+This check is still needed. Provision a dedicated, permanently published echo workflow
+in production.
 After each upgrade, call its public endpoint with a unique value, check the
 returned value and verify a successful recording with the same correlation ID.
 Keep it isolated from customer projects and external services. No secrets or
@@ -85,7 +103,7 @@ A [manual restore](https://docs.cloud.google.com/sdk/gcloud/reference/sql/backup
 overwrites the instance. Deploy the matching previous SHA and smoke before
 resuming writes. Preserve object storage and encryption keys separately.
 
-## Capacity and retirement
+## Capacity
 
 Production keeps [two to seven execution workers](runtime-autoscaling.md).
 One may be unavailable during replacement. Proxy drain is 420 seconds.
@@ -93,11 +111,3 @@ The singleton control backend has a five-second preStop and 150-second grace.
 Scheduled runs can start up to five minutes late. The editor restart test checks reconnect,
 unsaved edits, execution and save. Staging has one worker and cannot certify
 production capacity or 300-second request continuity.
-
-The [first production release](https://github.com/valerypopoff/rivet2.0/actions/runs/48912589568)
-is tagged. The qualification workflows and their deployment CLI have been
-retired. The [second production release](ci-simplification-plan.md#identity-migration-and-second-release)
-verified both deployment identities in `wartime-storyteller` and passed
-production smoke at revision 106. The chart uses only native rolling updates
-and the Kubernetes HPA. The [retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
-tracks the remaining image cleanup. [Archived runbooks](archive/README.md) are historical.

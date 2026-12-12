@@ -579,4 +579,3 @@ state a conservative assumption and continue.
 - [Plugin System](./PLUGIN-SYSTEM.md)
 - [Unreachable Graph Detection](./UNREACHABLE-GRAPH-DETECTION.md)
 - [Transactional Graph Builder Domain](./GRAPH-BUILDER-DOMAIN.md)
-- [Graph Builder Redesign Report](../graph-builder-process.md)

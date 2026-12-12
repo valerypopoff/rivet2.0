@@ -10,6 +10,7 @@ import {
   type AnalysisQuery,
   type AnalysisResult,
   type Statistic,
+  type ScalarType,
   type TypedField,
 } from '../../studio-server-shared/workflow-events-analytics';
 import {
@@ -136,15 +137,43 @@ function dataFields(fields: AnalysisFields, names: Set<string>) {
     .filter((f) => f.field.kind === 'data');
 }
 
-export function refreshAnalysisFields(d: AnalysisDraft, sample: WorkflowEventFields, library: AnalysisLibrary) {
-  // Declared fields already override discovery. Pin only inferred types in active use.
+// A shared entity can be the only source of a field used in a draft. Retain its
+// type when selected, and keep active inferred types across fresh discovery.
+export function retainAnalysisFields(d: AnalysisDraft, available: AnalysisFields, sample?: WorkflowEventFields) {
   const keep = references(d);
   for (const f of d.custom) keep.delete(encodeEventField(f.field));
-  const retained = dataFields(analysisFields(d, library), keep);
-  const fresh = normalizeSample(sample);
-  const fields = new Map(fresh.fields.map((f) => [encodeEventField(f.field), f]));
+  if (!sample) {
+    for (const f of d.sample?.fields ?? []) keep.delete(encodeEventField(f.field));
+    if (!keep.size) return d;
+  }
+  const retained = dataFields(available, keep);
+  if (!sample && !retained.length) return d;
+  const fresh = sample ? normalizeSample(sample) : d.sample;
+  const fields = new Map(fresh?.fields.map((f) => [encodeEventField(f.field), f]));
   for (const { field, type } of retained) fields.set(encodeEventField(field), { field, types: [type] });
-  return { ...d, sample: { ...fresh, fields: [...fields.values()] } };
+  const next: WorkflowEventFields = {
+    sampled: true,
+    truncated: false,
+    eventNames: [],
+    ...fresh,
+    fields: [...fields.values()],
+  };
+  return { ...d, sample: next };
+}
+
+function pauseSeconds(d: AnalysisDraft) {
+  return propertyInfo(d.property).usesGaps && d.gapMinutes !== '' ? Number(d.gapMinutes) * 60 : undefined;
+}
+
+export function measurementError(d: AnalysisDraft, type?: ScalarType) {
+  const { input, unit } = propertyInfo(d.property);
+  if (unit !== 'event' && !d.entity) return 'Choose an entity to keep histories separate.';
+  if (input !== 'none' && (!type || (input === 'number' && type !== 'number')))
+    return 'Choose a compatible field or measurement.';
+  if (!allowedStatistics(d.property, type).includes(d.statistic)) return 'Choose how to combine the contributions.';
+  const seconds = pauseSeconds(d);
+  if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0.000001))
+    return 'Enter a positive pause length of at least one microsecond or leave it blank.';
 }
 
 export function buildAnalysis(d: AnalysisDraft, fields: AnalysisFields): AnalysisQuery {
@@ -157,15 +186,11 @@ export function buildAnalysis(d: AnalysisDraft, fields: AnalysisFields): Analysi
     ...(d.eventName ? { eventName: d.eventName } : {}),
     ...(filter ? { filter } : {}),
   };
-  const { input, unit, usesGaps } = propertyInfo(d.property);
+  const { input, unit } = propertyInfo(d.property);
   const type = types.get(d.input);
-  if (unit !== 'event' && !d.entity) throw new Error('Choose an entity to keep histories separate.');
-  if (input !== 'none' && (!type || (input === 'number' && type !== 'number')))
-    throw new Error('Choose a compatible property.');
-  if (!allowedStatistics(d.property, type).includes(d.statistic)) throw new Error('Choose a compatible statistic.');
-  const gapLimitSeconds = usesGaps && d.gapMinutes !== '' ? Number(d.gapMinutes) * 60 : undefined;
-  if (gapLimitSeconds !== undefined && (!Number.isFinite(gapLimitSeconds) || gapLimitSeconds < 0.000001))
-    throw new Error('Enter a positive pause length of at least one microsecond or leave it blank.');
+  const error = measurementError(d, type);
+  if (error) throw new Error(error);
+  const gapLimitSeconds = pauseSeconds(d);
   return {
     mode: 'analytics',
     source,
