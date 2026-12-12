@@ -68,16 +68,17 @@ The main PR rule and production review apply independently of scheduling.
 
 ## Dashboard authentication test cleanup
 
-[Editor shard 5](https://github.com/valerypopoff/rivet2.0/actions/runs/48953803139/job/150568444583)
-lost a request for an editor chunk after the dashboard became visible.
-The dashboard can load more JavaScript after its final login assertion.
-In [the browser test](../../packages/studio-server-web/playwright-observe/ha-browser-contracts.spec.ts),
-keep the asset and authentication servers alive while
-`context.unrouteAll({ behavior: 'wait' })` finishes intercepted requests.
-Then close the page and stop both servers, including when an assertion fails.
+The dashboard can still be loading editor chunks when it reloads or the test
+ends. [Editor shard 5](https://github.com/valerypopoff/rivet2.0/actions/runs/48953803139/job/150568444583)
+lost a request when its server closed. Draining routes kept the server alive,
+but [the next run](https://github.com/valerypopoff/rivet2.0/actions/runs/48957777927/job/150581256723)
+failed when Playwright tried to fulfill an already handled request.
 
-Holding a request until cleanup began reproduced `ECONNREFUSED` locally with
-the old shutdown order. The same request completed with this order.
+In [the browser test](../../packages/studio-server-web/playwright-observe/ha-browser-contracts.spec.ts),
+Chromium loads assets directly from the production web server running locally.
+Only the dashboard document goes through the login check. The real API must
+reject anonymous access and accept the session on both login and reload.
+Drain the remaining mock routes before closing the page and stopping the servers.
 
 ## December 7 editor scheduling correction
 

@@ -198,25 +198,18 @@ test('dashboard access requires a valid key and reuses the session cookie', asyn
           json: { root: '/workflows', folders: [], projects: [], sync: { epoch: 'browser-auth', revision: 0 } },
         }),
       );
-      // Serve the built frontend only after the actual API accepts the session cookie.
-      await context.route(
-        (url) => url.origin === fixture.baseUrl && !url.pathname.startsWith('/api/'),
-        async (route) => {
-          const url = new URL(route.request().url());
-          if (url.pathname.startsWith('/__rivet_auth') || url.pathname.startsWith('/ui-auth')) return route.continue();
-          if (route.request().isNavigationRequest()) {
-            const check = await context.request.get(fixture.baseUrl + '/ui-auth/check');
-            if (check.status() !== 204) {
-              const prompt = await context.request.get(fixture.baseUrl + '/ui-auth/prompt');
-              return route.fulfill({ response: prompt });
-            }
-          }
-          const response = await context.request.get(new URL(url.pathname + url.search, assets.baseUrl).href);
-          await route.fulfill({ response });
-        },
-      );
+      // Gate only the dashboard document. Let Chromium load and cancel editor chunks directly.
+      const dashboard = assets.baseUrl + '/';
+      const checks: number[] = [];
+      await context.route(dashboard, async (route) => {
+        const check = await context.request.get(fixture.baseUrl + '/ui-auth/check');
+        checks.push(check.status());
+        if (check.status() === 204) return route.continue();
+        const prompt = await context.request.get(fixture.baseUrl + '/ui-auth/prompt');
+        return route.fulfill({ response: prompt });
+      });
 
-      await page.goto(fixture.baseUrl);
+      await page.goto(dashboard);
       await expect(page.locator('#gate-key')).toBeVisible();
       const rejected = await context.request.post(fixture.baseUrl + '/__rivet_auth', { data: { key: 'wrong-key' } });
       expect(rejected.status()).toBe(401);
@@ -225,7 +218,7 @@ test('dashboard access requires a valid key and reuses the session cookie', asyn
         data: { key: 'oauth-fixture-key' },
       });
       expect(login.status()).toBe(204);
-      await page.goto(fixture.baseUrl);
+      await page.goto(dashboard);
       await ensureHaBrowserActionsVisible(page);
       expect(await context.cookies(fixture.baseUrl)).toContainEqual(
         expect.objectContaining({ name: 'rivet_ui_token', httpOnly: true }),
@@ -233,9 +226,9 @@ test('dashboard access requires a valid key and reuses the session cookie', asyn
       await page.reload();
       await expect(page.getByRole('button', { name: 'Run recordings', exact: true })).toBeVisible();
       await expect(page.locator('#gate-key')).toHaveCount(0);
+      expect(checks).toEqual([401, 204, 204]);
     } finally {
       try {
-        // The dashboard can still be loading editor chunks after the last assertion.
         await context.unrouteAll({ behavior: 'wait' });
         await page.close();
       } finally {
