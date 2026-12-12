@@ -66,6 +66,19 @@ gates or reusing an unverified build from another commit. Standard GitHub-hosted
 runners for public repositories are free; these changes need no paid runner.
 The main PR rule and production review apply independently of scheduling.
 
+## Dashboard authentication test cleanup
+
+[Editor shard 5](https://github.com/valerypopoff/rivet2.0/actions/runs/48953803139/job/150568444583)
+lost a request for an editor chunk after the dashboard became visible.
+The dashboard can load more JavaScript after its final login assertion.
+In [the browser test](../../packages/studio-server-web/playwright-observe/ha-browser-contracts.spec.ts),
+keep the asset and authentication servers alive while
+`context.unrouteAll({ behavior: 'wait' })` finishes intercepted requests.
+Then close the page and stop both servers, including when an assertion fails.
+
+Holding a request until cleanup began reproduced `ECONNREFUSED` locally with
+the old shutdown order. The same request completed with this order.
+
 ## December 7 editor scheduling correction
 
 The later Comment interaction test was measured locally on the combined server

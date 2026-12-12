@@ -234,7 +234,13 @@ test('dashboard access requires a valid key and reuses the session cookie', asyn
       await expect(page.getByRole('button', { name: 'Run recordings', exact: true })).toBeVisible();
       await expect(page.locator('#gate-key')).toHaveCount(0);
     } finally {
-      await assets.close();
+      try {
+        // The dashboard can still be loading editor chunks after the last assertion.
+        await context.unrouteAll({ behavior: 'wait' });
+        await page.close();
+      } finally {
+        await assets.close();
+      }
     }
   } finally {
     await fixture.close();
