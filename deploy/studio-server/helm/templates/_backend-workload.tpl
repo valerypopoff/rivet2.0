@@ -200,8 +200,6 @@ spec:
               value: {{ printf "http://127.0.0.1:%v/internal/executor-runtime-config" .Values.service.api.targetPort | quote }}
           volumeMounts:
 {{ include "rivet.pod.backendVolumeMounts" . | nindent 12 }}
-            - name: project-bundles
-              mountPath: /data/project-bundles
           resources:
 {{ toYaml (ternary .Values.resources.backendOverlap .Values.resources.backend (eq .Values.ha.controlPlane.mode "singleton-overlap")) | nindent 12 }}
         {{- end }}
@@ -217,14 +215,15 @@ spec:
         {{- end }}
         {{- end }}
       volumes:
-        {{- if and (or (not .Values.ha.enabled) (default false .haMaintenance) (has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap"))) .Values.legacyRestore.enabled (eq .Values.workflowStorage.backend "managed") (not .Values.compatibility.legacyStartupSettingsFiles) }}
-        - name: legacy-restore
+        {{- if include "rivet.mountMaintenance" . }}
+        - name: maintenance
           persistentVolumeClaim:
-            claimName: {{ include "rivet.fullname" . }}-legacy-restore
-        {{- end }}
+            claimName: {{ include "rivet.maintenanceClaimName" . }}
+        {{- else }}
         - name: project-bundles
           emptyDir:
             sizeLimit: {{ .Values.writableVolumeLimits.projectBundles }}
+        {{- end }}
         - name: workspace
           emptyDir:
             sizeLimit: {{ .Values.writableVolumeLimits.workspace }}

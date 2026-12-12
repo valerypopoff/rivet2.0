@@ -20,8 +20,6 @@ import {
   workflowEventSettingsRepository,
 } from '../workflow-events/settings.js';
 import {
-  captureRestoreSettings,
-  installRestoreSettings,
   runOutsideAppSettingsSnapshot,
   runWithAppSettingsSnapshot,
 } from '../app-settings/settings-repository.js';
@@ -421,17 +419,6 @@ test('event settings persist, reject stale writes, and apply outside an opening 
       true,
       'Clearing the local cache must not lose the saved setting.',
     );
-    const rows = captureRestoreSettings();
-    assert.equal(rows.find((row) => row.key === 'workflow events')?.value.enabled, true);
-    installRestoreSettings(
-      rows.filter((row) => row.key !== 'workflow events'),
-      'older-backup',
-    );
-    assert.equal(
-      isWorkflowEventRecordingEnabled(),
-      false,
-      'An older backup without this optional setting starts disabled.',
-    );
   });
 });
 
@@ -623,7 +610,7 @@ test(
     }
   },
 );
-test('Combine definitions register on demand, preserve optional restore and cannot be deleted by an ordinary collection write', async () => {
+test('Combine definitions register on demand and survive ordinary collection writes', async () => {
   const repo = getSavedCombineRepository();
   await withMemoryAppSettings(async () => {
     assert.equal(repo.descriptor.capturePerRequest, false);
@@ -639,19 +626,11 @@ test('Combine definitions register on demand, preserve optional restore and cann
       { status: 409 },
     );
     await writeSavedWorkflowEventQueries({ queries: [] }, savedWorkflowEventQueriesRepository.readSync().revision);
-    const captured = captureRestoreSettings();
-    assert.deepEqual(repo.readSync().value.queries, draft.queries);
-    installRestoreSettings(
-      captured.filter((r) => r.key !== repo.descriptor.key),
-      'pre-combine',
-    );
-    assert.deepEqual(repo.readSync().value, { queries: [] });
-    installRestoreSettings(captured, 'combine-backup');
     assert.deepEqual(repo.readSync().value.queries, draft.queries);
   });
 });
 
-test('inferred field definitions cannot enlarge a saved collection past its restore limit', () => {
+test('inferred field definitions cannot enlarge a saved collection past its storage limit', () => {
   const definition = {
     ...combination,
     columns: Array.from({ length: 16 }, (_, i) => ({

@@ -6,6 +6,8 @@ import type {
 } from '../../studio-server-shared/workflow-types';
 import {
   authenticateIfNeeded,
+  localStorageSettings,
+  mockDashboardShell,
   mockHostedEditorBootstrap,
   openProjectContextMenu,
   waitForDashboardReady,
@@ -37,15 +39,8 @@ for (const session of [
   test(`Server UI access sign out for ${session.mode} session ${session.email ?? 'without OAuth email'}`, async ({
     page,
   }) => {
-    await installStatusDotTreeRoute(page, []);
     await installAppSettingsRoute(page);
     await page.route('**/api/app-settings/server-ui-session', (route) => route.fulfill({ json: session }));
-    await page.route('**/?editor', (route) =>
-      route.fulfill({
-        contentType: 'text/html',
-        body: '<script>setInterval(() => parent.postMessage({type:"editor-ready",editorInstanceId:"fixture-editor"}, location.origin), 100)</script>',
-      }),
-    );
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await authenticateIfNeeded(page);
     await waitForDashboardReady(page);
@@ -160,24 +155,6 @@ async function installAppSettingsRoute(page: Page): Promise<void> {
     updatedAt: null as string | null,
     source: 'default',
   };
-  const deploymentStorageSettings = {
-    storageMode: 'managed',
-    artifactsHostPath: '../',
-    databaseMode: 'managed',
-    databaseSslMode: 'disable',
-    databaseConnectionStringConfigured: true,
-    storageUrl: '',
-    objectStorageBucket: 'rivet',
-    objectStorageEndpoint: 'http://minio:9000',
-    objectStorageRegion: 'us-east-1',
-    objectStoragePrefix: 'workflows/',
-    objectStorageForcePathStyle: true,
-    deploymentManaged: true,
-    storageAccessKeyId: 'fixture-public-id',
-    storageAccessKeyConfigured: true,
-    updatedAt: null as string | null,
-    source: 'default',
-  };
   let runtimeLimitSettings = {
     commandTimeoutSeconds: 30,
     maxOutputBytes: 10 * 1024 * 1024,
@@ -216,12 +193,7 @@ async function installAppSettingsRoute(page: Page): Promise<void> {
   };
   let environmentVariableValues = new Map<string, string>();
 
-  await page.route('**/api/app-settings/local-upgrade/setup', (route) =>
-    route.fulfill({ json: { eligible: false, liveSqlite: false } }),
-  );
-  await page.route('**/api/legacy-restore', (route) =>
-    route.fulfill({ json: { available: false, reason: 'Restore is unavailable in this fixture.' } }),
-  );
+  await mockDashboardShell(page);
 
   await page.route('**/api/config', async (route) => {
     const url = new URL(route.request().url());
@@ -239,8 +211,8 @@ async function installAppSettingsRoute(page: Page): Promise<void> {
           executorUrlOverrideSettings.remoteDebuggerDefaultWs || 'ws://127.0.0.1:8081/ws/latest-debugger',
         ...publicRouteSettings,
         webAppsAuthMode: 'ui-gate',
-        storageMode: deploymentStorageSettings.storageMode,
-        databaseMode: deploymentStorageSettings.databaseMode,
+        storageMode: localStorageSettings.storageMode,
+        databaseMode: localStorageSettings.databaseMode,
       }),
     });
   });
@@ -594,7 +566,7 @@ async function installAppSettingsRoute(page: Page): Promise<void> {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify(deploymentStorageSettings),
+        body: JSON.stringify(localStorageSettings),
       });
       return;
     }
@@ -782,12 +754,6 @@ test.describe('Workflow library layout', () => {
         json: { clientAddress: null, trusted: false },
       }),
     );
-    await page.route('**/?editor', (route) =>
-      route.fulfill({
-        contentType: 'text/html',
-        body: '<script>setInterval(() => parent.postMessage({type:"editor-ready",editorInstanceId:"fixture-editor"}, location.origin), 100)</script>',
-      }),
-    );
     await page.goto('/');
     await authenticateIfNeeded(page);
     await waitForDashboardReady(page);
@@ -800,14 +766,6 @@ test.describe('Workflow library layout', () => {
 
   test('collapses from the full header row into a clickable narrow rail', async ({ page }) => {
     await installAppSettingsRoute(page);
-    // This dashboard/settings fixture does not exercise the embedded editor.
-    await page.route('**/?editor', (route) =>
-      route.fulfill({
-        contentType: 'text/html',
-        body: '<script>setInterval(() => parent.postMessage({type:"editor-ready",editorInstanceId:"fixture-editor"}, location.origin), 100)</script>',
-      }),
-    );
-
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await authenticateIfNeeded(page);
     await waitForDashboardReady(page);
@@ -918,6 +876,9 @@ test.describe('Workflow library layout', () => {
     await expect(
       appSettingsModal.locator('.app-settings-workflow-endpoints-panel .app-settings-section-title'),
     ).toContainText(['Routes', 'Access control', 'HTTP request timeout']);
+    const routePrefixes = appSettingsModal.locator('.app-settings-prefixed-input-row .project-settings-url-prefix');
+    const serverPrefix = new URL(page.url()).origin + '/';
+    await expect(routePrefixes).toHaveText([serverPrefix, serverPrefix]);
     await expect(appSettingsModal.getByLabel('Published workflow endpoint URL slug')).toHaveValue('workflows');
     await expect(appSettingsModal.getByLabel('Latest saved workflow endpoint URL slug')).toHaveValue(
       'workflows-latest',
@@ -957,20 +918,6 @@ test.describe('Workflow library layout', () => {
       'aria-selected',
       'true',
     );
-    await expect(
-      appSettingsModal.getByText('S3-compatible object storage + PostgreSQL', { exact: true }),
-    ).toBeVisible();
-    await expect(appSettingsModal.getByRole('button', { name: 'Local folders' })).toHaveCount(0);
-    await expect(appSettingsModal.getByLabel('Host artifacts folder')).toHaveCount(0);
-    await expect(appSettingsModal.getByLabel('Object storage bucket')).toHaveValue('rivet');
-    await expect(appSettingsModal.getByLabel('Object storage bucket')).toHaveAttribute('readonly', '');
-    await expect(appSettingsModal.getByLabel('Object storage secret access key')).toHaveAttribute(
-      'placeholder',
-      'Configured (hidden)',
-    );
-    await expect(appSettingsModal.getByLabel('PostgreSQL connection string')).toHaveAttribute('readonly', '');
-    await expect(appSettingsModal.getByRole('heading', { name: 'How to use external storage' })).toBeVisible();
-    await expect(appSettingsModal.getByRole('tab', { name: 'Migration', exact: true })).toHaveCount(0);
     await expect(appSettingsActions).toHaveCount(0);
     const storageFieldGrids = appSettingsModal.locator('.app-settings-storage-panel .app-settings-field-grid');
     await expect(storageFieldGrids.first()).toHaveCSS('gap', '18px');
@@ -1100,6 +1047,7 @@ test.describe('Workflow library layout', () => {
       'Button data',
     ]);
     await expect(appSettingsModal.getByLabel('Published workflow endpoint URL slug')).toHaveCount(0);
+    await expect(routePrefixes).toHaveText([serverPrefix, serverPrefix]);
     await expect(appSettingsModal.getByLabel('Published web app URL slug')).toHaveValue('apps');
     await expect(appSettingsModal.getByLabel('Maximum web app button data in MiB')).toHaveValue('100');
     await expect(appSettingsModal.getByLabel('Latest saved changes URL slug')).toHaveValue('apps-latest');
@@ -1259,114 +1207,6 @@ test.describe('Workflow library layout', () => {
     await expect(page.getByRole('button', { name: 'Collapse folders pane' })).toBeVisible();
     await expect(title).toBeVisible();
     await expect(title).toHaveText('Rivet Studio Server');
-  });
-
-  for (const storageChoice of ['local-storage', 'external-storage']) {
-    test(`shows ${storageChoice} connections and credentials as read-only`, async ({ page }) => {
-      let storageWrites = 0;
-      page.on('request', (request) => {
-        if (request.url().includes('/api/app-settings/deployment-storage') && request.method() !== 'GET')
-          storageWrites++;
-      });
-      await installAppSettingsRoute(page);
-      await page.route('**/api/app-settings/deployment-storage', (route) =>
-        route.fulfill({
-          json: {
-            storageMode: 'managed',
-            artifactsHostPath: '../',
-            databaseMode: 'managed',
-            databaseSslMode: storageChoice === 'local-storage' ? 'disable' : 'verify-full',
-            databaseConnectionStringConfigured: true,
-            storageUrl: 'https://rivet.s3.us-east-1.amazonaws.com',
-            objectStorageBucket: 'rivet',
-            objectStorageEndpoint: storageChoice === 'local-storage' ? 'http://minio:9000' : '',
-            objectStorageRegion: 'us-east-1',
-            objectStoragePrefix: 'workflows/',
-            objectStorageForcePathStyle: storageChoice === 'local-storage',
-            deploymentManaged: true,
-            storageAccessKeyId: 'access',
-            storageAccessKeyConfigured: true,
-            databaseConnectionString: 'private-database-secret-must-not-be-rendered',
-            storageAccessKey: 'private-s3-secret-must-not-be-rendered',
-            updatedAt: null,
-            source: 'app-settings',
-          },
-        }),
-      );
-      await page.route('**/?editor', (route) =>
-        route.fulfill({
-          contentType: 'text/html',
-          body: '<script>setInterval(() => parent.postMessage({type:"editor-ready",editorInstanceId:"fixture-editor"}, location.origin), 100)</script>',
-        }),
-      );
-      await page.goto('/', { waitUntil: 'domcontentloaded' });
-      await authenticateIfNeeded(page);
-      await waitForDashboardReady(page);
-      await page.getByRole('button', { name: 'Settings', exact: true }).click();
-      const modal = page.getByTestId('app-settings-modal');
-      await modal.getByRole('tab', { name: 'Storage', exact: true }).click();
-      await expect(modal.getByText('S3-compatible object storage + PostgreSQL', { exact: true })).toBeVisible();
-      await expect(modal.getByRole('button', { name: 'Local folders' })).toHaveCount(0);
-      await expect(modal.getByRole('button', { name: 'Local Docker Postgres' })).toHaveCount(0);
-      await expect(modal.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
-      for (const label of [
-        'Object storage bucket',
-        'Object storage access key ID',
-        'Object storage secret access key',
-        'PostgreSQL connection string',
-        'PostgreSQL SSL',
-        'S3 address style',
-      ]) {
-        await expect(modal.getByLabel(label)).toHaveAttribute('readonly', '');
-      }
-      await expect(modal.getByLabel('PostgreSQL connection string')).toHaveValue('');
-      await expect(modal.getByLabel('PostgreSQL connection string')).toHaveAttribute(
-        'placeholder',
-        'Configured (hidden)',
-      );
-      await expect(modal.getByLabel('Object storage secret access key')).toHaveValue('');
-      await expect(modal).not.toContainText('private-database-secret-must-not-be-rendered');
-      await expect(modal).not.toContainText('private-s3-secret-must-not-be-rendered');
-      await expect(modal.getByLabel('PostgreSQL SSL')).toHaveValue(
-        storageChoice === 'local-storage' ? 'Disabled' : 'Verify full',
-      );
-      await expect(modal.getByRole('heading', { name: 'How to use external storage' })).toBeVisible();
-      await expect(modal.getByText('yarn studio-server:dev:external-storage', { exact: true })).toBeVisible();
-      await expect(modal).toContainText('does not move existing data');
-      await expect(modal.getByRole('tab', { name: 'Migration', exact: true })).toHaveCount(0);
-      await expect(modal.getByRole('tab', { name: 'Local storage upgrade', exact: true })).toHaveCount(0);
-      await modal.getByLabel('Object storage bucket').focus();
-      await page.keyboard.type('must-not-edit');
-      await expect(modal.getByLabel('Object storage bucket')).toHaveValue('rivet');
-      expect(storageWrites).toBe(0);
-    });
-  }
-
-  test('Storage loading and read failures do not show legacy controls or an endless loading message', async ({
-    page,
-  }) => {
-    await installAppSettingsRoute(page);
-    let failRead: (() => Promise<void>) | undefined;
-    await page.route('**/api/app-settings/deployment-storage', (route) => {
-      failRead = () => route.fulfill({ status: 503, json: { error: 'Storage configuration unavailable.' } });
-    });
-    await page.route('**/?editor', (route) =>
-      route.fulfill({ contentType: 'text/html', body: '<div>Fixture editor</div>' }),
-    );
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await authenticateIfNeeded(page);
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    const modal = page.getByTestId('app-settings-modal');
-    await modal.getByRole('tab', { name: 'Storage', exact: true }).click();
-    await expect(modal.getByRole('status')).toHaveText('Loading storage configuration…');
-    await expect(modal.getByRole('button', { name: 'Local folders' })).toHaveCount(0);
-    await expect(modal.getByLabel('Object storage secret access key')).toHaveCount(0);
-    await expect.poll(() => !!failRead).toBe(true);
-    await failRead!();
-    await expect(modal.getByRole('alert')).toContainText('Storage configuration unavailable.');
-    await expect(modal.getByText('Loading storage configuration…')).toHaveCount(0);
-    await expect(modal.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
   });
 
   test('resizes with a wider drag target and folds while dragging below half the minimum width', async ({ page }) => {

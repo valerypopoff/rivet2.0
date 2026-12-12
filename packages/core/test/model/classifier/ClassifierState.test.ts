@@ -25,6 +25,7 @@ import { classifierImageFromText, inspectClassifierImage } from '../../../src/mo
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
 const url = `data:image/png;base64,${png}`;
+const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const native = () => ({ mediaType: 'image/png' as const, data: Uint8Array.from(Buffer.from(png, 'base64')) });
 const questions = [{ questionId: 'q', type: 'noul' as const, instructions: 'Does the image match the description?' }];
 const context = {
@@ -647,14 +648,28 @@ test('Provider-specific image count, complete UTF-8 request bytes, dimensions an
     timeoutMs: 10_000,
     fetchImplementation,
   };
-  const content = (count: number) => [
-    { parts: Array.from({ length: count }, () => ({ type: 'image' as const, dataUrl: url })) },
+  const content = (count: number, dataUrl = url) => [
+    { parts: Array.from({ length: count }, () => ({ type: 'image' as const, dataUrl })) },
   ];
-  for (const model of ['d1', 'd1.1'])
-    await assert.rejects(
-      getClassifierProvider('liquid').evaluate({ ...args, model, stateMessages: content(9) }),
-      /at most 8/,
-    );
+  const liquid = getClassifierProvider('liquid');
+  const ultra = { ...args, model: 'd1.3-ultra' };
+  // The single-image limit applies only to batches containing a Box.
+  const accepted = await liquid.evaluate({
+    ...ultra,
+    stateMessages: content(8),
+    fetchImplementation: async () =>
+      Response.json({
+        model: ultra.model,
+        answers: { q: { type: 'noul', noul: 0.8 } },
+        usage: { input_tokens: 80, output_tokens: 0 },
+      }),
+  });
+  assert.deepEqual(accepted.requestBody.images, Array(8).fill(url));
+  await assert.rejects(liquid.evaluate({ ...ultra, stateMessages: content(9) }), /at most 8/);
+  await assert.rejects(
+    liquid.evaluate({ ...ultra, stateMessages: content(1, `data:image/gif;base64,${gif}`) }),
+    /PNG, JPEG or WebP/,
+  );
   await assert.rejects(
     getClassifierProvider('openai').evaluate({ ...args, model: 'gpt-6-luna', stateMessages: content(129) }),
     /at most 128/,
@@ -663,12 +678,9 @@ test('Provider-specific image count, complete UTF-8 request bytes, dimensions an
     getClassifierProvider('jev').evaluate({ ...args, model: 'jev-1.15.0', stateMessages: content(1) }),
     /does not support/,
   );
+  await assert.rejects(liquid.evaluate({ ...args, model: 'd1', state: '界'.repeat(1_500_000) }), /4.5 MB/);
   await assert.rejects(
-    getClassifierProvider('liquid').evaluate({ ...args, model: 'd1', state: '界'.repeat(1_500_000) }),
-    /4.5 MB/,
-  );
-  await assert.rejects(
-    getClassifierProvider('liquid').evaluate({
+    liquid.evaluate({
       ...args,
       model: 'd1',
       questions: [{ ...questions[0]!, instructions: 'a'.repeat(4_500_000) }],
@@ -684,14 +696,7 @@ test('Provider-specific image count, complete UTF-8 request bytes, dimensions an
     view.setUint32(16, width);
     view.setUint32(20, height);
     const dataUrl = `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
-    await assert.rejects(
-      getClassifierProvider('liquid').evaluate({
-        ...args,
-        model: 'd1',
-        stateMessages: [{ parts: [{ type: 'image', dataUrl }] }],
-      }),
-      error,
-    );
+    await assert.rejects(liquid.evaluate({ ...args, model: 'd1', stateMessages: content(1, dataUrl) }), error);
   }
   assert.equal(calls, 0);
 });
@@ -699,12 +704,7 @@ test('Provider-specific image count, complete UTF-8 request bytes, dimensions an
 test('Image header inspection recognizes JPEG, GIF and all WebP dimension layouts', () => {
   const fixtures: [string, Uint8Array, number, number][] = [
     ['image/jpeg', new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 2, 0, 3, 1]), 3, 2],
-    [
-      'image/gif',
-      Uint8Array.from(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')),
-      1,
-      1,
-    ],
+    ['image/gif', Uint8Array.from(Buffer.from(gif, 'base64')), 1, 1],
   ];
   for (const chunk of ['VP8X', 'VP8 ', 'VP8L']) {
     const bytes = new Uint8Array(30);

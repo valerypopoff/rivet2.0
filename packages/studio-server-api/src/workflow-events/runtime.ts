@@ -2,7 +2,6 @@ import { createWorkflowEventSink, workflowEventFailure, type WorkflowEventSender
 import { acquireManagedPostgresPool, type ManagedPostgresPoolLease } from '../managed-postgres-pool.js';
 import { getManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 import { getManagedDbConnectionConfig } from '../routes/workflows/managed/db.js';
-import { isLegacyRestorePaused } from '../legacy-restore/service.js';
 import { isReleaseMaintenanceActive } from '../release-maintenance.js';
 import { WorkflowEventStore } from './store.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
@@ -32,7 +31,7 @@ function reportCompletion(reason: 'full' | 'failed' | 'aborted' | 'owner-changed
 }
 
 export function getWorkflowEventStore() {
-  if (draining || isLegacyRestorePaused() || isReleaseMaintenanceActive())
+  if (draining || isReleaseMaintenanceActive())
     throw createHttpError(503, 'Workflow events are unavailable during maintenance.');
   if (!store) {
     const config = getManagedDbConnectionConfig(getManagedWorkflowStorageConfig());
@@ -91,7 +90,7 @@ export function createServerWorkflowEventService(
             values: readonly { source: string; completion: WorkflowEventRunCompletion }[],
             signal: AbortSignal,
           ) => {
-            if (target !== store || isLegacyRestorePaused() || isReleaseMaintenanceActive()) {
+            if (target !== store || isReleaseMaintenanceActive()) {
               throw Object.assign(new Error('Workflow event completion is unavailable during maintenance.'), {
                 retryable: false,
               });
@@ -112,7 +111,7 @@ export function createServerWorkflowEventService(
     let result;
     let writeStarted = false;
     try {
-      if (draining || isLegacyRestorePaused() || isReleaseMaintenanceActive()) {
+      if (draining || isReleaseMaintenanceActive()) {
         result = workflowEventFailure(
           event.operationId,
           'unavailable',

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { S3Client, CreateBucketCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, CreateBucketCommand, CopyObjectCommand, paginateListObjectsV2 } from '@aws-sdk/client-s3';
 import { deserializeProject } from '@valerypopoff/rivet2-core/serialization';
 import {
   migrateManagedWorkflowSchema,
@@ -29,7 +29,6 @@ import {
   recordingStatisticsCatalogSql,
 } from '../routes/workflows/recording-statistics-sql.js';
 import { findManagedWorkflowObjectReferences } from '../routes/workflows/managed/workflow-object-references.js';
-import { captureRestoreObjects, type RestoreObject } from '../legacy-restore/scope.js';
 import { isRecordingProjectSnapshotKey } from '../routes/workflows/managed/blob-store.js';
 import { createRecordingProjectSnapshotRetentionTask } from '../routes/workflows/managed/recording-project-snapshots.js';
 import { startAsyncWorkflowProcess, withAsyncDeadline } from './helpers/workflow-async-process.js';
@@ -95,7 +94,7 @@ async function verifySharedReplayProjects(
   config: ManagedWorkflowStorageConfig,
   baseUrl: string,
   measure: boolean,
-  copyBackup: (objects: RestoreObject[]) => Promise<ReturnType<typeof createManagedWorkflowContext>>,
+  copyBackup: () => Promise<ReturnType<typeof createManagedWorkflowContext>>,
 ) {
   const { pool, blobStore } = context;
   const evidence = new ManagedRecordingEvidence(context);
@@ -252,10 +251,7 @@ async function verifySharedReplayProjects(
       assert.equal(replay.metadata.title, sourceProject.metadata.title);
       assert.deepEqual(attached, { fixture: id === distinct ? 'two' : 'one' });
     }
-    const restoreObjects = await captureRestoreObjects(pool, config);
-    assert.equal(restoreObjects.filter((object) => object.key === config.objectStoragePrefix + key).length, 1);
-    assert.ok(restoreObjects.some((object) => object.key === config.objectStoragePrefix + legacyKey));
-    const restored = await copyBackup(restoreObjects);
+    const restored = await copyBackup();
     try {
       const reader = createManagedWorkflowRecordingService({ context: restored });
       assert.equal(await reader.readWorkflowRecordingArtifact(legacy, 'replay-project'), legacyText);
@@ -380,7 +376,7 @@ async function verifySharedReplayProjects(
     }
     assert.ok(isRecordingProjectSnapshotKey(await keyFor(await gzipCapture)));
     console.log(
-      'Shared replay reuse, exact legacy API bytes, mixed restore scope, pending pins, delayed deletes and missing-object fallback passed.',
+      'Shared replay reuse, exact legacy API bytes, checkpoint recovery, pending pins, delayed deletes and missing-object fallback passed.',
     );
 
     if (measure) {
@@ -749,7 +745,7 @@ async function main() {
     const context = createManagedWorkflowContext(config, undefined, { migrationMode: 'verify' });
     contexts.push(context);
     let restoreNumber = 0;
-    const copyBackup = async (objects: RestoreObject[]) => {
+    const copyBackup = async () => {
       const database = `rivet_durability_restore_${++restoreNumber}`;
       const dbContainer = owned[0]!;
       const fixtureDump = '/tmp/rivet-durability-restore.dump';
@@ -757,15 +753,26 @@ async function main() {
       docker('exec', dbContainer, 'createdb', '-U', 'postgres', database);
       docker('exec', dbContainer, 'pg_restore', '-U', 'postgres', '--exit-on-error', '-d', database, fixtureDump);
       const objectStoragePrefix = `durability-restored-${restoreNumber}/`;
-      for (const { key, etag } of objects)
-        await s3!.send(
-          new CopyObjectCommand({
-            Bucket: config.objectStorageBucket,
-            CopySource: config.objectStorageBucket + '/' + key,
-            CopySourceIfMatch: etag,
-            Key: objectStoragePrefix + key.slice(config.objectStoragePrefix.length),
-          }),
-        );
+      // Copy this disposable fixture's entire prefix alongside pg_dump, including older artifact encodings.
+      for await (const page of paginateListObjectsV2(
+        { client: s3! },
+        {
+          Bucket: config.objectStorageBucket,
+          Prefix: config.objectStoragePrefix,
+        },
+      )) {
+        for (const { Key: key, ETag: etag } of page.Contents ?? []) {
+          assert.ok(key && etag);
+          await s3!.send(
+            new CopyObjectCommand({
+              Bucket: config.objectStorageBucket,
+              CopySource: config.objectStorageBucket + '/' + key,
+              CopySourceIfMatch: etag,
+              Key: objectStoragePrefix + key.slice(config.objectStoragePrefix.length),
+            }),
+          );
+        }
+      }
       const databaseUrl = new URL(config.databaseUrl!);
       databaseUrl.pathname = '/' + database;
       return createManagedWorkflowContext(

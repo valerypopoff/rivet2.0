@@ -120,14 +120,10 @@ load_optional_dotenv_preserving_deployment_storage() {
   deployment_release_maintenance="${RIVET_RELEASE_MAINTENANCE:-}"
   deployment_schema_migration_release="${RIVET_SCHEMA_MIGRATION_RELEASE:-}"
   deployment_managed_maintenance_enabled="${RIVET_MANAGED_MAINTENANCE_ENABLED:-}"
-  deployment_restore_enabled="${RIVET_LEGACY_RESTORE_ENABLED:-}"
-  deployment_restore_root="${RIVET_LEGACY_RESTORE_ROOT:-}"
-  deployment_restore_token="${RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN:-}"
-  deployment_restore_installation="${RIVET_LEGACY_RESTORE_INSTALLATION:-}"
+  deployment_maintenance_root="${RIVET_MAINTENANCE_ROOT:-}"
+  deployment_installation_id="${RIVET_INSTALLATION_ID:-}"
   deployment_execution_defaults="${RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS:-}"
   deployment_resource_monitoring="${RIVET_DEPLOYMENT_RESOURCE_MONITORING:-}"
-  deployment_restore_execution_ready="${RIVET_LEGACY_RESTORE_EXECUTION_READY_URL:-}"
-  deployment_restore_evaluation_ready="${RIVET_LEGACY_RESTORE_EVALUATION_READY_URL:-}"
 
   load_optional_dotenv "$@"
 
@@ -169,14 +165,10 @@ load_optional_dotenv_preserving_deployment_storage() {
     export RIVET_APP_SETTINGS_DATABASE_URL="$deployment_app_settings_database_url"
   fi
   export RIVET_APP_DATA_ROOT="$deployment_app_data_root"
-  export RIVET_LEGACY_RESTORE_ENABLED="$deployment_restore_enabled"
-  export RIVET_LEGACY_RESTORE_ROOT="$deployment_restore_root"
-  export RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN="$deployment_restore_token"
-  export RIVET_LEGACY_RESTORE_INSTALLATION="$deployment_restore_installation"
+  export RIVET_MAINTENANCE_ROOT="$deployment_maintenance_root"
+  export RIVET_INSTALLATION_ID="$deployment_installation_id"
   export RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS="$deployment_execution_defaults"
   export RIVET_DEPLOYMENT_RESOURCE_MONITORING="$deployment_resource_monitoring"
-  export RIVET_LEGACY_RESTORE_EXECUTION_READY_URL="$deployment_restore_execution_ready"
-  export RIVET_LEGACY_RESTORE_EVALUATION_READY_URL="$deployment_restore_evaluation_ready"
   # Release admission and reader ownership cannot be changed by stale Vault env.
   if [ -n "$deployment_release_maintenance" ]; then
     export RIVET_RELEASE_MAINTENANCE="$deployment_release_maintenance"

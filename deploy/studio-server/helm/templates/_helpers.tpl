@@ -85,6 +85,22 @@ app.kubernetes.io/component: {{ if and (eq .component "backend") (default false 
 {{- printf "%s.%s.svc.%s" $serviceName $namespace $clusterDomain -}}
 {{- end -}}
 
+{{- /* Only the maintenance owner and overlap peers need the shared lock and bundle scratch. */ -}}
+{{- define "rivet.mountMaintenance" -}}
+{{- if and .Values.ha.enabled (or .haMaintenance (ne .Values.ha.controlPlane.mode "replicated")) -}}true{{- end -}}
+{{- end -}}
+
+{{- /* Keep the same disk and kernel lock when upgrading an existing release. */ -}}
+{{- define "rivet.maintenanceClaimName" -}}
+{{- $base := include "rivet.fullname" . -}}
+{{- $previous := printf "%s-legacy-restore" $base -}}
+{{- if and .Release.IsUpgrade (lookup "v1" "PersistentVolumeClaim" .Release.Namespace $previous) -}}
+{{- $previous -}}
+{{- else -}}
+{{- printf "%s-maintenance" $base -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "rivet.backendName" -}}
 {{- if and .Values.ha.enabled (default false .haMaintenance) -}}
 {{- printf "%s-maintenance-backend" (include "rivet.fullname" .) -}}

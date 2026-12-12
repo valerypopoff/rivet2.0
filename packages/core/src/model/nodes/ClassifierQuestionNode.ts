@@ -493,7 +493,7 @@ export function getClassifierQuestionBodySections(
     data.questionType === 'box'
       ? {
           id: 'capability',
-          fields: [{ label: 'Requires', value: 'Jev 1.14 and an image (experimental)' }],
+          fields: [{ label: 'Requires', value: 'Jev 1.14 with an image or Liquid d1.3-ultra with one State image' }],
         }
       : {
           id: 'criteria',

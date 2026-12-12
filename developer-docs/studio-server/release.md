@@ -52,8 +52,10 @@ directly to the production job. A changed predecessor requires fresh staging.
 
 **Staging** rebuilds the application, Helm history, PostgreSQL, MinIO, PVCs and
 credentials inside the dedicated `rivet-staging-app` namespace. Only its access
-boundary and shared Gateway persist. It runs the installed chart and images
-first, then upgrades with the same small profile. A fresh database starts at
+boundary and shared Gateway persist. It applies the staging disk class to both
+the installed chart's storage key and the candidate's `maintenanceStorage` key.
+It runs the installed chart and images first, then upgrades with the same small
+profile. A fresh database starts at
 the predecessor image's own schema, even after a rollback. Only staging uploads and publishes
 the echo fixture, calls it once per smoke and checks the matching recording.
 

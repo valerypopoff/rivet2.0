@@ -18,7 +18,6 @@ import {
   type TransitionIdentity,
   type TransitionRun,
 } from '../../../deploy/studio-server/scripts/lib/recording-transition-command.mjs';
-import { readRecordingRestoreIdentity } from './recording-recompression.js';
 import {
   readRecordingStorageConfig,
   recordingStorageIdentity,
@@ -196,13 +195,10 @@ export async function withRecordingStorageTransition<T>(
     result = await withRecordingOperatorLease(
       config,
       'transition',
-      async (pool, leaseSignal, check, client) => {
+      async (pool, leaseSignal, check, _client, installation) => {
         const commandSignal = AbortSignal.any([active, leaseSignal]);
         commandSignal.throwIfAborted();
-        if (
-          JSON.parse(await readRecordingRestoreIdentity(client)).deployment !==
-          `${identity.namespace}/${identity.release}`
-        )
+        if (installation.deployment !== `${identity.namespace}/${identity.release}`)
           throw new Error('The configured database belongs to another deployment.');
         const requiredEncodings = await recordingStorageRequiredEncodings(pool);
         let finished = false;

@@ -7,7 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { createManagedWorkflowS3ClientConfig } from './routes/workflows/managed/blob-store.js';
 import { getManagedWorkflowStorageConfig } from './routes/workflows/storage-config.js';
-import { getLegacyRestoreWorkspaceEpoch } from './legacy-restore/service.js';
+import { getWorkspaceEpoch } from './deployment-identity.js';
 import type { ProjectBundleJobStatus } from '../../studio-server-shared/project-bundle-types.js';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -70,14 +70,14 @@ export class SharedBundleArchives {
     }
   }
   #clientForStore() { return this.dependencies?.client ?? (this.#client ??= createSharedBundleArchiveClient()); }
-  #epoch() { return this.dependencies?.epoch() ?? getLegacyRestoreWorkspaceEpoch(); }
+  #epoch() { return this.dependencies?.epoch() ?? getWorkspaceEpoch(); }
   #location(id: string) {
     if (!UUID.test(id)) throw new Error('Invalid export identity');
     if (this.dependencies) return this.dependencies.location(id);
     const config = getManagedWorkflowStorageConfig();
-    const installation = process.env.RIVET_LEGACY_RESTORE_INSTALLATION;
+    const installation = process.env.RIVET_INSTALLATION_ID;
     if (!installation) throw new Error('Export installation identity unavailable');
-    // Stable across restore so the owning journal can clean up old exports.
+    // Keep keys stable so the owning journal can clean up old exports.
     // Epoch validation below prevents stale tabs from reading a prior workspace.
     const namespace = createHash('sha256').update(installation).digest('hex');
     return { Bucket: config.objectStorageBucket, Key: `${config.objectStoragePrefix}ha-exports/${namespace}/${id}/` };

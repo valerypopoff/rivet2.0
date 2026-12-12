@@ -1,12 +1,7 @@
 import type { RequestHandler } from 'express';
 import { createHttpError } from '../utils/httpError.js';
-import { isTrustedExecutorRequest, isTrustedProxyRequest, isTrustedUiSessionRequest } from '../auth.js';
-import {
-  getServerUiAuthMode,
-  isServerUiAuthRequestAllowed,
-  isServerUiOAuthSessionAllowed,
-  readServerUiOAuthSession,
-} from '../server-ui-auth.js';
+import { isTrustedExecutorRequest, isTrustedProxyRequest } from '../auth.js';
+import { isServerUiAuthRequestAllowed } from '../server-ui-auth.js';
 
 export const requireAuth: RequestHandler = (req, _res, next) => {
   if (!isTrustedProxyRequest(req)) {
@@ -47,34 +42,3 @@ export const requireOperatorAuth: RequestHandler = (req, res, next) => {
     next();
   });
 };
-
-/** Migration exports the complete installation, including secrets. General UI access and trusted-client bypass are insufficient. */
-const sensitiveStorageOperatorAuth: RequestHandler = (req, _res, next) => {
-  const mode = getServerUiAuthMode();
-  const authenticated =
-    mode === 'key'
-      ? isTrustedUiSessionRequest(req)
-      : mode === 'oauth' && isServerUiOAuthSessionAllowed(readServerUiOAuthSession(req));
-  if (!authenticated) return next(createHttpError(403, 'Migration requires a signed-in operator session.'));
-
-  if (req.method !== 'GET') {
-    // A custom header prevents a cross-site HTML form from invoking a state-changing route.
-    if (req.get('X-Rivet-Migration-Intent') !== '1' || req.get('Sec-Fetch-Site') === 'cross-site') {
-      return next(createHttpError(403, 'Migration request must come from the server UI.'));
-    }
-    const origin = req.get('Origin');
-    if (origin) {
-      try {
-        if (new URL(origin).host !== req.get('Host')) {
-          return next(createHttpError(403, 'Migration request origin does not match this server.'));
-        }
-      } catch {
-        return next(createHttpError(403, 'Migration request origin is invalid.'));
-      }
-    }
-  }
-  next();
-};
-export const requireVmMigrationOperatorAuth = sensitiveStorageOperatorAuth;
-export const requireLocalUpgradeOperatorAuth = sensitiveStorageOperatorAuth;
-export const requireLocalUpgradeSetupOperatorAuth = sensitiveStorageOperatorAuth;

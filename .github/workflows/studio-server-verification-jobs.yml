@@ -331,9 +331,8 @@ jobs:
         run: node scripts/ci/job-timing.mjs start "Studio Server repository contracts"
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
-      - name: Verify storage restore and the backend process supervisor
-        run: yarn node --test packages/studio-server-bootstrap/legacy-restore-participant.test.mjs
-          deploy/studio-server/images/api/backend-supervisor.test.mjs
+      - name: Verify the backend process supervisor
+        run: yarn node --test deploy/studio-server/images/api/backend-supervisor.test.mjs
           deploy/studio-server/images/api/backend-retirement.test.mjs
       - name: Test executor URL selection and recording evidence
         run: yarn workspace @valerypopoff/rivet-studio-server-executor run test:source

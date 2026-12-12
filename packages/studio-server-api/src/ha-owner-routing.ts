@@ -26,7 +26,7 @@ export function readOwnerRoutingConfig(): OwnerRoutingConfig | undefined {
     backendName: process.env.RIVET_HA_BACKEND_NAME ?? '',
     apiPort: Number(process.env.RIVET_BACKEND_API_PORT),
     executorPort: Number(process.env.RIVET_BACKEND_EXECUTOR_PORT),
-    installation: process.env.RIVET_LEGACY_RESTORE_INSTALLATION ?? '',
+    installation: process.env.RIVET_INSTALLATION_ID ?? '',
     key: process.env.RIVET_KEY ?? '',
   };
   if (

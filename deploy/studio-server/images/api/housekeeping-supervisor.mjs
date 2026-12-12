@@ -8,7 +8,7 @@ import { createApiRetirementParticipant } from './backend-retirement.mjs';
 
 /** Opt-in worker lifecycle. Developer readiness never depends on owning this lock. */
 export function createHousekeepingSupervisor({ env, incarnation, command, token, timeoutMs = 300000 }) {
-  const root = env.RIVET_LEGACY_RESTORE_ROOT || '/data/rivet-restore';
+  const root = env.RIVET_MAINTENANCE_ROOT || '/data/rivet-maintenance';
   const descriptor = path.join(root, 'housekeeping-owner.json');
   const port = Number(env.RIVET_HOUSEKEEPING_PORT);
   if (
@@ -74,7 +74,7 @@ export function createHousekeepingSupervisor({ env, incarnation, command, token,
       });
       child.once('close', () => {
         exit = true;
-        if (state === 'owner' || state === 'acquiring' || state === 'waiting') state = 'failed';
+        if (state === 'owner' || state === 'acquiring') state = 'failed';
         resolve();
       });
     });
@@ -82,8 +82,8 @@ export function createHousekeepingSupervisor({ env, incarnation, command, token,
     while (!exit) {
       try {
         const response = await fetch(`http://127.0.0.1:${port}/readyz`, { signal: AbortSignal.timeout(1500) });
-        const health = await response.json().catch(() => null);
-        if (response.ok || (response.status === 503 && health?.restoreMaintenance === true)) {
+        await response.arrayBuffer();
+        if (response.ok) {
           const contractResponse = await fetch(`http://127.0.0.1:${port}/internal/ha/runtime-contract`, {
             signal: AbortSignal.timeout(1500),
             redirect: 'error',
@@ -96,7 +96,6 @@ export function createHousekeepingSupervisor({ env, incarnation, command, token,
           const contract = contractResponse.ok ? await contractResponse.json() : null;
           if (
             contract?.maintenanceOwner !== true ||
-            (!response.ok && contract.maintenanceReady !== true) ||
             contract.housekeepingIdentity?.podUid !== env.RIVET_POD_UID ||
             contract.housekeepingIdentity?.incarnation !== incarnation
           )
@@ -123,50 +122,26 @@ export function createHousekeepingSupervisor({ env, incarnation, command, token,
     state = 'failed';
     throw Error('Housekeeping worker did not become ready; ownership retained for inspection.');
   };
-  const release = async (id, restoreRestart = false) => {
+  const release = async (id) => {
     if (state === 'released' && operationId === id) return snapshot();
     if (state !== 'owner') throw Error('Housekeeping owner is not confirmed.');
     operationId = id;
-    state = 'waiting';
-    const headers = {
-      'x-rivet-housekeeping-operation': id,
-      'x-rivet-housekeeping-incarnation': incarnation,
-      'x-rivet-housekeeping-capability': capability,
-      ...(restoreRestart ? { 'x-rivet-housekeeping-restore-restart': '1' } : {}),
-      'x-rivet-proxy-auth': createHash('sha256').update(`${env.RIVET_KEY}:proxy-auth`).digest('hex'),
-    };
-    let method = restoreRestart ? 'GET' : 'POST';
-    while (true) {
-      const response = await fetch(`http://127.0.0.1:${port}/internal/housekeeping/handover`, {
-        method,
-        headers,
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) throw Error('Housekeeping admission handover is unconfirmed; old worker retained.');
-      const observed = await response.json();
-      if (observed.operationId !== id || observed.protocol !== 1)
-        throw Error('Housekeeping handover identity changed.');
-      if (observed.idle) break;
-      // Finish/confirm/cancel accepted restores before fencing their API.
-      method = 'GET';
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
     state = 'draining';
-    if (!restoreRestart) {
-      const participant = createApiRetirementParticipant(`http://127.0.0.1:${port}/internal/process-retirement`, token);
-      await participant.begin(id, incarnation);
-      const deadline = Date.now() + timeoutMs;
-      while (true) {
-        const observed = await participant.status();
-        if (observed.incarnation !== incarnation || observed.operationId !== id)
-          throw Error('Housekeeping retirement identity changed.');
-        if (observed.state === 'drained') break;
-        if (observed.state !== 'draining' || Date.now() >= deadline)
-          throw Error('Housekeeping work is still active; worker and lock retained.');
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
+    const participant = createApiRetirementParticipant(`http://127.0.0.1:${port}/internal/process-retirement`, token);
+    // Withdraw the shared descriptor first. The retirement barrier then fences even
+    // requests already forwarded and drains the worker's actual jobs under the lock.
     await write({ ...snapshot(), state: 'handover', namespaceUid: env.RIVET_NAMESPACE_UID });
+    await participant.begin(id, incarnation);
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const observed = await participant.status();
+      if (observed.protocol !== 1 || observed.incarnation !== incarnation || observed.operationId !== id)
+        throw Error('Housekeeping retirement identity changed.');
+      if (observed.state === 'drained') break;
+      if (observed.state !== 'draining' || Date.now() >= deadline)
+        throw Error('Housekeeping work is still active; worker and lock retained.');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     child.kill('SIGTERM');
     // No shutdown timeout is allowed to relinquish an unsettled kernel lock.
     await closed;
@@ -198,9 +173,9 @@ export function createHousekeepingSupervisor({ env, incarnation, command, token,
         });
       return pending;
     },
-    async stop({ restoreRestart = false } = {}) {
+    async stop() {
       if (pending) await pending.catch(() => {});
-      if (state === 'owner') await release(incarnation, restoreRestart);
+      if (state === 'owner') await release(incarnation);
       if (lease) {
         throw Error('Housekeeping shutdown is unconfirmed; kernel ownership retained.');
       }

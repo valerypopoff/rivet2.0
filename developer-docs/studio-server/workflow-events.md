@@ -38,7 +38,7 @@ storage availability before returning data. Date bounds are filters over existin
 rows, independent of retention settings or the current time. Reuse the existing
 event reader, authorization and ordinary SQL predicates. Keep all of this out of
 event recording and completion.
-The additional saved collection has its own ETag and optional restore key. Only
+The additional saved collection has its own ETag. Only
 a qualified control or combined process registers it. There is no migration.
 
 The dashboard keeps the Combine draft separate from its last run. Pages slice
@@ -170,7 +170,7 @@ versioned settings domain for up to 100 named entities and 50 reports (256 KiB
 total, 64 KiB per executable query). Definitions store field paths, types,
 conditions and date bounds. Each saved report must declare its data fields
 for conditions, measurements and breakdowns so it can reopen without a sample.
-Definitions contain no results. Older restore snapshots can omit this domain.
+Definitions contain no results.
 When adding a property, extend the shared catalog and the exhaustive SQL
 expression map, then check both save and execution.
 
@@ -474,8 +474,7 @@ uses operator authentication, a 256 KiB request/collection limit, at most 50
 unique named definitions and the existing ETag/If-Match conflict protection.
 Conflicts refresh the collection baseline while retaining the edited form.
 This adds no queries, settings snapshots or dependencies to event registration
-or workflow execution. Backups include definitions via managed settings; older
-restore snapshots without the domain start with an empty collection.
+or workflow execution. Full database backups include definitions via managed settings.
 
 The searchable **Columns** picker grows to show every selected chip. Drag a
 label across rows, or focus it and press Space or Enter to start a move.
@@ -493,8 +492,7 @@ field. Reordering needs no settings or database migration.
 Migration 24 adds `workflow_events`, its constraints and three indexes. The
 rollback schema floor remains 23. Existing migration checksums are unchanged.
 Schema verification checks the new table, columns, defaults, keys and checks.
-Full PostgreSQL backups include events; legacy restore clears this managed
-domain under the same drain/restart protections as other domains.
+Full PostgreSQL backups include events.
 
 The release path explicitly qualifies the **23 → 24** rolling transition.
 Its mixed-image probe keeps ordinary recording reads/writes working alongside
@@ -520,8 +518,7 @@ Days retained governs cleanup, not the dates users can query. Queries can return
 older rows until cleanup removes them, or an empty result after they are removed.
 
 `/api/app-settings/workflow-events` uses the existing operator authentication,
-ETag/If-Match conflict protection and settings Save/Revert UI. Old restore
-snapshots without this optional domain default to disabled. The Server palette
+ETag/If-Match conflict protection and settings Save/Revert UI. The Server palette
 advertises node availability independently of this switch so nodes can still be
 edited while recording is disabled; actual appends enforce the live setting.
 

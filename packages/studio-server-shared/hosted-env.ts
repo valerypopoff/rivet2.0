@@ -29,8 +29,6 @@ export let RIVET_LATEST_WEB_APPS_BASE_PATH = normalizeBasePathFromAliases(
 
 type HostedRuntimeConfig = {
   workflowEvents?: unknown;
-  legacyRestoreEpoch?: unknown;
-  legacyRestoreMaintenance?: unknown;
   executorWsUrl?: unknown;
   executorWsUrlIsOverride?: unknown;
   remoteDebuggerDefaultWs?: unknown;

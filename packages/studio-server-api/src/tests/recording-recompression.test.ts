@@ -11,7 +11,7 @@ import type { TransactionHooks } from '../routes/workflows/managed/types.js';
 const installation = { deployment: 'fixture', epoch: '1' };
 const options = {
   cutoff: '2026-02-01T00:00:00.000000Z',
-  restoreIdentity: JSON.stringify(installation),
+  installation,
   assertReaders: async () => {},
   signal: new AbortController().signal,
 };

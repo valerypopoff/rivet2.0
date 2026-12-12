@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { sharedBundleArchives } from './ha-bundle-archives.js';
 import { retainRequestWork } from './request-work.js';
 import { ownsMaintenance } from './ha-control-plane.js';
-import { readHousekeepingOwner, requireHousekeepingIncarnation } from './housekeeping-owner.js';
+import { readHousekeepingOwner } from './housekeeping-owner.js';
 
 /** Authenticated UI management requests only. No general service locator, retry, or archive buffering. */
 export const routeMaintenanceOwner: RequestHandler = (req, res, next) => {
@@ -13,7 +13,7 @@ export const routeMaintenanceOwner: RequestHandler = (req, res, next) => {
   const release = retainRequestWork(req);
   void (async () => {
     if (!req.originalUrl.startsWith('/') || req.originalUrl.startsWith('//') || req.originalUrl.includes('\\') ||
-        !/^\/api\/(?:legacy-restore(?:\/|\?|$)|workflows\/(?:project-bundles|bundles)(?:\/|\?|$))/.test(req.originalUrl))
+        !/^\/api\/workflows\/(?:project-bundles|bundles)(?:\/|\?|$)/.test(req.originalUrl))
       throw Error('Maintenance forwarding path is not allowlisted.');
     const match = /^\/api\/workflows\/project-bundles\/([a-f0-9-]{36})(\/download)?$/.exec(req.originalUrl);
     if (req.method === 'GET' && match && sharedBundleArchives) {
@@ -35,10 +35,7 @@ export const routeMaintenanceOwner: RequestHandler = (req, res, next) => {
       }
     }
     const overlap = process.env.RIVET_HA_CONTROL_PLANE_MODE === 'singleton-overlap';
-    if (ownsMaintenance()) {
-      requireHousekeepingIncarnation(req, res, next);
-      return;
-    }
+    if (ownsMaintenance()) return next();
     let owner;
     if (overlap) {
       if (req.headers['x-rivet-housekeeping-incarnation'] || req.headers['x-rivet-housekeeping-capability']) {

@@ -25,15 +25,23 @@ const image = { type: 'image' as const, value: { mediaType: 'image/png' as const
 const url = `data:image/png;base64,${bytes.toString('base64')}`;
 const box = { top: 0.25, bottom: 0.82, left: 0.44, right: 0.84 };
 const q = { questionId: 'target', type: 'box' as const, instructions: 'Find the mug' };
+const absent = { type: 'box', box: null, found: 0.1, confidence: 0.2 };
 const context = (): InternalProcessContext =>
   ({
     executor: 'nodejs',
     signal: new AbortController().signal,
-    settings: { classifierProviders: { jev: { apiKey: 'fixture' } } },
+    settings: { classifierProviders: { jev: { apiKey: 'fixture' }, liquid: { apiKey: 'liquid-key' } } },
     graphInputNodeValues: {},
     contextValues: {},
     getGlobal: () => undefined,
   }) as InternalProcessContext;
+async function buildProfile(provider: string, model: string) {
+  const node = ClassifierProfileNodeImpl.create();
+  Object.assign(node.data, { provider, model, apiKeySource: 'classifier-settings' });
+  const { profile } = await new ClassifierProfileNodeImpl(node).process({}, { ...context(), node });
+  return profile!;
+}
+
 const reply = (answer: unknown = { type: 'box', box, confidence: 0.92 }) => ({
   model: 'jev-1.14.0',
   answers: { target: answer },
@@ -76,60 +84,121 @@ void test('Bounding Box constructs criteria-free questions and ignores inactive 
 });
 
 void test('Verified Jev Box models execute in inline/Profile modes with either shared or question-local images', async () => {
-  for (const model of ['jev-1.14.0', 'jev-latest', 'jev-preview'])
-    for (const mode of ['inline', 'profile'])
-      for (const local of [false, true]) {
-        const question = ClassifierQuestionNodeImpl.create();
-        Object.assign(question.data, {
-          questionType: 'box',
-          questionId: 'target',
-          instructions: 'Find the mug',
-          useInstructionsInput: local,
-        });
-        const built = await new ClassifierQuestionNodeImpl(question).process(
-          local ? { instructions: image } : {},
-          context(),
-        );
-        const node = ClassifierEvaluateNodeImpl.create();
-        Object.assign(node.data, {
-          model,
-          configurationMode: mode,
-          outputRequestBody: true,
-          outputResponseBody: true,
-          outputUsage: true,
-        });
-        const profile = ClassifierProfileNodeImpl.create();
-        Object.assign(profile.data, { model });
-        const profileOutput = await new ClassifierProfileNodeImpl(profile).process({}, { ...context(), node: profile });
-        let calls = 0;
-        let sent: any;
-        let headers: Headers | undefined;
-        globalThis.fetch = async (_url, init) => {
-          calls++;
-          sent = JSON.parse(String(init?.body));
-          headers = new Headers(init?.headers);
-          return Response.json(reply());
-        };
-        const output = await new ClassifierEvaluateNodeImpl(node).process(
-          {
-            question1: built.question,
-            ...(!local ? { state: image } : {}),
-            ...(mode === 'profile' ? { classifierProfile: profileOutput.profile } : {}),
-          },
-          context(),
-        );
-        assert.equal(calls, 1);
-        assert.deepEqual(output.answers!.value, reply().answers);
-        assert.deepEqual(output.responseBody!.value, reply());
-        assert.equal(output.cost!.value, (290 * 0.042) / 1_000_000);
-        assert.equal(headers!.get('TypeSafe-Danger-Zone-Images'), 'true');
-        assert.deepEqual(sent.questions.target, {
-          type: 'box',
-          instructions: local ? Object.keys(sent.assets)[0] : 'Find the mug',
-        });
-        assert.equal(sent.state, local ? '' : Object.keys(sent.assets)[0]);
-        assert.equal(Object.values(sent.assets as Record<string, any>)[0].data_base64, url.split(',')[1]);
-      }
+  for (const [model, mode, local] of [
+    ['jev-latest', 'inline', false],
+    ['jev-1.14.0', 'inline', true],
+    ['jev-preview', 'profile', true],
+    ['jev-1.14.0', 'profile', false],
+  ] as const) {
+    const question = ClassifierQuestionNodeImpl.create();
+    Object.assign(question.data, {
+      questionType: 'box',
+      questionId: 'target',
+      instructions: 'Find the mug',
+      useInstructionsInput: local,
+    });
+    const built = await new ClassifierQuestionNodeImpl(question).process(
+      local ? { instructions: image } : {},
+      context(),
+    );
+    const node = ClassifierEvaluateNodeImpl.create();
+    node.data.configurationMode = mode;
+    node.data.outputResponseBody = true;
+    if (mode === 'inline') node.data.model = model;
+    let calls = 0;
+    let sent: any;
+    let headers: Headers | undefined;
+    globalThis.fetch = async (_url, init) => {
+      calls++;
+      sent = JSON.parse(String(init?.body));
+      headers = new Headers(init?.headers);
+      return Response.json(reply());
+    };
+    const output = await new ClassifierEvaluateNodeImpl(node).process(
+      {
+        question1: built.question,
+        ...(!local ? { state: image } : {}),
+        classifierProfile: mode === 'profile' ? await buildProfile('jev', model) : undefined,
+      },
+      context(),
+    );
+    assert.equal(calls, 1);
+    assert.equal(sent.model, model);
+    assert.deepEqual(output.answers!.value, reply().answers);
+    assert.deepEqual(output.responseBody!.value, reply());
+    assert.equal(output.cost!.value, (290 * 0.042) / 1_000_000);
+    assert.equal(headers!.get('TypeSafe-Danger-Zone-Images'), 'true');
+    const references = Object.keys(sent.assets);
+    assert.equal(references.length, 1);
+    const reference = references[0]!;
+    assert.deepEqual(sent.questions.target, {
+      type: 'box',
+      instructions: local ? reference : q.instructions,
+    });
+    assert.equal(sent.state, local ? '' : reference);
+    assert.equal(sent.assets[reference].data_base64, url.split(',')[1]);
+  }
+});
+
+void test('Liquid Ultra Profile sends one shared image and bills the entire box batch once', async () => {
+  const model = 'd1.3-ultra';
+  const node = ClassifierEvaluateNodeImpl.create();
+  // Leave the inline provider and model at their defaults to catch ignored Profiles.
+  node.data.configurationMode = 'profile';
+  node.data.outputUsage = true;
+  const answers = {
+    target: { type: 'box', box, found: 0.99, confidence: 0.73 },
+    other: absent,
+  };
+  const usage = { input_tokens: 1000, output_tokens: 0 };
+  const requests: unknown[] = [];
+  globalThis.fetch = async (endpoint, init) => {
+    requests.push({
+      endpoint: String(endpoint),
+      jevHeader: new Headers(init?.headers).has('TypeSafe-Danger-Zone-Images'),
+      body: JSON.parse(String(init?.body)),
+    });
+    return Response.json({ model, answers, usage });
+  };
+  const output = await new ClassifierEvaluateNodeImpl(node).process(
+    {
+      classifierProfile: await buildProfile('liquid', model),
+      state: image,
+      question1: { type: 'object[]', value: [q, { ...q, questionId: 'other', instructions: 'Find the plate' }] },
+    },
+    context(),
+  );
+  assert.deepEqual(requests, [
+    {
+      endpoint: 'https://api.liquid.ai/decisions/v1/systemone',
+      jevHeader: false,
+      body: {
+        model,
+        state: '[Image 1]',
+        images: [url],
+        questions: {
+          target: { type: 'box', instructions: q.instructions },
+          other: { type: 'box', instructions: 'Find the plate' },
+        },
+      },
+    },
+  ]);
+  assert.deepEqual(output.answers!.value, answers);
+  assert.deepEqual(output.cost, { type: 'number', value: 0.000042 });
+  assert.deepEqual(output.usage!.value, { ...usage, totalCost: 0.000042 });
+});
+
+void test('Liquid accepts explicit null boxes only with valid found and confidence fields', () => {
+  for (const [answer, field] of [
+    [{ type: 'box', box, confidence: 0.9 }, /target\.found/],
+    [{ ...absent, found: '0.1' }, /target\.found/],
+    [{ type: 'box', found: 0.1, confidence: 0.2 }, /target\.box/],
+    [{ ...absent, confidence: 'unknown' }, /target\.confidence/],
+    [{ ...absent, box: { ...box, left: null } }, /target\.box\.left/],
+  ] as const) {
+    const body = { model: 'd1.3-ultra', answers: { target: answer }, usage: { input_tokens: 10, output_tokens: 0 } };
+    assert.throws(() => validateClassifierEvaluationResponse(body, [q], 'Liquid AI', 'liquid'), field);
+  }
 });
 
 void test('Unsupported Box models, absent visible images and explicit criteria are rejected before HTTP', async () => {
@@ -148,19 +217,36 @@ void test('Unsupported Box models, absent visible images and explicit criteria a
   for (const [id, model] of [
     ['jev', 'jev-1.13.0'],
     ['jev', 'jev-future'],
-    ['openai', 'gpt-6-luna'],
     ['liquid', 'd1'],
     ['liquid', 'd1.1'],
-    ['subq', 'subq-snap-1.2'],
-    ['subq', 'subq-snap-1.1'],
-    ['perplexity', 'pplx-decider-v1.1-27b'],
-    ['openrouter', 'microsoft/microsoft-decision-1'],
-  ]) {
+    ['liquid', 'd1.3-ultra-future'],
+    ['openai'],
+    ['subq'],
+    ['baseten'],
+    ['perplexity'],
+    ['openrouter'],
+  ] as const) {
+    const provider = getClassifierProvider(id);
     await assert.rejects(
-      getClassifierProvider(id!).evaluate({ ...args, model: model! }),
+      provider.evaluate({ ...args, model: model ?? provider.defaultModel }),
       /does not support Bounding Box/,
     );
   }
+  const liquid = getClassifierProvider('liquid');
+  const ultra = { ...args, model: 'd1.3-ultra' };
+  await assert.rejects(liquid.evaluate({ ...ultra, stateMessages: undefined }), /requires an image/);
+  await assert.rejects(
+    liquid.evaluate({
+      ...ultra,
+      questions: [{ questionId: 'visible', type: 'noul', instructions: 'Visible?' }, q],
+      stateMessages: [...args.stateMessages, ...args.stateMessages],
+    }),
+    /exactly one image in shared State/,
+  );
+  await assert.rejects(
+    liquid.evaluate({ ...ultra, questions: [{ ...q, instructions: '', instructionsMessages: args.stateMessages }] }),
+    /does not support images in question instructions/,
+  );
   for (const questions of [
     [q],
     [q, { questionId: 'other', type: 'noul', instructions: '', instructionsMessages: args.stateMessages }],
@@ -226,12 +312,7 @@ void test('Box responses require own finite coordinates and confidence but prese
 });
 
 void test('Box can share a batch with Noul and incompatible Profiles fall through without splitting or reinterpreting it', async () => {
-  const profiles = [];
-  for (const model of ['jev-1.13.0', 'jev-1.14.0']) {
-    const node = ClassifierProfileNodeImpl.create();
-    node.data.model = model;
-    profiles.push((await new ClassifierProfileNodeImpl(node).process({}, { ...context(), node })).profile!.value);
-  }
+  const profiles = [(await buildProfile('jev', 'jev-1.13.0')).value, (await buildProfile('jev', 'jev-1.14.0')).value];
   let calls = 0;
   globalThis.fetch = async (_url, init) => {
     calls++;

@@ -4,7 +4,7 @@
 
 Rivet Server serves from PostgreSQL and S3-compatible object storage only.
 `studio-server:dev:local-storage` starts private PostgreSQL and MinIO; it does
-not select SQLite or project files. See [migration and restore](vm-to-managed-migration.md)
+not select SQLite or project files. See [offline migration](vm-to-managed-migration.md)
 for the removal boundary and verification status.
 
 The old upgrade prompt, SQLite activation/restart routes, local metadata
@@ -307,17 +307,14 @@ The six `dev|staging|prod` × `local-storage|external-storage` commands share
 `container-server.mjs` and one normalized Compose model. Development builds source;
 staging consumes immutable candidates; both production choices require promoted
 release evidence and exact installation confirmation. The same managed API roles,
-SQL/S3, schema tools and restore coordinator run in Docker and Kubernetes.
+SQL/S3, schema tools and installation checks run in Docker and Kubernetes.
 The development web source watcher does not update the compiled API image. If a
 new UI field is absent from local API responses (for example, `savedProjects` in
 the reference overview), refresh the local installation with
 `yarn studio-server:dev`; a browser refresh alone cannot update that image. This
 uses the existing launcher checks and preserves the PostgreSQL/MinIO data.
 Explicit Kubernetes rehearsal/release commands retain their own reader guards.
-After chart or
-launcher changes run `studio-server:verify:kubernetes` and, for one-pod/restore
-changes, the opted-in `local-kubernetes-restore.spec.ts` headless UI check against
-a disposable owned namespace. Never aim that destructive fixture at user data.
+After chart or launcher changes run `studio-server:verify:kubernetes`.
 
 All six commands read `.env`. Tier prefixes are `RIVET_DEV_`, `RIVET_STAGING_`,
 `RIVET_PROD_`; local stores never consume external credentials. Do not pass the
@@ -442,10 +439,11 @@ settings), not as a browser-exposed environment variable. No Azure resource URL
 or deployment is needed. Existing runtime settings injection applies to
 endpoints, web apps, Evaluations and editor Node runs without another adapter.
 
-Liquid's existing `liquid` provider supports `d1` (retained Rivet default) and
-explicit `d1.1` through the same Node runtime, saved key and environment injection.
-Both accept shared-State images; no hosted adapter or data migration is needed.
-See the [d1.1 contract and local HTTP check](../CLASSIFIER-NODES.md#liquid-d11).
+The Liquid AI provider (`liquid`) supports `d1` (retained default), `d1.1` and
+`d1.3-ultra`. Configure `LIQUID_API_KEY` on the execution host or save the key
+in Decision AI settings. The hosted test in `jev-nodes.spec.ts` checks Ultra
+selection and Profile extraction. See the [Liquid contract and local HTTP check](../CLASSIFIER-NODES.md#liquid-d13-ultra)
+for image limits, Bounding Box response handling and pricing.
 
 Perplexity uses the same registry/runtime injection with provider `perplexity`,
 default model `pplx-decider-v1.1-27b` and host credential `PERPLEXITY_API_KEY`
@@ -1042,14 +1040,29 @@ and object-storage contracts used by external deployments. It does not create
 SQLite metadata or import legacy files implicitly.
 
 The server verifies configuration and schema before becoming ready. Missing
-credentials, retired backend selections and incomplete prior restore operations
+credentials, retired backend selections and unfinished storage operations
 must fail closed. Keep the existing shutdown, recording drain, startup fencing
 and authenticated runtime-configuration protocols intact.
 
-Verify with API `test:storage-managed`, the supervisor tests, and headless
-`yarn studio-server:ui:observe storage-retirement.spec.ts`. Explicit legacy
-backup import has its own migration/restore tests; see
-[migration and restore](vm-to-managed-migration.md).
+Run headless `yarn studio-server:ui:observe storage-retirement.spec.ts` for the
+Storage panel. It covers local and external connections, hidden credentials,
+loading and failed reads. The old restore bookmark must open the dashboard
+without sending a restore request. The layout suite owns tab and spacing checks.
+
+Use the API workspace's `test:files src/tests/api-profile.test.ts` to check
+that retired routes return 404 for authenticated callers before body parsing.
+Run `test:storage-managed` for normal operation and `test:migration-managed`
+for database ownership, concurrent migration exclusion and interrupted upgrades.
+
+For an HA handover check, set `RIVET_HOUSEKEEPING_TEST_IMAGE` to a locally built
+API image from the checkout and run
+`yarn node deploy/studio-server/scripts/verify-housekeeping-managed.mjs`.
+The fixture starts PostgreSQL, MinIO and two successive private workers. It
+compares ZIP bytes across the handover and checks that the next worker reports
+an abandoned export as interrupted. To exercise the same handover with two
+linked projects, set the image to a cached digest and append
+`--provider-fixture`. The Linux lock tests in
+`yarn studio-server:verify:kubernetes` cover process fencing separately.
 
 ## Collapsible recording families
 
@@ -1493,19 +1506,13 @@ When forwarding a development port, expose only the proxy. Keep internal service
 ports private. Verify dashboard and editor authentication, WebSocket reconnection
 and unsaved edits after a refresh. See [the editor bridge](editor-bridge.md).
 
-## Legacy backup compatibility verification
+## Offline migration verification
 
-SQLite and legacy-file formats are accepted only as explicit offline migration
-or restore inputs. The old online conversion wizard, preparation endpoints,
-SQLite activation and first-start provisioner are retired. Current servers reject
-those backend selections before serving; they never silently create a replacement
-local database.
-
-Keep `sqlite-migration-source.test.ts`, `local-source-budget.test.ts`,
-`local-browser-backup.test.ts`, `legacy-restore.test.ts` and the complete
-`test:migration-managed` integration suite for source integrity, bounded copying,
-rollback, target fencing and supervised PostgreSQL/S3 restore. Historical format
-fixtures may construct SQLite files; that does not make them a serving backend.
+SQLite and legacy-file formats are accepted only as offline migration sources.
+Use `sqlite-migration-source.test.ts`, `local-source-budget.test.ts`,
+`local-browser-backup.test.ts` and `test:migration-managed` for source integrity,
+bounded copying, ownership checks and target fencing. See the
+[offline procedure](vm-to-managed-migration.md).
 
 ## Model-node failure controls
 
@@ -1760,7 +1767,7 @@ Optionally supply `RIVET_RUNTIME_CONTROL_NEXT_IMAGES` for a second, genuinely
 different immutable API build after consolidation. Without it the serial
 singleton stage proves replacement only, not mixed-image compatibility.
 Use a separate workspace kubeconfig, never production credentials. It exercises
-old-to-bridge 13 pods, transfer to ten, actual restore-volume bytes, an embedded
+old-to-bridge 13 pods, transfer to ten, actual maintenance-volume bytes, an embedded
 export, cold proxies and published schedule/recording/browser OAuth/action with
 developer Services absent, cold execution replacement with a ready surge while
 both developer Services remain absent, serial control replacement and reverse
@@ -1785,7 +1792,7 @@ process-spawning package-manager shim. A shim may exit on cancellation while its
 port-forward child continues to hold the test port. Observe actual child exit
 before deleting the owned fixture; never terminate unrelated kubectl processes.
 
-This fixture initializes only its fresh Minikube hostPath restore claim with
+This fixture initializes only its fresh Minikube hostPath maintenance claim with
 the API user's ownership and pins that PV to its actual host. It never changes
 a production volume or weakens the non-root application security context.
 The ownership-transfer adapter rejects node-local PVs without exact one-host
@@ -1916,7 +1923,7 @@ installation. Both use the same managed repositories and split runtime roles.
   fallback. Rotation first distributes the new key as a secondary, then switches
   the primary, and removes the old key only after all processes use the new one.
 - Storage connection changes require the supported restart/rollout procedure.
-  They do not copy data. Legacy backups use the explicit guarded restore path.
+  They do not copy data.
 - Runtime-limit and route changes use authenticated settings snapshots; the proxy
   validates and reloads its configuration. The editor executor obtains its
   configuration through its authenticated loopback API, not local JSON files.
@@ -1936,8 +1943,8 @@ installation. Both use the same managed repositories and split runtime roles.
 | -------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------- |
 | Local development    | Private PostgreSQL and MinIO                         | Control and execution services; editor executor with control               |
 | External development | Explicit PostgreSQL and S3-compatible bucket         | The same managed services                                                  |
-| Staging/production   | Verified PostgreSQL and S3-compatible storage        | Immutable releases with the existing admission, restore and rollout guards |
-| Legacy backup import | Old files/SQLite are read only as an explicit source | Guarded import into managed storage; no legacy serving                     |
+| Staging/production   | Verified PostgreSQL and S3-compatible storage        | Immutable releases with admission and rollout guards                       |
+| Offline migration   | Existing filesystem or SQLite source copy            | Verified import into an empty managed target                               |
 
 `filesystem`, SQLite settings, combined/single-host serving and automatic local
 upgrade are retired. The `local-docker` database label means PostgreSQL, not
@@ -2584,7 +2591,7 @@ when changing packaging, images or installation policy.
 - App test shards use the same-commit compiled artifact via `RIVET_APP_TEST_DEPENDENCIES=prebuilt` in CI, with export validation before any test starts. Local `yarn test:app` still builds Core by default; invalid dependency modes fail rather than silently skipping prerequisites. Do not enable prebuilt mode merely to reuse unchecked local output.
   - Full local runs and CI shards execute explicitly discovered files in batches of at most 32, covering every supported TS/TSX/spec suffix exactly once. Do not mix implicit Node discovery with an additional React-only pass: the implicit suffix policy varies by runtime, and both full runs and growing shards need bounded Windows-safe invocations.
 - Use the [chart and migration checks](#main-commands) for Helm and ownership changes.
-- Exercise [offline transfer and restore](vm-to-managed-migration.md) against disposable PostgreSQL and MinIO.
+- Exercise [offline transfer](vm-to-managed-migration.md) against disposable PostgreSQL and MinIO.
 
 For hosted editor shell changes, keep `packages/studio-server-web/index.html` loading the same font families that Rivet styles reference. Rivet uses both `Roboto` and `Roboto Mono`; loading only the monospace family leaves several upstream panels on browser fallbacks.
 
@@ -2835,10 +2842,7 @@ filesystem and Compose-profile scenarios.
 - `yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/workflow-storage-config.test.ts src/tests/docker-launcher-env.test.ts`
   checks storage selection and launcher environment contracts, including
   rejection of retired storage selections.
-- `yarn workspace @valerypopoff/rivet-studio-server-api run test:legacy-restore-managed`
-  checks explicit legacy-backup import into a disposable managed installation,
-  including supervised restarts and recovery from a modified backup. It does
-  not start a legacy serving backend.
+- `yarn workspace @valerypopoff/rivet-studio-server-api run test:migration-managed` checks offline imports and deployment ownership in disposable PostgreSQL and MinIO.
 
 These commands do not replace browser acceptance or live-cluster validation.
 Use the managed image/HA rehearsal for the affected deployment lifecycle and

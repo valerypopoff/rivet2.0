@@ -798,7 +798,7 @@ void test('production HA initializer preserves authenticated large-history repla
     RIVET_HA_BACKEND_NAME: 'backend',
     RIVET_BACKEND_API_PORT: '8080',
     RIVET_BACKEND_EXECUTOR_PORT: '21889',
-    RIVET_LEGACY_RESTORE_INSTALLATION: 'ha-initializer-fixture',
+    RIVET_INSTALLATION_ID: 'ha-initializer-fixture',
     RIVET_SERVER_UI_AUTH_MODE: 'key',
   };
   const previous = new Map(Object.keys(configuration).map((key) => [key, process.env[key]]));
@@ -833,7 +833,7 @@ void test('production HA initializer preserves authenticated large-history repla
         .update(
           JSON.stringify([
             'rivet-latest-peer-v1',
-            configuration.RIVET_LEGACY_RESTORE_INSTALLATION,
+            configuration.RIVET_INSTALLATION_ID,
             'backend-1',
             incarnation,
           ]),

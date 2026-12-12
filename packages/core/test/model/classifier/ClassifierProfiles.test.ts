@@ -844,8 +844,8 @@ void test('Profile resolves dynamic model/key and allows a missing key to reach 
   const impl = new ClassifierProfileNodeImpl(node);
   assert.equal(impl.getInputDefinitions().find((input) => input.id === 'apiKey')!.required, false);
   const ctx = context({ node });
-  const resolved = await impl.process({ model: { type: 'string', value: 'd1' } }, ctx);
-  assert.equal((resolved.profile!.value as ClassifierProfileValue).configuration.model, 'd1');
+  const resolved = await impl.process({ model: { type: 'string', value: 'd1.3-ultra' } }, ctx);
+  assert.equal((resolved.profile!.value as ClassifierProfileValue).configuration.model, 'd1.3-ultra');
   assert.deepEqual((resolved.profile!.value as ClassifierProfileValue).credential, {});
   const keyed = resolveClassifierProfile(
     node.data,

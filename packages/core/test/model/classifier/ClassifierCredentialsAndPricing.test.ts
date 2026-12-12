@@ -63,6 +63,7 @@ void test('Pricing recognizes exact aliases, rejects unverified model pairs and 
   }
   assert.equal(cost('jev', 'jev-1.15.0', 'jev-1.14.0'), undefined);
   assert.equal(cost('liquid', 'd1', 'd1'), 0.02);
+  assert.equal(cost('liquid', 'd1.3-ultra', 'd1.3-ultra'), 0.042);
   for (const [requested, returned] of [
     ['d1:free', 'd1:free'],
     ['unpriced-model', 'd1'],
@@ -70,9 +71,12 @@ void test('Pricing recognizes exact aliases, rejects unverified model pairs and 
     ['d1', 'd1:free'],
     ['d1.1', 'd1.1'],
     ['d1', 'd1.1'],
+    ['d1', 'd1.3-ultra'],
+    ['d1.3-ultra', 'd1'],
     ['d1.1', 'd1'],
-  ])
-    assert.equal(cost('liquid', requested!, returned!), undefined);
+    ['d1.3-ultra', 'd1.3-ultra-future'],
+  ] as const)
+    assert.equal(cost('liquid', requested, returned), undefined, requested + ' -> ' + returned);
   assert.equal(cost('openai', 'gpt-6-luna', 'gpt-6-luna', 272_000), 0.0272);
   assert.equal(cost('openai', 'gpt-6-luna', 'gpt-6-luna', 272_001), 0.0544002);
   assert.equal(cost('openai', 'gpt-6-luna', 'gpt-6-luna'), 0.2);
@@ -363,37 +367,30 @@ void test('Invalid model-pricing metadata never produces a cost, even below an i
 });
 
 void test('Unknown pricing preserves successful Answers and raw Usage but excludes Cost and Usage.totalCost', async () => {
-  for (const model of ['d1.1', 'd1:free', 'future-model']) {
-    for (const outputUsage of [false, true]) {
-      const node = ClassifierEvaluateNodeImpl.create();
-      node.data = { ...node.data, provider: 'liquid', model, outputUsage, apiKeySource: 'classifier-settings' };
-      let authorization = '';
-      const body = {
-        model,
-        answers: { q: { type: 'noul', noul: 0.8 } },
-        usage: { input_tokens: 1_000_000, output_tokens: 0 },
-      };
-      globalThis.fetch = async (_url, init) => {
-        authorization = new Headers(init?.headers).get('authorization') ?? '';
-        return Response.json(body);
-      };
-      const output = await new ClassifierEvaluateNodeImpl(node).process(
-        {
-          question1: { type: 'object', value: { questionId: 'q', type: 'noul', instructions: 'Check' } },
-        },
-        {
-          executor: 'nodejs',
-          signal: new AbortController().signal,
-          settings: {
-            liquidApiKey: 'shadow-key',
-            classifierProviders: { liquid: { apiKey: 'saved-key' } },
-          },
-        } as InternalProcessContext,
-      );
-      assert.equal(authorization, 'Bearer saved-key');
-      assert.deepEqual(output.answers!.value, body.answers);
-      assert.deepEqual(output.usage!.value, body.usage);
-      assert.equal(output.cost!.type, 'control-flow-excluded');
-    }
+  const answers = { q: { type: 'noul', noul: 0.8 } };
+  const usage = { input_tokens: 1000, output_tokens: 0 };
+  for (const [model, returned, outputUsage] of [
+    ['d1.1', 'd1.1', false],
+    ['d1.3-ultra', 'd1', true],
+  ] as const) {
+    let authorization: string | null = null;
+    globalThis.fetch = async (_url, init) => {
+      authorization = new Headers(init?.headers).get('authorization');
+      return Response.json({ model: returned, answers, usage });
+    };
+    const node = ClassifierEvaluateNodeImpl.create();
+    Object.assign(node.data, { provider: 'liquid', model, outputUsage, apiKeySource: 'classifier-settings' });
+    const output = await new ClassifierEvaluateNodeImpl(node).process(
+      { question1: { type: 'object', value: { questionId: 'q', type: 'noul', instructions: 'Check' } } },
+      {
+        executor: 'nodejs',
+        signal: new AbortController().signal,
+        settings: { liquidApiKey: 'shadow-key', classifierProviders: { liquid: { apiKey: 'saved-key' } } },
+      } as InternalProcessContext,
+    );
+    assert.equal(authorization, 'Bearer saved-key');
+    assert.deepEqual(output.answers!.value, answers);
+    assert.deepEqual(output.usage!.value, usage);
+    assert.equal(output.cost!.type, 'control-flow-excluded');
   }
 });

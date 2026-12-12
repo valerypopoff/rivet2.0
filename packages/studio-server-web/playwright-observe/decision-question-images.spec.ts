@@ -107,7 +107,7 @@ for (const mode of ['message', 'prompt', 'text-array', 'box'] as const)
       await expect(question.locator('.port-label', { hasText: /^Criteria$/ })).toHaveCount(1);
       await types.getByRole('button', { name: 'Bounding Box', exact: true }).click();
       await expect(question).toContainText('Type: Bounding Box');
-      await expect(question).toContainText('Jev 1.14 and an image');
+      await expect(question).toContainText(/Jev 1\.14.*Liquid d1\.3-ultra/);
       await expect(question.locator('.port-label', { hasText: /^Criteria$/ })).toHaveCount(0);
       await expect(page.getByRole('heading', { name: 'Criteria', exact: true })).toHaveCount(0);
       await types.getByRole('button', { name: 'Choice', exact: true }).click();

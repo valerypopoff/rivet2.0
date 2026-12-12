@@ -24,7 +24,6 @@ import {
 } from '../src/routes/workflows/managed/schema-migrations.js';
 import {
   inventoryRecordingEncodings,
-  readRecordingRestoreIdentity,
   recompressRecordingBatch,
   type RecordingRecompressionCursor,
 } from './recording-recompression.js';
@@ -39,7 +38,7 @@ type Receipt = {
   version: 1;
   codec: 'br4';
   storage: string;
-  restore: string;
+  restore: string; // Keep the version 1 receipt key for the serialized installation binding.
   cutoff: string;
   workflow: string | null;
   after?: RecordingRecompressionCursor;
@@ -163,7 +162,7 @@ async function main() {
   process.once('SIGTERM', interrupt);
   const blobStore = new S3ManagedWorkflowBlobStore(config);
   try {
-    await withRecordingOperatorLease(config, 'converter', async (pool, leaseSignal, check, client) => {
+    await withRecordingOperatorLease(config, 'converter', async (pool, leaseSignal, check, client, installation) => {
       const existing = await fs
         .readFile(receiptPath, 'utf8')
         .then((text) => JSON.parse(text) as Receipt)
@@ -177,16 +176,16 @@ async function main() {
           maximumVersion: CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION,
         },
       });
-      const restore = await readRecordingRestoreIdentity(client);
-      if (JSON.parse(restore).deployment !== `${values.namespace}/${values.release}`)
+      if (installation.deployment !== `${values.namespace}/${values.release}`)
         throw new Error('The configured database belongs to another deployment.');
+      const binding = JSON.stringify(installation);
       const storage = recordingStorageIdentity(config),
         workflow = values['workflow-id'] ?? null;
       const receipt: Receipt = existing ?? {
         version: 1,
         codec: 'br4',
         storage,
-        restore,
+        restore: binding,
         workflow,
         cutoff: (
           await client.query<{ cutoff: string }>(
@@ -198,12 +197,12 @@ async function main() {
         receipt.version !== 1 ||
         receipt.codec !== 'br4' ||
         receipt.storage !== storage ||
-        receipt.restore !== restore ||
+        receipt.restore !== binding ||
         receipt.workflow !== workflow ||
         !Number.isFinite(Date.parse(receipt.cutoff)) ||
         (receipt.exhausted !== undefined && typeof receipt.exhausted !== 'boolean')
       )
-        throw new Error('Receipt belongs to a different storage, restore epoch or workflow scope.');
+        throw new Error('Receipt belongs to a different storage, installation epoch or workflow scope.');
       const signal = AbortSignal.any([stop.signal, leaseSignal]);
       const context = {
         pool,
@@ -219,7 +218,7 @@ async function main() {
         ? null
         : await recompressRecordingBatch(context, {
             cutoff: receipt.cutoff,
-            restoreIdentity: restore,
+            installation,
             signal,
             limit,
             after: receipt.after,

@@ -297,7 +297,7 @@ test('multi-pod web and proxy stabilization is configurable without changing own
   }
 });
 
-test('one-pod chart preserves roles, distinct ports, private caches, restore reachability and gateway readiness', () => {
+test('one-pod chart preserves roles, distinct ports, private caches, installation identity and gateway readiness', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-vm-render-'));
   try {
     const vm = loadVmEnvironment(root);
@@ -330,9 +330,9 @@ test('one-pod chart preserves roles, distinct ports, private caches, restore rea
     const backendEnv = new Map(
       pod.containers.find((item) => item.name === 'backend').env.map((item) => [item.name, item.value]),
     );
+    assert.equal(backendEnv.get('RIVET_INSTALLATION_ID'), 'default/test');
     assert.equal(backendEnv.get('RIVET_HOSTED_EVALUATIONS_ENABLED'), 'true');
     assert.equal(backendEnv.get('RIVET_HOSTED_EVALUATIONS_WORKER_CONCURRENCY'), '1');
-    assert.equal(backendEnv.has('RIVET_LEGACY_RESTORE_EVALUATION_READY_URL'), false);
     for (const role of ['execution']) {
       const container = pod.containers.find((item) => item.name === role);
       assert.equal(

@@ -7,12 +7,12 @@ const endpoint = `${base.href.replace(/\/$/, '')}/decisions/v1/systemone`;
 const realFetch = globalThis.fetch;
 const image =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==';
-const questions = [
+const sharedQuestions = [
   { questionId: 'route', type: 'choice', instructions: 'Choose', criteria: { a: 'A', b: 'B' } },
   { questionId: 'score', type: 'score', instructions: 'Rate', criteria: ['Low', 'High'] },
   { questionId: 'gate', type: 'noul', instructions: 'Ready?' },
 ];
-const answers = {
+const sharedAnswers = {
   route: { type: 'choice', choice: 'a', confidence: 1, probabilities: { a: 1, b: 0 } },
   score: {
     type: 'score',
@@ -29,6 +29,11 @@ const context = () =>
     signal: new AbortController().signal,
     settings: { classifierProviders: { liquid: { apiKey: 'fixture-key' } } },
   }) as InternalProcessContext;
+const models = [
+  ['d1', 0.00002],
+  ['d1.1', undefined],
+  ['d1.3-ultra', 0.000042],
+] as const;
 let calls = 0;
 try {
   globalThis.fetch = (url, init) => {
@@ -36,44 +41,51 @@ try {
     calls++;
     return realFetch(endpoint, init);
   };
-  for (const model of ['d1', 'd1.1'])
-    for (const configurationMode of ['inline', 'profile'] as const) {
+  for (const [model, cost] of models) {
+    const questions = [...sharedQuestions];
+    const answers: Record<string, unknown> = { ...sharedAnswers };
+    const node = ClassifierEvaluateNodeImpl.create();
+    node.data.outputRequestBody = true;
+    node.data.outputResponseBody = true;
+    node.data.outputUsage = true;
+    let classifierProfile;
+    if (model === 'd1.3-ultra') {
+      questions.push({ questionId: 'target', type: 'box', instructions: 'Find the mug' });
+      answers.target = { type: 'box', box: null, found: 0.1, confidence: 0.2 };
       const profile = ClassifierProfileNodeImpl.create();
-      Object.assign(profile.data, { provider: 'liquid', model, apiKeySource: 'classifier-settings' });
-      const profileOutput = await new ClassifierProfileNodeImpl(profile).process({}, { ...context(), node: profile });
-      const node = ClassifierEvaluateNodeImpl.create();
-      Object.assign(node.data, {
-        provider: 'liquid',
-        model,
-        configurationMode,
-        apiKeySource: 'classifier-settings',
-        outputRequestBody: true,
-        outputResponseBody: true,
-        outputUsage: true,
-      });
-      const result = await new ClassifierEvaluateNodeImpl(node).process(
-        {
-          state: { type: 'string[]', value: ['Before', image, 'After'] },
-          question1: { type: 'object[]', value: questions },
-          ...(configurationMode === 'profile' ? { classifierProfile: profileOutput.profile! } : {}),
-        },
-        context(),
+      Object.assign(profile.data, { provider: 'liquid', useModelInput: true, apiKeySource: 'classifier-settings' });
+      const output = await new ClassifierProfileNodeImpl(profile).process(
+        { model: { type: 'string', value: model } },
+        { ...context(), node: profile },
       );
-      assert.deepEqual(result.answers!.value, answers);
-      assert.deepEqual(result.requestBody!.value, {
-        model,
-        state: 'Before\n[Image 1]\nAfter',
-        images: [image],
-        questions: Object.fromEntries(questions.map(({ questionId, ...question }) => [questionId, question])),
-      });
-      assert.deepEqual(result.responseBody!.value, { model, answers, usage: { input_tokens: 1000, output_tokens: 0 } });
-      assert.equal(result.cost!.type, model === 'd1' ? 'number' : 'control-flow-excluded');
-      if (model === 'd1') assert.equal(result.cost!.value, 0.00002);
-      assert.doesNotMatch(JSON.stringify(result), /fixture-key/);
+      classifierProfile = output.profile;
+      node.data.configurationMode = 'profile';
+    } else {
+      Object.assign(node.data, { provider: 'liquid', model, apiKeySource: 'classifier-settings' });
     }
-  assert.equal(calls, 4);
+    const result = await new ClassifierEvaluateNodeImpl(node).process(
+      {
+        state: { type: 'string[]', value: ['Before', image, 'After'] },
+        question1: { type: 'object[]', value: questions },
+        classifierProfile,
+      },
+      context(),
+    );
+    assert.deepEqual(result.answers!.value, answers);
+    assert.deepEqual(result.requestBody!.value, {
+      model,
+      state: 'Before\n[Image 1]\nAfter',
+      images: [image],
+      questions: Object.fromEntries(questions.map(({ questionId, ...question }) => [questionId, question])),
+    });
+    assert.deepEqual(result.responseBody!.value, { model, answers, usage: { input_tokens: 1000, output_tokens: 0 } });
+    assert.equal(result.cost!.type, cost === undefined ? 'control-flow-excluded' : 'number');
+    assert.equal(result.cost!.value, cost);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-key/);
+  }
+  assert.equal(calls, models.length);
   console.log(
-    'Liquid real-HTTP simulation passed: d1/d1.1 inline/Profile, ordered shared images, Choice/Score/Noul, cost and credential privacy.',
+    'Liquid real-HTTP simulation passed: inline/Profile, ordered shared images, Choice/Score/Noul/Box, cost and credential privacy.',
   );
 } finally {
   globalThis.fetch = realFetch;

@@ -706,18 +706,6 @@ must not acquire topology after that row lock. The managed integration regressio
 holds a topology lease while both unchanged and edited full-service saves finish;
 checking only the final workflow UPDATE would miss folder-preparation regressions.
 
-Legacy restore recognizes the four source-owned topology triggers and the
-recording-evidence deletion trigger, matching their full PostgreSQL trigger
-definitions and function bodies, public namespace,
-language, invoker security and absence of function-local configuration. A matching
-name is insufficient: custom triggers, altered guards, cross-table dependencies,
-RLS and inheritance still block replacement before deletion. Migration SQL and
-checksums are unchanged; the restore boundary accepts the guards already installed
-by migrations 16 and 20. The disposable PostgreSQL/MinIO migration test covers successful
-restore plus changed bodies, security/configuration, disabled/replaced/custom
-triggers and an unrelated table referencing Rivet. Unrelated SQL/S3 sentinels
-must survive the complete import/verification cycle.
-
 Authenticated POST operations under `/api/workflows/bundles` provide creation
 (`/`), conversion (`/kind`), preview (`/:id/preview`) and duplication
 (`/:id/duplicate`). They require `X-Rivet-Bundle-Intent: 1`, reject cross-site
@@ -1105,8 +1093,7 @@ The browser sends a modifying request once and, after an uncertain response, may
 look up its receipt once. An unknown outcome remains explicit and requires a
 library refresh, not a silent write retry. Admission is capped at 15 minutes by
 the server; receipts older than their deadline plus 24 hours are pruned in bounded
-batches during subsequent mutations. There is no extra worker or timer. Restore
-and explicit storage reset clear receipts with their owning catalog.
+batches during subsequent mutations. There is no extra worker or timer.
 
 One-click bundle duplication uses the same receipt policy and the digest-only
 `/namespace/receipt` lookup. The older `/:id/duplicate/recover` remains an
@@ -2142,12 +2129,24 @@ sets export ownership and 0700 permissions instead of bypassing the production f
 Compose passes optional payload/scratch budgets and the free-space reserve with
 their normal defaults. These are limits/headroom, not preallocated disk space.
 
-The Helm control backend uses a dedicated node-disk `emptyDir` at the same path,
-bounded by `writableVolumeLimits.projectBundles` (default `3Gi`: the `2Gi` export
-budget plus reserve and journal headroom). Execution, Evaluation, web
-and proxy containers do not mount it. Container restarts retain it within the Pod;
-Pod replacement discards exports, which can be prepared again. Increasing export
-budgets also requires enough volume and whole-Pod ephemeral-storage capacity.
+In standalone Kubernetes, the control backend mounts a node-disk `emptyDir` at
+`/data/project-bundles`. Its `writableVolumeLimits.projectBundles` default of `3Gi`
+covers the `2Gi` export budget, reserve and journal overhead. Pod replacement
+discards these exports. Prepare them again if needed.
+
+HA owners use `/data/rivet-maintenance/bundles` on the
+[maintenance claim](external-storage-deployment.md) instead. During an overlap
+handover the supervisor withdraws the owner descriptor, closes request admission
+and waits for accepted work to drain before releasing the disk lock. An
+interrupted job on disk is reconciled when the next owner opens its scratch.
+The separate read-only bridge inspection still rejects unfinished or uncertain
+journals. It never modifies them.
+
+A control process with `RIVET_HA_MAINTENANCE=1` serves authenticated workflow
+management and health and lifecycle requests only. It starts no hosted execution
+pool, editor debugger or web-app gateway. The overlap worker must keep file
+descriptor 3 available for its inherited lock. A singleton control server that
+also owns maintenance continues serving user workloads.
 
 The old fixed 512 MiB reserve rejected even tiny exports on an empty 512 MiB tmpfs.
 The incremental writer no longer has that requirement, but large retained ZIPs

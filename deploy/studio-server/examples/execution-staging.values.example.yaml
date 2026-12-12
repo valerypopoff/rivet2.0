@@ -1,8 +1,5 @@
-# Idle retained staging only, in a rivet-staging-* namespace. Normal qualification
-# temporarily uses three workers and the ordinary two-worker scaling policy.
-# Combine with the normal HA/autoscaler overlays; never use for production.
-# Existing releases use owned retained cleanup, which preserves the live count
-# and lets the controller drain. Do not Helm-scale a busy pool directly to one.
+# Single-worker example for disposable staging in rivet-staging-app.
+# Merge after the compact HA and runtime autoscaling overlays.
 ha:
   stagingSingleExecution: true
 replicaCount:
@@ -10,6 +7,7 @@ replicaCount:
 autoscaling:
   execution:
     minReplicas: 1
+    maxReplicas: 1
 publishedExecutionAdmission:
   mode: enforce
   maxActiveRunsPerPod: 4

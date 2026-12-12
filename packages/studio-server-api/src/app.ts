@@ -1,15 +1,10 @@
 import { performance } from 'node:perf_hooks';
 import type { PublishedExecutionPolicySnapshot } from '../../studio-server-shared/app-settings-types.js';
 import type { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
-import { getHaControlPlaneMode, getHaRuntimeContract, ownsMaintenance } from './ha-control-plane.js';
+import { getHaControlPlaneMode, getHaRuntimeContract } from './ha-control-plane.js';
 import type { HostedExecutionRuntime } from './hosted-execution/runtime.js';
-import {
-  closeHousekeepingAdmission,
-  getHousekeepingAdmissionState,
-  requireHousekeepingIncarnation,
-} from './housekeeping-owner.js';
+import { requireHousekeepingIncarnation } from './housekeeping-owner.js';
 import { isLatestDebuggerRelayReady } from './latestWorkflowRemoteDebugger.js';
-import { localUpgradeFailure } from './local-metadata/upgrade-diagnostics.js';
 import { createProcessRetirementRouter } from './process-retirement-http.js';
 import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
 import { createRequestWorkBarrier } from './request-work.js';
@@ -32,13 +27,6 @@ import { isTrustedExecutorRequest, isTrustedProxyRequest } from './auth.js';
 import { getDeploymentTopology } from './deployment-status.js';
 import { readDeploymentStorageRuntimeSettingsSync } from './deployment-storage-settings.js';
 import { getExecutionTransportReservedBytes } from './hosted-execution/message-sender.js';
-import { legacyRestoreRouter } from './legacy-restore/router.js';
-import {
-  getLegacyRestoreService,
-  isLegacyRestorePaused,
-  isLegacyRestoreWarmup,
-  legacyRestoreRequestBarrier,
-} from './legacy-restore/service.js';
 import { getManagedPostgresPoolMetrics } from './managed-postgres-pool.js';
 import { getStudioMetrics, type MetricsHttpRoute, type StudioMetrics } from './metrics.js';
 import { captureAppSettingsSnapshot } from './middleware/app-settings-snapshot.js';
@@ -79,6 +67,7 @@ import type { RuntimeHealthReader } from './runtime-health.js';
 import {
   getApiRuntimeProfile,
   isControlPlaneApiProfile,
+  isMaintenanceOnlyApiProfile,
   isPublishedExecutionApiProfile,
   type ApiRuntimeProfile,
 } from './runtime-profile.js';
@@ -253,6 +242,7 @@ function createCorsOptions(req: Request) {
 }
 
 export function getApiRouteExposureMatrix(profile = getApiRuntimeProfile()): string[] {
+  if (isMaintenanceOnlyApiProfile(profile)) return ['/api/workflows/*'];
   const surfaces: string[] = [];
   const publishedAppsBasePath = getPublishedWebAppsBasePath();
   const latestAppsBasePath = getLatestWebAppsBasePath();
@@ -280,7 +270,6 @@ export function getApiRouteExposureMatrix(profile = getApiRuntimeProfile()): str
       '/api/runtime-libraries/*',
       '/api/deployment-status/*',
       '/api/app-settings/*',
-      '/api/legacy-restore/*',
       '/api/config*',
       '/internal/app-settings/proxy-config',
     );
@@ -411,21 +400,17 @@ function mountControlPlaneRoutes(
     '/api/deployment-status',
     createDeploymentStatusRouter(profile, () => {
       const snapshot = health.getReadiness();
-      const maintenance = isLegacyRestorePaused();
       const peers = isLatestDebuggerRelayReady();
       return {
-        ready: snapshot.ok && !maintenance && peers,
-        state: maintenance ? 'maintenance' : snapshot.state,
+        ready: snapshot.ok && peers,
+        state: snapshot.state,
         checkedAt: snapshot.checkedAt,
-        ...(maintenance || !peers || snapshot.code
-          ? { code: maintenance ? 'restore_maintenance' : !peers ? 'ha_debugger_peers_unavailable' : snapshot.code }
-          : {}),
+        ...(!peers || snapshot.code ? { code: !peers ? 'ha_debugger_peers_unavailable' : snapshot.code } : {}),
       };
     }),
   );
   if (COMBINE_QUALIFIED) app.use('/api/app-settings', createCombineSettingsRouter());
   app.use('/api/app-settings', appSettingsRouter);
-  app.use('/api/legacy-restore', legacyRestoreRouter);
   app.use('/api', configRouter);
 }
 
@@ -455,9 +440,6 @@ function mountPublishedExecutionRoutes(
 export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOptions = {}): Express {
   const app = express();
   const metrics = options.metrics ?? getStudioMetrics();
-  const sessionFactory = options.executionRuntime?.sessionFactory ?? options.workflowSessionFactory;
-  const executionRouters = sessionFactory ? createWorkflowExecutionRouters(sessionFactory) : undefined;
-  const webAppRouters = options.executionRuntime ? createWebAppRouters(options.executionRuntime) : undefined;
 
   const fallbackHealth: RuntimeHealthReader = {
     getLiveness: () => ({ ok: true, profile, state: 'ready', checkedAt: null, checks: [] }),
@@ -486,21 +468,9 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
     res.status(snapshot.ok ? 200 : 503).json({ ok: snapshot.ok });
   });
   app.get('/livez', (_req, res) => {
-    if (isLegacyRestorePaused() && !isLegacyRestoreWarmup()) {
-      res.json({ ok: true, restoreMaintenance: true, restoreWarmup: false });
-      return;
-    }
     sendHealth(health.getLiveness(), res);
   });
   app.get('/readyz', (_req, res) => {
-    if (isLegacyRestorePaused()) {
-      if (!isLegacyRestoreWarmup()) res.json({ ok: true, restoreMaintenance: true, restoreWarmup: false });
-      else {
-        const snapshot = health.getReadiness();
-        res.status(snapshot.ok ? 200 : 503).json({ ...snapshot, restoreMaintenance: true, restoreWarmup: true });
-      }
-      return;
-    }
     if (!isLatestDebuggerRelayReady()) {
       res.status(503).json({ ok: false, code: 'ha_debugger_peers_unavailable' });
       return;
@@ -519,50 +489,10 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
       ),
     );
   if (options.requestWork) app.use(createRequestWorkBarrier(options.requestWork));
-  if (process.env.RIVET_HA_CONTROL_PLANE_MODE === 'singleton-overlap' && process.env.RIVET_HA_MAINTENANCE === '1') {
-    app.use(
-      '/internal/housekeeping/handover',
-      requireAuth,
-      requireHousekeepingIncarnation,
-      asyncHandler(async (req, res) => {
-        if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
-          res.sendStatus(403);
-          return;
-        }
-        const id = req.get('x-rivet-housekeeping-operation') ?? '';
-        if (req.headers.origin || !/^[a-f0-9-]{36}$/.test(id)) {
-          res.sendStatus(403);
-          return;
-        }
-        const service = getLegacyRestoreService();
-        const restart = req.get('x-rivet-housekeeping-restore-restart') === '1';
-        if (restart && req.method !== 'GET') {
-          res.sendStatus(405);
-          return;
-        }
-        if (req.method === 'POST') {
-          service.beginHousekeepingHandover(id);
-          closeHousekeepingAdmission();
-        } else if (req.method !== 'GET') {
-          res.sendStatus(405);
-          return;
-        }
-        let idle = true;
-        try {
-          if (restart) await service.assertMayRestart();
-          else await service.assertMayRetire();
-        } catch {
-          idle = false;
-        }
-        res.set('Cache-Control', 'no-store').json({ protocol: 1, operationId: id, idle });
-      }),
-    );
-  }
   app.use(createMetricsRequestObserver(metrics));
 
   app.use(vmMigrationRequestBarrier);
   app.use(releaseMaintenanceBarrier);
-  app.use(legacyRestoreRequestBarrier);
 
   app.use(captureAppSettingsSnapshot);
 
@@ -571,51 +501,40 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
       '/internal/ha/runtime-contract',
       requireAuth,
       asyncHandler(async (_req, res) => {
+        const contract = getHaRuntimeContract(profile);
         let maintenanceIdle = false;
-        let maintenanceReady = false;
-        if (ownsMaintenance() && ['control', 'combined'].includes(profile)) {
+        if (contract.maintenanceOwner) {
           try {
-            const restore = getLegacyRestoreService();
-            maintenanceReady = true;
-            await restore.assertMayRetire();
             await projectBundleJobs.assertMayTransfer();
             maintenanceIdle = true;
           } catch {
             /* Busy or uncertain work must block serial bridge adoption. */
           }
         }
-        res.set('Cache-Control', 'no-store').json({
-          ...getHaRuntimeContract(profile),
-          maintenanceIdle,
-          maintenanceReady,
-          ...(process.env.RIVET_HA_CONTROL_PLANE_MODE === 'singleton-overlap' &&
-          process.env.RIVET_HA_MAINTENANCE === '1'
-            ? { housekeepingAdmission: getHousekeepingAdmissionState() }
-            : {}),
-        });
+        res.set('Cache-Control', 'no-store').json({ ...contract, maintenanceIdle });
       }),
     );
   }
 
-  // Non-secret, revisioned routing projection. Execution must cold-start without
-  // the developer API; this is not an administrative/settings write surface.
-  if (isControlPlaneApiProfile(profile) || isPublishedExecutionApiProfile(profile)) {
+  if (isMaintenanceOnlyApiProfile(profile)) {
+    // Only expose authenticated workflow management on the private export worker.
+    app.use('/api/workflows', requireOperatorAuth, requireHousekeepingIncarnation, workflowsRouter);
+  } else if (profile !== 'evaluation') {
+    const sessionFactory = options.executionRuntime?.sessionFactory ?? options.workflowSessionFactory;
+    const executionRouters = sessionFactory ? createWorkflowExecutionRouters(sessionFactory) : undefined;
+    const webAppRouters = options.executionRuntime ? createWebAppRouters(options.executionRuntime) : undefined;
+    // Published execution must cold-start without the developer API.
     app.get('/internal/app-settings/proxy-config', requireAuth, (_req, res) => {
       res.set('Cache-Control', 'no-store');
       res.json(createProxySettingsSnapshot());
     });
-  }
-
-  if (isControlPlaneApiProfile(profile) || profile === 'execution') {
     app.use(dispatchDynamicBasePath(getPublishedWebAppsBasePath, webAppOAuthRouter));
-  }
-
-  if (isControlPlaneApiProfile(profile)) {
-    mountControlPlaneRoutes(app, profile, health, executionRouters, webAppRouters);
-  }
-
-  if (isPublishedExecutionApiProfile(profile)) {
-    mountPublishedExecutionRoutes(app, executionRouters, webAppRouters);
+    if (isControlPlaneApiProfile(profile)) {
+      mountControlPlaneRoutes(app, profile, health, executionRouters, webAppRouters);
+    }
+    if (isPublishedExecutionApiProfile(profile)) {
+      mountPublishedExecutionRoutes(app, executionRouters, webAppRouters);
+    }
   }
 
   app.use((_req: Request, res: Response) => {
@@ -623,7 +542,6 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
   });
 
   app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
-    // A receive deadline may already have sent 408 before a body reader rejects.
     // Let an ended response flush; abort a partial response without writing twice.
     if (res.headersSent) {
       if (!res.writableEnded) res.destroy();
@@ -631,19 +549,7 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
     }
     const response = getApiErrorResponse(err);
     if (response.status >= 500) {
-      if (matchesPath(req.path, '/api/legacy-restore')) {
-        // Parsers and storage drivers may embed source values, SQL or provider
-        // credentials in errors. Keep operator diagnostics in fixed vocabulary
-        // even when failure happens before the durable copy job starts.
-        const code = localUpgradeFailure('preflight', err).code;
-        response.body = {
-          error: 'Storage operation failed. Check source integrity and reload status before retrying.',
-          code,
-        };
-        console.error('[' + getRequestCorrelationId(req) + '] Storage operator API error:', { code });
-      } else {
-        console.error('[' + getRequestCorrelationId(req) + '] Unhandled API error:', err);
-      }
+      console.error('[' + getRequestCorrelationId(req) + '] Unhandled API error:', err);
     }
     const retryAfterSeconds = (err as { retryAfterSeconds?: unknown }).retryAfterSeconds;
     if (typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds)) {

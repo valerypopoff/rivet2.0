@@ -10,6 +10,7 @@ import { assertServerDeploymentContract } from '../server-deployment-contract.js
 
 const deployment = {
   RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
+  RIVET_INSTALLATION_ID: 'docker/test',
   RIVET_APP_SETTINGS_BACKEND: 'postgres',
   RIVET_DEPLOYMENT_STORAGE_MODE: 'managed',
   RIVET_DEPLOYMENT_DATABASE_MODE: 'managed',
@@ -27,11 +28,13 @@ test('the same managed serving contract admits every role with or without Kubern
 });
 
 test('uncoordinated, combined, SQLite, filesystem and serving migrations fail closed', () => {
-  for (const [name, value] of Object.entries(deployment)) {
+  for (const name of Object.keys(deployment)) {
     assert.throws(() => assertServerDeploymentContract({ ...deployment, [name]: '' }));
   }
   for (const overrides of [
     { RIVET_API_PROFILE: 'combined' },
+    { RIVET_INSTALLATION_ID: '   ' },
+    { RIVET_INSTALLATION_ID: 'x'.repeat(257) },
     { RIVET_APP_SETTINGS_BACKEND: 'sqlite' },
     { RIVET_DEPLOYMENT_STORAGE_MODE: 'filesystem' },
     { RIVET_DEPLOYMENT_DATABASE_MODE: 'local-docker' },
@@ -65,7 +68,8 @@ test('the real serving entry point rejects a retired deployment before importing
         cwd: root,
         env: {
           ...process.env,
-          KUBERNETES_SERVICE_HOST: '',
+          ...deployment,
+          RIVET_WORKFLOW_STORAGE_BACKEND: 'filesystem',
           RIVET_APP_DATA_ROOT: path.join(root, 'settings'),
           RIVET_WORKFLOWS_ROOT: path.join(root, 'workflows'),
           RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'libraries'),
@@ -75,7 +79,7 @@ test('the real serving entry point rejects a retired deployment before importing
       },
     );
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /requires RIVET_/);
+    assert.match(result.stderr, /RIVET_WORKFLOW_STORAGE_BACKEND selects retired local storage/);
     assert.deepEqual(fs.readdirSync(root), []);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

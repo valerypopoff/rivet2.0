@@ -208,8 +208,7 @@ one second for a slot. Requests for the same immutable release share the load.
 If the endpoint changes during loading, the admitted public run independently
 rechecks the pointer. A public replacement keeps its eligibility for a cold
 reader. A private or unpublished replacement returns 404 before its artifacts
-are read. Legacy restore waits for active public metadata reads to settle,
-including reads whose HTTP client has disconnected. The route checks for a
+are read. The route checks for a
 closed public response immediately before taking a run slot, across all storage
 modes. A disconnect after admission leaves the accepted run under its normal
 execution owner.
@@ -220,169 +219,27 @@ retained. If an older lookup outlives a discarded change and its target can no
 longer be verified, the existing bounded retry reads the current pointer.
 releases use the existing cache directly. See [admission](access-and-routing.md).
 
-## Managed legacy backup restore
+## Managed installation ownership
 
-`legacy-restore/service.ts` is the singleton control-backend owner for the UI's
-destructive legacy restore. It runs archive/import work in a fixed child worker,
-reusing the per-domain services exported by `migrate-workflow-storage.ts`; the
-offline CLI retains its empty-destination contract. There is no new controller
-deployment, Kubernetes Job, bucket sweep, or database swap.
+Docker and Helm set `RIVET_INSTALLATION_ID` to the stable `docker/<project>` or
+`<namespace>/<release>` identity. The serving entry point requires this value.
+The migration process holds a PostgreSQL advisory lock through schema changes
+and initial binding. Both startup and migration reject a missing or mismatched
+identity on a bound catalog. A standalone schema tool without an ID can only
+migrate an unbound catalog.
 
-The importer's explicit backend `restore` mode verifies the initialized workflow
-schema and destination bucket before copying data, with background tasks disabled.
-It must not use the fresh-target CLI `copy` mode: that can migrate schema and is
-not authorized from a serving container. The deployment migration task (Compose
-one-shot service or Kubernetes Job) remains the sole schema owner; restore requires
-neither its identity nor Kubernetes permissions. The real local-cluster browser fixture and supervised
-managed regression exercise this distinction.
+The API checks the settings database before seeding rows and checks the active
+workflow database separately if the saved connection differs. The existing
+`rivet_restore_control.installation` row holds the installation ID and workspace
+epoch used by HA exports and recording maintenance. Recording conversion keeps
+the version 1 receipt format and rechecks both fields before publishing a new
+blob. New installations create only the binding. Upgrades read any existing
+operation journal without modifying it. Resolve unfinished operations with
+the previous release before upgrading.
 
-`rivet_restore_control` stores the deployment binding, safe public journal and
-encrypted recovery snapshot outside the application's reset tables. The private
-schema and deployment binding initialize in one transaction on first install;
-complete existing control tables require only ownership validation.
-The deployment migrator holds that same restore coordinator across the ownership
-preflight, workflow DDL and initial binding; an unfinished restore blocks upgrade.
-Coordinator disposal shares one settlement promise across startup-failure and
-shutdown callers, including the original failure, so concurrent cleanup cannot
-close its PostgreSQL pool twice.
-This closes the first-install check/commit race without a second coordination
-system or changing normal read-only schema verification.
-Serving APIs and the editor executor hold shared PostgreSQL session leases; the restore worker
-requires exclusive ownership after drain. Maintenance is checked before settings
-seeding, blocks ordinary routes, suppresses background jobs during validation
-restart, and retains the administrator's authentication/settings snapshot for
-control-only recovery. The existing supervisor receives a loopback/token-only
-managed restart action. Lost browser connections do not own accepted work.
-Running API workloads receive the same chart-owned storage bootstrap as the
-migration Job, with their actual profile passed to the restore declaration.
-The enable/installation values must reach every serving role; control alone gets
-scratch and configured-consumer readiness URLs. Job-only environment rendering
-cannot enable the feature or provide distributed writer fencing.
-
-Deletion uses a closed table registry, rejects external foreign keys/custom
-triggers/RLS/inheritance, takes table locks and truncates with RESTRICT. The registry
-includes the recording-evidence journal. Only exact source-owned topology and
-recording-deletion triggers are recognized, including their definitions, function
-bodies and execution settings; a matching trigger name alone is insufficient.
-Schema changes must keep this registry aligned and pass the managed restore
-integration, including evidence-row clearing and unrelated-data preservation.
-Workflow-object deletion captures exact references whose resource identities match their owning
-rows, constrains them to the effective workflow namespace and binds their
-ETag/current version. Unversioned deletion is conditional; unrelated objects,
-unreferenced objects and unproven historical versions are not swept.
-Runtime-library archives are always retained: their bucket-global fixed prefix
-and content-derived migration IDs do not establish exclusive ownership. Their
-catalog is still replaced, and the existing importer selects/verifies the backed-up
-release. This rule also applies to inventories saved by earlier restore attempts.
-New deletion inventories query only workflow artifacts; missing or protected
-retained runtime archives cannot veto an otherwise valid replacement.
-The installation
-binding is the chart's namespace/release identity; sharing one application catalog
-between independent Rivet installations is unsupported.
-
-Current deployment-storage settings are an explicit preservation exception. Shared
-OAuth settings are kept only when they provide the current administrator's UI
-login; with key-based UI access, the source web-app OAuth settings are restored.
-Ordinary settings, including UI environment values and
-Browser-access flags, use the source import descriptors. Source archive hashes
-are checked before normalization/import; native modules and ELF/PE/Mach-O runtime
-binaries are rejected because this legacy format cannot certify platform or ABI
-compatibility. Interrupted validation verifies the uploaded digest and rebuilds
-only its UUID-owned extraction directory. The service owns its worker process,
-terminates it during shutdown and resumes from the durable checkpoint on restart.
-Validation cancellation waits for that worker to exit before cleaning scratch or
-settling the request. Replacement cannot be cancelled after it is accepted.
-The journal can advertise confirmation just before its validator exits; confirmation
-waits for that owned task and then rechecks admission under the coordinator.
-Validation cancellation also covers this handoff, without treating accepted
-replacement work as cancellable.
-Confirmation and retry recheck lifecycle admission after asynchronous preparation,
-immediately before committing their checkpoint, not just when acquiring a lock.
-Shutdown also owns an in-progress upload: abort its stream, persist the
-non-destructive failure and release its coordinator before closing the control
-store. Recheck admission after asynchronous lock acquisition. Failed advisory-lock
-queries discard their connection rather than returning a possibly locked session
-to the pool; worker deadlines use the same graceful/forced termination path as
-shutdown. Table clearing likewise discards a connection if rollback cannot be
-acknowledged, while preserving the original operation error. Legacy layout
-normalization makes both private rename-parent directories
-owner-writable, without changing the original backup's modes.
-Terminal recovery retries encrypted-snapshot erasure without reclassifying a
-verified restore as failed. A lost final restart acknowledgement closes the
-current generation for normal supervisor recovery instead of requiring a
-checkpoint that has already been erased.
-Task-failure handling is bound to its original operation ID and cannot overwrite
-completed, cancelled or ready-to-confirm checkpoints left by another owner.
-Finalization coalesces per service and holds the coordinator while checking the
-checkpoint, removing owned scratch and committing completion. Shutdown waits for
-accepted finalization; the supervisor acknowledgement is bounded and the lock is
-released before requesting restart.
-After a restart acknowledgement, that service stops admission and progress
-reconciliation until process replacement. It must not resend restart from the
-next status poll or reclassify the supervisor's closing listener as a failed
-restore. Warmup and normal serving each construct a fresh owner.
-Permission preflight checks every required SQL privilege and conditionally deletes
-fresh, restore-owned S3 probes in both artifact namespaces; Object Lock-protected
-deletion candidates block replacement. Runtime preflight shares the importer's directory
-validator without creating another full library-archive buffer.
-It also checks conservative runtime tar/PAX scratch capacity before acceptance
-and immediately before deletion. Intermediate runtime tars use the UUID-owned
-restore PVC scratch, not the pod's bounded `/tmp`; the underlying importer still
-buffers the artifact and therefore retains its existing memory tradeoff.
-Document-scoped workspace epochs reject writes from older browser tabs after a
-restore. Polling cannot overwrite a newer UI action response. Confirmation shows
-source and destination counts, and ordinary validation failures do not restart or
-interrupt the serving installation.
-The panel addresses the single `/api/legacy-restore` router prefix. Browser mocks
-must match that exact path boundary, not arbitrary suffixes that conceal duplicated
-API prefixes. Uncached runtime config advertises maintenance so opening the normal
-UI automatically selects the standalone recovery panel, including after a lost
-start acknowledgement; progress polling can also redirect an already open panel.
-Status reads have a ten-second deadline and resume sequential polling on timeout.
-Small control requests have a one-minute deadline; a timed-out acknowledgement
-is treated as potentially accepted and is never automatically resent. Uploads
-retain their separate one-hour server receive window.
-Only the verified extraction may normalize an unambiguous legacy runtime release
-layout; the offline importer retains its strict source-freeze contract. A
-replacement worker waits for the predecessor's coordinator lock, then rechecks
-the checkpoint; it cannot overwrite a still-running owner's terminal state.
-The existing server poll also reconciles idle service ownership: if a predecessor
-outlives the replacement worker's lock wait, its eventual restart checkpoint is
-still adopted. A non-destructive failure after serving resources were drained
-restarts the original generation instead of leaving a permanently fenced UI.
-Warmup retains its separate verification/completion owner; polling cannot restart
-it prematurely. No additional timer or job runner is introduced.
-Only terminal non-blocking checkpoints trigger serving recovery; uploading,
-validation and waiting for confirmation are not evidence that serving was drained.
-The installed workspace epoch is committed atomically with destructive
-checkpoints and survives later cancelled/invalid uploads. Ordinary request bodies
-keep their two-minute receive deadline while authenticated backup streaming has
-a one-hour deadline. Read-only/SSE observers do not own durable work; drain counts
-mutating HTTP requests plus the existing execution/storage owners instead.
-Replicas retain a fenced, probe-responsive standby during long restores rather
-than crash-looping. Warmup success requires healthy stores and an explicit warmup
-marker, not a standby's maintenance probe response.
-No production graph is run by restore verification.
-An executor's lost serving-lease connection is fatal, not a graceful-drain
-acknowledgement: it must not keep writing after PostgreSQL has released its lock.
-Polling responses arriving after participant disposal do not trigger restarts or
-other lifecycle actions, and its owned lease listener is removed after drain.
-After releasing its lease, the editor stays paused through restart/completion
-checkpoints until the co-located API requests the supervisor-owned restart. A
-self-signal could race that request and look like an unexpected executor crash.
-
-Regression owners: `legacy-restore.test.ts`, the real PostgreSQL/MinIO migration
-fixture (including signed HTTP upload and the real child worker), the supervisor
-maintenance/warmup/restart tests and headless `legacy-restore.spec.ts`. Live Kubernetes
-and provider-specific Object Lock/conditional-deletion qualification remain separate
-release evidence; mocked browser checks do not establish those guarantees.
-The managed fixture additionally starts compiled APIs, the actual bundled editor
-executor and the real supervisor, with independently restarted execution and
-Evaluation peers. It requires automatic completion, healthy normal generations,
-restored runtime caches and private UI environment visibility, then exercises a
-test-owned empty endpoint while checking its restored internal-only access policy.
-`test:legacy-restore-managed` is a focused entry to that same fixture and ownership
-test; the default `test:migration-managed` keeps the full migration negative cases.
+Storage settings expose connection status and setup guidance. The server
+accepts no backup uploads. See the [offline migration guide](vm-to-managed-migration.md)
+for moving a file or SQLite installation into an empty target.
 
 ## HTTP Call response ownership
 
@@ -552,7 +409,7 @@ services. The small private path schemas call the same shared normalizer.
 
 App Settings keeps ordinary settings, session projection, parser instances and
 compatibility exports in `routes/app-settings.ts`. Legacy imports use the
-[guarded backup restore or offline importer](vm-to-managed-migration.md).
+[offline importer](vm-to-managed-migration.md).
 Ordinary settings changes cannot activate a different storage backend.
 
 The Evaluation API keeps one router in `routes/workflows/evaluation-runs.ts`,
@@ -1172,7 +1029,7 @@ The typed `VersionedSettingsRepository` keeps one contract across deployment sha
 
 The PostgreSQL notification connection is owned before connection/LISTEN completion: early errors are observed and shutdown closes an opening client. Reconnects are coalesced; late events from an old socket do not affect its successor. Initialization cannot start a poll timer after disposal. Live published concurrency is a control-only domain: its committed subscription updates the in-memory admission counter instead of adding an eager settings read to each run.
 
-Use the [offline transfer or legacy backup procedure](vm-to-managed-migration.md) to move existing data.
+Use the [offline transfer procedure](vm-to-managed-migration.md) to move existing data.
 
 When metrics are enabled in managed mode, maintenance/outbox and reconciliation observations are recorded only while their existing background paths run; `/metrics` renders that in-process state without new PostgreSQL or object-store work. The App Settings listener/poll metrics are deliberately replica-local: a successful poll proves only that API process refreshed its revision index, not that every replica has converged.
 
@@ -1343,8 +1200,7 @@ The focused browser/owner checks are listed in
 - `Upload project` opens a browser file picker, uploads a chosen `.rivet-project` into the target folder, refreshes the tree, and leaves selection, open tabs, and folder expansion unchanged.
 - Project Settings shows `Last published at ...` next to the `Published` or `Unpublished changes` workflow status badge. `Unpublished` shows `Workflow is not published as endpoint.` beside the status badge instead, using the same secondary status-text size and vertical alignment as the timestamp. The timestamp comes from stored publication metadata, with a fallback for older already-published projects that predate the explicit field. Its vertical tab list offers `Endpoint`, `Web apps`, `LLM profile suspension`, `Decision AI profile suspension`, `Published endpoint revision history` and `Danger zone`. The `Endpoint` tab uses the same compact prefixed endpoint-path control style as web apps, with no extra visible field label and with `Publish`/`Update` and `Unpublish` actions attached to the row. Workflow endpoint help describes the saved published slug until the user clicks `Publish` or `Update`, so editing the field alone does not imply that the live URL changed. Endpoint and web-app slug validation errors render directly under their slug controls before any URL/help copy. The history tab lists every successful endpoint publish for the project and lets users star, add comment labels, download, preview, or restore the selected stored snapshot. Only `Danger zone` exposes the guarded `Delete project` button; it is enabled only after verified review confirms both the workflow endpoint and all web apps are unpublished. The `Web apps` tab lists `Project.uiGraphs`, shows each app row's colored publication status pill before the app name, lets each app use its own `/apps/<slug>` URL, renders that path as a link against the current Rivet server origin, and only shows the companion `/apps-latest/<slug>` latest-draft link while the row is in `Unpublished changes` and still exists in the current draft. Each web app can publish, update, or unpublish independently without requiring or changing the workflow endpoint publication. A published web app's `Update` action is disabled until its slug draft differs from the currently published slug or the row reports `Unpublished changes`. Projects with no web apps and projects with unpublished-only web apps get explicit empty-state text before any available rows. Published apps whose UI graph was removed from the current draft remain visible there only for unpublish cleanup. When web-app OAuth mode is active, each published app row also has an allowed-email list; saving that access list updates wrapper publication metadata only and does not republish the app or mutate project YAML.
 - `Run recordings` is controller-driven: `useRunRecordingsController.ts` owns the catalog, session/selection policy, shared view generation and guarded deletion sequence. `useRecordingRunsQuery.ts` owns root browsing, filter state, progressive input search and query reconciliation; `useRecordingSubRuns.ts` owns child metadata pagination, validation and retry/reconciliation. `recording-run-counts.ts` shares the existing count-decrement calculation. `RecordingWorkflowSelect.tsx` and `RecordingRunsTable.tsx` render the same UI facade. Input-filtered pages use an opaque continuation bound to the workflow/filter tuple: only the true initial request makes the one-record newest probe, and continuation responses fill their page within a bounded scheduling budget. Results append while the controller continues searching without rebuilding its deduplication set, and `RecordingRunsTable.tsx` virtualizes those appended cards without resetting measurements for unchanged rows. The controller exposes search progress as server-reported analyzed candidates over the selected status scope's already-loaded recording total; the progress bar needs neither a new count request nor an artifact read, reaches 100% only when the cursor exhausts the search, and preserves its last value after a manual stop. Workflow summaries and ordinary run pages use metadata indexes and omit unused project statistics; compressed recording/replay payloads remain lazy until replay or input-filter scanning needs them. A recording's ordinary parent `nodeExcluded` events, including a Watch branch that exhausts without reaching Stop, replay through the same editor data-flow reducer and retain the recorded **Not ran** state in inline and fullscreen output. Filesystem bundle drift checks run at startup or as throttled background work rather than blocking list requests. The history includes workflow endpoint runs and web-app action graph runs; web-app rows use their route path, such as `/apps/<slug>` or `/apps-latest/<slug>`, as the historical endpoint-at-execution label. Opening a recording hides the modal without flushing that controller state; the explicit modal close button is the reset boundary. The editor opens each virtual replay tab with the active Browser/Node selection instead of the default. Replay and published-version-preview tabs are detached from the workflow tree, so tree synchronization never treats their deliberate absence from it as a remote deletion. Recording mode is bound to both that replay project's ID and its exact virtual path, so its yellow frame, playback controls, and disabled executor status never leak into another open document, even if an old replay artifact reused an ID.
-- `Settings` in the workflow-library bottom action stack opens the wrapper-owned app settings modal. `AppSettingsModal.tsx` is a composition shell: each settings domain owns its form state, normalization, scoped save draft, and post-save behavior in `packages/studio-server-web/dashboard/app-settings/`, while `useSettingsFormResource.ts` provides the shared load/revision/save/conflict lifecycle. This prevents one tab from resetting or saving another tab's unsaved values. The modal uses a macOS-style left vertical tab rail so the many operator settings remain scannable without pushing the active form downward; taller settings panels let the modal grow up to the viewport first, then only the right-side panel scrolls while the tab rail stays fixed. App Settings tab panels do not repeat the active tab name as a heading, and save/error feedback appears in the action row beside the buttons. The `General` tab surfaces app identity and owns the `Trusted hosts` list for exact hostnames that bypass all built-in browser/public-route gates. The `Shell execution` tab sets the timeout and captured-output caps for allowed editor-side server commands, such as Git history and revision comparison; it does not limit workflows, web apps, LLM calls, HTTP Call nodes, or endpoints. The `Rivet Server UI access` tab documents that the editor/dashboard gate mode is selected by deployment env through `RIVET_SERVER_UI_AUTH_MODE`, while storing the OAuth admin-email allowlist in app data. The `Storage` tab is a read-only PostgreSQL/S3 deployment summary, with secret configured flags rather than editable passwords or connection strings. It offers no filesystem/database selectors or Save action. Both local-storage and external-storage use the same managed stack; the panel explains how to set the selected tier's `.env` connections and start a separate external installation without claiming an automatic data transfer. Original v1 legacy restore remains available beneath that summary. The `Endpoints` tab owns published/latest workflow endpoint route slugs plus the default-on bearer-token requirement for public workflow endpoint calls. The `Web apps` tab owns web-app route slugs and browser auth mode: its `Routes` section stores the published/latest app top-level URL slugs in app data, and its `Auth` section stores only whether app visitors use `Key`, `OAuth`, or `No gate`. The `OAuth` tab owns the shared provider, dummy-login, and session settings in app data instead of reading the old OAuth env vars. The workflow and web-app route tabs write the shared `settings/public-routes.json` contract and wait for `/api/config` to reflect changes before showing success. The `Run recordings` tab stores recording queue depth, per-endpoint run history length, and age retention in app data instead of reading the old recordings limit env vars. The `Runtime libraries` tab installs, removes, cancels, and observes Code-node packages through the existing runtime-library job APIs. The `Node executor proxy` tab stores runtime `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` values in app data so both hosted editor Node execution and API/headless endpoint execution can use an outbound proxy without reading those values from `.env`; the same tab also stores optional websocket URL overrides for the hosted Node executor and default Remote Debugger, while blank values keep the normal host-derived `/ws/executor/internal` and `/ws/latest-debugger` defaults. The `Docker` tab is explicitly launcher-only and has no Kubernetes runtime effect.
-- `Migration` is retained only for authenticated eligible legacy-source installations and is hidden on managed Docker/Kubernetes deployments; it is not a local-managed-to-external transfer tool. Its operator-authenticated API tests an explicit managed PostgreSQL/S3 destination, persists a source maintenance marker outside the settings domain, blocks new data requests and WebSocket upgrades, waits for admitted HTTP/editor/web-app work and recording/library jobs to settle, then spawns the retryable filesystem-to-managed importer and an independent verify pass. The editor executor puts a per-run lease in the same app-data mount before checking the marker so a run cannot slip across the pause boundary. The durable status record has no target credentials and an interrupted run requires re-entry; a verified copy does not switch active storage or redirect Kubernetes traffic. Resuming VM writes after a final copy requires re-entered destination credentials and closes its startup gate first, including after a verify-child crash. See [VM to managed migration](vm-to-managed-migration.md).
+- `Settings` in the workflow-library bottom action stack opens the wrapper-owned app settings modal. `AppSettingsModal.tsx` is a composition shell: each settings domain owns its form state, normalization, scoped save draft, and post-save behavior in `packages/studio-server-web/dashboard/app-settings/`, while `useSettingsFormResource.ts` provides the shared load/revision/save/conflict lifecycle. This prevents one tab from resetting or saving another tab's unsaved values. The modal uses a macOS-style left vertical tab rail so the many operator settings remain scannable without pushing the active form downward; taller settings panels let the modal grow up to the viewport first, then only the right-side panel scrolls while the tab rail stays fixed. App Settings tab panels do not repeat the active tab name as a heading, and save/error feedback appears in the action row beside the buttons. The `General` tab surfaces app identity and owns the `Trusted hosts` list for exact hostnames that bypass all built-in browser/public-route gates. The `Shell execution` tab sets the timeout and captured-output caps for allowed editor-side server commands, such as Git history and revision comparison; it does not limit workflows, web apps, LLM calls, HTTP Call nodes, or endpoints. The `Rivet Server UI access` tab documents that the editor/dashboard gate mode is selected by deployment env through `RIVET_SERVER_UI_AUTH_MODE`, while storing the OAuth admin-email allowlist in app data. The `Storage` tab is a read-only PostgreSQL/S3 deployment summary, with secret configured flags rather than editable passwords or connection strings. It offers no filesystem/database selectors or Save action. Both local-storage and external-storage use the same managed stack; the panel explains how to set the selected tier's `.env` connections and start a separate external installation without claiming an automatic data transfer. The `Endpoints` tab owns published/latest workflow endpoint route slugs plus the default-on bearer-token requirement for public workflow endpoint calls. The `Web apps` tab owns web-app route slugs and browser auth mode: its `Routes` section stores the published/latest app top-level URL slugs in app data, and its `Auth` section stores only whether app visitors use `Key`, `OAuth`, or `No gate`. The `OAuth` tab owns the shared provider, dummy-login, and session settings in app data instead of reading the old OAuth env vars. The workflow and web-app route tabs write the shared `settings/public-routes.json` contract and wait for `/api/config` to reflect changes before showing success. The `Run recordings` tab stores recording queue depth, per-endpoint run history length, and age retention in app data instead of reading the old recordings limit env vars. The `Runtime libraries` tab installs, removes, cancels, and observes Code-node packages through the existing runtime-library job APIs. The `Node executor proxy` tab stores runtime `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` values in app data so both hosted editor Node execution and API/headless endpoint execution can use an outbound proxy without reading those values from `.env`; the same tab also stores optional websocket URL overrides for the hosted Node executor and default Remote Debugger, while blank values keep the normal host-derived `/ws/executor/internal` and `/ws/latest-debugger` defaults. The `Docker` tab is explicitly launcher-only and has no Kubernetes runtime effect.
 - `Runtime libraries` keeps `useRuntimeLibrariesState.ts` as the public controller. SSE framing, log merging, and job status patching live in `runtimeLibrariesJobStream.ts`, while the settings-tab panels stay largely presentational.
 - in `filesystem` mode, that tab treats install/remove logs and terminal status as session-local UI state: once the user leaves the tab after a finished job, reopening it falls back to the installed libraries list unless another job is still actively running. `managed` mode keeps its persisted job-state behavior.
 - Browser picker filtering for Rivet's custom file extensions is not fully reliable across browsers, so the dashboard validates the selected filename after picking and the API validates it again before writing anything.
@@ -1510,8 +1366,7 @@ session atom, persisted token or copied history is introduced.
 
 Current managed deployments seed connection settings from deployment `.env` or
 Helm values, then load their encrypted PostgreSQL settings. The Storage tab is
-read-only for the replicated serving contract in both Docker and Kubernetes;
-UI restore replaces application data, not infrastructure connections. The local
+read-only in both Docker and Kubernetes. The local
 launcher provisions PostgreSQL/MinIO automatically without exposing their ports.
 See [storage configuration](server-stack.md) for the configuration accepted by each launcher.
 

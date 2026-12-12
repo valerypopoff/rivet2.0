@@ -13,50 +13,6 @@ on your own host. For everyday editing, see
 [project relationships and bundle maps](./user-guide/working-with-projects.md#project-status-and-relationships-in-studio-server),
 and [recordings](./user-guide/recordings.md).
 
-## Restore a legacy backup
-
-If a fully uploaded backup fails validation because you edited it, **Proceed
-anyway** lets you bypass its original integrity checks. This is dangerous: removed
-data will not be restored. Removing recordings, including their whole folder, is
-supported this way. You must still confirm replacement after preparation. Unsafe
-archives, invalid data, missing required roots and installation/storage safety
-checks cannot be bypassed. The original backup is recommended.
-
-On a restore-capable managed PostgreSQL/S3 deployment, open **Settings → Storage →
-Restore legacy backup** and select the original `.tar.gz` backup downloaded before
-the legacy storage upgrade. Review its date and contents, then type
-`RESTORE LEGACY BACKUP` to confirm destructive replacement.
-
-Rivet validates the archive before deleting data, pauses application work, imports
-and verifies the backup, and restarts automatically. Workflows, published endpoint
-paths/history, recordings and supported server settings are restored, including
-environment variables entered in the UI and their Browser permissions. Current
-database/S3 connections, deployment secrets and administrator access remain
-unchanged. If the UI uses OAuth, its shared OAuth settings are also kept; with
-key-based UI login, web-app OAuth settings are restored from the backup.
-Imported schedules stay disabled. Endpoint URLs use the new host.
-Once normal service resumes, restored retention policies apply to historical data
-using its original timestamps; restoration does not renew old recordings' age.
-
-This is not a merge and does not back up current destination data. Only registered
-application tables and verified referenced artifacts are removed; unrelated objects
-and unknown historical versions remain untouched. Runtime-library archives are
-retained because another installation could share them; the restored server still
-uses only the backup's library catalog. Native modules and executable runtime binaries
-cannot be certified from this legacy format and stop validation before deletion.
-
-You can close the browser and reopen the normal Rivet page; during maintenance it
-automatically shows restore progress and recovery. The dedicated
-`/?restore-legacy-backup` link also works. After deletion starts, errors keep Rivet in maintenance
-and offer **Retry restore**; do not manually unblock or clear storage. The installation
-must run the restore-capable images and have the required scratch storage and
-database/object permissions. No per-restore shell commands are required.
-Restore storage must fit the upload, extracted data and runtime-library archive;
-an insufficient-space validation message means the dedicated storage needs to be
-enlarged before uploading again. Large backups also need adequate container memory.
-You can cancel validation or dismiss a non-destructive failure. Once you confirm
-replacement, it cannot be cancelled.
-
 ## Upload a project bundle
 
 Right-click the workflow library or a destination folder and choose **Upload
@@ -228,11 +184,6 @@ and MinIO; external-storage uses the services you provide. The panel explains ho
 to configure the selected tier's connections in `.env` and start its
 `external-storage` command. Starting another deployment does not move existing
 data—keep the original data and keys until a supported transfer is verified.
-The legacy Migration and Local storage upgrade tabs are not shown on managed
-deployments. **Restore legacy backup** remains available for original v1 legacy
-archives; it is not a general PostgreSQL/S3 backup restore.
-Environment variables entered in Rivet's Settings remain supported and are
-restored from compatible legacy backups.
 
 In **Settings → Deployment**, **Concurrent runs per execution replica** controls how
 many published endpoint, web-app and scheduled runs each execution worker can
@@ -272,9 +223,8 @@ shows a warning rather than presenting an incomplete history as complete.
 ### Move an existing installation
 
 Do not replace a running file/SQLite installation with the new images in place.
-Export or transfer data with its previous working release first; keep old data
-and encryption keys until the new server is verified. The UI restore above
-accepts the original version-1 legacy backup, not arbitrary SQLite snapshots.
+Export or transfer data with its previous working release first. Keep old data
+and encryption keys until the new server is verified.
 For a complete filesystem copy or an intact SQLite generation, follow the
 [offline migration and verification procedure](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/vm-to-managed-migration.md#offline-cli-sequence).
 
@@ -414,12 +364,9 @@ On servers configured for overlapping developer-backend upgrades, editing and
 debugging can continue while the replacement starts. An existing editor run stays
 on its original backend until it finishes; it is not automatically restarted.
 
-Bundle preparation and backup-restore operations have one exclusive housekeeping
-owner. During its short handover, a new request may say **Maintenance handover in
-progress**. Wait and try again explicitly. If an upload or another modifying
-request lost its response, check its existing operation before retrying: a lost
-connection does not prove that the request failed. Never start a second restore
-to work around a handover warning.
+One backend handles bundle preparation. If you see **Maintenance handover in
+progress**, wait for the handover to finish. If a request lost its response,
+check the existing operation before retrying.
 
 This configuration protects planned backend updates, not node failure or every
 part of the developer UI. The single web server is a separate availability limit.

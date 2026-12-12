@@ -16,7 +16,6 @@ import { getWebAppAuthMode } from '../web-app-oauth.js';
 import { readDeploymentStorageRuntimeSettingsSync } from '../deployment-storage-settings.js';
 import { readExecutorUrlOverrideSettingsSync } from '../executor-url-override-settings.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { getLegacyRestoreWorkspaceEpoch, isLegacyRestorePaused } from '../legacy-restore/service.js';
 import { readOwnerRoutingConfig, executorOwnerPath } from '../ha-owner-routing.js';
 
 export const configRouter = Router();
@@ -47,9 +46,6 @@ configRouter.get('/config', (req, res) => {
   const ownerRouting = readOwnerRoutingConfig();
 
   res.set('Cache-Control', 'no-store').json({
-    ...(process.env.RIVET_LEGACY_RESTORE_ENABLED === '1'
-      ? { legacyRestoreEpoch: getLegacyRestoreWorkspaceEpoch(), legacyRestoreMaintenance: isLegacyRestorePaused() }
-      : {}),
     hostedMode: true,
     // Node availability is separate from the live Settings policy for accepting writes.
     workflowEvents: true,

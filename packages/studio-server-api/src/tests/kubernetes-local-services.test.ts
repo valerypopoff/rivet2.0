@@ -66,7 +66,6 @@ test('local services use namespace-scoped URLs, escaped credentials, key auth an
   assert.equal(c.routeConfig.requireUiGateKey, true);
   const values = yaml.parse(configModule.renderKubernetesLauncherValuesYaml(c));
   assert.equal(values.postgres.maxConnections, 200);
-  assert.equal(values.legacyRestore.enabled, true);
   assert.equal(values.appSettings.backend, 'postgres');
   assert.ok(!JSON.stringify(values).includes(env.RIVET_K8S_LOCAL_POSTGRES_PASSWORD));
   const resources = services.localDependencyResources(c);

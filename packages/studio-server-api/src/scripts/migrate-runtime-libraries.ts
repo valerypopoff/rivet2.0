@@ -125,13 +125,13 @@ export async function readSourceManifest(root: string): Promise<RuntimeLibraryMa
   return (await readSourceRuntimeSelection(root)).manifest;
 }
 
-export async function createSourceArchive(root: string, temporaryDirectory?: string): Promise<Buffer> {
+export async function createSourceArchive(root: string): Promise<Buffer> {
   const source = await readSourceRuntimeSelection(root);
   if (!source.directory) throw new Error('Source runtime libraries have no release to archive.');
-  return createRuntimeLibraryDirectoryArchive(source.directory, temporaryDirectory);
+  return createRuntimeLibraryDirectoryArchive(source.directory);
 }
 
-export async function validateRuntimeLibraryDirectory(current: string): Promise<void> {
+async function validateRuntimeLibraryDirectory(current: string): Promise<void> {
   await assertRealSourceDirectory(current);
   const archiveRoot = await fs.realpath(current);
   async function validateEntry(filePath: string): Promise<void> {
@@ -162,10 +162,8 @@ export async function validateRuntimeLibraryDirectory(current: string): Promise<
   }
 }
 
-export async function createRuntimeLibraryDirectoryArchive(
-  current: string,
-  temporaryDirectory = os.tmpdir(),
-): Promise<Buffer> {
+export async function createRuntimeLibraryDirectoryArchive(current: string): Promise<Buffer> {
+  const temporaryDirectory = os.tmpdir();
   await validateRuntimeLibraryDirectory(current);
   await assertRealSourceDirectory(temporaryDirectory);
   await assertRuntimeLibraryArchiveSpace(current, temporaryDirectory);
@@ -180,8 +178,8 @@ export async function createRuntimeLibraryDirectoryArchive(
   }
 }
 
-/** Conservative tar/PAX allowance, checked before restore deletes data and again before writing the tar. */
-export async function assertRuntimeLibraryArchiveSpace(current: string, temporaryDirectory: string): Promise<bigint> {
+/** Allow space for tar headers and PAX records before writing the archive. */
+async function assertRuntimeLibraryArchiveSpace(current: string, temporaryDirectory: string): Promise<bigint> {
   let bytes = 1024n;
   const visit = async (file: string): Promise<void> => {
     const stat = await fs.lstat(file, { bigint: true });
@@ -194,7 +192,7 @@ export async function assertRuntimeLibraryArchiveSpace(current: string, temporar
   await visit(current);
   const space = await fs.statfs(temporaryDirectory, { bigint: true });
   if (space.bavail * space.bsize < bytes + 64n * 1024n ** 2n)
-    throw new Error('Insufficient restore scratch space for the runtime-library artifact.');
+    throw new Error('Insufficient scratch space for the runtime-library artifact.');
   return bytes;
 }
 
@@ -204,15 +202,11 @@ export async function migrateRuntimeLibraries(options: {
   target: ManagedWorkflowStorageConfig;
   verifyOnly?: boolean;
   sourceState?: LocalRuntimeLibraryState;
-  /** Restore preflight either rejects copied native modules or attests a fresh target-platform installation. */
-  platformValidated?: boolean;
-  /** Restore has dedicated PVC scratch; do not spill its archive onto the pod's small /tmp volume. */
-  artifactTemporaryDirectory?: string;
 }): Promise<number> {
   const source = options.sourceState ? null : await readSourceRuntimeSelection(options.sourceRoot);
   const manifest = options.sourceState?.manifest ?? source!.manifest;
   const hasPackages = Object.keys(manifest.packages).length > 0;
-  if (hasPackages && !options.platformValidated && process.env.RIVET_MIGRATION_RUNTIME_PLATFORM_ACK !== '1') {
+  if (hasPackages && process.env.RIVET_MIGRATION_RUNTIME_PLATFORM_ACK !== '1') {
     throw new Error(
       'Runtime libraries may contain native binaries. Confirm matching source/target image, OS, architecture and Node ABI with RIVET_MIGRATION_RUNTIME_PLATFORM_ACK=1.',
     );
@@ -220,7 +214,7 @@ export async function migrateRuntimeLibraries(options: {
   const archive = hasPackages
     ? options.sourceState
       ? options.sourceState.archive
-      : await createRuntimeLibraryDirectoryArchive(source!.directory!, options.artifactTemporaryDirectory)
+      : await createRuntimeLibraryDirectoryArchive(source!.directory!)
     : null;
   if (hasPackages && !archive) throw new Error('Selected runtime libraries have packages but no immutable archive.');
   const archiveSha = archive ? createHash('sha256').update(archive).digest('hex') : null;

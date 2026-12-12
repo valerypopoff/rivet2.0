@@ -26,17 +26,6 @@ function createMock(plane) {
       res.end('Fixture login required.');
       return;
     }
-    if (plane === 'api' && req.method === 'POST' && req.url === '/api/legacy-restore/upload') {
-      let bytes = 0;
-      req.on('data', (chunk) => {
-        bytes += chunk.length;
-      });
-      req.on('end', () => {
-        res.writeHead(202, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ bytes }));
-      });
-      return;
-    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ plane, path: req.url, headers: req.headers }));
   });

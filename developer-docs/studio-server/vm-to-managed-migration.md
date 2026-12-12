@@ -1,51 +1,14 @@
 # Move an existing installation to PostgreSQL and S3
 
-Choose the procedure that matches your source. A running file or SQLite
-installation must be exported with its previous working release or copied
-offline. Keep the original data, software, settings encryption key and a
+Use a complete offline copy of the source filesystem or SQLite generation.
+Export a running installation with its previous working release first.
+Keep the original data, software, settings encryption key and a
 recoverable backup until you have verified the destination. Never point new
 server images directly at the old data directory.
 
-## Restore a downloaded legacy backup into initialized Kubernetes
-
-The same restore panel is available on the [supported server stack](server-stack.md).
-This operation replaces data in the selected installation. Confirm the destination,
-back up any state you need to keep and allow for upload, extraction and recovery
-space. The input must be an original version-1 Rivet browser backup. Arbitrary
-volume snapshots and SQLite database files cannot be uploaded here.
-
-Open **Settings → Storage → Restore legacy backup**.
-Upload the original gzip tar archive. The server validates its version-1
-`rivet-browser-legacy-backup` manifest and source fingerprints, requires the exact
-`RESTORE LEGACY BACKUP` confirmation, then pauses, replaces and exactly verifies
-application state through the same importer described below. Prefer the untouched
-archive; unpacking/repacking can change its integrity evidence and permissions.
-
-After validation, review the selected installation, import counts, integrity
-warnings and replacement scope before confirming. The server drains active
-work, imports the data, verifies it and restarts. If a restore stops partway,
-preserve its scratch storage and recovery checkpoint. Follow the
-[installation recovery procedure](server-stack.md#ownership-startup-and-recovery)
-before accepting writes.
-
-### Target-platform runtime preparation
-
-Runtime tar buffering is checked against the selected decoded budget during
-preparation and immediately before deletion, using a conservative header/padding
-allowance. Reinstallation additionally reserves four source-tree allowances for
-the candidate, npm cache and artifact margin. Upload size alone never certifies
-memory or scratch capacity.
-
-Portable JavaScript releases retain the existing byte-preserving path. A native
-runtime release is instead reinstalled **before confirmation**, into a separate
-`prepared-runtime/` child of the UUID-owned restore scratch. The existing runtime
-npm installer is reused with `npm ci --omit=dev --ignore-scripts`; archive scripts,
-`.npmrc` files, administrator credentials and application environment variables
-are never passed to it. Public npm registry HTTPS access is required.
-The backup's v2/v3 npm lockfile must match the manifest and installed root-package
-versions and contain integrity-pinned public-registry artifacts, not file/git/link
-or credential-bearing sources. `latest` in the manifest does not select today's
-latest version: the original lock selects exact root and transitive versions.
+The Storage tab is read-only. If only an old archive remains, use the release
+that supports that archive to recover an isolated source before migration.
+Never upload an archive to a running installation or unpack it over live data.
 
 ## Offline CLI sequence
 

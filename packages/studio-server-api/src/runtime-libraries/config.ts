@@ -5,7 +5,6 @@ import {
 } from '../routes/workflows/storage-config.js';
 import { badRequest } from '../utils/httpError.js';
 import { parseBoolean, parsePositiveInt } from '../utils/env-parsing.js';
-import { isLegacyRestorePaused } from '../legacy-restore/service.js';
 import type {
   RuntimeLibrariesBackendMode,
   RuntimeLibraryProcessRole,
@@ -131,7 +130,6 @@ export function getManagedRuntimeLibrariesConfig(): ManagedRuntimeLibrariesConfi
       readEnv(RUNTIME_LIBRARIES_REPLICA_STATUS_CLEANUP_INTERVAL_ENV_NAME),
       getDefaultReplicaStatusCleanupIntervalMs(workflowConfig.databaseMode),
     ),
-    jobWorkerEnabled:
-      !isLegacyRestorePaused() && parseBoolean(readEnv(RUNTIME_LIBRARIES_JOB_WORKER_ENABLED_ENV_NAME), true),
+    jobWorkerEnabled: parseBoolean(readEnv(RUNTIME_LIBRARIES_JOB_WORKER_ENABLED_ENV_NAME), true),
   };
 }

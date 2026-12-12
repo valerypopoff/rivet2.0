@@ -75,12 +75,10 @@ The nginx configs keep a `100 MiB` server-wide body limit for API/editor payload
 
 ### HTTP body admission and parsing
 
-Legacy backup restore is a separate streaming route with a 10 GiB archive cap,
-including both VM edge listeners. The internal UI-auth subrequest disables its
-own body-size check because it inherits the parent's Content-Length but forwards
-no body. It remains `internal`, with request-body forwarding off and upstream
-Content-Length cleared. Never raise general public limits or bypass authentication
-to work around large restore uploads.
+The internal UI-auth subrequest disables its own body-size check because it
+inherits the parent's Content-Length but forwards no body. It stays internal
+with upstream Content-Length cleared. The VM edge applies its standard body
+limit to all API paths.
 
 The API does not install a catch-all body parser. Each body-consuming route owns its parser and places authentication or request preflight before it:
 
@@ -285,13 +283,13 @@ The wrapper API currently exposes these groups behind `/api`:
 - `/api/app-settings/run-recordings`
   - guarded app-settings helper for recording queue depth, per-endpoint history length, and age-retention limits
 - `/api/app-settings/deployment-storage`
-  - guarded app-settings helper for workflow/runtime-library storage mode, filesystem artifact root, managed PostgreSQL settings, and managed object-storage settings; secret values are write-only from the browser
+  - returns deployment-owned PostgreSQL and object storage settings for the read-only Storage tab. The API reports whether secrets are configured and rejects browser updates.
 - `/api/app-settings/workflow-endpoint-auth`
   - guarded app-settings helper for the default-on workflow endpoint bearer-token requirement
 - `/api/app-settings/web-app-auth`
   - guarded app-settings helper behind `Settings` -> `Web apps` auth mode, `Settings` -> `OAuth` provider/session settings, and `Settings` -> `Rivet Server UI access` admin settings
 
-Use the [restore panel or offline importer](vm-to-managed-migration.md) to migrate a legacy installation.
+Use the [offline importer](vm-to-managed-migration.md) to migrate a legacy installation.
 
 Current tree-response note:
 
@@ -397,7 +395,11 @@ Server UI OAuth is a two-step bootstrap:
 4. Register the server UI callback URL with the provider: `https://your-host/__rivet_auth/oauth/callback`.
 5. Change `.env` / deployment env to `RIVET_SERVER_UI_AUTH_MODE=oauth` and recreate the API container or rollout the API pod so the mode env is re-read.
 
-The saved web-app callback URL remains the visitor-web-app callback, usually `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/callback`. It is separate from the server UI callback above. Retired `RIVET_SERVER_UI_OAUTH_*` env values are ignored; the OAuth provider details and server UI admin allowlist live in the active `web-app-auth` settings domain (SQLite for fresh/upgraded local installations, `settings/web-app-auth.json` under `RIVET_APP_DATA_ROOT` for legacy file mode, or encrypted PostgreSQL in managed mode), but the UI shows them in separate `OAuth` and `Rivet Server UI access` tabs.
+The visitor callback usually uses `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/callback`.
+The server UI callback uses the separate path above. The API ignores retired
+`RIVET_SERVER_UI_OAUTH_*` variables. The OAuth provider details and server UI
+admin allowlist share the encrypted `web-app-auth` settings in PostgreSQL.
+The dashboard presents them in the `OAuth` and `Rivet Server UI access` tabs.
 
 Server UI OAuth sessions are fail-closed. Empty admin email lists deny all OAuth users. State cookies and session cookies are bound to the active saved OAuth settings version, so changing provider URL, client credentials, scopes, email claim, admin emails, or session policy invalidates stale sign-ins without needing to rotate `RIVET_KEY`.
 
@@ -419,7 +421,32 @@ web-app OAuth sessions; with Local dummy the next sign-in can use another email.
 
 Rivet web apps are browser surfaces with wrapper-owned route and auth policy. Web-app routes and auth live in `Settings` -> `Web apps`; workflow endpoint route families live in `Settings` -> `Endpoints`.
 
-The `Endpoints` tab's `Routes` section controls the published/latest workflow endpoint URL slugs. The `Web apps` tab's `Routes` section controls the published/latest web-app URL slugs. Both sections update one typed `public-routes` settings domain. Fresh/upgraded single-host mode persists this domain in SQLite; legacy file mode uses `settings/public-routes.json` under `RIVET_APP_DATA_ROOT`, and Kubernetes uses PostgreSQL. Supported Compose and Kubernetes proxies poll the authenticated non-secret API projection; the JSON-file watcher remains a compatibility fallback for custom legacy deployments. The proxy regenerates the nginx public-route include, validates it with `nginx -t`, and reloads nginx, so changing these slugs does not require recreating/restarting the stack. If no saved value exists, deployment env defaults are used for first-run bootstrap: `RIVET_PUBLISHED_WORKFLOWS_BASE_PATH`, `RIVET_LATEST_WORKFLOWS_BASE_PATH`, `RIVET_PUBLISHED_APPS_BASE_PATH`, `RIVET_LATEST_APPS_BASE_PATH`, then the legacy web-app aliases, then `/workflows`, `/workflows-latest`, `/apps`, and `/apps-latest`. A malformed or invalid saved value fails loudly rather than silently switching top-level route families. The saved slugs must be single top-level URL segments, unique across all four route families, and cannot use reserved top-level routes such as `api`, `ws`, `internal`, `ui-auth`, `assets`, `node_modules`, or `__rivet_auth`.
+Both tabs show the dashboard's browser origin (scheme, host and optional port)
+followed by `/` as a read-only prefix for published and latest routes. This
+matches copied links when Rivet is behind a reverse proxy. Only the slug is
+editable and saved, so opening the same server through another address updates
+the prefix without changing route settings.
+
+The four slugs share the `public-routes` settings in PostgreSQL. Each must be
+a unique top-level segment of up to 64 characters. Rivet trims surrounding
+slashes and lowercases the slug. It accepts letters, digits and interior
+hyphens. Reserved paths include `api`, `ws`, `internal`, `ui-auth`, `assets`,
+`node_modules` and `__rivet_auth`.
+
+When a route has no saved value, Rivet uses the corresponding environment
+variable, then any legacy web-app alias, then the default path.
+
+| Route | Environment variable | Default |
+| --- | --- | --- |
+| Published workflows | `RIVET_PUBLISHED_WORKFLOWS_BASE_PATH` | `/workflows` |
+| Latest workflows | `RIVET_LATEST_WORKFLOWS_BASE_PATH` | `/workflows-latest` |
+| Published web apps | `RIVET_PUBLISHED_APPS_BASE_PATH` | `/apps` |
+| Latest web apps | `RIVET_LATEST_APPS_BASE_PATH` | `/apps-latest` |
+
+An invalid saved value causes a configuration error. Compose and Kubernetes
+proxies poll the authenticated API for public routes. After a change the proxy
+regenerates the route include, validates it with `nginx -t` and reloads nginx.
+The stack can keep running during the change.
 
 The `Auth` section controls the API-owned web-app auth mode, not `.env`:
 
@@ -676,7 +703,11 @@ Important limitation:
 - API-hosted published/latest execution does not currently register package plugins from local app-data
 - package-plugin install/load remains a control-plane and editor/executor concern
 - the execution-plane `app-data` contract is therefore intentionally minimal today; plugin-backed published endpoint execution is not something the current split newly enables
-- App Settings -> `Storage`, `Run recordings`, `Web apps`, `Endpoints`, and `Node executor proxy` use the active settings repository. Fresh/upgraded single-host deployments persist these domains in private SQLite; legacy file mode persists private JSON files under app data. Kubernetes stores the same typed domains as encrypted, revisioned PostgreSQL rows; execution replicas read them directly and the co-located editor executor receives an authenticated loopback startup snapshot plus proxy-setting refreshes. Optional hosted executor/default-debugger websocket URL overrides remain blank by default, which keeps the normal request-host-derived websocket URLs.
+- Compose and Kubernetes store settings in encrypted, revisioned PostgreSQL rows.
+  Execution replicas read them directly. The co-located editor executor receives
+  an authenticated loopback startup snapshot and proxy-setting refreshes.
+  Blank hosted executor and debugger WebSocket URL overrides preserve the
+  request-host defaults.
 
 ## Latest Debugger Model
 
@@ -805,10 +836,9 @@ Latest remote debugging is enabled by default and separate from the executor web
 - the browser-facing websocket path is `/ws/latest-debugger`, optionally followed by `@<channel>`
 - when disabled, websocket upgrades on `/ws/latest-debugger` are rejected with `404`
 
-Endpoint recording persistence is unaffected by debugger state. Latest workflow runs still persist normal recording history when recordings are enabled:
-
-- in `filesystem` mode, as recording bundles under `RIVET_WORKFLOW_RECORDINGS_ROOT` plus SQLite index rows
-- in `managed` mode, as Postgres metadata plus recording/replay blobs in object storage
+Debugger state does not affect recording persistence. When recording is enabled,
+latest workflow runs save metadata in PostgreSQL and recording and replay blobs
+in object storage.
 
 Kubernetes support note:
 

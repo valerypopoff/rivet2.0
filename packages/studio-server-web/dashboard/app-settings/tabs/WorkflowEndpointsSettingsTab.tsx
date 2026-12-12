@@ -1,6 +1,6 @@
 import TextField from '@atlaskit/textfield';
 
-import { BooleanSetting } from '../SettingsControls';
+import { BooleanSetting, RouteSlugField } from '../SettingsControls';
 import type { usePublicRoutesForm } from '../usePublicRoutesForm';
 import type { useRuntimeLimitsForm } from '../useRuntimeLimitsForm';
 import type { useWorkflowEndpointAuthForm } from '../useWorkflowEndpointAuthForm';
@@ -19,30 +19,20 @@ export function WorkflowEndpointsSettingsTab({
       <section className="app-settings-section" aria-label="Workflow endpoint routes">
         <div className="app-settings-section-title">Routes</div>
         <div className="app-settings-field-grid" aria-busy={routes.controlsDisabled}>
-          <label className="app-settings-field">
-            <span className="app-settings-field-label">Published workflow endpoint URL slug</span>
-            <div className="project-settings-input-row project-settings-prefixed-input-row app-settings-prefixed-input-row">
-              <span className="project-settings-url-prefix">/</span>
-              <TextField aria-label="Published workflow endpoint URL slug" className="project-settings-input text-field-size-l" value={routes.form.publishedWorkflowsSlug} isDisabled={routes.controlsDisabled} placeholder="workflows" onChange={(event) => {
-                const value = event.currentTarget.value;
-                routes.setForm((form) => ({ ...form, publishedWorkflowsSlug: value }));
-                routes.clearFeedback();
-              }} />
-            </div>
-            <span className="app-settings-field-help">Published workflow endpoints open from this top-level URL slug.</span>
-          </label>
-          <label className="app-settings-field">
-            <span className="app-settings-field-label">Latest saved workflow endpoint URL slug</span>
-            <div className="project-settings-input-row project-settings-prefixed-input-row app-settings-prefixed-input-row">
-              <span className="project-settings-url-prefix">/</span>
-              <TextField aria-label="Latest saved workflow endpoint URL slug" className="project-settings-input text-field-size-l" value={routes.form.latestWorkflowsSlug} isDisabled={routes.controlsDisabled} placeholder="workflows-latest" onChange={(event) => {
-                const value = event.currentTarget.value;
-                routes.setForm((form) => ({ ...form, latestWorkflowsSlug: value }));
-                routes.clearFeedback();
-              }} />
-            </div>
-            <span className="app-settings-field-help">Latest saved draft workflow endpoints open from this top-level URL slug.</span>
-          </label>
+          <RouteSlugField
+            routes={routes}
+            field="publishedWorkflowsSlug"
+            label="Published workflow endpoint URL slug"
+            placeholder="workflows"
+            help="Published workflow endpoints open from this top-level URL slug."
+          />
+          <RouteSlugField
+            routes={routes}
+            field="latestWorkflowsSlug"
+            label="Latest saved workflow endpoint URL slug"
+            placeholder="workflows-latest"
+            help="Latest saved draft workflow endpoints open from this top-level URL slug."
+          />
         </div>
       </section>
 

@@ -439,7 +439,7 @@ The verified sizes (2026-10-30) are Baseten Joey-1 2B, Elephant-1 9B and
 Mammoth-1 27B ([Baseten model card](https://huggingface.co/baselabs/joey-1)),
 Microsoft Decision-1 9B ([Microsoft announcement](https://commandline.microsoft.com/microsoft-decision-1-model-foundry/)),
 and both curated Perplexity models 27B ([Perplexity model names](https://docs.perplexity.ai/docs/decisions/quickstart#model-names)).
-Jev, hosted Liquid d1/d1.1, GPT-6 Luna and SubQ Snap retain labels without a size
+Jev, hosted Liquid models, GPT-6 Luna and SubQ Snap retain labels without a size
 because no parameter count was verified for those exact models. Do not infer a
 hosted model's size from a similarly named open-weight sibling.
 **Custom model…** reveals a text field while preserving the current model until
@@ -489,26 +489,23 @@ or capability: update those separately only when verified.
 
 Liquid d1's Core-owned accounting rate is **$0.02 / MTok input** and **$0 / MTok output**, rechecked against [Liquid's pricing page](https://www.liquid.ai/pricing) on 2026-10-26 rather than the older launch price. The [decision-model API documentation](https://docs.liquid.ai/lfm/models/d1) defines the compatible question/response protocol. The implicit Model selection and canvas default follow the selected provider. Switching providers does not overwrite an explicit authored or input-supplied model: select the new provider's default. Calibrated thresholds may need reevaluation when changing models, even though the question format is compatible.
 
-#### Liquid d1.1
+#### Liquid d1.3 Ultra
 
-The existing `liquid` provider also accepts `d1.1` in inline, Profile and Model-input
-paths. Rivet retains `d1` as its default so updating Rivet does not silently change
-an authored model or calibrated decisions. The shared model dropdown makes `d1.1`
-discoverable without adding another provider, credential or node format.
-Both recognized models support shared-State images through the same ordered
-top-level `images` array and numbered State references, with the same eight-image,
-4.5 MB request, 10,000-patch and 100:1 aspect-ratio limits. Neither supports images
-inside Question Instructions or Bounding Box in this integration. Unknown future
-model IDs and `d1:free` remain image-disabled; text requests stay forward-compatible.
+Select `d1.3-ultra` inline, in a Profile or via the Model input. The
+[hosted model guide](https://docs.liquid.ai/lfm/models/d1) lists $0.042 per
+million input tokens including images, with zero output tokens. Require an
+exact request and response model match for this rate. Keep legacy `d1` pricing
+separate and leave `d1.1` unpriced. Liquid deprecated both older IDs. Rivet
+retains the `d1` default to preserve calibrated workflows.
 
-The public pricing page names `d1`, not `d1.1`. Until a rate is explicitly verified
-for the latter, d1.1 Cost is unknown/excluded, and d1/d1.1 requested/returned pairs
-are not presumed pricing aliases. Output generation remains zero; free output
-alone is not a verified total cost. Tests preserve raw Usage and Answers.
-`OpenAIDecisions.test.ts` covers both Liquid models with real Profile-node outputs,
-and `ClassifierState.test.ts` checks d1.1's image admission bound. The existing
-hosted Liquid observer checks d1.1 selection and Profile extraction without
-rewriting legacy/default d1 configuration.
+The picker and image admission share the same Liquid model list. All three
+use ordered top-level `images` and numbered State references with the existing
+eight-image, 4.5 MB request, 10,000-patch and 100:1 aspect-ratio limits.
+Liquid accepts PNG, JPEG and WebP. GIF fails before HTTP.
+Other IDs remain text-only. Rivet exposes Choice, Score and Noul with shared
+State images. Ultra also supports [Bounding Box](#bounding-box-questions).
+Audio, question images and additional Liquid question types
+are outside this adapter's contract.
 
 Local real-HTTP verification (no provider credentials or paid inference):
 
@@ -517,8 +514,11 @@ postman simulation run postman/simulations/rivet-liquid-decisions.sim.yaml --por
 yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-liquid-simulation.mts
 ```
 
-See its [simulation context](../postman/simulations/rivet-liquid-decisions.context.md)
-for source assumptions and run evidence. Stop the local listener afterwards.
+The [simulation](../postman/simulations/rivet-liquid-decisions.context.md) sends
+one request per model. Legacy IDs run inline. Ultra uses the Profile's Model
+input with a mixed batch including Box. Keep the inline settings distinct from
+the Profile so ignoring the Profile cannot accidentally pass. Stop the listener
+afterwards.
 
 ### Microsoft Decision-1 through OpenRouter
 
@@ -774,7 +774,7 @@ full image content (including animated PNG rejection), processed/expanded image
 size and token/context limits; Rivet's header inspection is not a decoder. No
 automatic resizing, format conversion or experimental long-context header is added.
 Usage already includes image input tokens: charge the ordinary Jev input rate once.
-Bounding Box requires the verified Jev 1.14 models described below. Question-local
+For Jev, Bounding Box requires the verified 1.14 models described below. Question-local
 Instructions use the same image contract.
 
 `JevImages.test.ts` covers inline/Profile use, aliases, ordered/repeated images,
@@ -878,33 +878,37 @@ The Question editor labels native `type: 'box'` as **Bounding Box**. The
 [Jev Box contract](https://docs.typesafe.ai/primitives/box) requires 1.14;
 `JEV_BOX_MODELS` allows only `jev-1.14.0`, `jev-latest` and `jev-preview`.
 `supportsBoxQuestions` is separate from image capability (Jev 1.13 has images
-but no Box). Unverified models and other providers fail as `capability` before
+but no Box). Liquid enables Box only for `d1.3-ultra`. Other models fail as `capability` before
 HTTP; ordered Profile fallback preserves the complete mixed question batch.
 
 Box takes Instructions and no Criteria. The editor hides criteria controls,
 ports and inactive interpolation references without deleting saved settings;
 the node never reads hidden Criteria inputs. Direct definitions with non-undefined
-criteria fail validation. Each Box needs an image in shared State or its own
-Instructions; another question's private image does not satisfy it. Requests
+criteria fail validation. Each Jev Box needs an image in shared State or its own
+Instructions; another question's private image does not satisfy it. Jev requests
 retain native Box shape and enable the experimental image header.
 
-Answers contain `{ type: 'box', box: { top, bottom, left, right }, confidence }`.
+Jev answers contain `{ type: 'box', box: { top, bottom, left, right }, confidence }`.
 The four documented edges are fractions of image dimensions from the top-left.
 Response validation requires exactly four own finite-number edges and an own
 finite confidence; it preserves provider values without range/order checks,
 clamping, rounding or conversion to pixels, consistent with the existing numeric
-trust contract. Missing/wrong-type fields remain malformed responses. Box always
-returns one box, with no not-found sentinel: use a separate Noul visibility check.
+trust contract. Missing/wrong-type fields remain malformed responses. Jev always
+returns one box. Use a separate Noul visibility check.
+
+Liquid requires exactly one shared image for the whole batch and sends no Jev
+header. Its answers also require a finite `found` probability. Liquid can return
+an explicit `box: null` for an absent target. Preserve this distinction from a
+missing field and validate non-null coordinates as for Jev.
 There is no automatic image cropping or overlay. Jev output usage is retained;
 the documented output-token price remains free.
 
-`ClassifierBoundingBox.test.ts` covers node construction and inactive settings,
-all verified models, inline/Profile modes, shared/local image placement, mixed
-Box/Noul batches, fallback, zero-HTTP capability/input failures, malformed shape
-and trusted numeric values. The browser fixture switches Choice→Box→Choice→Box
-and executes the resulting Question graph. The existing local simulation also
-runs actual Box HTTP requests with generated PNGs; neither proves live model
-accuracy, availability or production readiness. This provider feature remains experimental.
+`ClassifierBoundingBox.test.ts` checks Jev image placement, Profile fallback
+and Liquid's found and absent targets in one billed request. It checks malformed
+answers directly and verifies that unsupported batches fail before HTTP.
+`ClassifierState.test.ts` covers the eight-image boundary for ordinary Liquid
+questions. The browser fixture switches Choice→Box→Choice→Box and executes
+the resulting Question graph. Local fixtures do not measure live model accuracy.
 
 `OpenAIDecisions.test.ts` runs real Question/Evaluate nodes and mocked HTTP boundaries for mixed/legacy/structured definitions, special keys, native diagnostics, shared image bytes, snapshots, unsupported question image fields, capability rejection, refusals, retry payloads and response shape. `ClassifierState.test.ts` exercises real Assemble Message/Array/Evaluate chains, ordered native provider payloads, structured-state compatibility, bare base64 detection, rejected content and provider limits. The headless observer covers OpenAI selection, model/credential defaults, the State port and absence of separate Images/Question image controls. Live calls require an operator-supplied key; mock contract tests do not prove account/model access.
 
@@ -1130,9 +1134,9 @@ for known costs: `{ llm, classifier, other }`, in USD. Evaluate contributes to
 See [execution data flow](./EXECUTION-DATA-FLOW.md) for ownership, early snapshots,
 authored metric-name overrides, and incomplete-pricing semantics.
 
-Rates were rechecked against the primary provider documentation on 2026-10-07. Charge the successful response's aggregate `usage.input_tokens` once: do not estimate tokens from text length/base64 bytes, multiply by question count, or add image tokens separately. [Liquid's usage contract](https://docs.liquid.ai/lfm/models/decision-models) already includes image tokens for every question (for example, two questions about a 1024×1024 image include 3,072 image tokens plus text). Jev reports request-level usage. OpenAI Decisions' cache-read, cache-write and output charges are zero; do not import Chat/Responses caching discounts or output rates even if those detail fields are present. Its long-context threshold uses `input_tokens`, not `total_tokens` or output tokens. `ClassifierCredentialsAndPricing.test.ts` exercises these rules through the calculator and real Evaluate nodes, with multi-question text/image evidence, diagnostics, Usage details on/off, tiny fractional USD costs, and both sides of the context threshold.
+Rates were rechecked against the primary provider documentation on 2026-10-07. Charge the successful response's aggregate `usage.input_tokens` once: do not estimate tokens from text length/base64 bytes, multiply by question count, or add image tokens separately. [Liquid's usage contract](https://docs.liquid.ai/lfm/models/d1) includes shared images once per request, even with multiple questions. Jev reports request-level usage. OpenAI Decisions' cache-read, cache-write and output charges are zero; do not import Chat/Responses caching discounts or output rates even if those detail fields are present. Its long-context threshold uses `input_tokens`, not `total_tokens` or output tokens. `ClassifierCredentialsAndPricing.test.ts` exercises these rules through the calculator and real Evaluate nodes, with multi-question text/image evidence, diagnostics, Usage details on/off, tiny fractional USD costs, and both sides of the context threshold.
 
-Core's provider registry owns exact model-pricing groups. Both requested and returned model IDs must belong to the same verified group; do not infer rates from prefixes or treat aliases as proof about a future returned version. [TypeSafe's models](https://docs.typesafe.ai/models), rechecked on 2026-10-24, document `jev-1.13.0` and `jev-1.14.0` at $0.042/MTok input with free output. Both `jev-latest` and `jev-preview` currently resolve to 1.14.0. All four IDs belong to the verified Jev pricing group; an unlisted future version remains unpriced. Regression tests cover explicit 1.14.0 and alias requests through both inline and profile modes, with Usage details on/off. Liquid's documented paid `d1` rate is $0.02/MTok input, rechecked on 2026-10-26; `d1.1`, `d1:free` and unrecognized IDs have unknown pricing here, not assumed paid or zero. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) prices `gpt-6-luna` input at $0.10/MTok with free output, cached reads at $0.01/MTok and cache writes at $0.125/MTok; its [model documentation](https://developers.openai.com/api/docs/models/gpt-6-luna) doubles input and cache rates for the entire request above 272,000 input tokens. Regional/account-specific premiums are not inferred from token usage.
+Core's provider registry owns exact model-pricing groups. Both requested and returned model IDs must belong to the same verified group; do not infer rates from prefixes or treat aliases as proof about a future returned version. [TypeSafe's models](https://docs.typesafe.ai/models), rechecked on 2026-10-24, document `jev-1.13.0` and `jev-1.14.0` at $0.042/MTok input with free output. Both `jev-latest` and `jev-preview` currently resolve to 1.14.0. All four IDs belong to the verified Jev pricing group; an unlisted future version remains unpriced. Regression tests cover explicit 1.14.0 and alias requests through both inline and profile modes, with Usage details on/off. Liquid `d1.3-ultra` costs $0.042/MTok input with free output. Liquid's documented paid `d1` rate is $0.02/MTok input, rechecked on 2026-10-26; `d1.1`, `d1:free` and unrecognized IDs have unknown pricing here, not assumed paid or zero. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) prices `gpt-6-luna` input at $0.10/MTok with free output, cached reads at $0.01/MTok and cache writes at $0.125/MTok; its [model documentation](https://developers.openai.com/api/docs/models/gpt-6-luna) doubles input and cache rates for the entire request above 272,000 input tokens. Regional/account-specific premiums are not inferred from token usage.
 
 `calculateClassifierUsageCost` receives requested/returned identities and safe successful-response usage. `modelPricing` supports explicit alias groups and long-context rates; the legacy descriptor `pricing` shorthand now applies only when both IDs exactly match `defaultModel`. No identities or unknown pricing returns `undefined`, excluding Cost and omitting Usage.totalCost while preserving Answers/Usage. The same result feeds both outputs and existing GraphProcessor accumulation. Tests cover strict credential selection with conflicting sources, new-node/legacy Automatic behavior, unpriced models, mismatched identities, aliases, threshold boundaries and real graph accounting.
 

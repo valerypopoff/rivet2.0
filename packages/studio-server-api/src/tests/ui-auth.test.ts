@@ -9,7 +9,7 @@ import test from 'node:test';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 
 import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
-import { requireOperatorAuth, requireVmMigrationOperatorAuth } from '../middleware/auth.js';
+import { requireOperatorAuth } from '../middleware/auth.js';
 import { appSettingsRouter } from '../routes/app-settings.js';
 import { uiAuthRouter } from '../routes/ui-auth.js';
 import { createServerUiOAuthAuthorizationRedirect, getServerUiAuthMode } from '../server-ui-auth.js';
@@ -25,7 +25,6 @@ const SERVER_UI_AUTH_ENV_KEYS = [
   'RIVET_APP_DATA_ROOT',
   'RIVET_REQUIRE_UI_GATE_KEY',
   'RIVET_SERVER_UI_AUTH_MODE',
-  'RIVET_VM_MIGRATION_ENABLED',
   'RIVET_VM_MIGRATION_EDITOR_CONTROL',
   'RIVET_LOCAL_METADATA_CONTROL_ROOT',
   'RIVET_DEPLOYMENT_TOPOLOGY',
@@ -100,7 +99,6 @@ async function withUiAuthServer(run: (baseUrl: string) => Promise<void>): Promis
   const app = express();
   app.use(express.urlencoded({ extended: false }));
   app.use(express.json());
-  app.all('/migration-test', requireOperatorAuth, requireVmMigrationOperatorAuth, (_req, res) => res.status(204).end());
   app.use('/api/app-settings', requireOperatorAuth, appSettingsRouter);
   app.use('/', uiAuthRouter);
   const server = http.createServer(app);
@@ -132,59 +130,6 @@ function getCookieValue(setCookieHeader: string, name: string): string {
   assert.ok(match, `Expected ${name} cookie`);
   return match[1]!;
 }
-
-test('VM migration needs no enablement flag but requires a real operator session and same-origin intent', async () => {
-  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
-    await withUiAuthServer(async (baseUrl) => {
-      const cookie = `rivet_ui_token=${getExpectedUiSessionToken()}`;
-      const request = (headers: Record<string, string> = {}) =>
-        fetch(`${baseUrl}/migration-test`, {
-          method: 'POST',
-          headers: trustedProxyHeaders({ cookie, ...headers }),
-        });
-      assert.equal((await request({ 'x-rivet-migration-intent': '1' })).status, 204);
-      process.env.RIVET_VM_MIGRATION_ENABLED = '0'; // Retained deployment values no longer gate migration.
-      assert.equal((await request({ 'x-rivet-migration-intent': '1', origin: baseUrl })).status, 204);
-      assert.equal((await request({ 'x-rivet-migration-intent': '1', origin: 'http://127.0.0.1:1' })).status, 403);
-      assert.equal((await request()).status, 403);
-      assert.equal((await request({ 'x-rivet-migration-intent': '1', origin: 'https://evil.example' })).status, 403);
-      assert.equal((await request({ 'x-rivet-migration-intent': '1', 'sec-fetch-site': 'cross-site' })).status, 403);
-      assert.equal((await request({ 'x-rivet-migration-intent': '1' })).status, 204);
-      await writeTrustedClientSettings({ trustedClients: ['127.0.0.1'] });
-      assert.equal(
-        (
-          await fetch(`${baseUrl}/migration-test`, {
-            method: 'POST',
-            headers: trustedProxyHeaders({ 'x-rivet-migration-intent': '1' }),
-          })
-        ).status,
-        403,
-      );
-    });
-  });
-  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'none' }, async () => {
-    await withUiAuthServer(async (baseUrl) => {
-      assert.equal(
-        (
-          await fetch(`${baseUrl}/migration-test`, {
-            method: 'POST',
-            headers: trustedProxyHeaders({ 'x-rivet-migration-intent': '1' }),
-          })
-        ).status,
-        403,
-      );
-      // Retired storage routes are absent even when auth mode permits ordinary access.
-      assert.equal(
-        (
-          await fetch(`${baseUrl}/api/app-settings/vm-migration`, {
-            headers: trustedProxyHeaders(),
-          })
-        ).status,
-        404,
-      );
-    });
-  });
-});
 
 test('UI auth return paths preserve local app routes', () => {
   assert.equal(sanitizeUiAuthReturnTo('/'), '/');
@@ -266,7 +211,6 @@ test('switching to OAuth rejects a previous key session even when provider setup
       process.env.RIVET_SERVER_UI_AUTH_MODE = 'oauth';
       assert.equal((await fetch(`${baseUrl}/ui-auth/check`, { headers })).status, 401);
       assert.equal((await fetch(`${baseUrl}/api/app-settings/server-ui-session`, { headers })).status, 403);
-      assert.equal((await fetch(`${baseUrl}/migration-test`, { headers })).status, 403);
       const start = await fetch(`${baseUrl}/ui-auth/oauth/start`, { headers, redirect: 'manual' });
       assert.equal(start.status, 500);
       assert.ok(!(start.headers.get('set-cookie') ?? '').includes('rivet_ui_oauth_session='));

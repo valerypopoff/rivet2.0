@@ -405,9 +405,9 @@ ha:
   # Required installation identity for opt-in singleton-overlap ownership.
   namespaceUid: ''
 
-legacyRestore:
-  enabled: true
-  size: 64Gi
+# New HA claims only. Upgrades keep the live maintenance disk's size and class.
+maintenanceStorage:
+  size: 3Gi
   storageClassName: ''
 
 tmpVolume:

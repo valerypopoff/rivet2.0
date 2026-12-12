@@ -251,8 +251,7 @@ export function createManagedCompose(
     RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
     RIVET_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION: String(schema.minimumRollbackCompatibleVersion),
     RIVET_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION: String(schema.version),
-    RIVET_LEGACY_RESTORE_ENABLED: '1',
-    RIVET_LEGACY_RESTORE_INSTALLATION: `docker/${project}`,
+    RIVET_INSTALLATION_ID: `docker/${project}`,
     RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({ mode: 'enforce', maxActiveRunsPerPod: 4 }),
     RIVET_RUNTIME_CONFIG_PROTOCOL: '1',
     RIVET_WORKSPACE_ROOT: '/workspace',
@@ -331,15 +330,12 @@ export function createManagedCompose(
       RIVET_EXECUTOR_RUNTIME_CONFIG_URL: 'http://127.0.0.1:8080/internal/executor-runtime-config',
       RIVET_INTERNAL_PUBLISHED_WORKFLOWS_BASE_URL: 'http://execution:8080/internal/workflows',
       RIVET_INTERNAL_LATEST_WORKFLOWS_BASE_URL: 'http://backend:8080/internal/workflows-latest',
-      RIVET_LEGACY_RESTORE_EXECUTION_READY_URL: 'http://execution:8080/readyz',
-      RIVET_LEGACY_RESTORE_ROOT: '/data/rivet-restore',
       RIVET_PROJECT_BUNDLE_SCRATCH_ROOT: '/data/project-bundles',
       RIVET_MANAGED_MAINTENANCE_ENABLED: 'true',
     },
   });
   services.backend.volumes.push(
     mount('editor-app', '/home/rivet/.local/share/com.valerypopoff.rivet2'),
-    mount('restore', '/data/rivet-restore'),
     mount('bundles', '/data/project-bundles'),
   );
   Object.assign(services.execution.environment, {
@@ -347,7 +343,6 @@ export function createManagedCompose(
     RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: '4',
     RIVET_PUBLISHED_EXECUTION_RETRY_AFTER_SECONDS: '1',
   });
-  const prepared = [mount('restore', '/data/rivet-restore'), mount('bundles', '/data/project-bundles')];
   services['prepare-volumes'] = {
     image: images.api,
     labels,
@@ -355,12 +350,12 @@ export function createManagedCompose(
     restart: 'no',
     entrypoint: ['node', '-e'],
     command: [
-      "const fs=require('fs'); for(const p of ['/data/rivet-restore','/data/project-bundles']){fs.mkdirSync(p,{recursive:true});fs.chownSync(p,10001,10001);fs.chmodSync(p,0o700)}",
+      "const fs=require('fs'),p='/data/project-bundles';fs.mkdirSync(p,{recursive:true});fs.chownSync(p,10001,10001);fs.chmodSync(p,0o700)",
     ],
-    volumes: prepared,
+    volumes: [mount('bundles', '/data/project-bundles')],
   };
   const migrationSteps = [
-    `node ${apiScriptRoot}/scripts/migrate-managed-workflow-schema.js prepare-container-startup`,
+    `node ${apiScriptRoot}/scripts/migrate-managed-workflow-schema.js migrate`,
     `node ${apiScriptRoot}/scripts/import-managed-app-settings.js`,
     `node ${apiScriptRoot}/scripts/project-managed-app-settings.js`,
   ];

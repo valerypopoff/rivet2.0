@@ -1238,12 +1238,9 @@ Plan any incompatible schema change as a maintenance release. Check the
 [rollback boundary](release.md#failure-and-recovery) before admitting writes.
 
 The object reference verifier includes captured
-artifacts during reconciliation and deletion. Legacy restore includes both
-release tables and inventories exact project and dataset pins even after a
-dependency project or its saved revision has been deleted. The captured
-manifest must identify the original owner of each pin before the object can
-enter the restore inventory. Restore metadata and objects together from the
-same checkpoint.
+artifacts during reconciliation and deletion, even after a dependency project
+or its saved revision has been deleted. Recover metadata and objects together
+from the same checkpoint.
 
 The history is keyed by the stable workflow/project ID, not the display name, so renaming or moving a project keeps its history attached. Duplicating and uploading intentionally create fresh workflow IDs, so they start with empty history.
 

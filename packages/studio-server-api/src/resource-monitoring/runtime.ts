@@ -48,7 +48,7 @@ export async function startResourceMonitoring(profile: ApiRuntimeProfile): Promi
       allocation?: ResourceAllocation;
     };
     if (config.enabled !== true) return;
-    const installation = process.env.RIVET_LEGACY_RESTORE_INSTALLATION;
+    const installation = process.env.RIVET_INSTALLATION_ID;
     if (!installation || !getExpectedExecutorAuthToken()) return;
     const url = new URL(config.reportUrl);
     if (

@@ -4,7 +4,6 @@ import type { PreparedProjectBundleImport } from '../project-bundle-import.js';
 import { importManagedProjectBundle } from './bundle-import.js';
 import { createManagedBundleService } from './bundles.js';
 import { validateManagedSubgraphTarget } from './subgraph-access.js';
-import { isLegacyRestorePaused } from '../../../legacy-restore/service.js';
 import { readReferenceRecoveryCapability } from '../reference-recovery-capability.js';
 import { createManagedProject } from './project-creation.js';
 import { recoverMutationByHash } from './namespace-receipts.js';
@@ -99,11 +98,11 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
   constructor(
     config: ManagedWorkflowStorageConfig,
     blobStore?: ManagedWorkflowBlobStore,
-    options?: { migrationMode?: 'copy' | 'verify' | 'restore'; createOperations?: ManagedWorkflowOperationsFactory },
+    options?: { migrationMode?: 'copy' | 'verify'; createOperations?: ManagedWorkflowOperationsFactory },
   ) {
     this.#recoveryConfig = { ...config };
     this.#supportsReferenceRecovery = blobStore === undefined && options?.migrationMode === undefined;
-    this.#runBackgroundTasks = options?.migrationMode === undefined && !isLegacyRestorePaused();
+    this.#runBackgroundTasks = options?.migrationMode === undefined;
     this.#context = createManagedWorkflowContext(config, blobStore, options);
     this.bundles = createManagedBundleService(this.#context);
     this.#executionService = new ManagedWorkflowExecutionService({
@@ -462,7 +461,6 @@ export class ManagedWorkflowBackend implements WorkflowDataBackend {
       !this.#retiring &&
       this.#supportsReferenceRecovery &&
       this.#runBackgroundTasks &&
-      !isLegacyRestorePaused() &&
       readReferenceRecoveryCapability().available &&
       authorized();
     if (!allowed()) return { scope, status: 'unavailable', sources: [], repaired: 0 };

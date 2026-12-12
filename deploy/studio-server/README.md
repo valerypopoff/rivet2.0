@@ -135,12 +135,9 @@ as the applications. Staging/production ownership is still fail-closed.
 
 Existing file/SQLite installations are not upgraded in place or automatically
 adopted. Export/transfer with their previous working release first and retain
-their data and keys until the replacement is verified. For original version-1
-legacy backups, use **Settings → Storage → Restore legacy backup**: validate,
-confirm replacement, then Rivet drains, imports, verifies and restarts automatically.
-This restores workflows, publications, recordings and supported settings, not
-arbitrary SQLite or volume snapshots. Deletion is installation-scoped; unrelated
-objects, tables and unproven historical versions remain protected.
+their data and keys until the replacement is verified. Follow the
+[offline migration guide](../../developer-docs/studio-server/vm-to-managed-migration.md)
+for a complete source copy and an empty managed destination.
 
 ## Kubernetes shape
 
@@ -185,6 +182,5 @@ Start with [Supported Server Stack](../../developer-docs/studio-server/server-st
 [Deployment Status](../../developer-docs/studio-server/deployment-status.md).
 
 Run focused contracts and relevant builds, then headless
-`studio-server:ui:observe` for browser-visible changes. Destructive Docker/Kubernetes
-restore fixtures require explicit opt-in and disposable owned installations.
+`studio-server:ui:observe` for browser-visible changes.
 Hosted releases also require the [staging upgrade and smoke test](../../developer-docs/studio-server/release.md).

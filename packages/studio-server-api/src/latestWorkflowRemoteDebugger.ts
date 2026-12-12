@@ -6,7 +6,6 @@ import { isTrustedProxyRequest } from './auth.js';
 import { isServerUiAuthRequestAllowed } from './server-ui-auth.js';
 import { watchAuthorization } from './watch-authorization.js';
 import { isVmMigrationMaintenanceActive } from './vm-migration-maintenance.js';
-import { isLegacyRestorePaused } from './legacy-restore/service.js';
 import { readOwnerRoutingConfig } from './ha-owner-routing.js';
 import { LatestDebuggerRelay } from './ha-latest-relay.js';
 import { randomUUID } from 'node:crypto';
@@ -109,7 +108,7 @@ export function initializeLatestWorkflowRemoteDebugger(httpServer: HttpServer): 
         return;
       }
 
-      if (retiring || isVmMigrationMaintenanceActive() || isLegacyRestorePaused()) {
+      if (retiring || isVmMigrationMaintenanceActive()) {
         rejectWebSocketUpgrade(socket, 503, 'Service Unavailable');
         return;
       }

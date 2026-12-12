@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Exercise Rivet's real Decision AI nodes with d1/d1.1 through local HTTP.
+Exercise Rivet's real Decision AI nodes with d1, d1.1 and d1.3-ultra through local HTTP.
 The repo-owned mock in `../mocks/liquid-decisions/default.js` follows the
-[hosted model guide](https://docs.liquid.ai/lfm/models/d1), checked 2026-10-26.
+[hosted model guide](https://docs.liquid.ai/lfm/models/d1), checked 2026-12-13.
 It models only the request/answer subset this client exercises, not inference.
 
 ## Execution
@@ -17,21 +17,10 @@ yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-liquid-simulatio
 Wait for the listening event; run listener and client in the same network
 context, then stop the listener. Only a dummy key and loopback traffic are used.
 
-## Assumptions
+## Expected behavior
 
-- Owner mock discovery requires Postman sign-in and was unavailable; Orbit
-  returned a different provider, not Liquid. The official guide is the source.
-  (observed 2026-10-26)
-- This verifies request mapping and parsing, not live model availability,
-  quality, account access, latency or d1.1 pricing. (reasoned 2026-10-26)
-
-## Observations
-
-<!-- begin:observations -->
-
-2026-10-26: the Liquid member served both model IDs through inline and real
-Profile-node paths. Ordered image/text mapping, all three answer types, raw
-Usage, d1's revised cost and d1.1's unknown cost passed. No member was silent.
-No provider credential, paid inference or production resource was used.
-
-<!-- end:observations -->
+Each model receives one request with ordered text and image evidence.
+Inline d1 and d1.1 exercise Choice, Score and Noul. The Ultra Profile resolves
+its Model input and adds a Bounding Box question with an absent target.
+The client checks the exact payload, answers, raw usage, cost and key privacy.
+The fixture cannot establish live availability, model quality or account pricing.

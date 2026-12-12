@@ -44,7 +44,6 @@ export function getSavedCombineRepository() {
   return (repository ??= new VersionedSettingsRepository<SavedCombineQueries>({
     key: 'workflow event combinations',
     currentVersion: 1,
-    optionalRestore: true,
     capturePerRequest: false,
     getPath: () =>
       path.join(

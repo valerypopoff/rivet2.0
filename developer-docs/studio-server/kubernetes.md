@@ -22,6 +22,16 @@ with no surge. Budget for one fewer serving worker and the schema migration Job.
 Proxy and web Deployments keep old pods ready during the rollout. See
 [scaling and drains](runtime-autoscaling.md) and [capacity](resource-sizing.md).
 
+## Chart checks
+
+Run `yarn studio-server:verify:kubernetes` for local rendering and Linux lock
+checks. For just the compact HA chart, run
+`yarn node --test deploy/studio-server/scripts/ha-chart.test.mjs`. This checks
+the native HPAs, API role settings and maintenance workloads. Upgrade cases
+use Helm server dry-run with an isolated loopback API so that `lookup` sees
+an existing volume claim. The claim must retain its name, size and storage
+class even when a standalone upgrade leaves it unmounted.
+
 ## Local rehearsal
 
 Use a dedicated local context. The launcher can otherwise use the current
@@ -30,9 +40,9 @@ the proxy for browser checks. External PostgreSQL and S3 require the
 `RIVET_K8S_DATABASE_*` and `RIVET_K8S_STORAGE_*` settings. To use a disposable
 local pair instead, follow the example below.
 
-### Local PostgreSQL/MinIO and UI backup restoration
+### Local PostgreSQL and MinIO
 
-No paid providers are required for a managed-storage restore rehearsal. Opt in with
+No paid providers are required for a local managed-storage rehearsal. Opt in with
 `RIVET_K8S_LOCAL_MANAGED_SERVICES=true`. The launcher provisions PostgreSQL 16 and
 the same digest-pinned MinIO image used by the managed integration fixtures, with
 ClusterIP Services and separate persistent claims in an owned namespace. Rivet
@@ -55,14 +65,14 @@ automatically if needed (4 CPUs/8192 MiB for this profile); Docker and Minikube 
 already be installed. Startup preserves the current kubectl context. Docker Desktop
 Kubernetes is also supported by setting context/provider to `docker-desktop`; enable
 that cluster and allocate sufficient resources first. A default dynamic StorageClass
-is required, or set `RIVET_K8S_LOCAL_STORAGE_CLASS`. This class also applies to the
-chart's restore scratch claim (64 GiB). Claim sizes are capacity requests, not a
-promise that this much disk is available; extraction must fit the actual local disk.
+is required, or set `RIVET_K8S_LOCAL_STORAGE_CLASS`. Fresh standalone deployments
+use temporary export storage. Upgrades retain any earlier maintenance claim
+without mounting it. The historical local namespace is unchanged so the launcher
+continues to find existing PostgreSQL and MinIO volumes.
 
 Keep the same environment file for `yarn studio-server:dev:kubernetes-test:ps`,
 `:logs` and `:down`. Check the namespace and persistent volumes before
-recreating a local installation. Use only disposable data for
-[restore tests](vm-to-managed-migration.md).
+recreating a local installation. Use only disposable data for [migration tests](vm-to-managed-migration.md).
 
 ## Hosted Evaluations
 

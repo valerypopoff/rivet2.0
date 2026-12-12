@@ -1,7 +1,46 @@
 import Button, { LoadingButton } from '@atlaskit/button';
+import TextField from '@atlaskit/textfield';
 import type { ReactNode } from 'react';
 
 import { SegmentedControl, SegmentedControlButton } from '../SegmentedControl';
+import type { PublicRouteSettingsForm } from './model';
+import type { usePublicRoutesForm } from './usePublicRoutesForm';
+
+export function RouteSlugField({
+  routes,
+  field,
+  label,
+  placeholder,
+  help,
+}: {
+  routes: ReturnType<typeof usePublicRoutesForm>;
+  field: keyof PublicRouteSettingsForm;
+  label: string;
+  placeholder: string;
+  help: string;
+}) {
+  return (
+    <label className="app-settings-field">
+      <span className="app-settings-field-label">{label}</span>
+      <div className="project-settings-input-row project-settings-prefixed-input-row app-settings-prefixed-input-row">
+        <span className="project-settings-url-prefix">{window.location.origin}/</span>
+        <TextField
+          aria-label={label}
+          className="project-settings-input text-field-size-l"
+          value={routes.form[field]}
+          isDisabled={routes.controlsDisabled}
+          placeholder={placeholder}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            routes.setForm((form) => ({ ...form, [field]: value }));
+            routes.clearFeedback();
+          }}
+        />
+      </div>
+      <span className="app-settings-field-help">{help}</span>
+    </label>
+  );
+}
 
 export function ActionStatus({
   error,

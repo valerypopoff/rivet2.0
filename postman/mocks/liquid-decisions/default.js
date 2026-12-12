@@ -1,4 +1,4 @@
-// Local contract subset from https://docs.liquid.ai/lfm/models/d1, 2026-10-26.
+// Local contract subset from https://docs.liquid.ai/lfm/models/d1, 2026-12-13.
 const { createServer } = require('node:http');
 createServer(async (req, res) => {
   const send = (status, body) => {
@@ -15,7 +15,7 @@ createServer(async (req, res) => {
       body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } else if (typeof body === 'string') body = JSON.parse(body);
     if (
-      !['d1', 'd1.1'].includes(body.model) ||
+      !['d1', 'd1.1', 'd1.3-ultra'].includes(body.model) ||
       body.state === undefined ||
       !body.questions ||
       Object.keys(body).some((key) => !['model', 'state', 'questions', 'images'].includes(key))
@@ -26,7 +26,7 @@ createServer(async (req, res) => {
       (!Array.isArray(body.images) ||
         body.images.length > 8 ||
         body.images.some(
-          (image) => typeof image !== 'string' || !/^data:image\/(png|jpeg|gif|webp);base64,/.test(image),
+          (image) => typeof image !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/.test(image),
         ))
     )
       return send(422, { error: 'Invalid shared images' });
@@ -34,6 +34,8 @@ createServer(async (req, res) => {
     for (const [id, question] of Object.entries(body.questions)) {
       const keys = Object.keys(question.criteria ?? {});
       if (question.type === 'noul') answers[id] = { type: 'noul', noul: 0.9 };
+      else if (question.type === 'box' && body.model === 'd1.3-ultra' && body.images?.length === 1)
+        answers[id] = { type: 'box', box: null, found: 0.1, confidence: 0.2 };
       else if (question.type === 'choice' && keys.length >= 2)
         answers[id] = {
           type: 'choice',

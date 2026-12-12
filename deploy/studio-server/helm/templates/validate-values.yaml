@@ -62,15 +62,12 @@
 {{- fail "maintenance validation requires traffic and Evaluation replicas zero and autoscaling disabled" -}}
 {{- end -}}
 {{- $zeroKubernetesQuantityPattern := "^[+]?0+([.]0+)?([eE][+-]?[0-9]+)?([numkMGTPE]|[KMGTPE]i)?$" -}}
-{{- if not (kindIs "bool" .Values.legacyRestore.enabled) -}}
-{{- fail "legacyRestore.enabled must be a boolean" -}}
+{{- if or (not (regexMatch $kubernetesQuantityPattern .Values.maintenanceStorage.size)) (regexMatch $zeroKubernetesQuantityPattern .Values.maintenanceStorage.size) -}}
+{{- fail "maintenanceStorage.size must be a positive Kubernetes storage quantity" -}}
 {{- end -}}
-{{- if and .Values.legacyRestore.enabled (or (not (regexMatch $kubernetesQuantityPattern .Values.legacyRestore.size)) (regexMatch $zeroKubernetesQuantityPattern .Values.legacyRestore.size)) -}}
-{{- fail "legacyRestore.size must be a positive Kubernetes storage quantity" -}}
-{{- end -}}
-{{- range $key := list "RIVET_LEGACY_RESTORE_ENABLED" "RIVET_LEGACY_RESTORE_ROOT" "RIVET_LEGACY_RESTORE_INSTALLATION" "RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN" "RIVET_LEGACY_RESTORE_EXECUTION_READY_URL" "RIVET_LEGACY_RESTORE_EVALUATION_READY_URL" -}}
+{{- range $key := list "RIVET_INSTALLATION_ID" "RIVET_MAINTENANCE_ROOT" -}}
 {{- if hasKey $.Values.env $key -}}
-{{- fail (printf "env.%s is chart-owned; configure legacyRestore instead" $key) -}}
+{{- fail (printf "env.%s is chart-owned" $key) -}}
 {{- end -}}
 {{- end -}}
 
@@ -583,11 +580,6 @@
 {{- end -}}
 {{- $schedulerConnections := mul $schedulerPods 2 -}}
 {{- $requiredPostgresConnections = add $requiredPostgresConnections $schedulerConnections -}}
-{{- $restoreConnections := 0 -}}
-{{- if and .Values.legacyRestore.enabled (eq .Values.workflowStorage.backend "managed") (not .Values.compatibility.legacyStartupSettingsFiles) -}}
-{{- $restoreConnections = add (mul $apiPods 2) 3 -}}
-{{- $requiredPostgresConnections = add $requiredPostgresConnections $restoreConnections -}}
-{{- end -}}
 {{- $referenceRecoveryConnections := 0 -}}
 {{- $referenceRecoveryCapacityDetail := "" -}}
 {{- if and .Values.referenceRecovery.enabled (not .Values.workflowSchema.maintenanceValidation) -}}
@@ -601,7 +593,7 @@
 {{- $referenceRecoveryCapacityDetail = printf " + %d reference inspection" $referenceRecoveryConnections -}}
 {{- end -}}
 {{- if gt $requiredPostgresConnections $postgresMaxConnections -}}
-{{- fail (printf "PostgreSQL capacity is too small: the chart requires %d connections (%d reserved + %d API pods * (%d pooled + 3 LISTEN) + %d restore + %d scheduler%s%s), but postgres.maxConnections is %d; raise database capacity, lower postgres.poolMaxPerApiPod, lower execution autoscaling.maxReplicas, or lower replicaCount.evaluation" $requiredPostgresConnections $postgresReservedConnections $apiPods $poolMaxPerApiPod $restoreConnections $schedulerConnections $referenceRecoveryCapacityDetail $evaluationCapacityDetail $postgresMaxConnections) -}}
+{{- fail (printf "PostgreSQL capacity is too small: the chart requires %d connections (%d reserved + %d API pods * (%d pooled + 3 LISTEN) + %d scheduler%s%s), but postgres.maxConnections is %d; raise database capacity, lower postgres.poolMaxPerApiPod, lower execution autoscaling.maxReplicas, or lower replicaCount.evaluation" $requiredPostgresConnections $postgresReservedConnections $apiPods $poolMaxPerApiPod $schedulerConnections $referenceRecoveryCapacityDetail $evaluationCapacityDetail $postgresMaxConnections) -}}
 {{- end -}}
 
 {{- range $key := list "RIVET_MANAGED_MAINTENANCE_ENABLED" "RIVET_MANAGED_MAINTENANCE_INTERVAL_MS" "RIVET_MANAGED_MAINTENANCE_LEASE_MS" "RIVET_MANAGED_MAINTENANCE_BATCH_SIZE" -}}
@@ -929,8 +921,8 @@
 {{- range $field := list (dict "path" "ha.protocol" "value" .Values.ha.protocol) (dict "path" "ha.peerLimit" "value" .Values.ha.peerLimit) -}}
 {{- include "rivet.assertNonNegativeWholeNumber" $field -}}
 {{- end -}}
-{{- if or (lt (int .Values.replicaCount.backend) $backendFloor) (gt (int .Values.replicaCount.backend) 8) (ne (int .Values.ha.protocol) 1) (ne .Values.deploymentProfile "cluster") .Values.compatibility.legacyStartupSettingsFiles (not .Values.legacyRestore.enabled) .Values.runtimeLibraries.cache.existingClaimName -}}
-{{- fail (printf "HA requires %d-8 ready backends, protocol 1, current cluster profile, dedicated restore storage and per-pod runtime caches" $backendFloor) -}}
+{{- if or (lt (int .Values.replicaCount.backend) $backendFloor) (gt (int .Values.replicaCount.backend) 8) (ne (int .Values.ha.protocol) 1) (ne .Values.deploymentProfile "cluster") .Values.compatibility.legacyStartupSettingsFiles .Values.runtimeLibraries.cache.existingClaimName -}}
+{{- fail (printf "HA requires %d-8 ready backends, protocol 1, current cluster profile, dedicated maintenance storage and per-pod runtime caches" $backendFloor) -}}
 {{- end -}}
 {{- if or (le (int .Values.ha.peerLimit) (int .Values.replicaCount.backend)) (gt (int .Values.ha.peerLimit) 33) -}}
 {{- fail "ha.peerLimit must include the surge ordinal and be at most 33" -}}

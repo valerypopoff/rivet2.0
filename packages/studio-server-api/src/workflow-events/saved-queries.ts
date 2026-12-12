@@ -120,7 +120,6 @@ export const savedWorkflowEventQueriesRepository = new VersionedSettingsReposito
       };
     },
   },
-  optionalRestore: true,
   capturePerRequest: false,
   getPath: () =>
     path.join(

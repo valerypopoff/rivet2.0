@@ -181,8 +181,9 @@ export function assertLiquidImageLimits(
 ): void {
   if (images.length > 8) throw new Error('Liquid Decision AI State must contain at most 8 images.');
   let patches = 0;
-  for (const { width, height } of images) {
+  for (const { mediaType, width, height } of images) {
     check?.();
+    if (mediaType === 'image/gif') throw new Error('Liquid Decision AI images must be PNG, JPEG or WebP.');
     if (Math.max(width, height) / Math.min(width, height) > 100)
       throw new Error('Liquid Decision AI images must have an aspect ratio at most 100:1.');
     patches += Math.ceil(width / 32) * Math.ceil(height / 32);

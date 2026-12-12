@@ -6,12 +6,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
-import { assertPortableRuntimeTree } from '../legacy-restore/native-runtime.js';
-import { localSourceBundleLimit, withLocalSourceBudget } from '../local-metadata/source-budget.js';
-import { LocalUpgradeDiagnosticError } from '../local-metadata/upgrade-diagnostics.js';
-import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
-
-import { iterateSourceRecordings } from '../local-metadata/filesystem-recording-source.js';
 import {
   collectSourceWorkflows,
   iterateSourceWorkflows,
@@ -51,13 +45,8 @@ import {
   verifyVmMigrationTargetGate,
 } from '../vm-migration-target-gate.js';
 import { collectSourceAppSettings, migrateAppSettings } from './migrate-app-settings.js';
-import { migrateOperationalSqlite, validateOperationalMigrationSource } from './migrate-operational-sqlite.js';
-import {
-  assertRuntimeLibraryArchiveSpace,
-  migrateRuntimeLibraries,
-  readSourceRuntimeSelection,
-  validateRuntimeLibraryDirectory,
-} from './migrate-runtime-libraries.js';
+import { migrateOperationalSqlite } from './migrate-operational-sqlite.js';
+import { migrateRuntimeLibraries } from './migrate-runtime-libraries.js';
 import {
   collectFolderPaths,
   fingerprintWorkflowMigrationState,
@@ -587,8 +576,6 @@ async function verifyMigration(
   return summary;
 }
 
-export type LegacyRestoreRoots = { workflows: string; recordings: string; appData: string; runtimeLibraries: string };
-
 /** Retain only cross-domain identity/route metadata, never full project histories. */
 async function readFilesystemProjectHeaders(root: string) {
   const headers: Array<
@@ -599,108 +586,6 @@ async function readFilesystemProjectHeaders(root: string) {
     headers.push({ workflowId, relativePath, endpointName, lastPublishedAt, endpointStatus });
   }
   return headers.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
-}
-
-/** Complete non-mutating source preflight, shared by UI restore and its worker. */
-export async function prepareLegacyRestoreSource(
-  roots: LegacyRestoreRoots,
-  target: ManagedWorkflowStorageConfig,
-  options: { runtimePlatformValidated?: boolean } = {},
-) {
-  enableWorkflowRecordingMigrationCopyMode();
-  const workflows = await readFilesystemProjectHeaders(roots.workflows);
-  let recordings = 0;
-  // Use the bounded authoritative reader, not the serving index/normalizer.
-  // Missing project owners, duplicate run IDs and gzip bombs must fail before deletion.
-  for await (const _recording of iterateSourceRecordings(roots.recordings, workflows)) recordings++;
-  const settings = await collectSourceAppSettings(roots.appData, target);
-  await validateOperationalMigrationSource(roots.appData);
-  const { manifest, directory } = await readSourceRuntimeSelection(roots.runtimeLibraries);
-  if (Object.keys(manifest.packages).length) {
-    if (!options.runtimePlatformValidated) await assertPortableRuntimeTree(directory!);
-    await validateRuntimeLibraryDirectory(directory!);
-    const archiveAllowance = await assertRuntimeLibraryArchiveSpace(directory!, path.dirname(roots.runtimeLibraries));
-    if (archiveAllowance > BigInt(localSourceBundleLimit()))
-      throw new LocalUpgradeDiagnosticError('source-bundle-limit');
-  }
-  return {
-    projects: workflows.length,
-    recordings,
-    runtimePackages: Object.keys(manifest.packages).length,
-    settings,
-    sourceManifest: fingerprintVmMigrationSourceParts(await readVmMigrationSourceParts(roots)),
-  };
-}
-
-/** Restore uses the same per-domain importer and exact verifier, not an alternate graph/settings parser. */
-export async function importLegacyRestoreSource(options: {
-  roots: LegacyRestoreRoots;
-  target: ManagedWorkflowStorageConfig;
-  encryptionKey: string;
-  settings: readonly import('./migrate-app-settings.js').SettingsRow[];
-  sourceManifest: string;
-  verifyOnly: boolean;
-}) {
-  const { roots, target, verifyOnly } = options;
-  enableWorkflowRecordingMigrationCopyMode();
-  if (fingerprintVmMigrationSourceParts(await readVmMigrationSourceParts(roots)) !== options.sourceManifest)
-    throw new Error('Prepared restore source changed.');
-  // UI restore replaces data in an initialized installation. Only the deployment
-  // migration Job may migrate its schema; serving pods must verify it instead.
-  const backend = new ManagedWorkflowBackend(target, undefined, { migrationMode: verifyOnly ? 'verify' : 'restore' });
-  const gatePool = new Pool(getManagedDbPoolConfig(target));
-  const releaseGate = await acquireVmMigrationImporterLock(gatePool);
-  const sourceIdentity = migrationSourceIdentity([
-    roots.workflows,
-    roots.appData,
-    roots.recordings,
-    roots.runtimeLibraries,
-  ]);
-  const targetIdentity = migrationTargetIdentity(target);
-  try {
-    if (!verifyOnly) {
-      await beginVmMigrationTarget(gatePool, sourceIdentity, targetIdentity);
-      await bindVmMigrationSourceManifest(gatePool, sourceIdentity, targetIdentity, options.sourceManifest);
-    }
-    await backend.initialize();
-    if (!verifyOnly) {
-      await importSourceFolders(roots.workflows, backend);
-      const projects = await importSourceWorkflows(iterateSourceWorkflows(roots.workflows), backend);
-      await importSourceRecordings(roots.workflows, backend, projects);
-    }
-    const summary = await verifyMigration(roots.workflows, backend);
-    await migrateOperationalSqlite({ sourceAppDataRoot: roots.appData, target, verifyOnly });
-    await withLocalSourceBudget(() =>
-      migrateRuntimeLibraries({
-        sourceRoot: roots.runtimeLibraries,
-        target,
-        verifyOnly,
-        platformValidated: true,
-        artifactTemporaryDirectory: path.dirname(roots.runtimeLibraries),
-      }),
-    );
-    await migrateAppSettings({
-      sourceRoot: roots.appData,
-      target,
-      encryptionKey: options.encryptionKey,
-      verifyOnly,
-      preparedRows: options.settings,
-    });
-    if (fingerprintVmMigrationSourceParts(await readVmMigrationSourceParts(roots)) !== options.sourceManifest)
-      throw new Error('Restore source changed during import.');
-    if (verifyOnly) await verifyVmMigrationTargetGate(gatePool, sourceIdentity, targetIdentity);
-    return summary;
-  } finally {
-    try {
-      await backend.dispose();
-    } finally {
-      try {
-        await releaseGate();
-      } finally {
-        await gatePool.end();
-      }
-    }
-  }
 }
 
 async function main() {

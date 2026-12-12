@@ -3,8 +3,7 @@ import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { chmod } from 'node:fs/promises';
 import { createHousekeepingSupervisor } from './housekeeping-supervisor.mjs';
 import {
@@ -92,7 +91,7 @@ export async function startBackendSupervisor({
   const housekeeping =
     overlap && env.RIVET_RELEASE_MAINTENANCE !== 'true'
       ? createHousekeepingSupervisor({
-          env: { ...config.api, RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN: controlToken },
+          env: { ...config.api },
           incarnation,
           command: apiCommand,
           token: controlToken,
@@ -112,7 +111,6 @@ export async function startBackendSupervisor({
     config.executor.RIVET_PROCESS_INCARNATION = incarnation;
   }
   delete config.executor.RIVET_ROLLING_RETIREMENT_TOKEN;
-  if (env.RIVET_LEGACY_RESTORE_ENABLED === '1') config.api.RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN = controlToken;
   if (
     !Number.isFinite(apiStartupTimeoutMs) ||
     apiStartupTimeoutMs < 1_000 ||
@@ -131,13 +129,6 @@ export async function startBackendSupervisor({
   let retiring = false;
   let retirementControl;
   let exitCode = 0;
-  let requestedAction = null;
-  let restoreRestartRequested = false;
-  let restoreMaintenance = false;
-  let restoreWarmup = false;
-  let restoreConsumerExit;
-  let consumerCycling = false;
-  let consumerGeneration = 0;
   let shutdownTimer;
   let finish;
   const completed = new Promise((resolve) => {
@@ -167,7 +158,7 @@ export async function startBackendSupervisor({
               };
             })()
           : createExecutorRetirementParticipant(() => executor, incarnation),
-        available: () => !stopping && !apiDone && (apiOnly || (!executorDone && executorReady)) && !restoreMaintenance,
+        available: () => !stopping && !apiDone && (apiOnly || (!executorDone && executorReady)),
         onRetiring: () => {
           retiring = true;
         },
@@ -184,9 +175,7 @@ export async function startBackendSupervisor({
   async function apiReady() {
     try {
       const response = await fetch(apiReadyUrl, { signal: AbortSignal.timeout(1_500) });
-      const body = await response.json().catch(() => null);
-      restoreMaintenance = body?.restoreMaintenance === true && env.RIVET_LEGACY_RESTORE_ENABLED === '1';
-      restoreWarmup = restoreMaintenance && body?.restoreWarmup === true;
+      await response.arrayBuffer();
       return response.status === 200;
     } catch {
       return false;
@@ -207,48 +196,15 @@ export async function startBackendSupervisor({
   }
 
   const health = createServer(async (request, response) => {
-    if (request.url === '/legacy-restore/restart') {
-      const restoreRestart = request.url === '/legacy-restore/restart' && env.RIVET_LEGACY_RESTORE_ENABLED === '1';
-      const supplied = Buffer.from(String(request.headers['x-rivet-supervisor-token'] || ''));
-      const expected = Buffer.from(controlToken);
-      if (
-        !restoreRestart ||
-        request.method !== 'POST' ||
-        request.headers.origin ||
-        !['127.0.0.1', '::ffff:127.0.0.1', '::1'].includes(request.socket.remoteAddress) ||
-        supplied.length !== expected.length ||
-        !timingSafeEqual(supplied, expected)
-      ) {
-        response.writeHead(403).end();
-        return;
-      }
-      if (stopping || requestedAction) {
-        response.writeHead(409).end();
-        return;
-      }
-      requestedAction = 'restart';
-      restoreRestartRequested = restoreRestart;
-      response.writeHead(202, { 'Cache-Control': 'no-store' }).end();
-      // Let the API forward its acknowledgement before graceful shutdown.
-      setTimeout(() => void stop(), 250).unref();
-      return;
-    }
     if (request.url !== '/livez' && request.url !== '/readyz') {
       response.writeHead(404).end();
       return;
     }
-    await apiReady();
-    const live =
-      !stopping &&
-      ((api != null && !apiDone && (restoreMaintenance || !executor || !executorDone)) ||
-        (overlap && consumerCycling && ['owner', 'acquiring'].includes(housekeeping?.snapshot().state)));
+    const live = !stopping && api != null && !apiDone && (!executor || !executorDone);
     const healthy =
       request.url === '/livez'
         ? live && (!executorReady || (await executorListening()))
-        : !retiring &&
-          live &&
-          (await apiReady()) &&
-          (apiOnly || (restoreMaintenance && !restoreWarmup) || (executorReady && (await executorListening())));
+        : !retiring && live && (await apiReady()) && (apiOnly || (executorReady && (await executorListening())));
     response.writeHead(healthy ? 200 : 503, { 'Cache-Control': 'no-store' }).end();
   });
   try {
@@ -357,11 +313,7 @@ export async function startBackendSupervisor({
         server.closeAllConnections();
         server.close(resolve);
       });
-    void Promise.all([
-      closed(health),
-      closed(retirementControl),
-      housekeeping?.stop({ restoreRestart: restoreRestartRequested }),
-    ])
+    void Promise.all([closed(health), closed(retirementControl), housekeeping?.stop()])
       .then(() => {
         finish(exitCode);
       })
@@ -427,16 +379,6 @@ export async function startBackendSupervisor({
       settled = true;
       onExit();
       if (!stopping) {
-        if (overlap && !editor && restoreConsumerExit === child && !retiring) {
-          restoreConsumerExit = undefined;
-          consumerCycling = true;
-          void restartDeveloperConsumers().catch((error) => {
-            console.error('[backend-supervisor] Restore consumer restart failed:', error.message);
-            void stop(1);
-          });
-          return;
-        }
-        if (consumerCycling && editor) return;
         console.error(`[backend-supervisor] ${editor ? 'Executor' : 'API'} exited (${code ?? signal}).`);
         void stop(1);
       }
@@ -452,68 +394,22 @@ export async function startBackendSupervisor({
 
   function launchApi() {
     apiDone = false;
-    api = launch(
-      apiCommand,
-      { ...config.api, ...apiEnvOverrides },
-      () => {
-        apiDone = true;
-      },
-      overlap,
-    );
-    const child = api;
-    if (overlap)
-      child.on('message', (message) => {
-        if (
-          !stopping &&
-          !retiring &&
-          api === child &&
-          message?.type === 'rivet-restore-consumer-restart' &&
-          message.incarnation === incarnation
-        )
-          restoreConsumerExit = child;
-      });
-  }
-  async function restartDeveloperConsumers() {
-    ++consumerGeneration;
-    const old = executor;
-    executorReady = false;
-    if (old && !executorDone) {
-      const closed = new Promise((resolve) => old.once('exit', resolve));
-      stopChild(old);
-      const force = setTimeout(() => {
-        if (old.exitCode === null && old.signalCode === null) old.kill('SIGKILL');
-      }, shutdownTimeoutMs);
-      try {
-        await closed;
-      } finally {
-        clearTimeout(force);
-      }
-    }
-    if (stopping) return;
-    executorDone = true;
-    launchApi();
-    consumerCycling = false;
-    startEditorWhenReady();
+    api = launch(apiCommand, { ...config.api, ...apiEnvOverrides }, () => {
+      apiDone = true;
+    });
   }
   function startEditorWhenReady() {
-    const generation = ++consumerGeneration;
     void (async () => {
       const deadline = Date.now() + apiStartupTimeoutMs;
-      while (!stopping && generation === consumerGeneration && !(await apiReady())) {
-        if (Date.now() >= deadline && !(overlap && restoreMaintenance)) {
+      while (!stopping && !(await apiReady())) {
+        if (Date.now() >= deadline) {
           console.error('[backend-supervisor] API did not become ready before the startup deadline.');
           void stop(1);
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 1_000));
       }
-      if (stopping || generation !== consumerGeneration) return;
-      if (apiOnly) return;
-      while (!stopping && generation === consumerGeneration && restoreMaintenance && !restoreWarmup) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        await apiReady();
-      }
-      if (stopping || generation !== consumerGeneration) return;
+      if (stopping || apiOnly) return;
       executorDone = false;
       executor = launch(
         executorCommand,
@@ -534,8 +430,6 @@ export async function startBackendSupervisor({
     });
   }
   launchApi();
-  // Recovery ownership cannot depend on the developer API becoming ready: that
-  // API may itself be fenced by an unfinished restore which this worker owns.
   if (housekeeping && /-0$/.test(env.RIVET_POD_NAME || ''))
     void housekeeping.command('acquire', incarnation).catch((error) => console.error('[housekeeping]', error.message));
   startEditorWhenReady();
@@ -546,13 +440,9 @@ export async function startBackendSupervisor({
     healthPort: config.healthPort,
     retirement,
     housekeeping,
-    get requestedAction() {
-      return requestedAction;
-    },
   };
 }
 
-/** A verified restore may request a complete consumer restart. */
 export async function runBackendSupervisor(options = {}) {
   const signals = options.signalSource || process;
   let stopped = false;
@@ -562,14 +452,10 @@ export async function runBackendSupervisor(options = {}) {
   signals.on('SIGINT', onSignal);
   signals.on('SIGTERM', onSignal);
   try {
-    while (!stopped) {
-      const supervisor = await startBackendSupervisor(options);
-      // A signal may arrive before the child supervisor installs its handlers.
-      if (stopped) await supervisor.stop();
-      const code = await supervisor.completed;
-      if (stopped || code !== 0 || !supervisor.requestedAction) return code;
-    }
-    return 0;
+    const supervisor = await startBackendSupervisor(options);
+    // A signal may arrive before the child supervisor installs its handlers.
+    if (stopped) await supervisor.stop();
+    return await supervisor.completed;
   } finally {
     signals.off('SIGINT', onSignal);
     signals.off('SIGTERM', onSignal);

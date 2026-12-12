@@ -77,7 +77,7 @@
     "studio-server:verify:host-compatibility": "bash deploy/studio-server/scripts/update-check.sh",
     "studio-server:verify:migration-ledger": "node deploy/studio-server/scripts/verify-migration-ledger.mjs",
     "studio-server:verify:migration-ledger:write": "node deploy/studio-server/scripts/verify-migration-ledger.mjs --write",
-    "studio-server:verify:production-cutover": "node --test packages/studio-server-bootstrap/legacy-restore-participant.test.mjs deploy/studio-server/images/api/backend-supervisor.test.mjs deploy/studio-server/images/api/backend-retirement.test.mjs deploy/studio-server/scripts/launcher-progress.test.mjs deploy/studio-server/scripts/launcher-startup.test.mjs deploy/studio-server/scripts/prod-docker.test.mjs deploy/studio-server/scripts/staging-docker.test.mjs && yarn workspace @valerypopoff/rivet-studio-server-executor run test:source",
+    "studio-server:verify:production-cutover": "node --test deploy/studio-server/images/api/backend-supervisor.test.mjs deploy/studio-server/images/api/backend-retirement.test.mjs deploy/studio-server/scripts/launcher-progress.test.mjs deploy/studio-server/scripts/launcher-startup.test.mjs deploy/studio-server/scripts/prod-docker.test.mjs deploy/studio-server/scripts/staging-docker.test.mjs && yarn workspace @valerypopoff/rivet-studio-server-executor run test:source",
     "studio-server:verify:executor-retirement": "tsx --test packages/app-executor/bin/executor.retirement.test.mts",
     "studio-server:verify:clean": "node --test deploy/studio-server/scripts/clean-docker.test.mjs",
     "studio-server:verify:dev-watcher": "node --test deploy/studio-server/scripts/watch-api-workspace-dependencies.test.mjs",

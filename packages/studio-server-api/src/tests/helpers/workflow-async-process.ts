@@ -210,7 +210,7 @@ async function startOwnedProcess(
     RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: String(maxActiveRuns),
     ...(options.liveExecutionPolicy || options.resourceMonitoring
       ? {
-          RIVET_LEGACY_RESTORE_INSTALLATION: 'fixture/async',
+          RIVET_INSTALLATION_ID: 'fixture/async',
           RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({
             mode: options.admissionMode ?? 'enforce',
             maxActiveRunsPerPod: maxActiveRuns,

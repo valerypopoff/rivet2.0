@@ -1,6 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
 import { createWorkflowEventRetention } from '../../../workflow-events/retention.js';
-import { isLegacyRestorePaused } from '../../../legacy-restore/service.js';
 
 import { checkPostgresPoolHealth } from '../../../managed-health.js';
 import { acquireManagedPostgresPool } from '../../../managed-postgres-pool.js';
@@ -83,7 +82,7 @@ export type ManagedWorkflowContext = {
 export function createManagedWorkflowContext(
   config: ManagedWorkflowStorageConfig,
   blobStore?: ManagedWorkflowBlobStore,
-  options?: { migrationMode?: 'copy' | 'verify' | 'restore' },
+  options?: { migrationMode?: 'copy' | 'verify' },
 ): ManagedWorkflowContext {
   // Reject expected configuration failures before acquiring a shared lease.
   // A synchronous context-construction failure has no owner to dispose it.
@@ -91,7 +90,7 @@ export function createManagedWorkflowContext(
   const databaseConnectionConfig = getManagedDbConnectionConfig(config);
   const staleUploadRetentionConfig = getManagedStaleUploadRetentionConfig(process.env);
   const maintenanceConfig = getManagedWorkflowMaintenanceConfig();
-  const runBackgroundTasks = options?.migrationMode === undefined && !isLegacyRestorePaused();
+  const runBackgroundTasks = options?.migrationMode === undefined;
   const evaluationRetentionConfig =
     runBackgroundTasks && maintenanceConfig.enabled
       ? getManagedEvaluationRetentionConfig(process.env, maintenanceConfig.batchSize)
@@ -214,14 +213,13 @@ export function createManagedWorkflowContext(
     if (!schemaReadyPromise) {
       schemaReadyPromise = (async () => {
         // Blob storage must exist before the schema can reference uploaded objects.
-        if (options?.migrationMode === 'verify' || options?.migrationMode === 'restore')
-          await resolvedBlobStore.checkHealth?.();
+        if (options?.migrationMode === 'verify') await resolvedBlobStore.checkHealth?.();
         else await resolvedBlobStore.initialize?.();
         // Every API process reaches this path. The database-wide migration protocol
         // serializes mutation, while Kubernetes API pods can use verify-only mode
         // after the dedicated migration Job has completed.
         const schemaMode =
-          options?.migrationMode === 'verify' || options?.migrationMode === 'restore'
+          options?.migrationMode === 'verify'
             ? 'verify'
             : options?.migrationMode === 'copy'
               ? 'migrate'

@@ -83,6 +83,7 @@ test('fresh staging initializes the predecessor schema even when its production 
     workflowSchema: { compatibility: { minimumVersion: 25, maximumVersion: 25 }, migrationJob: { enabled: false } },
     appSettings: { legacyImport: {} },
     env: {},
+    legacyRestore: { size: '64Gi', storageClassName: 'standard' },
     vault: { enabled: false, secretPath: 'private/production' },
   };
   const { values: config, support } = installation('staging');
@@ -90,6 +91,7 @@ test('fresh staging initializes the predecessor schema even when its production 
   const staged = stagingValues(production);
   assert.deepEqual(production, original);
   assert.deepEqual(staged.vault, { enabled: false });
+  assert.deepEqual(staged.legacyRestore, { size: '64Gi', storageClassName: 'standard-rwo' });
   assert.equal(staged.autoscaling.execution.enabled, true);
   assert.deepEqual(staged.resources.execution.requests, { cpu: '1', memory: '4Gi' });
   assert.equal(staged.workflowSchema.migrationJob.enabled, true);

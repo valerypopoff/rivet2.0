@@ -118,9 +118,12 @@ securityContext:
 
 {{- define "rivet.pod.backendVolumeMounts" -}}
 {{- include "rivet.pod.apiVolumeMounts" . }}
-{{- if and (or (not .Values.ha.enabled) (default false .haMaintenance) (has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap"))) .Values.legacyRestore.enabled (eq .Values.workflowStorage.backend "managed") (not .Values.compatibility.legacyStartupSettingsFiles) }}
-- name: legacy-restore
-  mountPath: /data/rivet-restore
+{{- if include "rivet.mountMaintenance" . }}
+- name: maintenance
+  mountPath: /data/rivet-maintenance
+{{- else }}
+- name: project-bundles
+  mountPath: /data/project-bundles
 {{- end }}
 - name: app-data
   mountPath: /home/rivet/.local/share/com.valerypopoff.rivet2
