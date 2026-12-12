@@ -111,20 +111,29 @@ function matches(pathName, prefixes) {
 
 const isDeveloperDoc = (file) => /^(?:developer-docs\/.+|AGENTS|README)\.md$/.test(file);
 
+const isDeployOnly = (file) =>
+  /^deploy\/studio-server\/(?:deploy|smoke|images)(?:\.test)?\.mjs$/.test(file) ||
+  file.startsWith('deploy/studio-server/installations/') ||
+  file.startsWith('deploy/studio-server/fixtures/') ||
+  file === '.github/workflows/deploy-studio-server.yml' ||
+  file === '.github/workflows/studio-server-images.yml';
+
 // Skip entire suites only for known independent inputs. Unknown and empty
 // diffs keep verification. Public docs can also produce a desktop release.
 export function buildSelection(files, full = false) {
+  const all = { product: true, workspace: true, studio: true, audits: true };
+  if (full || !files.length) return all;
   const paths = files
     .map((file) => file.replaceAll('\\', '/').replace(/^\.\//, ''))
     .filter((file) => !isDeveloperDoc(file));
-  const product = full || files.length === 0 || paths.length > 0;
-  const workspace =
-    full ||
-    files.length === 0 ||
-    paths.some((file) => !/^packages\/studio-server-|^deploy\/studio-server\//.test(file));
-  const studio =
-    full || files.length === 0 || paths.some((file) => !/^packages\/(?:docs|cli)\/(?!package\.json$)/.test(file));
-  return { product, workspace, studio };
+  if (!paths.length) return { product: false, workspace: false, studio: false, audits: false };
+  if (paths.every(isDeployOnly)) return { product: true, workspace: false, studio: false, audits: false };
+  if (paths.some(isDeployOnly)) return all;
+  return {
+    ...all,
+    workspace: paths.some((file) => !/^packages\/studio-server-|^deploy\/studio-server\//.test(file)),
+    studio: paths.some((file) => !/^packages\/(?:docs|cli)\/(?!package\.json$)/.test(file)),
+  };
 }
 
 export function classifyChangedPaths(changedPaths) {
@@ -230,17 +239,18 @@ function main() {
   const runEverything = force || eventName === 'workflow_dispatch' || eventName === 'schedule' || !range;
   if (!runEverything) ensureDiffCommits(range[0], range[1]);
   const changedPaths = runEverything ? [] : listChangedPaths(range[0], range[1]);
-  const classification = runEverything
-    ? {
-        deployTooling: true,
-        studioServer: true,
-        studioImages: true,
-        desktop: true,
-        npm: true,
-        fullKubernetes: true,
-        kubernetesScheduling: true,
-      }
-    : classifyChangedPaths(changedPaths);
+  const classification =
+    runEverything || !changedPaths.length
+      ? {
+          deployTooling: true,
+          studioServer: true,
+          studioImages: true,
+          desktop: true,
+          npm: true,
+          fullKubernetes: true,
+          kubernetesScheduling: true,
+        }
+      : classifyChangedPaths(changedPaths);
 
   for (const [name, value] of Object.entries(classification)) {
     appendOutput(

@@ -14,6 +14,25 @@ Studio Server restores those outputs from the same Build. Standalone runs
 compile the dependencies locally. Every main push builds all four images
 so each successful image run provides the SHA-specific release manifest.
 
+### Deployment-only changes
+
+For PR #345, the develop, PR and main Build jobs consumed about 362 job-minutes
+combined, including 183 minutes of editor tests. The deploy tests took three
+minutes across those runs. Build now selects `deploy-tooling` independently of
+the application suite. A deployment-only change runs classification, static
+validation, deployment tests and the required `build` summary.
+
+The [classifier](../../scripts/ci/ci-change-policy.mjs) ignores developer
+Markdown and requires every other path to be one of the following.
+
+- `deploy/studio-server/{deploy,smoke,images}.mjs` or its `.test.mjs` file
+- `deploy/studio-server/installations/` or `deploy/studio-server/fixtures/`
+- `.github/workflows/deploy-studio-server.yml` or `studio-server-images.yml`
+
+A mixed release diff, empty diff or manual full run retains both dependency
+audits and both application suites. The shared Build workflow and classifier
+themselves always receive full verification. Image scanning still runs on main.
+
 The deploy-tooling job runs on a clean checkout. The
 [first hosted run](https://github.com/valerypopoff/rivet2.0/actions/runs/48893581917/job/150367368836)
 exposed a scanner test that assumed `artifacts/` already existed. Its temporary

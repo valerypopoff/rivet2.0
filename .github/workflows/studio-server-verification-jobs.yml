@@ -6,9 +6,6 @@ on:
       compiled_dependencies:
         type: boolean
         default: false
-      deploy_tooling:
-        type: boolean
-        default: false
 
 permissions:
   actions: read
@@ -479,40 +476,14 @@ jobs:
       - host-compatibility
       - repository-contracts
       - integration-tests
-      - deploy-tooling
     runs-on: ubuntu-latest
     steps:
       - name: Require all selected checks
         shell: node {0}
         env:
           RESULTS: ${{ toJSON(needs) }}
-          DEPLOY_TOOLING: ${{ inputs.deploy_tooling }}
         run: |
           for (const [name, job] of Object.entries(JSON.parse(process.env.RESULTS))) {
-            const skipped = name === 'deploy-tooling' && process.env.DEPLOY_TOOLING !== 'true';
-            if (job.result !== (skipped ? 'skipped' : 'success')) throw Error(name + ': ' + job.result);
+            if (job.result !== 'success') throw Error(name + ': ' + job.result);
           }
     timeout-minutes: 5
-
-  deploy-tooling:
-    if: ${{ inputs.deploy_tooling }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - uses: ./.github/actions/setup-yarn
-        with:
-          node-version: 24.22.1
-      - run: yarn install --immutable --immutable-cache --mode=skip-build
-      - name: Install pinned Helm for chart tests
-        env:
-          KUBECTL_VERSION: v1.36.6
-          HELM_VERSION: v3.22.1
-        run: bash scripts/ci/install-native-provider-tools.sh --github-env
-      - name: Test CI tooling and image helper contracts
-        run: yarn test:ci-tooling
-      - name: Test the active deployment, smoke and image packaging
-        run: yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke.test.mjs
-          deploy/studio-server/images/lib/prepare-runtime-packages.test.mjs
-      - name: Test the proxy image and Docker launcher
-        run: node deploy/studio-server/scripts/run-api-tests.mjs --deploy-tooling
