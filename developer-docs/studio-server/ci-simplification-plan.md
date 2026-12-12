@@ -1,26 +1,21 @@
 # CI simplification plan
 
-The [release guide](release.md) covers routine deployments. The new pipeline
-is on main. No production release has used it yet. On December 12,
-2026, GitHub required a PR and the Actions `build` check on main. The production
-environment required `valerypopoff` and allowed that account to review its own
-dispatch. Production was still revision 103. Its public route targeted
-`rivet-rivet-proxy` and the live inventory contained no bridge.
+The [release guide](release.md) covers routine deployments. The first release
+through the simplified workflow is live. Keep the legacy chart and controller
+until a second distinct SHA passes production smoke.
 
 ## Implemented phases 1–3
 
 - Four qualification workflows now expose only `workflow_call`. They have no
   active callers. Their code stays frozen until the release threshold. Build
   selects the active checks through [one classifier](../../scripts/ci/ci-change-policy.mjs).
-- Both staging revisions use one profile. The old chart at
-  `acec7e447a42cffebb04c186f2573e6109f270b1` requires its suspended controller for
-  one worker. Its replacement uses a fixed 1–1 HPA in `rivet-staging-app` only.
+- Both staging revisions use one profile with a fixed 1–1 HPA in `rivet-staging-app`.
   Both render one proxy, web, backend and execution pod, one execution CPU and
   4 GiB of execution memory, a five-second preStop and 150 seconds of grace.
   The proxy inherits those limits. Staging uses ten seconds of minimum readiness.
   The 15-minute staging and 40-minute production Helm limits are separate.
   Staging has a 90-minute job ceiling. Production allows 180 minutes for
-  the backup, initial native baseline, candidate upgrade and potential rollback.
+  the backup, optional schema expansion, candidate upgrade and potential rollback.
   Check live state after cancellation before retrying.
 - Staging recreates all release data, credentials, support workloads and Helm
   revisions. The namespace and administrator-owned role persist. This limits CI
@@ -40,7 +35,6 @@ dispatch. Production was still revision 103. Its public route targeted
 ## Activation
 
 The scoped access changes below were applied and read back on December 12, 2026.
-The new workflow still needs to merge to main before it can authenticate.
 The former workflow has lost provider access. The four production Kubernetes
 secrets already existed. Never copy, rotate or overwrite them during deployment.
 
@@ -50,19 +44,12 @@ secrets already existed. Never copy, rotate or overwrite them during deployment.
    ID `1182394363`, owner ID `5064630`, main ref and the two environment subjects.
    Keep the environment variables `RIVET_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` and
    `RIVET_GOOGLE_SERVICE_ACCOUNT` scoped to their existing environments.
-2. In `wartime-storyteller`, on **rivet-staging** in `europe-central2`, review
-   [staging access](../../deploy/studio-server/installations/staging-access.yaml)
-   and the [temporary route grant](../../deploy/studio-server/installations/first-staging-route-access.yaml).
-   The `rivet-staging-isolation-bindings` admission policy permits the exact
-   coordinator User and named Role in each of these two namespaces.
-   The existing coordinator clause was extended only for these pairs. All
-   ClusterRole restrictions remain. Both manifests are administrator-owned.
-   The temporary grant permits get and
-   patch on only the two old HTTPRoutes. The workflow detaches their old Gateway
-   parents after the fresh predecessor is ready. It leaves old compute and data
-   intact through observation.
+2. In `wartime-storyteller`, cluster `rivet-staging` in `europe-central2`, keep
+   the administrator-owned [staging access](../../deploy/studio-server/installations/staging-access.yaml).
+   The `rivet-staging-isolation-bindings` policy permits the coordinator to use
+   the named `rivet-release-ci` Role in `rivet-staging-app`.
 3. The staging coordinator already has production Helm record read access.
-   Keep it read-only. The production job checks bridge resources before backup.
+   Keep it read-only. The production job rechecks the predecessor before backup.
    The production account `rivet-release-deployer@wartime-storyteller.iam.gserviceaccount.com`
    has the `rivetProductionBackup` role for
    [Cloud SQL backup creation and listing](https://docs.cloud.google.com/sql/docs/postgres/iam-permissions)
@@ -71,22 +58,33 @@ secrets already existed. Never copy, rotate or overwrite them during deployment.
    restricted to `projects/wartime-storyteller/instances/rivet-and-support-db`
    and its backup resources. Exclude restore and delete. Retain its existing
    instance lookup for waiting on the operation.
-4. Access reviews confirmed staging can manage the new workloads and PVCs and
-   patch the two named routes. It cannot delete namespaces, patch other old
-   routes or delete old Deployments. Server dry runs accepted the support
-   manifests, the predecessor, the native baseline and the candidate chart
-   with existing image references. The real Actions token exchange, backup
-   operation and first rollout still need a hosted run. The optional gauge is
-   described in [runtime autoscaling](runtime-autoscaling.md). Neither job
-   needs Secret Manager.
+4. Both GitHub environments authenticated through the main workflow. The
+   production environment required `valerypopoff`. The active main rulesets
+   require a PR and the GitHub Actions `build` check, with empty bypass lists.
 
 ## Phase 4: First release
+
+[Run 48912589568, attempt 3](https://github.com/valerypopoff/rivet2.0/actions/runs/48912589568/attempts/3)
+deployed [8175af8c8](https://github.com/valerypopoff/rivet2.0/commit/8175af8c82175c8c82a604421b0f118c09a29054)
+on December 12, 2026. Staging took 6m 10s. Its predecessor, rollback baseline
+and candidate all passed published execution and recording checks. Production
+completed Cloud SQL backup `1797040563839` and installed two healthy revisions.
+
+| Revision | Result                                            | Time through smoke             |
+| -------- | ------------------------------------------------- | ------------------------------ |
+| 104      | Native rollout using revision 103's images        | 5m 52s from backup completion  |
+| 105      | Candidate, including authenticated library access | 7m 39s from the previous smoke |
+
+The deployed SHA is tagged [studio-server-2026-12-12-8175af8c8](https://github.com/valerypopoff/rivet2.0/tree/studio-server-2026-12-12-8175af8c8).
+Both workers were ready at the two-worker floor. This run did not measure a
+full seven-worker rollout or a failed upgrade followed by a production rollback.
+Keep the 40-minute Helm and 180-minute job limits until those bounds are known.
 
 ### Preflight, read-only
 
 From a checkout with `gh`, Git origin access, `gcloud`, the GKE auth plugin,
 `kubectl`, Helm 3 and Node 24, set `GITHUB_REPOSITORY=valerypopoff/rivet2.0`
-and run the following for the first merged candidate.
+and run the following for the merged candidate.
 
 ```sh
 yarn node deploy/studio-server/deploy.mjs --environment production --sha "$SHA" --preflight
@@ -98,56 +96,20 @@ and render the planned charts without applying resources. Only the disposable
 Actions checkout uses a depth-limited fetch.
 Keep files under `artifacts/ci-simplification/$SHA/<environment>/` private.
 
-Compare the rendered manifests with `helm get values rivet -n rivet --all` from
-production revision 103. The new values file replaces the prior overrides.
-Check the following differences before the first rollout.
+Compare the installed and candidate manifests, including service selectors,
+secret references, migration hooks, resource requests and autoscaling limits.
+The optional active-run gauge is described in [runtime autoscaling](runtime-autoscaling.md).
 
-- `vault.enabled` is off unless the live release actually has it on.
-- `requestContinuity.enabled` becomes false. That is intended.
-- `replicaCount` and autoscaling minimums match the live release. Omitted
-  fields fall through to chart defaults.
-- `workflowSchema.migrationJob.enabled` is true. The captured revision had the
-  hook disabled. The new release turns it back on deliberately.
-- Workloads, services and route targets in `rivet` must be free of bridge
-  references, including generated `-pc-<hash>` names.
+## Phase 5: Cutover complete
 
-GitHub already requires a green PR summary and production review. The script
-checks the exact SHA's Build and Build Images results before staging.
+The two old HTTPRoutes have no Gateway parents. The temporary route Role,
+binding and the corresponding admission exception were removed and the
+staging install binding was verified. The old compute and data were left intact.
 
-### Order
-
-1. Dispatch the workflow on main with only the SHA. Staging runs first.
-   Investigate quota or scheduling failures before changing timeouts.
-2. Read the staging smoke line. It must include the published execution and
-   its recording.
-3. Announce the control-backend restart. The first production upgrade also
-   switches execution from `OnDelete` to `RollingUpdate` and rolls the long-drain
-   proxies. In-flight published requests can be cut once, for this upgrade only.
-4. Approve production in the same run. The job takes the backup, then upgrades.
-5. Watch `helm status rivet -n rivet`. Do not start a second run while a Helm
-   operation is pending.
-
-The first production run still performs `nativeBaseline()` because revision 103
-is `OnDelete`. That extra upgrade uses the new chart with the current images
-and establishes a revision Helm can roll back to. Staging has already done the
-same upgrade against disposable data.
-
-## Phase 5: Remove the cutover code
-
-After the first healthy production release, tag the deployed revision before cleanup.
-
-- Remove the one-time bridge check and route-detach block that names `rivet-staging-main-7d030b114`.
-  Confirm the two retained routes are detached. Remove the temporary route
-  Role, binding and its specific admission exception.
-- Split `nativeBaseline()`. Preserve the rollback window. A candidate whose
-  rollback floor is above the installed schema still refuses, and a schema
-  expansion still widens the installed read window before the migration hook.
-  Delete the branch that exists only to switch `OnDelete` to `RollingUpdate`.
-  Once production is `mode: simple` and `RollingUpdate`, a same-schema release
-  is one Helm upgrade.
-- Lower the production job timeout only if a measured deploy, including the
-  420-second proxy drain and a full execution roll, fits with margin. Do not
-  lower the production Helm timeout ahead of that measurement.
+The deployment no longer checks bridge inventory or edits old routes.
+A same-schema release upgrades once. On a compatible expansion, the installed
+images get a wider read window before the candidate migrates. A rollback floor
+above the installed schema still requires a maintenance release.
 
 ## Phase 6: Delete the frozen system
 
@@ -155,7 +117,7 @@ Count distinct SHAs deployed by `deploy-studio-server.yml` with passing
 production smoke. Exclude staging, preflights and retries. Keep cleanup in
 separate PRs.
 
-1. **After the first successful release**, remove the nine frozen workflows
+1. Revision 105 passed production smoke. Remove the nine frozen workflows
    and manual `studio-server-verify.yml` entry point. Remove the frozen list
    from `check-ci-workflows.mjs`, qualification-only scripts and tests,
    the unused manual test selection and obsolete classifier outputs. Trace

@@ -9,14 +9,14 @@
 2. On **Actions → Deploy Studio Server → Run workflow**, select `main` and
    paste the full lowercase SHA. This is the only input. The
    [one-time access setup](ci-simplification-plan.md#activation) is in place.
-   Before the first run, review the [read-only preflight](ci-simplification-plan.md#preflight-read-only).
+   To inspect the planned resources, run the [read-only preflight](ci-simplification-plan.md#preflight-read-only).
 3. Check the staging smoke line for the published execution and its recording.
    Pick a low-traffic window and check `kubectl -n rivet get statefulsets` in
-   production. Prefer four or fewer execution workers for the first cutover.
+   production. Prefer four or fewer execution workers.
    If all seven are running, wait for demand to fall and the HPA to scale down.
    Announce a short control API and editor interruption. In **Review deployments**,
    `valerypopoff` approves `rivet-production` in the same run. A second dispatch
-   starts staging over. The first cutover can interrupt long requests in flight.
+   starts staging over.
 4. Check the production smoke line and Helm revision. Count a release only when
    the new production revision is deployed and healthy.
 
@@ -43,14 +43,14 @@ synchronization can return a plain-text 500 or a 503 after Helm reports success.
 from the application fails immediately. Sign-in, publication and execution
 each get one attempt. A failed smoke after an upgrade still triggers rollback.
 
-**Production** checks bridge resources and route targets, takes a synchronous
+**Production** rechecks the installed revision, takes a synchronous
 [Cloud SQL backup](https://docs.cloud.google.com/sdk/gcloud/reference/sql/backups/create)
 and runs `helm upgrade --atomic --wait --timeout 40m`. Its smoke checks
 `/readyz`, sign-in, configuration and the workflow library. It creates no
 project, publication, execution or recording. Production uses its existing
-Kubernetes secrets. The chart's migration hook stays enabled. First cutover
-and compatible schema expansions prepare a native rollback revision with the
-installed images. Other same-schema releases need one upgrade. Changes outside
+Kubernetes secrets. The chart's migration hook stays enabled. Same-schema
+releases need one upgrade. Compatible schema expansions first prepare a
+rollback revision using the installed images. Changes outside
 the rollback window require a maintenance release.
 
 ## Failure and recovery
@@ -58,8 +58,7 @@ the rollback window require a maintenance release.
 Helm rolls back upgrade failures. A failed post-upgrade smoke rolls back to
 the preceding revision. After interruption or a lost Actions result, check
 `helm history rivet -n rivet` and `helm status rivet -n rivet` on the intended
-production context before retrying. Check pod versions manually if rollback
-reaches an old `OnDelete` release. For a known native revision use
+production context before retrying. For a known native revision use
 `helm rollback rivet REVISION -n rivet --wait --timeout 40m`. Supply
 `RIVET_SMOKE_KEY` privately and verify with
 `yarn node deploy/studio-server/smoke.mjs --base-url https://storyteller-rivet.litnet.com`.
@@ -77,13 +76,12 @@ resuming writes. Preserve object storage and encryption keys separately.
 Production keeps [two to seven execution workers](runtime-autoscaling.md).
 One may be unavailable during replacement. Proxy drain is 420 seconds.
 The singleton control backend has a five-second preStop and 150-second grace.
-Its first replacement still honors the previous 120-second preStop. Scheduled
-runs can start up to five minutes late. The editor restart test checks reconnect,
+Scheduled runs can start up to five minutes late. The editor restart test checks reconnect,
 unsaved edits, execution and save. Staging has one worker and cannot certify
 production capacity or 300-second request continuity.
 
-After the **first successful production release**, tag the working revision
-before removing frozen workflows and unused tooling. Retire legacy chart and
-controller paths after the **second**. Staging, preflight and reruns of the same
-release do not count. Follow [the retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
+The [first production release](https://github.com/valerypopoff/rivet2.0/actions/runs/48912589568)
+is tagged. Retire legacy chart and controller paths after a **second** distinct
+successful production release. Staging, preflight and reruns do not count.
+Follow [the retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
 before removing runtime imports. [Archived runbooks](archive/README.md) are historical.

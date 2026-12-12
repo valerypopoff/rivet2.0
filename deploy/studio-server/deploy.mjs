@@ -48,19 +48,6 @@ export function installation(environment) {
   };
 }
 
-export function assertNoBridge(resources) {
-  const bridge = (name) => /bridge|-pc-[0-9a-f]{10}(?:-|$)/.test(name);
-  for (const resource of resources.items) {
-    assert.ok(
-      !bridge(resource.metadata.name) && resource.metadata.labels?.['app.kubernetes.io/component'] !== 'proxy-bridge',
-      'Bridge resources still exist; complete the one-time cutover first',
-    );
-    for (const rule of resource.spec?.rules ?? [])
-      for (const backend of rule.backendRefs ?? [])
-        assert.ok(!bridge(backend.name), 'A route still references the proxy bridge');
-  }
-}
-
 // These values travel only through needs.staging.outputs in this invocation.
 // A Helm revision change (even a rollback to the same SHA) invalidates staging.
 export function stagedRelease(candidate, current, env = process.env) {
@@ -110,19 +97,13 @@ export function imageSchema(values) {
   return version;
 }
 
-export function nativeBaseline(current, candidateValues, candidateSchema) {
+export function schemaBaseline(current, candidateValues, candidateSchema) {
   const schema = current.values.workflowSchema.compatibility;
   assert.ok(
     schema.minimumVersion >= candidateSchema.rollbackMinimum && schema.maximumVersion <= candidateSchema.current,
     'This schema change requires a maintenance release; the installed application is outside the rollback window',
   );
-  const widening = schema.maximumVersion < candidateSchema.current;
-  if (
-    !widening &&
-    current.values.ha?.rolloutStrategy === 'RollingUpdate' &&
-    current.values.release?.production?.mode === 'simple'
-  )
-    return;
+  if (schema.maximumVersion === candidateSchema.current) return;
   return {
     ...structuredClone(candidateValues),
     images: structuredClone(current.values.images),
@@ -130,7 +111,7 @@ export function nativeBaseline(current, candidateValues, candidateSchema) {
     // asked to create a schema it does not implement. The candidate hook migrates.
     workflowSchema: {
       compatibility: { ...schema, maximumVersion: candidateSchema.current },
-      migrationJob: { enabled: !widening },
+      migrationJob: { enabled: false },
     },
     release: {
       production: {
@@ -284,31 +265,6 @@ function resetStaging(config, context, command) {
   });
 }
 
-// Detach only the two known routes from the old staging Gateway, once.
-// Other Gateway parents and all of the retained installation's data remain intact.
-function detachLegacyRoutes(context, command) {
-  for (const name of ['qualification', 'rivet-qualification-pc-65223e8d3a-probe']) {
-    const scope = ['--context', context, '-n', 'rivet-staging-main-7d030b114'];
-    const raw = command('kubectl', [...scope, 'get', 'httproute', name, '--ignore-not-found', '-o', 'json']);
-    if (!raw.trim()) continue;
-    const route = JSON.parse(raw);
-    const parents = route.spec.parentRefs ?? [];
-    const kept = parents.filter(
-      (parent) => parent.name !== 'qualification' || parent.namespace !== 'rivet-staging-edge',
-    );
-    if (kept.length !== parents.length)
-      command('kubectl', [
-        ...scope,
-        'patch',
-        'httproute',
-        name,
-        '--type=merge',
-        '-p',
-        JSON.stringify({ metadata: { resourceVersion: route.metadata.resourceVersion }, spec: { parentRefs: kept } }),
-      ]);
-  }
-}
-
 function smokeKey(config, context, command) {
   const value = json(
     command,
@@ -344,12 +300,6 @@ export function stagingValues(production, config = installation('staging')) {
   values.resources.execution.requests.cpu = '1';
   values.ha.stagingSingleExecution = true;
   values.ha.executionPools = { enabled: false };
-  // Only the original chart requires its controller to admit a single worker.
-  // Keep it suspended at one until the first native revision takes over.
-  if (values.ha.rolloutStrategy !== 'RollingUpdate') {
-    values.autoscaling.execution.enabled = false;
-    values.autoscaling.executionController = { enabled: true, suspended: true };
-  }
   // The disposable database is empty even when production disabled its hook
   // after an earlier migration. Serving pods are verify-only in both charts.
   values.workflowSchema.migrationJob.enabled = true;
@@ -393,20 +343,6 @@ export async function deploy({ sha, environment, preflight = false, command = ru
     const productionContext = connect(production, command);
     const current = installed(production, productionContext, command);
     if (staged) requirePredecessor(staged, current);
-    // Staging only has read access to Helm's record in production.
-    if (!staging || preflight) {
-      const inventory = json(command, 'kubectl', [
-        '--context',
-        productionContext,
-        '-n',
-        production.namespace,
-        'get',
-        'deployments,services,httproutes,pods',
-        '-o',
-        'json',
-      ]);
-      assertNoBridge(inventory);
-    }
     const chart = chartAt(sha, folder, command);
     const schema = parse(fs.readFileSync(path.join(chart, 'values.yaml'), 'utf8')).workflowSchema.compatibility;
     assert.equal(schema.maximumVersion, candidate.schema.current, 'Chart and application schema versions disagree');
@@ -424,14 +360,9 @@ export async function deploy({ sha, environment, preflight = false, command = ru
         },
       },
     };
-    if (staging) {
-      values.ha.rolloutStrategy = 'RollingUpdate';
-      values.autoscaling.execution.enabled = true;
-      values.autoscaling.executionController = { enabled: false };
-      values.workflowSchema.compatibility = schema;
-    }
+    if (staging) values.workflowSchema.compatibility = schema;
     const valuesFile = path.join(folder, 'candidate.yaml');
-    const baseline = nativeBaseline({ ...current, values: predecessor }, values, candidate.schema);
+    const baseline = schemaBaseline({ ...current, values: predecessor }, values, candidate.schema);
     write(valuesFile, values);
     // Render every planned revision before resetting staging or writing to a database.
     const render = (target, file, upgrade = true) =>
@@ -569,7 +500,6 @@ export async function deploy({ sha, environment, preflight = false, command = ru
         ],
         { timeout: helmDeadline(minutes, 2) },
       );
-      if (current.values.ha.rolloutStrategy !== 'RollingUpdate') detachLegacyRoutes(context, command);
       key = smokeKey(config, context, command);
       await check();
       previousRevision = 1;
@@ -587,7 +517,7 @@ export async function deploy({ sha, environment, preflight = false, command = ru
         test: check,
       });
     if (baseline) {
-      console.log('Preparing the installed images as the native Helm rollback baseline.');
+      console.log('Preparing a rollback revision for the schema expansion.');
       await upgrade(baselineFile);
       previousRevision = installed(config, context, command).revision;
     }
