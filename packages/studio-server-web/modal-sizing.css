@@ -9,14 +9,14 @@
   --studio-modal-description-line-height: 1.5;
 }
 
-/* Popovers, responsive drawers, connection maps and edge-resizable output are not fixed-width modals.
+/* Popovers, responsive drawers, content-sized dialogs and edge-resizable output are not fixed-width modals.
    Only Atlaskit's marked positioner shares the dialog dimensions: a custom
    dialog's parent may instead be its full-viewport backdrop. */
 [role='dialog'][aria-modal='true']:not(.run-activity-drawer):not(
-    :has(.fullscreen-modal-resize-handle, .bundle-connections)
+    :has(.fullscreen-modal-resize-handle, .bundle-connections, .workflow-events)
   ),
 div:has(> [role='dialog'][aria-modal='true'][data-modal-stack]):not(
-    :has(.fullscreen-modal-resize-handle, .bundle-connections)
+    :has(.fullscreen-modal-resize-handle, .bundle-connections, .workflow-events)
   ) {
   box-sizing: border-box;
   width: min(var(--studio-modal-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
@@ -24,14 +24,20 @@ div:has(> [role='dialog'][aria-modal='true'][data-modal-stack]):not(
   max-width: min(var(--studio-modal-max-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
 }
 
-/* Connection maps may grow beyond the ordinary width, but keep the same screen
-   gutters. Oversized diagrams scroll inside the capped dialog. */
+/* Grow for diagrams and for result tables that would otherwise scroll. Keep
+   the usual gutters and let the content scroller handle any excess. */
 [data-testid='bundle-project-connections-modal'],
-div:has(> [data-testid='bundle-project-connections-modal'][data-modal-stack]) {
+div:has(> [data-testid='bundle-project-connections-modal'][data-modal-stack]),
+[data-testid='workflow-events-modal'],
+div:has(> [data-testid='workflow-events-modal'][data-modal-stack]) {
   box-sizing: border-box;
-  width: fit-content !important;
+  width: var(--studio-modal-content-width, fit-content) !important;
   min-width: min(var(--studio-modal-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
   max-width: calc(100vw - 2 * var(--studio-modal-gutter)) !important;
+}
+/* A wrapping row of form controls should not widen the explorer. */
+div:has(> [data-testid='workflow-events-modal'][data-modal-stack]) {
+  --studio-modal-content-width: min-content;
 }
 
 /* Atlaskit's immediate positioner otherwise keeps its own desktop max-width

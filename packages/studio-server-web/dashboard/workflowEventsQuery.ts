@@ -80,6 +80,30 @@ const operators: Record<string, WorkflowEventRule['operator']> = {
   null: 'isNull',
   notNull: 'notNull',
 };
+// Keep each saved value on one editable line, including literal separators and empty strings.
+export function eventFilterListText(value: unknown): string {
+  return eventFilterValues(value)
+    .map(String)
+    .map((line) => (!line.trim() || /[,"\r\n]/.test(line) ? JSON.stringify(line) : line))
+    .join('\n');
+}
+
+export function eventFilterValues(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  return String(value)
+    .split(/\r\n?|\n/)
+    .flatMap((line) => {
+      if (line.startsWith('"') && line.endsWith('"')) {
+        try {
+          return [JSON.parse(line) as string];
+        } catch {
+          // Keep partially typed quotes editable.
+        }
+      }
+      return line.split(',').filter((item) => item.trim());
+    });
+}
+
 export function toEventFilter(
   group: RuleGroupType,
   fieldTypes: ReadonlyMap<string, string>,
@@ -107,11 +131,8 @@ export function toTypedEventFilter<F>(
         throw new Error('Complete or remove the unfinished filter.');
       const field = decode(rule.field);
       const type = fieldTypes.get(rule.field) ?? 'string';
-      if (
-        !['missing', 'exists', 'isNull', 'notNull'].includes(operator) &&
-        (rule.value === null || rule.value === undefined)
-      )
-        throw new Error('Enter a filter value.');
+      if (['missing', 'exists', 'isNull', 'notNull'].includes(operator)) return { field, operator };
+      if (rule.value === null || rule.value === undefined) throw new Error('Enter a filter value.');
       const parse = (v: unknown) => {
         if (v === undefined || v === null) throw new Error('Enter a filter value.');
         if (type === 'number') {
@@ -122,22 +143,18 @@ export function toTypedEventFilter<F>(
           return n;
         }
         if (type === 'boolean') {
-          if (!['true', 'false'].includes(String(v))) throw new Error('Enter true or false.');
-          return String(v) === 'true';
+          const text = String(v).trim();
+          if (text !== 'true' && text !== 'false') throw new Error('Enter true or false.');
+          return text === 'true';
         }
-        return String(v ?? '');
+        return String(v);
       };
-      return {
-        field,
-        operator,
-        ...(['missing', 'exists', 'isNull', 'notNull'].includes(operator)
-          ? {}
-          : {
-              value: ['in', 'notIn'].includes(operator)
-                ? (Array.isArray(rule.value) ? rule.value : String(rule.value).split(',')).map(parse)
-                : parse(rule.value),
-            }),
-      } as CombineConditions<F>;
+      if (operator === 'in' || operator === 'notIn') {
+        const values = eventFilterValues(rule.value);
+        if (!values.length || values.length > 100) throw new Error('Enter 1–100 values for a list condition.');
+        return { field, operator, value: values.map(parse) };
+      }
+      return { field, operator, value: parse(rule.value) };
     }),
   };
 }
@@ -190,6 +207,13 @@ export function parseWorkflowEventRange(from: string, to: string) {
   return range;
 }
 
+export function columnsNeedRunMetadata(columns: string[]) {
+  return columns.some((column) => {
+    const field = decodeEventColumn(column);
+    return typeof field !== 'string' && isWorkflowEventRunField(field);
+  });
+}
+
 /** The same projection drives submission and stale-result detection. */
 export function buildWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns?: string[] },
@@ -213,11 +237,7 @@ export function buildWorkflowEventQuery(
         ],
       };
   return {
-    ...(draft.mode === 'events' &&
-    draft.columns?.some((column) => {
-      const field = decodeEventColumn(column);
-      return typeof field !== 'string' && isWorkflowEventRunField(field);
-    })
+    ...(draft.mode === 'events' && draft.columns && columnsNeedRunMetadata(draft.columns)
       ? { includeRunMetadata: true }
       : {}),
     ...range,
@@ -306,6 +326,8 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
   // Validate restored controls before replacing the current draft.
   const types = new Map(fields.map(({ field, types }) => [encodeEventField(field), types[0]!]));
   if (types.size !== fields.length) throw new Error('Duplicate saved field.');
+  if (new Set(draft.columns).size !== draft.columns.length) throw new Error('Duplicate saved column.');
+  draft.columns.forEach(decodeEventColumn);
   buildWorkflowEventQuery(draft, types);
   return { draft, fields };
 }

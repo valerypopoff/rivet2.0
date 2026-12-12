@@ -1,5 +1,8 @@
 {
   "extends": "./tsconfig.scheduled-runs.json",
+  "compilerOptions": {
+    "rootDir": "../.."
+  },
   "files": [
     "svgr.d.ts",
     "dashboard/WorkflowEventsModal.tsx",
@@ -9,6 +12,7 @@
     "dashboard/workflowEventsQuery.ts",
     "dashboard/app-settings/useWorkflowEventSettingsForm.ts",
     "dashboard/app-settings/tabs/WorkflowEventsSettingsTab.tsx",
+    "playwright-observe/workflow-events.spec.ts",
     "tests/workflow-events.test.ts"
   ]
 }

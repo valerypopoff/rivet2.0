@@ -15,6 +15,7 @@ import { triggerBrowserDownload } from './workflowApi';
 import {
   buildWorkflowEventQuery,
   captureWorkflowEventQuery,
+  columnsNeedRunMetadata,
   restoreWorkflowEventQuery,
   parseEventDataPath,
   decodeEventColumn,
@@ -89,6 +90,8 @@ export function useWorkflowEventsController(open: boolean) {
       return { query: null, error: e instanceof Error ? e.message : 'Complete the query.' };
     }
   }, [draft, types]);
+  const matchesApplied =
+    applied && desired.query && workflowEventQueryIdentity(desired.query) === workflowEventQueryIdentity(applied);
 
   function cancelExport() {
     exportRequest.current?.abort();
@@ -245,21 +248,17 @@ export function useWorkflowEventsController(open: boolean) {
     onAccessDenied,
     setDraft,
     setColumns: (columns: string[]) => {
-      const nextDraft = { ...draft, columns };
-      setDraft(nextDraft);
-      try {
-        const query = buildWorkflowEventQuery(nextDraft, types);
-        if (
-          open &&
-          applied &&
-          query.includeRunMetadata &&
-          !applied.includeRunMetadata &&
-          workflowEventQueryIdentity(query) === workflowEventQueryIdentity(applied)
-        )
-          void run(query, []);
-      } catch {
-        /* Column selection does not submit incomplete edited conditions. */
-      }
+      setDraft((previous) => ({ ...previous, columns }));
+      // Only adding the first run column to the displayed query can require another read.
+      if (
+        open &&
+        matchesApplied &&
+        desired.query?.mode === 'events' &&
+        !desired.query.includeRunMetadata &&
+        !applied.includeRunMetadata &&
+        columnsNeedRunMetadata(columns)
+      )
+        void run({ ...desired.query, includeRunMetadata: true }, []);
     },
     fields,
     customFields: manualFields.flatMap(({ field, types }) =>
@@ -300,13 +299,7 @@ export function useWorkflowEventsController(open: boolean) {
       setDiscovered(null);
       setManualFields(restored.fields);
     },
-    stale: Boolean(
-      result &&
-        (error ||
-          !desired.query ||
-          !applied ||
-          workflowEventQueryIdentity(desired.query) !== workflowEventQueryIdentity(applied)),
-    ),
+    stale: Boolean(result && (error || !matchesApplied)),
     hasPrevious: pages.length > 0,
     previous: () => {
       const query = pages.at(-1);

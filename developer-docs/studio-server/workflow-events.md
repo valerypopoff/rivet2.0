@@ -123,20 +123,20 @@ unfinished conditions. A transient export failure preserves the displayed result
   `workflowEventsApi.ts` validates response shapes before replacing visible
   results and preserves the original JSON property names and values.
   The modal reuses the shared project-settings header/title/close styles, with
-  its content scrolling below the header. The Columns menu is rendered in a
-  fixed-position body portal above dialogs; its scoped portal styles retain
-  the dark theme and its existing Escape handling closes the menu first.
-  `WorkflowEventSelect.tsx` adapts the shared Atlaskit dropdown to the explorer
-  and query-builder selectors. Saved queries, source, field types, filter fields,
-  operators, combinators, summary fields and Columns use the same dark controls.
-  Their portaled menus share Escape handling without dismissing the explorer.
+  its content scrolling below the header. The shared `modal-sizing.css` keeps
+  the usual 960px width until the results need more room. Tables can widen
+  the dialog up to the viewport minus 16px on each side. Wider tables scroll
+  inside the results area. `WorkflowEventPicker` in `WorkflowEventSelect.tsx`
+  adapts Atlaskit Select for the explorer and query builder, including Columns.
+  It renders dark menus in a fixed-position body portal above the dialog.
+  Escape closes the active menu first.
   Filters, Custom fields and Conditions use separate labeled panels. The date
   range stays in one row, with Source before Event name and Project ID. Form
-  controls share a 42px height with vertically centered button labels; long column
-  selections scroll inside the control. Query-builder actions use the same
-  Atlaskit button adapter, including removal and disabled actions. Saved queries
-  have no trailing divider. Custom fields appear beside their add controls with
-  a type and an individual Remove action. Their chips share the control height
+  controls have a 42px baseline with vertically centered button labels.
+  Multiselects wrap and grow with their selections. Query-builder actions use
+  the same Atlaskit button adapter, including removal and disabled actions.
+  Both query editors use the danger appearance for **Delete saved query**.
+  Each custom field shows its type and a Remove action. The chips share the control height
   and reset list-item margins to keep each row aligned. The custom path input
   is 340px wide and can shrink within a narrow viewport. Results follow
   the action row without an extra divider, and row details use the shared button
@@ -250,24 +250,36 @@ establish that every attempted business observation was recorded.
 ## Explorer panels
 
 The explorer's named panels can be folded independently by clicking their
-heading buttons or pressing Enter/Space while a heading is focused. They start
-expanded: Filters, Custom fields and Conditions in Events/Summary; Match on,
-Base source, each Additional source, Columns and Result conditions in Combine.
-Source headings include their editable names so folded sources remain identifiable;
-an empty name falls back to its source number, and long names wrap within the panel.
-`dashboard/WorkflowEventsSection.tsx` owns the shared disclosure, including
-`aria-expanded`, a unique `aria-controls` target, and the keyboard focus style.
-Folding hides the existing controls without unmounting them, clearing draft
-values or executing a query. Fold state is local to each mounted panel; it is
-not part of saved query definitions. `playwright-observe/workflow-events.spec.ts`
-covers pointer/keyboard toggles, skipping hidden controls in the tab order,
-closing portalled selectors when folding, and retaining a source's draft and
-fold state when another source is removed. Keep source panels keyed by source ID.
-The browser regressions also exercise view changes with open selectors and modal
-reopening, so a removed menu cannot leave Escape disabled. Removing a field used
-by folded result conditions must still block execution until the reference is
-repaired; restoring the same field retains the original condition and typed value.
-Do not discard invalid conditions or silently replace their fields.
+heading buttons or pressing Enter/Space while a heading is focused. All panels
+default to expanded. Events and Summary share Filters, Custom fields and
+Conditions. Combine has Match on, Base source, each Additional source, Columns
+and Result conditions. Source headings include their editable names so folded
+sources remain identifiable. An empty name falls back to its source number,
+and long names wrap within the panel.
+`dashboard/WorkflowEventsSection.tsx` uses the editor's `CollapsiblePanelToggle`
+and `collapsiblePanelStyles` with a heading, a unique `aria-controls` target,
+and a visible keyboard focus style. Folding hides the mounted controls without
+clearing drafts or executing a query. The browser remembers folded panels across
+view switches, modal closes and page reloads in `localStorage`. Only fixed
+section labels and numbered Combine source slots appear in the storage keys.
+Each folded panel stores `1` under `rivet.workflow-events.folded.<label>`.
+Expanding it removes the key. Folding still works when storage is unavailable.
+Keep Combine panels keyed by source ID so a moved source retains its draft and
+fold state. Removing a field used by a folded condition must block execution
+until the reference is repaired. Restoring that field keeps the typed value.
+
+The operator selector fits its current label and leaves the remaining width
+for the argument. In Events, Summary and Combine, **is one of** and **is not
+one of** accept 1–100 values, one per line or comma-separated. The text area
+grows from two to eight lines, then scrolls. Blank lines and empty separators
+are ignored. A JSON string on its own line represents a single literal value,
+including `"a,b"`, `"a\nb"` or `""`. Reopening a saved list quotes these values
+so editing another line preserves them. `workflowEventsQuery.ts` parses free
+text before applying field types. Saved arrays and the Run result multiselect
+already contain individual values and bypass delimiter parsing.
+Switching to a single-value operator keeps the first entry. `EventConditions.tsx`
+prepares stable Query Builder rule IDs for restored filters so editing a value
+or opening a selector keeps focus. These IDs stay out of saved definitions.
 
 ## CSV export
 
@@ -334,13 +346,18 @@ This adds no queries, settings snapshots or dependencies to event registration
 or workflow execution. Backups include definitions via managed settings; older
 restore snapshots without the domain start with an empty collection.
 
-The event table's searchable **Columns** multiselect can show any combination
-of Time (UTC), Event, Project, metadata and data fields. Display changes do not
-run another database query. The details button remains in its own narrow column
-even if every data column is hidden. Saved-query settings version 2 stores the
-column list; version-1 definitions migrate to the original three basic columns
-plus their optional extra field. This changes settings serialization only, not
-the workflow-event table or database schema version.
+The searchable **Columns** picker grows to show every selected chip. Drag a
+label across rows, or focus it and press Space or Enter to start a move.
+Arrow keys move one position in column order even when chips wrap. Press
+Space or Enter to drop. Escape or moving focus away cancels a keyboard move.
+`WorkflowEventColumnsSelect.tsx` uses unique column identities for sorting.
+The picker and table share decoded columns, with the same order used for
+saved queries and CSV export. Only adding the first run column to an otherwise
+unchanged query may trigger a metadata read. Reordering stays local.
+The details button remains available even if every data column is hidden.
+Saved-query settings version 2 stores the ordered column list. Version 1
+definitions migrate to Time (UTC), Event, Project and their optional extra
+field. Reordering needs no settings or database migration.
 
 Migration 24 adds `workflow_events`, its constraints and three indexes. The
 rollback schema floor remains 23. Existing migration checksums are unchanged.
@@ -420,11 +437,21 @@ Settings persistence after a browser reload.
 
 The API tests share a controlled reader fixture for ordinary queries and field
 discovery. They check retention changes, store replacement, and cancellation
-during outcome transaction cleanup. Browser unit tests cover snapshot continuity,
-exact saved ranges and CSV encoding. Playwright checks actual downloads, stale UI
-responses and denied access. The managed browser run also exercises the complete
-saved business-key join against PostgreSQL. It requires the disposable API and
-is skipped in a browser-only run.
+during outcome transaction cleanup.
+
+Web `check:workflow-events` type-checks the dashboard code, unit tests and
+`workflow-events.spec.ts`. Keep list parsing and limits, saved-query round trips,
+column fallback, snapshot continuity and CSV encoding in the web unit suite.
+Playwright covers rendered interactions, submitted requests and downloads.
+Change the draft before testing saved-query restoration, move a column before
+cancelling a drag, and hold the first run metadata response while selecting
+the second run column to catch duplicate reads.
+
+Dashboard tests share `mockDashboardShell`, which supplies an empty tree and an
+editor-ready message. Register scenario routes after this fixture. Unhandled
+API calls return 503 locally. The `@managed-workflow-events` cases forward
+selected routes to the disposable API for recording settings, saved queries
+and the business-key join against PostgreSQL. Browser-only runs skip these cases.
 
 Date-range HTTP regressions cover historical, future and sub-millisecond bounds
 across Events, Summary, Combine and both field-discovery paths without clamping.
@@ -435,7 +462,6 @@ locally for query/settings changes; the generic clean profile does not run this
 standalone feature integration.
 Browser checks use a fixed clock in `America/New_York` to cover the repeated and
 skipped daylight-saving hours, historical offsets with seconds, and empty matches.
-Keep precise saved-query round trips in the web unit suite.
 
 The managed PostgreSQL fixture reuses one completion ledger for ordinary and
 Combine query plans. Inspect executed completion lookups and account for loop

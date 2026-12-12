@@ -106,6 +106,34 @@ export async function mockHostedEditorBootstrap(
   });
 }
 
+/** Dashboard-only tests use the real shell with an empty tree and a lightweight editor handshake.
+ * Register scenario-specific API routes afterwards so unexpected requests never reach a local server.
+ */
+export async function mockDashboardShell(page: Page) {
+  await page.route(
+    (url) => url.pathname.startsWith('/api/'),
+    (route) => route.fulfill({ status: 503, json: { error: 'Unconfigured dashboard fixture route' } }),
+  );
+  await mockHostedEditorBootstrap(page);
+  await page.route('**/api/workflows/tree', (route) =>
+    route.fulfill({
+      json: { root: '/workflows', sync: { epoch: 'dashboard-fixture', revision: 0 }, folders: [], projects: [] },
+    }),
+  );
+  await page.route('**/api/app-settings/local-upgrade/setup', (route) => route.fulfill({ json: { eligible: false } }));
+  await page.route(
+    (url) => url.pathname === '/' && url.searchParams.has('editor'),
+    (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<script>
+        window.__rivetEditorBootstrapState = 'ready';
+        window.onload = () => parent.postMessage({ type: 'editor-ready', editorInstanceId: 'fixture-editor' }, location.origin);
+      </script>`,
+      }),
+  );
+}
+
 /** Most feature fixtures use the full action menu; compact-menu checks opt out. */
 export async function waitForDashboardReady(page: Page, options: { expandActions?: boolean } = {}) {
   await page.locator('.dashboard-app-loading').waitFor({ state: 'hidden', timeout: 180_000 });

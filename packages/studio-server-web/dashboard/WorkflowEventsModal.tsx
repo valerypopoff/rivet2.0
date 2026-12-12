@@ -1,35 +1,27 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { CombineEventsPanel } from './CombineEventsPanel';
 import { newCombineDraft } from './workflowEventsCombineDraft';
 import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
 import Button, { LoadingButton } from '@atlaskit/button';
-import Select, { components } from '@atlaskit/select';
 import ChevronDownIcon from 'majesticons/line/chevron-down-line.svg?react';
 import ChevronRightIcon from 'majesticons/line/chevron-right-line.svg?react';
 import { EventConditions } from './EventConditions';
 import 'react-querybuilder/dist/query-builder.css';
-import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import type { WorkflowEventColumn, WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
-import { decodeEventColumn, localTime } from './workflowEventsQuery';
-import {
-  basicWorkflowEventColumns,
-  workflowEventColumnLabel,
-  workflowEventColumnValue,
-  workflowEventGroupLabel,
-} from './workflowEventColumns';
+import { localTime } from './workflowEventsQuery';
+import { workflowEventColumns, workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
 import { useWorkflowEventsController } from './useWorkflowEventsController';
 import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect, WorkflowEventSelectMenuContext } from './WorkflowEventSelect';
+import { WorkflowEventColumnsSelect } from './WorkflowEventColumnsSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
 import './WorkflowEventsModal.css';
 
-type ColumnOption = { value: string; label: string };
-
-function eventCell(row: WorkflowEventRow, column: string) {
-  const field = decodeEventColumn(column);
+function eventCell(row: WorkflowEventRow, field: WorkflowEventColumn) {
   const value = workflowEventColumnValue(row, field);
   if (field === 'time') return <time>{String(value)}</time>;
   if (typeof field === 'string') return String(value);
@@ -44,7 +36,13 @@ function eventCell(row: WorkflowEventRow, column: string) {
   return value === undefined ? 'Missing' : JSON.stringify(value);
 }
 
-function EventRow({ row, columns }: { row: WorkflowEventRow; columns: ColumnOption[] }) {
+const EventRow = memo(function EventRow({
+  row,
+  columns,
+}: {
+  row: WorkflowEventRow;
+  columns: ReturnType<typeof workflowEventColumns>['columns'];
+}) {
   const [expanded, setExpanded] = useState(false);
   return (
     <>
@@ -61,7 +59,7 @@ function EventRow({ row, columns }: { row: WorkflowEventRow; columns: ColumnOpti
           </Button>
         </td>
         {columns.map((column) => (
-          <td key={column.value}>{eventCell(row, column.value)}</td>
+          <td key={column.value}>{eventCell(row, column.field)}</td>
         ))}
       </tr>
       {expanded && (
@@ -73,7 +71,7 @@ function EventRow({ row, columns }: { row: WorkflowEventRow; columns: ColumnOpti
       )}
     </>
   );
-}
+});
 
 export default function WorkflowEventsModal({ open, onClose }: { open: boolean; onClose(): void }) {
   const [combining, setCombining] = useState(false);
@@ -97,24 +95,14 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
   const c = useWorkflowEventsController(open && !combining);
   const saved = useSavedWorkflowEventQueries(open && !combining, c);
   const { draft, setDraft, fields, result, applied } = c;
-  const columnOptions: ColumnOption[] = [
-    ...basicWorkflowEventColumns,
-    ...fields.map((field) => ({ value: field.name, label: workflowEventColumnLabel(decodeEventColumn(field.name)) })),
-  ];
-  const columns = draft.columns.map((value) => {
-    const existing = columnOptions.find((option) => option.value === value);
-    if (existing) return existing;
-    const field = decodeEventColumn(value);
-    const option = {
-      value,
-      label: workflowEventColumnLabel(field),
-    };
-    columnOptions.push(option);
-    return option;
-  });
+  const { columnOptions, columns } = useMemo(
+    () => workflowEventColumns(fields, draft.columns),
+    [fields, draft.columns],
+  );
   const [manualPath, setManualPath] = useState('');
   const [manualType, setManualType] = useState('string');
   const [selectMenuOpen, setSelectMenuOpen] = useState(false);
+  const [draggingColumn, setDraggingColumn] = useState(false);
   const close = () => {
     setSelectMenuOpen(false);
     onClose();
@@ -130,16 +118,11 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
       label="Workflow events"
       autoFocus
       shouldReturnFocus={false}
-      shouldCloseOnEscapePress={!selectMenuOpen}
+      shouldCloseOnEscapePress={!selectMenuOpen && !draggingColumn}
     >
       <ModalBody>
         <WorkflowEventSelectMenuContext.Provider value={setSelectMenuOpen}>
-          <div
-            className="workflow-events"
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && selectMenuOpen) event.stopPropagation();
-            }}
-          >
+          <div className="workflow-events">
             <div className="project-settings-modal-header-row">
               <h2 className="project-settings-modal-title">Workflow events</h2>
               <button
@@ -208,7 +191,7 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         {saved.selectedId ? 'Update query' : 'Save query'}
                       </Button>
                       {saved.selectedId && (
-                        <Button onClick={saved.remove} isDisabled={saved.disabled}>
+                        <Button appearance="danger" onClick={saved.remove} isDisabled={saved.disabled}>
                           Delete saved query
                         </Button>
                       )}
@@ -380,29 +363,12 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         ))}
                       </>
                     ) : (
-                      <div className="workflow-events-columns">
-                        <label htmlFor="workflow-event-columns">Columns</label>
-                        <Select<ColumnOption, true>
-                          inputId="workflow-event-columns"
-                          classNamePrefix="workflow-event-select"
-                          components={{ Input: components.Input }}
-                          isMulti
-                          isSearchable
-                          isClearable
-                          closeMenuOnSelect={false}
-                          hideSelectedOptions={false}
-                          menuPlacement="auto"
-                          menuPortalTarget={document.body}
-                          menuPosition="fixed"
-                          styles={{ menuPortal: (base) => ({ ...base, zIndex: 20000 }) }}
-                          onMenuOpen={() => setSelectMenuOpen(true)}
-                          onMenuClose={() => setSelectMenuOpen(false)}
-                          options={columnOptions}
-                          value={columns}
-                          onChange={(selected) => c.setColumns(selected.map((option) => option.value))}
-                          placeholder="Choose columns…"
-                        />
-                      </div>
+                      <WorkflowEventColumnsSelect
+                        options={columnOptions}
+                        columns={columns}
+                        onChange={c.setColumns}
+                        onDraggingChange={setDraggingColumn}
+                      />
                     )}
                     <Button appearance="primary" onClick={c.submit} isDisabled={c.busy || c.exporting}>
                       Run query

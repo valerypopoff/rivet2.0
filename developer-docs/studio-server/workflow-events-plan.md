@@ -1383,3 +1383,19 @@ Ignored receipts: `artifacts/events-custom-fields-api.log`,
 `artifacts/events-custom-review-browser.log` and
 `artifacts/events-custom-review-policy.log`. Live PostgreSQL integration,
 release qualification and deployment were not rerun for this follow-up.
+
+## Explorer controls and layout — 12 December 2026
+
+Implemented the [explorer controls](workflow-events.md#explorer-panels) for Events, Summary
+and Combine. Browser-local fold preferences survive reloads. Display columns
+wrap and support pointer and keyboard reordering. Results can widen the dialog
+within the viewport. List conditions support multiline editing and preserve
+literal values on save and restore. Both saved-query views use the danger
+button style for deletion. No API or persistence format changed.
+
+Local verification passed on the development server with 20 web unit tests,
+25 Workflow events browser cases and four related editor and layout cases.
+The managed integration suite and three additional browser cases passed with
+disposable PostgreSQL. The managed cases cover recording settings, named
+queries and a saved Combine join. See the [verification guide](workflow-events.md#verification)
+for test ownership and fixture setup.

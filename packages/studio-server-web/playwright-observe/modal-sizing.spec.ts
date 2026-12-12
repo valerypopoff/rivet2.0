@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import {
   authenticateIfNeeded,
+  mockDashboardShell,
   mockHostedEditorBootstrap,
   openProjectContextMenu,
   waitForDashboardReady,
@@ -8,26 +9,9 @@ import {
 import { expectStudioModalSizing } from './helpers/modalSizing';
 
 test('dashboard dialogs share responsive dimensions, including nested schedule editing', async ({ page }) => {
-  // No production writes or ambient project state are needed to measure the real shells.
-  await page.route(
-    (url) => url.pathname.startsWith('/api/'),
-    (route) => route.fulfill({ status: 503, json: { error: 'Isolated sizing fixture' } }),
-  );
-  await mockHostedEditorBootstrap(page);
-  await page.route('**/api/workflows/tree', (route) =>
-    route.fulfill({
-      json: { root: '/workflows', sync: { epoch: 'modal-sizing', revision: 0 }, folders: [], projects: [] },
-    }),
-  );
-  await page.route('**/api/app-settings/local-upgrade/setup', (route) => route.fulfill({ json: { eligible: false } }));
+  await mockDashboardShell(page);
   await page.route('**/api/workflows/scheduled-runs', (route) =>
     route.fulfill({ json: { schedules: [], history: [] } }),
-  );
-  await page.route('**/?editor', (route) =>
-    route.fulfill({
-      contentType: 'text/html',
-      body: '<script>setInterval(() => parent.postMessage({type:"editor-ready",editorInstanceId:"fixture-editor"}, location.origin), 100)</script>',
-    }),
   );
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await authenticateIfNeeded(page);
@@ -81,7 +65,7 @@ test('dashboard dialogs share responsive dimensions, including nested schedule e
     ['Published', 'published-items-modal', 'Close published items'],
     ['Settings', 'app-settings-modal', 'Close app settings'],
     ['Scheduled runs', 'scheduled-runs-modal', 'Close'],
-  ]) {
+  ] as const) {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.locator('.panel-bottom-actions').getByRole('button', { name: link, exact: true }).click();
     const modal = page.getByTestId(testId);

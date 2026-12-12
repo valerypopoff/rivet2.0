@@ -44,7 +44,7 @@ export const collapsiblePanelStyles = css`
     background: var(--settings-collapsible-body-bg);
   }
 
-  > .collapsible-panel-static-content:first-child {
+  > .collapsible-panel-static-content:only-child {
     border: 1px solid var(--settings-collapsible-border);
     border-radius: var(--collapsible-panel-radius);
     corner-shape: squircle;
@@ -99,19 +99,21 @@ export const collapsiblePanelStyles = css`
   }
 `;
 
-const CollapsiblePanelToggle: FC<{
+export const CollapsiblePanelToggle: FC<{
   ariaControls?: string;
   isOpen?: boolean;
   label: ReactNode;
   helper?: ReactNode;
+  onToggle?: () => void;
   toggleClassName?: string;
-}> = ({ ariaControls, isOpen, label, helper, toggleClassName }) => (
+}> = ({ ariaControls, isOpen, label, helper, onToggle, toggleClassName }) => (
   <div className="collapsible-panel-toggle-area">
     <button
       type="button"
       className={['collapsible-panel-toggle', toggleClassName].filter(Boolean).join(' ')}
       aria-controls={ariaControls}
       aria-expanded={isOpen ?? false}
+      onClick={onToggle}
     >
       <span className="label">{label}</span>
       <span className="indicator">{isOpen ? <ChevronUpIcon /> : <ChevronDownIcon />}</span>
