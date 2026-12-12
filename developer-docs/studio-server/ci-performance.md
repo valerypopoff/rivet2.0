@@ -5,22 +5,38 @@ Earlier qualification and retained-staging timings below are historical.
 Measure the next hosted PR and merge-to-healthy-smoke interval separately
 from approval wait time. The job ceilings are failure bounds.
 
-The December 12 revision classifies changes before compiling. Developer
-Markdown needs only classification, link validation and the required summary.
-Studio-only changes skip unrelated workspace jobs. Develop pushes and PR
-merge results run independently even if their trees match. Shared changes compile
+Pull requests run the applicable tests on the merge tree and require the
+`build` summary. Developer Markdown needs only classification, link validation
+and the PR summary. Studio-only changes skip unrelated workspace jobs.
+Shared changes compile
 Core, Node, Evaluations and the editor executor bundle once on Node 24.22.1.
 Studio Server restores those outputs from the same Build. Standalone runs
 compile the dependencies locally. Every main push builds all four images
 so each successful image run provides the SHA-specific release manifest.
+
+### Branch verification
+
+Develop pushes keep the applicable compilation, desktop frontend, lint and
+static checks. Developer desktop builds can publish before PR tests finish.
+The push skips test suites, dependency audits and the PR summary.
+
+Main pushes retain the summary. A depth-two checkout lets Build compare the
+merge with both parents locally. The previous main SHA must be the first
+parent, and the second parent must have exactly the merged tree. Only then
+does main reuse PR verification. A direct or squash push, changed merge,
+missing parent or unexpected commit range runs full verification. Keep
+the [required PR ruleset](https://github.com/valerypopoff/rivet2.0/rules/29329084)
+active with no bypass actors. Manual Build runs full verification.
+Only a newer PR run cancels an earlier run for that PR.
 
 ### Deployment-only changes
 
 For PR #345, the develop, PR and main Build jobs consumed about 362 job-minutes
 combined, including 183 minutes of editor tests. The deploy tests took three
 minutes across those runs. Build now selects `deploy-tooling` independently of
-the application suite. A deployment-only change runs classification, static
-validation, deployment tests and the required `build` summary.
+the application suite. A deployment-only PR runs classification, static
+validation, deployment tests and the required `build` summary. [PR #349](https://github.com/valerypopoff/rivet2.0/actions/runs/48950942678)
+ran those four jobs in 2m 24s from the first job start to the final summary.
 
 The [classifier](../../scripts/ci/ci-change-policy.mjs) ignores developer
 Markdown and requires every other path to be one of the following.
@@ -29,9 +45,9 @@ Markdown and requires every other path to be one of the following.
 - `deploy/studio-server/installations/` or `deploy/studio-server/fixtures/`
 - `.github/workflows/deploy-studio-server.yml` or `studio-server-images.yml`
 
-A mixed release diff, empty diff or manual full run retains both dependency
-audits and both application suites. The shared Build workflow and classifier
-themselves always receive full verification. Image scanning still runs on main.
+A mixed release PR, empty diff or manual full run retains both dependency
+audits and both application suites. Changes to the Build workflow and classifier
+receive full PR verification. Image scanning still runs on main.
 
 The deploy-tooling job runs on a clean checkout. The
 [first hosted run](https://github.com/valerypopoff/rivet2.0/actions/runs/48893581917/job/150367368836)

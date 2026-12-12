@@ -12,6 +12,7 @@ import {
   listChangedPaths,
   ensureDiffCommits,
   resolveDiffRange,
+  selectBuildJobs,
 } from './ci-change-policy.mjs';
 
 test('pull requests classify the tested merge tree relative to the base', () => {
@@ -75,6 +76,75 @@ test('a mixed release diff, forced run or empty diff keeps all checks', () => {
   }
   assert.deepEqual(buildSelection([deploy], true), all);
   assert.deepEqual(buildSelection([]), all);
+});
+
+test('only develop pushes can skip tests without a matching merge', () => {
+  const files = ['scripts/ci/ci-change-policy.mjs'];
+  const develop = { eventName: 'push', ref: 'refs/heads/develop' };
+  const light = selectBuildJobs(files, develop);
+  assert.deepEqual(light, {
+    product: true,
+    workspace: true,
+    studio: false,
+    tests: false,
+    audits: false,
+    deploy_tooling: false,
+  });
+  for (const options of [
+    { ...develop, eventName: 'pull_request' },
+    { ...develop, eventName: 'workflow_dispatch', full: true },
+    { ...develop, ref: 'refs/heads/main' },
+    { ...develop, full: true },
+  ])
+    assert.ok(Object.values(selectBuildJobs(files, options)).every(Boolean));
+  const deploy = ['deploy/studio-server/deploy.mjs'];
+  assert.equal(selectBuildJobs(deploy, develop).deploy_tooling, false);
+  assert.equal(selectBuildJobs(deploy, { eventName: 'pull_request' }).deploy_tooling, true);
+});
+
+test('main verifies direct, squash, changed, missing-parent and multi-commit pushes in full', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-merge-ci-'));
+  const origin = path.join(root, 'origin');
+  const checkout = path.join(root, 'checkout');
+  fs.mkdirSync(origin);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: origin, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    git('init', '--quiet');
+    git('config', 'user.name', 'CI fixture');
+    git('config', 'user.email', 'ci@example.invalid');
+    const tree = git('write-tree');
+    const base = git('commit-tree', tree, '-m', 'base');
+    fs.writeFileSync(path.join(origin, 'change'), 'reviewed');
+    git('add', 'change');
+    const reviewed = git('write-tree');
+    const head = git('commit-tree', reviewed, '-p', base, '-m', 'head');
+    const merge = git('commit-tree', reviewed, '-p', base, '-p', head, '-m', 'merge');
+    const changed = git('commit-tree', tree, '-p', base, '-p', head, '-m', 'changed');
+    git('update-ref', 'HEAD', merge);
+    const select = (tip, before = base, cwd = origin) =>
+      selectBuildJobs(['packages/core/src/index.ts'], {
+        eventName: 'push',
+        ref: 'refs/heads/main',
+        range: [before, tip],
+        cwd,
+      });
+    for (const selected of [select(head), select(changed), select(merge, head), select('0'.repeat(40))])
+      assert.ok(Object.values(selected).every(Boolean));
+    git('clone', '--quiet', '--no-local', '--depth=1', pathToFileURL(origin).href, checkout);
+    assert.ok(Object.values(select(merge, base, checkout)).every(Boolean));
+    git('-C', checkout, 'fetch', '--quiet', '--depth=2', 'origin');
+    assert.deepEqual(select(merge, base, checkout), {
+      product: true,
+      workspace: true,
+      studio: false,
+      tests: false,
+      audits: false,
+      deploy_tooling: false,
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('deployment changes include CI helpers and the schema manifest source', () => {

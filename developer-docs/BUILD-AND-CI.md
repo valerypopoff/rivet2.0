@@ -346,7 +346,7 @@ same commit. Wait for every command's final exit code before reporting success.
 
 Build considers deletions and both paths of a rename when selecting deployment
 tests. Moving a deployment file out of the deployment tree still selects them.
-For changes confined to Studio Server release scripts, installation files,
+For PRs confined to Studio Server release scripts, installation files,
 smoke fixtures and the two release workflows, Build runs static validation and
 the independent `deploy-tooling` job. The workspace, Studio Server application
 suite and dependency audits skip this narrow case. Adding an application file,
@@ -1100,16 +1100,19 @@ Workflows live under [`.github/workflows/`](../.github/workflows/).
 | Event | Studio Server checks |
 | --- | --- |
 | Pull request into `develop`, `staging` or `main` | **Build** classifies the tested merge tree and reports the required `build` summary |
-| Push to `develop` | **Build** checks the push even with an open PR |
-| Push to `main` | **Build** and **Build Images** for every commit pushed to main, including documentation-only merges |
+| Push to `develop` | Applicable compilation, desktop frontend, lint and static checks. Developer desktop publication can precede the PR test result. |
+| Push to `main` | **Build** with a required summary and **Build Images** for every push. A matching two-parent merge reuses PR verification. |
 | Manual release | **Deploy Studio Server** takes one main SHA, stages it and waits for production approval |
 
 Developer Markdown changes under `developer-docs/` and the root README and
 AGENTS files take the link-check path. Studio-only changes skip the general
 workspace matrix. CLI or public docs alone skip Studio Server except for
 package manifests. Shared and unknown product changes retain both suites.
-Each push and PR runs its selected checks independently. Manual Build
-and unclassifiable diffs run full verification.
+Main reuses PR verification only if the first parent equals the previous main
+tip and the merge tree equals its second parent's tree. Direct pushes, squashes,
+changed merge trees and missing parents trigger full verification. Manual
+Build and unclassifiable diffs run full verification. Only PR runs cancel
+superseded checks. See [branch verification](studio-server/ci-performance.md#branch-verification).
 
 The shared compiler supplies Core, Node, Evaluations and the executor bundle
 once. Studio Server consumes the same-run artifact before building its own
