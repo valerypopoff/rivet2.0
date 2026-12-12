@@ -129,7 +129,7 @@ test('fixture seeding resumes an unpublished server-assigned project without upl
   assert.ok(!calls.some((route) => route.endsWith('/upload')));
 });
 
-test('only initial Gateway readiness waits, authentication failures and ambiguous writes stop immediately', async () => {
+test('only Gateway readiness waits, authentication failures and ambiguous writes stop immediately', async () => {
   const calls = [];
   const request = authenticatedClient('https://example.test', 'secret', async (url) => {
     calls.push(url.pathname);
