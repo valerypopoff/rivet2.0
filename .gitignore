@@ -41,6 +41,8 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+/packages/studio-server-web/debug.log
+/packages/node/bench-results/
 dist
 
 *.tsbuildinfo

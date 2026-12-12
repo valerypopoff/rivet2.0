@@ -847,21 +847,27 @@ for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of 
       await expect(profile).toContainText('Model: decision-models/baseten-joey-2b-latest');
     }
     await page.keyboard.press('Escape');
-    await editor.getByRole('button', { name: 'Menu', exact: true }).click();
-    await editor.getByRole('menuitem', { name: 'Rivet settings', exact: true }).click();
     const settings = editor.getByTestId('settings-modal');
-    await settings.getByRole('button', { name: 'Decision AI', exact: true }).click();
+    const openCredentials = async () => {
+      await editor.getByRole('button', { name: 'Menu', exact: true }).click();
+      await editor.getByRole('menuitem', { name: 'Rivet settings', exact: true }).click();
+      // The modal slides into place. Activate the button without relying on a moving click target.
+      const decision = settings.getByRole('button', { name: 'Decision AI', exact: true });
+      await decision.press('Enter');
+      await expect(decision).toHaveAttribute('aria-current', 'page');
+    };
+    const close = settings.getByRole('button', { name: 'Close modal', exact: true });
     const key = settings.getByLabel(`${label} API Key`, { exact: true });
+    await openCredentials();
     await expect(key).toHaveAttribute('type', 'password');
     await key.fill('fixture-key');
     await expect(key).toHaveValue('fixture-key');
     await expect(settings.getByLabel(/resource endpoint/)).toHaveCount(0);
-    await settings.getByRole('button', { name: 'Close modal', exact: true }).click();
-    await editor.getByRole('button', { name: 'Menu', exact: true }).click();
-    await editor.getByRole('menuitem', { name: 'Rivet settings', exact: true }).click();
-    await settings.getByRole('button', { name: 'Decision AI', exact: true }).click();
-    await expect(settings.getByLabel(`${label} API Key`, { exact: true })).toHaveValue('fixture-key');
-    await settings.getByRole('button', { name: 'Close modal', exact: true }).click();
+    await close.press('Enter');
+    await expect(settings).toHaveCount(0);
+    await openCredentials();
+    await expect(key).toHaveValue('fixture-key');
+    await close.press('Enter');
   });
 
 test('saved SubQ Snap 1.2 stays deprecated and can switch to Snap 1.3 in run and Profile editors', async ({ page }) => {

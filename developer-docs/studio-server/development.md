@@ -4,7 +4,7 @@
 
 Rivet Server serves from PostgreSQL and S3-compatible object storage only.
 `studio-server:dev:local-storage` starts private PostgreSQL and MinIO; it does
-not select SQLite or project files. See [local storage retirement](local-storage-retirement.md)
+not select SQLite or project files. See [migration and restore](vm-to-managed-migration.md)
 for the removal boundary and verification status.
 
 The old upgrade prompt, SQLite activation/restart routes, local metadata
@@ -19,8 +19,7 @@ projection remain local because they are not the authoritative server database.
 
 ## Workflow events verification
 
-See [Workflow events](workflow-events.md) and its
-[implementation plan](workflow-events-plan.md) for the execution adapters,
+See [Workflow events](workflow-events.md) for the execution adapters,
 bounded storage/query contracts and local qualification results. The feature
 is disabled by default, including in the local stack. Enable it in Settings →
 Workflow events → Event recording and Save. The managed setting is shared by
@@ -35,8 +34,7 @@ command when checking a built web preview; it runs the repository's headless
 Playwright runner against real event data. The ordinary correctness run does
 not need `--measure` or the longer `--query-study` qualification. Run this exact
 managed suite locally when changing Workflow events queries, settings or their
-integration fixture. The general clean pre-push profile's retained-data journey
-and fast event tests do not replace it.
+integration fixture.
 
 ## Isolated latest-debugger verification
 
@@ -181,37 +179,8 @@ unused fixed-path NGINX variable, consolidated this guide's repeated review logs
 and cleaned duplicate/type-only imports and explicit Node test registrations in
 touched API files. Assertions and lint rules are unchanged.
 
-### HA retirement probe controls
-
-`ha-release-gate.test.mjs` checks the retirement probe's v1/v2 negotiation,
-immutable scoped targets, concurrent-root rejection, negative/lost command
-acknowledgements without replay, and the actual helper bytes packaged into the
-stdin actor. `latest-workflow-remote-debugger.test.ts` runs that same helper
-against a real local WebSocket server and processor: legacy blanket pause is
-rejected, while exact pause/resume commands receive accepted acknowledgements
-and matching runtime events. These tests remain in their existing CI suites.
-
-The mixed-peer regression in `latest-debugger-channels-ha.test.ts` exercises
-real sockets with one legacy and one managed relay: readiness, root/child
-provenance, omitted unattributed history, default-only live/replay, exact-control
-rejection, ignored legacy broadcasts and reconnect without event/command replay.
-The legacy root's undefined parent uses the real transport sentinel; decode only
-that routing field, without decoding/cloning authored event payloads in the relay.
-The mixed-predecessor journey in `managed-debugger-channels.spec.ts` observes a
-real legacy processor from a managed browser, reconnects both independent browser
-contexts and verifies that the named observer remains empty. Existing v2 channel,
-prompt, selection and eviction scenarios remain required.
-
-Run the two focused suites with:
-
-```powershell
-yarn node --test deploy/studio-server/scripts/ha-release-gate.test.mjs
-yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/latest-workflow-remote-debugger.test.ts
-```
-
-These are local protocol/packaging checks, not a completed Kubernetes or provider
-qualification. See [deployment operation contracts](archive/deployment-operations.md#latest-debugger-qualification-compatibility)
-for the separate mixed-server-version adoption limitation.
+Use the API latest-workflow debugger tests to exercise retirement and mixed-version
+protocol behavior. Run the backend restart browser scenario for recovery of unsaved edits.
 
 ### Explicit bundle changes
 
@@ -375,22 +344,16 @@ Kubernetes rehearsal or a new browser run.
 
 ## Extending serving services
 
-The [hosted execution isolation plan](./hosted-execution-isolation-plan.md)
-tracks implementation separately from release qualification. Normal server
+Normal server
 composition now uses `src/hosted-execution/` for API-owned endpoint, web-app,
 debugger, scheduled and Evaluation roots. The earlier prototypes under
 `src/scripts/hosted-isolation/` are diagnostic tools, excluded from production
 compiler inputs; they are not a fallback serving path. The already separate
 editor executor and standalone Node/Desktop retain their existing execution.
 
-The user approved four control workers and a small measured latency increase
-on 2026-11-27. Published execution retains its configured admission limit.
-The [implementation and qualification report](./hosted-execution-isolation-candidate.md)
-records exact measurements, failed screens and remaining release gates. Do not
-describe this as zero-overhead isolation or a completed production rollout.
-The earlier [thread experiment](./hosted-execution-isolation-gate-a.md) and
-[endpoint pilot](./hosted-execution-isolation-endpoint-pilot.md) remain historical
-evidence, including their capacity and Node API failures.
+The [hosted execution boundary](hosted-execution-isolation-candidate.md)
+keeps graph work outside request-handling processes. Measure control and
+published work independently when changing worker limits.
 
 Keep graph execution and intermediate values in the child. Parent capabilities
 own datasets, reference loading, runtime-library selection, accepted writes and
@@ -444,9 +407,7 @@ for cache recovery, retention and the first-upgrade precautions. The shared
 bootstrap helper is packaged with both consumers; its local descriptor is not a
 portable project or archive setting.
 
-The [execution error-policy plan](./execution-error-policy-plan.md) records the
-confirmed public-error inconsistencies and the proposed compatible fix. It is a
-deferred plan, not the current implemented policy.
+Open cross-client error handling questions are tracked in the [backlog](backlog.md).
 
 Classifier providers are Core-owned and shared by desktop and hosted execution.
 Their curated `modelOptions` also drive the shared Decision AI Model dropdown in
@@ -512,6 +473,13 @@ HTTP catch/fallback behavior, body disposal and cancellation intact. Run the
 classifier boundary, registry-driven input-snapshot and aggregate-pricing tests,
 then the hosted `jev-nodes.spec.ts` observer when changing these integrations.
 
+The provider credential tests activate **Decision AI** with Enter because
+the settings sidebar moves during the opening transition. Check the selected
+page via `aria-current` and wait for the old modal to unmount before reopening
+it. This ensures the saved key assertion reads a fresh input. Run the four
+provider cases with `yarn studio-server:ui:observe jev-nodes.spec.ts --grep
+"selection and extraction" --retries=0`.
+
 - Put workflow-facing contracts in `routes/workflows/data-backend.ts`; do not
   derive another adapter's contract with `Pick<ManagedWorkflowBackend, ...>`.
   Use its narrow project/publication/execution/recording interfaces for consumers.
@@ -545,8 +513,7 @@ then the hosted `jev-nodes.spec.ts` observer when changing these integrations.
 - Keep publication selection callback-based. Snapshot the command, reject unknown
   kinds before storage acquisition. Do not replace short explicit project/recording dispatch with
   a generic registry. New files use public shared-package type imports rather
-  than adding deep-relative import allowances. See the
-  [storage routing plan](./workflow-storage-routing-plan.md) for verification.
+  than adding deep-relative import allowances.
 - Extend `hosted-runtime-policy.ts` when adding execution dependencies. Supply
   explicit loaders for hosted Evaluation execution as well as serving runs.
   Keep transport credentials and request-context filtering in their owning
@@ -596,10 +563,6 @@ Run `yarn test:style` separately from runtime/browser suites: its asset checks
 rebuild Core outputs, which runtime fixtures import from `dist`.
 
 ## Recordings architecture and extension points
-
-The [managed recording retention extraction record](managed-recording-retention-refactor-plan.md)
-describes the retained behavior, baseline coverage and local verification of the
-retention boundary.
 
 Recording capture, replay availability and execution outcome have separate owners.
 New shared evidence types use the declared Studio Server shared workspace package
@@ -766,8 +729,7 @@ It checks identical results before timing fresh parse versus detached cached
 materialization, and direct versus worker compact catalog reads. It reports
 p50/p95/max durations, CPU, sampled RSS, event-loop delay and separate worker
 startup. It accepts only a bounded iteration count, never a deployment URL,
-credentials or a storage path. See the
-[completion checklist](./serving-refactor-verification.md) for measurement limits.
+credentials or a storage path.
 
 Focused API tests: `parsed-execution-cache.test.ts`, `catalog-worker.test.ts`,
 `managed-schema-cutover.test.ts`, `release-maintenance.test.ts`, `metrics.test.ts`,
@@ -779,23 +741,20 @@ Focused API tests: `parsed-execution-cache.test.ts`, `catalog-worker.test.ts`,
 compact-progress detail reconstruction, rename, interruption/manual retry,
 cancellation and terminal retention/publication contracts.
 
-For the same fixed concurrent logical workload across adapters, build the API,
-then run these commands separately from builds and tests:
+For a fixed managed workload, build the API and run this command in isolation.
 
 ```text
-yarn workspace @valerypopoff/rivet-studio-server-api serving-refactors:workload compare 100
 yarn workspace @valerypopoff/rivet-studio-server-api serving-refactors:managed-workload 100
 ```
 
-The local comparison runs direct and worker owners in separate processes. The
-managed command owns fresh loopback PostgreSQL/MinIO containers; Docker is
-required. Neither accepts deployment paths, URLs or credentials. Both use 12
+The fixture uses disposable PostgreSQL and MinIO containers. Run it with Docker.
+The workload has 12
 projects, 300 nodes each, three initial publications, 96 recordings, and six
 concurrent operations (tree, recordings picker, open, execution definition,
 readiness, save/publication). Results must remain correct throughout. Report
 cold/warm distributions, p50/p95/p99 (p99 only with at least 100 samples), CPU,
 sampled Node-process RSS and event-loop delay. Container resources and real HTTP
-latency are not included; use the protected staging capacity gate for those.
+latency are measured separately. See [resource sizing](resource-sizing.md).
 The component command also reports cold cache admission and oversized bypass,
 not only warm hits. Retain raw artifacts rather than treating synthetic latency
 as a production promise.
@@ -855,13 +814,6 @@ port and set `PLAYWRIGHT_BASE_URL` to it. Let initial dependency optimization
 settle before the qualification run; an optimization reload can split React
 module identities in this custom host. Do not edit source while it runs.
 Run observe suites sequentially: their report and trace directories are shared.
-
-## Post-version review
-
-The [2026-10-10 inventory and reassessment](audits/2026-10-10-post-version-review.md)
-groups all changes since the desktop 2.24.0 / Server 1.23.0 / public package 2.17.0
-release preparation, including owner invariants, newly found fixes and verification
-limits.
 
 ## Browser fixture API isolation
 
@@ -1097,7 +1049,7 @@ and authenticated runtime-configuration protocols intact.
 Verify with API `test:storage-managed`, the supervisor tests, and headless
 `yarn studio-server:ui:observe storage-retirement.spec.ts`. Explicit legacy
 backup import has its own migration/restore tests; see
-[the storage retirement record](local-storage-retirement.md).
+[migration and restore](vm-to-managed-migration.md).
 
 ## Collapsible recording families
 
@@ -1321,8 +1273,6 @@ and tab indicator, including same-ID/same-path replacements and standalone
 sessions. Ordinary tab switching, rejected/cancelled replacement and verified
 moves keep their existing recording ownership. Clearing happens at the existing
 content commit point, rather than when replacement is merely requested.
-The [recorded Subgraph target names implementation record](recorded-subgraph-target-names-plan.md)
-documents compatibility, coverage and local performance evidence.
 
 Recording tests divide responsibility between Core (capture, field validation,
 serialization and transport), App (exact label lookup and editor ownership), and
@@ -1527,12 +1477,9 @@ then `yarn studio-server:ui:observe http-call-failure-headers.spec.ts` with
 
 ## Tunnel-friendly development
 
-The supported `studio-server:dev:local-storage` and `:external-storage` commands
-now use this existing watched-bundle/guarded-refresh frontend automatically.
-They retain the current managed PostgreSQL/S3 topology, not the historical
-Compose stack described below. See [development watch ownership](server-stack.md#development-watch-ownership)
-for source-mount boundaries, startup budgets and changes requiring recreation.
-No tunnel launcher or additional frontend-mode variable is required.
+The two development storage profiles use a watched bundle and guarded browser
+refresh. See [development watch ownership](server-stack.md#development-watch-ownership)
+for source mounts, startup budgets and changes requiring recreation.
 
 The API, executor and web dependency stages install the checked-in Yarn release
 as `/usr/local/lib/rivet-yarn.cjs` and bind both `yarn` and `yarnpkg` to it before
@@ -1542,241 +1489,9 @@ use the repository pin without a Corepack download. Copying `.yarnrc.yml` with
 reads that file. Ordinary dependency downloads still use the configured network
 and caches. Corepack remains available for the separately configured pnpm tool.
 
-Use `yarn studio-server:dev:tunnel` when forwarding the browser port through a
-VS Code tunnel. Forward the same proxy port as ordinary dev (for example 8081),
-not the private API or frontend service ports. `yarn studio-server:dev` switches
-back to Vite hot reload. Both commands use the same Compose project and data
-mounts; this is a frontend mode, not a staging deployment or storage upgrade.
-Save browser edits before deliberately switching modes.
-The launcher gracefully reloads nginx after frontend readiness; Compose must not
-restart the proxy merely because `web` was recreated. This preserves existing
-executor WebSockets while refreshing nginx's upstream address resolution. Direct
-Compose-only web recreation requires that same reload afterward.
-
-Tunnel mode automatically watches the frontend and bundles it using the existing
-hosted Vite aliases/plugins. API and executor development watchers are unchanged.
-Expect a slower first start and rebuild than HMR: a successful rebuild causes a
-full-page refresh, not component hot replacement. There are no thousands of Vite
-source-module requests or Vite HMR connections in the browser. Source maps remain
-available for debugging; this mode is development-only, not a public production
-server. Keep normal tunnel sign-in and Rivet UI authentication enabled.
-
-This frontend's full build is resource-intensive. Local verification measured
-roughly 80–90 seconds per native build, 127–155 seconds per Linux container build,
-and about 5.3 GiB aggregate Node resident memory during a Linux/Node 20 build (not guaranteed
-maximums). Allocate sufficient Docker RAM
-alongside the backend; do not assume a 4 GiB production VM can run this development
-builder. Each compiler child exits after publication, releasing its heap.
-Tunnel mode allows a 15-minute startup health grace (live mode retains 3 minutes);
-a successful check becomes ready immediately. Each compilation also has a
-15-minute deadline so a hung plugin cannot indefinitely block later source edits.
-
-The build process and HTTP server are separate. A successful build is copied to
-an immutable generation before it becomes current. HTML pins scripts, CSS,
-Monaco/deserialize workers and lazy imports to that generation, and the dashboard
-pins its iframe to the same generation. Failed builds retain the previous bundle.
-Status travels over authenticated, unbuffered `/__rivet_dev/events` SSE. Connection
-loss reconnects without reloading or discarding the workspace.
-Initial connection failure is visible even before the first status arrives.
-
-For a UI or icon edit, wait for `/__rivet_dev/status` to report `ready`, then
-verify the actual page has adopted that generation before calling the change
-visible. A source-only SVG preview does not verify the running frontend. Edits
-made during compilation can supersede that build and leave the previous icon
-visible until the next generation is published. Use the existing safe-refresh
-flow rather than forcing a reload over unsaved work.
-
-The development notice shows building/failure/update status, horizontally centered
-at the bottom of the full browser viewport. Build errors, reconnect notices,
-checkpoint status and the safe-refresh action share that position. Keep 16px side
-gutters, wrap long messages/actions on narrow screens, and bound the notice to
-the viewport height with internal scrolling for tall errors. Center with auto margins
-rather than a transform: transforming this parent would constrain its fixed
-full-viewport refresh shield to the banner. The tunnel browser fixture measures
-centering at desktop/mobile widths, short-screen vertical gutters/scrolling,
-and the shield's viewport coverage and hit testing outside the notice.
-Automatic refresh requires all project tabs to be clean with known baselines, no active saves,
-loads, bridge commands, graph/Evaluation runs or editor modal work, and a freshly
-committed, reloadable browser checkpoint. The iframe is briefly input-locked;
-the parent rechecks permission synchronously immediately before navigation.
-Canvas drags, connection gestures and focused inline inputs block refresh before
-the input lock can blur them; an uncommitted gesture need not be dirty yet.
-Visible dashboard forms, alert dialogs and busy rename rows also block refresh,
-even after their input loses focus; retained hidden forms do not block it.
-If unsafe, it stays on the current bundle and offers **Refresh when safe**.
-Save work, finish runs, and close open settings/inline forms before using it.
-This button never forces a discard. An absent or old editor bridge fails closed.
-Ordinary browser reload is still the user's explicit action, with existing unload
-protection. An initial nested module-import failure now presents a retry action
-instead of an endless editor spinner, in both frontend modes.
-The dependency-free HTML shell also catches entry-module resource errors before
-any editor JavaScript executes. Entry's nested-import handler uses that same
-failure surface. It does not reset recovery or create automatic reload loops;
-late resource/runtime errors cannot replace an already-ready editor.
-
-Source changes are debounced and builds are serialized in fresh compiler children,
-not incremental Rollup builds: hosted plugins dispose build resolver state, and
-output directories must not be cleared while another build is being published.
-Parent IPC disconnection stops orphan watchers/compilers before a replacement
-can write the shared working directory. The HTTP supervisor also tracks the
-compiler PID and terminates it on watcher failure: synchronous compilation can
-delay the compiler's own disconnect handler.
-Compilation starts only after the supervisor acknowledges that ownership.
-Retired watcher callbacks and compiler deadlines cannot affect a replacement.
-The web container uses Docker's init process to reap exited orphan subprocesses.
-Edits observed during a build are coalesced into the next build; superseded
-results do not become the current frontend generation.
-Vite's watch-only polling server covers frontend/shared/Core/App sources, Vite
-config, source-alias helpers, App's imported `graphs/` templates, workspace package/TypeScript config and lockfile changes, and public assets (including
-additions and deletions) for Docker Desktop bind compatibility. Lockfile/dependency
-changes still require rerunning the launcher to reconcile installed dependencies.
-Changes to the launcher or `dev/*.mjs` server implementation require a web restart.
-The watch-only Vite server has HMR disabled; it opens no unused HMR socket.
-
-The named `tunnel_cache` volume stores deduplicated hardlinked generations, capped
-at 2 GiB of unique objects and 128 generations. Publication now reclaims the
-oldest unused generations under pressure instead of permanently filling the
-volume. The HTTP supervisor is the sole publisher/collector; compiler children
-wait for its acknowledgement before exiting or reusing the working directory.
-This keeps live-tab retention and filesystem retirement in one process.
-
-The dashboard identifies its generation on `/__rivet_dev/events?generation=...`.
-An open SSE connection pins that generation, including its lazy chunks and
-workers. A directly opened `?editor` tab owns its own retention connection;
-the ordinary dashboard iframe inherits its parent's pin. HTML/asset reads also
-hold pins until their response closes. Released
-pins retain a five-minute reconnection grace; active and suspended background
-tabs retain their SSE pin without requiring browser timers. Legacy clients that
-omit the generation conservatively protect all history until they close/reload,
-plus the same grace. The current build is never evicted. On restart the newest
-cached generation is protected until replacement, but is not served as current:
-readiness still waits for the first successful build of the current checkout.
-
-Cache directories must be real directories, object entries must be regular
-content-addressed files, and generation HTML must identify its owning UUID.
-Unexpected entries fail closed rather than becoming deletion candidates.
-Candidate validation and exact deduplicated-space reservation happen before
-publication. An oversized build fails without evicting history. Failed/retired
-publications reclaim unreferenced objects immediately; startup cleans abandoned
-staging. Source edits and retired watcher identities fence publication before
-promotion, and replacement compilation waits for prior publication to settle.
-If pinned history still prevents publication, the last working build remains
-available, the notice asks to close unused tabs, and the watcher retries after
-five minutes (new source edits still trigger ordinary rebuilds).
-
-An upgrade from the old indefinitely-retained cache does not require volume
-deletion: close old tunnel tabs and restart the **development** frontend/stack so
-it loads the changed `dev/*.mjs` implementation. For example, save work, run
-`yarn studio-server:dev:down`, then `yarn studio-server:dev:tunnel`. These commands
-retain application and cache volumes. Never use `docker compose down -v` as
-cache recovery: it would also remove local application/database volumes.
-
-Verification:
-
-```powershell
-yarn studio-server:verify:tunnel
-
-# Longer Linux/Docker gate (installed dev dependency volume required):
-yarn studio-server:verify:tunnel:integration
-yarn workspace @valerypopoff/rivet-app exec tsc -p tsconfig.hosted-development.json --noEmit
-$env:PLAYWRIGHT_HEADLESS = '1'
-$env:PLAYWRIGHT_SLOW_MO = '0'
-$env:PLAYWRIGHT_BASE_URL = 'http://127.0.0.1:8081' # configured tunnel-mode proxy
-yarn studio-server:ui:observe tunnel-development.spec.ts
-```
-
-The bundle-refresh cases require tunnel mode; the bootstrap failure/retry cases
-also run against ordinary Vite. The spec mocks API fixture data and covers nested
-import failure, entry-resource failure before editor modules load, Retry and late
-resource/runtime errors that must not replace a working editor, initial SSE
-failure/reconnect, build feedback, safe clean refresh,
-generation pinning, pending dashboard forms/rename rows, an active canvas drag,
-an inactive dirty tab and aborted recovery transactions. The native server tests cover cache limits, failed publication,
-old chunks, SSE, path validation, deduplication, retired watcher callbacks and
-compiler deadlines, full-cache restart recovery, live SSE retention, grace expiry,
-oversized candidates and superseded publication. `tunnel-cache-retention.spec.ts`
-uses the real HTTP/SSE server and a disposable tiny frontend to verify lazy imports
-and worker loading while newer builds exhaust the cache. It runs without Docker
-and is enrolled in the standard editor CI lane.
-Generated bundle reads in server tests inspect only test-owned
-artifacts, never production source. Bootstrap behavior is checked in the real browser,
-not by extracting and executing inline HTML source in a mock VM. Pure launcher
-tests exercise `developmentFrontendEnv`; the static repository gate
-(`yarn studio-server:verify:repo-structure`) owns the parsed Compose YAML, package
-command and authenticated/unbuffered SSE proxy contracts. Also run the existing node
-editor/Save regressions against the bundled frontend. Local checks do not certify
-an authenticated external tunnel: test the actual forwarded URL separately,
-including tunnel sign-in, SSE reconnect and frontend/backend edits.
-The fixture signs in through the existing UI gate with the runner's `RIVET_KEY`
-when required; a login screen must not be misreported as a module-load timeout.
-Refresh tests wait for the real checkpoint handshake: editor mount readiness
-does not imply that startup recovery effects have finished settling.
-The ordinary-Vite bootstrap retry assertion reacquires the iframe across
-dependency-optimizer reloads, retrying only destroyed/detached document contexts;
-other evaluation failures still fail the test.
-
-The integration gate creates UUID-labelled disposable code/cache volumes, copies
-only frontend build inputs (not `.env`, project roots or desktop build trees),
-and mounts the existing dev dependency volume read-only. It does not bring the
-normal Compose stack up/down. It compares live/tunnel Compose service objects:
-only web configuration may differ, and data mounts must be identical. Tunnel
-startup retains the existing Google browser-override typecheck.
-
-Real TSX, CSS and Core edits must reach published assets. A syntax error must
-retain the last successful generation; repair must publish a new one. An API-only
-source edit must not schedule a frontend build. The gate measures cold fixture
-readiness and separate warm rebuilds, sampled aggregate Node RSS and unique cache
-bytes, then runs the safety browser suite. A second browser pass measures the
-same cold dashboard/editor case against ordinary Vite mode. These measurements
-exclude dependency installation and do not qualify a production VM's capacity.
-Reports live under `artifacts/rivet-tunnel-<uuid>/`; browser metrics also live in
-`artifacts/tunnel-browser-measurements/`. The gate removes only its labelled
-container and volumes on completion/failure, retaining diagnostic artifacts.
-Cleanup attempts every owned resource even when one is locked, and preserves the
-original test failure instead of replacing it with a secondary cleanup error.
-A successful test run with failed cleanup remains a failed verification; PASS is
-printed only after cleanup succeeds.
-
-The browser suite additionally proves that clean-but-pending saves and active
-workflows block refresh, save failures retain dirty edits, and an acknowledged
-retry permits a checkpointed refresh restoring the active tab. It never forces
-project saves or interrupts execution to apply a frontend update.
-Refresh permission is bound to the exact recovery provider that committed the
-checkpoint. Provider replacement during or after preparation invalidates that
-permission, even if the retired provider still reports healthy recovery.
-Connection loss during preparation cancels the request and releases input locks.
-The refresh expiry remains active while navigation begins. If a browser blocks
-navigation or a user cancels a `beforeunload` prompt, the dashboard shield,
-keyboard lock and iframe permission expire instead of trapping the old page.
-The bundled browser suite covers cancelled navigation and subsequent editing.
-Asset compression honors an explicit `gzip;q=0`, and response pipelines retire
-both file and gzip streams when a tunnel client disconnects.
-
-October 3 isolated Linux/Node 20 checks measured approximately 133–152 seconds
-for cold readiness and 125–142 seconds for CSS/TSX/Core rebuilds. Unique cached
-payloads grew from about 162 MiB to 249 MiB across four generations. The same
-mocked dashboard/editor startup made 37 bundled requests (zero source modules),
-versus roughly 670–1000 requests in ordinary Vite mode (520–830 source modules);
-local browser startup was about 1.2–1.8 seconds in either mode. These are
-checkout-specific observations, not tunnel latency or capacity guarantees.
-Vite dependency-optimizer warmth affects the counts: the baseline is a fresh
-browser document, not an untouched Vite server's first request. Repair latency
-also includes superseded builds, so it is not a clean rebuild baseline. See the
-retained per-run measurements and browser reports rather than treating these
-figures or a historical test count as a performance SLA.
-
-Final external acceptance remains manual: launch `studio-server:dev:tunnel`,
-forward the configured proxy port, sign in through the actual VS Code tunnel,
-and open/edit a project. Check a harmless frontend edit, failed build/repair,
-dirty-tab deferral, SSE reconnection and your intended backend change through a
-controlled workflow. Keep tunnel/UI authentication enabled. The isolated gate's
-API-only edit checks watcher separation, not a live API/executor execution path.
-
-See also: [Mistakes and Misconceptions](./mistakes-and-misconceptions.md)
-See also: [Repo structure](./repo-structure.md)
-See also: [Wrapper ManagedCodeRunner Speed Plan](./wrapper-managed-code-runner-speed-plan.md)
-See also: [Runtime-library execution snapshots](./runtime-library-snapshot-plan.md)
-See also: [Local metadata storage upgrade](./local-metadata-upgrade.md)
+When forwarding a development port, expose only the proxy. Keep internal service
+ports private. Verify dashboard and editor authentication, WebSocket reconnection
+and unsaved edits after a refresh. See [the editor bridge](editor-bridge.md).
 
 ## Legacy backup compatibility verification
 
@@ -1791,7 +1506,6 @@ Keep `sqlite-migration-source.test.ts`, `local-source-budget.test.ts`,
 `test:migration-managed` integration suite for source integrity, bounded copying,
 rollback, target fencing and supervised PostgreSQL/S3 restore. Historical format
 fixtures may construct SQLite files; that does not make them a serving backend.
-The [old upgrade runbook](local-metadata-upgrade.md) is historical reference.
 
 ## Model-node failure controls
 
@@ -1839,7 +1553,7 @@ Media admission must match the JSON parser (`application/json` and `application/
 
 HTTP body lifecycle regressions live in `src/tests/body-admission.test.ts` in the API package. Test open uploads, not just complete buffers: overflow must return 413 before EOF, and cancellation must detach readers and close decoders before releasing permits. `body-reader.ts` owns bounded receipt; Express parses only the resulting finite stream. Never replace that boundary with a live Express parser, whose error path can drain an upload until EOF.
 
-Reader saturation queues at most 64 paused requests for one second; byte-budget saturation still rejects immediately. Preserve the synchronous fast path, FIFO grant checks, original settings/correlation context, and overall receive deadline. If event-loop work delays both timers, report whichever deadline expired first; a late receive timer must not replace an earlier queue-capacity expiry. The body-reader reports the counted decoded size only after successful parsing and buffer cleanup; middleware commits that smaller reservation only on successful settlement. Keep cancellation/grant races and long-running handler ownership covered. The [body-admission implementation record](http-body-admission-queue-plan.md) contains the local Linux burst, proxy, memory, and latency checks; these larger measurements are separate from deterministic CI regressions.
+Reader saturation queues at most 64 paused requests for one second; byte-budget saturation still rejects immediately. Preserve the synchronous fast path, FIFO grant checks, original settings/correlation context, and overall receive deadline. If event-loop work delays both timers, report whichever deadline expired first; a late receive timer must not replace an earlier queue-capacity expiry. The body-reader reports the counted decoded size only after successful parsing and buffer cleanup; middleware commits that smaller reservation only on successful settlement. Keep cancellation/grant races and long-running handler ownership covered.
 
 Keep deadline and discard-boundary checks deterministic with controlled clocks. The default-policy test verifies all 64 waiters and the 999/1000 ms expiry boundary without sleeping. Burst and settings-context tests use a longer test-only admission budget so host scheduling does not become a performance assertion; production timing is measured separately. Real HTTP tests still cover partial uploads, decoding, terminal responses, keep-alive reuse and shutdown. Reuse the common HTTP server harness, bound client requests, handle response errors, and wait for observable upload/queue events instead of arbitrary sleeps. Retain the delayed-response socket test because it verifies Node's actual flush/close behavior beyond the discard deadline.
 
@@ -1970,10 +1684,7 @@ The wire geometry, candidate and hook-lifecycle tests are discovered by the
 official `yarn test:app` runner. The browser spec is enrolled in the balanced
 editor CI shards via `scripts/ci/editor-test-shards.mjs`; keep that inventory and
 its coverage assertion in sync when renaming or adding browser scenarios.
-Canvas-only checks need no Kubernetes rehearsal. Autoscaler journal/recovery
-changes have their own local HTTP/Helm/ownership checks and
-[production recovery approval boundary](archive/deployment-operations.md#recovering-an-inherited-execution-startup-fence);
-committing or pushing the source never applies that recovery to a live cluster.
+Canvas-only checks need no Kubernetes rehearsal.
 
 ## Versioning
 
@@ -1982,15 +1693,8 @@ Studio Server product and use one lockstep package version. Their manifests
 are authoritative. `yarn studio-server:verify:repo-structure` rejects version
 drift between the API, web, executor, shared, and bootstrap manifests; root
 `yarn test:style` also executes that same owner.
-The [recording latency assessment](recording-latency-repair-plan.md) retains the
-recorded performance evidence; a version bump is not qualification evidence.
-Version updates do not enable optional rollout features or establish new
-GKE qualification; see the [performance implementation status](archive/rolling-update-performance-plan.md).
 Bump all five manifests together even when only one workspace has runtime
 changes; run the repository-structure check before building a release candidate.
-See the [December 2 release preparation](release-preparation-2026-12-02.md) and
-the earlier [November 29 release matrix](../BUILD-AND-CI.md#prepared-release-versions-2026-11-29)
-for the separate desktop, sidecar, documentation and public runtime version decisions.
 
 These private package versions are release metadata, not npm publication or
 container selectors. Studio Server images are built together from one Git
@@ -2015,178 +1719,27 @@ make an old garbage-collection owner safe for pending handoffs.
 
 ## Main commands
 
-The root `yarn security:audit` gate checks the complete JavaScript dependency
-tree, including Studio Server's container bootstrap and the documentation
-toolchain. Keep newly reported high-severity findings blocking unless a
-documented exception is deliberately reviewed. The root Yarn resolutions pin
-Joi 17.13.8 for Docusaurus and Undici 6.28.1 for its 6.x consumers; the
-bootstrap package also requires the patched Undici range. Axios is kept at
-1.20.0 or later in its 1.x line for Gentrace consumers, covering the September
-2026 URL, redirect, proxy, HTTP/2, and option-handling advisories. When changing
-these pins, regenerate `yarn.lock` and the committed PnP cache, then rerun the audit
-and the bootstrap build. The three `brace-expansion` resolutions follow its
-separate 1.x, 2.x, and 5.x compatibility lines for the respective `minimatch`
-consumers; do not replace them with one cross-major override.
+Use [the installation guide](../../deploy/studio-server/README.md) for environment
+variables, immutable Compose releases and recovery. The root `yarn dev` command
+starts the desktop app. For the server use the following from the repository root.
 
-The editor, Server web workspace and Node-hosted web-app assets use DOMPurify
-3.5.1 or later. Keep all three consumers and the zero-install graph aligned.
-This includes the [nested-form template reparse fix](https://github.com/cure53/DOMPurify/security/advisories/GHSA-hrxw-jjj6-2g2j)
-and the subsequent 3.5.1 compatibility fixes. The sanitizer's allowlists and
-application behavior stay unchanged. Validate the app's Markdown sanitizer and
-React/hosted renderer parity tests, plus the `DOMPurify` case in
-`rivet-web-app.spec.ts` through `studio-server:ui:observe`; it reparses the sanitized
-nested-form output in Chromium and also retains shadow-root and detached-handler
-coverage. Dependency upgrades affect the served web-app asset, so publish fresh
-application images rather than reusing an earlier build as a tooling-only release.
-The December 4 security rebuild is Server 1.48.1 / editor 2.41.2. Public packages
-advance together to 2.36.2 because Node's shipped sanitizer asset changed after
-2.36.1 was already published; the CLI Docker default follows that lockstep version.
+| Command | Purpose |
+| --- | --- |
+| `yarn studio-server:dev:local-storage` | Start development with private PostgreSQL and MinIO. |
+| `yarn studio-server:dev:external-storage` | Use the configured external database and bucket. |
+| `yarn studio-server:dev:down` | Stop the local-storage development stack. |
+| `yarn studio-server:build` | Compile dependencies and services. |
+| `yarn studio-server:test` | Run the non-browser server suite. |
+| `yarn studio-server:verify:repo-structure` | Check package versions, layout and launcher contracts. |
+| `yarn studio-server:verify:migration-ledger` | Check [imported source ownership](monorepo-migration.md). |
+| `yarn studio-server:verify:kubernetes` | Validate the chart locally. |
 
-The October 2026 audit fixes also require Compression 1.8.2, Proxy-addr
-2.0.8 and Source-map-js 1.2.2. Root resolutions keep these transitive fixes
-in the zero-install graph, including Express's `~2.0.7` Proxy-addr dependency.
-The Docusaurus `tinypool@^1.0.2` edge is deliberately overridden to 2.1.2:
-both critical prototype-pollution advisories require the 2.x fix, and the
-repository's Node 22 baseline satisfies its Node 20/22 requirement. Keep this
-override scoped to that dependency edge rather than forcing arbitrary future
-Tinypool consumers onto it. Validate the Docusaurus worker-thread SSG path
-(`future.faster.ssgWorkerThreads`, with
-`future.v4.removeLegacyPostBuildHeadAttribute`, and
-`DOCUSAURUS_SSG_WORKER_THREAD_COUNT=2`) when updating it; a normal single-threaded
-docs build does not exercise Tinypool. These fixes add no audit exceptions.
-See the upstream [Compression advisory](https://github.com/advisories/GHSA-vc2v-76pw-4v95),
-[Proxy-addr advisory](https://github.com/advisories/GHSA-jqcg-44mw-7w3h),
-[Source-map-js advisory](https://github.com/advisories/GHSA-68fv-2mgg-jv7q), and
-Tinypool [worker-options](https://github.com/advisories/GHSA-5gmw-xhrv-c9v3) /
-[run-options](https://github.com/advisories/GHSA-85c8-ppgw-ccpr) advisories.
-
-`yarn test:style` also runs `dependency-security-regressions.test.mjs` against
-Express's and Docusaurus's actual transitive dependencies. These behavioral
-checks cover spoofed forwarded addresses with short mapped/zero-leading IPv6
-trust prefixes, correct IPv4/mapped subnet matching, and inherited worker
-environment, arguments, and per-run filenames. Worker checks run in bounded,
-disposable child processes and use harmless sentinels, not executable payloads.
-They protect the security fixes without adding a full docs build to every test
-run; they do not replace the worker-thread SSG compatibility build above.
-Run them alone with
-`yarn node --test scripts/checks/dependency-security-regressions.test.mjs`.
-
-The command contract is deliberate: `yarn dev` starts the Rivet desktop/editor,
-while `yarn studio-server:dev`, `yarn studio-server:prod`, and
-`yarn studio-server:prod:custom` own Studio Server development and deployment.
-The retired `npm run prod` and `npm run prod:custom` commands have no
-compatibility aliases.
-
-| Command                                                                                                                                                                                                                         | What it does                                                                                                                                                                                                             | Typical use                                                                                                         |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `yarn studio-server:clean`                                                                                                                                                                                                      | Prints a Docker-host-wide preflight, then requires explicit confirmation before pruning stopped containers, unused networks/images, and builder cache; Docker volumes are preserved                                      | Recover VM disk space after repeated pulls/builds or `ENOSPC` failures                                              |
-| `yarn studio-server:dev` / `yarn studio-server:dev:docker`                                                                                                                                                                      | Starts or reuses the Docker dev stack, reconciles changed Compose files or overlays, and reloads the proxy after the services are ready                                                                                  | Closest-to-production browser testing                                                                               |
-| `yarn studio-server:dev:docker:recreate`                                                                                                                                                                                        | Rebuilds and recreates the complete Docker dev stack                                                                                                                                                                     | Force a full reset after Dockerfile, image, or mounted-runtime changes                                              |
-| `yarn studio-server:dev:docker:build`                                                                                                                                                                                           | Builds the Docker dev images from the monorepo root                                                                                                                                                                      | Validate image inputs without starting services                                                                     |
-| `yarn studio-server:dev:docker:config`                                                                                                                                                                                          | Renders the unexpanded Docker dev Compose topology without starting containers or printing dotenv values                                                                                                                 | Inspect launcher/Compose structure safely                                                                           |
-| `yarn studio-server:dev:docker:services`                                                                                                                                                                                        | Lists the Docker dev services enabled by the selected dotenv and Compose profiles                                                                                                                                        | Verify whether optional managed dependencies are active                                                             |
-| `yarn studio-server:prod:config`                                                                                                                                                                                                | Renders the unexpanded production Compose topology without pulling images or starting containers                                                                                                                         | Inspect production launcher/Compose structure safely                                                                |
-| `yarn studio-server:prod:services`                                                                                                                                                                                              | Lists the production services enabled by the selected dotenv and Compose profiles                                                                                                                                        | Verify profile selection without pulling images or starting containers                                              |
-| `yarn studio-server:dev:docker:down` / `yarn studio-server:dev:down`                                                                                                                                                            | Stops the Docker dev stack                                                                                                                                                                                               | Cleanup                                                                                                             |
-| `yarn studio-server:dev:recreate`                                                                                                                                                                                               | Alias for `yarn studio-server:dev:docker:recreate`                                                                                                                                                                       | Preserve the pre-monorepo command surface                                                                           |
-| `yarn studio-server:dev:docker:ps`                                                                                                                                                                                              | Shows Docker dev container status                                                                                                                                                                                        | Diagnostics                                                                                                         |
-| `yarn studio-server:dev:docker:logs`                                                                                                                                                                                            | Streams Docker dev logs                                                                                                                                                                                                  | Diagnostics                                                                                                         |
-| `yarn studio-server:dev:kubernetes-test`                                                                                                                                                                                        | Builds local images, deploys the local Kubernetes rehearsal stack, and starts a proxy port-forward                                                                                                                       | Most authentic local browser rehearsal against managed external services                                            |
-| `yarn studio-server:dev:kubernetes-test:recreate`                                                                                                                                                                               | Rebuilds images, recreates the local Kubernetes rehearsal namespace/release, and restarts the proxy port-forward                                                                                                         | Reset the local Kubernetes rehearsal cleanly                                                                        |
-| `yarn studio-server:dev:kubernetes-test:config`                                                                                                                                                                                 | Generates the local Kubernetes values file and renders the Helm manifest                                                                                                                                                 | Verify local Kubernetes launcher wiring without deploying                                                           |
-| `yarn studio-server:dev:kubernetes-test:ps`                                                                                                                                                                                     | Shows local Kubernetes rehearsal pods, deployments, statefulsets, and services                                                                                                                                           | Diagnostics                                                                                                         |
-| `yarn studio-server:dev:kubernetes-test:logs`                                                                                                                                                                                   | Streams logs for the local Kubernetes rehearsal release                                                                                                                                                                  | Diagnostics                                                                                                         |
-| `yarn studio-server:dev:kubernetes-test:down`                                                                                                                                                                                   | Stops the proxy port-forward and removes the local Kubernetes rehearsal release/namespace                                                                                                                                | Cleanup                                                                                                             |
-| `yarn studio-server:dev:local`                                                                                                                                                                                                  | Starts API, web, and executor as local processes                                                                                                                                                                         | Process-level debugging                                                                                             |
-| `yarn studio-server:dev:local:api`                                                                                                                                                                                              | Starts only the API locally                                                                                                                                                                                              | API debugging                                                                                                       |
-| `yarn studio-server:dev:local:web`                                                                                                                                                                                              | Starts only the Vite web app locally                                                                                                                                                                                     | Frontend work                                                                                                       |
-| `yarn studio-server:dev:local:executor`                                                                                                                                                                                         | Starts only the executor locally                                                                                                                                                                                         | Executor debugging                                                                                                  |
-| `yarn studio-server:prod`                                                                                                                                                                                                       | Pulls the prebuilt Rivet 2 images, force-recreates the production-style Docker stack, and waits for health                                                                                                               | Normal VM deployment/update path                                                                                    |
-| `yarn studio-server:staging`                                                                                                                                                                                                    | Checks the staging checkout, image revisions, and existing data mounts before running digest-pinned staging images in the same VM stack                                                                                  | Rehearse a verified staging build against the existing VM data                                                      |
-| `yarn studio-server:prod:restart`                                                                                                                                                                                               | Force-recreates the production-style Docker stack from already-local images without pulling or building                                                                                                                  | Pick up `.env` changes without changing the running image version                                                   |
-| `yarn studio-server:prod:custom`                                                                                                                                                                                                | Builds and force-recreates the production-style Docker stack from the current monorepo commit                                                                                                                            | Test unpublished Rivet and Studio Server changes together                                                           |
-| `yarn studio-server:test`                                                                                                                                                                                                       | Verifies the migration ledger, cleanup safety contract, builds Studio Server dependencies/workspaces, runs API and pure web tests, and executes host-compatibility, test-style, repo-structure, and Kubernetes contracts | Required one-command pre-push gate for Studio Server changes                                                        |
-| `yarn studio-server:verify:migration-ledger`                                                                                                                                                                                    | Reconciles every file in the preserved Studio Server import tree with its reviewed monorepo disposition and current destination                                                                                          | Prove that no tracked source file was silently omitted during consolidation                                         |
-| `yarn studio-server:verify:repo-structure`                                                                                                                                                                                      | Verifies the intended authored repo layout and blocks legacy path drift                                                                                                                                                  | Catch misplaced runtime/deployment/tooling files before they spread                                                 |
-| `yarn studio-server:verify:clean`                                                                                                                                                                                               | Runs the Docker-host cleanup authorization, target, and command-set regression tests without contacting Docker                                                                                                           | Protect the cleanup safety contract                                                                                 |
-| `yarn studio-server:verify:dev-watcher`                                                                                                                                                                                         | Runs the API dev-watch workspace-output recovery regression test                                                                                                                                                         | Catch a Core/Node/Evaluations rebuild stranding the API watcher                                                     |
-| `yarn studio-server:verify:test-style`                                                                                                                                                                                          | Verifies test command manifests and test-suite style guardrails                                                                                                                                                          | Catch accidental focused tests, missing command entries, broad suite reintroduction, and upstream-source assertions |
-| `yarn studio-server:verify:web-pure`                                                                                                                                                                                            | Runs the pure web helper tests with `tsx --test`                                                                                                                                                                         | Catch regressions in extracted non-React dashboard/protocol helpers quickly                                         |
-| `yarn studio-server:verify:kubernetes`                                                                                                                                                                                          | Runs Kubernetes launcher/chart contract tests, including protected capacity/Evaluation runner configuration, then renders the local rehearsal values path and lint-renders the production overlay                        | Catch local/prod chart or operator-runner drift before handing the repo to operators                                |
-| `yarn workspace @valerypopoff/rivet-studio-server-api run workflow-execution:measure -- --base-url http://localhost:8080 --endpoint hello-world --kind published --runs 5 --warmups 1`                                          | Calls one published/latest workflow endpoint repeatedly and prints workflow and optional CodeRunner timing headers                                                                                                       | Measure managed execution behavior safely                                                                           |
-| `yarn workspace @valerypopoff/rivet-studio-server-api run build && yarn workspace @valerypopoff/rivet-studio-server-api run recording-input:benchmark --scenario recent --recordings 250 --payload-kib 32 --read-latency-ms 25` | Compares async parent decoding and worker decoding, single/multi-window HTTP pagination, cold/warm/shared loads, and a benchmark-only tokenizer using the retained offline SQLite fixture queries                        | Measure recording-input search changes before claiming a latency or event-loop improvement                          |
-| `yarn studio-server:runtime-libraries:managed:audit`                                                                                                                                                                            | Audits managed runtime-library release/job/object state and writes a JSON snapshot                                                                                                                                       | Inspect live managed runtime-library state safely                                                                   |
-| `yarn studio-server:runtime-libraries:managed:prune`                                                                                                                                                                            | Builds a dry-run prune plan for managed runtime-library state                                                                                                                                                            | Review cleanup impact before applying it                                                                            |
-| `yarn studio-server:ui:observe:install`                                                                                                                                                                                         | Installs Playwright Chromium for observable frontend runs                                                                                                                                                                | First-time browser setup                                                                                            |
-| `yarn studio-server:ui:observe`                                                                                                                                                                                                 | Runs the headed slow-motion Playwright flow against the current hosted app                                                                                                                                               | Watch the browser click through a real scenario                                                                     |
-| `yarn studio-server:ui:observe:debug`                                                                                                                                                                                           | Runs the same flow with Playwright Inspector enabled                                                                                                                                                                     | Step through or pause browser actions                                                                               |
-| `yarn studio-server:ui:observe:report`                                                                                                                                                                                          | Opens the last Playwright HTML report                                                                                                                                                                                    | Review traces, screenshots, and videos after a run                                                                  |
-| `yarn studio-server:ui:ci`                                                                                                                                                                                                      | Runs headless hosted-editor regressions against a fresh Vite host, including output paging, sidebar, streaming, workspace recovery and node-editor ownership/lifecycles                                                  | Reproduce the current hosted-editor CI browser gate locally after installing Chromium                               |
+Use the [dependency audit guide](../DEPENDENCY-AUDIT.md) when changing the
+lockfile or a security exception.
 
 `yarn studio-server:clean` is intentionally Docker-volume-safe but Docker-host-wide. It first prints the selected Docker context/endpoint, a concise Docker disk summary, and counted stopped-container, custom-network, and image inventories (showing at most 20 rows from each inventory). Docker evaluates the latter two inventories for unused resources only at prune time. Run `yarn studio-server:clean -- --dry-run` to stop there. An interactive terminal must then type `PRUNE`; automation must pass `--confirm-host-prune`. The command rejects remote or unknown endpoints before Docker preflight unless the caller also supplies both `--allow-remote-docker-host` and `--confirm-host-prune`. When it resolves the currently selected context, it pins that context on every later Docker invocation so a concurrent `docker context use` cannot retarget the cleanup. This prevents an inherited Docker context or `DOCKER_HOST` from silently cleaning another machine.
 
 The authorized cleanup can remove stopped containers, unused custom networks, unused images, and unused builder cache for **any** project on the selected host. It does not pass `--volumes`, run `docker volume prune` or `docker system prune`, or invoke Compose teardown. Local Compose volumes that may hold Postgres data, app data, workspace cache, or runtime-library state are preserved; filesystem workflow and recording host paths are also outside Docker's prune surface. The tradeoff is that stopped-container metadata/logs are lost, stopped stacks may need to recreate/pull images, and custom/dev builds may rebuild layers. `yarn studio-server:verify:clean` tests this contract without contacting Docker; a failure during a real prune stops subsequent steps and reports the already-completed, non-reversible cleanup.
-
-## Deploying a verified staging build to a VM
-
-Historical reference for the retired VM launcher. Current deployment uses the
-managed commands in [Server stack](server-stack.md); do not follow the old
-SQLite/bind-mount adoption procedure below.
-
-Push Studio Server changes to `develop` for the normal Build and Verify Studio Server checks, then open a PR into `staging`. That PR runs Verify Studio Server but not the repository-wide Build matrix. If staging branch protection requires the old `Build` check, replace that requirement with the Studio Server `verify` check; otherwise the PR will wait for a check that no longer runs.
-
-A relevant `staging` push runs Build Images, whose reusable verifier checks Studio Server once before the VM candidate is promoted. It builds four immutable candidate images and runs the candidate image and local-upgrade rehearsals, but skips the desktop/Rust Build matrix, duplicate standalone verification, and managed Kubernetes Kind gate. The separate protected Kubernetes provider/capacity/Evaluation gates remain explicit manual dispatches. `staging` never updates `latest` or the durable production release pointer; those remain `main`-only. Retagging the four images is not atomic, so a failed promotion can leave `staging` aliases at different versions. The alias alone is never proof that the latest push passed or that all four images match.
-
-For a VM rehearsal, wait for the **Build Images** run for the intended `staging` commit to succeed, switch the VM checkout to that commit on the `staging` branch, and run `yarn studio-server:staging`. It uses the same Compose project, dotenv, TLS overlay, durable volumes, and launcher-derived artifact paths as production. Before recreating containers it requires a clean tracked checkout and an existing API container in the selected Compose project; it checks the API/initializer artifact bind mounts and named app-data, workspace, and SQLite metadata volumes against that container. It then pulls all four `:staging` image aliases (at most two concurrently, with live Docker output), verifies their source-revision labels against Git HEAD, and pins the three running services to the pulled immutable digests. It renders Compose again and requires every service, including the artifact initializer, to use the verified digest and unchanged mounts. It also checks that the API image contains the combined-backend supervisor. A failed check leaves the running containers alone; in-flight pulls are drained and no queued image checks are started after failure. If the old API container was deleted, restore or inspect the intended Compose project and data volumes before using another deployment method; this command will not guess which state belongs to the VM. The command neither edits `.env` nor starts the local storage upgrade. Do not infer a green CI run merely from matching aliases: image promotion is not atomic, so confirm the intended Build Images run in GitHub first.
-
-### Startup progress across launchers
-
-Production (prebuilt, staging, restart, custom) and Docker development (including
-tunnel/recreate/build) print named preflight/build/start/readiness phases immediately,
-with elapsed-time heartbeats every 10 seconds and completion/failure duration.
-Docker pull/build/Compose output remains live; captured staging pulls are explicitly
-teed to the terminal while their original output is retained for digest verification.
-Config/inspection/secret commands remain captured and are never streamed implicitly.
-Phase labels do not include command arguments or dotenv values.
-Command plans carry their phase names explicitly: never infer the operation from
-the rendered shell command, since an env-file path can contain words such as
-`pull` or `down`. A failed pull/start stops subsequent recreation/proxy reload;
-diagnostics may still run, but cannot turn the failed phase into success.
-
-Production Compose defaults to two parallel operations unless the operator already
-set `COMPOSE_PARALLEL_LIMIT`; custom production and Docker development keep their
-one-operation build default. The staging image verifier independently caps pulls
-at two and completes all provenance checks before any service recreation. Concurrency
-does not relax mount continuity, digest pinning, revision, or supervisor checks.
-Elapsed messages describe work in progress, not readiness; existing `--wait` health
-checks and saved startup deadlines are still authoritative. Attached development
-`up` streams service logs without a perpetual startup timer.
-
-The local-process development launcher marks watcher launch separately from service
-readiness and adds elapsed time to its existing API/web/executor log prefixes.
-Single-watcher launch commands report process launch without claiming the service is
-ready. Kubernetes development wraps finite tool invocations with the same timed phases;
-its builds remain serialized and secret/config captures remain private. Captured
-tool invocations settle on child `close`, after their output streams drain, not
-on `exit`; progress completion must not race the final captured output.
-
-`launcher-progress.test.mjs` (included by the production-cutover test entry point)
-covers heartbeat cleanup, failures, streaming before child completion, private
-captures, complete Kubernetes tool output and nonzero-exit propagation with real disposable Node
-processes (no cluster access). `staging-docker.test.mjs` covers the two-pull bound, failure draining, and
-the unchanged provenance/mount safeguards. `launcher-startup.test.mjs` executes the
-production/development entry points with an isolated fake Docker CLI and dotenv,
-checking phase output (including env-file paths containing operation names),
-failure propagation/no subsequent startup, invocation order, tunnel mode, and concurrency overrides
-without relying on the launcher's command-plan source layout. It also verifies
-selected dotenv/Compose overrides, wait/build flags, stop-before-recreate ordering,
-and quiet `config`/`services` actions that never build, pull or start containers.
-These checks never pull real images or touch a running stack. No storage migration or VM restart is
-needed just to install this launcher change; it takes effect on the next invocation.
-
-The older manual route remains available: set exactly one `RIVET_IMAGE_TAG=candidate-<commit SHA>-<run ID>-<run attempt>` from a successful run in the VM `.env`, then run `yarn studio-server:prod`. Do not use the default `latest` tag to test staging; it is the main-branch production alias. If `.env` contains a staging tag or individual image overrides from a VM trial, remove or update them explicitly before a later main-line production deployment. Pulling a staging image does not select it for Compose by itself.
-
-Running staging images against the production VM's existing data is still a live deployment, not an isolated rehearsal. Back up and test restore of the persistent roots and encryption key first; after new writes or a storage/schema upgrade, changing the image tag back may not restore the old data contract. Promote to `main` only after the staging run and VM checks are satisfactory; the `main` run must pass its own gates before it advances `latest` and the production release pointer.
 
 ## Proxy DNS recovery and health
 
@@ -2394,132 +1947,23 @@ scaling qualification.
 
 ## Local Kubernetes launcher
 
-The repo now includes a local Kubernetes rehearsal launcher:
-
-- `yarn studio-server:dev:kubernetes-test`
-- `yarn studio-server:dev:kubernetes-test:recreate`
-- `yarn studio-server:dev:kubernetes-test:down`
-- `yarn studio-server:dev:kubernetes-test:config`
-- `yarn studio-server:dev:kubernetes-test:ps`
-- `yarn studio-server:dev:kubernetes-test:logs`
-- `yarn studio-server:verify:kubernetes`
-
-Current behavior:
-
-- it builds local `proxy`, `web`, `api`, and `executor` images from the current workspace
-- the API image build runs the workspace TypeScript build before it touches the cluster, so a type-contract failure stops the rehearsal before any Helm deployment changes
-- the managed-schema migration validates catalog definitions after applying them; PostgreSQL may remove redundant outer parentheses from partial-index predicates, which the validator treats as equivalent rather than rejecting a healthy fresh database
-- Minikube imports freshly built images sequentially and names each image as it starts; the first local deployment can therefore take several minutes before Helm begins, rather than appearing stalled
-- every local `build`, `dev`, and `recreate` run stamps images with a fresh local tag, because Minikube can retain an older image behind a reused `:dev` tag; `up` reuses the recorded tag from the preceding build. Set `RIVET_K8S_IMAGE_TAG` only when you deliberately want to manage that identity yourself
-- it deploys the real Helm chart into a dedicated local namespace
-- it targets `RIVET_K8S_CONTEXT` explicitly without mutating your global `kubectl` current-context
-- if `RIVET_K8S_CONTEXT` is unset, it uses the current `kubectl` context when one exists
-- if no current `kubectl` context is set and `minikube` is installed, it falls back to the `minikube` context automatically
-- on Docker Desktop Kubernetes, it imports the freshly built images into the cluster nodes automatically
-- on Minikube, it loads the freshly built images with `minikube image load --daemon=true`
-- on Minikube-backed `dev`, `up`, and `recreate`, it starts the target Minikube profile automatically if it is not already running
-- it keeps `web=1`
-- it keeps `backend=1`
-- it scales the legitimate local rehearsal targets:
-  - `proxy`
-  - `execution`
-- it creates Kubernetes secrets from the local Kubernetes renderer inputs:
-  - `RIVET_KEY`
-  - `RIVET_K8S_DATABASE_CONNECTION_STRING`
-  - `RIVET_K8S_STORAGE_URL` or the explicit `RIVET_K8S_STORAGE_*` tuple
-  - `RIVET_K8S_STORAGE_REGION` is always required; the signing region is never inferred from a storage URL. With a dotted virtual-host bucket, also set `RIVET_K8S_STORAGE_BUCKET` explicitly.
-  - `RIVET_K8S_STORAGE_ACCESS_KEY_ID`
-  - `RIVET_K8S_STORAGE_ACCESS_KEY`
-- opt-in `RIVET_K8S_LOCAL_MANAGED_SERVICES=true` provisions isolated PostgreSQL and
-  MinIO with persistent claims before installing Rivet. Use the checked-in
-  `.env.kubernetes-local.example` through `RIVET_ENV_FILE`; see the
-  [local restore rehearsal procedure](kubernetes.md#local-postgresqlminio-and-ui-backup-restoration).
-  The managed-storage implementation is unchanged. Local mode requires key UI
-  authentication and refuses conflicting external URLs or unowned resources.
-- local `down` retains dependency data/Secrets; `recreate` explicitly erases only
-  owned local dependencies. Neither command deletes a namespace. The default
-  external-service mode still does not create or erase PostgreSQL/S3 resources.
-- it starts a local `kubectl port-forward` for the proxy service so the app is available on `http://127.0.0.1:${RIVET_K8S_PROXY_PORT:-RIVET_PORT:-8080}`
-- the proxy startup normalizes `RIVET_PROXY_RESOLVER` so Kubernetes DNS service hostnames resolve to the IPs nginx expects
-
-Operational notes:
-
-- this launcher is for the supported Kubernetes topology only:
-  - `proxy>=2`
-  - `web=1`
-  - `backend=1`
-  - `execution>=2`
-- the scalable tiers do not grow in fixed pairs:
-  - a new `execution` pod is only another execution-plane API pod
-  - a new `proxy` pod is only another nginx proxy pod
-- for endpoint-heavy load, `execution` is the primary scale target and `proxy` is the secondary ingress tier
-- it defaults to external managed Postgres plus external S3 or S3-compatible storage; the opt-in local profile provisions disposable equivalents
-- it does not replace the production chart or create a second deployment contract; it is a local wrapper around the same chart the real deployment should use
-- by default it prefers:
-  - the explicit `RIVET_K8S_CONTEXT`, if set
-  - otherwise the current `kubectl` context, if one exists
-  - otherwise the `minikube` context when the Minikube CLI is installed
-  - otherwise the historical fallback `docker-desktop`
-- Helm resolution order is:
-  - `RIVET_K8S_HELM_BIN`
-  - system `helm`
-  - cached Helm under `.data/tools/helm/`
-- if no explicit, system, or cached Helm is available, the launcher fails with an instruction to run `yarn studio-server:setup:k8s-tools`
-- optional launcher-specific overrides are:
-  - `RIVET_K8S_CONTEXT`
-  - `RIVET_K8S_CLUSTER_PROVIDER`
-  - `RIVET_K8S_CLUSTER_DOMAIN`
-  - `RIVET_K8S_MINIKUBE_PROFILE`
-  - `RIVET_K8S_MINIKUBE_BIN`
-  - `RIVET_K8S_NAMESPACE`
-  - `RIVET_K8S_RELEASE`
-  - `RIVET_K8S_PROXY_PORT`
-  - `RIVET_K8S_PROXY_REPLICAS`
-  - `RIVET_K8S_WEB_REPLICAS`
-  - `RIVET_K8S_EXECUTION_REPLICAS`
-  - `RIVET_K8S_LOAD_LOCAL_IMAGES`
-
-### Self-contained Minikube rehearsal
-
-Use the opt-in `.env` profile to provision isolated PostgreSQL and MinIO before
-Rivet starts. The launcher renders dependency resources from the same configuration
-used for Rivet's connections; the old manually applied dependency manifest was
-retired to avoid a second credential/namespace owner. Existing manually provisioned
-namespaces are not adopted: select a new namespace/profile for automatic provisioning.
-
-From PowerShell:
-
-```powershell
-Copy-Item deploy/studio-server/.env.kubernetes-local.example .env.kubernetes-local
-# Edit the local credentials before the first startup.
-$env:RIVET_ENV_FILE = '.env.kubernetes-local'
-yarn studio-server:setup:k8s-tools
-yarn studio-server:dev:kubernetes-test
-```
-
-The launcher's proxy port-forward exposes the editor at
-`http://127.0.0.1:8090`. Inspect the deployed components with
-`yarn studio-server:dev:kubernetes-test:ps`, or stream their logs with
-`yarn studio-server:dev:kubernetes-test:logs`.
-
-`down` stops the rehearsal while retaining PostgreSQL/MinIO PVCs and Secrets;
-`up` resumes it. To explicitly erase the local database/object data and rebuild:
-
-```powershell
-$env:RIVET_ENV_FILE = '.env.kubernetes-local'
-yarn studio-server:dev:kubernetes-test:recreate
-```
-
-Neither command deletes a namespace or cluster. Sign in with the `.env` Rivet key
-and use the normal Storage restore panel; see the
-[complete local restore rehearsal](kubernetes.md#local-postgresqlminio-and-ui-backup-restoration)
-for volume capacity, ownership, credential preservation and cloud-test limitations.
-
-For the operator-facing chart contract and handoff checklist, see:
-
-- [Kubernetes](./kubernetes.md)
+Follow the [local rehearsal](kubernetes.md#local-rehearsal) for an isolated context,
+private PostgreSQL and MinIO, and safe teardown.
 
 ## Observable Playwright flow
+
+For a routine headless check, start the application under test, then run
+the relevant spec. Install the runner's browser once with
+`yarn studio-server:ui:observe:install` if needed.
+
+```powershell
+$env:PLAYWRIGHT_HEADLESS = '1'
+$env:PLAYWRIGHT_SLOW_MO = '0'
+yarn studio-server:ui:observe
+```
+
+Set `PLAYWRIGHT_BASE_URL` for a non-default address. Inspect traces and
+screenshots in `artifacts/playwright/` when a step fails.
 
 Routine browser recovery is deliberately invisible, including while a checkpoint is pending or after it commits. `WorkspaceRecoveryStatus.test.tsx` covers silent automatic retry, warnings only for persistently unprotected unsaved work, dismissal after actual project Save, memory-only storage without disabled controls, and unload protection while no panel is rendered; its scoped Node import adapter unwraps Atlaskit's CommonJS button export without changing the production component. `workspaceRecoveryRetry.test.ts` uses deterministic timers to check current-snapshot retries, bounded backoff, pointer-only repair, non-overlapping attempts, unmount/retirement cancellation, and nonretryable corrupt authorities. Its native timer receiver regression guards against browser-only `Illegal invocation`: injectable timer defaults must wrap native functions, never call copied `setTimeout`/`clearTimeout` methods on a plain scheduler object. `useInitializeWorkspace.test.tsx` checks transient bootstrap retries and the explicit Retry loading path; neither may flush defaults over an unreadable selected checkpoint. The project activation browser suite waits for matching node positions in the persisted checkpoint rather than a success notification, verifies silent transient writes and session-object reacquisition, and checks that real project Save removes a recovery warning without a misleading error toast. The recovery chooser is tested from blocked bootstrap only, preserving the original records and frozen independent-window selection. Never automatically select an unrelated or older checkpoint to make an error disappear, and never delete unsaved recovery records to relieve quota. Keep genuine unsaved-work warnings actionable; hiding routine status must not disable background writes or unload safeguards.
 
@@ -2664,7 +2108,7 @@ Managed-state safety:
 
 Typical usage:
 
-1. start the app you want to watch, for example `yarn studio-server:dev` or `yarn studio-server:prod:custom`
+1. start a disposable development server with `yarn studio-server:dev:local-storage`
 2. if this is the first Playwright run on the machine, run `yarn studio-server:ui:observe:install`
 3. run `yarn studio-server:ui:observe`
 4. if you want the Playwright Inspector alongside the browser, run `yarn studio-server:ui:observe:debug`
@@ -2814,7 +2258,7 @@ short local Delay, with no external model calls or real workflow writes.
 ## Local service debugging
 
 The supported local stack is `yarn studio-server:dev`, using PostgreSQL and
-MinIO. The old `studio-server:dev:local` combined-process launcher is retired.
+MinIO.
 Use the managed container stack for normal development and full hosted browser
 checks. Component-level Vite/API/executor commands are debugging tools; they
 still require the managed deployment configuration and do not initialize local
@@ -2824,255 +2268,13 @@ The executor receives runtime settings through the authenticated loopback
 endpoint. Keep the existing trusted-proxy and UI authentication boundaries;
 browser code must never receive the shared key or internal proxy-auth header.
 
-## Docker launcher behavior
+## Recording storage
 
-Historical reference: the following records the retired combined/VM launcher
-implementation. Use [Server stack](server-stack.md) for current commands,
-PostgreSQL/MinIO setup and release safeguards. These older file-mode, TLS-overlay
-and direct-process instructions do not describe a supported installation.
-
-### Single-VM HTTPS without host nginx
-
-Production Compose can run the existing Rivet nginx proxy and the VM's public
-TLS/private-HTTP edge in **one container**. Set these deployment values in the
-launcher dotenv (use your actual hostnames and existing certificate files):
-
-```dotenv
-RIVET_PROXY_PUBLIC_HOST=rivet.example.com
-RIVET_PROXY_INTERNAL_HOST=rivet-1.internal.example.com
-RIVET_PROXY_TLS_CERT_HOST_PATH=/opt/tls/rivet.crt
-RIVET_PROXY_TLS_KEY_HOST_PATH=/opt/tls/rivet.key
-RIVET_PORT=80
-RIVET_HTTPS_PORT=443
-```
-
-Replace the single `RIVET_PORT=8080` entry from `.env.example` with
-`RIVET_PORT=80`; duplicate keys can leave Compose publishing 8080 even when
-the operator intended port 80. After the cutover is verified, the OS nginx
-service and its site configuration are not needed for Rivet. Keep the old site
-configuration available for rollback, and disable the host service at boot
-only after direct-origin checks pass. The Docker proxy remains nginx; this
-change moves TLS and routing into the app's Compose stack, not out of nginx.
-
-The production launcher validates both hostnames and certificate paths, then
-adds `docker-compose.vm-tls.yml`. Public HTTP redirects to HTTPS; public HTTPS
-offers HTTP/2, and both public HTTPS and private-host HTTP pass through the
-unchanged Rivet route/auth proxy on a
-loopback-only listener. Unknown hostnames return 404. The certificate and key
-are mounted read-only and must be readable by container UID 10001. A typical
-root-only `0600` private key will fail at nginx startup even though the launcher
-can see the file. Grant container UID 10001 read access to a dedicated key copy,
-or use a restricted ACL after confirming it works inside the bind mount. A
-`root:10001` key with mode `0640` is another option when host group 10001 is
-not used by unrelated processes. Verify key readability from a temporary proxy
-container before stopping host nginx; never make the key world-readable.
-The proxy's nginx hash bucket supports the longest DNS hostname accepted by the
-launcher; the VM TLS fixture exercises that limit so long private hostnames
-cannot prevent the proxy from starting.
-Recheck the key's UID/group access after certificate rotation, then recreate
-the proxy container. A non-default `RIVET_HTTPS_PORT`
-is included in the HTTP redirect. Before switching traffic, render
-`yarn studio-server:prod:config`, verify ports 80/443 are free, and check the
-public HTTPS, private HTTP, WebSocket, SSE, OAuth, and published routes. Keep
-the old host nginx available for a controlled rollback until the new path is
-verified. Do not bind the private hostname to a publicly reachable interface
-without a firewall/network ACL: a Host header is not access control. The
-current Compose configuration does not itself enforce private-host isolation;
-see [the deferred isolation work](access-and-routing.md#future-work-enforce-private-host-isolation-on-a-single-vm)
-before treating that hostname as internal-only.
-
-The proxy image has a read-only root filesystem in production Compose. Nginx
-configuration, PID, and request-body scratch space use a bounded `/tmp`
-`tmpfs`; this avoids persistent proxy disk writes, **not** filesystem writes
-altogether. Large concurrent uploads can exhaust that memory budget and fail
-closed. The production web image is also read-only and has bounded `/tmp` and
-`/var/tmp` scratch. The combined backend keeps its existing persistent
-workflow, recording, settings, and runtime-library mounts, while `/tmp` and
-`/var/tmp` use separate disposable `tmpfs` mounts (512 MiB each by default).
-`TMPDIR`, npm, and XDG caches point into `/tmp`; hosted plugin installs pass an
-explicit `/tmp` pnpm store. The runtime image carries a pinned pnpm binary, so
-it does not download a package-manager binary on each startup. The backend
-entrypoint reapplies these scratch paths after any optional dotenv load and
-clears uppercase `NPM_CONFIG_CACHE`, which npm would otherwise prefer over the
-lowercase cache setting. Standalone launches outside the Compose single-host
-topology retain their own temporary-directory configuration. Application data
-keeps its existing durable paths. Override
-`RIVET_API_TMPFS_SIZE` or `RIVET_API_VAR_TMPFS_SIZE` in the launcher dotenv only
-after checking the VM's available memory and the workload's high-water mark;
-tmpfs consumes RAM as files are written, and a full mount fails writes. The
-backend root filesystem stays writable because a startup-only read-only smoke
-does not yet prove compatibility with every user workflow and hosted package
-plugin. Backend scratch permits execution because plugins and workflows may
-run temporary executables there; only the proxy uses `noexec`. The one-shot
-filesystem artifact initializer also has bounded scratch and a read-only root;
-it changes only the mounted artifact directories. Docker development retains its
-source/dependency volumes and is not a read-only-root rehearsal. Without the
-four VM TLS values above, production Compose retains its original single HTTP
-listener for an external TLS terminator.
-
-Run `node deploy/studio-server/scripts/verify-vm-nginx-tls.mjs` to exercise the
-actual image with a disposable certificate, mock services, public/private
-hosts, forwarded-header spoofing, endpoint planes, and executor WebSocket. The
-fixture chooses temporary loopback host ports explicitly so its checks do not
-depend on Docker's automatic published-port discovery. Its mock upstreams run
-in a sibling container on a disposable private Docker network, rather than
-depending on container-to-host gateway access. The
-GitHub deployment-contract job runs this fixture on Linux. It needs Docker and
-OpenSSL; on a host without OpenSSL, supply disposable certificate/key paths as
-`RIVET_VM_TLS_FIXTURE_CERT` and `RIVET_VM_TLS_FIXTURE_KEY` together; a partial
-pair is rejected before the fixture starts. Generated or supplied TLS files are
-copied into a private temporary host directory, leaving supplied originals
-untouched while making the copies readable by the non-root nginx container. A
-startup failure includes bounded logs from both containers. Certificate
-generation, Docker operations, and HTTP, WebSocket, and TLS probes have
-timeouts so a stalled daemon, image pull, or connection cannot hang this CI
-step indefinitely.
-Keep fixture regressions behavioral: the focused API contract tests invoke the
-fixture with invalid certificate configurations, while the Docker gate checks
-real routing and TLS. Do not add assertions over the fixture's source text;
-`yarn test:style` rejects new source-reading tests.
-
-The Docker launchers now render layered Compose files:
-
-- production Compose runs API and executor processes under one supervisor in the API image, but retains distinct API port `80` and executor websocket port `21889`. Its health check on `21890` becomes ready only after both processes are ready. An exit of either process terminates the other and restarts the container.
-- the VM nginx container routes `/ws/executor*` to `api:21889`; the executor binds to `0.0.0.0` inside Docker so this separate proxy can reach it. The executor's LLM health and execution-environment API calls use co-located loopback `127.0.0.1:80`. The shared runtime dotenv remains backend-only.
-- Docker development runs both source watchers in one backend container. The executor watcher forwards ready/not-ready signals when it rebuilds, so the supervisor's `21890` health check reflects the actual executor, and the proxy routes to `api:21889`. The local direct-process mode is unchanged.
-- `PORT` in `.env` must not become a shared port for both child processes; changing the executor port also requires changing the proxy upstream.
-
-- `yarn studio-server:dev` / `yarn studio-server:dev:docker:*` use `deploy/studio-server/compose/docker-compose.managed-services.yml` plus `deploy/studio-server/compose/docker-compose.dev.yml`; set `RIVET_METRICS_ENABLED=true` only when a private host or Docker-network scraper needs the direct API container's pull-only `/metrics` endpoint. The public proxy intentionally does not route that endpoint.
-- Published web-app Chat state and Stored Values use browser IndexedDB. The API-only `RIVET_WEB_APP_BROWSER_STORAGE_*` settings bound the optional on-demand WebSocket storage RPC; Compose and Helm supply safe defaults. See [web-app-browser-storage.md](web-app-browser-storage.md) before changing limits or proxy timeouts, because these ceilings must be sized with execution-replica memory and admission capacity.
-- `yarn studio-server:prod`, `yarn studio-server:prod:prebuilt`, `yarn studio-server:prod:restart`, and `yarn studio-server:prod:custom` use `deploy/studio-server/compose/docker-compose.managed-services.yml` plus `deploy/studio-server/compose/docker-compose.yml`
-- the shared file only contributes the optional managed Postgres/MinIO services; enable them explicitly with `COMPOSE_PROFILES=workflow-managed` when rehearsing object-storage mode locally. The disposable MinIO server uses the same release-and-digest-pinned Docker Hub image as the managed API test and Kubernetes fixtures. The managed blob store creates its bucket on startup; a separate MinIO client container is not needed. Every service in the managed Compose layer retains the dev-stack fingerprint label used by the launchers. The fixture runs as root only to write its initially root-owned local volume; this is not a production storage recommendation.
-
-Current behavior:
-
-- the browser entrypoint is still `http://localhost:8080` through nginx by default; override it with `RIVET_PORT` if needed
-- `yarn studio-server:prod` (and its explicit `yarn studio-server:prod:prebuilt` alias) pulls prebuilt images under `ghcr.io/valerypopoff/rivet2.0-studio-server/{proxy,web,api}:${RIVET_IMAGE_TAG:-latest}`, then force-recreates the stack with `--no-build` and removes the former standalone executor container as an orphan. Set `RIVET_PROXY_IMAGE`, `RIVET_WEB_IMAGE`, or `RIVET_API_IMAGE` to pin a service to a matching release image. The API image must contain the combined-backend supervisor and bundled executor. `RIVET_EXECUTOR_IMAGE` no longer selects a production Compose container; the separate image remains published for predecessor rollback and explicit standalone use. The minimal `.env.example` omits these optional image overrides; Compose supplies the current GHCR namespace by default. The retired `cloud-hosted-rivet2-wrapper/*` packages are not release targets for this monorepo.
-- `yarn studio-server:staging` uses that same launcher and Compose project but overrides dotenv image selectors only for this invocation with digest-pinned images verified against the clean staging checkout. It requires an existing API container and checks its three artifact binds plus the persistent named volumes against rendered Compose. On Linux a non-root port probe for 80/443 may receive `EACCES`; the launcher then checks `ss` for a real listener and fails closed if `ss` is unavailable. Docker still enforces port publishing. The normal `yarn studio-server:prod` command retains its explicit `.env` image selection; staging does not persist a tag change.
-- `yarn studio-server:prod:restart` skips the pull/build step and force-recreates the stack from the images already present locally. Use it after changing `.env` when you want containers to pick up new env values without updating to newer GHCR images.
-- Project Settings reads route prefixes from runtime `/api/config`, not the prebuilt web bundle. App Settings edits workflow and web-app route domains through one typed settings repository. API dispatch is dynamic, and the proxy regenerates its server-block include, validates it with `nginx -t`, and reloads. Kubernetes proxies poll the authenticated `/internal/app-settings/proxy-config` projection; single-host proxies watch their local files. The modal waits for `/api/config` to report the active paths before showing `Saved.`, so no manual stack restart is required.
-- Server UI access starts from deployment env, then uses the active settings repository for OAuth provider/session details and admin emails. Bootstrap with `RIVET_SERVER_UI_AUTH_MODE=none` or `key`, save OAuth and admin settings, then switch the deployment env to `oauth`. Changing the env mode requires process restart/rollout; changing saved OAuth/admin settings propagates through the repository and invalidates old sessions.
-- App Settings -> `Run recordings` saves recording queue depth, newest-runs-per-endpoint, and age retention through the active repository. Fresh/upgraded local mode stores the domain in SQLite; Kubernetes uses encrypted PostgreSQL, and the legacy file backend retains `settings/run-recordings.json`. Legacy `RIVET_RECORDINGS_MAX_PENDING_WRITES`, `RIVET_RECORDINGS_MAX_RUNS_PER_ENDPOINT`, and `RIVET_RECORDINGS_RETENTION_DAYS` are ignored. Each settings tab keeps one separated Save/Revert row for all changes in that tab.
-- App Settings -> `Web apps` -> `Auth`, `OAuth`, and `Rivet Server UI access` edit one web-app-auth domain. `Key`, `OAuth`, and `No gate` retain their existing behavior. Fresh/upgraded local mode uses private SQLite; the legacy file backend uses owner-only `settings/web-app-auth.json`, and Kubernetes stores the payload encrypted in PostgreSQL. Legacy web-app/OAuth env values are ignored. OAuth state and session cookies remain bound to the saved revision, so provider, credential, scope, allowlist, or session-policy changes fail closed and may require visitors to sign in again.
-- App Settings -> `Endpoints` -> `Access control` writes workflow endpoint bearer-token policy through the active repository (SQLite for fresh/upgraded local mode, `settings/workflow-endpoint-auth.json` for legacy file mode, or encrypted PostgreSQL for managed mode). It defaults to requiring `Authorization: Bearer <RIVET_KEY>`, and the legacy `RIVET_REQUIRE_WORKFLOW_KEY` env var is ignored so workflow endpoint auth has one operator-owned source of truth.
-- App Settings -> `Endpoints` -> `Routes` and App Settings -> `Web apps` -> `Routes` edit one public-route settings domain. In file mode it is `settings/public-routes.json`, with the old `settings/web-app-routes.json` as a read-only import fallback. Fresh/upgraded local mode stores it in SQLite; Kubernetes uses PostgreSQL. Supported Compose and Kubernetes proxies consume the authenticated API projection rather than a settings-file mirror. Slugs are unique single top-level path segments and cannot collide with reserved routes.
-- App Settings -> `Storage` configures the existing workflow/runtime-library backend through the active settings repository. `Local folders` uses launcher-mounted artifacts and hides inactive database controls; existing `Object storage + PostgreSQL` deployments show S3-compatible storage and database controls. The managed button is disabled for local installations and the API rejects activation before a settings write. Files-to-SQLite completion is required first, and a later SQLite-to-managed transfer still needs a separate verified adapter. Saving managed credentials or taking a filesystem-mode detour does not bypass this policy. Secrets are never returned to the browser. Storage/database env values are ignored by Docker API/executor runtime. Restart Docker or roll out Kubernetes after credential/configuration changes so singleton backends use the new configuration.
-- Managed workflow schema changes live in ordered immutable migrations under `packages/studio-server-api/src/routes/workflows/managed/schema-migrations.ts`. Migration 1 is the workflow baseline; migration 2 adds encrypted `app_settings`; migration 3 adds the fenced maintenance lease and deletion outbox; migration 4 adds reconciliation state and integrity findings. Never edit a released migration or checksum. The Helm pre-install/pre-upgrade Job validates deployment storage in memory and runs schema migration before enabling the PostgreSQL settings backend. Each absent row independently uses a matching regular, valid legacy JSON file or falls back to the candidate bootstrap/default; never switch the entire app-data root to a partial legacy tree. The missing deployment-storage row is seeded from validated Helm/Vault values, while an existing row remains authoritative. Serving API pods remain verify-only. Add each future change as N+1 with complete manifest, backward-compatibility declaration, and concurrency/upgrade coverage.
-- Web-app action graph context strips browser/session headers such as `cookie`, `authorization`, proxy auth, and verified client-address hints. Keep public web-app actions on that narrower context contract; workflow endpoint routes may still expose request headers because they are API-style execution surfaces with their own bearer/trusted-client contract.
-- Web-app actions carry a browser-owned `storage` snapshot for Rivet Stored Value nodes. Both the HTTP compatibility route and the WebSocket gateway must return the per-run `storagePatch`; do not persist or reuse that snapshot server-side unless a deliberate trusted host store is introduced.
-- App Settings -> `Node executor proxy` stores runtime `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and optional executor/debugger websocket overrides through the active repository; `.env` proxy/URL overrides are ignored. In Kubernetes, API processes read PostgreSQL snapshots directly and refresh their dispatcher after saves; the co-located executor waits for an authenticated loopback snapshot before accepting work and polls it for proxy changes. A failed refresh retains its last valid proxy configuration. No Kubernetes proxy-settings compatibility JSON is written. Selected SQLite uses authenticated loopback runtime-config protocol 2 and proxy refreshes without settings-file mirrors; legacy single-host mode retains owner-only JSON files and polling. Blank websocket overrides keep host-derived defaults, including HTTPS-to-WSS hardening.
-- In file mode, App Settings writes use unique temporary files followed by atomic rename. In SQLite and PostgreSQL modes, updates use compare-and-swap revisions; a stale explicit revision returns `409` rather than overwriting another administrator. PostgreSQL notification failure after commit is logged without reporting the committed save as failed. Notifications accelerate replica invalidation, while revision polling repairs missed notifications and retries repository refreshes whose revision was not yet acknowledged.
-- Missing legacy file-backed settings or absent database rows normally mean first-run defaults; in replicated Kubernetes mode, a missing deployment-storage row must be seeded by the migration Job before serving pods start. A present malformed file or an unreadable/decryption-failed database row fails loudly instead of falling back to env/defaults. Web-app auth remains fail-closed. Every HTTP request pins one immutable settings snapshot, so a concurrent save cannot mix policy revisions within the request.
-- `Web apps`, `OAuth`, and `Rivet Server UI access` edit the same web-app-auth record. The modal loads that record once per opening and keeps the shared draft while those tabs are switched, so changing tabs cannot overwrite unsaved OAuth or admin-email edits with a second fetch.
-- For local web-app OAuth testing without a real provider, open App Settings -> `Web apps` -> `Auth` and choose `OAuth`, then open App Settings -> `OAuth`, choose `Local dummy`, provide a session signing secret, and optionally set the default dummy email. The Sign in flow then opens `/apps/auth/dummy` unless the active published-app route prefix has changed, accepts a test email, and returns through the same callback/session-cookie path as real OAuth. Dummy OAuth requires deployment opt-in plus a verified development client network; see [Trusted clients](trusted-clients.md). It must not be used in shared or production deployments. OAuth web-app allowlists are fail-closed, so add the dummy email to the app's allowed-email list before testing access.
-- `yarn studio-server:prod:custom` rebuilds all four images and the stack from the current monorepo commit
-- dev Docker exposes the API directly on `http://localhost:3100` for diagnostics, but it binds that port to `127.0.0.1` by default through `RIVET_LOCAL_BIND_HOST`; keep it private/firewalled on shared or public machines because the hosted auth model expects browser traffic to enter through nginx
-- local-docker managed Postgres and MinIO diagnostic ports also bind to `127.0.0.1` by default. Set `RIVET_LOCAL_BIND_HOST=0.0.0.0` only on a trusted/firewalled network.
-- credentialed CORS is same-origin by default. Set `RIVET_CORS_ALLOWED_ORIGINS` only when a known external browser origin must call the API or workflow routes directly.
-- `yarn studio-server:dev` is idempotent: it reuses a healthy existing dev stack rather than restarting services just because the command is run again. Use `yarn studio-server:dev:docker:recreate` after Dockerfile, image, or mounted nginx-template changes; API, executor, and web source are watched in their live-mounted dev services. The API dev watcher watches the built Core, Node, and Evaluations entrypoints while `tsx` is running. A workspace rebuild briefly removes those outputs before emitting replacements; when they return, it restarts only the API watcher so `tsx` cannot remain alive after its API child failed to reload. It does not hide ordinary API startup or compile failures. If the root lockfile changed, the launcher instead rebuilds and restarts the **whole dev stack** in one Compose operation; this keeps its shared development dependencies coherent. The dev backend explicitly clears the production-image entrypoint so its Compose development command owns dependency installation and both source-watch processes. If an earlier dev stack was started with different Compose source files or overlays—for example, before adding `.env`, which adds the backend runtime-env overlay, or after changing the dev Compose configuration—the launcher force-removes only the project's stale development containers, then lets Compose start the complete stack again. This avoids waiting for the production API's long graceful-stop window during local recovery. Ordinary `.env` value changes are left to Docker Compose's normal per-service reconciliation, avoiding an unnecessary full-stack restart. Optional local managed services receive the same identity label, so enabling that profile does not cause repeat restarts. The automatic replacement preserves the project network and never uses `--volumes`, so the named dependency/app-data volumes and mounted workflows, recordings, runtime libraries, and repository remain intact. A requested `dev:docker:recreate` also caps its development-only shutdown wait at 20 seconds. Saved public-route changes normally apply through the proxy watcher without rerunning the launcher. If a new proxied route such as `${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}` falls through to the Studio UI, check the proxy logs for a failed nginx reload before using `yarn studio-server:dev:docker:recreate` for a full reset. Loaded-recording playback is local to the selected editor project and does not create a new local recording artifact; **Export recording** in the action bar overflow menu exports the original loaded evidence, while **Save Recording** remains a direct action only for the most recent normal local run when no recording is loaded. Canceling the hosted browser save picker is terminal for that export attempt and must not trigger the anchor-download fallback; the fallback is reserved for an unavailable or unusable picker API. This keeps hosted recording downloads and Run Activity timing independent of the accelerated playback delivery clock.
-- A failed node can retain display-only checkpoint outputs on its terminal `nodeError` event. LLM Chat uses this for its attempted request messages, partial response/tool/reasoning state, enabled request/response bodies, usage, and attempt diagnostics, so a recorded failure must show that evidence beside the error even when partial-output recording is off. The pipeline begins a checkpoint immediately before the AI SDK executor; that is an attempted request, not a confirmed network delivery, and no setup/cache/preflight path may fabricate **Messages Sent**. Fallback display clearing must never overwrite the invocation-owned checkpoint. Split terminal evidence includes every started item that produced output or a checkpoint; the app merges it by split index to preserve older partial sibling pages and must compare complete split maps before releasing stored references. All checkpoint values are inspection evidence, never successful graph outputs or downstream data. A remote `abort` is only cancellation notification: the executor/app retains the request-scoped recorder and routing until root `done`/`error`, so late node checkpoint/error frames are captured. Evaluation captures obey the same rule: an error-path cleanup first checks for a request-scoped root terminal instead of treating the rejected caller promise as recording completion. A disconnected or explicitly disposed capture settles as unavailable rather than masquerading as a completed recording. The hosted editor stores ordinary checkpoints as `outputData` and split checkpoints as `splitOutputData`, and must ignore a late detached `partialOutput` after that invocation reaches a terminal state. `run-recordings-modal.spec.ts` verifies this exact browser path with a failed LLM replay.
-- The proxy preserves the request port for browser-facing URLs by deriving `X-Forwarded-Host` from the request `Host` header. This matters for local OAuth and dummy OAuth on `http://localhost:8081`; if generated links start pointing at `http://localhost/...`, check the forwarded-host maps before changing API URL generation. Incoming `X-Forwarded-Host` / `X-Forwarded-Proto` headers are ignored unless `RIVET_TRUST_INCOMING_FORWARDED_HEADERS=true`, which should only be used behind a trusted ingress that overwrites client-supplied forwarded headers.
-- proxy startup scripts are Linux shell scripts; dev Compose mounts them from the repo, while production images bake them into the proxy image. The repo pins `*.sh` files to LF line endings so Windows checkouts do not inject CRLF characters into `/bin/sh`
-- The proxy does not serve a static UI-gate prompt. It protects dashboard/editor, API, and editor websocket routes with nginx `auth_request`, then proxies denied browser requests to the API-rendered `/ui-auth/prompt`. The prompt posts or redirects with a sanitized local `return_to` path so successful key or OAuth sign-in returns to the requested dashboard/editor or published web-app URL instead of always landing on `/`. Dev and production nginx templates proxy URI-suffixed auth/websocket targets through `set` upstream variables; keep that pattern for named locations such as `@web_with_ui_gate_prompt`, because nginx rejects `proxy_pass http://host/path` directly inside named locations.
-- standard proxied HTTP routes default to a `180s` upstream timeout through App Settings -> `Endpoints`; websocket routes stay long-lived separately
-- the local Docker stacks keep `RIVET_API_PROFILE=combined` by default, so `/api/*`, `${RIVET_LATEST_WORKFLOWS_BASE_PATH}`, `${RIVET_LATEST_APPS_BASE_PATH}`, `${RIVET_PUBLISHED_APPS_BASE_PATH}`, and `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH}` all land on the same `api` container there
-- the `web` service runs the Vite dev server inside the container with live bind mounts
-- the dev proxy mounts `deploy/studio-server/compose/nginx/default.dev.conf.template`; keep the Compose-relative path at `./nginx/...` when moving deployment files, otherwise nginx starts with its stock welcome page while still appearing healthy
-- the dev stack keeps container dependency state in Docker named volumes and keys its freshness marker to the root Yarn metadata. The live-mounted web and combined backend services set `YARN_NODE_LINKER=node-modules` for their entire process lifetime, so post-install workspace commands use the same layout as the mounted dependency volume. They also put `YARN_INSTALL_STATE_PATH` inside that volume and use the shared named Yarn cache. Vite's optimized-dependency cache has its own named volume, so its atomic directory swaps never run inside a Windows bind mount. A container install must never overwrite the host checkout's PnP install state or add platform-specific cache archives to it. Do not reuse host-native unplugged artifacts inside Linux containers. Development uses the isolated `rivet-studio-server-dev` Compose project. Production detects a single historical standalone `ops_rivet_data` or `compose_rivet_data` volume and adopts that Compose project identity for an in-place monorepo cutover. `compose` remains the fresh-install default. If both legacy volumes exist, set `RIVET_STUDIO_SERVER_COMPOSE_PROJECT` explicitly rather than letting production data selection be ambiguous.
-- Docker dev runs the live-mounted web Vite server plus both backend source watchers in one API container; `yarn studio-server:prod:custom` still builds the standalone executor image for rollback, while its running stack uses only `proxy`, `web`, and `api`
-- the launchers compute host bind mounts before calling Compose. With `RIVET_ARTIFACTS_HOST_PATH=../` from the repo root, both dev and production-style Docker mount `<repo>/../workflows` at `/workflows`, `<repo>/../workflow-recordings` at `/workflow-recordings`, and `<repo>/../runtime-libraries` at `/data/runtime-libraries`. If you bypass the launcher and run Compose directly, set those three `RIVET_*_HOST_PATH` values explicitly; otherwise Compose uses isolated repo-local `.data/*` directories and will not show the external workflow tree.
-- the production web image installs from the root Yarn metadata, builds the required Rivet workspaces, then builds `studio-server-web`; the root `package.json` remains the About-modal version source
-- the API image builds `core`, `node`, `evaluations`, shared/bootstrap, and the API through workspace commands from the same source revision
-- the web image builds `core`, `evaluations`, shared, and the hosted web workspace through the root workspace graph
-- hosted Evaluations use the full upstream `EvaluationStore` contract. Suite/dataset/baseline definitions live in the API store (`evaluation-runs.sqlite` in filesystem mode or PostgreSQL in managed mode), while runs and replay evidence remain project-scoped. Do not reintroduce `evaluationRunStore`, write definitions into project YAML/sidecars, or remove the explicit Evaluation-library flush before hosted project saves. The IndexedDB `LocalEvaluationRunStore` import in `hostedRivetProviders.ts` is an idempotent one-time compatibility bridge for browsers used with older wrapper releases. [Evaluation execution-event accounting](../EVALUATIONS.md#execution-event-accounting) documents the shared provider/tool evidence collector used by hosted execution and the other evaluation adapters. `evaluation-metrics.spec.ts` verifies persisted Browser evidence and a failed real Node-executor call through `host.docker.internal`; keep that hostname mapped by the Docker development stack rather than replacing the executor run with a mocked socket.
-- the executor image builds `core`, `node`, Evaluations, bootstrap, and the Studio Server executor from the root workspace graph. It deliberately does not run upstream `build:executor-runtime`, because that target also compiles the native desktop sidecar and requires Rust; the hosted container uses the Studio Server's JavaScript-only esbuild bundle.
-- Docker dev source-mounts the repository into the combined backend and runs the executor-specific esbuild watcher alongside the API watcher. The executor watcher bundles Core and Node directly from their workspace source entrypoints, watches the complete transitive bundle graph, and replaces only the child executor process after each successful rebuild. It sends not-ready before replacement and ready only after the new WebSocket listener and code workers initialize; a failed rebuild keeps the last running executor. Core, Node, app-executor, studio-server-executor, and shared-contract edits therefore reach subsequent hosted Node runs without restarting `yarn studio-server:dev`, rebuilding host package outputs, or recreating the container. Both watchers share the backend's named `node_modules` and Yarn-unplugged volumes; web has separate dependency volumes, so installation cannot overwrite the host's PnP state or race the web dependencies. Lockfile changes still require the launcher's normal whole-stack dependency reconciliation.
-- local and image API entrypoints resolve Rivet packages through Yarn workspaces. Do not add direct imports from another package's `src` tree merely to bypass its declared exports.
-- API `tsc` builds include `src/tests`, but the private service does not emit declaration files. This keeps test-helper inference portable under both PnP and the node-modules linker used by Docker. Both API Dockerfiles include the monorepo source modules that tests import statically; keep those imports inside the root image context.
-- Playwright helpers that load browser assets owned by another workspace must anchor `createRequire` to that workspace's real `package.json` through `import.meta.url`. Do not derive the anchor from `process.cwd()`, because `yarn workspace ... exec` intentionally changes the working directory.
-- Sidebar wrapping checks treat an adjacent count, status, or icon as first-line aligned when its center remains inside the first rendered label line. Do not use a fixed pixel distance from the line center: glyph metrics and fractional layout differ across Chromium hosts even when the marker is visibly attached to the correct line.
-- the Docker dev API mounts the deployment scripts required by package tests and launchers at their monorepo-relative paths, so the same workspace commands run locally and inside Compose
-- `yarn studio-server:dev:docker` maps Docker's supported `host-gateway` address to `host.docker.internal` in the combined backend container, so Node-mode editor runs and headless endpoint runs can call a service on the developer machine at `http://host.docker.internal:<port>` without editing the launch command or `.env`; it also bypasses any configured Node executor proxy for that hostname. The target service must still listen on `0.0.0.0` (or another non-loopback interface), because a process bound only to `127.0.0.1` or `[::1]` cannot accept a Docker connection. This mapping is dev-only and is not used by production Compose or Kubernetes.
-- Docker image builds use the monorepo root context. The root `.dockerignore` excludes local dependency materializations, Rust/Tauri targets, desktop sidecars, test artifacts, and prior build output while retaining the checked-in Yarn cache/releases and all workspace source required by the hosted images. Runtime `.env` and `.env.*` files are excluded recursively from the build context and builder cache; only `.env.example` and `.env.*.example` templates are retained. Keep runtime credentials in the selected Compose runtime `env_file`, not an image layer. `yarn studio-server:dev:docker:build` builds those images without starting the stack.
-- Docker development sets `HOME=/home/rivet` and keeps npm/Yarn caches on its named development volumes. Production Compose instead directs npm/XDG caches and hosted plugin-install pnpm storage into bounded backend `/tmp` scratch; the static web server does not install packages at runtime
-- the launcher waits for ready services; App Settings -> `Docker` -> `Startup wait timeout` controls the overall wait window when a previous API/proxy container can provide the saved settings file, otherwise the first-run launcher default is `1200s`. Docker API healthchecks use `/readyz` and keep a long startup grace because cold starts may reconcile runtime libraries, initialize workflow storage, refresh npm dependencies, copy Rivet package sources, or relink local package overlays. `/livez` and legacy `/healthz` are liveness-only. Startup does not become complete until the HTTP listener has bound, and shutdown cleanup is serialized so late startup completion cannot leave a backend worker or pool alive. Managed readiness checks propagate cancellation into PostgreSQL and S3, cap PostgreSQL/S3 connection waits at 10 seconds, and cap idle S3 socket waits at 60 seconds; these transport bounds also protect normal managed requests from waiting forever. Compose grants the API `150s` to stop so the default `120s` application drain still leaves time for recording flush and resource cleanup before Docker kills the container
-- on Windows/Docker Desktop, if Compose fails before containers start with `error while creating mount source path '/run/desktop/mnt/host/<drive>/...'` and `file exists`, first verify the host folder exists, then run `wsl --shutdown` from PowerShell to reset Docker Desktop's WSL file-sharing bridge before retrying `yarn studio-server:dev:docker`
-- in Storage-tab `Object storage` mode, both workflow state and runtime-library releases come from managed services, while `/data/runtime-libraries` remains only an extracted local cache/workspace inside each container
-- in Storage-tab `Object storage` mode, published/latest endpoint execution also keeps API-local warm caches for endpoint pointers and immutable revision contents; the first hit after startup or after a workflow mutation can still be slower, but repeated hits for the same unchanged trivial workflow should settle onto the warm local path
-- a later cleanup pass did not change that behavior; it extracted the managed execution invalidation/service code, replaced brittle source assertions with behavioral tests, added a measurement tool, and hardened listener startup/shutdown plus same-process self-notify handling without changing the public execution contract
-- if the Storage tab uses `Managed Postgres`, runtime-library replica-status rows also live in the shared Postgres database, so stale rows from older containers can survive a Docker recreate until retention cleanup runs or you clear them explicitly
-- when the Runtime Libraries modal shows stale rows that are only historical dev noise, use the `Clear stale replicas` action or call `POST /api/runtime-libraries/replicas/cleanup`
-- set `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS=true` when you want additive execution timing headers for local diagnosis of endpoint resolve/materialize/execute stages
-- set `RIVET_CODE_RUNNER_TELEMETRY=true` alongside workflow debug headers when you also want ManagedCodeRunner call counts, prepare/compile/execute timing, and cache hit/miss headers
-- use `RIVET_MANAGED_CODE_RUNNER_DISABLE_CACHE=true` to disable only the API-side compiled Code/Expression function cache
-- use `RIVET_MANAGED_CODE_RUNNER_FORCE_PREPARE_EVERY_CODE=true` to restore the previous per-code runtime-library preparation behavior without disabling telemetry or the compiled-function cache
-- local Docker still does not prove multi-backend latest-debugger support; the supported Kubernetes contract is a singleton control-plane backend plus independently scalable execution replicas
-
-## Recording-storage notes
-
-Workflow recordings use two persistence locations:
-
-- in `filesystem` mode:
-  - compressed replay artifacts under `RIVET_WORKFLOW_RECORDINGS_ROOT`
-  - a SQLite index under `RIVET_APP_DATA_ROOT`: `recordings.sqlite`; it uses rollback journaling instead of WAL so Docker volumes and Kubernetes PVCs do not need SQLite shared-memory support
-  - queue and retention limits under `RIVET_APP_DATA_ROOT`: `settings/run-recordings.json`
-- in `managed` mode:
-  - recording metadata rows in Postgres
-  - recording and replay artifacts in managed object storage
-  - queue and retention limits under `RIVET_APP_DATA_ROOT`: `settings/run-recordings.json`
-
-Filesystem-mode Docker topology now splits the hot paths intentionally:
-
-- `RIVET_WORKFLOWS_HOST_PATH` backs `/workflows` for live projects and `.published/`
-- `RIVET_WORKFLOW_RECORDINGS_HOST_PATH` backs `/workflow-recordings` for replay bundles
-- `rivet_data` is shared by the backend and proxy for settings and installed package plugins. Both production and development mount it at the API and executor app-data paths inside one backend container. Every runtime mount is no-copy; the root-only `filesystem-artifacts-init` service is its sole initializer, preventing Docker from racing to populate a fresh volume from multiple image paths.
-- this keeps high-churn recording writes off the workflow-source bind mount on Windows/Docker Desktop
-- the official API and executor images run as uid/gid `10001:10001`. Before either service starts, each Docker topology runs the root-only `filesystem-artifacts-init` service against the configured workflow, recording, runtime-library, and app-data mounts. It creates missing roots and repairs their ownership to that uid/gid, preserving existing files while letting an upgraded deployment reuse mounts previously created by root. It scans a mount tree only when that mount root still has legacy ownership, so ordinary restarts do not repeatedly walk runtime-library contents. Non-Compose deployments must grant the same uid/gid access themselves.
-- if `/workflows` is not writable, hosted editor saves fail and the API now returns an explicit workflow-storage permission error instead of a generic hidden 500
-- if `/data/runtime-libraries` is not writable, `/api/runtime-libraries` now returns an explicit runtime-library storage permission error instead of a generic hidden 500
-
-Migration note for existing local Docker setups:
-
-1. stop the stack
-2. move `D:\Programming\workflows\.recordings` to `D:\Programming\workflow-recordings`
-3. keep `RIVET_ARTIFACTS_HOST_PATH=../` so the launcher derives `D:\Programming\workflow-recordings` automatically
-4. recreate the stack
-
-For host-based API execution, filesystem-mode recording persistence still requires `node:sqlite` (Node 24+). If your host Node version is older, use the Docker dev stack instead of `yarn studio-server:dev:local`.
-
-Filesystem-mode recording startup reconciliation is intentionally non-fatal for stale-bundle cleanup. If an old bundle directory cannot be removed because of host-side permissions, the API logs the cleanup error and still starts; the undeleted bundle simply remains on disk until permissions are corrected.
-
-The SQLite file is only a rebuildable metadata index. If a deployment from an older image cannot open a stale `recordings.sqlite-wal` or `recordings.sqlite-shm` sidecar, stop the API, move the three `recordings.sqlite*` files out of app data as a backup, and restart. The API rebuilds the index from the recording bundles; do not remove `/workflow-recordings` or the workflow/Postgres volumes.
-
-Filesystem-mode startup reconciliation validates `recordings.sqlite` against completed bundle metadata under `RIVET_WORKFLOW_RECORDINGS_ROOT`. The workflow-summary route may schedule the same check in the background, at most once per five minutes, but list and artifact requests do not wait for a filesystem-wide scan. A repair reads bundle metadata before opening its short SQLite replacement transaction, so concurrent requests cannot observe a cleared or partially rebuilt index. If a normal recording write or delete changes the index while that scan is running, the repair's revision guard skips the stale replacement:
-
-- empty workflow-level recording directories do not count as completed bundles
-- bundle-key signatures detect equal-count swaps between disk and SQLite
-- if repair cannot converge, such as when a corrupt `metadata.json` exists, the API logs the mismatch once
-- repeated repair is skipped until the completed-bundle signature or indexed counts change
-
-The background filesystem scan stats recording metadata in bounded batches rather than opening every bundle concurrently. This avoids descriptor and I/O spikes on histories with thousands of runs.
-
-During a rebuild, workflow display metadata is selected from the newest completed bundle for that workflow. Filesystem directory order must not let an older recording overwrite a newer project name or path in the rebuilt index.
-
-`GET /api/workflows/recordings/workflows` and ordinary run pages read indexed metadata only; they do not decompress recording/replay bundles. The workflow list also skips graph/node project statistics and aggregate web-app publication comparisons because the Run recordings UI does not use them. If this endpoint approaches an outer-proxy timeout, inspect SQLite health and API logs first: the number or compressed size of recording payloads should no longer be part of its synchronous request cost.
-
-For the filesystem workflow list, project IDs come from the existing recording-index path mapping or the validated project metadata already returned by `getWorkflowProject`. Never re-deserialize every project without recordings solely to retrieve its cached ID; that includes unpublished projects later excluded from the picker. A cold/stale project cache can still require one source parse, and endpoint publication-status checks still hash source files. Diagnose those stages separately from the recording-count SQL and from main-thread contention; timing a separate SQLite or filesystem probe does not measure in-process deserialization or API event-loop delay. This catalog route does not currently attach the optional `x-duration-ms` middleware.
-
-Apply that discovery boundary to filesystem published-project references too: fallback ID search uses validated project-index metadata, then materializes and checks the selected live/published project. `filesystem-execution-cache.test.ts` covers unrelated-source read avoidance, missing-ID fallback, stale-cache refresh without executing an unpublished draft, and rejection of a cache claiming the wrong identity. Do not reuse this shortcut for authoritative save reconciliation. Single-recording deletion uses `hasWorkflowRecordingRuns` as an indexed existence probe including failed and child runs, not a complete row-list read; `filesystem-recordings-root.test.ts` verifies final-recording cleanup and bounded deletion reads after draining fixture-triggered background retention.
-
-Deployment compatibility regressions deny filesystem cache writes with `EROFS` and `EACCES` and resolve again through an independent reference loader, proving that the cache is optional rather than correctness-critical. The managed execution-service tests check stale/reused hints, embedded identity mismatches, and identity preservation on resolve/materialization invalidation retries; operational blob errors must not become false reference misses. Run these alongside managed execution cache/invalidation, managed recordings, and local SQLite backend tests when changing discovery. Kubernetes render/contract checks verify deployment configuration, not live PostgreSQL/S3 throughput or a provider rollout; use the protected staging gates separately for those claims.
-
-Recording persistence is intentionally backgrounded after an HTTP or WebSocket action result is ready. On `SIGTERM`/`SIGINT`, the API first marks readiness as draining, stops accepting new web-app actions, and closes HTTP acceptance. Existing HTTP connections and accepted web-app runs may finish within `RIVET_SHUTDOWN_GRACE_SECONDS` (default `120s`). At the deadline, Rivet aborts tracked HTTP graph processors before forcing their client connections closed; it closes upgraded WebSocket clients without interrupting their accepted durable action processors, which can reconnect to another execution replica. Terminal WebSocket hooks can therefore enqueue their final recorders before the recording queue is flushed and managed Postgres connections are disposed. A hard kill, host failure, exhausted drain deadline, or exhausted recording queue can still prevent a recording from being stored; workflow execution results remain independent and queue drops/errors are logged under `[workflow-recordings]`.
-
-Managed Postgres/S3 deployments apply the same `Run recordings` age and per-endpoint limits as filesystem deployments. The per-endpoint limit groups by workflow id plus historical endpoint name, so a slug reused by another project gets an independent history allowance. The control-plane API performs a global retention pass during startup and then on the chart-owned managed-maintenance timer (five minutes by default); each pass selects candidates in PostgreSQL and deletes at most the configured maintenance batch while holding its fence, so a backlog converges without loading all history into Node or using one unbounded metadata transaction. Normal endpoint writes do not initiate a global cleanup scan. The execution Deployment has that scheduler disabled and does not construct the reconciliation task or its secondary runtime-library S3 client, which keeps published `/workflows/...` traffic from multiplying retention I/O or allocating audit-only storage resources. The worker validates a PostgreSQL fencing lease inside the row-deletion transaction, enqueues the affected recording/replay object keys durably, rechecks metadata ownership before deletion, and retries transient object-store failures with bounded exponential backoff. A still-referenced object is marked `blocked` for operator investigation, never deleted by that pass; a later deletion intent reopens it after its final metadata reference has gone away. Managed byte counts use UTF-8 bytes rather than JavaScript character counts. This covers endpoint recording retention, explicit managed recording/project deletion, and blobs successfully uploaded by a request that later fails to attach them to metadata. That last path queues the known keys first and deliberately leaves them untouched if the outbox cannot be persisted, because safety beats an unchecked delete. The same owner now performs a checkpointed, audit-only reconciliation pass: it finds missing workflow references, Evaluation recordings without a parent run, and old unreferenced workflow/runtime-library object candidates, but it never deletes or queues unknown prefix objects. Object-list prefix markers are ignored; object scans persist the last prefix-relative key rather than an expiring provider continuation token; and a malformed persisted Evaluation checkpoint restarts that bounded scan rather than leaving it stuck. Findings remain provisional until their full generation commits under the maintenance fence, so their completed-scan count cannot advance after an interrupted page. A process crash between object upload and queueing is therefore detected only after the object passes the 24-hour minimum-age gate; converting a durable candidate into deletion requires a separate, reviewed retention policy.
-
-For slow `GET /api/workflows/recordings/workflows` diagnosis in Docker, compare:
-
-- completed bundle files under `/workflow-recordings`:
-  `find /workflow-recordings -mindepth 3 -maxdepth 3 -name metadata.json -type f | wc -l`
-- indexed run rows in `/data/rivet-app/recordings.sqlite`:
-  `node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync('/data/rivet-app/recordings.sqlite'); console.log(db.prepare('select count(*) n from recording_runs').get())"`
+PostgreSQL owns the search index. Replay artifacts live in object storage.
+Keep capture separate from the request's foreground result and respect
+[durability and recovery](recording-durability.md) when changing queues,
+retention or replay codecs. See [recording search](recording-search-performance.md)
+for the relevant performance checks.
 
 The `Run recordings` modal can also filter a workflow's runs by recorded request input. It includes both workflow endpoint runs and Rivet web-app button action graph runs. The workflow dropdown shows each workflow's saved recording count as a neutral badge so developers can pick busy histories quickly without implying publish status. Use the `Input JSON path` control with a path such as `$.foo`, an operator such as `==`, and a value such as `bar`. The API evaluates `$` against the root graph input value stored in the recording's `inputs.input.value` event. For workflow endpoint runs, that value is the HTTP request body. For web-app action runs with an `input` graph port, that value is the UI state mapped to that port; if the action target graph uses other input port names instead, `$` falls back to an object of all captured graph input values keyed by port name. Each run row shows the stored `endpointNameAtExecution` value, which is historical metadata from the time the route ran rather than the workflow's current endpoint name. Workflow endpoint runs store the endpoint slug; web-app action runs store the app route path, such as `/apps/my-tool` or `/apps-latest/my-tool`. For `contains`, when the filter value parses as a string, the resolved left operand is treated as full text too; strings are searched as-is, and objects/arrays are searched recursively across object keys and primitive values without JSON escaping, so `$ contains 'request_id'` searches the whole recorded input object and `$.foo contains 'foobar'` can match text nested inside an object at `foo`. Missing paths match `not_exists`, do not match `exists`, and resolve to actual `undefined` for the other operators; the filter value literal `undefined` also parses as `undefined`. Ordering comparisons with `undefined` do not match.
 
@@ -3342,19 +2544,17 @@ For Studio Server API changes:
 1. `yarn workspace @valerypopoff/rivet-studio-server-api run test`
 2. `yarn workspace @valerypopoff/rivet-studio-server-api run build`
 
-Current repo-local baseline:
+## Verification
 
-- `hosted-dashboard-contracts.spec.ts` replaces the retired font and modal-theme source-reading suites and the profile-health TSX wiring assertion. One isolated browser fixture renders all seven dashboard dialogs, checks computed shared theme/padding, editor font registration, health tab order/states/refresh, and metadata-ID routing. Pure profile-health presentation tests remain in the web suite. Its API matcher uses `url.pathname.startsWith('/api/')`: a broad `**/api/**` glob also captures Vite's Core source-module URLs and breaks editor bootstrap. Font CDN responses are stubbed; registration, not external network availability, is the contract.
-- See [CI test ownership and reliability](../BUILD-AND-CI.md#ci-test-ownership-and-reliability) for the test cleanup boundaries. Browser consolidation must retain distinct input/output assertions; fixture-only filesystem reads remain active tests, not source-reading migration debt. Fault injection, rollback, image and platform release gates retain their unique coverage.
+Start with the test for the affected workspace and the [CI matrix](../BUILD-AND-CI.md#develop-staging-and-main).
+Use `yarn studio-server:build` to type-check the services and
+`yarn studio-server:test` for the broader non-browser suite. For browser
+changes run the [Playwright flow](#observable-playwright-flow). Check
+[deployment tooling](ci-performance.md#deployment-only-changes) separately
+when changing packaging, images or installation policy.
 
-- `yarn studio-server:test` is the one-command root test gate for non-browser automation. Its `pretest` hook runs the same dependency bootstrap as the dev launchers, then the test command builds every Studio Server dependency/workspace, runs default API tests and pure web helper tests, executes the hosted-editor compatibility scanner, and finishes with test-style, repo-structure, and Kubernetes launcher/chart contracts. It intentionally does not run Playwright because those specs require a live browser/app target and, for some managed flows, deliberate mutation opt-in.
-- The image-build workflow calls the reusable Studio Server verification workflow while immutable candidate images build in parallel. Promotion still requires the verification aggregator, all four image builds, and the authenticated candidate-image Compose smoke. The smoke starts the exact candidate API, web, executor, and proxy tags, verifies the UI key gate, proxy routing, the executor WebSocket, the direct API-only pull metrics endpoint (enabled only for that smoke), and a published workflow execution. It supplies the string Graph Input as a direct JSON string rather than an object wrapper, matching the published-workflow input contract. It exercises the same Compose ownership initializer used by development and production, so its disposable bind mounts model an upgrade from host-owned directories without a CI-only permission bypass. On failure it reports the causal assertion before container diagnostics and bounds Compose teardown, so a cleanup delay cannot hide the actual cause. Every eligible image build also requires the disposable Kind recovery scenarios and HA upgrade evidence. Public aliases are applied only after every applicable gate succeeds.
-- `.github/workflows/studio-server-verify.yml` owns standalone change classification, source checks and the final `verify` result. It and Build Images call `studio-server-verification-jobs.yml` after their respective source check succeeds. The shared workflow builds once, verifies the compiled Core, Node, Evaluations, and App Executor export surface, uploads compiled dependencies, and runs four isolated API shards plus web tests, host compatibility, repository contracts, and Kubernetes/deployment contracts in parallel. Every artifact consumer verifies that same export surface immediately after restore, so a misplaced or incomplete archive fails at the handoff rather than later as unrelated module-load test failures. The artifact paths share `packages/` as their common ancestor, so every dependent job restores them beneath `packages/`; extracting to the repository root would relocate workspace exports and cause false `ERR_MODULE_NOT_FOUND` failures. The one stable-named producer uses `overwrite: true` because Actions artifacts are immutable: retrying only a failing consumer still downloads the original artifact, while retrying the producer replaces it cleanly. The API manifest discovers test files recursively, so a newly nested API test fails validation until it is assigned to exactly one shard. The final `verify` job preserves the existing status identity. A lightweight changed-path classifier may skip heavy jobs on unrelated commits without omitting the final status check. Stale branch and pull-request verification is canceled; tag, schedule, and manual release verification is not.
-- Job timing summaries are the current performance evidence. Both the generic Build and the Studio Server verification aggregators report their complete critical paths, while substantive jobs report their own wall time. Treat the former five-minute image note as historical; compare current Build, verification, candidate smoke, and optional Kind timings independently.
-- For image-release predecessor failures, follow [One-time release-lineage cutover](./kubernetes.md#one-time-release-lineage-cutover). Run `node --test deploy/studio-server/scripts/studio-server-release-manifest.test.mjs` and `yarn node scripts/checks/check-ci-workflows.mjs` after changing recovery. Recovery fixtures must prove that the real manifest CLI accepts the staged path, and registry failures must not masquerade as an empty image set. These checks do not require registry writes or a Kubernetes rehearsal.
 - If the full API suite fails with `ERR_MODULE_NOT_FOUND`, distinguish missing dependencies from missing compiled workspace exports. For missing packages, run `yarn install --immutable` and confirm the importing workspace declares the package directly. For missing `packages/{core,node,evaluations}/dist` exports or the executor bundle, run `yarn studio-server:build:dependencies`, then `yarn check:compiled-workspace-exports` before rerunning. Source-level tests can pass without these artifacts, while API subprocess tests require them. Do not run local API suites concurrently with workspace builds (including the Core rebuild inside `yarn test:style`): cleaning `dist` during a test can produce false module-load failures. CI uses isolated jobs and restores/verifies the artifacts before each consumer starts; do not rebuild silently or weaken checks to hide a broken artifact handoff.
 - Core and Node share `packages/core/bundle.esbuild.cjs`, executed from each workspace's directory. Optional Core-only entrypoints (including `serialization`) must be included only when their source exists in that workspace. `packages/core/test/build/cjs.test.ts` runs the real builder against isolated workspaces with and without serialization and loads the generated CJS exports. Verify changes with both `yarn studio-server:build:dependencies` and `yarn check:compiled-workspace-exports`; a Core-only build does not exercise Node's invocation.
-- The test-suite cleanup plan previously lived in the root `tests-refactor.md` working document; after final prune, keep the lasting outcomes in `docs/refactor-history.md` and keep the public verification commands stable for future cleanup.
 - API workflow tests reuse the HTTP, recording and reviewed-publication helpers under `packages/studio-server-api/src/tests/helpers/`. Use `managed-workflow-suite-harness.ts` for a disposable PostgreSQL/MinIO lifecycle; local file roots are only explicit offline-format fixtures.
 - Multi-process fixtures use `allocateDistinctTestPorts` from `http-server-harness.ts` to reserve their complete loopback port set before releasing any socket. Independently binding and closing three ephemeral listeners can return the same port more than once; the supervisor correctly rejects such configurations. Bind failures reject promptly and release earlier reservations. This prevents reuse within one set, not an atomic socket handoff to child processes; an unrelated process can still claim a released port. Keep the supervisor's distinct-port and startup checks intact rather than hiding collisions with unbounded retries. Keep direct allocator coverage for reuse, real bindings and partial-allocation cleanup; do not recreate the retired local-upgrade runtime suite.
 - Offline legacy-file transaction changes retain `filesystem-project-transactions.test.ts` recovery coverage. Live saves use the managed transaction/catalog tests and must preserve atomic project/dataset updates and cache invalidation.
@@ -3383,12 +2583,8 @@ Current repo-local baseline:
 - Policy lookup/recheck and Evaluation metrics scheduler tests use controlled timers, with exact boundary assertions and asynchronous cycle completion. Check that claims continue during a held metrics read and that departed subscribers stop while remaining ones continue; a fixed sleep followed by a positive count can pass without proving those invariants. Keep real clocks for real PostgreSQL lease integration tests.
 - App test shards use the same-commit compiled artifact via `RIVET_APP_TEST_DEPENDENCIES=prebuilt` in CI, with export validation before any test starts. Local `yarn test:app` still builds Core by default; invalid dependency modes fail rather than silently skipping prerequisites. Do not enable prebuilt mode merely to reuse unchecked local output.
   - Full local runs and CI shards execute explicitly discovered files in batches of at most 32, covering every supported TS/TSX/spec suffix exactly once. Do not mix implicit Node discovery with an additional React-only pass: the implicit suffix policy varies by runtime, and both full runs and growing shards need bounded Windows-safe invocations.
-- `yarn studio-server:verify:kubernetes` lint-renders the Helm chart with real image repository overrides, including the restore-drill contract tests, and verifies the key negative cases:
-  - placeholder image repositories are rejected
-  - published-route-prefix overrides are rejected
-  - the managed-only chart shape is enforced
-- `yarn studio-server:verify:kubernetes:managed-restore` is a protected, mutation-capable operator drill—not an ordinary CI or development command. Run it only from the clean promoted checkout named by its backup manifest, with a provider-owned disposable target and explicit confirmation; the runner enforces that clean-checkout requirement. It requires a non-local HTTPS DNS host and rejects production identity reuse without trusting letter case or a DNS trailing dot (including a reused host on a different port), reads each driver YAML once before validating and applying that exact content, forbids HTTP redirect-following during target probes, requires provider restore/integrity/cleanup Jobs with positive object recovery/reference evidence, atomically labels and re-verifies its disposable namespace before teardown, confirms disposable-target deletion before reporting success, and leaves a sanitized local report; scheduling or a secret-bearing GitHub workflow requires an explicit operations approval.
-- VM migration has unit coverage for strict comparison, maintenance, authorization and durable progress, plus a PostgreSQL/MinIO copy-retry-verify fixture that exercises publication history, web-app policy, recordings, Evaluations, settings and runtime libraries. A real cutover still requires an isolated rehearsal using the exact production image, provider services and representative VM snapshot; the fixture is not deployment approval.
+- Use the [chart and migration checks](#main-commands) for Helm and ownership changes.
+- Exercise [offline transfer and restore](vm-to-managed-migration.md) against disposable PostgreSQL and MinIO.
 
 For hosted editor shell changes, keep `packages/studio-server-web/index.html` loading the same font families that Rivet styles reference. Rivet uses both `Roboto` and `Roboto Mono`; loading only the monospace family leaves several upstream panels on browser fallbacks.
 
@@ -3398,7 +2594,7 @@ For packages/studio-server-web changes:
 2. if the change adds or changes pure helper logic under `packages/studio-server-web/dashboard/` or `packages/studio-server-web/overrides/hooks/`, run `yarn studio-server:verify:web-pure`
 3. if the change affects browser-visible behavior, run `PLAYWRIGHT_HEADLESS=1`, `PLAYWRIGHT_SLOW_MO=0`, then `yarn studio-server:ui:observe`
 4. if the Playwright coverage needs real workflow mutations in Storage-tab `Object storage` mode, set `PLAYWRIGHT_ALLOW_MANAGED_MUTATIONS=1` deliberately and keep cleanup explicit; prefer mocked API/browser tests for modal and controller coverage when storage mutation is not the point
-5. if the change lives under `packages/studio-server-web/overrides/` or affects hosted editor save/hotkey behavior, also verify with `yarn studio-server:prod:custom`; `yarn studio-server:prod` deliberately pulls already-published images instead of using your local workspace changes
+5. verify editor save and shortcut changes against a build containing the local changes.
 
 Source-host observer cases, including hosted Save As, require a Vite source server;
 a static web build cannot serve their `/@fs` imports. Let dependency optimization
@@ -3561,12 +2757,6 @@ For hosted editor keyboard-node behavior:
 13. confirm `Ctrl+Shift+I` remains browser-owned for DevTools and does not open Rivet's graph import picker
 14. confirm the browser can still type normally inside real text inputs and that copy/paste/duplicate/save/search shortcuts do not hijack active editor form fields
 
-For hosted editor production-image regressions:
-
-1. remember that `yarn studio-server:prod` and `yarn studio-server:prod:prebuilt` use pulled images, `yarn studio-server:prod:restart` keeps already-local images, and `yarn studio-server:prod:custom` builds the current monorepo workspace
-2. if dev works but prod does not, compare the exact published image revision with the current monorepo commit and keep any hosted-only adaptation in the tracked Studio Server host/override seam rather than modifying shared editor behavior solely for the hosted application
-3. for clipboard or graph-tree context-menu regressions specifically, check the shared App `useCopyNodesHotkeys` and `useContextMenu`, their `HostedEditorApp` UI policy, and the canvas focus handoff in `EditorMessageBridge.tsx`; clipboard commands read the current provider store and menu positioning uses the shared virtual pointer anchor plus `setFloatingMenu`, not copied hooks or removed graph-list positioning classes such as `graph-item-context-menu-pos` or `graph-list-context-menu-pos`
-
 For slow hosted node settings panels:
 
 1. open DevTools Network and filter for `/api/config/env/`
@@ -3592,57 +2782,8 @@ For workflow-tree stats performance:
 3. project rename, move, and delete flows must move/remove the stats sidecar with the project, but generated stats sidecars should not block user operations the way publication settings or dataset sidecars do
 4. after save, keep status validation separate from stats caching: a no-op save on a published project must stay `Published`, while a real saved change must become `Unpublished changes`
 
-For routing/auth/deployment changes:
-
-1. `yarn studio-server:dev`
-2. validate the browser flow through `http://localhost:8080` by default, or your configured `RIVET_PORT`
-
-For the current Helm chart and images:
-
-1. set all `images.*.repository` values to the GHCR repositories documented in [kubernetes.md](./kubernetes.md), and pin all four tags to the same published image tag for production
-2. keep `replicaCount.proxy>=2` and let proxy autoscaling absorb ingress pressure from public endpoint traffic
-3. keep `replicaCount.web=1` unless real dashboard/editor traffic becomes significant
-4. keep `replicaCount.backend=1`
-5. keep `autoscaling.backend.enabled=false`
-6. keep `workflowStorage.backend=managed` and `runtimeLibraries.backend=managed`
-7. keep `RIVET_PUBLISHED_WORKFLOWS_BASE_PATH=/workflows`, `RIVET_PUBLISHED_APPS_BASE_PATH=/apps`, `RIVET_LATEST_WORKFLOWS_BASE_PATH=/workflows-latest`, and `RIVET_LATEST_APPS_BASE_PATH=/apps-latest` unless you intentionally want different first-run route defaults before a saved `public-routes` value exists in the active settings repository
-8. set `env.RIVET_PROXY_RESOLVER` for in-cluster nginx DNS resolution
-9. provide `RIVET_KEY` through `auth.keySecretName` or Vault, even if server UI auth and public workflow bearer checks are disabled
-10. keep the control-plane API on `RIVET_API_PROFILE=control` and the execution Deployment on `RIVET_API_PROFILE=execution`
-11. keep control-plane runtime-library reporting at `RIVET_RUNTIME_LIBRARIES_REPLICA_TIER=none`
-12. keep execution-plane runtime-library reporting at `RIVET_RUNTIME_LIBRARIES_REPLICA_TIER=endpoint` with `RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED=false`
-13. if Vault is enabled, make sure the injected `/vault/dotenv` carries the required managed Postgres/object-storage env vars before relying on it instead of Kubernetes secret refs
-14. do not scale `proxy` and `execution` as if they were a fixed pair; they are separate deployments with separate pressure profiles
-15. define concrete CPU and memory requests for at least `resources.proxy` and `resources.execution` before treating the CPU-based HPAs as production-ready
-16. keep `lifecycle.terminationGracePeriodSeconds` greater than `lifecycle.shutdownGraceSeconds + lifecycle.preStopDelaySeconds`; chart validation also reserves a final 25-second margin
-17. tune `lifecycle.health` from measured managed PostgreSQL/object-storage latency; `/readyz` uses the cached result while `/livez` and legacy `/healthz` remain shallow liveness
-18. keep disruption budgets and preferred topology placement enabled for replicated proxy/execution tiers unless cluster capacity or maintenance policy requires an explicit override; the singleton backend intentionally receives no PDB
-
-For managed endpoint latency and cache behavior:
-
-1. run with Settings -> `Storage` set to `Object storage`
-2. call the same trivial published or latest endpoint twice
-3. expect the first request after startup or after a publish/save/rename/move to be the cold path
-4. expect the second request for the same unchanged workflow to drop onto the warm local path
-5. if you enabled `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS=true`, confirm `x-workflow-cache` moves from `miss` to `hit` and inspect `x-workflow-resolve-ms` / `x-workflow-materialize-ms`
-
-For endpoint measurement with the dedicated script:
-
-1. run the supported managed application with PostgreSQL and object storage configured
-2. optionally set `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS=true` so the route emits stage timings; also set `RIVET_CODE_RUNNER_TELEMETRY=true` when diagnosing Code/Expression overhead
-3. run `yarn workspace @valerypopoff/rivet-studio-server-api run workflow-execution:measure -- --base-url http://localhost:8080 --endpoint hello-world --kind published --runs 5 --warmups 1`
-4. expect one output line per request with HTTP status, client duration, `x-duration-ms`, `x-workflow-resolve-ms`, `x-workflow-materialize-ms`, `x-workflow-execute-ms`, `x-workflow-cache`, and any enabled `x-code-runner-*` headers
-5. compare Postman or browser total time against `x-duration-ms`; the difference is network, proxy, TLS, client, and response-transfer overhead
-6. compare `x-duration-ms` against `x-workflow-execute-ms` and the Run recordings duration; recordings and `x-workflow-execute-ms` show the measured processor execution window, while `x-duration-ms` includes request handling, endpoint resolution/materialization, processor setup, and response shaping
-7. recording persistence is intentionally deferred after the response turn, so recorder serialization, replay-project serialization, compression, and object/file writes should not explain a large `x-duration-ms` gap
-8. if debug headers are disabled, expect those per-stage fields to print as `n/a` rather than failing
-9. in `managed` mode, use the transition from `x-workflow-cache=miss` to `x-workflow-cache=hit` to verify cold-first-hit then warm-hit behavior
-10. when CodeRunner telemetry is enabled, use `x-code-runner-prepare-ms` to find managed runtime-library sync cost, `x-code-runner-compile-ms` to find repeated function compilation cost, `x-code-runner-execute-ms` for actual user-code time, and cache hit/miss headers to confirm repeated Code/Expression nodes are reusing compiled functions
-
-The old filesystem `workflow-execution:benchmark-fixture` runner is retired.
-Use the managed isolation/endpoint qualification tools for current performance
-work. Historical measurements remain in the relevant performance documents;
-no previous filesystem result establishes present PostgreSQL/S3 performance.
+For routing, authentication and chart changes, follow the [Kubernetes guide](kubernetes.md) and
+[release preflight](release.md#read-only-preflight).
 
 For the current execution-plane split specifically:
 
@@ -3656,15 +2797,8 @@ For the current execution-plane split specifically:
 
 ## Validation boundaries
 
-Before pushing server changes, complete `yarn studio-server:build` as well as
-the affected runtime tests. The API build type-checks its tests, including
-imports of deployment `.mjs` helpers; each such static import needs a matching
-`.d.mts` declaration. The test runner transpiles TypeScript without checking
-that contract. For proxy changes also run
-`node deploy/studio-server/scripts/verify-proxy-dns.mjs` and
-`node deploy/studio-server/scripts/verify-trusted-client-proxy.mjs` with Docker
-available, matching the CI deployment job. See
-[Build, CI, and Release](../BUILD-AND-CI.md) for the broader push checks.
+Run the affected runtime tests and build the services to type-check the API test imports.
+See [Build and CI](../BUILD-AND-CI.md) for the deployment and browser test matrix.
 
 Test known oversized uploads with an oversized `Content-Length` and no body:
 the API deliberately rejects and closes these connections before consumption.
@@ -3683,16 +2817,9 @@ Use the four validation layers intentionally:
 - managed Docker rehearsal:
   - proves managed-state behavior against disposable Postgres plus object storage
   - use this for workflow-storage migration rehearsal, `workflow-storage:verify`, managed endpoint and published web-app measurement, hosted browser flows, and runtime-library install/remove/readiness checks
-  - the candidate-image smoke starts separate control and execution services through the managed Compose builder; this does not establish Kubernetes networking, scheduling or rolling-update behavior
 - live Kubernetes validation:
   - proves the real split topology, ingress/proxy behavior, control-plane versus execution-plane routing, restart boundaries, and execution scaling
   - do not treat chart render success or Docker rehearsal as a substitute for this layer when the question is about real in-cluster behavior
-
-Current follow-up expectations:
-
-- if a change touches migration, cutover, or recording durability, run the managed Docker rehearsal instead of trusting repo-local proof alone
-- if a change touches runtime-library readiness UI, prefer adding direct UI coverage and still validate the modal against the managed stack because backend aggregation tests do not fully prove the rendered browser state
-- if a change touches the control-plane versus execution-plane boundary, finish with live Kubernetes validation in an isolated namespace
 
 ## Storage verification commands
 
@@ -3724,19 +2851,15 @@ ID collisions. Standalone graph exports and cross-project node pastes snapshot
 linked nodes; the source project keeps its links. Invalid standalone imports must
 fail before replacing the open graph. Publication validates reachable endpoint
 graphs and selected web-app actions outside execution and database write locks.
-See [the focused plan](publication-integrity-plan.md) for scope and validation.
-The broader live Saved latest write-enforcement work is archived separately and
-is not enabled by this change. Managed schema and resource defaults remain unchanged.
+See [publication validation](workflow-publication.md).
 
 ### Library history and save integrity
 
-The [library integrity plan](node-library-integrity-fix-plan.md) owns the current
-fixes and validation record. `NodePrefabReferences.ts` enumerates the current
+`NodePrefabReferences.ts` enumerates the current
 selection and every saved variant; usage badges and deletion guards count one
 use per graph/node/definition, including inactive variants and disabled nodes.
 
-The [library ownership refactor](node-library-ownership-refactor-plan.md) records
-the implementation and validation. `nodeLibraryOperations.ts` owns explicit
+`nodeLibraryOperations.ts` owns explicit
 create, update, canvas-change, delete, duplicate and paste preparation.
 `state/nodeLibrary.ts` checks the current owner, reconciles all graphs and commits
 source/graph/recovery changes together. The component retains interaction,

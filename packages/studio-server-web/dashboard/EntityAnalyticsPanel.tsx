@@ -18,10 +18,22 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
   const [path, setPath] = useState('');
   const [type, setType] = useState<ScalarType>('string');
   const editing = c.entities.find((e) => encodeEventField(e.field) === identifier);
+  const normalizedName = entityName.trim().toLowerCase();
+  const duplicateName = c.entities.some((e) => e !== editing && e.name.toLowerCase() === normalizedName);
+  const dependentReports = editing
+    ? c.reports.filter(({ query }) => query.entity && encodeEventField(query.entity) === identifier)
+    : [];
   const pickIdentifier = (key: string) => {
+    c.clearEntityFeedback();
     setIdentifier(key);
     const entity = c.entities.find((e) => encodeEventField(e.field) === key);
     if (entity || editing) setEntityName(entity?.name ?? '');
+  };
+  const saveEntity = async (remove = false) => {
+    if (await c.saveEntity(entityName, identifier, remove)) {
+      setEntityName('');
+      setIdentifier('');
+    }
   };
   const table = useMemo(() => c.report && analysisTable(c.report.query, c.report.result), [c.report]);
   const highestFrequency =
@@ -30,6 +42,84 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
   if (c.loadError) return <p role="alert">{c.loadError} Reopen Entity analytics to retry.</p>;
   return (
     <div className="entity-analytics">
+      <WorkflowEventsSection title="Entities">
+        <p className="analytics-help">
+          Name the things you want to measure. Events with the same ID form one history. Entities and reports are shared
+          on this server.
+        </p>
+        {c.entities.length > 0 && (
+          <div className="analytics-entities">
+            {c.entities.map((e) => {
+              const id = encodeEventField(e.field);
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  disabled={c.disabled}
+                  onClick={() => pickIdentifier(id)}
+                  aria-pressed={identifier === id}
+                >
+                  <strong>{e.name}</strong>
+                  <span>{c.fields.find((f) => f.name === id)?.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="workflow-events-controls analytics-identity">
+          <label>
+            Entity name
+            <input
+              placeholder="e.g. Player"
+              maxLength={100}
+              value={entityName}
+              disabled={c.disabled}
+              onChange={(e) => {
+                c.clearEntityFeedback();
+                setEntityName(e.target.value);
+              }}
+            />
+          </label>
+          <label>
+            Identified by
+            <WorkflowEventSelect
+              label="Identified by"
+              searchable
+              value={identifier}
+              disabled={c.disabled}
+              options={[
+                { value: '', label: 'Choose an ID field' },
+                ...c.fields.map((f) => ({ value: f.name, label: f.label })),
+              ]}
+              onChange={pickIdentifier}
+            />
+          </label>
+          <Button
+            isDisabled={c.disabled || !normalizedName || duplicateName || !c.fields.some((f) => f.name === identifier)}
+            onClick={() => saveEntity()}
+          >
+            {editing ? 'Update entity' : 'Add entity'}
+          </Button>
+          {editing && (
+            <Button
+              appearance="danger"
+              isDisabled={c.disabled || dependentReports.length > 0}
+              onClick={() => saveEntity(true)}
+            >
+              Remove entity
+            </Button>
+          )}
+        </div>
+        {duplicateName && <p role="alert">Choose a unique entity name.</p>}
+        {c.entityError && <p role="alert">{c.entityError}</p>}
+        {dependentReports.length > 0 && (
+          <p className="analytics-help" role="status">
+            To remove this entity, first update or delete{' '}
+            <strong>{dependentReports.map((r) => `“${r.name}”`).join(', ')}</strong>.
+          </p>
+        )}
+      </WorkflowEventsSection>
+      <hr />
       <div className="workflow-events-controls">
         <label>
           Saved reports
@@ -63,7 +153,7 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
             Delete saved report
           </Button>
         )}
-        {c.saved && <span role="status">Saved</span>}
+        {c.saved && <span role="status">{d.original ? 'Saved' : 'Report deleted'}</span>}
       </div>
       {c.conflict && (
         <div className="workflow-events-controls">
@@ -158,82 +248,6 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
             })}
           </ul>
         </details>
-      </WorkflowEventsSection>
-      <WorkflowEventsSection title="Entities">
-        <p className="analytics-help">
-          Name the things you want to measure. Events with the same ID form one history. Entities and reports are shared
-          on this server.
-        </p>
-        {c.entities.length > 0 && (
-          <div className="analytics-entities">
-            {c.entities.map((e) => {
-              const id = encodeEventField(e.field);
-              return (
-                <button
-                  type="button"
-                  key={id}
-                  disabled={c.disabled}
-                  onClick={() => pickIdentifier(id)}
-                  aria-pressed={identifier === id}
-                >
-                  <strong>{e.name}</strong>
-                  <span>{c.fields.find((f) => f.name === id)?.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-        <div className="workflow-events-controls analytics-identity">
-          <label>
-            Entity name
-            <input
-              placeholder="e.g. Player"
-              maxLength={100}
-              value={entityName}
-              disabled={c.disabled}
-              onChange={(e) => setEntityName(e.target.value)}
-            />
-          </label>
-          <label>
-            Identified by
-            <WorkflowEventSelect
-              label="Identified by"
-              searchable
-              value={identifier}
-              disabled={c.disabled}
-              options={[
-                { value: '', label: 'Choose an ID field' },
-                ...c.fields.map((f) => ({ value: f.name, label: f.label })),
-              ]}
-              onChange={pickIdentifier}
-            />
-          </label>
-          <Button
-            isDisabled={c.disabled || !c.fields.some((f) => f.name === identifier)}
-            onClick={async () => {
-              if (await c.saveEntity(entityName, identifier)) {
-                setEntityName('');
-                setIdentifier('');
-              }
-            }}
-          >
-            {editing ? 'Rename entity' : 'Add entity'}
-          </Button>
-          {editing && (
-            <Button
-              appearance="danger"
-              isDisabled={c.disabled}
-              onClick={async () => {
-                if (await c.saveEntity(editing.name, identifier, true)) {
-                  setEntityName('');
-                  setIdentifier('');
-                }
-              }}
-            >
-              Remove entity
-            </Button>
-          )}
-        </div>
       </WorkflowEventsSection>
       <WorkflowEventsSection title="Event conditions" className="workflow-events-conditions">
         <EventConditions

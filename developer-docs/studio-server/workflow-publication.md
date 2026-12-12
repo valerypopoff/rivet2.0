@@ -3,11 +3,8 @@
 Current serving uses PostgreSQL and S3-compatible object storage only, including
 local PostgreSQL/MinIO development. The filesystem/SQLite mode descriptions
 retained in this document describe legacy formats and retired behavior; they
-are not selectable serving modes. See [storage retirement](local-storage-retirement.md)
-for the current boundary and verification record.
+are not selectable serving modes. See [migration and restore](vm-to-managed-migration.md).
 
-The [focused publication plan](publication-integrity-plan.md) covers reference-list
-accuracy, Node Library transfers and validation when activating publications.
 Missing or invalid linked library definitions in reachable graphs are rejected
 before publishing endpoints or selected web-app actions. Captured endpoint
 history is validated using its original bindings. Preparation uses a bounded
@@ -27,7 +24,6 @@ Returning from Node Library to the same graph restores that graph's saved viewpo
 reselecting an already visible graph still centers it. The browser regression
 waits for the committed recovery checkpoint before reloading the page.
 
-Node Library integrity also has a separate [save/history safeguard](node-library-integrity-fix-plan.md).
 Usage and deletion protection include saved variants. Undo/Redo captures the
 definitions needed by restored nodes, without replacing newer valid definitions.
 Ordinary managed saves reject newly broken local library references, while
@@ -55,8 +51,6 @@ format in the viewer's local timezone, keeping the time visible after the date.
 The exact stored timestamp remains available on hover.
 
 Workflows can be published as HTTP endpoints, and project-contained Rivet web apps can be published as browser pages. This document describes the current publication, execution, app-serving, and recording model.
-
-[Published endpoint revision history and frozen dependencies](published-revision-history-plan.md) describes the endpoint release and history behavior and its acceptance checks.
 
 Project Settings keeps its reviewed snapshot, editable drafts and server draft
 baselines together in `dashboard/useProjectPublicationReview.ts`. The public
@@ -87,8 +81,7 @@ their path, owner, token-presence and canonical-version checks. History has its
 own review lifetime and restore receipt validation. Keep its busy state through
 the restored project's refresh and the settings review callback.
 
-The [publication-review implementation record](project-publication-review-refactor-plan.md)
-documents the preserved ordering, failure behavior and validation. The web test
+The web test
 command includes `check:project-publication`, which also type-checks the shared
 publication fixture, and the pure policy tests. Both
 `project-settings-modal.spec.ts` and `published-revision-history.spec.ts` belong
@@ -100,9 +93,7 @@ status label that may already have been displayed.
 
 Publication and saved-version HTTP routes live in
 `routes/workflows/publication-http.ts`, registered directly on the parent workflow
-router with its existing parser and middleware order. The
-[separation record](publication-http-separation-plan.md) describes the preserved
-contracts and local validation. Publication services, reviewed-state policy and
+router with its existing parser and middleware order. Publication services, reviewed-state policy and
 storage transactions remain unchanged.
 
 Project and saved-version downloads share the attachment-header encoder in
@@ -482,7 +473,7 @@ Managed storage uses versioned reference summaries attached atomically to immuta
 The request joins current draft/endpoint/web-app pointers in one PostgreSQL snapshot, filters matches in SQL,
 and downloads no project blobs. Missing/outdated/invalid summaries produce a prompt partial review with reasons
 and checked-project counts. Existing active revisions are populated by the separately invoked
-[bounded backfill](./graph-reference-check-plan.md#operating-the-backfill); neither API startup nor a Delete click runs it.
+`yarn studio-server:workflow-references:backfill` command. Neither API startup nor a Delete click runs it.
 Backfill retains PostgreSQL's exact previous summary value for conditional writes,
 including literal JSON `null` and large numeric fields. Its final active coverage
 determines readiness; earlier failed reads remain reported when a concurrent
@@ -504,9 +495,6 @@ than an empty "safe to delete" claim. The UI offers retry/refresh. This is a poi
 deletion proof: users should review it just before deleting and retain a backup.
 
 ## Incoming graph connections before graph/folder deletion
-
-The [fast reference-check design and operating notes](./graph-reference-check-plan.md)
-describe the managed summary writer, lookup, local validation and separately approved backfill.
 
 The editor uses `GraphDeleteConfirmModal` for individual graphs and folders that
 contain graphs. Graph folders with no graphs anywhere in their subtree delete
@@ -923,10 +911,7 @@ Filename format is:
 
 ## Published endpoint revision history
 
-This section covers endpoint publications only. Captured web-app releases and
-per-app history are [planned future work](published-revision-history-plan.md#future-work-captured-web-apps-deferred),
-not current behavior. The future UI should share one history section with a
-selector for the endpoint or an individual app; each publication stays independent.
+This section covers endpoint publications only. Per-app captured history remains an [open question](backlog.md).
 
 Project Settings exposes a `Published endpoint revision history` tab alongside Endpoint, Web apps, LLM profile suspension, and Danger zone. `WorkflowPublishedVersionHistoryPanel` lists publish events newest-first, marks the version that is currently serving the published endpoint as `Current`, lets the user star or unstar special versions, add a short comment label for each version, paginates the list after 10 versions, and lets the user download, preview, or restore any stored project snapshot. History is embedded in the settings tab; the obsolete standalone modal/controller state has been removed. History mutations lock tab navigation and modal dismissal until they settle. After restore, the settings publication snapshot is refreshed before the user can return to endpoint/web-app actions. Review first disarms the old publication preconditions, so a failed refresh leaves publication actions disabled until explicit fresh review succeeds.
 
@@ -1136,8 +1121,7 @@ confirmed consumer of the selected dependency, its missing metadata cannot
 increase the count of distinct consumers. The overview does not invent or
 restore library definitions and does not mark that saved project fully verified.
 
-Publication validation and transfer preservation are documented in the
-[focused plan](publication-integrity-plan.md). Continuous protection of live
+Continuous protection of live
 Saved latest dependencies is deferred; the contribution list does not claim it.
 
 Legacy endpoints without a captured release are included by following their
@@ -1250,17 +1234,8 @@ metadata-plus-object backup and replace all serving readers before reopening
 publication. An upgrade from schema 22 to schema 22 needs no migration for
 this feature.
 
-For an upgrade that must keep the editor and published endpoints online, use
-`--require-online` on the installed release plan, preflight and rollout. The
-application upgrade requires settled editor overlap and qualification for the
-exact image pair, covering both editor handover and protected published requests.
-
-If the installation still has one editor backend and paired execution pools,
-qualify and complete `--online-editor-adoption <receipt.json>` on the installed
-images first. This moves editor ownership while keeping the current execution
-pool and schema in place. Then qualify the application upgrade against the
-settled topology.
-See [online rollout planning](archive/deployment-operations.md#online-rollout-planning).
+Plan any incompatible schema change as a maintenance release. Check the
+[rollback boundary](release.md#failure-and-recovery) before admitting writes.
 
 The object reference verifier includes captured
 artifacts during reconciliation and deletion. Legacy restore includes both
@@ -1363,10 +1338,6 @@ Partial map facts remain separate from strict publication/deletion checks and
 contribution status. Only canonical extraction can repair the strict index, with
 exact revision/blob/old-JSONB and active-pointer checks. No save-time extraction,
 schema change, endpoint cache eviction or execution-worker work was added.
-
-The [reference recovery plan](reference-recovery-plan.md) records the resource,
-validation and release gates. Implementation presence does not establish endpoint
-latency or control-memory qualification; production release requires that evidence.
 
 `tests/bundle-project-connections.test.ts` covers outgoing dependency membership,
 excluded incoming consumers, duplicate references, cycles, missing targets,
@@ -1757,9 +1728,8 @@ The remaining recording behavior is controlled by env vars:
 | `RIVET_RECORDINGS_MAX_TOTAL_BYTES`         | Global compressed-byte cap across recordings (`0` disables)       | `0`                          |
 
 Managed Brotli uses fixed quality 4 and leaves shared project and dataset
-compression unchanged. The [Brotli rollout and recompression procedure](recording-brotli-plan.md)
-requires compatible readers before new encodings are written; it adds no
-activation environment flag or automatic retrospective job.
+compression unchanged. Deploy compatible readers before enabling new writes.
+Existing objects are not automatically recompressed.
 
 Operational defaults are intentionally conservative:
 

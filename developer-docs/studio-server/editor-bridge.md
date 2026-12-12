@@ -14,7 +14,7 @@ loss stops spinning node displays and shows **Outcome unknown** in Run Activity.
 An already returned preview response is preserved if its background tail becomes
 unobservable. Missing diagnostic values cannot be frozen or preloaded as complete
 outputs. This transport does not change the dashboard `postMessage` bridge or
-published web-app execution. See [executor recovery](editor-executor-recovery-plan.md).
+published web-app execution.
 
 For a long Text or Object result, check which editor connection delivered it.
 A local Node executor can send ordinary WebSocket events while a production
@@ -40,8 +40,7 @@ identity, including overlapping preview actions. A returned chat answer does not
 finalize a recording before the root terminal event. Later failure is retained
 without withdrawing an already delivered answer; missing diagnostics remain
 unavailable rather than being saved as a complete replay. Browser-mode recording
-and published web-app recording retain their existing separate owners. See the
-[recording persistence plan](recording-persistence-fix-plan.md).
+and published web-app recording retain their existing separate owners. See [recording durability](recording-durability.md).
 
 ## Contract
 
@@ -499,8 +498,7 @@ Same-document renames and failed/cancelled closes preserve it. Graph-builder
 Undo/Redo still restores the active project's selection without modifying other
 tabs. Resize bounds retain their shared preference; search, inspector and DOM
 scroll state follow ordinary modal remount behavior. No modal state is written to
-recordings, project files or the server. See the
-[implementation plan](recording-output-modal-ownership-plan.md).
+recordings, project files or the server.
 
 Run Activity's deferred full-output action captures the existing editor-session
 revision, so leaving and returning to the same project/graph cannot revive an old
@@ -689,8 +687,6 @@ Snippet and highlight offsets share a source-position mapping for characters
 that expand when lowercased, preserving the location of matches after them.
 The mapping runs only when normalization changes the text length, walks the
 needed prefix once, and retains only the requested range boundaries.
-See the [completed implementation plan](project-wide-search-plan.md) for scope
-and regression checks.
 
 Subgraph nodes are also searchable by their referenced project title and graph
 name in This project, Same bundle and Other projects modes. Results identify

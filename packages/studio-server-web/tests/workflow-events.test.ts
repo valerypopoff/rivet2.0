@@ -4,7 +4,7 @@ import {
   analysisTable,
   buildAnalysis,
   newAnalysisDraft,
-  refreshAnalysisFields,
+  retainAnalysisFields,
   reportFields,
   restoreAnalysis,
 } from '../dashboard/entityAnalytics';
@@ -75,8 +75,9 @@ test('analytics preserves selected numeric fields across discovery and saves onl
     { sampled: true, truncated: false, eventNames: [], fields: [{ field: scene, types: ['number'] }] },
     [{ name: encodeEventField({ kind: 'data', path: ['legacy.key'] }), type: 'boolean' }],
   );
-  const draft = refreshAnalysisFields(
+  const draft = retainAnalysisFields(
     { ...base, entity: encodeEventField(player), property: 'max', input: sceneName, statistic: 'average' },
+    analysisFields(base, library),
     {
       sampled: true,
       truncated: false,
@@ -86,7 +87,6 @@ test('analytics preserves selected numeric fields across discovery and saves onl
         { field: { kind: 'data', path: ['other'] }, types: ['string'] },
       ],
     },
-    library,
   );
   const fields = analysisFields(draft, library);
   const query = buildAnalysis(draft, fields);

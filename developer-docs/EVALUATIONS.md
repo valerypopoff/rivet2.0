@@ -38,8 +38,7 @@ state, cancel and retry controls; `evaluation-library-http.ts` registers shared
 library reads, mutations, imports and its event stream. Both register directly
 on the original router. Stores, scheduling, notification delivery and execution
 keep their existing owners. The
-[HTTP separation record](studio-server/evaluation-http-separation-plan.md)
-documents the compatibility checks; adding an HTTP handler must not introduce
+Adding an HTTP handler must not introduce
 another scheduler or execution owner.
 
 Library notification setup must listen before reading its initial revision.
@@ -122,8 +121,7 @@ and run-deletion helpers. The coordinator retains submission validation,
 immutable snapshot preparation, graph execution, cancellation signals and
 retirement. Public coordinator methods and error identities remain the HTTP
 boundary. A rejected terminal ownership write is an unconfirmed retirement, not
-a successful empty result. See the [persistence refactor record](./studio-server/hosted-evaluation-persistence-refactor-plan.md)
-for the concurrency and performance checks that protect this boundary.
+a successful empty result.
 
 ### History capability and cache lifetime
 

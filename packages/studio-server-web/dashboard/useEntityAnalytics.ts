@@ -11,7 +11,7 @@ import {
   analysisFields,
   analysisTable,
   buildAnalysis,
-  refreshAnalysisFields,
+  retainAnalysisFields,
   reportFields,
   restoreAnalysis,
   type AnalysisDraft,
@@ -64,7 +64,7 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
         analysisLibraryResource.update(value, revision).catch(handleError),
     };
   }, [clearDenied]);
-  const library = useSettingsFormResource({
+  const library = useSettingsFormResource<AnalysisLibrary, AnalysisLibrary, AnalysisLibrary, 'entity' | 'report'>({
     enabled: true,
     resource,
     defaultForm: empty,
@@ -104,17 +104,14 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
       request.current?.abort();
     };
   }, []);
-  const editedDuringSave = useRef(false);
-  function save(value: AnalysisLibrary) {
-    setError('');
-    editedDuringSave.current = false;
-    return library.save(value);
-  }
   function update(patch: Partial<AnalysisDraft>) {
-    if (library.saving) editedDuringSave.current = true;
     setError('');
-    if (library.loaded) library.clearFeedback();
-    setDraft((d) => ({ ...d, ...patch }));
+    // Clearing the report status also invalidates a pending save's success message.
+    if (library.loaded && library.status !== 'entity') library.clearFeedback();
+    setDraft((d) => {
+      const next = { ...d, ...patch };
+      return patch.filters || patch.input || patch.breakdown ? retainAnalysisFields(next, fields) : next;
+    });
   }
   function selectReport(id: string) {
     const saved = reports.find((r) => r.id === id);
@@ -151,15 +148,8 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
   async function saveEntity(name: string, key: string, remove = false) {
     name = name.trim();
     const selected = fields.find((f) => f.name === key);
-    if (!name || !selected) {
-      setError('Enter an entity name and choose its identifying field.');
-      return false;
-    }
+    if (!selected || (!remove && !name)) return false;
     const index = entities.findIndex((e) => encodeEventField(e.field) === key);
-    if (!remove && entities.some((e, i) => i !== index && e.name.toLowerCase() === name.toLowerCase())) {
-      setError('Choose a unique entity name.');
-      return false;
-    }
     const next = [...entities];
     if (remove) {
       if (index < 0) return false;
@@ -168,11 +158,10 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
       if (index < 0) next.push({ name, field: decodeEventField(key), type: selected.type });
       else next[index] = { ...next[index]!, name };
     }
-    const saved = await save({ entities: next, reports });
+    const saved = await library.save({ entities: next, reports }, 'entity');
     if (!saved || !mounted.current) return false;
     setDraft((current) => {
-      if (remove && current.entity === key)
-        return { ...current, entity: '', property: 'events', input: '', statistic: 'count', gapMinutes: '' };
+      if (remove) return current.entity === key ? { ...current, entity: '' } : current;
       // Only guide a fresh report to its first entity. Never retarget a saved or edited report.
       if (
         !entities.length &&
@@ -199,7 +188,8 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
         const query = currentQuery();
         next.push({ id, name, query, fields: reportFields(draft, fields) });
       }
-      const saved = await save({ entities, reports: next });
+      setError('');
+      const saved = await library.save({ entities, reports: next }, 'report');
       if (saved && mounted.current) {
         const original = saved.reports.find((r) => r.id === id) ?? null;
         setDraft((d) => ({ ...d, original, name: original?.name ?? '' }));
@@ -227,7 +217,7 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
           setDraft((current) => {
             if (current.eventName !== draft.eventName || current.from !== draft.from || current.to !== draft.to)
               return current;
-            return refreshAnalysisFields(current, sample, library.baseline);
+            return retainAnalysisFields(current, analysisFields(current, library.baseline), sample);
           });
         return;
       }
@@ -264,7 +254,11 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
     fields,
     report,
     stale,
-    error: error || library.error,
+    error: error || (library.status !== 'entity' && library.error),
+    entityError: library.status === 'entity' && library.error,
+    clearEntityFeedback: () => {
+      if (library.status === 'entity') library.clearFeedback();
+    },
     loadError: !library.loaded && library.error,
     conflict,
     latest,
@@ -277,6 +271,6 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
     saveEntity,
     addField,
     removeField,
-    saved: library.saved && !editedDuringSave.current,
+    saved: library.saved && library.status === 'report',
   };
 }

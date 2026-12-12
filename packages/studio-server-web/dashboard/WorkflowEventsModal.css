@@ -26,6 +26,14 @@
 .workflow-events .project-settings-modal-title {
   margin: 0;
 }
+.entity-analytics > .workflow-events-panel:first-child {
+  margin-top: 0;
+}
+.entity-analytics > hr {
+  margin: 20px 0;
+  border: 0;
+  border-top: 1px solid #444;
+}
 .entity-analytics .workflow-events-controls > label {
   flex: 1 1 150px;
 }
@@ -40,8 +48,15 @@
   min-width: 0;
 }
 .entity-analytics .analytics-identity label:nth-child(2),
-.entity-analytics .analytics-measures label:has([aria-label='Property']) {
+.entity-analytics .analytics-measures label:has(.analytics-property) {
   flex: 2 1 220px;
+}
+.analytics-measures label,
+.entity-analytics .analytics-help {
+  overflow-wrap: anywhere;
+}
+.entity-analytics .analytics-help strong {
+  color: var(--grey-lighter, #e5e7eb);
 }
 .entity-analytics .analytics-help {
   color: var(--grey-light);

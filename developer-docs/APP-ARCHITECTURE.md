@@ -719,9 +719,7 @@ exceptions retain their original failure semantics.
 Whole-graph/related-graph history follows the same rule. Move and width-only
 commands need no library capture; resize currently restores whole nodes and does.
 Cut requires a successful exact capture, and delayed confirmation must still
-match its nodes, owning workspace and clipboard. See the
-[library integrity plan](studio-server/node-library-integrity-fix-plan.md) for
-the save policy and qualification evidence.
+match its nodes, owning workspace and clipboard. See the [library save policy](studio-server/development.md#library-history-and-save-integrity).
 
 Standard canvas edits are now expected to be command-backed rather than direct graph mutations.
 
@@ -1582,7 +1580,7 @@ hosted, desktop and external debugger connections retain readiness on open.
 Invalid or missing acknowledgements fail closed without adopting another run.
 Failed reconnects preserve the bounded backoff; only transport success or an
 explicit session replacement resets it.
-The [editor executor recovery contract](studio-server/editor-executor-recovery-plan.md)
+The [hosted editor](studio-server/architecture.md#hosted-editor-executor-recovery)
 uses negotiated session v2 to separate reliable request outcomes from bounded
 diagnostic history. Live/replay delivery is paced; lost diagnostics mark the run
 partial while its result remains recoverable. Dataset replies are deduplicated,

@@ -79,7 +79,7 @@ verified recovery checkpoint. When service resumes, the managed maintenance
 owner begins compacting older recordings in bounded batches. Both features
 start automatically. Recovery uses schema 23-aware readers or the verified
 pre-cutover backup procedure.
-[Schema 23 rollout and restore](../../developer-docs/studio-server/recording-snapshot-sharing-plan.md#rollout-and-restore)
+See [upgrade and recovery](../../developer-docs/studio-server/release.md#failure-and-recovery).
 
 Frozen endpoint capture requires schema 22 and compatible readers on all
 control and execution replicas when publication opens. An installation already

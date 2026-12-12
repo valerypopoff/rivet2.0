@@ -82,8 +82,6 @@ Its abort case enables caught failures to prove cancellation still propagates.
 Response-contract tests compare full outputs and include non-UTF-8 binary bytes.
 The browser HTTP failure-header test observes the editor's own frame and verifies
 cancellation while preserving attempt headers in compact and expanded outputs.
-The [implementation and validation record](./studio-server/http-call-response-cleanup-plan.md)
-documents fault checks, transport release and the measured local performance limits.
 
 ## Runtime Logging And Diagnostics
 
@@ -190,9 +188,8 @@ codec memoizes repeated string hashes within one serialization. Its 32-bit
 FNV-1a path uses equivalent integer arithmetic, retaining the original BigInt
 result and UTF-8 encoding; other hash widths and buffered encoding stay unchanged.
 Object traversal reuses copied entries without changing getter order or treating
-`__proto__` as a prototype setter. Persisted hash keys and assets are unchanged. See the
-[server recording-memory implementation](studio-server/recording-memory-and-serialization-plan.md)
-for server limits and ownership.
+`__proto__` as a prototype setter. Persisted hash keys and assets are unchanged.
+See [recording durability](studio-server/recording-durability.md) for server limits.
 
 `GraphProcessor` also has an off-by-default runtime profiler hook used by Node
 benchmark attribution. It records coarse diagnostic buckets such as

@@ -1,34 +1,18 @@
 # Adaptive execution worker pools
 
-Implemented and qualified locally on Linux on December 1, 2026, against the
-fully warm baseline `2ca428464`. The [December 3 production rollout](https://github.com/valerypopoff/rivet2.0/actions/runs/47090977484)
-shipped adaptive pools. Both production execution replicas still enforced 16
-concurrent runs. Kubernetes resource requests and production scaling policy
-were unchanged.
-
-At that 16-run limit, the Linux comparison measured about 81% less idle memory
-with adaptive workers. Peak memory stayed similar, and a burst from idle took
-longer while workers started. Production verification confirmed the installed
-release and the admission limit. It did not measure production RAM savings.
-
-## Why
-
-The user reported a large idle-memory increase after process isolation was
-deployed, and a reduction after lowering published concurrency from 32 to 16.
-The committed baseline started every configured worker and required every slot
-to be warm for readiness. These observations support
-separating admission capacity from resident processes; they do not establish
-the cold-burst latency of a smaller pool.
-
-Keep workflow JavaScript outside the API process. Change the existing
-supervisor's lifecycle, not the execution transport or graph runtime.
+Admission determines how many runs can be active. Workers consume memory
+while resident, so the supervisor starts processes on demand. A local Linux
+comparison at a 16-run limit measured about 81% less idle memory, similar
+peak memory and a slower burst from idle. Recheck those tradeoffs with the
+[installed limits](runtime-autoscaling.md) before changing the policy.
+Worker processes within a pod and Kubernetes replicas scale independently.
 
 ## Policy and invariants
 
 - Prepare one worker per pool before initial readiness. Keep one spare when
   confirmed work occupies the available workers, bounded by configured capacity.
 - Grow for all confirmed waiting work, with at most two concurrent startups per
-  API process, shared across its pools. Compare four in the Linux study.
+  API process, shared across its pools.
 - Hold extra available workers for 30 seconds after their last real use, then
   retire oldest available workers until one spare remains. Do not use CPU
   activity as an idleness signal. Grace and replacement deadlines use monotonic
@@ -59,61 +43,6 @@ supervisor's lifecycle, not the execution transport or graph runtime.
 - Readiness requires the prepared runtime, healthy guardian and usable worker
   capacity, not a fully resident ceiling or an unused spare. Expose reservations,
   running work, waiting work, ready, warming and retiring workers separately.
-- Leave Kubernetes resource requests and pod-autoscaler policy unchanged.
-
-## Implementation sequence
-
-1. Preserve the committed baseline as an immutable source archive for its Linux
-   image. Read the supervisor, runtime, request admission, durable consumers,
-   recording settlement, guardian and metrics owners before changing behavior.
-2. Separate logical reservation ownership from physical worker slots. Centralize
-   startup admission, demand reconciliation and idle retirement in the existing
-   supervisor. Retain finite replacement retries, failure fencing and shutdown.
-3. Update runtime preparation/resize and metrics. Existing body, recording,
-   execution and durable-job admission owners remain authoritative.
-4. Add deterministic lifecycle regressions plus real worker/consumer tests for
-   empty polls, bursts, cancellation, retirement, resize and failed ownership.
-5. Compare fully warm baseline and adaptive startup limits two/four in the real
-   Linux API image. Use deployment-sized CPU/memory envelopes and no swap.
-   Cover idle polling, single work, ceiling-sized bursts, nearby/repeated bursts,
-   cancellation and shutdown during startup/retirement. Report idle/peak memory,
-   startup time, worker wait, request latency and process churn. Keep 30-second
-   idle observation windows intact; no expensive unrelated benchmark reruns.
-6. Record results, remaining limits and recommended startup concurrency here.
-   Production activation and any later reservation reduction are separate work.
-
-## Validation gates
-
-The December 7 release follow-up found a lost replacement wake-up at the
-monotonic-clock boundary. Reconciliation could observe a retry just before
-its due time, then timer scheduling read the clock again just after it and
-discarded the only wake-up. A retired idle owner could remain fenced without
-starting its replacement. The scheduler now uses the reconciliation pass's
-decision time to distinguish future retries from attempts already blocked by
-capacity. A retry that becomes due during that pass gets another wake-up;
-an already-due retry blocked by a startup permit waits for the permit's release
-instead of spinning. Backoff, finite retries, startup concurrency and request
-deadlines are unchanged.
-
-Deterministic regressions cover both the crossing and blocked-permit cases.
-The compiled endpoint pilot also records bounded worker-state transitions at
-replacement readiness so a future failure can distinguish warming, retirement
-and fencing. The [release plan](archive/ci-scheduler-isolation-plan.md#main-follow-up-process-replacement-observation-december-7)
-tracks the real Linux process check and the still-required release qualification.
-
-- [x] Logical reservations alone launch no workers and refresh no idle deadline.
-- [x] Initial readiness and idle settling leave one worker per pool.
-- [x] A burst grows without serially waiting for a single speculative spare.
-- [x] Startup parallelism and physical process limits remain bounded through exit.
-- [x] Active/leased workers and accepted service/recording work cannot be reaped.
-- [x] Cold waits cancel and time out without execution or capacity leaks.
-- [x] Failure replacement, resize, guardian loss and shutdown preserve fencing.
-- [x] Real Scheduled Run/Evaluation and endpoint paths retain their contracts.
-- [x] Linux image/resource study reports memory savings and cold-burst tradeoffs.
-- [x] Documentation and existing relevant test selections are current.
-
-Local validation is complete. Hosted CI and a production rollout remain normal
-release gates; this work does not change the live deployment or its reservations.
 
 ## Owning code and observations
 

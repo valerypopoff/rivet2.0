@@ -4,10 +4,7 @@ Managed-storage installations enable new durable recording admission by default.
 `RIVET_RECORDING_DURABILITY_ENABLED=false` (or `0`) explicitly disables new
 admission; an unset/empty value uses the enabled default. Helm, Docker Compose
 and the Kubernetes `.env` launcher use the same default and preserve explicit
-opt-out. Deployment still requires the normal release qualification. Filesystem
-and SQLite modes retain their existing recording behavior.
-The [implementation plan](recording-durability-plan.md) records the original
-acceptance matrix and the completed scope.
+opt-out. Use the [release procedure](release.md) for changes to recorded data.
 
 ## Guarantees and limits
 
@@ -18,9 +15,7 @@ and datasets retain their codecs. Legacy filesystem/SQLite writers reject an
 explicit `br` setting, and otherwise preserve their format. Search workers and
 playback decode all managed codecs with the same integrity and output-size checks.
 
-The source-only [Brotli/recompression operation](recording-brotli-plan.md) explains
-the reader-first rollout gate, bounded conversion, resume receipts and transition
-coordination. It installs no background compactor. Recompression skips every
+Deploy compatible readers before enabling a new codec. Recompression skips every
 recording with retained run evidence, compares exact decoded bytes before swapping
 only the trace pointer/encoded size, and retires old files through ordinary
 reference-checked maintenance. Readers recheck a replaced missing trace once;
@@ -106,7 +101,7 @@ envelope, codecs, artifact limits and shared replay-project identity remain
 unchanged. Metadata consumes the same capture budget; capacity rejection keeps
 its existing unavailable-recording behavior and cannot change a successful
 business result. Older traces remain playable with IDs when historical names
-are absent. See the [implementation record](recorded-subgraph-target-names-plan.md).
+are absent.
 
 Socket capture accepts explicit registered process-event names and the existing
 named-event prefixes. Non-object JSON frames and JavaScript prototype-property
@@ -237,16 +232,10 @@ fully measured; garbage collection can retain released allocations temporarily.
 Capacity exhaustion discards replay data without cancelling the graph. Known
 outcomes and costs remain separate; managed evidence uses its existing capacity
 unavailability state and child captures mark coverage incomplete. The v1 replay
-payload format, immutable artifacts and retry protocol are unchanged. The
-[implementation and serialization assessment](recording-memory-and-serialization-plan.md)
-records validation and why raw worker transfer was not enabled.
-The current local measurements have not cleared the strict no-slowdown release
-gate. The latest whole-change comparison improved mixed-workload latency, while
-the many-node p95 comparison remained inconclusive and event-loop delay was
-higher than the pre-change build. Passing replay/recovery tests alone is not
-release qualification. The [current assessment](recording-latency-repair-plan.md)
-records those results; the performance history retains the earlier failed and
-rejected candidates separately.
+payload format, immutable artifacts and retry protocol are unchanged. Compare
+large traces as well as mixed workloads when measuring request latency.
+Experiments with worker encoding and combined preparation did not meet the
+latency criteria. Check event-loop delay and p95 alongside replay correctness.
 Start timestamps are captured before queuing, so a storage backlog does not
 shift a run to a later time. Repeated missing-child notifications coalesce per
 root, and a dropped root capture marks availability only after registration.

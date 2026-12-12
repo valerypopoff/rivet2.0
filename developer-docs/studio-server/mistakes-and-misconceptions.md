@@ -67,42 +67,13 @@ override merely because the override is locally convenient.
 - keep hosted-only aliases and shims narrow enough that unrelated Rivet imports
   cannot be rewritten
 
-## 2. `yarn studio-server:dev` and `yarn studio-server:prod` do not validate the same thing
+## 2. Verify the right build
 
-### Wrong assumption
-
-If behavior is correct in `yarn studio-server:dev`, it is effectively verified for `yarn studio-server:prod`.
-
-### Reality
-
-- `yarn studio-server:dev` uses the Docker dev stack with live workspace mounts and the Vite dev server
-- `yarn studio-server:prod` pulls the published `rivet2.0-studio-server/*` images and force-recreates the stack without building
-- `yarn studio-server:prod:restart` force-recreates the stack from already-local images without pulling or building, which is only for picking up `.env` changes without changing the app version
-- `yarn studio-server:prod:custom` builds production images from the current monorepo commit
-
-These modes are related, but they are not the same artifact and not the same risk profile.
-
-### What this broke
-
-- production regressions were missed because local dev was exercising current workspace files while prod was running a different built image
-
-### Correct rule
-
-Use the mode that matches the question:
-
-- `yarn studio-server:dev` for iterative development
-- `yarn studio-server:prod:custom` to verify the current monorepo commit as production images
-- `yarn studio-server:prod` to verify what was actually published
-- `yarn studio-server:prod:restart` to re-read `.env` on an already-deployed production-style Docker stack without pulling newer GHCR images
-
-### Prevention
-
-- when dev works and prod does not, suspect an artifact mismatch before blaming caching or browser state
-- when testing a hosted production fix, verify both the local production build and the published image path
-- do not treat `yarn studio-server:prod` as proof that your local changes are running; it is intentionally the published-image path
-- do not use `yarn studio-server:prod:restart` as a deployment/update command; it intentionally keeps the already-local images
-- for local unpublished work, prefer `yarn studio-server:prod:custom`
-- for deployment verification, prefer `yarn studio-server:prod`
+For unpublished changes, launch `yarn studio-server:dev:local-storage`
+and wait for the expected revision before testing. Recreate the stack for
+changes outside the [watched paths](server-stack.md#development-watch-ownership).
+A production image selected by digest exercises that release, independently
+of local source changes. Keep browser checks on a disposable installation.
 
 ## 3. Keyboard shortcut bugs are multi-layer problems
 
