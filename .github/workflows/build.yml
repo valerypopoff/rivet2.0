@@ -275,7 +275,7 @@ jobs:
       - name: Install actionlint
         run: bash scripts/ci/install-actionlint.sh
       - name: Repository and workflow policy
-        run: node scripts/ci/verify-repository-policy.mjs
+        run: yarn node scripts/ci/verify-repository-policy.mjs
       - name: Product checks
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.studio == 'true'
         run: yarn test:product-style

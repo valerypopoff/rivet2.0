@@ -39,7 +39,9 @@ validation, deployment tests and the required `build` summary. [PR #349](https:/
 ran those four jobs in 2m 24s from the first job start to the final summary.
 
 Static validation keeps dependency-map, repository and workflow policy on
-deployment changes. The existing workspace or Studio selection enables
+deployment changes. Run the standalone policy with
+`yarn node scripts/ci/verify-repository-policy.mjs` so its child checks
+inherit Yarn's TypeScript resolution. The workspace or Studio selection enables
 `test:product-style` (including desktop packaging, benchmarks and catalog
 tests). Docs typechecking follows workspace selection. Local `yarn test:style`
 still runs repository policy followed by the full product checks.
