@@ -8,15 +8,15 @@ gates, recovery tools and `studio-server:kubernetes:release` command are retired
 References to them below describe the previous installation and are historical.
 
 The active [release workflow](release.md) uses committed installation values and
-a private per-run kubeconfig. Native releases select `ha.rolloutStrategy:
-RollingUpdate`, disable paired execution pools and the legacy execution
-controller, and use the execution HPA. Both HA tiers remain StatefulSets:
+a private per-run kubeconfig. The chart uses native RollingUpdate and one
+execution HPA. Both HA tiers remain StatefulSets and
 execution replaces one worker at a time, without a Deployment surge. Proxy/web
 Deployments keep `maxUnavailable: 0` and `maxSurge: 1`. The single control backend
 may briefly pause editor/dashboard/control API access. Its separate
 `lifecycle.backend` values use a 5-second preStop and 150-second grace, while
-execution and proxy retain their longer drain windows. Legacy default values
-remain OnDelete until a second distinct release passes production smoke.
+execution and proxy retain their longer drain windows. Remove old rollout
+guards and controller overrides before using this chart. Only the installed
+predecessor runs from its archived chart when disposable staging is rebuilt.
 
 The [native execution HPA](runtime-autoscaling.md) scales both ways. The chart
 preserves the live execution and proxy replica counts on upgrade. Allow enough
@@ -26,7 +26,10 @@ continues. The release deadline allows for seven serial replacements at 270
 seconds of grace each plus startup. Resetting staging has a separate 15-minute
 deadline because draining the proxy alone can take more than five minutes.
 
-## Legacy OnDelete installations
+## Historical installation notes
+
+The following transition procedures describe the previous release tooling.
+Use the [current release guide](release.md) for the hosted installation.
 
 The opt-in [runtime-HA/singleton developer profile](runtime-ha-singleton-control-plan.md)
 keeps six proxies and two published execution pods, with one web and one combined

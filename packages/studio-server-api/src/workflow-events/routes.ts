@@ -15,6 +15,7 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
       protocol: 1,
       canRecord: settings.enabled,
       canBrowse: true,
+      canAnalyze: true,
       ...(combineEnabled ? { canCombine: true } : {}),
       retentionDays: settings.retentionDays,
     });
@@ -34,6 +35,8 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
           const verifyAvailable = () => {
             if (readStore() !== store) throw createHttpError(503, 'Workflow event storage changed.');
           };
+          if (operation === 'query' && req.body?.mode === 'analytics')
+            return store.analyze(req.body, controller.signal, verifyAvailable);
           if (combine) {
             return operation === 'query'
               ? store.combine(req.body, controller.signal, verifyAvailable)

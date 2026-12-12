@@ -281,7 +281,6 @@ const stagingProfile = {
   replicaCount: { web: 1, backend: 1, execution: 1, proxy: 1 },
   autoscaling: {
     execution: { enabled: true, minReplicas: 1, maxReplicas: 1, targetActiveRunsPerPod: 0 },
-    executionController: { enabled: false },
     web: { enabled: false },
     proxy: { enabled: false },
   },
@@ -292,7 +291,6 @@ const stagingProfile = {
   },
   rollout: { minReadySeconds: 10 },
   legacyRestore: { storageClassName: 'standard-rwo' },
-  requestContinuity: { enabled: false },
   vault: { enabled: false },
 };
 
@@ -305,8 +303,6 @@ function stagingProfileValues(production, config) {
   execution.requests = { ...execution.requests, cpu: '1' };
   values.ha ??= {};
   values.ha.stagingSingleExecution = true;
-  values.ha.executionPools = { enabled: false };
-  values.ha.rolloutResourceVersions = {};
   values.ha.namespaceUid = '';
   // Both revisions must read the same disposable database and bucket.
   values.auth = { ...staging.auth, keySecretKey: 'RIVET_KEY' };

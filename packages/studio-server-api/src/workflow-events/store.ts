@@ -26,6 +26,7 @@ import {
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
 import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from './outcome-view.js';
+import { analysisResult, compileAnalysis, parseAnalysis } from './analytics.js';
 
 const metadataSchema = z.strictObject({
   rootRunId: z.string().min(1).max(128),
@@ -337,6 +338,16 @@ export class WorkflowEventStore {
       signal?.throwIfAborted();
       verifyAvailable?.();
     };
+  }
+  async analyze(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
+    const query = compileAnalysis(parseAnalysis(input));
+    const check = this.#readAccess(signal, verifyAvailable);
+    return this.#read(signal, async (client) => {
+      check();
+      const { rows } = await client.query(query.text, query.values);
+      check();
+      return analysisResult(rows[0]);
+    });
   }
   async combine(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
     const deadline = performance.now() + 5000;

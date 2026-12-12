@@ -4,11 +4,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "rivet.proxyServiceName" . }}
-  {{- if .Values.ha.enabled }}
-  {{- with index .Values.ha.rolloutResourceVersions (include "rivet.proxyServiceName" .) }}
-  resourceVersion: {{ . | quote }}
-  {{- end }}
-  {{- end }}
   {{- if .Values.availability.gkeGateway }}
   annotations:
     rivet.studio/gke-edge-profile: {{ .Values.availability.gkeGatewayProfile | quote }}
@@ -17,7 +12,7 @@ metadata:
     {{- include "rivet.labels" . | nindent 4 }}
     app.kubernetes.io/component: proxy
 spec:
-  {{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "RollingUpdate") .Values.autoscaling.proxy.enabled .Release.IsUpgrade }}
+  {{- if and .Values.ha.enabled .Values.autoscaling.proxy.enabled .Release.IsUpgrade }}
   {{- $live := lookup "apps/v1" "Deployment" .Release.Namespace (include "rivet.proxyServiceName" .) | default dict }}
   replicas: {{ max .Values.autoscaling.proxy.minReplicas (dig "spec" "replicas" .Values.replicaCount.proxy $live) }}
   {{- else }}

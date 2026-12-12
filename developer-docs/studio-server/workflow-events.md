@@ -58,7 +58,106 @@ support text matching, and booleans and run results use equality, membership
 and presence checks. Run results retain their enumerated value picker. The API
 remains authoritative when validating executed and saved definitions.
 
-### Ordinary Events and Summary reads
+## Entity analytics
+
+The header switches between **Events** (the existing Events, Summary and
+Combine views) and **Entity analytics**. The first switch copies the ordinary
+event name, time range, conditions, source, project and known fields. The two
+drafts then change independently. Copied conditions keep their field types
+and the same AND/OR grouping, including project and source restrictions.
+Combine stays a separate event join.
+
+Switching away cancels the active read or export. Opening a saved report loads
+its settings without executing it. **Run report** and **Export CSV** each make
+one fresh, authorized request. Starting a run clears the previous table so
+a failed refresh cannot leave an old answer on screen. CSV never replaces
+the displayed results. Both paths validate the response against the requested
+measure, grouping and event count before displaying or exporting it.
+
+### Building a report
+
+1. Select the event name and time range. **Find fields** samples recent
+   matching events. Add missing paths or override mixed sample types under
+   **Custom fields**. Use a JSON array of segments for literal dots in keys.
+2. Give an entity a name and select its identifying field. For example,
+   Playthrough can use `thread.id`, Player can use `thread.userId` and Story
+   can use `story.id`. New entities remember the identifier's field type for
+   use in conditions and measures when a sample is unavailable. An explicit
+   custom field overrides discovery. Typed JSON IDs stay distinct in SQL
+   regardless of the picker type. Select an entity chip to rename or remove
+   it. Renaming preserves the report's subject and measure. Update or delete
+   any saved reports that use that entity for their histories before removing it.
+3. Choose what to **Analyze**, the **Property** and, for a history of field
+   values, the **Measure**. **Show** summarizes the resulting observations.
+   **Break down by** splits the histories before measurement. Choose a named
+   entity or a field. Leave it empty for a single population.
+
+| Question                                                            | Analyze                      | Property and measure                  | Show         | Break down by |
+| ------------------------------------------------------------------- | ---------------------------- | ------------------------------------- | ------------ | ------------- |
+| How far does a player get in each story across all attempts?        | Player                       | `thread.currentScene` → Highest value | Average      | Story         |
+| How far does each playthrough get?                                  | Playthrough                  | `thread.currentScene` → Highest value | Distribution | Story         |
+| How long is an average gap, with equal weight for each gap?         | Intervals within Playthrough | Elapsed time                          | Average      | Story         |
+| How long is an average gap, with equal weight for each playthrough? | Playthrough                  | Time between events · Average         | Average      | Story         |
+
+An entity supplies one observation per ID in each breakdown group. Events
+supply one observation per matching record. Intervals supply one per adjacent
+pair within the same group and ID. Two histories with gaps of 10 and 20 seconds
+in one and 60 seconds in the other give 30 seconds per gap or 37.5 seconds
+with equal weight per history. A single event gives zero duration and no gap.
+Pauses at or above the optional minute limit are excluded after pairing.
+PostgreSQL rounds the cutoff to microseconds, matching the recorded timestamps.
+This keeps fractional minute inputs stable at the exact boundary.
+Times come from database recording, so intervals between generated responses
+only approximate time between player inputs.
+
+The range is absolute and half-open. Conditions run before building histories.
+Order is recorded time then event UUID. Missing, empty-string, null and
+nonscalar keys are excluded and counted. Numeric and string IDs remain
+distinct. Only values of the declared type contribute. First, last and change
+use the actual endpoints. A missing endpoint leaves that measurement
+unavailable. Numeric summaries ignore missing values. A report shows how many
+measurements were unavailable and the observation count for each statistic.
+Distribution rows show frequencies. Durations use seconds and timestamps use UTC.
+
+### Implementation and limits
+
+`studio-server-shared/workflow-events-analytics.ts` defines property types and
+allowed statistics for both the controls and API. `EntityAnalyticsPanel.tsx`
+and `EntityMeasurements.tsx` use the existing field picker, condition editor,
+foldable sections and CSV writer. `useEntityAnalytics.ts` owns requests and
+settings. `workflowEventsQuery.ts` supplies field labels and scalar types
+for both modes. Refreshing a sample preserves types used by active conditions
+and measurements. A denied read or save clears both modes' unrelated suggestions
+while retaining the schema needed to edit the drafts.
+
+Control servers advertise `canAnalyze`. POST `/api/workflow-events/query` with
+`mode: "analytics"` uses the existing read admission, timeout, cancellation and
+store checks. `workflow-events/analytics.ts` validates a closed set of operations
+and compiles a single parameterized, read-only PostgreSQL statement. All matching
+rows participate before the display limit. Reports exceeding 500 rows or
+4 MiB fail as a whole. Run outcomes join only when referenced. No event write,
+workflow execution, retention or table migration changes are required.
+
+GET and conditional PATCH `/api/app-settings/workflow-event-analytics` share a
+versioned settings domain for up to 100 named entities and 50 reports (256 KiB
+total, 64 KiB per executable query). Definitions store field paths, types,
+conditions and date bounds. Each saved report must declare its data fields
+for conditions, measurements and breakdowns so it can reopen without a sample.
+Definitions contain no results. Older restore snapshots can omit this domain.
+When adding a property, extend the shared catalog and the exhaustive SQL
+expression map, then check both save and execution.
+
+The settings ETag protects the whole library during a write. An open draft
+also retains the saved report it was based on. Switching modes or refreshing
+after a conflict can fetch a new ETag while the draft still holds older edits.
+If that specific report changed or disappeared, update and delete stay
+disabled. **Reload latest** opens the newer definition. **Keep as a copy**
+keeps the draft and clears its saved identity so it can be named separately.
+Changes to unrelated reports do not invalidate the draft. A save only covers
+the edits submitted at click time. If the user keeps editing while the request
+is pending, the draft retains those edits and the UI withholds **Saved**.
+
+## Ordinary Events and Summary reads
 
 Events, Summary, Combine and field suggestions accept any valid ordered absolute
 dates, including historical dates outside retention and future end dates. The
@@ -123,20 +222,20 @@ unfinished conditions. A transient export failure preserves the displayed result
   `workflowEventsApi.ts` validates response shapes before replacing visible
   results and preserves the original JSON property names and values.
   The modal reuses the shared project-settings header/title/close styles, with
-  its content scrolling below the header. The Columns menu is rendered in a
-  fixed-position body portal above dialogs; its scoped portal styles retain
-  the dark theme and its existing Escape handling closes the menu first.
-  `WorkflowEventSelect.tsx` adapts the shared Atlaskit dropdown to the explorer
-  and query-builder selectors. Saved queries, source, field types, filter fields,
-  operators, combinators, summary fields and Columns use the same dark controls.
-  Their portaled menus share Escape handling without dismissing the explorer.
+  its content scrolling below the header. The shared `modal-sizing.css` keeps
+  the usual 960px width until the results need more room. Tables can widen
+  the dialog up to the viewport minus 16px on each side. Wider tables scroll
+  inside the results area. `WorkflowEventPicker` in `WorkflowEventSelect.tsx`
+  adapts Atlaskit Select for the explorer and query builder, including Columns.
+  It renders dark menus in a fixed-position body portal above the dialog.
+  Escape closes the active menu first.
   Filters, Custom fields and Conditions use separate labeled panels. The date
   range stays in one row, with Source before Event name and Project ID. Form
-  controls share a 42px height with vertically centered button labels; long column
-  selections scroll inside the control. Query-builder actions use the same
-  Atlaskit button adapter, including removal and disabled actions. Saved queries
-  have no trailing divider. Custom fields appear beside their add controls with
-  a type and an individual Remove action. Their chips share the control height
+  controls have a 42px baseline with vertically centered button labels.
+  Multiselects wrap and grow with their selections. Query-builder actions use
+  the same Atlaskit button adapter, including removal and disabled actions.
+  Both query editors use the danger appearance for **Delete saved query**.
+  Each custom field shows its type and a Remove action. The chips share the control height
   and reset list-item margins to keep each row aligned. The custom path input
   is 340px wide and can shrink within a narrow viewport. Results follow
   the action row without an extra divider, and row details use the shared button
@@ -250,24 +349,36 @@ establish that every attempted business observation was recorded.
 ## Explorer panels
 
 The explorer's named panels can be folded independently by clicking their
-heading buttons or pressing Enter/Space while a heading is focused. They start
-expanded: Filters, Custom fields and Conditions in Events/Summary; Match on,
-Base source, each Additional source, Columns and Result conditions in Combine.
-Source headings include their editable names so folded sources remain identifiable;
-an empty name falls back to its source number, and long names wrap within the panel.
-`dashboard/WorkflowEventsSection.tsx` owns the shared disclosure, including
-`aria-expanded`, a unique `aria-controls` target, and the keyboard focus style.
-Folding hides the existing controls without unmounting them, clearing draft
-values or executing a query. Fold state is local to each mounted panel; it is
-not part of saved query definitions. `playwright-observe/workflow-events.spec.ts`
-covers pointer/keyboard toggles, skipping hidden controls in the tab order,
-closing portalled selectors when folding, and retaining a source's draft and
-fold state when another source is removed. Keep source panels keyed by source ID.
-The browser regressions also exercise view changes with open selectors and modal
-reopening, so a removed menu cannot leave Escape disabled. Removing a field used
-by folded result conditions must still block execution until the reference is
-repaired; restoring the same field retains the original condition and typed value.
-Do not discard invalid conditions or silently replace their fields.
+heading buttons or pressing Enter/Space while a heading is focused. All panels
+default to expanded. Events and Summary share Filters, Custom fields and
+Conditions. Combine has Match on, Base source, each Additional source, Columns
+and Result conditions. Source headings include their editable names so folded
+sources remain identifiable. An empty name falls back to its source number,
+and long names wrap within the panel.
+`dashboard/WorkflowEventsSection.tsx` uses the editor's `CollapsiblePanelToggle`
+and `collapsiblePanelStyles` with a heading, a unique `aria-controls` target,
+and a visible keyboard focus style. Folding hides the mounted controls without
+clearing drafts or executing a query. The browser remembers folded panels across
+view switches, modal closes and page reloads in `localStorage`. Only fixed
+section labels and numbered Combine source slots appear in the storage keys.
+Each folded panel stores `1` under `rivet.workflow-events.folded.<label>`.
+Expanding it removes the key. Folding still works when storage is unavailable.
+Keep Combine panels keyed by source ID so a moved source retains its draft and
+fold state. Removing a field used by a folded condition must block execution
+until the reference is repaired. Restoring that field keeps the typed value.
+
+The operator selector fits its current label and leaves the remaining width
+for the argument. In Events, Summary and Combine, **is one of** and **is not
+one of** accept 1–100 values, one per line or comma-separated. The text area
+grows from two to eight lines, then scrolls. Blank lines and empty separators
+are ignored. A JSON string on its own line represents a single literal value,
+including `"a,b"`, `"a\nb"` or `""`. Reopening a saved list quotes these values
+so editing another line preserves them. `workflowEventsQuery.ts` parses free
+text before applying field types. Saved arrays and the Run result multiselect
+already contain individual values and bypass delimiter parsing.
+Switching to a single-value operator keeps the first entry. `EventConditions.tsx`
+prepares stable Query Builder rule IDs for restored filters so editing a value
+or opening a selector keeps focus. These IDs stay out of saved definitions.
 
 ## CSV export
 
@@ -279,8 +390,13 @@ that could be interpreted as a formula is escaped as a literal; negative numeric
 values remain numbers. Nested values remain JSON, with explicit `null` and
 `Missing` representations.
 
-`workflowEventsCsv.ts` owns sequential export reads and CSV assembly;
-`workflowEventColumns.ts` owns the shared display/export projection. No new
+**Export CSV** in Entity analytics uses the same CSV writer. It runs one
+report against a single database snapshot. `analysisTable` supplies the rows
+and headers for both the table and the download. Duration and gap measures
+use seconds. Raw workflow run times use milliseconds in both modes' CSV files.
+
+`workflowEventsCsv.ts` owns sequential event reads and CSV assembly.
+`workflowEventColumns.ts` projects event cells for display and export. No new
 database route, pool, schema, background worker or endpoint-execution work is
 added. Every page retains the query API's authentication, read admission,
 timeout, row limit and response limit. Export never changes the visible page
@@ -334,13 +450,18 @@ This adds no queries, settings snapshots or dependencies to event registration
 or workflow execution. Backups include definitions via managed settings; older
 restore snapshots without the domain start with an empty collection.
 
-The event table's searchable **Columns** multiselect can show any combination
-of Time (UTC), Event, Project, metadata and data fields. Display changes do not
-run another database query. The details button remains in its own narrow column
-even if every data column is hidden. Saved-query settings version 2 stores the
-column list; version-1 definitions migrate to the original three basic columns
-plus their optional extra field. This changes settings serialization only, not
-the workflow-event table or database schema version.
+The searchable **Columns** picker grows to show every selected chip. Drag a
+label across rows, or focus it and press Space or Enter to start a move.
+Arrow keys move one position in column order even when chips wrap. Press
+Space or Enter to drop. Escape or moving focus away cancels a keyboard move.
+`WorkflowEventColumnsSelect.tsx` uses unique column identities for sorting.
+The picker and table share decoded columns, with the same order used for
+saved queries and CSV export. Only adding the first run column to an otherwise
+unchanged query may trigger a metadata read. Reordering stays local.
+The details button remains available even if every data column is hidden.
+Saved-query settings version 2 stores the ordered column list. Version 1
+definitions migrate to Time (UTC), Event, Project and their optional extra
+field. Reordering needs no settings or database migration.
 
 Migration 24 adds `workflow_events`, its constraints and three indexes. The
 rollback schema floor remains 23. Existing migration checksums are unchanged.
@@ -420,11 +541,26 @@ Settings persistence after a browser reload.
 
 The API tests share a controlled reader fixture for ordinary queries and field
 discovery. They check retention changes, store replacement, and cancellation
-during outcome transaction cleanup. Browser unit tests cover snapshot continuity,
-exact saved ranges and CSV encoding. Playwright checks actual downloads, stale UI
-responses and denied access. The managed browser run also exercises the complete
-saved business-key join against PostgreSQL. It requires the disposable API and
-is skipped in a browser-only run.
+during outcome transaction cleanup.
+
+Web `check:workflow-events` type-checks the dashboard code, unit tests and
+`workflow-events.spec.ts`. Keep list parsing and limits, saved-query round trips,
+column fallback, snapshot continuity and CSV encoding in the web unit suite.
+Playwright covers rendered interactions, submitted requests and downloads.
+Change the draft before testing saved-query restoration, move a column before
+cancelling a drag, and hold the first run metadata response while selecting
+the second run column to catch duplicate reads.
+
+Dashboard tests share `mockDashboardShell`, which supplies an empty tree and an
+editor-ready message. Register scenario routes after this fixture. Unhandled
+API calls return 503 locally. The `@managed-workflow-events` cases forward
+selected routes to the disposable API for recording settings, saved queries,
+entity reports and the business-key join against PostgreSQL. Browser-only
+runs skip these cases. The analytics fixture in
+`src/tests/helpers/workflow-event-analytics.ts` interleaves playthroughs,
+reuses an ID across stories and checks both weighting rules. It also exercises
+microsecond gaps, mixed identifier types, missing endpoints, adjacency
+across unusable measurements and the complete-result size guard.
 
 Date-range HTTP regressions cover historical, future and sub-millisecond bounds
 across Events, Summary, Combine and both field-discovery paths without clamping.
@@ -435,7 +571,6 @@ locally for query/settings changes; the generic clean profile does not run this
 standalone feature integration.
 Browser checks use a fixed clock in `America/New_York` to cover the repeated and
 skipped daylight-saving hours, historical offsets with seconds, and empty matches.
-Keep precise saved-query round trips in the web unit suite.
 
 The managed PostgreSQL fixture reuses one completion ledger for ordinary and
 Combine query plans. Inspect executed completion lookups and account for loop
@@ -501,7 +636,8 @@ JavaScript runtime build. Type-only imports use the workspace package name,
 compilation. Runtime imports use relative paths to the emitted sibling modules;
 their exact source/specifier pairs are reviewed in
 `scripts/checks/import-boundary-debt.json`. This includes Combine's
-`combine-read.ts` and `store.ts` imports of the shared outcome-field helpers.
+`combine-read.ts`, `store.ts` and the analytics compiler's runtime imports of
+the outcome helpers and property catalog.
 Run `yarn check:file-tree` after changing imports. The checker rejects
 unreviewed dependencies and stale or duplicate allowances.
 

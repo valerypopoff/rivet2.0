@@ -1383,3 +1383,35 @@ Ignored receipts: `artifacts/events-custom-fields-api.log`,
 `artifacts/events-custom-review-browser.log` and
 `artifacts/events-custom-review-policy.log`. Live PostgreSQL integration,
 release qualification and deployment were not rerun for this follow-up.
+
+## Explorer controls and layout — 12 December 2026
+
+Implemented the [explorer controls](workflow-events.md#explorer-panels) for Events, Summary
+and Combine. Browser-local fold preferences survive reloads. Display columns
+wrap and support pointer and keyboard reordering. Results can widen the dialog
+within the viewport. List conditions support multiline editing and preserve
+literal values on save and restore. Both saved-query views use the danger
+button style for deletion. No API or persistence format changed.
+
+Local verification passed on the development server with 20 web unit tests,
+25 Workflow events browser cases and four related editor and layout cases.
+The managed integration suite and three additional browser cases passed with
+disposable PostgreSQL. The managed cases cover recording settings, named
+queries and a saved Combine join. See the [verification guide](workflow-events.md#verification)
+for test ownership and fixture setup.
+
+## Entity analytics — 12 December 2026
+
+The [Entity analytics view](workflow-events.md#entity-analytics) extends the
+initial count-only analysis with reusable identities, typed measurements,
+adjacent intervals and distributions. The Events side of the header retains
+the original explorer, Summary and Combine. Report definitions are independent
+of those saved-query collections. Relationships between entities and joins of
+different event sources are outside the analytics view.
+
+The [verification suite](workflow-events.md#verification) covers isolation by
+ID and group, missing observations, interval weighting and result limits in
+PostgreSQL. The managed browser case exercises save, reload, rename and CSV
+export. Browser fixtures also cover conflicting edits across sessions and
+access denial across modes. Evaluate performance under representative event
+volumes before expanding the existing single-reader or time limits.

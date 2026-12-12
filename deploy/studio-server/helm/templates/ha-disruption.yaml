@@ -1,18 +1,12 @@
 {{- if .Values.ha.enabled }}
 {{- $name := include "rivet.backendName" . }}
-{{- $guard := index .Values.ha.rolloutResourceVersions (printf "pdb/%s" $name) }}
-{{- $restored := index .Values.ha.rolloutResourceVersions (printf "restored-pdb/%s" $name) }}
-{{- if and $guard $restored }}{{ fail "Conflicting held and restored backend disruption budget guards" }}{{ end }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ $name }}
-  {{- with or $guard $restored }}
-  resourceVersion: {{ . | quote }}
-  {{- end }}
 spec:
   {{- if has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap") }}
-  maxUnavailable: {{ if $guard }}0{{ else }}1{{ end }}
+  maxUnavailable: 1
   {{- else }}
   minAvailable: 2
   {{- end }}

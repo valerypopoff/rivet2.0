@@ -1,4 +1,6 @@
 import { parseCombine } from '../workflow-events/combine-definition.js';
+import { parseAnalysis, compileAnalysis } from '../workflow-events/analytics.js';
+import { parseAnalysisLibrary } from '../workflow-events/analytics-settings.js';
 import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events/combine-settings.js';
 import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 import assert from 'node:assert/strict';
@@ -44,6 +46,51 @@ const base: WorkflowEventQuery = {
   to: new Date(now).toISOString(),
   mode: 'events',
 };
+test('analytics limits the source, field types, interval and statistic before execution or save', () => {
+  const field = { kind: 'data', path: ['a.b', 'field with spaces'] };
+  const query = {
+    mode: 'analytics',
+    source: { from: base.from, to: base.to, eventName: 'a turn' },
+    entity: field,
+    property: 'max',
+    input: { field, type: 'number' },
+    statistic: 'average',
+  };
+  const library = {
+    entities: [{ name: 'Player', field }],
+    reports: [{ name: 'Depth', id: 'ca264d56-60a4-4db2-bde2-98cf1d7e7c66', query, fields: [query.input] }],
+  };
+  assert.deepEqual(parseAnalysisLibrary(library), library);
+  const breakdown = { kind: 'data', path: ['story'] };
+  const byStory = { ...library.reports[0], query: { ...query, breakdown } };
+  assert.throws(() => parseAnalysisLibrary({ ...library, reports: [byStory] }), /breakdown field/);
+  const compiled = compileAnalysis(parseAnalysis(query));
+  assert.ok(!compiled.text.includes('field with spaces') && !compiled.text.includes('a turn'));
+  assert.ok(compiled.values.includes('a turn'));
+  for (const invalid of [
+    { entity: undefined },
+    { input: { field, type: 'string' } },
+    { property: 'changed' },
+    { statistic: 'unknown' },
+    { gapLimitSeconds: 5 },
+    { property: 'elapsed', input: undefined, gapLimitSeconds: 0 },
+    { source: { ...query.source, limit: 1 } },
+    { source: { ...query.source, to: base.from } },
+    { source: { ...query.source, filter: { field, operator: 'gt', value: '3' } } },
+  ]) {
+    assert.throws(() => compileAnalysis(parseAnalysis({ ...query, ...invalid })), { status: 400 });
+    assert.throws(
+      () => parseAnalysisLibrary({ ...library, reports: [{ ...library.reports[0], query: { ...query, ...invalid } }] }),
+      { status: 400 },
+    );
+  }
+  assert.throws(() => parseAnalysisLibrary({ ...library, entities: [] }), /saved report needs/);
+  assert.throws(
+    () => parseAnalysisLibrary({ ...library, entities: [...library.entities, { name: 'Other', field }] }),
+    /Duplicate/,
+  );
+});
+
 const event = {
   eventName: 'event',
   operationId: JSON.stringify(['root', 'graph', 'node', 0]),

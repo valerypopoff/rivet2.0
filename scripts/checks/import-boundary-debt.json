@@ -417,6 +417,8 @@
     "packages/studio-server-web/overrides/utils/tauri.ts\t../../../studio-server-shared/hosted-env",
     "packages/studio-server-web/playwright-observe/helpers/workflowLibraryObserve.ts\t../../../studio-server-shared/workflow-types",
     "packages/studio-server-api/src/tests/workflow-events-managed.integration.ts\t../../../studio-server-executor/src/workflowEvents.mjs",
+    "packages/studio-server-api/src/workflow-events/analytics.ts\t../../../studio-server-shared/workflow-events-analytics.js",
+    "packages/studio-server-api/src/workflow-events/analytics.ts\t../../../studio-server-shared/workflow-events-types.js",
     "packages/studio-server-api/src/workflow-events/query.ts\t../../../studio-server-shared/workflow-events-types.js",
     "packages/studio-server-api/src/workflow-events/saved-queries.ts\t../../../studio-server-shared/workflow-events-types.js",
     "packages/studio-server-api/src/routes/workflows/managed/context.ts\t../../../workflow-events/retention.js",

@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  WORKFLOW_EVENT_METADATA_FIELDS,
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
-  WORKFLOW_EVENT_RUN_FIELD_LABELS,
   type WorkflowEventField,
   type WorkflowEventFields,
   type WorkflowEventQuery,
@@ -14,7 +12,11 @@ import { prepareWorkflowEventsCsv } from './workflowEventsCsv';
 import { triggerBrowserDownload } from './workflowApi';
 import {
   buildWorkflowEventQuery,
+  workflowEventFields,
+  conditionFields,
+  selectedEventSample,
   captureWorkflowEventQuery,
+  columnsNeedRunMetadata,
   restoreWorkflowEventQuery,
   parseEventDataPath,
   decodeEventColumn,
@@ -39,7 +41,7 @@ const initialDraft = (): Draft => ({
   columns: [...WORKFLOW_EVENT_DEFAULT_COLUMNS],
 });
 
-export function useWorkflowEventsController(open: boolean) {
+export function useWorkflowEventsController(open: boolean, clearOtherSamples: () => void) {
   const [draft, setDraft] = useState(initialDraft);
   const currentDraft = useRef(draft);
   currentDraft.current = draft;
@@ -55,32 +57,10 @@ export function useWorkflowEventsController(open: boolean) {
   const request = useRef<AbortController | null>(null);
   const exportRequest = useRef<AbortController | null>(null);
   const sequence = useRef(0);
-  const fields = useMemo(() => {
-    const map = new Map(
-      WORKFLOW_EVENT_METADATA_FIELDS.map((name) => [
-        encodeEventField({ kind: 'metadata', name }),
-        {
-          field: { kind: 'metadata', name } as WorkflowEventField,
-          types: [name === 'runDurationMs' ? 'number' : 'string'],
-        },
-      ]),
-    );
-    for (const item of [...(discovered?.fields ?? []), ...manualFields]) {
-      if (item.field.kind === 'data') map.set(encodeEventField(item.field), item);
-    }
-    return [...map].map(([name, item]) => ({
-      name,
-      label:
-        item.field.kind === 'data'
-          ? `Data: ${item.field.path.join(' › ')}`
-          : item.field.name === 'runDurationMs'
-            ? WORKFLOW_EVENT_RUN_FIELD_LABELS.runDurationMs
-            : item.field.name === 'runResult'
-              ? WORKFLOW_EVENT_RUN_FIELD_LABELS.runResult
-              : item.field.name,
-      type: item.types.length === 1 && ['number', 'boolean'].includes(item.types[0]!) ? item.types[0]! : 'string',
-    }));
-  }, [discovered, manualFields]);
+  const fields = useMemo(
+    () => workflowEventFields([...(discovered?.fields ?? []), ...manualFields]),
+    [discovered, manualFields],
+  );
   const types = useMemo(() => new Map(fields.map((f) => [f.name, f.type])), [fields]);
   const desired = useMemo(() => {
     try {
@@ -89,6 +69,8 @@ export function useWorkflowEventsController(open: boolean) {
       return { query: null, error: e instanceof Error ? e.message : 'Complete the query.' };
     }
   }, [draft, types]);
+  const matchesApplied =
+    applied && desired.query && workflowEventQueryIdentity(desired.query) === workflowEventQueryIdentity(applied);
 
   function cancelExport() {
     exportRequest.current?.abort();
@@ -114,18 +96,9 @@ export function useWorkflowEventsController(open: boolean) {
     // Drop sampled names and unrelated fields, but keep the schema for edited
     // conditions (including incomplete ones) so a numeric filter cannot become text.
     const d = currentDraft.current;
-    const selected = new Set([...d.columns, ...d.groups, d.distinct]);
-    function visit(group: Draft['filters']) {
-      for (const rule of group.rules) {
-        if ('rules' in rule) visit(rule as Draft['filters']);
-        else selected.add(rule.field);
-      }
-    }
-    visit(d.filters);
-    setDiscovered((previous) => {
-      const fields = previous?.fields.filter((f) => selected.has(encodeEventField(f.field)));
-      return fields?.length ? { sampled: true, truncated: false, eventNames: [], fields } : null;
-    });
+    clearOtherSamples();
+    const selected = new Set([...d.columns, ...d.groups, d.distinct, ...conditionFields(d.filters)]);
+    setDiscovered((previous) => selectedEventSample(previous, selected));
   }
 
   async function run(query: WorkflowEventQuery, previous: WorkflowEventQuery[], discover = false) {
@@ -245,21 +218,17 @@ export function useWorkflowEventsController(open: boolean) {
     onAccessDenied,
     setDraft,
     setColumns: (columns: string[]) => {
-      const nextDraft = { ...draft, columns };
-      setDraft(nextDraft);
-      try {
-        const query = buildWorkflowEventQuery(nextDraft, types);
-        if (
-          open &&
-          applied &&
-          query.includeRunMetadata &&
-          !applied.includeRunMetadata &&
-          workflowEventQueryIdentity(query) === workflowEventQueryIdentity(applied)
-        )
-          void run(query, []);
-      } catch {
-        /* Column selection does not submit incomplete edited conditions. */
-      }
+      setDraft((previous) => ({ ...previous, columns }));
+      // Only adding the first run column to the displayed query can require another read.
+      if (
+        open &&
+        matchesApplied &&
+        desired.query?.mode === 'events' &&
+        !desired.query.includeRunMetadata &&
+        !applied.includeRunMetadata &&
+        columnsNeedRunMetadata(columns)
+      )
+        void run({ ...desired.query, includeRunMetadata: true }, []);
     },
     fields,
     customFields: manualFields.flatMap(({ field, types }) =>
@@ -300,13 +269,7 @@ export function useWorkflowEventsController(open: boolean) {
       setDiscovered(null);
       setManualFields(restored.fields);
     },
-    stale: Boolean(
-      result &&
-        (error ||
-          !desired.query ||
-          !applied ||
-          workflowEventQueryIdentity(desired.query) !== workflowEventQueryIdentity(applied)),
-    ),
+    stale: Boolean(result && (error || !matchesApplied)),
     hasPrevious: pages.length > 0,
     previous: () => {
       const query = pages.at(-1);

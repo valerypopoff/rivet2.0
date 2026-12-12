@@ -1,6 +1,17 @@
 import { test } from 'node:test';
+import {
+  analysisFields,
+  analysisTable,
+  buildAnalysis,
+  newAnalysisDraft,
+  refreshAnalysisFields,
+  reportFields,
+  restoreAnalysis,
+} from '../dashboard/entityAnalytics';
 import assert from 'node:assert/strict';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
+import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import { workflowEventColumns, workflowEventColumnValue } from '../dashboard/workflowEventColumns';
 import { prepareCombinedEventsCsv, prepareWorkflowEventsCsv } from '../dashboard/workflowEventsCsv';
 import {
   buildWorkflowEventQuery,
@@ -8,6 +19,8 @@ import {
   restoreWorkflowEventQuery,
   decodeEventField,
   encodeEventField,
+  eventFilterListText,
+  eventFilterValues,
   initialWorkflowEventRange,
   localTime,
   removeWorkflowEventField,
@@ -22,7 +35,7 @@ import {
   refId,
   restoreCombine,
 } from '../dashboard/workflowEventsCombineDraft';
-import { requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
+import { requestAnalysis, requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
 
 const csvQuery = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', mode: 'events' as const };
 const csvRow = {
@@ -35,15 +48,144 @@ const csvRow = {
   metadata: { projectName: 'Project' },
   data: { text: 'Comma, "quote"\nline', number: -42, boolean: false, nothing: null, nested: { value: 'λ' } },
 };
-const csvPage = (
-  rows: Array<Omit<typeof csvRow, 'metadata'> & { metadata: Record<string, unknown> }> = [csvRow],
-  nextCursor: string | null = null,
-) => ({
+const csvPage = (rows: WorkflowEventRow[] = [csvRow], nextCursor: string | null = null) => ({
   queriedAt: '2026-12-01T10:00:01Z',
   rows,
   nextCursor,
   groups: [],
   truncated: false,
+});
+
+test('analytics preserves selected numeric fields across discovery and saves only relevant and declared fields', () => {
+  const scene = { kind: 'data' as const, path: ['thread', 'currentScene'] };
+  const player = { kind: 'data' as const, path: ['thread', 'userId'] };
+  const sceneName = encodeEventField(scene);
+  const library = { entities: [{ name: 'Player', field: player }], reports: [] };
+  const base = newAnalysisDraft(
+    {
+      ...csvQuery,
+      eventName: 'continuation',
+      source: 'editor-server',
+      projectId: '',
+      groups: ['', ''],
+      metric: 'count',
+      distinct: '',
+      filters: { combinator: 'or', rules: [{ field: sceneName, operator: '>', value: '0' }] },
+    },
+    { sampled: true, truncated: false, eventNames: [], fields: [{ field: scene, types: ['number'] }] },
+    [{ name: encodeEventField({ kind: 'data', path: ['legacy.key'] }), type: 'boolean' }],
+  );
+  const draft = refreshAnalysisFields(
+    { ...base, entity: encodeEventField(player), property: 'max', input: sceneName, statistic: 'average' },
+    {
+      sampled: true,
+      truncated: false,
+      eventNames: [],
+      fields: [
+        { field: scene, types: ['string'] },
+        { field: { kind: 'data', path: ['other'] }, types: ['string'] },
+      ],
+    },
+    library,
+  );
+  const fields = analysisFields(draft, library);
+  const query = buildAnalysis(draft, fields);
+  assert.equal(query.input?.type, 'number');
+  assert.deepEqual(query.source.filter, {
+    combinator: 'and',
+    rules: [
+      { combinator: 'or', rules: [{ field: scene, operator: 'gt', value: 0 }] },
+      { field: { kind: 'metadata', name: 'source' }, operator: 'eq', value: 'editor-server' },
+    ],
+  });
+  const saved = reportFields(draft, fields);
+  assert.deepEqual(saved, [{ field: scene, type: 'number' }, ...base.custom]);
+  const restored = restoreAnalysis({ id: 'id', name: 'Depth', fields: saved, query }, null);
+  assert.deepEqual(buildAnalysis(restored, analysisFields(restored, library)), query);
+  assert.throws(
+    () => buildAnalysis({ ...draft, property: 'elapsed', input: '', gapMinutes: '-5' }, fields),
+    /positive/,
+  );
+});
+
+test('analytics keeps copied condition types and flattens project scope without nesting an AND group', () => {
+  const id = { kind: 'data' as const, path: ['id'] };
+  const depth = { kind: 'data' as const, path: ['depth'] };
+  const base = newAnalysisDraft(
+    {
+      ...csvQuery,
+      eventName: '',
+      source: '',
+      projectId: 'project',
+      groups: ['', ''],
+      metric: 'count',
+      distinct: '',
+      filters: { combinator: 'and', rules: [{ field: encodeEventField(id), operator: '=', value: '007' }] },
+    },
+    {
+      sampled: true,
+      truncated: false,
+      eventNames: [],
+      fields: [id, depth].map((field) => ({ field, types: ['null', 'number'] })),
+    },
+    [],
+  );
+  const fields = analysisFields(base, { entities: [], reports: [] });
+  assert.equal(fields.find((f) => f.name === encodeEventField(depth))?.type, 'number');
+  assert.deepEqual(buildAnalysis(base, fields).source.filter, {
+    combinator: 'and',
+    rules: [
+      { field: id, operator: 'eq', value: '007' },
+      { field: { kind: 'metadata', name: 'projectId' }, operator: 'eq', value: 'project' },
+    ],
+  });
+});
+
+test('analytics checks the statistic, grouping and population before rendering or exporting', async (t) => {
+  const signal = new AbortController().signal;
+  const duration = { kind: 'metadata', name: 'runDurationMs' } as const;
+  const query = {
+    mode: 'analytics',
+    source: { from: csvQuery.from, to: csvQuery.to },
+    property: 'value',
+    input: { field: duration, type: 'number' },
+    statistic: 'average',
+  } as const;
+  const row = { group: null, value: 1250, count: '2' };
+  const result = {
+    mode: 'analytics',
+    queriedAt: csvPage().queriedAt,
+    matched: '3',
+    invalidKeys: '0',
+    excluded: '1',
+    rows: [row],
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(result));
+  const table = analysisTable(query, await requestAnalysis(query, signal));
+  assert.deepEqual(table.headers, ['Average · Field value · Run time (ms)', 'Events']);
+  for (const statistic of ['count', 'distinct'] as const)
+    await assert.rejects(requestAnalysis({ ...query, statistic }, signal), /invalid analytics/);
+  result.rows = [{ ...row, count: '1' }];
+  await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
+  result.rows.push({ ...row, count: '1', value: 0 });
+  await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
+  assert.equal((await requestAnalysis({ ...query, statistic: 'distribution' }, signal)).rows.length, 2);
+});
+
+test('column choices deduplicate fields and keep selected columns missing from a later sample', () => {
+  const id = encodeEventField({ kind: 'metadata', name: 'operationId' });
+  const name = encodeEventField({ kind: 'metadata', name: 'projectName' });
+  const omitted = encodeEventField({ kind: 'data', path: ['nested', 'value'] });
+  const { columnOptions, columns } = workflowEventColumns([{ name: id }, { name }], [omitted, id, name]);
+  assert.deepEqual(
+    columnOptions.map((option) => option.value),
+    ['time', 'event', 'project', id, name, omitted],
+  );
+  const event = { ...csvRow, metadata: { ...csvRow.metadata, operationId: 'shadowed' } };
+  assert.deepEqual(
+    columns.map(({ field }) => workflowEventColumnValue(event, field)),
+    ['λ', 'op', 'Project'],
+  );
 });
 
 test('CSV carries one outcome view across pages and exports numeric run time with enum results', async (t) => {
@@ -215,8 +357,43 @@ test('event filters preserve typed values and literal path segments', () => {
     combinator: 'and',
     rules: [{ field: decodeEventField(field), operator: 'eq', value: 123 }],
   });
-  for (const operator of ['missing', 'null', 'notNull', 'exists'])
-    assert.ok(toEventFilter({ combinator: 'or', rules: [{ field, operator, value: '' }] }, new Map()));
+  for (const [operator, expected] of Object.entries({
+    missing: 'missing',
+    null: 'isNull',
+    notNull: 'notNull',
+    exists: 'exists',
+  })) {
+    assert.deepEqual(toEventFilter({ combinator: 'or', rules: [{ field, operator, value: 'stale' }] }, new Map()), {
+      combinator: 'or',
+      rules: [{ field: decodeEventField(field), operator: expected }],
+    });
+  }
+});
+
+test('list filters parse pasted values by type and enforce the API limits', () => {
+  const field = encodeEventField({ kind: 'data', path: ['id'] });
+  const filter = (value: unknown, type = 'string', operator = 'in') =>
+    toEventFilter({ combinator: 'and', rules: [{ field, operator, value }] }, new Map([[field, type]]));
+  const full = Array.from({ length: 100 }, (_, i) => String(i));
+  for (const [operator, type, value, expected] of [
+    ['in', 'number', '10,20,\r\n30\n\n40\n', [10, 20, 30, 40]],
+    ['notIn', 'boolean', 'true, false\ntrue', [true, false, true]],
+    ['in', 'string', full, full],
+  ] as const) {
+    assert.deepEqual(filter(value, type, operator), {
+      combinator: 'and',
+      rules: [{ field: decodeEventField(field), operator, value: expected }],
+    });
+  }
+  for (const value of ['\n ,', [], [...full, 'extra']]) assert.throws(() => filter(value), /1–100 values/);
+  assert.throws(() => filter('true\nmaybe', 'boolean'), /true or false/);
+});
+
+test('a saved list keeps each literal on one line even after another entry is edited', () => {
+  const saved = ['one,two', 'three\r\nfour', '"quoted"', '   ', '', 'plain'];
+  const text = eventFilterListText(saved);
+  assert.equal(text.split('\n').length, saved.length);
+  assert.deepEqual(eventFilterValues(text + '\nadded'), [...saved, 'added']);
 });
 
 test('local date edits reject skipped clock times without rewriting the displayed draft', (t) => {
@@ -324,22 +501,17 @@ test('saved queries round-trip filters, value types, date range, grouping and di
   );
   assert.deepEqual(saved.columns, ['event', decodeEventField(user), decodeEventField(active)]);
   assert.deepEqual(restoreWorkflowEventQuery({ ...saved, columns: [] }).draft.columns, []);
+  assert.throws(() => restoreWorkflowEventQuery({ ...saved, columns: ['event', 'event'] }), /Duplicate saved column/);
+  assert.throws(() => restoreWorkflowEventQuery({ ...saved, columns: [{ kind: 'data', path: [] }] }), /valid field/);
   assert.ok(!('cursor' in saved.query) && !('limit' in saved.query));
-  for (const entry of [
-    { field: { kind: 'data', path: 'not-an-array' }, type: 'number' },
-    { field: { kind: 'data', path: ['unused'] }, type: 'unsupported' },
-    saved.fieldTypes[0],
-  ])
-    assert.throws(() =>
-      restoreWorkflowEventQuery(
-        JSON.parse(
-          JSON.stringify({
-            ...saved,
-            fieldTypes: [...saved.fieldTypes, entry],
-          }),
-        ),
-      ),
-    );
+  for (const [entry, reason] of [
+    [{ field: { kind: 'data', path: 'not-an-array' }, type: 'number' }, /valid field/],
+    [{ field: { kind: 'data', path: ['unused'] }, type: 'unsupported' }, /field type/],
+    [saved.fieldTypes[0], /Duplicate saved field/],
+  ] as const) {
+    const invalid = { ...saved, fieldTypes: [...saved.fieldTypes, entry] };
+    assert.throws(() => restoreWorkflowEventQuery(JSON.parse(JSON.stringify(invalid))), reason);
+  }
 });
 test('unfinished rules reject instead of silently broadening a query', () => {
   const field = encodeEventField({ kind: 'data', path: ['x'] });
@@ -349,7 +521,6 @@ test('unfinished rules reject instead of silently broadening a query', () => {
     { field, operator: '=', value: 'not a number' },
   ])
     assert.throws(() => toEventFilter({ combinator: 'and', rules: [rule] }, new Map([[field, 'number']])));
-  assert.throws(() => decodeEventField('{"kind":"data","path":[]}'));
   assert.throws(() => decodeEventField('{"kind":"metadata","name":"sql"}'));
   assert.throws(() => toEventFilter({ combinator: 'and', rules: [{ combinator: 'or', rules: [] }] }, new Map()));
   for (const value of [true, null, undefined, '9007199254740993'])
@@ -407,7 +578,7 @@ test('submitted query identity includes active types and excludes inactive contr
   );
   assert.equal(
     workflowEventQueryIdentity(numeric),
-    workflowEventQueryIdentity({ ...numeric, cursor: 'next', limit: 2 }),
+    workflowEventQueryIdentity({ ...numeric, cursor: 'next', limit: 2, includeRunMetadata: true, outcomeView: 'view' }),
   );
   assert.equal(
     workflowEventQueryIdentity(numeric),
@@ -458,24 +629,7 @@ test('removing a custom field preserves other controls and cannot silently broad
 
 test('successful event validation preserves arbitrary JSON keys without projecting data', async (t) => {
   const data = JSON.parse('{"__proto__":{"value":1},"a.b":null}');
-  const body = {
-    queriedAt: '2026-12-01T00:00:00Z',
-    rows: [
-      {
-        eventId: 'id',
-        recordedAt: '2026-12-01T00:00:00.000001Z',
-        eventName: 'event',
-        source: 'test',
-        projectId: 'p',
-        operationId: 'op',
-        metadata: {},
-        data,
-      },
-    ],
-    groups: [],
-    nextCursor: null,
-    truncated: false,
-  };
+  const body = csvPage([{ ...csvRow, data }]);
   t.mock.method(globalThis, 'fetch', async () => Response.json(body));
   const response = await workflowEventsRequest('query', csvQuery, new AbortController().signal);
   assert.deepEqual(response.rows[0]?.data, data);

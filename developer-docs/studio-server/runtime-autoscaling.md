@@ -88,9 +88,10 @@ inherits the old pod's longer lifecycle hook.
 
 ## Legacy OnDelete controller
 
-The earlier journal-based controller and paired pools remain application
-runtime for legacy installations. Preserve the image's embedded import closure
-when deleting release tooling after the observation period.
+The following notes are historical. The chart no longer runs the controller,
+creates paired pools or permits OnDelete. The API image still contains the
+inactive bundle. Existing Docker manifest readers and supervisor tests use
+some of its modules. Follow the [release guide](release.md) for new upgrades.
 
 ### Scope and delivery status
 

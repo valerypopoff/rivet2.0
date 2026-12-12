@@ -1,4 +1,9 @@
 import type { CombineQuery, CombineResult } from '../../studio-server-shared/workflow-events-combine';
+import {
+  propertyInfo,
+  type AnalysisQuery,
+  type AnalysisResult,
+} from '../../studio-server-shared/workflow-events-analytics';
 import { z } from 'zod';
 import { createResponseError, parseJsonResponse } from './apiRequest';
 import {
@@ -69,6 +74,7 @@ const schemas = {
     canRecord: z.boolean(),
     canBrowse: z.boolean(),
     canCombine: z.boolean().optional(),
+    canAnalyze: z.boolean().optional(),
     retentionDays: z.number().int().min(1).max(3650),
   }),
 };
@@ -134,6 +140,51 @@ async function eventRequest(path: string, body: unknown, signal: AbortSignal) {
   });
   return { data: await parseJsonResponse<unknown>(response), response };
 }
+const scalar = z.union([z.number().finite(), z.boolean(), z.string()]);
+const timestamp = z.string().datetime();
+const analysisResult = z.strictObject({
+  mode: z.literal('analytics'),
+  queriedAt: timestamp,
+  matched: count,
+  invalidKeys: count,
+  excluded: count,
+  rows: z.array(z.strictObject({ group: scalar.nullable(), value: scalar, count })).max(500),
+});
+export async function requestAnalysis(q: AnalysisQuery, signal: AbortSignal): Promise<AnalysisResult> {
+  const { data, response } = await eventRequest('query', q, signal);
+  const parsed = analysisResult.safeParse(data);
+  const invalid = () => createResponseError(response.status, 'The server returned an invalid analytics report.');
+  if (!parsed.success) throw invalid();
+  const { kind, unit } = propertyInfo(q.property, q.input?.type);
+  const counting = q.statistic === 'count' || q.statistic === 'distinct';
+  const expected = counting || kind === 'seconds' ? 'number' : kind === 'time' ? 'string' : kind;
+  const groups = new Set<AnalysisResult['rows'][number]['group']>();
+  const { rows, matched, invalidKeys, excluded } = parsed.data;
+  const available = BigInt(matched) - BigInt(invalidKeys);
+  let observations = BigInt(excluded);
+  for (const { group, value, count } of rows) {
+    if ((group !== null) !== !!q.breakdown || typeof value !== expected || BigInt(count) === 0n) throw invalid();
+    if (q.statistic !== 'distribution' && groups.has(group)) throw invalid();
+    groups.add(group);
+    if (q.statistic === 'count' && String(value) !== count) throw invalid();
+    if (
+      q.statistic === 'distinct' &&
+      (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > BigInt(count))
+    )
+      throw invalid();
+    if (kind === 'time' && !counting && !timestamp.safeParse(value).success) throw invalid();
+    observations += BigInt(count);
+  }
+  // Every event contributes once. Each history loses at least its first event when pairing.
+  if (
+    observations > available ||
+    (unit === 'event' && observations !== available) ||
+    (unit === 'interval' && available > 0n && observations === available)
+  )
+    throw invalid();
+  return parsed.data;
+}
+
 export async function requestCombinedEvents(q: CombineQuery, signal: AbortSignal): Promise<CombineResult> {
   const { data, response } = await eventRequest('query', q, signal).catch((error: unknown) => {
     const e = error as { status?: number; message?: string };

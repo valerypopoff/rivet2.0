@@ -946,11 +946,12 @@ independently without moving the title or the active section.
 The Project Settings case in `modal-sizing.spec.ts` uses 40 incoming references
 and verifies fixed header/navigation geometry and fully visible final actions
 on wide, narrow and short viewports, scrolling only the active content panel.
-Project connections has an explicit content-sizing exception in this same owner:
-it keeps the ordinary width as a minimum, grows to fit the diagram when space is
-available, and stays within the same viewport gutters. Both its dialog and its
-Atlaskit positioner use that policy; diagrams wider than the available viewport
-keep horizontal scrolling inside the modal.
+Project connections and Workflow events use content sizing in this same owner.
+They keep the ordinary width as a minimum and grow within the same viewport
+gutters. The map uses the diagram's preferred width. Workflow events uses the
+minimum width required by the result table so wrapping form controls do not
+stretch the dialog. The dialog and its Atlaskit positioner share these limits.
+Oversized diagrams and tables scroll horizontally inside the modal.
 `dashboard/WorkflowLibraryPanel.css` owns the shared dark dialog surface, zero
 body padding and dimmed/blurred Atlaskit backdrop. Register each new dialog and
 its `--body`/`--blanket` IDs there. Bundle dialogs, including Compare bundles,

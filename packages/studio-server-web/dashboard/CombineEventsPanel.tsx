@@ -200,7 +200,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent }: Props) {
           {saved.selectedId ? 'Update query' : 'Save query'}
         </Button>
         {saved.selectedId && (
-          <Button onClick={saved.remove} isDisabled={saved.disabled}>
+          <Button appearance="danger" onClick={saved.remove} isDisabled={saved.disabled}>
             Delete saved query
           </Button>
         )}
