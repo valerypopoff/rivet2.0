@@ -1,4 +1,13 @@
 import { test } from 'node:test';
+import {
+  analysisFields,
+  analysisTable,
+  buildAnalysis,
+  newAnalysisDraft,
+  refreshAnalysisFields,
+  reportFields,
+  restoreAnalysis,
+} from '../dashboard/entityAnalytics';
 import assert from 'node:assert/strict';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
@@ -26,7 +35,7 @@ import {
   refId,
   restoreCombine,
 } from '../dashboard/workflowEventsCombineDraft';
-import { requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
+import { requestAnalysis, requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
 
 const csvQuery = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', mode: 'events' as const };
 const csvRow = {
@@ -45,6 +54,122 @@ const csvPage = (rows: WorkflowEventRow[] = [csvRow], nextCursor: string | null 
   nextCursor,
   groups: [],
   truncated: false,
+});
+
+test('analytics preserves selected numeric fields across discovery and saves only relevant and declared fields', () => {
+  const scene = { kind: 'data' as const, path: ['thread', 'currentScene'] };
+  const player = { kind: 'data' as const, path: ['thread', 'userId'] };
+  const sceneName = encodeEventField(scene);
+  const library = { entities: [{ name: 'Player', field: player }], reports: [] };
+  const base = newAnalysisDraft(
+    {
+      ...csvQuery,
+      eventName: 'continuation',
+      source: 'editor-server',
+      projectId: '',
+      groups: ['', ''],
+      metric: 'count',
+      distinct: '',
+      filters: { combinator: 'or', rules: [{ field: sceneName, operator: '>', value: '0' }] },
+    },
+    { sampled: true, truncated: false, eventNames: [], fields: [{ field: scene, types: ['number'] }] },
+    [{ name: encodeEventField({ kind: 'data', path: ['legacy.key'] }), type: 'boolean' }],
+  );
+  const draft = refreshAnalysisFields(
+    { ...base, entity: encodeEventField(player), property: 'max', input: sceneName, statistic: 'average' },
+    {
+      sampled: true,
+      truncated: false,
+      eventNames: [],
+      fields: [
+        { field: scene, types: ['string'] },
+        { field: { kind: 'data', path: ['other'] }, types: ['string'] },
+      ],
+    },
+    library,
+  );
+  const fields = analysisFields(draft, library);
+  const query = buildAnalysis(draft, fields);
+  assert.equal(query.input?.type, 'number');
+  assert.deepEqual(query.source.filter, {
+    combinator: 'and',
+    rules: [
+      { combinator: 'or', rules: [{ field: scene, operator: 'gt', value: 0 }] },
+      { field: { kind: 'metadata', name: 'source' }, operator: 'eq', value: 'editor-server' },
+    ],
+  });
+  const saved = reportFields(draft, fields);
+  assert.deepEqual(saved, [{ field: scene, type: 'number' }, ...base.custom]);
+  const restored = restoreAnalysis({ id: 'id', name: 'Depth', fields: saved, query }, null);
+  assert.deepEqual(buildAnalysis(restored, analysisFields(restored, library)), query);
+  assert.throws(
+    () => buildAnalysis({ ...draft, property: 'elapsed', input: '', gapMinutes: '-5' }, fields),
+    /positive/,
+  );
+});
+
+test('analytics keeps copied condition types and flattens project scope without nesting an AND group', () => {
+  const id = { kind: 'data' as const, path: ['id'] };
+  const depth = { kind: 'data' as const, path: ['depth'] };
+  const base = newAnalysisDraft(
+    {
+      ...csvQuery,
+      eventName: '',
+      source: '',
+      projectId: 'project',
+      groups: ['', ''],
+      metric: 'count',
+      distinct: '',
+      filters: { combinator: 'and', rules: [{ field: encodeEventField(id), operator: '=', value: '007' }] },
+    },
+    {
+      sampled: true,
+      truncated: false,
+      eventNames: [],
+      fields: [id, depth].map((field) => ({ field, types: ['null', 'number'] })),
+    },
+    [],
+  );
+  const fields = analysisFields(base, { entities: [], reports: [] });
+  assert.equal(fields.find((f) => f.name === encodeEventField(depth))?.type, 'number');
+  assert.deepEqual(buildAnalysis(base, fields).source.filter, {
+    combinator: 'and',
+    rules: [
+      { field: id, operator: 'eq', value: '007' },
+      { field: { kind: 'metadata', name: 'projectId' }, operator: 'eq', value: 'project' },
+    ],
+  });
+});
+
+test('analytics checks the statistic, grouping and population before rendering or exporting', async (t) => {
+  const signal = new AbortController().signal;
+  const duration = { kind: 'metadata', name: 'runDurationMs' } as const;
+  const query = {
+    mode: 'analytics',
+    source: { from: csvQuery.from, to: csvQuery.to },
+    property: 'value',
+    input: { field: duration, type: 'number' },
+    statistic: 'average',
+  } as const;
+  const row = { group: null, value: 1250, count: '2' };
+  const result = {
+    mode: 'analytics',
+    queriedAt: csvPage().queriedAt,
+    matched: '3',
+    invalidKeys: '0',
+    excluded: '1',
+    rows: [row],
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(result));
+  const table = analysisTable(query, await requestAnalysis(query, signal));
+  assert.deepEqual(table.headers, ['Average · Field value · Run time (ms)', 'Events']);
+  for (const statistic of ['count', 'distinct'] as const)
+    await assert.rejects(requestAnalysis({ ...query, statistic }, signal), /invalid analytics/);
+  result.rows = [{ ...row, count: '1' }];
+  await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
+  result.rows.push({ ...row, count: '1', value: 0 });
+  await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
+  assert.equal((await requestAnalysis({ ...query, statistic: 'distribution' }, signal)).rows.length, 2);
 });
 
 test('column choices deduplicate fields and keep selected columns missing from a later sample', () => {

@@ -52,6 +52,7 @@ import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-sto
 import { workflowEventSettingsRepository, writeWorkflowEventSettings } from '../workflow-events/settings.js';
 import { createServerWorkflowEventService, disposeWorkflowEvents } from '../workflow-events/runtime.js';
 import { verifyCombine } from './helpers/workflow-event-combine.js';
+import { verifyAnalytics } from './helpers/workflow-event-analytics.js';
 import { appSettingsRouter, createCombineSettingsRouter } from '../routes/app-settings.js';
 
 const docker = (...args: string[]) =>
@@ -161,6 +162,7 @@ try {
   assert.deepEqual((await migrateManagedWorkflowSchema(admin)).appliedVersions, []);
   const store = new WorkflowEventStore(writer, reader);
   await verifyCombine(admin, store);
+  await verifyAnalytics(admin, store);
   await verifyWorkflowEventRunOutcomes(admin, store);
   const receipts = await Promise.all(
     Array.from({ length: 20 }, () => store.append(event('duplicate', { n: 1 }), 'test')),
@@ -575,6 +577,10 @@ try {
     storedRows.every((row) => row.data.failure === 'lost-acknowledgement' || row.data.failure === 'database-timeout'),
   );
   if (process.argv.includes('--browser')) {
+    await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+      SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+s*interval '1 second','continuation',gen_random_uuid()::text,'published-endpoint','game','game','{}',
+        jsonb_build_object('story',jsonb_build_object('id','A'),'thread',jsonb_build_object('id',id,'currentScene',scene))
+      FROM (VALUES (1,0,1),(1,10,3),(1,30,2),(2,3,1),(2,63,5)) turns(id,s,scene)`);
     await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
       SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+n*interval '1 microsecond',alias,gen_random_uuid()::text,'browser-combine','browser','browser',
         jsonb_build_object('rootRunId',alias||n),CASE WHEN alias='combine_left'

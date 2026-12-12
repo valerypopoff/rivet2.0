@@ -1,4 +1,6 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EntityAnalyticsPanel } from './EntityAnalyticsPanel';
+import { clearAnalysisSample, newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { CombineEventsPanel } from './CombineEventsPanel';
 import { newCombineDraft } from './workflowEventsCombineDraft';
@@ -8,7 +10,11 @@ import ChevronDownIcon from 'majesticons/line/chevron-down-line.svg?react';
 import ChevronRightIcon from 'majesticons/line/chevron-right-line.svg?react';
 import { EventConditions } from './EventConditions';
 import 'react-querybuilder/dist/query-builder.css';
-import type { WorkflowEventColumn, WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import type {
+  WorkflowEventCapabilities,
+  WorkflowEventColumn,
+  WorkflowEventRow,
+} from '../../studio-server-shared/workflow-events-types';
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
 import { localTime } from './workflowEventsQuery';
@@ -75,25 +81,36 @@ const EventRow = memo(function EventRow({
 
 export default function WorkflowEventsModal({ open, onClose }: { open: boolean; onClose(): void }) {
   const [combining, setCombining] = useState(false);
-  const [canCombine, setCanCombine] = useState(false);
+  const [analytics, setAnalytics] = useState(false);
+  const [analysis, setAnalysis] = useState<AnalysisDraft | null>(null);
+  const updateAnalysis = useCallback(
+    (update: (current: AnalysisDraft) => AnalysisDraft) => setAnalysis((current) => current && update(current)),
+    [],
+  );
+  const [capabilities, setCapabilities] = useState<Pick<WorkflowEventCapabilities, 'canCombine' | 'canAnalyze'> | null>(
+    null,
+  );
+  const content = useRef<HTMLDivElement>(null);
   const [combineDraft, setCombineDraft] = useState(newCombineDraft);
   useEffect(() => {
     if (!open) {
-      setCanCombine(false);
+      setCapabilities(null);
       return;
     }
     const owner = new AbortController();
     void workflowEventsRequest('capabilities', undefined, owner.signal)
       .then((info) => {
-        if (!owner.signal.aborted) setCanCombine(info.canBrowse && info.canCombine === true);
+        if (!owner.signal.aborted) setCapabilities(info.canBrowse ? info : {});
       })
       .catch(() => {
-        if (!owner.signal.aborted) setCanCombine(false);
+        if (!owner.signal.aborted) setCapabilities({});
       });
     return () => owner.abort();
   }, [open]);
-  const c = useWorkflowEventsController(open && !combining);
-  const saved = useSavedWorkflowEventQueries(open && !combining, c);
+  const canCombine = capabilities?.canCombine;
+  const browsing = open && !combining && !analytics;
+  const c = useWorkflowEventsController(browsing, () => updateAnalysis(clearAnalysisSample));
+  const saved = useSavedWorkflowEventQueries(browsing, c);
   const { draft, setDraft, fields, result, applied } = c;
   const { columnOptions, columns } = useMemo(
     () => workflowEventColumns(fields, draft.columns),
@@ -110,6 +127,12 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
   const change = <K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) =>
     setDraft((previous) => ({ ...previous, [key]: value }));
   const fieldOptions = fields.map((field) => ({ value: field.name, label: field.label }));
+  function switchMode(next: boolean) {
+    if (next === analytics) return;
+    if (next && !analysis) setAnalysis(newAnalysisDraft(draft, c.discovered, c.customFields));
+    setAnalytics(next);
+    if (content.current) content.current.scrollTop = 0;
+  }
   if (!open) return null;
   return (
     <ModalDialog
@@ -125,6 +148,18 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
           <div className="workflow-events">
             <div className="project-settings-modal-header-row">
               <h2 className="project-settings-modal-title">Workflow events</h2>
+              <SegmentedControl label="Workflow events mode">
+                <SegmentedControlButton
+                  aria-label="Events mode"
+                  selected={!analytics}
+                  onClick={() => switchMode(false)}
+                >
+                  Events
+                </SegmentedControlButton>
+                <SegmentedControlButton selected={analytics} onClick={() => switchMode(true)}>
+                  Entity analytics
+                </SegmentedControlButton>
+              </SegmentedControl>
               <button
                 type="button"
                 className="project-settings-close-button"
@@ -134,8 +169,18 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                 ×
               </button>
             </div>
-            <div className="workflow-events-content">
-              {combining ? (
+            <div className="workflow-events-content" ref={content}>
+              {analytics && analysis ? (
+                capabilities?.canAnalyze ? (
+                  <EntityAnalyticsPanel draft={analysis} setDraft={updateAnalysis} onAccessDenied={c.onAccessDenied} />
+                ) : (
+                  <p role="status">
+                    {capabilities === null
+                      ? 'Checking analytics availability…'
+                      : 'Entity analytics is unavailable on this server.'}
+                  </p>
+                )
+              ) : combining ? (
                 <>
                   <SegmentedControl label="Event result view">
                     {(['events', 'summary'] as const).map((v) => (

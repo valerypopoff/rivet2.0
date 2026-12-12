@@ -100,6 +100,7 @@ export type WorkflowEventCapabilities = {
   canRecord: boolean;
   canBrowse: boolean;
   canCombine?: boolean;
+  canAnalyze?: boolean;
   retentionDays: number;
 };
 export type WorkflowEventFields = {

@@ -1,23 +1,15 @@
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
-  WORKFLOW_EVENT_RUN_FIELD_LABELS,
   type WorkflowEventColumn,
   type WorkflowEventQueryResult,
   type WorkflowEventRow,
 } from '../../studio-server-shared/workflow-events-types';
-import { decodeEventColumn } from './workflowEventsQuery';
+import { decodeEventColumn, rawEventColumnLabel } from './workflowEventsQuery';
 
 export function workflowEventColumnLabel(column: WorkflowEventColumn): string {
-  if (column === 'time') return 'Time (UTC)';
-  if (column === 'event') return 'Event';
-  if (column === 'project') return 'Project';
-  return column.kind === 'metadata'
-    ? column.name === 'runDurationMs'
-      ? 'Run time'
-      : column.name === 'runResult'
-        ? WORKFLOW_EVENT_RUN_FIELD_LABELS.runResult
-        : column.name
-    : `Data: ${column.path.join(' › ')}`;
+  return typeof column !== 'string' && column.kind === 'metadata' && column.name === 'runDurationMs'
+    ? 'Run time'
+    : rawEventColumnLabel(column);
 }
 
 /** Keep selected fields available even if the latest discovery sample omits them. */

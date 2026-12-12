@@ -78,6 +78,7 @@ export { readNodeExecutorProxySettings, writeNodeExecutorProxySettings } from '.
 export { readRunRecordingsSettings, writeRunRecordingsSettings } from './workflows/recordings-config.js';
 
 import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events/combine-settings.js';
+import { analysisRepository, parseAnalysisLibrary } from '../workflow-events/analytics-settings.js';
 export const appSettingsRouter = Router();
 appSettingsRouter.get('/server-ui-session', (req, res) => {
   const mode = getServerUiAuthMode();
@@ -178,6 +179,18 @@ registerSettingsResource({
   repository: workflowEventSettingsRepository,
   read: readWorkflowEventSettings,
   write: writeWorkflowEventSettings,
+});
+
+registerSettingsResource({
+  path: '/workflow-event-analytics',
+  repository: analysisRepository,
+  read: async () => (await analysisRepository.read()).value,
+  write: async (draft, revision) => {
+    if (!revision) throw createHttpError(428, 'Reload entity analytics before saving.');
+    const library = parseAnalysisLibrary(draft);
+    return (await analysisRepository.update(() => library, revision)).value;
+  },
+  maxBytes: 256 * 1024,
 });
 
 registerSettingsResource({

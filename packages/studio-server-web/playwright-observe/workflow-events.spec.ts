@@ -34,7 +34,7 @@ async function csvRows(download: Download) {
   return parseCsv(Buffer.concat(chunks).toString('utf8'), { bom: true });
 }
 
-async function setup(page: Page, { combine = false, rows = [row] } = {}) {
+async function setup(page: Page, { combine = false, rows = [row], analytics = false } = {}) {
   await mockDashboardShell(page);
   const queries: WorkflowEventQuery[] = [];
   await page.route('**/api/workflow-events/query', (route) => {
@@ -42,7 +42,16 @@ async function setup(page: Page, { combine = false, rows = [row] } = {}) {
     return route.fulfill({ json: result(rows) });
   });
   await page.route('**/api/workflow-events/capabilities', (route) =>
-    route.fulfill({ json: { protocol: 1, canBrowse: true, canRecord: false, canCombine: combine, retentionDays: 30 } }),
+    route.fulfill({
+      json: {
+        protocol: 1,
+        canBrowse: true,
+        canRecord: false,
+        canCombine: combine,
+        canAnalyze: analytics,
+        retentionDays: 30,
+      },
+    }),
   );
   if (combine)
     await page.route('**/api/app-settings/workflow-event-combinations', (route) =>
@@ -120,6 +129,227 @@ async function chooseEventOption(page: Page, label: string, option: string) {
   await eventSelectControl(page, label).click();
   await page.locator('.workflow-event-select__menu').getByText(option, { exact: true }).click();
 }
+
+test('denied event access removes unrelated analytics suggestions and keeps the edited measurement', async ({
+  page,
+}) => {
+  await setup(page, { analytics: true });
+  await page.route('**/api/app-settings/workflow-event-analytics', (route) =>
+    route.fulfill({ headers: { etag: '"one"' }, json: { entities: [], reports: [] } }),
+  );
+  await open(page);
+  await expect(page.locator('datalist option[value="workflow_step"]')).toHaveCount(1);
+  const analytics = page.getByRole('button', { name: 'Entity analytics', exact: true });
+  await analytics.click();
+  await chooseEventOption(page, 'Property', 'Data: user_id');
+  await page.route('**/api/workflow-events/query', (route) =>
+    route.fulfill({ status: 403, json: { error: 'Access revoked' } }),
+  );
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  await expect(page.getByRole('alert')).toContainText('Access revoked');
+  await analytics.click();
+  await expect(page.locator('#analytics-names option')).toHaveCount(0);
+  await expect(eventSelectControl(page, 'Property')).toContainText('Data: user_id');
+  await expect(eventSelectControl(page, 'Show')).toContainText('Average');
+  await eventSelectControl(page, 'Property').click();
+  const menu = page.locator('.workflow-event-select__menu');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByText('Data: text')).toHaveCount(0);
+});
+
+test('a retained analytics draft cannot overwrite a newer report after switching modes or a conflict', async ({
+  page,
+}) => {
+  await setup(page, { analytics: true });
+  const id = 'e58d250b-40c6-4832-9b08-db35ff032717';
+  let version = 1;
+  const copy = Promise.withResolvers<void>();
+  await page.route('**/api/app-settings/workflow-event-analytics', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      if (version === 2) {
+        version++;
+        return route.fulfill({ status: 409, json: { error: 'Conflict' } });
+      }
+      await copy.promise;
+      return route.fulfill({ headers: { etag: '"v4"' }, json: route.request().postDataJSON() });
+    }
+    const source = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', eventName: 'turn-' + version };
+    return route.fulfill({
+      headers: { etag: `"v${version}"` },
+      json: {
+        entities: [],
+        reports: [
+          {
+            id,
+            name: 'Turns',
+            fields: [],
+            query: { mode: 'analytics', property: 'events', statistic: 'count', source },
+          },
+        ],
+      },
+    });
+  });
+  await open(page);
+  const analytics = page.getByRole('button', { name: 'Entity analytics', exact: true });
+  await analytics.click();
+  await chooseEventOption(page, 'Saved reports', 'Turns');
+  const eventName = page.getByLabel('Event name', { exact: true });
+  await eventName.fill('local');
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  version++;
+  await analytics.click();
+  const update = page.getByRole('button', { name: 'Update report' });
+  const remove = page.getByRole('button', { name: 'Delete saved report' });
+  await expect(page.getByLabel('Report name', { exact: true })).toBeEnabled();
+  await expect(update).toBeDisabled();
+  await expect(remove).toBeDisabled();
+  await expect(eventName).toHaveValue('local');
+  await page.getByRole('button', { name: 'Reload latest' }).click();
+  await expect(eventName).toHaveValue('turn-2');
+  await update.click();
+  await expect(page.getByRole('button', { name: 'Keep as a copy' })).toBeVisible();
+  await expect(remove).toBeDisabled();
+  await page.getByRole('button', { name: 'Keep as a copy' }).click();
+  await page.getByLabel('Report name', { exact: true }).fill('My copy');
+  const request = page.waitForRequest((r) => r.url().endsWith('/workflow-event-analytics') && r.method() === 'PATCH');
+  await page.getByRole('button', { name: 'Save report' }).click();
+  const patch = await request;
+  expect(patch.headers()['if-match']).toBe('"v3"');
+  expect(patch.postDataJSON().reports).toMatchObject([
+    { id, query: { source: { eventName: 'turn-3' } } },
+    { name: 'My copy', query: { source: { eventName: 'turn-2' } } },
+  ]);
+  await eventName.fill('still editing');
+  copy.resolve();
+  await expect(update).toBeEnabled();
+  await expect(eventName).toHaveValue('still editing');
+  await expect(page.getByText('Saved', { exact: true })).toHaveCount(0);
+});
+
+test('Entity analytics keeps event drafts separate and ignores abandoned reads', async ({ page }) => {
+  const queries = await setup(page, { analytics: true });
+  await page.route('**/api/app-settings/workflow-event-analytics', (route) =>
+    route.fulfill({
+      headers: { etag: '"one"' },
+      json: {
+        entities: [{ name: 'Player', field: { kind: 'data', path: ['user_id'] } }],
+        reports: [],
+      },
+    }),
+  );
+  const gate = Promise.withResolvers<void>();
+  await page.route('**/api/workflow-events/query', async (route) => {
+    if (route.request().postDataJSON().mode !== 'analytics') return route.fallback();
+    await gate.promise;
+    return route.fulfill({
+      json: {
+        mode: 'analytics',
+        matched: '2',
+        excluded: '0',
+        invalidKeys: '0',
+        queriedAt: result().queriedAt,
+        rows: [{ group: null, value: 888, count: '1' }],
+      },
+    });
+  });
+  await open(page);
+  await page.getByLabel('Event name', { exact: true }).fill('original');
+  const analytics = page.getByRole('button', { name: 'Entity analytics', exact: true });
+  await analytics.click();
+  await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('original');
+  await page.getByLabel('Event name', { exact: true }).fill('turn');
+  await chooseEventOption(page, 'Analyze', 'Intervals');
+  await page.getByLabel(/Ignore pauses/).fill('30');
+  const pending = page.waitForRequest('**/api/workflow-events/query');
+  await page.getByRole('button', { name: 'Run report' }).click();
+  expect((await pending).postDataJSON()).toMatchObject({
+    mode: 'analytics',
+    source: { eventName: 'turn' },
+    entity: { path: ['user_id'] },
+    property: 'elapsed',
+    gapLimitSeconds: 1800,
+    statistic: 'average',
+  });
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  gate.resolve();
+  await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('original');
+  await expect.poll(() => queries.length).toBe(2);
+  await page.setViewportSize({ width: 540, height: 760 });
+  await analytics.click();
+  await expect(page.getByLabel(/Ignore pauses/)).toHaveValue('30');
+  await expect(page.getByRole('table', { name: 'Analytics results' })).toHaveCount(0);
+  const content = page.locator('.workflow-events-content');
+  await expect.poll(() => content.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const run = page.getByRole('button', { name: 'Run report' });
+  await run.click();
+  await expect(page.getByRole('cell', { name: '888' })).toBeVisible();
+  await page.route('**/api/workflow-events/query', (route) =>
+    route.fulfill({
+      json: {
+        mode: 'analytics',
+        matched: '2',
+        invalidKeys: '0',
+        excluded: '0',
+        queriedAt: result().queriedAt,
+        rows: [{ group: null, value: 15, count: '3' }],
+      },
+    }),
+  );
+  await run.click();
+  await expect(page.getByRole('alert')).toContainText('invalid analytics report');
+  await expect(page.getByRole('table', { name: 'Analytics results' })).toHaveCount(0);
+});
+
+test(
+  'Entity analytics saves a playthrough report, restores its fields and exports intervals',
+  { tag: '@managed-workflow-events' },
+  async ({ page }) => {
+    await setupManaged(
+      page,
+      'workflow-events/capabilities',
+      'workflow-events/fields',
+      'workflow-events/query',
+      'app-settings/workflow-event-analytics',
+    );
+    const enter = async () => {
+      await open(page);
+      await page.getByRole('button', { name: 'Entity analytics', exact: true }).click();
+    };
+    await enter();
+    await page.getByLabel('Event name', { exact: true }).fill('continuation');
+    await page.getByRole('button', { name: 'Find fields' }).click();
+    await page.getByLabel('Entity name', { exact: true }).fill('Playthrough');
+    await chooseEventOption(page, 'Identified by', 'Data: thread › id');
+    await page.getByRole('button', { name: 'Add entity' }).click();
+    await expect(eventSelectControl(page, 'Analyze')).toContainText('Playthrough');
+    await chooseEventOption(page, 'Property', 'Data: thread › currentScene');
+    await chooseEventOption(page, 'Measure', 'Highest value');
+    await chooseEventOption(page, 'Break down by', 'Data: story › id');
+    await page.getByLabel('Report name', { exact: true }).fill('Depth');
+    await page.getByRole('button', { name: 'Save report' }).click();
+    await expect(page.getByRole('button', { name: 'Update report' })).toBeEnabled();
+    await page.reload();
+    await enter();
+    await chooseEventOption(page, 'Property', 'Data: thread › id');
+    await expect(eventSelectControl(page, 'Show')).toContainText('Average');
+    await chooseEventOption(page, 'Saved reports', 'Depth');
+    await expect(eventSelectControl(page, 'Measure')).toContainText('Highest value');
+    await page.getByRole('button', { name: 'Run report' }).click();
+    const table = page.getByRole('table', { name: 'Analytics results' });
+    await expect(table.getByRole('cell')).toHaveText(['"A"', '4', '2']);
+    await chooseEventOption(page, 'Analyze', 'Events');
+    await page.getByRole('button', { name: /^Playthrough/ }).click();
+    await page.getByLabel('Entity name', { exact: true }).fill('Attempt');
+    await page.getByRole('button', { name: 'Rename entity' }).click();
+    await expect(page.getByRole('button', { name: /^Attempt/ })).toBeVisible();
+    await expect(eventSelectControl(page, 'Analyze')).toContainText('Events');
+    await chooseEventOption(page, 'Analyze', 'Intervals');
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export CSV' }).click();
+    const rows = await csvRows(await download);
+    expect(rows[1]).toEqual(['"A"', '30', '3']);
+  },
+);
 
 test('run outcomes arrive later, support typed filters, and export numeric durations', async ({ page }) => {
   await setup(page);
@@ -900,11 +1130,11 @@ test('saved queries restore unused fields and column order after draft changes a
   }
   const saved = page.getByText('Saved queries updated.', { exact: true });
   const headers = page.locator('th[scope="col"]');
-  const order = ['Project', 'Time (UTC)', 'Event'];
+  const order = ['Event', 'Project', 'Time (UTC)'];
   await page.getByLabel('Query name', { exact: true }).fill('Planned fields');
-  await page
-    .getByRole('button', { name: 'Reorder Project' })
-    .dragTo(page.getByRole('button', { name: 'Reorder Time (UTC)' }));
+  // Re-add Time at the end. A pointer drop suppresses the immediately following Save click.
+  await toggleColumns(page, ['Time (UTC)', 'Time (UTC)']);
+  await expect(headers).toHaveText(order);
   await page.getByRole('button', { name: 'Save query', exact: true }).click();
   await expect(saved).toBeVisible();
   const deleteButton = page.getByRole('button', { name: 'Delete saved query', exact: true });
@@ -920,7 +1150,7 @@ test('saved queries restore unused fields and column order after draft changes a
   await toggleColumns(page, ['Project']);
   await page.getByRole('button', { name: 'Close workflow events' }).click();
   await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
-  await expect(headers).toHaveText(['Time (UTC)', 'Event']);
+  await expect(headers).toHaveText(order.filter((label) => label !== 'Project'));
   await expect(remove).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
   await chooseEventOption(page, 'Saved queries', 'Planned fields');

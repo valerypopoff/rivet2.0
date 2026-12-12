@@ -1,7 +1,9 @@
+import type { ScalarType } from '../../studio-server-shared/workflow-events-analytics';
 import type { CombineConditions } from '../../studio-server-shared/workflow-events-combine';
 import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import type {
   WorkflowEventField,
+  WorkflowEventFields,
   WorkflowEventFilter,
   WorkflowEventRule,
   WorkflowEventQuery,
@@ -11,6 +13,7 @@ import type {
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   WORKFLOW_EVENT_METADATA_FIELDS,
+  WORKFLOW_EVENT_RUN_FIELD_LABELS,
   isWorkflowEventRunField,
   isWorkflowEventRange,
 } from '../../studio-server-shared/workflow-events-types';
@@ -63,6 +66,41 @@ export function decodeEventField(value: string): WorkflowEventField {
     throw new Error('Select a valid field.');
   return field;
 }
+
+// Pickers, analytics and exports use raw values. The explorer formats durations separately.
+export function rawEventColumnLabel(column: WorkflowEventColumn): string {
+  if (column === 'time') return 'Time (UTC)';
+  if (column === 'event') return 'Event';
+  if (column === 'project') return 'Project';
+  if (column.kind === 'data') return `Data: ${column.path.join(' › ')}`;
+  const { name } = column;
+  return name === 'runDurationMs' || name === 'runResult' ? WORKFLOW_EVENT_RUN_FIELD_LABELS[name] : name;
+}
+
+export function eventScalarType(type?: string): ScalarType {
+  return type === 'number' || type === 'boolean' ? type : 'string';
+}
+
+export function workflowEventFields(items: WorkflowEventFields['fields']) {
+  const map = new Map(
+    WORKFLOW_EVENT_METADATA_FIELDS.map((name) => [
+      encodeEventField({ kind: 'metadata', name }),
+      {
+        field: { kind: 'metadata', name } as WorkflowEventField,
+        types: [name === 'runDurationMs' ? 'number' : 'string'],
+      },
+    ]),
+  );
+  for (const item of items) {
+    if (item.field.kind === 'data') map.set(encodeEventField(item.field), item);
+  }
+  return [...map].map(([name, item]) => ({
+    name,
+    label: rawEventColumnLabel(item.field),
+    type: eventScalarType(item.types.length === 1 ? item.types[0] : undefined),
+  }));
+}
+
 const operators: Record<string, WorkflowEventRule['operator']> = {
   '=': 'eq',
   '!=': 'neq',
@@ -102,6 +140,27 @@ export function eventFilterValues(value: unknown): unknown[] {
       }
       return line.split(',').filter((item) => item.trim());
     });
+}
+
+export function selectedEventSample(
+  sample: WorkflowEventFields | null,
+  selected: Set<string>,
+): WorkflowEventFields | null {
+  const fields = sample?.fields.filter((f) => selected.has(encodeEventField(f.field)));
+  return fields?.length ? { sampled: true, truncated: false, eventNames: [], fields } : null;
+}
+
+// Include unfinished conditions so discovery cannot silently change their value types.
+export function conditionFields(filters: RuleGroupType) {
+  const names = new Set<string>();
+  const visit = (group: RuleGroupType) => {
+    for (const item of group.rules) {
+      if ('rules' in item) visit(item as RuleGroupType);
+      else names.add(item.field);
+    }
+  };
+  visit(filters);
+  return names;
 }
 
 export function toEventFilter(
@@ -172,16 +231,19 @@ export type WorkflowEventQueryDraft = {
   filters: RuleGroupType;
 };
 
-export function removeWorkflowEventField(draft: WorkflowEventQueryDraft & { columns: string[] }, field: string) {
+export function clearEventConditions(filters: RuleGroupType, field: string) {
   const clearConditions = (group: RuleGroupType): RuleGroupType => ({
     ...group,
     rules: group.rules.map((rule) =>
       'rules' in rule ? clearConditions(rule as RuleGroupType) : rule.field === field ? { ...rule, field: '~' } : rule,
     ),
   });
+  return clearConditions(filters);
+}
+export function removeWorkflowEventField(draft: WorkflowEventQueryDraft & { columns: string[] }, field: string) {
   return {
     ...draft,
-    filters: clearConditions(draft.filters),
+    filters: clearEventConditions(draft.filters, field),
     distinct: draft.distinct === field ? '' : draft.distinct,
     groups: draft.groups.map((value) => (value === field ? '' : value)) as [string, string],
     columns: draft.columns.filter((value) => value !== field),
@@ -295,7 +357,7 @@ export function captureWorkflowEventQuery(
     columns,
     fieldTypes: [...savedFields].map(([key, field]) => ({
       field,
-      type: types.get(key) === 'number' ? 'number' : types.get(key) === 'boolean' ? 'boolean' : 'string',
+      type: eventScalarType(types.get(key)),
     })),
   };
 }

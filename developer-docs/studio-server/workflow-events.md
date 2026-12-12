@@ -58,7 +58,106 @@ support text matching, and booleans and run results use equality, membership
 and presence checks. Run results retain their enumerated value picker. The API
 remains authoritative when validating executed and saved definitions.
 
-### Ordinary Events and Summary reads
+## Entity analytics
+
+The header switches between **Events** (the existing Events, Summary and
+Combine views) and **Entity analytics**. The first switch copies the ordinary
+event name, time range, conditions, source, project and known fields. The two
+drafts then change independently. Copied conditions keep their field types
+and the same AND/OR grouping, including project and source restrictions.
+Combine stays a separate event join.
+
+Switching away cancels the active read or export. Opening a saved report loads
+its settings without executing it. **Run report** and **Export CSV** each make
+one fresh, authorized request. Starting a run clears the previous table so
+a failed refresh cannot leave an old answer on screen. CSV never replaces
+the displayed results. Both paths validate the response against the requested
+measure, grouping and event count before displaying or exporting it.
+
+### Building a report
+
+1. Select the event name and time range. **Find fields** samples recent
+   matching events. Add missing paths or override mixed sample types under
+   **Custom fields**. Use a JSON array of segments for literal dots in keys.
+2. Give an entity a name and select its identifying field. For example,
+   Playthrough can use `thread.id`, Player can use `thread.userId` and Story
+   can use `story.id`. New entities remember the identifier's field type for
+   use in conditions and measures when a sample is unavailable. An explicit
+   custom field overrides discovery. Typed JSON IDs stay distinct in SQL
+   regardless of the picker type. Select an entity chip to rename or remove
+   it. Renaming preserves the report's subject and measure. Update or delete
+   any saved reports that use that entity for their histories before removing it.
+3. Choose what to **Analyze**, the **Property** and, for a history of field
+   values, the **Measure**. **Show** summarizes the resulting observations.
+   **Break down by** splits the histories before measurement. Choose a named
+   entity or a field. Leave it empty for a single population.
+
+| Question                                                            | Analyze                      | Property and measure                  | Show         | Break down by |
+| ------------------------------------------------------------------- | ---------------------------- | ------------------------------------- | ------------ | ------------- |
+| How far does a player get in each story across all attempts?        | Player                       | `thread.currentScene` → Highest value | Average      | Story         |
+| How far does each playthrough get?                                  | Playthrough                  | `thread.currentScene` → Highest value | Distribution | Story         |
+| How long is an average gap, with equal weight for each gap?         | Intervals within Playthrough | Elapsed time                          | Average      | Story         |
+| How long is an average gap, with equal weight for each playthrough? | Playthrough                  | Time between events · Average         | Average      | Story         |
+
+An entity supplies one observation per ID in each breakdown group. Events
+supply one observation per matching record. Intervals supply one per adjacent
+pair within the same group and ID. Two histories with gaps of 10 and 20 seconds
+in one and 60 seconds in the other give 30 seconds per gap or 37.5 seconds
+with equal weight per history. A single event gives zero duration and no gap.
+Pauses at or above the optional minute limit are excluded after pairing.
+PostgreSQL rounds the cutoff to microseconds, matching the recorded timestamps.
+This keeps fractional minute inputs stable at the exact boundary.
+Times come from database recording, so intervals between generated responses
+only approximate time between player inputs.
+
+The range is absolute and half-open. Conditions run before building histories.
+Order is recorded time then event UUID. Missing, empty-string, null and
+nonscalar keys are excluded and counted. Numeric and string IDs remain
+distinct. Only values of the declared type contribute. First, last and change
+use the actual endpoints. A missing endpoint leaves that measurement
+unavailable. Numeric summaries ignore missing values. A report shows how many
+measurements were unavailable and the observation count for each statistic.
+Distribution rows show frequencies. Durations use seconds and timestamps use UTC.
+
+### Implementation and limits
+
+`studio-server-shared/workflow-events-analytics.ts` defines property types and
+allowed statistics for both the controls and API. `EntityAnalyticsPanel.tsx`
+and `EntityMeasurements.tsx` use the existing field picker, condition editor,
+foldable sections and CSV writer. `useEntityAnalytics.ts` owns requests and
+settings. `workflowEventsQuery.ts` supplies field labels and scalar types
+for both modes. Refreshing a sample preserves types used by active conditions
+and measurements. A denied read or save clears both modes' unrelated suggestions
+while retaining the schema needed to edit the drafts.
+
+Control servers advertise `canAnalyze`. POST `/api/workflow-events/query` with
+`mode: "analytics"` uses the existing read admission, timeout, cancellation and
+store checks. `workflow-events/analytics.ts` validates a closed set of operations
+and compiles a single parameterized, read-only PostgreSQL statement. All matching
+rows participate before the display limit. Reports exceeding 500 rows or
+4 MiB fail as a whole. Run outcomes join only when referenced. No event write,
+workflow execution, retention or table migration changes are required.
+
+GET and conditional PATCH `/api/app-settings/workflow-event-analytics` share a
+versioned settings domain for up to 100 named entities and 50 reports (256 KiB
+total, 64 KiB per executable query). Definitions store field paths, types,
+conditions and date bounds. Each saved report must declare its data fields
+for conditions, measurements and breakdowns so it can reopen without a sample.
+Definitions contain no results. Older restore snapshots can omit this domain.
+When adding a property, extend the shared catalog and the exhaustive SQL
+expression map, then check both save and execution.
+
+The settings ETag protects the whole library during a write. An open draft
+also retains the saved report it was based on. Switching modes or refreshing
+after a conflict can fetch a new ETag while the draft still holds older edits.
+If that specific report changed or disappeared, update and delete stay
+disabled. **Reload latest** opens the newer definition. **Keep as a copy**
+keeps the draft and clears its saved identity so it can be named separately.
+Changes to unrelated reports do not invalidate the draft. A save only covers
+the edits submitted at click time. If the user keeps editing while the request
+is pending, the draft retains those edits and the UI withholds **Saved**.
+
+## Ordinary Events and Summary reads
 
 Events, Summary, Combine and field suggestions accept any valid ordered absolute
 dates, including historical dates outside retention and future end dates. The
@@ -291,8 +390,13 @@ that could be interpreted as a formula is escaped as a literal; negative numeric
 values remain numbers. Nested values remain JSON, with explicit `null` and
 `Missing` representations.
 
-`workflowEventsCsv.ts` owns sequential export reads and CSV assembly;
-`workflowEventColumns.ts` owns the shared display/export projection. No new
+**Export CSV** in Entity analytics uses the same CSV writer. It runs one
+report against a single database snapshot. `analysisTable` supplies the rows
+and headers for both the table and the download. Duration and gap measures
+use seconds. Raw workflow run times use milliseconds in both modes' CSV files.
+
+`workflowEventsCsv.ts` owns sequential event reads and CSV assembly.
+`workflowEventColumns.ts` projects event cells for display and export. No new
 database route, pool, schema, background worker or endpoint-execution work is
 added. Every page retains the query API's authentication, read admission,
 timeout, row limit and response limit. Export never changes the visible page
@@ -450,8 +554,13 @@ the second run column to catch duplicate reads.
 Dashboard tests share `mockDashboardShell`, which supplies an empty tree and an
 editor-ready message. Register scenario routes after this fixture. Unhandled
 API calls return 503 locally. The `@managed-workflow-events` cases forward
-selected routes to the disposable API for recording settings, saved queries
-and the business-key join against PostgreSQL. Browser-only runs skip these cases.
+selected routes to the disposable API for recording settings, saved queries,
+entity reports and the business-key join against PostgreSQL. Browser-only
+runs skip these cases. The analytics fixture in
+`src/tests/helpers/workflow-event-analytics.ts` interleaves playthroughs,
+reuses an ID across stories and checks both weighting rules. It also exercises
+microsecond gaps, mixed identifier types, missing endpoints, adjacency
+across unusable measurements and the complete-result size guard.
 
 Date-range HTTP regressions cover historical, future and sub-millisecond bounds
 across Events, Summary, Combine and both field-discovery paths without clamping.
@@ -527,7 +636,8 @@ JavaScript runtime build. Type-only imports use the workspace package name,
 compilation. Runtime imports use relative paths to the emitted sibling modules;
 their exact source/specifier pairs are reviewed in
 `scripts/checks/import-boundary-debt.json`. This includes Combine's
-`combine-read.ts` and `store.ts` imports of the shared outcome-field helpers.
+`combine-read.ts`, `store.ts` and the analytics compiler's runtime imports of
+the outcome helpers and property catalog.
 Run `yarn check:file-tree` after changing imports. The checker rejects
 unreviewed dependencies and stale or duplicate allowances.
 

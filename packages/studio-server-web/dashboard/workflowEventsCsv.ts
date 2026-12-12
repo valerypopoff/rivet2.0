@@ -2,7 +2,8 @@ import type { CombineCell, CombineQuery } from '../../studio-server-shared/workf
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import type { WorkflowEventColumn, WorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
-import { workflowEventColumnLabel, workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
+import { workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
+import { rawEventColumnLabel } from './workflowEventsQuery';
 import { isWorkflowEventRunField } from '../../studio-server-shared/workflow-events-types';
 
 const MAX_CSV_BYTES = 32 * 1024 * 1024;
@@ -31,15 +32,7 @@ export async function prepareWorkflowEventsCsv(
       : value === null || typeof value === 'boolean' || typeof value === 'object'
         ? JSON.stringify(value)
         : value;
-  append([
-    query.mode === 'events'
-      ? columns.map((column) =>
-          typeof column !== 'string' && column.kind === 'metadata' && column.name === 'runDurationMs'
-            ? 'Run time (ms)'
-            : workflowEventColumnLabel(column),
-        )
-      : ['Group', 'Count'],
-  ]);
+  append([query.mode === 'events' ? columns.map(rawEventColumnLabel) : ['Group', 'Count']]);
   let cursor: string | undefined;
   let outcomeView: string | undefined;
   const cursors = new Set<string>();
@@ -69,7 +62,7 @@ export async function prepareWorkflowEventsCsv(
   }
 }
 
-function csvWriter() {
+export function csvWriter() {
   const chunks: BlobPart[] = ['\uFEFF'];
   const encoder = new TextEncoder();
   let bytes = 3;
