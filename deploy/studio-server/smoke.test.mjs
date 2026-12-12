@@ -134,15 +134,16 @@ test('only Gateway readiness waits, authentication failures and ambiguous writes
   const request = authenticatedClient('https://example.test', 'secret', async (url) => {
     calls.push(url.pathname);
     if (calls.length === 1) throw new Error('network unavailable');
-    return new Response('', { status: calls.length === 2 ? 503 : 200 });
+    if (calls.length === 2) return new Response('', { status: 500, headers: { 'content-type': 'text/plain' } });
+    return new Response('', { status: calls.length === 4 ? 503 : 200 });
   });
   await waitForReady(request, 5000, 1);
-  assert.deepEqual(calls, ['/readyz', '/readyz', '/readyz']);
+  assert.deepEqual(calls, ['/readyz', '/readyz', '/readyz', '/__rivet_auth/prompt', '/readyz', '/__rivet_auth/prompt']);
   for (const status of [401, 403, 500]) {
     let count = 0;
     const fatal = authenticatedClient('https://example.test', 'secret', async () => {
       count++;
-      return new Response('', { status });
+      return new Response('{}', { status, headers: { 'content-type': 'application/json' } });
     });
     await assert.rejects(() => waitForReady(fatal, 5000, 1), new RegExp('HTTP ' + status));
     assert.equal(count, 1);
@@ -160,12 +161,12 @@ test('only Gateway readiness waits, authentication failures and ambiguous writes
         baseUrl: 'https://example.test',
         key: 'secret',
         readinessTimeoutMs: 5000,
-        fetcher: async (url, { method }) => {
+        fetcher: async (_url, { method }) => {
           methods.push(method ?? 'GET');
-          return new Response('', { status: url.pathname === '/readyz' ? 200 : 503 });
+          return new Response('', { status: method === 'POST' ? 503 : 200 });
         },
       }),
     /POST .*HTTP 503/,
   );
-  assert.deepEqual(methods, ['GET', 'POST']);
+  assert.deepEqual(methods, ['GET', 'GET', 'POST']);
 });

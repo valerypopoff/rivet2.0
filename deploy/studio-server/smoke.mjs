@@ -40,7 +40,9 @@ export function authenticatedClient(baseUrl, key, fetcher = fetch) {
     const label = `${method} ${route}: HTTP ${response.status}, content-type ${contentType}`;
     if (!response.ok) {
       await response.body?.cancel();
-      throw Object.assign(Error(label), { transient: [404, 502, 503, 504].includes(response.status) });
+      // During route synchronization GKE can return a plain-text 500 before the proxy sees the request.
+      const gatewayError = response.status === 500 && /^text\/plain(?:;|$)/i.test(contentType);
+      throw Object.assign(Error(label), { transient: gatewayError || [404, 502, 503, 504].includes(response.status) });
     }
     if (route === '/__rivet_auth') {
       assert.equal(response.status, 204, label);
@@ -121,10 +123,13 @@ export async function waitForReady(request, timeoutMs, pollMs = 3000) {
   for (;;) {
     const remaining = deadline - Date.now();
     try {
-      await request('/readyz', {
+      // The worker answers /readyz. The read-only prompt goes to the control backend.
+      const options = {
         json: false,
         signal: AbortSignal.timeout(Math.max(1, Math.min(30_000, remaining))),
-      });
+      };
+      await request('/readyz', options);
+      await request('/__rivet_auth/prompt', options);
       return;
     } catch (error) {
       if (!error.transient || Date.now() + pollMs >= deadline) throw error;
