@@ -6,9 +6,9 @@ until a second distinct SHA passes production smoke.
 
 ## Implemented phases 1–3
 
-- Four qualification workflows now expose only `workflow_call`. They have no
-  active callers. Their code stays frozen until the release threshold. Build
-  selects the active checks through [one classifier](../../scripts/ci/ci-change-policy.mjs).
+- Build selects the active checks through [one classifier](../../scripts/ci/ci-change-policy.mjs).
+  PRs own the applicable test suites. Main reuses the result only for a
+  [matching merge tree](ci-performance.md#branch-verification).
 - Both staging revisions use one profile with a fixed 1–1 HPA in `rivet-staging-app`.
   Both render one proxy, web, backend and execution pod, one execution CPU and
   4 GiB of execution memory, a five-second preStop and 150 seconds of grace.
@@ -117,12 +117,13 @@ Count distinct SHAs deployed by `deploy-studio-server.yml` with passing
 production smoke. Exclude staging, preflights and retries. Keep cleanup in
 separate PRs.
 
-1. Revision 105 passed production smoke. Remove the nine frozen workflows
-   and manual `studio-server-verify.yml` entry point. Remove the frozen list
-   from `check-ci-workflows.mjs`, qualification-only scripts and tests,
-   the unused manual test selection and obsolete classifier outputs. Trace
-   imports from active CI, local development and runtime entry points first.
-   Keep the controller image's imports until the image retires.
+1. **Complete after release 1.** [Revision 105](https://github.com/valerypopoff/rivet2.0/actions/runs/48912589568)
+   passed production smoke for [`8175af8c8`](https://github.com/valerypopoff/rivet2.0/tree/studio-server-2026-12-12-8175af8c8).
+   Removed the nine qualification workflows, the separate verification entry
+   point, rehearsal and evidence producers, the manual API selector and
+   obsolete classifier outputs. Every workflow now goes through actionlint.
+   Keep the controller runtime, Docker checkout and manifest checks, recording
+   reader validation, local launchers and the helpers used by active tests.
 2. **After the second successful release**, remove the legacy chart mode,
    request continuity, paired execution pools and execution controller with
    its image and any remaining exclusive dependencies. Verify the next

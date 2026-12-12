@@ -74,6 +74,36 @@ const rootDestinations = new Map([
  */
 const currentDestinationSuccessors = new Map([
   [
+    '.github/workflows/studio-server-verify.yml',
+    {
+      path: '.github/workflows/studio-server-verification-jobs.yml',
+      reason: 'Build calls the reusable Studio Server verification jobs directly.',
+    },
+  ],
+  ...[
+    'scripts/kind-managed-release-cluster.yaml',
+    'scripts/kubernetes-managed-provider-gate.mjs',
+    'scripts/kubernetes-managed-release-gate.mjs',
+    'scripts/lib/kubernetes-managed-provider-gate-config.d.mts',
+    'scripts/lib/kubernetes-managed-provider-gate-config.mjs',
+    'scripts/lib/kubernetes-managed-release-gate-config.d.mts',
+    'scripts/lib/kubernetes-managed-release-gate-config.mjs',
+  ].map((file) => [
+    `deploy/studio-server/${file}`,
+    {
+      path: 'deploy/studio-server/deploy.mjs',
+      reason:
+        'Deploy Studio Server exercises the actual predecessor upgrade and published fixture in disposable staging.',
+    },
+  ]),
+  [
+    'packages/studio-server-api/src/tests/kubernetes-managed-release-gate.test.ts',
+    {
+      path: 'deploy/studio-server/deploy.test.mjs',
+      reason: 'Deployment sequencing and failure paths now belong to the native Helm deploy script.',
+    },
+  ],
+  [
     'deploy/studio-server/scripts/verify-compatibility.mjs',
     {
       path: 'packages/studio-server-api/src/tests/managed-storage-retirement.integration.ts',

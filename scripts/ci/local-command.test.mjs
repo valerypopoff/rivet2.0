@@ -6,10 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { runLocalCommand } from './local-command.mjs';
 import { runManagedGateCommand } from '../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
-import { retained } from '../../deploy/studio-server/scripts/test-fixtures/retained-staging.mjs';
-import { actor } from '../../deploy/studio-server/scripts/test-fixtures/reusable-staging.mjs';
 import { fileURLToPath } from 'node:url';
-import { makeDeadline } from './rehearse-source-contracts.mjs';
 
 if (process.platform === 'win32') {
   for (const scenario of ['acknowledged', 'lost-ack', 'cancelled', 'expired', 'in-flight-timeout']) {
@@ -64,43 +61,6 @@ test('a nonzero local command preserves both streams and its exit status', async
   assert.match(fs.readFileSync(log, 'utf8'), /err/);
 });
 
-test('a native fixture command leaves its local Kubernetes control plane responsive', async (t) => {
-  const f = await retained(t);
-  await f.state.arm(actor);
-  await f.state.namespace({ create: true });
-  const log = logs(t);
-  const release = log + '.release';
-  const ready = Promise.withResolvers();
-  let text = '';
-  const running = runLocalCommand(
-    process.execPath,
-    [
-      '-e',
-      "const fs=require('node:fs');process.stdout.write('ready');const t=setInterval(()=>{if(fs.existsSync(process.argv[1])){clearInterval(t);process.exit(0)}},10)",
-      release,
-    ],
-    {
-      timeoutMs: 10000,
-      log,
-      maxOutputBytes: 4096,
-      onOutput: (chunk) => {
-        text += chunk;
-        if (text.includes('ready')) ready.resolve();
-      },
-    },
-  );
-  running.catch((error) => ready.reject(error));
-  try {
-    await ready.promise;
-    // The child cannot finish until this real HTTP request has succeeded.
-    const object = await f.api.withTimeout(1000).json('GET', '/api/v1/namespaces/kube-system');
-    assert.equal(object.metadata.uid, f.state.settings.clusterUid);
-  } finally {
-    fs.writeFileSync(release, 'continue');
-    await running;
-  }
-});
-
 test('an output overflow still fails and never writes beyond its combined limit', async (t) => {
   const log = logs(t);
   await assert.rejects(
@@ -144,38 +104,6 @@ test('a logged command rejects an invalid output observer before opening its log
     runLocalCommand('must-not-start', [], { log, onOutput: 42 }),
     /output observer must be a function/,
   );
-  assert.equal(fs.existsSync(log), false);
-});
-
-test(
-  'the enclosing phase rejects a late successful command before its timeout callback runs',
-  { timeout: 15000 },
-  async (t) => {
-    let now = 0;
-    const log = logs(t);
-    const phaseDeadline = makeDeadline(10000, { now: () => now });
-    await assert.rejects(
-      runLocalCommand(process.execPath, ['-e', "process.stdout.write('done')"], {
-        log,
-        phaseDeadline,
-        maxOutputBytes: 1024,
-        onOutput: () => {
-          now = 10000;
-        },
-      }),
-      /Local source check deadline expired/,
-    );
-    // test-style: fixture-read: output of the owned command above.
-    assert.equal(fs.readFileSync(log, 'utf8'), 'done');
-  },
-);
-
-test('an expired phase creates neither a log nor a child', async (t) => {
-  let now = 0;
-  const phaseDeadline = makeDeadline(10, { now: () => now });
-  now = 10;
-  const log = logs(t);
-  await assert.rejects(runLocalCommand('must-not-start', [], { log, phaseDeadline }), /deadline expired/);
   assert.equal(fs.existsSync(log), false);
 });
 

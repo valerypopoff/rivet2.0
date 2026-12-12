@@ -9,16 +9,6 @@ import { createRequire } from 'node:module';
 import { readRepoFile, repoRoot } from './helpers/repo-contract-helpers.js';
 import { CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION } from '../routes/workflows/managed/schema-migrations.js';
 
-void test('the legacy candidate smoke verifies metrics on the direct API path', () => {
-  const candidateSmoke = readRepoFile('deploy/studio-server/scripts/candidate-image-smoke.mjs');
-  assert.match(candidateSmoke, /RIVET_METRICS_ENABLED: 'true'/);
-  assert.match(
-    candidateSmoke,
-    /async function assertDirectApiMetrics\([\s\S]*?http:\/\/127\.0\.0\.1:8080\/metrics[\s\S]*?\[\.\.\.composeArgs, 'exec', '-T', 'backend', 'node', '-e', probeScript\]/,
-  );
-  assert.match(candidateSmoke, /await assertDirectApiMetrics\(composeArgs, env\);/);
-});
-
 type RenderedResource = {
   kind: string;
   metadata?: { name: string; resourceVersion?: string };

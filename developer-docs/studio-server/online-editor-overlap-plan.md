@@ -25,8 +25,8 @@ The design addresses three constraints from the installed layout.
 - Both execution StatefulSet templates retain the installed runtime scope.
   Adoption leaves the active slot, controller, and published routes in place.
 
-[First-adoption operator](../../deploy/studio-server/scripts/lib/ha-control-topology.mjs) ·
-[Paired-pool preparation](../../deploy/studio-server/scripts/lib/execution-pool-resources.mjs) ·
+[First-adoption operator](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/ha-control-topology.mjs) ·
+[Paired-pool preparation](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/execution-pool-resources.mjs) ·
 [Helm validation](../../deploy/studio-server/helm/templates/validate-values.yaml) ·
 [Workload environment](../../deploy/studio-server/helm/templates/_env.tpl)
 
@@ -68,7 +68,7 @@ Verify Latest schedules and the execution-backed proxy health route too.
 [Schedule ownership](../../packages/studio-server-api/src/ha-control-plane.ts)
 
 Retain the installed execution limits and PostgreSQL pool size. Reuse the
-[existing sequential workload loop](../../deploy/studio-server/scripts/lib/ha-rolling-upgrade.mjs)
+[existing sequential workload loop](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/ha-rolling-upgrade.mjs)
 and execution-pool ownership checks. Before an editor surge, prove the
 inactive or retiring pool is empty. Before a paired execution surge, prove
 the extra editor and its database sessions are gone. Check these conditions
@@ -110,7 +110,7 @@ final renders. Verify their allowed changes against the installed resources.
 Keep ordinary mixed-image checks intact. Record the settled chart
 and configuration identity with the installed image manifest so the next
 qualification can start from the actual predecessor.
-[Existing adoption authority](../../deploy/studio-server/scripts/lib/overlap-adoption.mjs)
+[Existing adoption authority](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/overlap-adoption.mjs)
 
 Capture the backend template, Service selectors, volume identities, active
 execution pool and source pod UID and process incarnation. Verify an online

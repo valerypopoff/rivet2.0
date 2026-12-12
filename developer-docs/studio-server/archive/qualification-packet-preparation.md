@@ -1,6 +1,6 @@
 # Preparing a staging release packet
 
-Use the checked-in [preparation command](../../../scripts/ci/prepare-qualification-packet.mjs) on the operator host. Prepare once from a clean checkout of the exact remote `main` revision. The operation directory must be new. On Windows, use a protected parent that allows the operator to set a private ACL. On other hosts, use a private parent. Inside the checkout, the destination must be Git-ignored.
+Use the checked-in [preparation command](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/prepare-qualification-packet.mjs) on the operator host. Prepare once from a clean checkout of the exact remote `main` revision. The operation directory must be new. On Windows, use a protected parent that allows the operator to set a private ACL. On other hosts, use a private parent. Inside the checkout, the destination must be Git-ignored.
 
 Provide a stable, private JSON installation file with this structure. Bring the exact immutable manifest from the last independently verified production installation. Paths are absolute. Update the file when the installation or pinned tool paths change.
 
@@ -18,7 +18,7 @@ Provide a stable, private JSON installation file with this structure. Bring the 
 }
 ```
 
-Provide the host's read-only GitHub credential through `GITHUB_TOKEN` or `GH_TOKEN`. Do not put credentials on a command line or into a packet. The client checks authenticated artifact metadata and archive digests. It follows the GitHub archive redirect without forwarding the credential, and reads only the expected JSON member. The command checks the ZIP reader before any cluster or GitHub reads. It uses the system `tar.exe` on Windows, the system `tar` on macOS or `unzip` on Linux. Each digest-verified archive is read from a temporary file and removed on success or failure. No archive member is extracted to the filesystem. Run it with the exact Node version from [rollout source contracts](../../../.github/workflows/studio-server-source-contracts.yml). That workflow also supplies the local kubectl and Helm version pins.
+Provide the host's read-only GitHub credential through `GITHUB_TOKEN` or `GH_TOKEN`. Do not put credentials on a command line or into a packet. The client checks authenticated artifact metadata and archive digests. It follows the GitHub archive redirect without forwarding the credential, and reads only the expected JSON member. The command checks the ZIP reader before any cluster or GitHub reads. It uses the system `tar.exe` on Windows, the system `tar` on macOS or `unzip` on Linux. Each digest-verified archive is read from a temporary file and removed on success or failure. No archive member is extracted to the filesystem. Run it with the exact Node version from [rollout source contracts](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/.github/workflows/studio-server-source-contracts.yml). That workflow also supplies the local kubectl and Helm version pins.
 
 ```sh
 yarn node scripts/ci/prepare-qualification-packet.mjs \
@@ -39,7 +39,7 @@ private directory and use a fresh destination after resolving the cause.
 
 Before it writes the packet, preparation rereads each distinct selected GitHub run and the remote main revision. A rerun can keep the same run ID and main commit while changing the attempt or its status. Preparation stops if the selected attempt is no longer the successful current one. A change after this check is still handled by the operator's independent live preflight.
 
-Use the [stable Windows host command](../../../scripts/ci/run-packet-qualification.mjs) for new packet-backed staging operations. It calls the existing [release operator](../../../scripts/ci/qualification-operator.mjs). The operation directory contains data only. Install the trusted site read provider outside it. Do not run copied activation or approval scripts from a previous attempt.
+Use the [stable Windows host command](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/run-packet-qualification.mjs) for new packet-backed staging operations. It calls the existing [release operator](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/qualification-operator.mjs). The operation directory contains data only. Install the trusted site read provider outside it. Do not run copied activation or approval scripts from a previous attempt.
 
 ```sh
 yarn node scripts/ci/run-packet-qualification.mjs approval-inputs --operation "/private/operations/<new-operation>"
@@ -52,7 +52,7 @@ yarn node scripts/ci/run-packet-qualification.mjs observe --operation "/private/
 
 `execute` requires the independent approval, frozen scope, packet and installation qualification to agree. `observe` requires the original frozen scope, journal and credential access. It can resume a possible original dispatch after the packet and capacity approval have become unavailable. A historical operation without packet binding continues to use its original observation procedure.
 
-**Install the read provider once.** The reviewed private installation entry imports [the checked-in site reader](../../../scripts/ci/packet-site-reader.mjs) and calls `await serveQualificationSiteReader({ installation, read, inspectApprovedScope })`. Keep this entry and its dependencies outside the operation directory. The Windows job owner passes the action and the real, absolute operation directory to the entry. Its stdout is private, bounded JSON. Expected read failures return a scrubbed negative reply and a clean exit. A nonzero job-owner exit leaves settlement unconfirmed.
+**Install the read provider once.** The reviewed private installation entry imports [the checked-in site reader](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/packet-site-reader.mjs) and calls `await serveQualificationSiteReader({ installation, read, inspectApprovedScope })`. Keep this entry and its dependencies outside the operation directory. The Windows job owner passes the action and the real, absolute operation directory to the entry. Its stdout is private, bounded JSON. Expected read failures return a scrubbed negative reply and a clean exit. A nonzero job-owner exit leaves settlement unconfirmed.
 
 - `installation` is the same protected configuration object used by packet preparation, including the independent installed manifest, namespace UID and tool paths.
 - `read(action, { directory, deadline })` supplies the existing site-owned `github-credential`, `installation-identity`, `targets`, `regional-inputs` and `regional-disk-inputs` reads. Preserve the target UID, production exclusion, quota and disk-evidence checks. The installation identity must cover the checked-in command and reader, their security-sensitive dependencies, the private reader and its trusted installation inputs.

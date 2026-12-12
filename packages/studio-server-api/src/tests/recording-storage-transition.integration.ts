@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
-import { fileURLToPath } from 'node:url';
 import {
-  resolveGuardedReleaseCommand,
   withRecordingStorageTransition,
 } from '../../maintenance/recording-storage-transition.js';
 
@@ -18,23 +16,6 @@ const credentialConfiguration = {
     sslMode: 'disable' as const,
   },
 };
-
-void test('recording transition permits only the journaled checkout release entrypoint', () => {
-  const entry = fileURLToPath(
-    new URL('../../../../deploy/studio-server/scripts/deploy-kubernetes-release.mjs', import.meta.url),
-  );
-  assert.deepEqual(resolveGuardedReleaseCommand('node', [entry, '--preflight-only']), {
-    program: process.execPath,
-    args: [entry, '--preflight-only'],
-  });
-  for (const [program, args] of [
-    ['bash', [entry]],
-    ['node', ['other-deployment.mjs']],
-    ['node', ['--eval', 'process.exit(0)']],
-    ['node', []],
-  ] as const)
-    assert.throws(() => resolveGuardedReleaseCommand(program, [...args]), /only supports Node/);
-});
 
 void test('an already cancelled guard never reads configuration or starts an action', async () => {
   const signal = AbortSignal.abort(new Error('cancelled before acquisition'));

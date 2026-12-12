@@ -6,11 +6,9 @@ const ts = createRequire(import.meta.url)('typescript');
 export const readinessTypeRoot = fileURLToPath(new URL('../', import.meta.url));
 const configPath = path.join(readinessTypeRoot, 'tsconfig.readiness.json');
 const shared = '../../deploy/studio-server/scripts/fixtures/storage-readiness.mjs';
-const actor = '../../deploy/studio-server/scripts/fixtures/actor-recovery-store-readiness.mjs';
 const peer = '../../deploy/studio-server/scripts/test-fixtures/readiness-peer.mjs';
 const requiredRoots = [
   shared,
-  actor,
   peer,
   'src/tests/helpers/storage-readiness-contract.ts',
   'src/tests/helpers/storage-readiness.types.ts',
@@ -94,8 +92,6 @@ export function checkReadinessTypes(sourceOverrides = new Map(), { isolated = fa
   for (const [relative, name] of [
     [shared, 'waitForFixtureStorage'],
     [peer, 'startReadinessPeer'],
-    [actor, 'waitForActorRecoveryStores'],
-    [actor, 'prepareActorRecoveryStores'],
     ['src/tests/helpers/managed-storage-readiness.ts', 'waitForManagedStorage'],
   ]) {
     const source = program.getSourceFile(absolute(relative));

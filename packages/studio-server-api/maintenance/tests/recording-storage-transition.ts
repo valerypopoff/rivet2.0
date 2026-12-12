@@ -10,17 +10,9 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Pool } from 'pg';
-import {
-  createDeploymentCommandFixture,
-  createDeploymentCommandTools,
-} from '../../../../deploy/studio-server/scripts/deployment-command-fixture.mjs';
 import { runManagedGateCommand } from '../../../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
-import type {
-  RecordingTransitionConfiguration,
-  runRecordingTransitionCommand,
-} from '../../../../deploy/studio-server/scripts/lib/recording-transition-command.mjs';
+import type { RecordingTransitionConfiguration } from '../../../../deploy/studio-server/scripts/lib/recording-transition-command.mjs';
 import { PostgresAppSettingsBackend } from '../../src/app-settings/managed-settings-store.js';
 import { deploymentStorageSettingsRepository } from '../../src/deployment-storage-settings.js';
 import { getManagedDbPoolConfig } from '../../src/routes/workflows/managed/db.js';
@@ -77,8 +69,6 @@ export async function verifyRecordingStorageTransition(
       sslMode: storage.databaseSslMode,
     },
   };
-  const file = path.join(directory, 'connection.json');
-  const save = async (value = configuration) => fs.writeFile(file, JSON.stringify(value), { mode: 0o600 });
   const input = { identity, configuration, interrupts: new EventEmitter() };
   try {
     await settings.initialize();
@@ -106,7 +96,6 @@ export async function verifyRecordingStorageTransition(
       await settings.write({ key, expectedRevision: changed.revision, schemaVersion: 1, value: storedSettings }),
     );
     await settings.dispose();
-    await save();
     const before = (await pool.query('SELECT * FROM app_settings WHERE setting_key=$1', [key])).rows[0];
     const optionsSchema = `transition_options_${randomUUID().replaceAll('-', '')}`;
     await pool.query(`CREATE SCHEMA ${optionsSchema}`);
@@ -267,163 +256,6 @@ export async function verifyRecordingStorageTransition(
       await pool.query('UPDATE rivet_restore_control.installation SET deployment=$1 WHERE singleton=TRUE', [installed]);
     }
 
-    // Exercise the real controller -> qualified TS loader -> PostgreSQL guard.
-    // The native CLI itself is exercised below; this seam intercepts only its run.
-    const root = await fs.realpath(fileURLToPath(new URL('../../../../', import.meta.url)));
-    const controller = path.join(directory, 'controller-bridge.mjs');
-    await fs.copyFile(path.join(root, 'deploy/studio-server/scripts/lib/recording-transition-command.mjs'), controller);
-    const bridge = (await import(pathToFileURL(controller).href)) as {
-      runRecordingTransitionCommand: typeof runRecordingTransitionCommand;
-    };
-    await fs.mkdir(path.join(root, 'artifacts'), { recursive: true });
-    const loaderArtifacts = await fs.mkdtemp(path.join(root, 'artifacts/transition-loader-'));
-    disposers.push(() => fs.rm(loaderArtifacts, { recursive: true, force: true }));
-    for (const cancelled of [true, false]) {
-      const artifacts = path.join(loaderArtifacts, cancelled ? 'cancelled' : 'active');
-      const reason = new Error('cancelled before qualified acquisition');
-      let calls = 0;
-      const command = bridge.runRecordingTransitionCommand({
-        root,
-        program: process.execPath,
-        args: [
-          path.join(root, 'deploy/studio-server/scripts/deploy-kubernetes-release.mjs'),
-          '--context',
-          identity.context,
-          '--namespace',
-          identity.namespace,
-          '--release',
-          identity.release,
-          '--artifacts',
-          artifacts,
-          '--preflight-only',
-        ],
-        identity,
-        required: true,
-        configurationFile: file,
-        options: { env: {}, ...(cancelled ? { signal: AbortSignal.abort(reason) } : {}) },
-        run: async (program, args, options) => {
-          calls++;
-          assert.equal(program, process.execPath);
-          assert.equal(args[0], path.join(root, 'deploy/studio-server/scripts/deploy-kubernetes-release.mjs'));
-          assert.equal(options?.cwd, root);
-          const url = options?.env?.RIVET_RECORDING_TRANSITION_GUARD;
-          assert.ok(url);
-          const response = await fetch(url, { method: 'POST', signal: options?.signal });
-          assert.equal(response.status, 200);
-          const proof = (await response.json()) as typeof identity & { requiredEncodings: string[] };
-          assert.equal(proof.context, identity.context);
-          assert.equal(proof.namespaceUid, identity.namespaceUid);
-          assert.ok(proof.requiredEncodings.includes('br'));
-          const observer = await pool.connect();
-          try {
-            assert.equal(
-              (await observer.query('SELECT pg_try_advisory_lock($1,$2) AS acquired', [8072, 24006])).rows[0].acquired,
-              false,
-            );
-          } finally {
-            observer.release(true);
-          }
-          return { exitCode: 0, stdout: '', stderr: '' };
-        },
-      });
-      if (cancelled) await assert.rejects(command, (error) => error === reason);
-      else assert.equal((await command).exitCode, 0);
-      assert.equal(calls, cancelled ? 0 : 1);
-      const receipt = JSON.parse(await fs.readFile(path.join(artifacts, 'recording-transition.json'), 'utf8')) as {
-        guardPrepared: boolean;
-        commandInvoked: boolean;
-        completed: boolean;
-      };
-      assert.deepEqual(
-        [receipt.guardPrepared, receipt.commandInvoked, receipt.completed],
-        [!cancelled, !cancelled, !cancelled],
-      );
-    }
-    const tools = await createDeploymentCommandTools();
-    disposers.push(tools.close);
-    const lifecycle = {
-      after(action: () => unknown) {
-        disposers.push(action);
-      },
-    };
-    for (const guarded of [false, true]) {
-      const fixture = await createDeploymentCommandFixture(
-        lifecycle,
-        guarded ? 'qualified' : 'rolling',
-        null,
-        false,
-        true,
-        { commandTool: tools.file, guard: false },
-      );
-      const command = fixture.invocation(['--preflight-only']);
-      command.args.splice(command.args.indexOf('--confirm'), 2);
-      const originalState = await fixture.state();
-      if (!guarded) {
-        const result = await runManagedGateCommand(command.program, command.args, {
-          ...command.options,
-          allowFailure: true,
-        });
-        assert.equal(result.exitCode, 1);
-        assert.match(result.stderr, /requires the recording storage transition wrapper/);
-        assert.equal((await fixture.stages()).length, 0);
-      } else {
-        await save({ ...configuration, identity: { ...identity, namespaceUid: originalState.namespaceUid } });
-        const result = await fixture.qualified({
-          configurationFile: file,
-          preflightOnly: true,
-          run: runManagedGateCommand,
-          loadTransition: async () => ({ withRecordingStorageTransition }),
-        });
-        assert.equal(result.status, 'preflight-passed');
-        const receipt = JSON.parse(
-          await fs.readFile(
-            path.join(fixture.directory, 'artifacts/qualified-attempt/private-preflight/deployment-preflight.json'),
-            'utf8',
-          ),
-        );
-        assert.equal(receipt.workloadMutations, false);
-        assert.equal(receipt.applicationJourneysRun, false);
-        assert.deepEqual(
-          (await fixture.stages()).map((item) => item.stage),
-          ['preflight'],
-        );
-        const state = await fixture.state();
-        assert.deepEqual(state.installed, originalState.installed);
-        assert.deepEqual(state.journal, originalState.journal);
-      }
-    }
-    const apply = await createDeploymentCommandFixture(lifecycle, 'qualified', null, false, true, {
-      commandTool: tools.file,
-      guard: false,
-    });
-    apply.invocation().options.env.RIVET_FIXTURE_RECORDING_SETTINGS_KEY = secret;
-    await save({
-      ...configuration,
-      identity: { ...identity, namespaceUid: (await apply.state()).namespaceUid },
-      settings: { ...configuration.settings, encryptionKey: { environment: 'RIVET_FIXTURE_RECORDING_SETTINGS_KEY' } },
-    });
-    let guardedCommands = 0;
-    const applied = await apply.qualified({
-      configurationFile: file,
-      privateStore: path.join(directory, 'inventory'),
-      run: (program, args, options) => {
-        guardedCommands++;
-        assert.equal(options?.env?.RIVET_FIXTURE_RECORDING_SETTINGS_KEY, undefined);
-        return runManagedGateCommand(program, args, options);
-      },
-      loadTransition: async () => ({ withRecordingStorageTransition }),
-    });
-    assert.equal(applied.status, 'deployed');
-    assert.equal(guardedCommands, 1);
-    assert.equal(
-      JSON.parse(
-        await fs.readFile(
-          path.join(apply.directory, 'artifacts/qualified-attempt/private-deployment/deployment-result.json'),
-          'utf8',
-        ),
-      ).state,
-      'complete',
-    );
     assert.deepEqual(
       (await pool.query('SELECT * FROM app_settings WHERE setting_key=$1', [key])).rows[0],
       before,
@@ -597,6 +429,6 @@ if(process.argv.includes('--ignore-stop')) process.stdin.resume();`,
   if (failures.length === 1) throw failures[0];
   if (failures.length) throw new AggregateError(failures, 'Recording transition contract and fixture cleanup failed.');
   console.log(
-    'Hosted recording transition: real PostgreSQL locks, settings, guard, CLI preflight/apply, proxy transport and ownership-loss settlement passed.',
+    'Hosted recording transition: real PostgreSQL locks, settings, guard, proxy transport and ownership-loss settlement passed.',
   );
 }

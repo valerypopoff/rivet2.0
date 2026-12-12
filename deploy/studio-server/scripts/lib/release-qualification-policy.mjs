@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { assertToolingIdentity } from './release-tooling.mjs';
-import { executionProfile } from './execution-profile.mjs';
 
 const canonical = (value) =>
   Array.isArray(value)
@@ -31,7 +30,7 @@ export function routineSourcePath(file) {
  * checkout. Git objects make the fingerprint independent of CRLF and sparse UI
  * projections; replacement refs and hidden working changes remain forbidden. */
 export async function qualificationSafetyDigest(root, sha) {
-  const { verifyActorSource } = await import('../../images/qualification/verify-source.mjs');
+  const { verifyActorSource } = await import('./verify-release-source.mjs');
   await verifyActorSource(root, sha);
   const tree = execFileSync(
     'git',
@@ -49,35 +48,7 @@ export async function qualificationSafetyDigest(root, sha) {
   return hash(critical);
 }
 
-export function qualificationConfigurationDigest(installed, policy, profile, overlap, stagingExecutionProfile) {
-  const values = structuredClone(installed.qualificationValues);
-  assert.ok(values?.lifecycle && values.postgres && values.resources);
-  if (profile) {
-    values.requestContinuity = {
-      enabled: true,
-      maxProtectedRequestSeconds: profile.maxProtectedRequestSeconds,
-      backendServiceDrainSeconds: profile.backendServiceDrainSeconds,
-      propagationSeconds: profile.propagationSeconds,
-    };
-    values.lifecycle.proxy = {
-      preStopDelaySeconds: profile.proxyPreStopDelaySeconds,
-      terminationGracePeriodSeconds: profile.proxyTerminationGracePeriodSeconds,
-    };
-  }
-  if (overlap) {
-    values.postgres.poolMaxPerApiPod = overlap.poolMaxPerApiPod;
-    values.resources.backendOverlap = overlap.backendResources;
-  }
-  return hash({
-    values,
-    policy,
-    controlPlaneMode: overlap ? 'singleton-overlap' : installed.controlPlaneMode,
-    ...(stagingExecutionProfile
-      ? { stagingExecutionProfile: executionProfile(stagingExecutionProfile, { staging: true }) }
-      : {}),
-  });
-}
-
+// Parse existing manifests without generating new qualification plans.
 export function assertQualificationPlan(plan) {
   assert.ok([1, 2].includes(plan.protocol));
   assert.deepEqual(
@@ -105,40 +76,4 @@ export function assertQualificationPlan(plan) {
     ...(plan.tooling ? { tooling: assertToolingIdentity(plan.tooling) } : {}),
     ...(plan.protocol === 1 ? { fullBaselineManifestDigest: plan.fullBaselineManifestDigest } : {}),
   };
-}
-
-/** Paired execution uses the real focused rollout. Editor overlap adds
- * handoff checks to that rollout. Serial editor adoption uses the full suite. */
-export function releaseQualificationPlan({
-  safetyDigest,
-  installed,
-  policy,
-  profile,
-  overlap,
-  suite,
-  tooling,
-  stagingExecutionProfile,
-}) {
-  assert.match(safetyDigest, /^[a-f0-9]{64}$/);
-  assert.ok(suite === undefined || ['focused', 'full'].includes(suite), 'Unknown qualification suite');
-  const configurationDigest = qualificationConfigurationDigest(
-    installed,
-    policy,
-    profile,
-    overlap,
-    stagingExecutionProfile,
-  );
-  const focusedLayout = overlap
-    ? installed.qualificationValues?.ha?.executionPools?.enabled === true
-    : installed.controlPlaneMode === 'singleton';
-  const focused = focusedLayout && !!profile && suite !== 'full';
-  if (suite === 'focused')
-    assert.ok(focused, 'Focused qualification requires request continuity on a supported layout');
-  return assertQualificationPlan({
-    protocol: 2,
-    tier: focused ? 'focused' : 'full',
-    safetyDigest,
-    configurationDigest,
-    ...(tooling ? { tooling: assertToolingIdentity(tooling) } : {}),
-  });
 }

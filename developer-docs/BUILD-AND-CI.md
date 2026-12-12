@@ -1002,7 +1002,7 @@ The ordinary API build still type-checks tests and operator tools. API and
 executor Dockerfiles copy deployment tooling after application compilation,
 preserving that cache across rollout-only repairs.
 The API still bundles the autoscaler runtime for older installations. The
-qualification actor, cleanup worker and their packaging checks are frozen.
+qualification actor, staging janitor and manifest publisher have been removed.
 The shared image-layout guard checks actual instruction order, not just the
 presence of a manifest string: root inputs, Yarn cache, package-manager check
 and every workspace manifest must precede installation; packages, scripts and
@@ -1123,8 +1123,8 @@ This lane owns `yarn test:ci-tooling`, native Helm renders, smoke, packaging,
 proxy and Docker launcher tests. The root style suite keeps the policy checks.
 
 The four API shards run the default product tests. The API manifest separately
-tracks three active deploy tests, manual harness tests and the historical
-Kubernetes suite. Use the Node 24 workspace to run the active deployment checks
+tracks three deploy tests and three local Kubernetes tests. Use the Node 24
+workspace to run the active deployment checks
 with the pinned Helm binary available.
 
 ```sh
@@ -1133,19 +1133,20 @@ yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke
 node deploy/studio-server/scripts/run-api-tests.mjs --deploy-tooling
 ```
 
-For an investigation, `node deploy/studio-server/scripts/run-api-tests.mjs --manual`
-runs the historical API harness tests. The candidate scan verifier, qualification
-image publisher and old autoscaler packaging suites are manual. The root container
-security suite still covers the scanner and runtime image hardening.
-Retire frozen qualification tooling after the first successful production release
-and legacy chart paths after the second. See the
+Fixture cleanup and recording coordination have focused integration tests.
+Run a specific test with `yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/managed-fixture-lifecycle.integration.ts`
+or substitute the relevant `*.integration.ts` path. The root container security
+suite covers the scanner and runtime image hardening.
+The first successful release retired the qualification workflows, CLI and
+rehearsals. Keep the legacy chart and controller until the second distinct
+successful production release. See the
 [release guide](studio-server/release.md) for approval, backups, rollback and
 authenticated smoke checks.
 
 ### Historical qualification notes
 
-The following candidate download and rehearsal observations describe the
-retained manual tooling. They impose no additional release steps.
+The following observations describe retired tooling. For the original scripts,
+see the [first production tag](https://github.com/valerypopoff/rivet2.0/tree/studio-server-2026-12-12-8175af8c8).
 
 ### Candidate image download failures
 
@@ -1640,9 +1641,9 @@ matches the paths captured by `upload-artifact`. Every consumer checks compiled
 workspace exports before executing its tests.
 
 The integration matrix covers managed storage, PostgreSQL migrations, scheduled
-runs and gateway behavior. The deployment command journeys, release qualification
-matrix, historical monorepo import ledger and production cutover suite remain
-available manually. Routine CI no longer fetches the historical migration commit.
+runs and gateway behavior. The historical monorepo import ledger and local
+container checks remain available manually. Routine CI skips the historical
+migration commit and retained-staging fixtures.
 Keep database schema migration and VM-to-managed data-copy tests in the active
 integration matrix.
 

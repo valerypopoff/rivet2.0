@@ -899,7 +899,7 @@ Use `yarn studio-server:verify:kubernetes` without arguments for standalone
 verification. It keeps the complete Kubernetes coverage and Helm renders.
 On Linux the staging actor suite runs once with the housekeeping checks. On
 Windows it runs in the Linux container and on the Windows host to check both
-platforms. The [suite lists](../../scripts/ci/rollout-test-suites.mjs) are shared
+platforms. The [suite lists](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/rollout-test-suites.mjs) are shared
 by the launchers.
 
 Deployment-command tests compile their Helm/kubectl stand-in once per suite with

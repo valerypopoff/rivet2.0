@@ -3,12 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  defaultApiTestFiles,
-  deployApiTestFiles,
-  kubernetesApiTestFiles,
-  manualApiTestFiles,
-} from './api-test-files.mjs';
+import { defaultApiTestFiles, deployApiTestFiles, kubernetesApiTestFiles } from './api-test-files.mjs';
 import {
   parseTestShardOptions as parseApiTestOptions,
   selectTestShard as selectApiTestShard,
@@ -43,12 +38,7 @@ export function listDiscoveredApiTests() {
 }
 
 export function verifyApiTestManifest() {
-  const allManifestFiles = [
-    ...defaultApiTestFiles,
-    ...deployApiTestFiles,
-    ...kubernetesApiTestFiles,
-    ...manualApiTestFiles,
-  ];
+  const allManifestFiles = [...defaultApiTestFiles, ...deployApiTestFiles, ...kubernetesApiTestFiles];
   const duplicates = allManifestFiles.filter((file, index) => allManifestFiles.indexOf(file) !== index);
   if (duplicates.length > 0) {
     throw new Error(`API test manifest contains duplicate entries: ${[...new Set(duplicates)].join(', ')}`);
@@ -100,7 +90,6 @@ export async function runApiTests({ shardIndex = 0, shardCount = 1, files } = {}
 async function main() {
   if (process.argv.length === 3 && process.argv[2] === '--deploy-tooling')
     return runApiTests({ files: deployApiTestFiles });
-  if (process.argv.length === 3 && process.argv[2] === '--manual') return runApiTests({ files: manualApiTestFiles });
   const { shardIndex, shardCount, check } = parseApiTestOptions(process.argv.slice(2));
   if (check) {
     verifyApiTestManifest();
@@ -108,7 +97,7 @@ async function main() {
       throw new Error(`API test shard ${shardIndex + 1}/${shardCount} is empty.`);
     }
     console.log(
-      `[api-tests] Manifest covers ${defaultApiTestFiles.length} default, ${deployApiTestFiles.length} deploy, ${manualApiTestFiles.length} manual and ${kubernetesApiTestFiles.length} Kubernetes tests.`,
+      `[api-tests] Manifest covers ${defaultApiTestFiles.length} default, ${deployApiTestFiles.length} deploy and ${kubernetesApiTestFiles.length} Kubernetes tests.`,
     );
     return;
   }

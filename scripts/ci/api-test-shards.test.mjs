@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   defaultApiTestFiles,
   deployApiTestFiles,
-  manualApiTestFiles,
+  kubernetesApiTestFiles,
 } from '../../deploy/studio-server/scripts/api-test-files.mjs';
 import { parseAppTestOptions, selectAppTestShard } from './run-app-tests.mjs';
 import {
@@ -22,11 +22,10 @@ import {
 
 test('the default API shards exercise product behavior independently of deployment tooling', () => {
   const files = new Set(selectApiTestPlan(0, 1).files);
-  for (const file of [...deployApiTestFiles, ...manualApiTestFiles]) assert.ok(!files.has(file), file);
+  for (const file of [...deployApiTestFiles, ...kubernetesApiTestFiles]) assert.ok(!files.has(file), file);
   assert.ok(files.has('src/tests/scheduled-runs.test.ts'));
   assert.ok(files.has('src/tests/managed-storage-readiness.test.ts'));
   assert.ok(deployApiTestFiles.includes('src/tests/proxy-image-contract.test.ts'));
-  assert.ok(manualApiTestFiles.includes('src/tests/ha-background-admission.test.ts'));
 });
 
 test('four API shards cover every default test exactly once in manifest order', () => {

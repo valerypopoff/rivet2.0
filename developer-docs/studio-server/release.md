@@ -91,7 +91,8 @@ unsaved edits, execution and save. Staging has one worker and cannot certify
 production capacity or 300-second request continuity.
 
 The [first production release](https://github.com/valerypopoff/rivet2.0/actions/runs/48912589568)
-is tagged. Retire legacy chart and controller paths after a **second** distinct
+is tagged. The qualification workflows and their deployment CLI have been
+retired. Retire legacy chart and controller paths after a **second** distinct
 successful production release. Staging, preflight and reruns do not count.
 Follow [the retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
 before removing runtime imports. [Archived runbooks](archive/README.md) are historical.

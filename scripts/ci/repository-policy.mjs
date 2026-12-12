@@ -15,7 +15,7 @@ export const repositoryPolicyCommands = Object.freeze([
   Object.freeze(['scripts/checks/check-rollout-entrypoints.mjs']),
 ]);
 
-export function assertRepositoryPolicyRegistration(rootStyle, sourceCommands) {
+export function assertRepositoryPolicyRegistration(rootStyle) {
   const expected = `node ${repositoryPolicyEntry}`;
   const steps = String(rootStyle)
     .split(/\s*&&\s*/)
@@ -27,11 +27,6 @@ export function assertRepositoryPolicyRegistration(rootStyle, sourceCommands) {
     1,
     'Root test:style must execute the shared repository policy exactly once without masking failures',
   );
-  // The frozen rehearsal can still check its own registration when run manually.
-  if (sourceCommands) {
-    assert.deepEqual(sourceCommands[0], [repositoryPolicyEntry]);
-    assert.equal(sourceCommands.filter((args) => args.includes(repositoryPolicyEntry)).length, 1);
-  }
   for (const step of steps)
     assert.ok(
       !/^node scripts\/checks\//.test(step),

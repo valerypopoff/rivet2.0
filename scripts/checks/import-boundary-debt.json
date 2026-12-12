@@ -1,6 +1,8 @@
 {
   "description": "Explicit existing deep-relative dependency debt, not an architectural endorsement. Remove resolved entries; new edges require review. Prefer public package or host contracts over adding allowances.",
   "edges": [
+    "packages/studio-server-api/src/tests/managed-history-cleanup-native.integration.ts\t../../../../deploy/studio-server/scripts/lib/managed-gate-command.mjs",
+    "packages/studio-server-api/src/tests/managed-history-cleanup-native.integration.ts\t../../../../deploy/studio-server/scripts/lib/owned-command-tree.mjs",
     "packages/studio-server-api/src/tests/helpers/managed-history-storage.ts\t../../../../../deploy/studio-server/scripts/lib/owned-command-tree.mjs",
     "packages/studio-server-api/src/tests/helpers/managed-storage-readiness.ts\t../../../../../deploy/studio-server/scripts/fixtures/storage-readiness.mjs",
     "packages/studio-server-api/src/tests/helpers/storage-readiness.types.ts\t../../../../../deploy/studio-server/scripts/fixtures/storage-readiness.mjs",
@@ -11,7 +13,6 @@
     "packages/studio-server-api/maintenance/recording-storage-transition.ts\t../../../deploy/studio-server/scripts/lib/managed-gate-command.mjs",
     "packages/studio-server-api/maintenance/recording-storage-transition.ts\t../../../deploy/studio-server/scripts/lib/owned-command-tree.mjs",
     "packages/studio-server-api/maintenance/recording-storage-transition.ts\t../../../deploy/studio-server/scripts/lib/recording-transition-command.mjs",
-    "packages/studio-server-api/maintenance/tests/recording-storage-transition.ts\t../../../../deploy/studio-server/scripts/deployment-command-fixture.mjs",
     "packages/studio-server-api/maintenance/tests/recording-storage-transition.ts\t../../../../deploy/studio-server/scripts/lib/managed-gate-command.mjs",
     "packages/studio-server-api/maintenance/tests/recording-storage-transition.ts\t../../../../deploy/studio-server/scripts/lib/recording-transition-command.mjs",
     "packages/app/src/components/editors/custom/AiAssistEditorBase.tsx\t../../../../graphs/code-node-generator.rivet-project?raw",

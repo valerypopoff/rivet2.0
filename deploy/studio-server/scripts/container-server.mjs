@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -24,11 +25,10 @@ import {
   assertStudioServerReleaseInstalledPredecessor,
   getStudioServerReleaseManifestDigest,
   assertReleaseManifestMatchesCurrentChart,
+  assertReleaseManifestMatchesCurrentSource,
 } from './lib/studio-server-release-manifest.mjs';
-import {
-  assertCleanTrackedCheckout,
-  assertReleaseManifestMatchesCurrentCheckout,
-} from './deploy-kubernetes-release.mjs';
+import { applicationInputDigest } from './lib/release-tooling.mjs';
+import { qualificationSafetyDigest } from './lib/release-qualification-policy.mjs';
 import { withLauncherProgress } from './lib/launcher-progress.mjs';
 import { acquireContainerLauncher } from './lib/container-launcher-owner.mjs';
 import {
@@ -169,12 +169,25 @@ async function main() {
       if (!manifest) throw new Error('Installed release evidence is unavailable.');
       digest = getStudioServerReleaseManifestDigest(manifest, { requirePromoted: stage === 'prod' });
       if (!options['--stop']) {
-        await assertCleanTrackedCheckout();
+        // Docker still accepts historical signed-off manifests. Preserve their checkout checks
+        // independently of the retired Kubernetes release CLI.
+        for (const flags of [[], ['--cached']]) {
+          const status = await run('git', ['diff', ...flags, '--quiet', '--exit-code', '--'], {
+            capture: true,
+            acceptedExitCodes: [1],
+          });
+          if (status.exitCode !== 0) throw new Error('Staging/prod require a clean tracked checkout.');
+        }
+        const sha = (await run('git', ['rev-parse', '--verify', 'HEAD'], { capture: true })).stdout.trim();
         if (stage === 'prod') {
-          await assertReleaseManifestMatchesCurrentCheckout(manifest);
+          assertReleaseManifestMatchesCurrentSource(manifest, sha);
+          const qualification = manifest.evidence.runtimeControl?.qualification;
+          if (qualification?.tooling) {
+            assert.equal(applicationInputDigest(root, sha), qualification.tooling.applicationInputsDigest);
+            assert.equal(await qualificationSafetyDigest(root, sha), qualification.safetyDigest);
+          }
           assertReleaseManifestMatchesCurrentChart(manifest, root);
         } else {
-          const sha = (await run('git', ['rev-parse', 'HEAD'], { capture: true })).stdout.trim();
           if (manifest.source.sha !== sha) throw new Error('Staging manifest must match the clean checkout.');
         }
         if (

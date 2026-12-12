@@ -6269,10 +6269,10 @@ inventory rewrite for this repair.
 **Status: complete.** Retain the following contract; do not repeat this work
 unless a subsequent change affects it.
 
-Owners: [verify-ha-scheduling.mjs](../../../deploy/studio-server/scripts/verify-ha-scheduling.mjs),
+Owners: [verify-ha-scheduling.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/verify-ha-scheduling.mjs),
 one small `lib/ha-scheduling-fixture.mjs` helper and
 `ha-scheduling-fixture.test.mjs` if needed for importability, and
-[rollout-test-suites.mjs](../../../scripts/ci/rollout-test-suites.mjs).
+[rollout-test-suites.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/rollout-test-suites.mjs).
 
 Extract only the factory/observation logic needed for behavioral tests. Leave
 cluster creation, chart rendering and scenario orchestration in the existing
@@ -6331,9 +6331,9 @@ The actual references identify these consumers and roles:
 
 | Consumer                                                                                                                             | Review boundary                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| [ha-kind-cluster.mjs](../../../deploy/studio-server/scripts/ha-kind-cluster.mjs), the HA workflow, and `kubernetes-ha-release-gate.mjs` | Four real Nodes, exact container ownership, three worker roles, and original cleanup/settlement fencing.                             |
+| [ha-kind-cluster.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/ha-kind-cluster.mjs), the HA workflow, and `kubernetes-ha-release-gate.mjs` | Four real Nodes, exact container ownership, three worker roles, and original cleanup/settlement fencing.                             |
 | The retained-budget pilot's scheduling branch                                                                                        | Same four-node configuration; synthetic placement check; separate always-run physical cleanup.                                       |
-| [kind-retained-budget.mjs](../../../deploy/studio-server/scripts/kind-retained-budget.mjs)                                              | Real Helm/PDB transition on the physical cluster after synthetic resources are gone.                                                 |
+| [kind-retained-budget.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/kind-retained-budget.mjs)                                              | Real Helm/PDB transition on the physical cluster after synthetic resources are gone.                                                 |
 | `lib/ci-kind-target.mjs` and `ci-retained-lifecycle.test.mjs`                                                                        | Exact original Node UIDs/count and required worker topology before application installation; synthetic Nodes must already be absent. |
 | `packages/studio-server-api/src/tests/kubernetes-managed-release-gate.test.ts` and the documented manual Kind entrypoint             | Worker-count/placement assumptions remain compatible with the shared configuration.                                                  |
 

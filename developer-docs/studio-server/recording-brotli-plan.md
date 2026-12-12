@@ -45,38 +45,14 @@ lease connection; a lost connection cannot leave a second connection committing
 across a transition. No execution request or normal already-current startup
 takes this lock.
 
-Wrap the journaled release entry point with
-`yarn studio-server:recordings:guard-transition --context <context> --namespace <namespace> --release <release> -- node deploy/studio-server/scripts/deploy-kubernetes-release.mjs <args>`.
-The command requires access to the same installed database settings. Its
-short-lived localhost guard is consumed by deployment tooling and expires with
-the owning process. `RIVET_RECORDING_TRANSITION_GUARD` is private coordination
-between these processes, not a feature activation setting. Never configure it
-persistently in a container or deployment.
-The hosted qualified-release and production-only preflight paths now share the
-callable transition lifetime with this standalone wrapper. The latter optionally
-accepts `--configuration <private file>` before `--`; existing environment-based
-local invocation remains supported. Protected bootstrap, pinned proxy transport,
-native cancellation, retained observers and activation requirements are documented
-in [deployment operations](archive/deployment-operations.md#hosted-recording-storage-coordination).
-This shared automation is implemented locally; fresh hosted production preflight
-and an authorized automated rollout remain separate verification gates.
-The wrapper accepts that entry point only. Its backup stages have durable release
-journals; an arbitrary standalone command does not. Interruption is not proof that
-detached helpers or remote changes stopped. Recompression refuses an unfinished
-journal, even with an expired lease, until the release is recovered and settled.
-Apply requires a completed journal for the exact installed reader manifest; no
-journal is not proof of a settled installation. Existing non-HA installations use
-the explicit `--maintenance-cutover` path so their updates also have a journal.
-Native schema migrations acquire coordination transactionally without this wrapper.
-Supervised legacy restores take these locks internally; do not nest a destructive
-restore command inside the wrapper's restore-serving lease.
-
-Before downtime, the reviewed backup adapter must support the codec preflight
-receipt. The existing `verifyLocalDeploymentPrerequisites` helper now reads the
-compiled artifact codec and emits that evidence. Checkpoints carry the encodings
-that their verified restore copy must support; an old adapter missing the proof
-is rejected. Future release preparation must update and review that installation's
-private adapter before publishing an activation request.
+The transition CLI wrapped the retired journaled Kubernetes deployment command.
+Both have been removed. [Native deployments](release.md) do not produce a
+legacy reader manifest or release journal. Historical recompression still
+requires exact installed reader evidence and a completed journal. Do not
+apply it on a native release or substitute the image manifest for this proof.
+Inventory remains available. Native schema migrations and supervised restores
+coordinate storage through their own locks. The managed durability suite
+still exercises PostgreSQL locks, reader identity, proxy lifetime and cancellation.
 
 Reassessment: the design below explicitly separates codec selection, upload
 ownership and operator coordination. The operator is not authorized merely by

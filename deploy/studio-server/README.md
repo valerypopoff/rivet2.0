@@ -144,27 +144,15 @@ objects, tables and unproven historical versions remain protected.
 
 ## Kubernetes shape
 
-Explicit `studio-server:dev:kubernetes-test` and
-`studio-server:kubernetes:release` commands retain cluster ownership, reader,
-release and recovery checks. The optional single-machine chart co-locates roles;
-the cluster profile can scale execution separately. Neither choice changes the
-application's shared PostgreSQL/S3 coordination.
+For hosted releases use [Deploy Studio Server](../../developer-docs/studio-server/release.md)
+with one main commit SHA. It upgrades disposable staging and verifies a
+published workflow and recording before requesting production approval.
+The standalone Kubernetes release CLI is retired. The Compose commands
+above still require their own immutable manifests.
 
-Normal Kubernetes releases automatically select CI's promoted production manifest:
-
-```bash
-yarn studio-server:kubernetes:release -- --context <context> --namespace <namespace> --release rivet --values <environment-values.yaml> --confirm rivet
-```
-
-Docker and registry access are required for automatic selection. Add `--dry-run`
-instead of `--confirm rivet` for preflight without cluster changes. Add
-`--manifest <promoted-manifest>` for an explicit release pin; it remains mandatory
-with `--rollback-to`. The exact clean source checkout, chart, schema, immutable
-images and lineage protections still apply. This default is Kubernetes-only;
-the staging/production Compose commands above still require their explicit pins.
-
-See [Kubernetes](../../developer-docs/studio-server/kubernetes.md) for gateways,
-capacity, isolated local PostgreSQL/MinIO rehearsal and production qualification.
+Use `studio-server:dev:kubernetes-test` for the local cluster. See
+[Kubernetes](../../developer-docs/studio-server/kubernetes.md) for gateways,
+capacity and the isolated local PostgreSQL/MinIO rehearsal.
 
 The shared production/test Helm overlays contain application policy only, not
 cloud addresses, database identities or credential Secret names. Supply those
@@ -199,4 +187,4 @@ Start with [Supported Server Stack](../../developer-docs/studio-server/server-st
 Run focused contracts and relevant builds, then headless
 `studio-server:ui:observe` for browser-visible changes. Destructive Docker/Kubernetes
 restore fixtures require explicit opt-in and disposable owned installations.
-Local results do not replace external cloud-provider or promoted release qualification.
+Hosted releases also require the [staging upgrade and smoke test](../../developer-docs/studio-server/release.md).

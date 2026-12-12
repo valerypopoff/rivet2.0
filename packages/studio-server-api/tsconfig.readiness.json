@@ -17,7 +17,6 @@
     "src/tests/helpers/managed-storage-readiness.ts",
     "../../deploy/studio-server/scripts/fixtures/storage-readiness.mjs",
     "../../deploy/studio-server/scripts/fixtures/storage-readiness.d.mts",
-    "../../deploy/studio-server/scripts/fixtures/actor-recovery-store-readiness.mjs",
     "../../deploy/studio-server/scripts/test-fixtures/readiness-peer.mjs",
     "../../deploy/studio-server/scripts/test-fixtures/readiness-peer.d.mts"
   ],

@@ -55,9 +55,9 @@ CPU, address, physical-resource availability or the migration acceptance gates.
 ## Owners and verification
 
 - [Live-policy and physical-pool limit owner](../../../deploy/studio-server/scripts/lib/execution-autoscaler.mjs): `executionPoolLimit` adds the existing steady and surge allowances.
-- [Shared pool handoff owner](../../../deploy/studio-server/scripts/lib/execution-pool-resources.mjs): predecessor and candidate owners remain within that limit.
+- [Shared pool handoff owner](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/execution-pool-resources.mjs): predecessor and candidate owners remain within that limit.
 - [Required host separation](../../../deploy/studio-server/helm/templates/_pod.tpl): execution anti-affinity applies to the component, not just one pool.
-- [Provider values and storage](../../../deploy/studio-server/scripts/qualification/provider-gate.mjs): the live resource envelope, 2 GiB PostgreSQL/MinIO claims and selected storage class remain authoritative.
+- [Provider values and storage](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/qualification/provider-gate.mjs): the live resource envelope, 2 GiB PostgreSQL/MinIO claims and selected storage class remain authoritative.
 - [Google disk-quota definitions](https://docs.cloud.google.com/compute/resource-usage#disk_quotas): balanced disks consume SSD quota; standard disks use a different quota.
 - [Autopilot surge behavior](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-upgrades-autopilot#surge_upgrades): replacement nodes require additional quota.
 

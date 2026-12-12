@@ -33,13 +33,6 @@ export type ManagedStorageReadinessOptions = Omit<FixtureReadinessOptions, 'crea
   createClient?: CreateReadinessClient;
 };
 
-export type ActorStoreReadinessOptions = Pick<FixtureReadinessOptions, 'signal' | 'fetchImpl'> & {
-  postgresUrl: string;
-  minioUrl: string;
-  timeoutMs?: number;
-  createClient?: CreateReadinessClient;
-};
-
 export type ReadinessPeerOptions = { holdClose?: boolean; holdQuery?: boolean };
 export type ReadinessPeer = {
   readonly databaseUrl: string;

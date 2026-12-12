@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import { checkReadinessTypes, readinessTypeFailures, readinessTypeRoot } from './check-readiness-types.mjs';
-import { readinessTypeFixture, shared, actor, peer } from './readiness-type-fixtures.mjs';
+import { readinessTypeFixture, shared, peer } from './readiness-type-fixtures.mjs';
 
 const checkInputs = (inputs) => checkReadinessTypes(inputs, { isolated: true });
 
@@ -42,7 +42,6 @@ test('virtual compiler imports cannot fall back to existing repository implement
 for (const [fault, file, code, expression] of [
   ['factory', shared, 2322, 'const config'],
   ['signal', shared, 2322, 'const cancellation'],
-  ['actor', actor, 2322, 'const timeout'],
   ['peer', peer, 2345, '1'],
 ])
   test(`type gate diagnoses the owned ${fault} fault at its expression`, () => {
@@ -66,7 +65,7 @@ for (const [fault, file, code, expression] of [
 
 for (const [fault, expected] of [
   ['export', 'Missing implementation/declaration export: waitForFixtureStorage'],
-  ['return', 'Unchecked exported signature: waitForActorRecoveryStores'],
+  ['return', 'Unchecked exported signature: waitForFixtureStorage'],
   ['unchecked', `Unchecked readiness implementation: ${peer}`],
 ])
   test(`owned ${fault} input cannot hide a contract failure`, () => {
