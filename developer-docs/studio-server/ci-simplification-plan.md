@@ -1,8 +1,8 @@
 # CI simplification plan
 
-The [release guide](release.md) covers routine deployments. The first release
-through the simplified workflow is live. Keep the legacy chart and controller
-until a second distinct SHA passes production smoke.
+The [release guide](release.md) covers routine deployments. Two distinct
+SHAs have passed production smoke through the simplified workflow. The
+legacy chart and controller can now be retired in a separate change.
 
 ## Implemented phases 1–3
 
@@ -38,18 +38,28 @@ The scoped access changes below were applied and read back on December 12, 2026.
 The former workflow has lost provider access. The four production Kubernetes
 secrets already existed. Never copy, rotate or overwrite them during deployment.
 
-1. In project `unstructured-448515`, pool `rivet-release`, provider `github-main`,
-   the `assertion.workflow_ref` condition names `deploy-studio-server.yml` on
-   main. Retain repository
-   ID `1182394363`, owner ID `5064630`, main ref and the two environment subjects.
-   Keep the environment variables `RIVET_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` and
-   `RIVET_GOOGLE_SERVICE_ACCOUNT` scoped to their existing environments.
+1. Both GitHub environments use Workload Identity Federation in `wartime-storyteller`.
+   Set the environment variable `RIVET_GOOGLE_WORKLOAD_IDENTITY_PROVIDER` to
+   `projects/530337102725/locations/global/workloadIdentityPools/rivet-release/providers/github-main`.
+   The provider accepts GitHub's issuer, repository ID `1182394363`, owner ID
+   `5064630`, ref `refs/heads/main` and workflow ref
+   `valerypopoff/rivet2.0/.github/workflows/deploy-studio-server.yml@refs/heads/main`.
+   Map `google.subject` to `assertion.sub`. Restrict the provider to the two
+   `repo:valerypopoff/rivet2.0:environment:<environment>` subjects. Grant each
+   subject `roles/iam.workloadIdentityUser` only on its own service account.
+   Set `RIVET_GOOGLE_SERVICE_ACCOUNT` separately in each environment.
+   - `rivet-managed-staging` uses `rivet-staging-coordinator@wartime-storyteller.iam.gserviceaccount.com`.
+   - `rivet-production` uses `rivet-release-deployer@wartime-storyteller.iam.gserviceaccount.com`.
 2. In `wartime-storyteller`, cluster `rivet-staging` in `europe-central2`, keep
    the administrator-owned [staging access](../../deploy/studio-server/installations/staging-access.yaml).
-   The `rivet-staging-isolation-bindings` policy permits the coordinator to use
-   the named `rivet-release-ci` Role in `rivet-staging-app`.
-3. The staging coordinator already has production Helm record read access.
-   Keep it read-only. The production job rechecks the predecessor before backup.
+   The coordinator uses `roles/container.clusterViewer` for cluster discovery.
+   The `rivet-staging-isolation-scope` and `rivet-staging-isolation-storage`
+   policies must match its email. `rivet-staging-isolation-bindings` permits
+   the named `rivet-release-ci` binding to the same Role in `rivet-staging-app`.
+3. On `rivet-cluster`, the coordinator reads the predecessor through
+   `rivet-qualification-helm-observer` in `rivet`. This grants `get` and `list`
+   on **all Secrets in that namespace** because Helm stores its revisions in
+   Secrets. Keep it read-only. The production job rechecks the predecessor before backup.
    The production account `rivet-release-deployer@wartime-storyteller.iam.gserviceaccount.com`
    has the `rivetProductionBackup` role for
    [Cloud SQL backup creation and listing](https://docs.cloud.google.com/sql/docs/postgres/iam-permissions)
@@ -58,9 +68,30 @@ secrets already existed. Never copy, rotate or overwrite them during deployment.
    restricted to `projects/wartime-storyteller/instances/rivet-and-support-db`
    and its backup resources. Exclude restore and delete. Retain its existing
    instance lookup for waiting on the operation.
-4. Both GitHub environments authenticated through the main workflow. The
-   production environment required `valerypopoff`. The active main rulesets
+4. Both GitHub environments authenticate through the main workflow. The
+   production environment requires `valerypopoff`. The active main rulesets
    require a PR and the GitHub Actions `build` check, with empty bypass lists.
+
+### Identity migration and second release
+
+On December 12, 2026, [run 48955501488](https://github.com/valerypopoff/rivet2.0/actions/runs/48955501488)
+deployed [9cf1f629f](https://github.com/valerypopoff/rivet2.0/commit/9cf1f629f0935c56299fd076165259affce7161f)
+using the new provider in both jobs. Staging installed the predecessor and
+upgraded to revision 2. Both published executions and their recordings passed.
+Production completed Cloud SQL backup `1797066658859`, installed revision 106
+with the same four image digests, and passed readiness, sign-in, configuration
+and library checks. The jobs took 5m 57s and 8m 57s respectively.
+
+After both jobs passed, the old provider and coordinator lost their grants
+in the destination project and clusters. Google marked the former staging
+project `unstructured-448515` for deletion and disabled billing on December 12.
+The old qualification janitor's immutable settings mention the former
+coordinator. Its runtime account is `rivet-staging-reader` in `wartime-storyteller`.
+Use the access configuration above for current deployments.
+
+For future identity changes, keep the existing path working until both jobs
+pass. Check the actual provider and account in each job's authentication step
+before revoking previous access. A local preflight uses the operator's identity.
 
 ## Phase 4: First release
 
@@ -124,7 +155,7 @@ separate PRs.
    obsolete classifier outputs. Every workflow now goes through actionlint.
    Keep the controller runtime, Docker checkout and manifest checks, recording
    reader validation, local launchers and the helpers used by active tests.
-2. **After the second successful release**, remove the legacy chart mode,
+2. **Eligible after [release 2](#identity-migration-and-second-release).** Remove the legacy chart mode,
    request continuity, paired execution pools and execution controller with
    its image and any remaining exclusive dependencies. Verify the next
    predecessor upgrade in staging.
