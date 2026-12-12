@@ -30,7 +30,6 @@ ha:
     mode: singleton
   enabled: true
   peerLimit: 4
-  rolloutStrategy: RollingUpdate
 legacyRestore:
   storageClassName: standard
 lifecycle:

@@ -10,10 +10,7 @@ ingress:
 
 release:
   production:
-    # The canonical deployment command fills the immutable source SHA, CI
-    # evidence, canonical manifest digest, schema version, and image
-    # digests from a promoted release manifest. Do not put mutable image tags
-    # in this file.
+    # Supply the source SHA, managed schema version and pinned image digests.
     enabled: true
 
 workflowStorage:

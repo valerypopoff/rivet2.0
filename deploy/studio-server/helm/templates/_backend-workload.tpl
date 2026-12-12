@@ -3,21 +3,15 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ include "rivet.backendName" . }}
-  {{- if .Values.ha.enabled }}
-  {{- with index .Values.ha.rolloutResourceVersions (include "rivet.backendName" .) }}
-  resourceVersion: {{ . | quote }}
-  {{- end }}
-  {{- end }}
   labels:
     {{- include "rivet.labels" . | nindent 4 }}
     app.kubernetes.io/component: {{ ternary "maintenance" "backend" (default false .haMaintenance) }}
 spec:
   serviceName: {{ ternary (printf "%s-maintenance" (include "rivet.fullname" .)) (include "rivet.backendHeadlessServiceName" .) (default false .haMaintenance) }}
   replicas: {{ .Values.replicaCount.backend }}
-  # The simple release path delegates replacement to the StatefulSet controller.
   podManagementPolicy: {{ ternary "Parallel" "OrderedReady" .Values.ha.enabled }}
   updateStrategy:
-    type: {{ ternary .Values.ha.rolloutStrategy "RollingUpdate" .Values.ha.enabled }}
+    type: RollingUpdate
   selector:
     matchLabels:
       {{- include "rivet.componentLabels" (dict "root" . "component" "backend") | nindent 6 }}

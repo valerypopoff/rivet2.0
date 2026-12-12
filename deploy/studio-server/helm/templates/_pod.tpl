@@ -238,15 +238,7 @@ readinessProbe:
 
 {{- define "rivet.pod.backendPreStop" -}}
 {{- $lifecycle := include "rivet.backendLifecycle" . | fromJson -}}
-{{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "OnDelete") (not .Values.workflowSchema.maintenanceValidation) -}}
-lifecycle:
-  preStop:
-    exec:
-      # Older images retain the conservative delay when the helper is absent.
-      command: ["/bin/sh", "-c", {{ printf "node /opt/rivet/prestop-backend.mjs %v || sleep %v" $lifecycle.preStopDelaySeconds $lifecycle.preStopDelaySeconds | quote }}]
-{{- else -}}
 {{- include "rivet.pod.preStopWithDelay" (dict "root" . "delay" $lifecycle.preStopDelaySeconds) -}}
-{{- end -}}
 {{- end -}}
 
 {{- define "rivet.pod.preStopWithDelay" -}}

@@ -98,6 +98,6 @@ The [first production release](https://github.com/valerypopoff/rivet2.0/actions/
 is tagged. The qualification workflows and their deployment CLI have been
 retired. The [second production release](ci-simplification-plan.md#identity-migration-and-second-release)
 verified both deployment identities in `wartime-storyteller` and passed
-production smoke at revision 106. Legacy chart and controller cleanup is now eligible.
-Follow [the retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
-before removing runtime imports. [Archived runbooks](archive/README.md) are historical.
+production smoke at revision 106. The chart uses only native rolling updates
+and the Kubernetes HPA. The [retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
+tracks the remaining image cleanup. [Archived runbooks](archive/README.md) are historical.

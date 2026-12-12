@@ -77,7 +77,7 @@ test('a schema expansion leaves the predecessor able to serve after an atomic ro
 test('fresh staging initializes the predecessor schema even when its production hook was disabled', () => {
   const production = {
     images,
-    ha: { executionPools: { enabled: true } },
+    ha: {},
     resources: { execution: { requests: { cpu: '2', memory: '4Gi' } } },
     release: { production: { database: { managedWorkflowSchemaVersion: 25 } } },
     workflowSchema: { compatibility: { minimumVersion: 25, maximumVersion: 25 }, migrationJob: { enabled: false } },
@@ -90,9 +90,6 @@ test('fresh staging initializes the predecessor schema even when its production 
   const staged = stagingValues(production);
   assert.deepEqual(production, original);
   assert.deepEqual(staged.vault, { enabled: false });
-  assert.equal(staged.requestContinuity.enabled, false);
-  assert.equal(staged.ha.executionPools.enabled, false);
-  assert.equal(staged.autoscaling.executionController.enabled, false);
   assert.equal(staged.autoscaling.execution.enabled, true);
   assert.deepEqual(staged.resources.execution.requests, { cpu: '1', memory: '4Gi' });
   assert.equal(staged.workflowSchema.migrationJob.enabled, true);
@@ -569,7 +566,14 @@ test('production chart rolls both HA tiers, retains proxy draining and migration
     assert.equal(upgrade.spec.replicas, hpa.spec.minReplicas);
     assert.throws(() => render(['--set', 'images.api.digest=']), /Command failed/);
     assert.throws(() => render(['--set', 'autoscaling.execution.enabled=false']), /Command failed/);
-    assert.throws(() => render(['--set', 'autoscaling.executionController.enabled=true']), /Command failed/);
+    for (const retired of [
+      'autoscaling.executionController.enabled=true',
+      'ha.executionPools.enabled=true',
+      'requestContinuity.enabled=true',
+      'ha.rolloutStrategy=OnDelete',
+      'release.production.mode=legacy',
+    ])
+      assert.throws(() => render(['--set', retired]), /Command failed/);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

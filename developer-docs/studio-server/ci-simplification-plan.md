@@ -2,7 +2,7 @@
 
 The [release guide](release.md) covers routine deployments. Two distinct
 SHAs have passed production smoke through the simplified workflow. The
-legacy chart and controller can now be retired in a separate change.
+native chart now replaces the old rollout and scaling templates.
 
 ## Implemented phases 1–3
 
@@ -153,12 +153,14 @@ separate PRs.
    Removed the nine qualification workflows, the separate verification entry
    point, rehearsal and evidence producers, the manual API selector and
    obsolete classifier outputs. Every workflow now goes through actionlint.
-   Keep the controller runtime, Docker checkout and manifest checks, recording
-   reader validation, local launchers and the helpers used by active tests.
-2. **Eligible after [release 2](#identity-migration-and-second-release).** Remove the legacy chart mode,
-   request continuity, paired execution pools and execution controller with
-   its image and any remaining exclusive dependencies. Verify the next
-   predecessor upgrade in staging.
+2. **Chart cleanup after [release 2](#identity-migration-and-second-release).**
+   The chart renders one execution StatefulSet in HA mode, Kubernetes autoscaling
+   and native rolling updates. It no longer renders a controller, paired pools,
+   request continuity resources or legacy release evidence. Compare rendered
+   object identities and specs, then verify the real predecessor upgrade in
+   disposable staging before production. Keep the API image bundle and its
+   source until Docker manifest readers and supervisor tests can be separated
+   safely. Preserve recording readers and local launchers.
 3. Retire the archived qualification docs and references after their
    consumers are gone. The tagged revision preserves the original files.
 

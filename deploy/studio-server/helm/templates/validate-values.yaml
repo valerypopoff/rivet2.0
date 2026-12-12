@@ -8,14 +8,17 @@
 {{- if not (kindIs "bool" .Values.ha.stagingSingleExecution) -}}
 {{- fail "ha.stagingSingleExecution must be a boolean" -}}
 {{- end -}}
-{{- if or (not (kindIs "bool" .Values.autoscaling.executionController.enabled)) (not (kindIs "bool" .Values.autoscaling.executionController.suspended)) -}}
-{{- fail "executionController.enabled and suspended must be booleans" -}}
+{{- if or .Values.ha.rolloutResourceVersions
+          (and .Values.autoscaling.executionController .Values.autoscaling.executionController.enabled)
+          (and .Values.ha.executionPools .Values.ha.executionPools.enabled)
+          (and .Values.requestContinuity .Values.requestContinuity.enabled) -}}
+{{- fail "Remove retired rollout guards, execution controller, paired pool and request continuity options before upgrading" -}}
 {{- end -}}
-{{- if and .Values.autoscaling.executionController.enabled (or (not .Values.ha.enabled) .Values.workflowSchema.maintenanceValidation) -}}
-{{- fail "executionController requires HA and cannot run during maintenance validation" -}}
+{{- if ne (default "RollingUpdate" .Values.ha.rolloutStrategy) "RollingUpdate" -}}
+{{- fail "StatefulSets require native RollingUpdate" -}}
 {{- end -}}
 {{- if or (hasKey .Values.env "RIVET_EXECUTION_STARTUP_FENCE") (hasKey .Values.podAnnotations.execution "rivet.dev/execution-retirement-fence") -}}
-{{- fail "execution startup fencing is controller-owned and cannot be overridden" -}}
+{{- fail "Execution startup fencing cannot be configured in the native chart" -}}
 {{- end -}}
 {{- if not (has .Values.deploymentProfile (list "cluster" "single-machine")) -}}
 {{- fail "deploymentProfile must be cluster or single-machine" -}}
@@ -509,7 +512,7 @@
 {{- include "rivet.assertNonNegativeWholeNumber" $field -}}
 {{- end -}}
 {{- $activeTarget := int .Values.autoscaling.execution.targetActiveRunsPerPod -}}
-{{- if and (gt $activeTarget 0) (or (not .Values.ha.enabled) (ne .Values.ha.rolloutStrategy "RollingUpdate") (not .Values.metrics.enabled) (ne $publishedExecutionAdmissionMode "enforce") (ge $activeTarget $publishedExecutionMaxActiveRuns)) -}}
+{{- if and (gt $activeTarget 0) (or (not .Values.ha.enabled) (not .Values.metrics.enabled) (ne $publishedExecutionAdmissionMode "enforce") (ge $activeTarget $publishedExecutionMaxActiveRuns)) -}}
 {{- fail "autoscaling.execution.targetActiveRunsPerPod requires native HA scaling, metrics, and a target below the enforced admission limit" -}}
 {{- end -}}
 {{- $postgresPort := int .Values.postgres.port -}}
@@ -544,12 +547,8 @@
 {{- end -}}
 {{- $backendReplicas := int .Values.replicaCount.backend -}}
 {{- $executionReplicas := int .Values.replicaCount.execution -}}
-{{- if or .Values.autoscaling.execution.enabled .Values.autoscaling.executionController.enabled -}}
+{{- if .Values.autoscaling.execution.enabled -}}
 {{- $executionReplicas = int .Values.autoscaling.execution.maxReplicas -}}
-{{- end -}}
-{{- $regularExecutionReplicas := $executionReplicas -}}
-{{- if .Values.ha.executionPools.enabled -}}
-{{- $executionReplicas = add $executionReplicas (int .Values.ha.executionPools.maxSurgeReplicas) -}}
 {{- end -}}
 {{- $evaluationReplicas := ternary (int .Values.replicaCount.evaluation) 0 (and .Values.compatibility.legacyStartupSettingsFiles .Values.hostedEvaluations.enabled) -}}
 {{- $evaluationCapacityDetail := "" -}}
@@ -561,8 +560,8 @@
 {{- if and (eq .Values.ha.controlPlane.mode "singleton-overlap") (not .Values.ha.enabled) -}}
 {{- fail "singleton-overlap requires ha.enabled=true" -}}
 {{- end -}}
-{{- $singleNative := and (eq .Release.Namespace "rivet-staging-app") (eq .Values.ha.rolloutStrategy "RollingUpdate") (eq (int .Values.replicaCount.execution) 1) (eq (int .Values.autoscaling.execution.minReplicas) 1) (eq (int .Values.autoscaling.execution.maxReplicas) 1) -}}
-{{- if and .Values.ha.stagingSingleExecution (or (not .Values.ha.enabled) (not (regexMatch "^rivet-staging-[a-z0-9-]+$" .Release.Namespace)) (not (or .Values.workflowSchema.maintenanceValidation .Values.autoscaling.executionController.enabled $singleNative))) -}}
+{{- $singleNative := and (eq .Release.Namespace "rivet-staging-app") (eq (int .Values.replicaCount.execution) 1) (eq (int .Values.autoscaling.execution.minReplicas) 1) (eq (int .Values.autoscaling.execution.maxReplicas) 1) -}}
+{{- if and .Values.ha.stagingSingleExecution (or (not .Values.ha.enabled) (not (regexMatch "^rivet-staging-[a-z0-9-]+$" .Release.Namespace)) (not (or .Values.workflowSchema.maintenanceValidation $singleNative))) -}}
 {{- fail "ha.stagingSingleExecution requires staging HA, with a fixed one-worker HPA in rivet-staging-app for native rollouts" -}}
 {{- end -}}
 {{- if .Values.ha.enabled -}}
@@ -582,19 +581,11 @@
 {{- if .Values.ha.enabled -}}
 {{- $schedulerPods = add $schedulerPods $executionReplicas 1 -}}
 {{- end -}}
-{{- $serializedOverlap := and .Values.ha.executionPools.enabled (eq .Values.ha.controlPlane.mode "singleton-overlap") -}}
-{{- if $serializedOverlap -}}
-{{- /* The operator verifies the other surge has fully stopped before starting
-      either surge. Only the serving editors and execution API schedule runs. */ -}}
-{{- $schedulerPods = max (add $regularExecutionReplicas 2) (add $executionReplicas 1) -}}
-{{- $apiPods = add $schedulerPods $evaluationReplicas 1 -}}
-{{- $requiredPostgresConnections = add $postgresReservedConnections (mul $apiPods $apiPodConnections) -}}
-{{- end -}}
 {{- $schedulerConnections := mul $schedulerPods 2 -}}
 {{- $requiredPostgresConnections = add $requiredPostgresConnections $schedulerConnections -}}
 {{- $restoreConnections := 0 -}}
 {{- if and .Values.legacyRestore.enabled (eq .Values.workflowStorage.backend "managed") (not .Values.compatibility.legacyStartupSettingsFiles) -}}
-{{- $restoreConnections = add (mul $apiPods 2) 3 (ternary 1 0 $serializedOverlap) -}}
+{{- $restoreConnections = add (mul $apiPods 2) 3 -}}
 {{- $requiredPostgresConnections = add $requiredPostgresConnections $restoreConnections -}}
 {{- end -}}
 {{- $referenceRecoveryConnections := 0 -}}
@@ -746,42 +737,14 @@
 {{- if lt (int .Values.lifecycle.shutdownGraceSeconds) 1 -}}
 {{- fail "lifecycle.shutdownGraceSeconds must be greater than zero" -}}
 {{- end -}}
-{{- if not (kindIs "bool" .Values.ha.executionPools.enabled) -}}
-{{- fail "ha.executionPools.enabled must be a boolean" -}}
-{{- end -}}
-{{- $executionSurge := .Values.ha.executionPools.maxSurgeReplicas -}}
-{{- if or (not (or (kindIs "float64" $executionSurge) (kindIs "int" $executionSurge) (kindIs "int64" $executionSurge))) (not (regexMatch "^(0|[1-9][0-9]*)$" (toString $executionSurge))) (gt (int $executionSurge) (int .Values.autoscaling.execution.maxReplicas)) (gt (add (int .Values.autoscaling.execution.maxReplicas) (int $executionSurge)) 100) -}}
-{{- fail "ha.executionPools.maxSurgeReplicas must be a nonnegative integer no greater than the normal maximum, with total capacity at most 100" -}}
-{{- end -}}
-{{- if and (gt (int $executionSurge) 0) (not .Values.ha.executionPools.enabled) -}}
-{{- fail "Temporary execution surge requires enabled execution pools" -}}
-{{- end -}}
-{{- if .Values.ha.executionPools.enabled -}}
-{{- /* Fenced validation keeps both pool identities with the replica writer paused. */ -}}
-{{- if or (not .Values.ha.enabled) (not (has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap"))) (not .Values.requestContinuity.enabled) (and (not .Values.workflowSchema.maintenanceValidation) (not .Values.autoscaling.executionController.enabled)) -}}
-{{- fail "Execution pools require singleton or singleton-overlap HA with the execution controller" -}}
-{{- end -}}
-{{- if and $serializedOverlap (gt (int .Values.replicaCount.backend) 1) (gt (int .Values.ha.executionPools.retiringReplicas) 0) -}}
-{{- fail "Editor and paired execution surges must be separate" -}}
-{{- end -}}
-{{- if not (has .Values.ha.executionPools.active (list "a" "b")) -}}
-{{- fail "Execution pool active slot must be a or b" -}}
-{{- end -}}
-{{- if or (not (regexMatch "^(0|[1-9][0-9]*)$" (toString .Values.ha.executionPools.retiringReplicas))) (gt (add (int .Values.replicaCount.execution) (int .Values.ha.executionPools.retiringReplicas)) (add (int .Values.autoscaling.execution.maxReplicas) (int $executionSurge))) -}}
-{{- fail "Execution pools exceed the approved total capacity" -}}
-{{- end -}}
-{{- end -}}
 {{- if lt (int .Values.lifecycle.preStopDelaySeconds) 0 -}}
 {{- fail "lifecycle.preStopDelaySeconds must be zero or greater" -}}
 {{- end -}}
 {{- if lt (int .Values.lifecycle.terminationGracePeriodSeconds) (add (int .Values.lifecycle.shutdownGraceSeconds) (int .Values.lifecycle.preStopDelaySeconds) 25) -}}
 {{- fail "lifecycle.terminationGracePeriodSeconds must allow shutdownGraceSeconds, preStopDelaySeconds, and a 25-second finalization margin" -}}
 {{- end -}}
-{{- if not (has .Values.ha.rolloutStrategy (list "OnDelete" "RollingUpdate")) -}}
-{{- fail "ha.rolloutStrategy must be OnDelete or RollingUpdate" -}}
-{{- end -}}
-{{- if and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "RollingUpdate") (or (not .Values.autoscaling.execution.enabled) .Values.autoscaling.executionController.enabled .Values.ha.executionPools.enabled) -}}
-{{- fail "Native rolling updates require the execution HPA, with the legacy execution controller and paired pools disabled" -}}
+{{- if and .Values.release.production.enabled .Values.ha.enabled (not .Values.workflowSchema.maintenanceValidation) (not .Values.autoscaling.execution.enabled) -}}
+{{- fail "Native rolling updates require the execution HPA" -}}
 {{- end -}}
 {{- if not (kindIs "map" .Values.lifecycle.backend) -}}
 {{- fail "lifecycle.backend must be an object" -}}
@@ -802,35 +765,6 @@
 {{- end -}}
 {{- if lt (int $proxyLifecycle.terminationGracePeriodSeconds) (add (int $proxyLifecycle.preStopDelaySeconds) (int .Values.lifecycle.shutdownGraceSeconds) 25) -}}
 {{- fail "Effective proxy termination grace must cover proxy preStop, shutdown grace, and finalization" -}}
-{{- end -}}
-{{- if not (kindIs "bool" .Values.requestContinuity.enabled) -}}
-{{- fail "requestContinuity.enabled must be a boolean" -}}
-{{- end -}}
-{{- if .Values.requestContinuity.enabled -}}
-{{- if .Values.metrics.proxyExporter.enabled -}}
-{{- fail "Request continuity currently qualifies the single-container proxy; proxyExporter needs separate lifecycle qualification" -}}
-{{- end -}}
-{{- if and (not .Values.workflowSchema.maintenanceValidation) (not .Values.autoscaling.proxy.enabled) -}}
-{{- fail "Request continuity requires the qualified proxy HPA policy" -}}
-{{- end -}}
-{{- if not (and .Values.ha.enabled .Values.availability.gkeGateway (eq .Values.availability.gkeGatewayProfile "compact")) -}}
-{{- fail "Request continuity requires the qualified compact GKE HA profile" -}}
-{{- end -}}
-{{- range $key := list "maxProtectedRequestSeconds" "backendServiceDrainSeconds" "propagationSeconds" -}}
-{{- include "rivet.assertNonNegativeWholeNumber" (dict "path" (printf "requestContinuity.%s" $key) "value" (index $.Values.requestContinuity $key)) -}}
-{{- end -}}
-{{- if or (ne (int .Values.requestContinuity.maxProtectedRequestSeconds) 300) (lt (int .Values.requestContinuity.backendServiceDrainSeconds) (add (int .Values.requestContinuity.maxProtectedRequestSeconds) (int .Values.requestContinuity.propagationSeconds))) (gt (int .Values.requestContinuity.backendServiceDrainSeconds) 3600) (lt (int .Values.requestContinuity.propagationSeconds) 60) -}}
-{{- fail "Request continuity requires 300-second protection, at least 60-second propagation, and LB drain covering their sum (at most 3600 seconds)" -}}
-{{- end -}}
-{{- if lt (int $proxyLifecycle.preStopDelaySeconds) (add (int .Values.requestContinuity.backendServiceDrainSeconds) (int .Values.requestContinuity.propagationSeconds)) -}}
-{{- fail "Proxy preStop must cover LB draining plus propagation" -}}
-{{- end -}}
-{{- range $key := list "routeName" "backendPolicyName" "gatewayName" "gcpProject" "gcpRegion" -}}
-{{- $value := index $.Values.requestContinuity $key -}}
-{{- if or (not (kindIs "string" $value)) (not (regexMatch "^[a-z][a-z0-9-]{0,62}$" (toString $value))) -}}
-{{- fail (printf "requestContinuity.%s requires an explicit installation identity" $key) -}}
-{{- end -}}
-{{- end -}}
 {{- end -}}
 {{- range $name, $probe := .Values.lifecycle.probes -}}
 {{- range $field := list
@@ -888,15 +822,6 @@
 {{- end -}}
 {{- /* Frozen autoscaling preserves a possibly grown count, not a new edge policy. */ -}}
 {{- $proxyMinimum := ternary (int .Values.autoscaling.proxy.minReplicas) (min (int .Values.replicaCount.proxy) (int .Values.autoscaling.proxy.minReplicas)) .Values.autoscaling.proxy.enabled -}}
-{{- /* A journal-owned handoff pins the HPA at its ceiling without changing the installation's zone policy. */ -}}
-{{- $proxy := .Values.autoscaling.proxy -}}
-{{- if hasKey $proxy "handoffFromMinReplicas" -}}
-{{- $heldAtCeiling := and $proxy.enabled (eq $proxy.scaleDownPaused true) (eq (int $proxy.minReplicas) (int $proxy.maxReplicas)) -}}
-{{- if not (and .Values.requestContinuity.enabled $heldAtCeiling (regexMatch "^[12]$" (toString $proxy.handoffFromMinReplicas)) (le (int $proxy.handoffFromMinReplicas) (int $proxy.minReplicas))) -}}
-{{- fail "handoffFromMinReplicas requires a protected proxy HPA held at its ceiling and an original minimum of 1 or 2" -}}
-{{- end -}}
-{{- $proxyMinimum = int $proxy.handoffFromMinReplicas -}}
-{{- end -}}
 {{- $zoneFloor := ternary (min 2 $proxyMinimum) 3 (eq .Values.availability.gkeGatewayProfile "compact") -}}
 {{- if and .Values.workflowSchema.maintenanceValidation (eq .Values.availability.gkeGatewayProfile "compact") -}}
 {{- $zoneFloor = int .Values.availability.topologySpread.minDomains -}}
@@ -965,7 +890,7 @@
 {{- if and .Values.autoscaling.web.enabled (empty (dig "requests" "cpu" "" .Values.resources.web)) -}}
 {{- fail "resources.web.requests.cpu is required when web autoscaling is enabled" -}}
 {{- end -}}
-{{- if and (or .Values.autoscaling.execution.enabled .Values.autoscaling.executionController.enabled) (empty (dig "requests" "cpu" "" .Values.resources.execution)) -}}
+{{- if and .Values.autoscaling.execution.enabled (empty (dig "requests" "cpu" "" .Values.resources.execution)) -}}
 {{- fail "resources.execution.requests.cpu is required when execution autoscaling is enabled" -}}
 {{- end -}}
 
@@ -983,8 +908,7 @@
 {{- $backendFloor := ternary 1 2 (has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap")) -}}
 {{- if has .Values.ha.controlPlane.mode (list "singleton" "singleton-overlap") -}}
 {{- $webReplicas := ternary 0 1 .Values.workflowSchema.maintenanceValidation -}}
-{{- $overlapSurge := and (eq .Values.ha.controlPlane.mode "singleton-overlap") (eq (int .Values.replicaCount.backend) 2) (hasKey .Values.ha.rolloutResourceVersions (include "rivet.backendName" .)) -}}
-{{- if or (and (ne (int .Values.replicaCount.backend) 1) (not $overlapSurge)) (ne (int .Values.replicaCount.web) $webReplicas) (lt (int .Values.replicaCount.execution) $executionFloor) (not .Values.availability.gkeGateway) (ne .Values.publishedExecutionAdmission.mode "enforce") (lt (int .Values.publishedExecutionAdmission.maxActiveRunsPerPod) 2) .Values.autoscaling.web.enabled .Values.autoscaling.backend.enabled -}}
+{{- if or (ne (int .Values.replicaCount.backend) 1) (ne (int .Values.replicaCount.web) $webReplicas) (lt (int .Values.replicaCount.execution) $executionFloor) (not .Values.availability.gkeGateway) (ne .Values.publishedExecutionAdmission.mode "enforce") (lt (int .Values.publishedExecutionAdmission.maxActiveRunsPerPod) 2) .Values.autoscaling.web.enabled .Values.autoscaling.backend.enabled -}}
 {{- fail "singleton control requires one backend, one web (zero during maintenance validation), GKE Gateway HA, >=2 execution pods, enforced admission >=2 and no web autoscaler" -}}
 {{- end -}}
 {{- if and (eq .Values.ha.controlPlane.mode "singleton-overlap") (or (ne .Values.workflowStorage.backend "managed") (ne .Values.runtimeLibraries.backend "managed") .Values.runtimeLibraries.cache.enabled) -}}
@@ -998,26 +922,8 @@
 {{- if lt (int .Values.replicaCount.execution) $executionFloor -}}
 {{- fail "HA requires a minimum of two execution pods" -}}
 {{- end -}}
-{{- if and (or .Values.autoscaling.execution.enabled .Values.autoscaling.executionController.enabled) (or (lt (int .Values.autoscaling.execution.minReplicas) $executionFloor) (lt (int .Values.autoscaling.execution.maxReplicas) (int .Values.autoscaling.execution.minReplicas)) (lt (int .Values.autoscaling.execution.maxReplicas) (int .Values.replicaCount.execution))) -}}
+{{- if and .Values.autoscaling.execution.enabled (or (lt (int .Values.autoscaling.execution.minReplicas) $executionFloor) (lt (int .Values.autoscaling.execution.maxReplicas) (int .Values.autoscaling.execution.minReplicas)) (lt (int .Values.autoscaling.execution.maxReplicas) (int .Values.replicaCount.execution))) -}}
 {{- fail "HA execution autoscaling must retain a minimum of two and a maximum covering both minimum and initial runtime capacity" -}}
-{{- end -}}
-
-{{- if .Values.autoscaling.executionController.enabled -}}
-{{- if or (not .Values.ha.enabled) .Values.workflowSchema.maintenanceValidation (not .Values.metrics.enabled) (ne .Values.publishedExecutionAdmission.mode "enforce") (not .Values.availability.disruptionBudget.enabled) .Values.autoscaling.execution.enabled .Values.autoscaling.web.enabled .Values.autoscaling.backend.enabled -}}
-{{- fail "executionController requires HA, enforced admission, metrics and disruption budgets, no execution HPA or developer autoscalers, and no maintenance validation" -}}
-{{- end -}}
-{{- range $key := list "targetSlotsPercent" "stabilizationSeconds" "cooldownSeconds" "withdrawalSeconds" "pollSeconds" "metricsMaxAgeSeconds" -}}
-{{- include "rivet.assertNonNegativeWholeNumber" (dict "path" (printf "autoscaling.executionController.%s" $key) "value" (index $.Values.autoscaling.executionController $key)) -}}
-{{- if lt (int (index $.Values.autoscaling.executionController $key)) 1 -}}
-{{- fail "executionController policy values must be positive" -}}
-{{- end -}}
-{{- end -}}
-{{- range $key := list "minReplicas" "maxReplicas" "targetCPUUtilizationPercentage" -}}
-{{- include "rivet.assertNonNegativeWholeNumber" (dict "path" (printf "autoscaling.execution.%s" $key) "value" (index $.Values.autoscaling.execution $key)) -}}
-{{- end -}}
-{{- if or (gt (int .Values.autoscaling.execution.maxReplicas) 100) (gt (int .Values.autoscaling.executionController.targetSlotsPercent) 90) (gt (int .Values.autoscaling.execution.targetCPUUtilizationPercentage) 90) (lt (int .Values.autoscaling.execution.targetCPUUtilizationPercentage) 1) (lt (int .Values.autoscaling.executionController.stabilizationSeconds) (mul 2 (int .Values.autoscaling.executionController.pollSeconds))) (lt (int .Values.autoscaling.executionController.withdrawalSeconds) 60) -}}
-{{- fail "executionController requires bounded capacity, targets 1-90%, a two-poll stabilization window and >=60s routing withdrawal" -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- range $field := list (dict "path" "ha.protocol" "value" .Values.ha.protocol) (dict "path" "ha.peerLimit" "value" .Values.ha.peerLimit) -}}
@@ -1078,39 +984,13 @@
 {{- end -}}
 
 {{- if .Values.release.production.enabled -}}
-{{- if not (has .Values.release.production.mode (list "legacy" "simple")) -}}
-{{- fail "release.production.mode must be legacy or simple" -}}
-{{- end -}}
-{{- if eq .Values.release.production.mode "legacy" -}}
-{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.release.production.manifestDigest) -}}
-{{- fail "release.production.manifestDigest must be the canonical sha256 digest of a promoted release manifest" -}}
-{{- end -}}
+{{- if ne .Values.release.production.mode "simple" -}}
+{{- fail "Only simple production releases are supported" -}}
 {{- end -}}
 {{- if not (regexMatch "^[a-f0-9]{40}$" .Values.release.production.sourceSha) -}}
-{{- fail "release.production.sourceSha must be the 40-character lowercase Git commit from a promoted release manifest" -}}
+{{- fail "release.production.sourceSha must be the 40-character lowercase Git commit of the release" -}}
 {{- end -}}
-{{- if eq .Values.release.production.mode "legacy" -}}
-{{- if empty .Values.release.production.verification.workflow -}}
-{{- fail "release.production.verification.workflow is required for a production release manifest" -}}
-{{- end -}}
-{{- if empty .Values.release.production.verification.runId -}}
-{{- fail "release.production.verification.runId is required for a production release manifest" -}}
-{{- end -}}
-{{- include "rivet.assertNonNegativeWholeNumber" (dict "path" "release.production.verification.runAttempt" "value" .Values.release.production.verification.runAttempt) -}}
 {{- include "rivet.assertNonNegativeWholeNumber" (dict "path" "release.production.database.managedWorkflowSchemaVersion" "value" .Values.release.production.database.managedWorkflowSchemaVersion) -}}
-{{- if lt (int .Values.release.production.verification.runAttempt) 1 -}}
-{{- fail "release.production.verification.runAttempt must be greater than zero for a production release manifest" -}}
-{{- end -}}
-{{- if ne .Values.release.production.chart.name .Chart.Name -}}
-{{- fail "release.production.chart.name must equal the deployed chart name from a promoted release manifest" -}}
-{{- end -}}
-{{- if ne .Values.release.production.chart.version .Chart.Version -}}
-{{- fail "release.production.chart.version must equal the deployed chart version from a promoted release manifest" -}}
-{{- end -}}
-{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.release.production.chart.contentDigest) -}}
-{{- fail "release.production.chart.contentDigest must be a sha256 digest from a promoted release manifest" -}}
-{{- end -}}
-{{- end -}}
 {{- if ne (int .Values.release.production.database.managedWorkflowSchemaVersion) $schemaMaximumVersion -}}
 {{- fail "release.production.database.managedWorkflowSchemaVersion must equal workflowSchema.compatibility.maximumVersion" -}}
 {{- end -}}
