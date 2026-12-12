@@ -1,7 +1,7 @@
 # CI simplification plan
 
 The [release guide](release.md) covers routine deployments. The new pipeline
-is implemented locally. No production release has used it yet. On December 12,
+is on main. No production release has used it yet. On December 12,
 2026, GitHub required a PR and the Actions `build` check on main. The production
 environment required `valerypopoff` and allowed that account to review its own
 dispatch. Production was still revision 103. Its public route targeted
@@ -26,6 +26,9 @@ dispatch. Production was still revision 103. Its public route targeted
   revisions. The namespace and administrator-owned role persist. This limits CI
   writes to the installation and avoids cluster-wide namespace creation rights.
   The existing admission policy requires `standard-rwo` for **all** staging PVCs.
+  MinIO and its bucket initializer run as the image's non-root user. The pod's
+  `fsGroup: 101` lets both write to a new, root-owned disk. Check the image's
+  group and bucket creation on a fresh volume when changing its digest.
 - Only staging writes projects or executes the published smoke. Production smoke
   signs in and reads configuration and the library. Its failed smoke rolls back
   application resources. Restore a failed migration manually from the backup.
@@ -90,7 +93,9 @@ yarn node deploy/studio-server/deploy.mjs --environment production --sha "$SHA" 
 yarn node deploy/studio-server/deploy.mjs --environment staging --sha "$SHA" --preflight
 ```
 
-The local checks render the planned charts without applying resources.
+The local checks fetch both chart commits without truncating local Git history
+and render the planned charts without applying resources. Only the disposable
+Actions checkout uses a depth-limited fetch.
 Keep files under `artifacts/ci-simplification/$SHA/<environment>/` private.
 
 Compare the rendered manifests with `helm get values rivet -n rivet --all` from

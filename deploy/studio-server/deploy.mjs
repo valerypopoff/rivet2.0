@@ -238,7 +238,9 @@ function chartAt(sha, folder, command) {
   assert.match(sha ?? '', shaPattern);
   const target = path.join(folder, sha);
   if (fs.existsSync(target)) return path.join(target, 'deploy/studio-server/helm');
-  command('git', ['fetch', '--no-tags', '--depth=1', 'origin', sha]);
+  // A depth-limited fetch in the operator's clone hides the merge parents.
+  const depth = process.env.GITHUB_ACTIONS === 'true' ? ['--depth=1'] : [];
+  command('git', ['fetch', '--no-tags', '--no-write-fetch-head', ...depth, 'origin', sha]);
   const archive = path.join(folder, `${sha}.tar`);
   command('git', ['archive', '--format=tar', `--output=${archive}`, sha, 'deploy/studio-server/helm']);
   fs.mkdirSync(target);
