@@ -37,9 +37,11 @@ the predecessor image's own schema, even after a rollback. Only staging uploads 
 the echo fixture, calls it once per smoke and checks the matching recording.
 
 After each install or upgrade in either environment, the smoke test allows
-five minutes for the public Gateway to serve `GET /readyz`. A transient 503
-can outlast Helm's readiness check. Sign-in, publication and execution each
-get one attempt. A failed smoke after an upgrade still triggers rollback.
+five minutes for the public Gateway to serve the worker's `GET /readyz` and
+the backend's read-only `GET /__rivet_auth/prompt` in the same pass. Route
+synchronization can return a plain-text 500 or a 503 after Helm reports success. A JSON 500
+from the application fails immediately. Sign-in, publication and execution
+each get one attempt. A failed smoke after an upgrade still triggers rollback.
 
 **Production** checks bridge resources and route targets, takes a synchronous
 [Cloud SQL backup](https://docs.cloud.google.com/sdk/gcloud/reference/sql/backups/create)
