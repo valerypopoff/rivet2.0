@@ -3,12 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  defaultApiTestFiles,
-  deployApiTestFiles,
-  kubernetesApiTestFiles,
-  manualApiTestFiles,
-} from './api-test-files.mjs';
+import { defaultApiTestFiles, deployApiTestFiles, kubernetesApiTestFiles } from './api-test-files.mjs';
 import { listApiTestFiles } from './run-api-tests.mjs';
 
 const rootDir = process.cwd();
@@ -314,7 +309,7 @@ function main() {
   );
   assertApiFocusedTestCommand(apiScripts['test:files']);
 
-  const apiCommandFiles = [...defaultApiTestFiles, ...deployApiTestFiles, ...manualApiTestFiles].sort();
+  const apiCommandFiles = [...defaultApiTestFiles, ...deployApiTestFiles].sort();
   const webCommandFiles = extractTestPaths(webScripts.test);
   const kubernetesCommandFiles = extractTestPaths(rootScripts['studio-server:verify:kubernetes']);
 

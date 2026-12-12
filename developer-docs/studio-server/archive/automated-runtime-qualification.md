@@ -515,9 +515,9 @@ they cannot restart a five-minute clock. Admission reads are capped at 90 second
 including process startup, final fences, failure delivery and helper shutdown,
 and shorter caller/approval deadlines still apply. Separately approved recovery
 cleanup and capacity samples keep their existing limits. The
-[shared failure contract](../../../scripts/ci/qualification-read-failure.mjs) carries
+[shared failure contract](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/qualification-read-failure.mjs) carries
 safe phase/reason details through the diagnostic and approved packet paths. The
-[inspection scheduler](../../../scripts/ci/qualification-admission-inspection.mjs)
+[inspection scheduler](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/qualification-admission-inspection.mjs)
 cancels siblings after the first failure and waits for their process settlement.
 Unconfirmed settlement remains blocking without discarding the original cause.
 The private trace records phase starts and completions; it grants no authority.
@@ -563,7 +563,7 @@ in the private release handoff:
 
 For the next five ordinary application candidates, extend that same handoff with the application/tooling pair and run/attempt, selection and job times, first failure and actionable diagnosis, and whether cheaper CI could have caught it. Include failed and abandoned candidates. Record verified production acceptance only when it occurs. Record failure-to-reuse only when the independent control closure and reviewed physical cleanup both exist. Leave unknown times empty. Review the count of recoveries alongside their median. No extra staging dispatch is needed for measurement.
 
-The executed Kind upgrade scenario now runs a [real Helm idle transition](../../../deploy/studio-server/scripts/kind-retained-budget.mjs) on its existing cluster. The two-minute step uses the native provider Helm and kubectl pins. The budget UID must survive the guarded upgrade, restoration and idle write. Promotion still requires the executed upgrade, cleanup and existing HA evidence. Recovery scenarios and a deferred early upgrade do not run this step. At the next standalone publication, manually run [Measure standalone tooling budget check](../../../.github/workflows/studio-server-retained-budget-pilot.yml) on main with the same full tooling SHA. Its ten-minute GitHub-hosted job has read-only repository permission, no registry or cloud credentials, and its own disposable cluster. A failed measurement cannot invalidate a successful publication or be selected as a tooling release. Record its complete duration including cleanup before deciding on a permanent prerequisite. Changes to the required build check or its installer require a fresh application build under the existing compatibility rules.
+The executed Kind upgrade scenario now runs a [real Helm idle transition](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/kind-retained-budget.mjs) on its existing cluster. The two-minute step uses the native provider Helm and kubectl pins. The budget UID must survive the guarded upgrade, restoration and idle write. Promotion still requires the executed upgrade, cleanup and existing HA evidence. Recovery scenarios and a deferred early upgrade do not run this step. At the next standalone publication, manually run [Measure standalone tooling budget check](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/.github/workflows/studio-server-retained-budget-pilot.yml) on main with the same full tooling SHA. Its ten-minute GitHub-hosted job has read-only repository permission, no registry or cloud credentials, and its own disposable cluster. A failed measurement cannot invalidate a successful publication or be selected as a tooling release. Record its complete duration including cleanup before deciding on a permanent prerequisite. Changes to the required build check or its installer require a fresh application build under the existing compatibility rules.
 Use a fresh, separately approved packet and keep the normal limits. If the
 same unexplained symptom returns, stop dispatching and report both run IDs
 and their last observations. For a candidate-readiness timeout, compare
@@ -1544,7 +1544,7 @@ count when the reviewed provider installation has one proxy.
 
 ### Proxy collection reads during continuity
 
-The [proxy inventory reader](../../../deploy/studio-server/scripts/lib/proxy-kubernetes-inventory.mjs)
+The [proxy inventory reader](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/proxy-kubernetes-inventory.mjs)
 owns the six collection kinds used by proxy continuity. It reads through the
 existing managed kubectl command and accepts the client's `v1/List` wrapper as
 well as the expected typed API collection. A generic list must identify each
@@ -2036,7 +2036,7 @@ contract compares configuration digests. This setting affects only the publicati
 job's fresh Docker daemon; cluster runtimes and application image jobs are unchanged.
 The publisher still checks the exact vendor image ID and release version, retains the original vendor provenance,
 and refuses changed bytes; it adds no registry credential to a test Pod.
-In main Build Images, the publisher and application-image matrix use the same successful source check and can run in parallel. The separate tooling workflow runs its own source check. Both use the [same publishing steps](../../../deploy/studio-server/scripts/actions/publish-qualification-images/action.yml) and share a publication lock. The release
+In main Build Images, the publisher and application-image matrix use the same successful source check and can run in parallel. The separate tooling workflow runs its own source check. Both use the [same publishing steps](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/actions/publish-qualification-images/action.yml) and share a publication lock. The release
 qualification job accepts that exact successful build run's same-source publication
 receipt, without rebuilding the actor at release time. The legacy administrator
 archive publisher remains a CLI; normal CI needs no prebuilt host archive.

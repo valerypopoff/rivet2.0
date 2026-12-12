@@ -14,8 +14,9 @@ with the public Rivet packages in the same workspace graph.
 - `developer-docs/studio-server/`
   - Studio Server architecture, contributor, operator, audit, and migration
     documentation
-- `.github/workflows/studio-server-*.yml`
-  - Studio Server verification and image publication
+- `.github/workflows/build.yml` calls `studio-server-verification-jobs.yml`
+  for Studio Server tests. `studio-server-images.yml` builds and scans every
+  main SHA. `deploy-studio-server.yml` owns [staging and production](release.md).
 - `scripts/`
   - shared Rivet monorepo build and policy scripts
 

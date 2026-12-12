@@ -6,7 +6,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { createRequire } from 'node:module';
 import { ensureWindowsScanner, nativeScannerEnvironment } from './native-container-scanner.mjs';
 
 export const nginxImage = 'nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598';
@@ -27,20 +26,6 @@ const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const immutableImage = /^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/;
 const severities = new Set(['UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 const nonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
-
-export function candidateScanTargets(input, service, expectedSha) {
-  // Frozen manifest support is loaded only for legacy callers. The main
-  // component-image scanner must not load qualification or publication code.
-  const { assertStudioServerReleaseManifest } = createRequire(import.meta.url)(
-    '../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs',
-  );
-  const manifest = assertStudioServerReleaseManifest(input);
-  assert.equal(manifest.state, 'candidate', 'Scan the candidate before promotion');
-  assert.match(expectedSha, /^[a-f0-9]{40}$/, 'Expected source SHA is required');
-  assert.equal(manifest.source.sha, expectedSha, 'Candidate source differs from this workflow');
-  assert.ok(Object.hasOwn(imagePlatforms, service), 'Unknown runtime image component');
-  return componentScanTargets(`${manifest.images[service].repository}@${manifest.images[service].digest}`, service);
-}
 
 export function componentScanTargets(image, service) {
   assert.ok(Object.hasOwn(imagePlatforms, service), 'Unknown runtime image component');
@@ -333,7 +318,7 @@ async function hashArchive(file) {
 async function main() {
   const { values } = parseArgs({
     options: Object.fromEntries(
-      ['manifest', 'service', 'source-sha', 'image', 'archive', 'platform', 'output', 'cache'].map((key) => [
+      ['service', 'source-sha', 'image', 'archive', 'platform', 'output', 'cache'].map((key) => [
         key,
         { type: 'string' },
       ]),
@@ -346,21 +331,14 @@ async function main() {
   const cache = path.resolve(values.cache ?? path.join(root, 'artifacts/container-security-cache'));
   let targets;
   let component;
-  if (values.manifest) {
-    assert.ok(!values.image && !values.archive && !values.platform, 'Manifest mode determines image and platforms');
-    targets = candidateScanTargets(
-      JSON.parse(await fs.readFile(values.manifest, 'utf8')),
-      values.service,
-      values['source-sha'] ?? process.env.GITHUB_SHA,
-    );
-  } else if (values.service) {
+  if (values.service) {
     assert.ok(values.image && !values.archive && !values.platform, 'Component mode determines all image platforms');
     const sourceSha = values['source-sha'] ?? process.env.GITHUB_SHA;
     assert.match(sourceSha ?? '', /^[a-f0-9]{40}$/, 'Expected source SHA is required');
     targets = componentScanTargets(values.image, values.service);
     component = { formatVersion: 1, service: values.service, sourceSha, image: values.image, scannerImage };
   } else {
-    assert.ok(!values['source-sha'], 'Source SHA requires manifest or component mode');
+    assert.ok(!values['source-sha'], 'Source SHA requires component mode');
     targets = [
       { image: values.image, archive: values.archive && path.resolve(values.archive), platform: values.platform },
     ];

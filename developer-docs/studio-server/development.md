@@ -800,19 +800,12 @@ The component command also reports cold cache admission and oversized bypass,
 not only warm hits. Retain raw artifacts rather than treating synthetic latency
 as a production promise.
 
-`studio-server:verify:kubernetes` includes journal recovery behavior tests,
-maintenance-mode chart rendering, reserved reader identity rejection and
-namespace-scoped schema guard configuration. A real old-to-new maintenance
-cutover still requires disposable-cluster rehearsal before promotion; static
-rendering cannot prove scheduling, RBAC authorization or termination behavior.
-The separately approved [explicit maintenance route](archive/deployment-operations.md#explicit-maintenance-route-including-forward-schema-changes)
-may waive HA qualification, including for a forward schema change, but requires
-a verified frozen checkpoint and candidate migration on an isolated restored
-copy. That exception records waived qualification, not provider-test success.
-The cutover behavior suite also covers malformed completed journals, a completed
-runner's unreleased lease, expiration between controller mutations, failed
-renewal and renewal racing failure cleanup. Keep ordinary-rollout journal checks
-on the same validator as recovery; a `complete` string alone is not approval.
+`studio-server:verify:kubernetes` covers local launchers, the chart, maintenance
+rendering, storage configuration and the controller still bundled in the API
+image. The old Kubernetes release CLI and its journals have been retired.
+Use the [release guide](release.md) for the actual predecessor upgrade,
+migration and execution check on disposable staging.
+
 The asynchronous endpoint fixture correlates each completed request with its new
 recording ID, rather than assuming it is first in timestamp order. It still
 requires exactly one new recording and the expected success/failure outcome.

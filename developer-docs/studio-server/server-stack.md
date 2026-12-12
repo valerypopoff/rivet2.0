@@ -486,12 +486,11 @@ arbitrary SQLite/volume snapshots.
 ## Kubernetes remains optional
 
 `studio-server:dev:kubernetes-test` provides the explicit local rehearsal.
-`studio-server:kubernetes:release` retains the promoted-manifest Helm release
-engine, chart profiles, reader guards, maintenance cutover and forward recovery.
-It requires explicit context and does not change the current kubeconfig context.
+Use [Deploy Studio Server](release.md) for the hosted installations. Its input
+is a main commit SHA. The standalone Kubernetes release CLI has been retired.
 The chart's single-machine profile can co-locate role containers in one application
 pod; Docker has no pods. The external cluster may scale execution separately.
-See [Kubernetes](./kubernetes.md) for placement, gateway, capacity and qualification.
+See [Kubernetes](./kubernetes.md) for placement, gateway and capacity.
 
 ## Verification
 

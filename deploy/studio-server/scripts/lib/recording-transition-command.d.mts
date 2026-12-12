@@ -59,14 +59,3 @@ export function resolveRecordingTransitionBootstrap(
   proxy?: RecordingProxy;
   environment: NodeJS.ProcessEnv;
 }>;
-export function runRecordingTransitionCommand(input: {
-  root: string;
-  program: string;
-  args: string[];
-  options?: Parameters<TransitionRun>[2];
-  identity: TransitionIdentity;
-  required?: boolean;
-  configurationFile?: string;
-  run: TransitionRun;
-  load?: (root: string) => Promise<unknown>;
-}): ReturnType<TransitionRun>;

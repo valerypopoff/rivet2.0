@@ -2,27 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
-// These programs produce or accept mandatory evidence attached to the application build.
-const applicationBuildChecks = new Set([
-  'scripts/ci/scan-container-images.mjs',
-  'scripts/ci/verify-container-scan.mjs',
-  'scripts/ci/ha-candidate-admission.mjs',
-  'scripts/ci/ha-scenario-run.mjs',
-  'scripts/ci/ha-job-budget.mjs',
-  'scripts/ci/run-retained-lifecycle.mjs',
-  'deploy/studio-server/scripts/ci-retained-lifecycle.mjs',
-  'deploy/studio-server/scripts/lib/ci-kind-target.mjs',
-  'deploy/studio-server/scripts/kind-metrics-server.yaml',
-  'deploy/studio-server/scripts/lib/ci-retained-validation.mjs',
-  'deploy/studio-server/scripts/lib/ha-browser-compatibility.mjs',
-  'deploy/studio-server/scripts/lib/ci-retained-recovery.mjs',
-  'deploy/studio-server/scripts/lib/ci-actor-lifecycle.mjs',
-  'deploy/studio-server/scripts/lib/ci-handoff-probe.mjs',
-  'deploy/studio-server/scripts/lib/ci-kubernetes-toolchain.mjs',
-  'scripts/ci/install-native-provider-tools.sh',
-  'deploy/studio-server/scripts/kind-retained-budget.mjs',
-]);
-
 // Preserve the application tree fingerprint used in existing certificates. It
 // includes the autoscaler modules shipped in the API image alongside deployment tools.
 function isApplicationInput(file) {
@@ -62,47 +41,6 @@ function isApplicationInput(file) {
   );
 }
 
-export function isToolingOnlyPath(file) {
-  return !isApplicationInput(file) && !applicationBuildChecks.has(file);
-}
-
-/** Compare committed trees, not timestamps or a claim that images are unchanged.
- * Both commits are independently bound to successful main workflow runs. Only
- * the two trees are needed, so shallow fetches need not download Git history. */
-export function assertToolingCompatibleSource(root, applicationSha, toolingSha, exec = execFileSync) {
-  for (const sha of [applicationSha, toolingSha]) assert.match(sha ?? '', /^[a-f0-9]{40}$/);
-  const applicationInputsDigest = applicationInputDigest(root, applicationSha, exec);
-  const files = exec(
-    'git',
-    [
-      '--no-replace-objects',
-      '-c',
-      'core.fsmonitor=false',
-      'diff',
-      '--name-only',
-      '--no-renames',
-      '-z',
-      applicationSha,
-      toolingSha,
-      '--',
-    ],
-    { cwd: root, encoding: 'utf8', stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 },
-  )
-    .split('\0')
-    .filter(Boolean);
-  const changed = files.filter((file) => !isToolingOnlyPath(file));
-  if (changed.length) {
-    const reason = changed.every((file) => applicationBuildChecks.has(file))
-      ? 'Required application verification changed'
-      : 'Application inputs changed';
-    throw Object.assign(Error(`${reason}; build application images first: ${changed.slice(0, 8).join(', ')}`), {
-      code: 'RIVET_APPLICATION_REBUILD_REQUIRED',
-    });
-  }
-  assert.equal(applicationInputDigest(root, toolingSha, exec), applicationInputsDigest);
-  return { applicationSha, toolingSha, applicationInputsDigest };
-}
-
 export function applicationInputDigest(root, sha, exec = execFileSync) {
   assert.match(sha ?? '', /^[a-f0-9]{40}$/);
   const tree = exec(
@@ -122,6 +60,7 @@ export function applicationInputDigest(root, sha, exec = execFileSync) {
   return 'sha256:' + createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
 }
 
+// Legacy manifest validation for the recording maintenance reader.
 export function assertToolingIdentity(value) {
   assert.deepEqual(
     Object.keys(value ?? {}).sort(),
@@ -135,68 +74,7 @@ export function assertToolingIdentity(value) {
   return { ...value };
 }
 
-export function assertToolingRun(run, { repository, sourceSha, runId }) {
-  assert.match(String(runId), /^[1-9][0-9]*$/);
-  assert.equal(String(run.id), String(runId));
-  assert.equal(run.repository?.full_name, repository);
-  assert.equal(run.head_repository?.full_name, repository);
-  assert.equal(run.head_sha, sourceSha);
-  assert.equal(run.head_branch, 'main');
-  assert.equal(run.path, '.github/workflows/studio-server-publish-qualification-images.yml');
-  assert.equal(run.event, 'workflow_dispatch');
-  assert.equal(run.status, 'completed');
-  assert.equal(run.conclusion, 'success');
-  assert.ok(Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0);
-  return run;
-}
-
-const canonical = (x) =>
-  Array.isArray(x)
-    ? x.map(canonical)
-    : x && typeof x === 'object'
-      ? Object.fromEntries(
-          Object.keys(x)
-            .sort()
-            .map((key) => [key, canonical(x[key])]),
-        )
-      : x;
-export function toolingPublicationIdentity(publication, run, applicationInputsDigest) {
-  assert.equal(publication.protocol, 1);
-  assert.equal(publication.sourceSha, run.head_sha);
-  assert.equal(publication.runId, String(run.id));
-  assert.equal(publication.runAttempt, run.run_attempt);
-  return assertToolingIdentity({
-    sourceSha: publication.sourceSha,
-    runId: publication.runId,
-    applicationInputsDigest,
-    runAttempt: publication.runAttempt,
-    publicationDigest:
-      'sha256:' +
-      createHash('sha256')
-        .update(JSON.stringify(canonical(publication)))
-        .digest('hex'),
-  });
-}
-
 export function releaseToolingSource(manifest) {
   const tooling = manifest.evidence.runtimeControl?.qualification?.tooling;
   return tooling ? assertToolingIdentity(tooling).sourceSha : manifest.source.sha;
-}
-
-export function operationToolingSource(operation) {
-  const source = operation.qualification?.tooling?.sourceSha ?? operation.candidate.source.sha;
-  assert.match(source ?? '', /^[a-f0-9]{40}$/);
-  return source;
-}
-
-export function assertQualificationImageReferences(publication, repository) {
-  for (const [name, image] of [
-    ['qualification', publication.actor.image],
-    ['qualification-minio', publication.minio.image],
-    ['qualification-janitor', publication.janitor.image],
-  ]) {
-    const prefix = `ghcr.io/${repository.toLowerCase()}-studio-server/${name}@`;
-    assert.ok(image.startsWith(prefix));
-    assert.match(image.slice(prefix.length), /^sha256:[a-f0-9]{64}$/);
-  }
 }

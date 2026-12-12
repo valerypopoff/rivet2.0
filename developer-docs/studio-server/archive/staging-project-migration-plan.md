@@ -348,15 +348,15 @@ installed. Re-observe the actual Helm release and manifest before migration.
 
 Two shared validators deliberately reject `wartime-storyteller` today:
 
-- [reusable-staging-state.mjs](../../../deploy/studio-server/scripts/lib/reusable-staging-state.mjs), `reusableStagingSettings`.
-- [runtime-qualification-execution.mjs](../../../deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs), `qualificationOperation`.
+- [reusable-staging-state.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/reusable-staging-state.mjs), `reusableStagingSettings`.
+- [runtime-qualification-execution.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs), `qualificationOperation`.
 
 The operation validator also independently rejects the production cluster UID.
-[temporary-staging-contract.mjs](../../../deploy/studio-server/scripts/lib/temporary-staging-contract.mjs)
+[temporary-staging-contract.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/temporary-staging-contract.mjs)
 has a third project ban for destructive temporary infrastructure provisioning.
 That mode is not needed for this migration and its ban must remain.
 
-The [qualification publisher](../../../.github/workflows/studio-server-runtime-qualification.yml)
+The [qualification publisher](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/.github/workflows/studio-server-runtime-qualification.yml)
 pushes the qualified manifest and retags the shared `:production` reference even
 when the outer Release Rivet workflow has `deploy_production=false`. That input
 prevents rollout, not publication. The first plan did not preserve this distinction.
@@ -501,7 +501,7 @@ Owner: deployment code. Complete this before changing the hosted target.
 ### Qualification-only workflow mode
 
 Add one explicit `qualification_only` boolean to
-[Release Rivet](../../../.github/workflows/studio-server-qualify-release.yml), default
+[Release Rivet](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/.github/workflows/studio-server-qualify-release.yml), default
 false so ordinary releases retain their behavior. It must require
 `deploy_production=false`, new qualification rather than production-only reuse,
 and no sizing/recovery/production-preflight inputs. Reject contradictory inputs
@@ -515,16 +515,16 @@ publication result. Keep the existing publisher unchanged for normal releases;
 do not infer qualification-only behavior from a missing/failed result.
 
 Update [check-ci-workflows.mjs](../../../scripts/checks/check-ci-workflows.mjs),
-[release-workflow-policy.test.mjs](../../../scripts/ci/release-workflow-policy.test.mjs)
+[release-workflow-policy.test.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/release-workflow-policy.test.mjs)
 and the owning input/operation tests. Cover every mode combination and assert
 that qualification failure/cancellation cannot reach publication or deployment.
 
 Primary owners:
 
-- [prepare-hosted-release.mjs](../../../deploy/studio-server/scripts/prepare-hosted-release.mjs).
-- [reusable-staging-state.mjs](../../../deploy/studio-server/scripts/lib/reusable-staging-state.mjs) and [runtime-qualification-execution.mjs](../../../deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs).
-- [reusable-staging-prerequisites.mjs](../../../deploy/studio-server/scripts/lib/reusable-staging-prerequisites.mjs), [reusable-staging-cloud.mjs](../../../deploy/studio-server/scripts/lib/reusable-staging-cloud.mjs) and [reusable-staging-cleanup.mjs](../../../deploy/studio-server/scripts/lib/reusable-staging-cleanup.mjs).
-- [package-reusable-staging.mjs](../../../deploy/studio-server/scripts/package-reusable-staging.mjs), [reusable-staging-coordinator.mjs](../../../deploy/studio-server/scripts/lib/reusable-staging-coordinator.mjs) and [staging-coordinator-access.mjs](../../../deploy/studio-server/scripts/lib/staging-coordinator-access.mjs).
+- [prepare-hosted-release.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/prepare-hosted-release.mjs).
+- [reusable-staging-state.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/reusable-staging-state.mjs) and [runtime-qualification-execution.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/runtime-qualification-execution.mjs).
+- [reusable-staging-prerequisites.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/reusable-staging-prerequisites.mjs), [reusable-staging-cloud.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/reusable-staging-cloud.mjs) and [reusable-staging-cleanup.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/reusable-staging-cleanup.mjs).
+- [package-reusable-staging.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/package-reusable-staging.mjs), [reusable-staging-coordinator.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/reusable-staging-coordinator.mjs) and [staging-coordinator-access.mjs](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/deploy/studio-server/scripts/lib/staging-coordinator-access.mjs).
 
 Gate: local positive/negative tests pass; no runtime or production deployment
 guard has been relaxed. Commit and deliver this tooling through normal CI before
@@ -716,7 +716,7 @@ Owner: release operator. This is a reversible candidate cutover until it passes.
    The packager checks that `janitorServiceAccount` belongs to `staging.projectId`;
    changing the cluster alone while leaving the old janitor account cannot work.
 
-3. Start the ordinary [Release Rivet workflow](../../../.github/workflows/studio-server-qualify-release.yml)
+3. Start the ordinary [Release Rivet workflow](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/.github/workflows/studio-server-qualify-release.yml)
    with explicit **`qualification_only=true` and `deploy_production=false`**,
    an existing successful main `build_run_id` and compatible tooling. The new
    mode must have passed Phase 2; the current deployment flag alone is insufficient.

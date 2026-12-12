@@ -2,10 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import type { EventEmitter } from 'node:events';
-import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { parseArgs } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { serveRecordingTransitionGuard } from '../../../deploy/studio-server/scripts/lib/recording-transition-guard.mjs';
 import { runManagedGateCommand } from '../../../deploy/studio-server/scripts/lib/managed-gate-command.mjs';
 import {
@@ -14,7 +11,6 @@ import {
   tryKill,
 } from '../../../deploy/studio-server/scripts/lib/owned-command-tree.mjs';
 import {
-  readRecordingTransitionConfiguration,
   parseRecordingTransitionDatabaseUrl,
   resolveRecordingTransitionBootstrap,
   type RecordingTransitionConfiguration,
@@ -30,21 +26,6 @@ import {
   withRecordingOperatorLease,
 } from './recording-storage-operator.js';
 import type { ManagedWorkflowStorageConfig } from '../src/routes/workflows/storage-config.js';
-
-/** Only the journaled release CLI can recover lost storage-transition ownership. */
-export function resolveGuardedReleaseCommand(program: string, args: string[]) {
-  const entry = fileURLToPath(
-    new URL('../../../deploy/studio-server/scripts/deploy-kubernetes-release.mjs', import.meta.url),
-  );
-  const requested = args[0] && path.resolve(args[0]);
-  const samePath =
-    process.platform === 'win32' ? requested?.toLowerCase() === entry.toLowerCase() : requested === entry;
-  if (!['node', 'node.exe'].includes(path.basename(program).toLowerCase()) || !samePath)
-    throw new Error(
-      "The recording transition wrapper only supports Node running this checkout's deploy-kubernetes-release.mjs.",
-    );
-  return { program: process.execPath, args: [entry, ...args.slice(1)] };
-}
 
 function proxyConnection(proxy: RecordingProxy, databaseUrl: string) {
   const url = parseRecordingTransitionDatabaseUrl(databaseUrl);
@@ -287,52 +268,3 @@ export async function withRecordingStorageTransition<T>(
   signal.throwIfAborted();
   return result;
 }
-
-async function main() {
-  process.chdir(fileURLToPath(new URL('../../../', import.meta.url)));
-  if (process.argv.length === 3 && process.argv[2] === '--help') {
-    console.log(
-      'Hold recording coordination: --context <context> --namespace <namespace> --release <release> [--configuration <private file>] -- node deploy/studio-server/scripts/deploy-kubernetes-release.mjs <arguments>.',
-    );
-    return;
-  }
-  const divider = process.argv.indexOf('--');
-  if (divider < 0) throw new Error('Explicit identity and a journaled deployment command are required.');
-  const { values } = parseArgs({
-    args: process.argv.slice(2, divider),
-    options: {
-      context: { type: 'string' },
-      namespace: { type: 'string' },
-      release: { type: 'string' },
-      configuration: { type: 'string' },
-    },
-  });
-  const { context, namespace, release } = values;
-  if (!context || !namespace || !release) throw new Error('An explicit deployment identity is required.');
-  const invocation = resolveGuardedReleaseCommand(process.argv[divider + 1]!, process.argv.slice(divider + 2));
-  const configuration = values.configuration
-    ? await readRecordingTransitionConfiguration(path.resolve(values.configuration))
-    : undefined;
-  const identity = {
-    context,
-    namespace,
-    release,
-    ...(configuration ? { namespaceUid: configuration.identity.namespaceUid } : {}),
-  };
-  await withRecordingStorageTransition({ identity, configuration }, ({ guardUrl, signal }) =>
-    runManagedGateCommand(invocation.program, invocation.args, {
-      cwd: process.cwd(),
-      signal,
-      settleTree: true,
-      retainOnFailure: true,
-      env: { ...process.env, RIVET_RECORDING_TRANSITION_GUARD: guardUrl },
-    }),
-  );
-}
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]))
-  main().catch(() => {
-    console.error(
-      'Guarded transition failed. Inspect private deployment receipts before recovery; no uncertain write was retried.',
-    );
-    process.exitCode = 1;
-  });

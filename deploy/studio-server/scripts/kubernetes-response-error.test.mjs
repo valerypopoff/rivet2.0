@@ -4,7 +4,6 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { createKubernetesTransport } from './lib/execution-autoscaler-kubernetes.mjs';
 import { KubernetesResponseError } from './lib/kubernetes-response-error.mjs';
-import { changeDiagnosticService, diagnosticLabel } from './lib/connection-reset-diagnostic.mjs';
 
 for (const [status, reason] of [
   [422, 'Invalid'],
@@ -63,36 +62,3 @@ for (const [status, reason] of [
     assert.equal(calls, 1);
   });
 }
-
-test('a failed write keeps its original status if the read-back also fails', async () => {
-  const namespace = 'rivet-reset-123456abcdef';
-  const writeError = new KubernetesResponseError(
-    'PATCH',
-    { statusCode: 422, headers: { 'audit-id': 'b11e69e4-e1b2-447a-a70f-4f4a34efac10' } },
-    Buffer.from(JSON.stringify({ kind: 'Status', reason: 'Invalid' })),
-  );
-  let reads = 0,
-    writes = 0;
-  await assert.rejects(
-    changeDiagnosticService(async (method) => {
-      if (method === 'PATCH') {
-        writes++;
-        throw writeError;
-      }
-      if (reads++) throw Error('secondary read-back failure');
-      return {
-        metadata: {
-          name: 'execution',
-          namespace,
-          labels: { [diagnosticLabel]: namespace },
-          uid: 'service-1',
-          resourceVersion: '1',
-        },
-        spec: { type: 'ClusterIP', clusterIP: '10.0.0.1', selector: { [diagnosticLabel]: namespace, pool: 'a' } },
-      };
-    }, namespace),
-    (error) => error === writeError,
-  );
-  assert.equal(writes, 1);
-  assert.equal(reads, 2);
-});

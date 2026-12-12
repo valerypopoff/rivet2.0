@@ -9,7 +9,6 @@ import {
   validateRecordingTransitionConfiguration,
   readRecordingTransitionConfiguration,
   resolveRecordingTransitionBootstrap,
-  runRecordingTransitionCommand,
 } from './lib/recording-transition-command.mjs';
 import { runManagedGateCommand } from './lib/managed-gate-command.mjs';
 import { spawnOwnedWindowsCommand, tryKill } from './lib/owned-command-tree.mjs';
@@ -31,19 +30,7 @@ async function fixture(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'connection.json');
   await fs.writeFile(file, JSON.stringify(configuration()), { mode: 0o600 });
-  const args = [
-    path.join(root, 'deploy/studio-server/scripts/deploy-kubernetes-release.mjs'),
-    '--context',
-    identity.context,
-    '--namespace',
-    identity.namespace,
-    '--release',
-    identity.release,
-    '--artifacts',
-    'artifacts/result',
-    '--preflight-only',
-  ];
-  return { root, file, args };
+  return { root, file };
 }
 
 async function assertStopped(pid) {
@@ -176,130 +163,6 @@ test('private bootstrap reads a bounded pinned regular file and resolves only ex
       /URL host and port/,
     );
   }
-});
-
-test('bridge is inert for legacy commands and guarded execution preserves arguments, signals, source and secret isolation', async (t) => {
-  const f = await fixture(t);
-  let calls = 0,
-    loads = 0;
-  const keyName = envSpelling('RIVET_TEST_TRANSITION_KEY');
-  const env = { [keyName]: 'not-for-cli', [envSpelling('RIVET_RECORDING_TRANSITION_GUARD')]: 'stale' };
-  if (process.platform === 'win32') env.RIVET_TEST_TRANSITION_KEY = 'not-for-cli';
-  const input = {
-    root: f.root,
-    program: process.execPath,
-    args: f.args,
-    identity,
-    configurationFile: undefined,
-    options: { env },
-    run: async (_program, args, options) => {
-      calls++;
-      assert.equal(args, f.args);
-      assert.equal(options.cwd, f.root);
-      assert.equal(options.env.RIVET_RECORDING_TRANSITION_GUARD, undefined);
-      assert.ok(!Object.keys(options.env).some((key) => key.toUpperCase() === 'RIVET_RECORDING_TRANSITION_GUARD'));
-      return { exitCode: 0, stdout: '', stderr: '' };
-    },
-    load: async () => {
-      loads++;
-      throw Error('Legacy must not import storage');
-    },
-  };
-  await runRecordingTransitionCommand(input);
-  assert.equal(loads, 0);
-  await assert.rejects(runRecordingTransitionCommand({ ...input, required: true }), /requires protected/);
-  assert.equal(calls, 1);
-  env[envSpelling('RIVET_RECORDING_TRANSITION_CONFIGURATION')] = f.file;
-  const digestName = envSpelling('RIVET_RECORDING_TRANSITION_CONFIGURATION_SHA256');
-  env[digestName] = 'sha256:' + 'b'.repeat(64);
-  await assert.rejects(runRecordingTransitionCommand({ ...input, required: true }), /configuration is invalid/);
-  env[digestName] = `sha256:${createHash('sha256')
-    .update(await fs.readFile(f.file))
-    .digest('hex')}`;
-  const signal = new AbortController().signal;
-  await runRecordingTransitionCommand({
-    ...input,
-    required: true,
-    load: async (root) => {
-      assert.equal(root, f.root);
-      return {
-        withRecordingStorageTransition: async (guardInput, action) => {
-          assert.equal(guardInput.configuration.storageIdentity, 'a'.repeat(64));
-          return action({ guardUrl: 'http://127.0.0.1/private-capability', signal, requiredEncodings: ['br'] });
-        },
-      };
-    },
-    run: async (_program, args, options) => {
-      calls++;
-      assert.equal(args, f.args);
-      assert.equal(options.signal, signal);
-      assert.equal(options.settleTree, true);
-      assert.equal(options.env.RIVET_TEST_TRANSITION_KEY, undefined);
-      assert.ok(!Object.keys(options.env).some((key) => key.toUpperCase() === 'RIVET_TEST_TRANSITION_KEY'));
-      assert.ok(
-        !Object.keys(options.env).some((key) => key.toUpperCase() === 'RIVET_RECORDING_TRANSITION_CONFIGURATION'),
-      );
-      assert.equal(options.env.RIVET_RECORDING_TRANSITION_GUARD, 'http://127.0.0.1/private-capability');
-      assert.equal(
-        Object.keys(options.env).filter((key) => key.toUpperCase() === 'RIVET_RECORDING_TRANSITION_GUARD').length,
-        1,
-      );
-      const intent = JSON.parse(
-        await fs.readFile(path.join(f.root, 'artifacts/result/recording-transition-intent.json'), 'utf8'),
-      );
-      assert.equal(intent.guardPrepared, true);
-      assert.equal(intent.commandInvoked, false);
-      assert.equal(intent.completed, false);
-      assert.equal(intent.configurationBinding.length, 64);
-      assert.deepEqual(intent.requiredEncodings, ['br']);
-      assert.ok(!JSON.stringify(intent).includes('private-capability'));
-      return { exitCode: 0, stdout: '', stderr: '' };
-    },
-  });
-  assert.equal(calls, 2);
-  assert.equal(env[keyName], 'not-for-cli');
-  const audit = await fs.readFile(path.join(f.root, 'artifacts/result/recording-transition.json'), 'utf8');
-  assert.equal(JSON.parse(audit).completed, true);
-  assert.ok(!audit.includes('private-capability') && !audit.includes('not-for-cli'));
-  const intentFile = path.join(f.root, 'artifacts/result/recording-transition-intent.json');
-  const intent = await fs.readFile(intentFile, 'utf8');
-  assert.equal(JSON.parse(intent).commandInvoked, false, 'The intent stays immutable after command completion');
-  assert.ok(!intent.includes('private-capability') && !intent.includes('not-for-cli'));
-  const failed = await fixture(t);
-  const blockedArtifacts = path.join(failed.root, 'artifacts/result');
-  await fs.mkdir(blockedArtifacts, { recursive: true });
-  await fs.writeFile(path.join(blockedArtifacts, 'recording-transition-intent.json'), intent);
-  await assert.rejects(
-    runRecordingTransitionCommand({
-      ...input,
-      ...failed,
-      configurationFile: failed.file,
-      load: async () => ({
-        withRecordingStorageTransition: (_input, action) =>
-          action({ guardUrl: 'http://127.0.0.1/private-capability', signal, requiredEncodings: ['br'] }),
-      }),
-      run: async () => assert.fail('Unpersisted transition intent must prevent CLI invocation'),
-    }),
-    { code: 'EEXIST' },
-  );
-  const failure = JSON.parse(await fs.readFile(path.join(blockedArtifacts, 'recording-transition.json'), 'utf8'));
-  assert.equal(failure.commandInvoked, false);
-  assert.equal(failure.completed, false);
-  assert.equal(await fs.readFile(path.join(blockedArtifacts, 'recording-transition-intent.json'), 'utf8'), intent);
-  await assert.rejects(
-    runRecordingTransitionCommand({ ...input, args: [...f.args, '--context', 'foreign'] }),
-    /does not match/,
-  );
-  await assert.rejects(runRecordingTransitionCommand({ ...input, program: 'bash' }), /exact qualified/);
-  for (const args of [f.args.filter((arg, index) => index !== 7 && index !== 8), [...f.args, '--artifacts', 'other']])
-    await assert.rejects(
-      runRecordingTransitionCommand({ ...input, configurationFile: f.file, args }),
-      /one evidence directory/,
-    );
-  await assert.rejects(
-    runRecordingTransitionCommand({ ...input, configurationFile: f.file, load: async () => ({}) }),
-    /predates hosted/,
-  );
 });
 
 test(

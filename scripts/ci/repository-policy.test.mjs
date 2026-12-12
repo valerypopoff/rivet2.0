@@ -7,11 +7,10 @@ import {
   runRepositoryPolicy,
 } from './repository-policy.mjs';
 
-test('Build and local source policy registration cannot be omitted, substituted or masked', () => {
+test('Build policy registration cannot be omitted, substituted or masked', () => {
   const root = `node ${repositoryPolicyEntry} && yarn later`;
-  const source = [[repositoryPolicyEntry], ['type-check']];
-  assert.doesNotThrow(() => assertRepositoryPolicyRegistration(root, source));
-  assert.doesNotThrow(() => assertRepositoryPolicyRegistration(root.replaceAll(' && ', '\n&&\n'), source));
+  assert.doesNotThrow(() => assertRepositoryPolicyRegistration(root));
+  assert.doesNotThrow(() => assertRepositoryPolicyRegistration(root.replaceAll(' && ', '\n&&\n')));
   for (const bad of [
     '',
     'node another-policy.mjs',
@@ -22,16 +21,7 @@ test('Build and local source policy registration cannot be omitted, substituted 
     `${root} || true`,
     `${root} | cat`,
   ]) {
-    assert.throws(() => assertRepositoryPolicyRegistration(bad, source));
-  }
-  for (const bad of [
-    [],
-    source.slice(1),
-    [...source].reverse(),
-    [[repositoryPolicyEntry, '--ignore-errors']],
-    [source[0], source[0]],
-  ]) {
-    assert.throws(() => assertRepositoryPolicyRegistration(root, bad));
+    assert.throws(() => assertRepositoryPolicyRegistration(bad));
   }
 });
 

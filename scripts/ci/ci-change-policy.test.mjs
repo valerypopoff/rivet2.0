@@ -8,7 +8,6 @@ import { pathToFileURL } from 'node:url';
 
 import {
   buildSelection,
-  classifyChangedPaths,
   listChangedPaths,
   ensureDiffCommits,
   resolveDiffRange,
@@ -57,7 +56,7 @@ test('release orchestration alone runs static validation and independent deploy 
   ];
   for (const paths of [...files.map((file) => [file]), [...files, 'developer-docs/studio-server/release.md']]) {
     assert.deepEqual(buildSelection(paths), { product: true, workspace: false, studio: false, audits: false });
-    assert.equal(classifyChangedPaths(paths).deployTooling, true);
+    assert.equal(selectBuildJobs(paths, { eventName: 'pull_request' }).deploy_tooling, true);
   }
 });
 
@@ -150,18 +149,19 @@ test('main verifies direct, squash, changed, missing-parent and multi-commit pus
 test('deployment changes include CI helpers and the schema manifest source', () => {
   for (const file of [
     'deploy/studio-server/smoke.mjs',
+    './deploy/studio-server/kubernetes-test/local-dependencies.yaml',
     '.github/workflows/build.yml',
     'scripts/ci/install-native-provider-tools.sh',
     'scripts/ci/scan-container-images.mjs',
     'packages/studio-server-api/src/routes/workflows/managed/schema-migrations.ts',
   ])
-    assert.equal(classifyChangedPaths([file]).deployTooling, true);
+    assert.equal(selectBuildJobs([file], { eventName: 'pull_request' }).deploy_tooling, true);
   for (const file of [
     'packages/studio-server-api/src/server.ts',
     'developer-docs/studio-server/release.md',
     'package.json',
   ])
-    assert.equal(classifyChangedPaths([file]).deployTooling, false);
+    assert.equal(selectBuildJobs([file], { eventName: 'pull_request' }).deploy_tooling, false);
 });
 
 test('shallow classification fetches exact distant endpoints without downloading intervening history', () => {
@@ -248,91 +248,8 @@ test('deleted and moved deployment files still require verification of their ori
     const moved = listChangedPaths(base, 'HEAD', directory);
     assert.ok(moved.includes(original));
     assert.ok(moved.includes('moved.yaml'));
-    assert.equal(classifyChangedPaths(moved).deployTooling, true);
+    assert.equal(selectBuildJobs(moved, { eventName: 'pull_request' }).deploy_tooling, true);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
-});
-
-test('Yarn runtime changes select dependent packages and deploy fixtures select deployment tests', () => {
-  const yarn = classifyChangedPaths(['.yarn/releases/yarn-4.17.1.cjs']);
-  assert.equal(yarn.studioServer, true);
-  assert.equal(yarn.desktop, true);
-  assert.equal(yarn.npm, true);
-  assert.equal(
-    classifyChangedPaths(['deploy/studio-server/kubernetes-test/local-dependencies.yaml']).deployTooling,
-    true,
-  );
-});
-
-test('Studio Server application changes do not trigger desktop or npm releases', () => {
-  assert.deepEqual(classifyChangedPaths(['packages/studio-server-api/src/server.ts']), {
-    deployTooling: false,
-    studioServer: true,
-    studioImages: true,
-    desktop: false,
-    npm: false,
-    fullKubernetes: false,
-    kubernetesScheduling: false,
-  });
-});
-
-test('shared runtime changes trigger every dependent deliverable', () => {
-  assert.deepEqual(classifyChangedPaths(['packages/core/src/index.ts']), {
-    deployTooling: false,
-    studioServer: true,
-    studioImages: true,
-    desktop: true,
-    npm: true,
-    fullKubernetes: false,
-    kubernetesScheduling: false,
-  });
-});
-
-test('desktop application changes trigger its hosted and desktop consumers', () => {
-  assert.deepEqual(classifyChangedPaths(['packages/app/src/App.tsx']), {
-    deployTooling: false,
-    studioServer: true,
-    studioImages: true,
-    desktop: true,
-    npm: false,
-    fullKubernetes: false,
-    kubernetesScheduling: false,
-  });
-});
-
-test('public documentation changes trigger only the desktop documentation release', () => {
-  assert.deepEqual(classifyChangedPaths(['packages/docs/docs/intro.md']), {
-    deployTooling: false,
-    studioServer: false,
-    studioImages: false,
-    desktop: true,
-    npm: false,
-    fullKubernetes: false,
-    kubernetesScheduling: false,
-  });
-});
-
-test('publishable CLI changes trigger npm without rebuilding desktop or Studio Server images', () => {
-  assert.deepEqual(classifyChangedPaths(['packages/cli/src/index.ts']), {
-    deployTooling: false,
-    studioServer: false,
-    studioImages: false,
-    desktop: false,
-    npm: true,
-    fullKubernetes: false,
-    kubernetesScheduling: false,
-  });
-});
-
-test('developer documentation does not launch release workflows', () => {
-  assert.deepEqual(classifyChangedPaths(['developer-docs/BUILD-AND-CI.md']), {
-    deployTooling: false,
-    studioServer: false,
-    studioImages: false,
-    desktop: false,
-    npm: false,
-    fullKubernetes: false,
-    kubernetesScheduling: false,
-  });
 });

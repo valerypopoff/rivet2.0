@@ -50,7 +50,6 @@
     "test:resource-monitoring-managed": "tsx src/tests/resource-monitoring-managed.integration.ts",
     "test:statistics-managed": "tsx src/tests/recording-statistics-managed.integration.ts",
     "test:recording-durability-managed": "tsx src/tests/recording-durability-managed.integration.ts",
-    "test:retained-provenance-managed": "tsx src/tests/retained-data-provenance.integration.ts",
     "recording-durability:measure": "tsx src/tests/recording-durability-managed.integration.ts --measure",
     "test:migration-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts",
     "test:legacy-restore-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts --supervised-restore-only",

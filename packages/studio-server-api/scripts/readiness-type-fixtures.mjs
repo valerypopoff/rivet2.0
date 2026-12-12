@@ -1,6 +1,5 @@
 // Compiler inputs owned by the tests. No implementation file is read or edited.
 export const shared = '../../deploy/studio-server/scripts/fixtures/storage-readiness.mjs';
-export const actor = '../../deploy/studio-server/scripts/fixtures/actor-recovery-store-readiness.mjs';
 export const peer = '../../deploy/studio-server/scripts/test-fixtures/readiness-peer.mjs';
 const contract = 'src/tests/helpers/storage-readiness-contract.ts';
 const consumer = 'src/tests/helpers/storage-readiness.types.ts';
@@ -8,13 +7,13 @@ const adapter = 'src/tests/helpers/managed-storage-readiness.ts';
 const contractImport = '../../../../packages/studio-server-api/src/tests/helpers/storage-readiness-contract.js';
 
 export function readinessTypeFixture(fault) {
-  if (fault !== undefined && !['factory', 'signal', 'actor', 'peer', 'export', 'return', 'unchecked'].includes(fault)) {
+  if (fault !== undefined && !['factory', 'signal', 'peer', 'export', 'return', 'unchecked'].includes(fault)) {
     throw new RangeError(`Unknown readiness type fault: ${fault}`);
   }
   const expression = fault === 'factory' ? 'undefined' : '({ destroy() {} })';
   const signal = fault === 'signal' ? 'undefined' : 'options.signal';
   const sharedSource = `// @ts-check
-/** @param {import('${contractImport}').Options} options @returns {Promise<void>} */
+/** @param {import('${contractImport}').Options} options @returns {Promise<${fault === 'return' ? 'any' : 'void'}>} */
 export async function ${fault === 'export' ? 'missingImplementation' : 'waitForFixtureStorage'}(options) {
   /** @type {import('${contractImport}').Options} */
   const config = { stream: () => ${expression}, signal: options.signal };
@@ -22,16 +21,6 @@ export async function ${fault === 'export' ? 'missingImplementation' : 'waitForF
   const cancellation = ${signal};
   void config; void cancellation;
 }
-`;
-  const actorSource = `// @ts-check
-/** @param {import('${contractImport}').Options} options @returns {Promise<${fault === 'return' ? 'any' : 'void'}>} */
-export async function waitForActorRecoveryStores(options) {
-  /** @type {number} */
-  const timeout = ${fault === 'actor' ? "'later'" : '1000'};
-  void options; void timeout;
-}
-/** @param {import('${contractImport}').Options} options @returns {Promise<void>} */
-export async function prepareActorRecoveryStores(options) { void options; }
 `;
   const peerSource = `// @ts-${fault === 'unchecked' ? 'nocheck' : 'check'}
 /** @returns {Promise<import('${contractImport}').Peer>} */
@@ -48,7 +37,6 @@ export async function startReadinessPeer() {
     adapter,
     shared,
     shared.replace('.mjs', '.d.mts'),
-    actor,
     peer,
     peer.replace('.mjs', '.d.mts'),
   ];
@@ -84,7 +72,6 @@ void options;`,
       'export async function waitForManagedStorage(options: { signal: AbortSignal }): Promise<void> { void options; }',
     ],
     [shared, sharedSource],
-    [actor, actorSource],
     [peer, peerSource],
     [
       shared.replace('.mjs', '.d.mts'),

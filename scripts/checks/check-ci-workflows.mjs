@@ -4,21 +4,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseDocument } from 'yaml';
 
-// Frozen until the first successful production deployment. Neither Build Images
-// nor Deploy Studio Server calls these workflows.
-const frozen = new Set([
-  'studio-server-qualify-release.yml',
-  'studio-server-runtime-qualification.yml',
-  'studio-server-publish-qualification-images.yml',
-  'studio-server-finalize-tooling.yml',
-  'studio-server-actor-recovery.yml',
-  'studio-server-retained-budget-pilot.yml',
-  'studio-server-kubernetes-adapters.yml',
-  'studio-server-ha-scenario.yml',
-  'studio-server-source-contracts.yml',
-]);
 const directory = '.github/workflows';
-const active = fs.readdirSync(directory).filter((name) => /\.ya?ml$/.test(name) && !frozen.has(name));
+const active = fs.readdirSync(directory).filter((name) => /\.ya?ml$/.test(name));
 for (const name of active) {
   const file = path.join(directory, name);
   const document = parseDocument(fs.readFileSync(file, 'utf8'), { uniqueKeys: true });

@@ -2,28 +2,12 @@ export const kubernetesApiTestFiles = [
   'src/tests/kubernetes-contract.test.ts',
   'src/tests/kubernetes-launcher-config.test.ts',
   'src/tests/kubernetes-local-services.test.ts',
-  'src/tests/kubernetes-managed-release-gate.test.ts',
-  'src/tests/kubernetes-managed-restore-drill.test.ts',
-  'src/tests/kubernetes-published-capacity-gate.test.ts',
-  'src/tests/kubernetes-published-capacity-review.test.ts',
-  'src/tests/kubernetes-hosted-evaluation-gate.test.ts',
 ];
 
 export const deployApiTestFiles = [
   'src/tests/docker-launcher-env.test.ts',
   'src/tests/docker-launcher.test.ts',
   'src/tests/proxy-image-contract.test.ts',
-];
-
-// Retain historical qualification probes and fixture-harness tests for manual
-// investigation. They do not exercise serving code on the native deploy path.
-export const manualApiTestFiles = [
-  'src/tests/ha-background-admission.test.ts',
-  'src/tests/managed-fixture-cleanup-failure.test.ts',
-  'src/tests/managed-fixture-lifecycle.test.ts',
-  'src/tests/managed-fixture-unsettled.test.ts',
-  'src/tests/managed-history-cleanup-native.test.ts',
-  'src/tests/recording-storage-transition.test.ts',
 ];
 
 export const defaultApiTestFiles = [

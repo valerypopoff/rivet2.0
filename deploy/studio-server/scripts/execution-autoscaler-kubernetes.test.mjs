@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertOnlineEditorResources, onlineEditorTemplates } from './lib/online-editor-kubernetes.mjs';
-import { exerciseOnlineEditorKubernetes } from './test-fixtures/online-editor-cluster.mjs';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -9,13 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { parseAllDocuments } from 'yaml';
 import { resolveHelmBinOrThrow } from './lib/k8s-tools.mjs';
-import {
-  readHelmChartIdentity,
-  readManagedWorkflowSchemaReleaseContract,
-} from './lib/studio-server-release-manifest.mjs';
-import { prepareExecutionPoolResources, alignSettledExecutionPoolResources } from './lib/execution-pool-resources.mjs';
-import { exerciseExecutionPoolRollout } from './test-fixtures/execution-pool-cluster.mjs';
 import { assertOrdinaryRuntimeResources } from './lib/ha-release-evidence.mjs';
+import { readManagedWorkflowSchemaReleaseContract } from './lib/studio-server-release-manifest.mjs';
 import {
   createKubernetesTransport,
   KubernetesExecFailed,
@@ -34,22 +27,13 @@ import {
   fenceRepairDigest,
 } from './lib/execution-fence-recovery.mjs';
 import { releaseOperationJournalName } from './lib/release-operation-journal.mjs';
-import {
-  getHaConfigurationDigest,
-  haFrozenAutoscalingValues,
-  haRolloutAutoscalingValues,
-} from './lib/ha-kubernetes-rollout.mjs';
 import { childEnvironments } from '../images/api/backend-supervisor.mjs';
-import { mergeRuntimeControlGuards } from './kubernetes-runtime-control-local.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const { WebSocket, WebSocketServer } = createRequire(
   new URL('../../../packages/studio-server-api/package.json', import.meta.url),
 )('ws');
 // Preserve the same resource-version fences as the real Helm writes.
-const rolloutVersions = (guards) =>
-  Object.entries(guards.ha.rolloutResourceVersions).map(([k, v]) => 'ha.rolloutResourceVersions.' + k + '=' + v);
-
 function render(...overrides) {
   return parseAllDocuments(
     execFileSync(
@@ -115,102 +99,6 @@ test('default rendered schema window matches the source-owned migration contract
     assert.equal(env.get('RIVET_DEPLOYMENT_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION'), String(version));
   }
   assert.deepEqual([...profiles].sort(), ['control', 'execution']);
-});
-
-test('paired editor overlap preserves the published layout within the installed database allowance', async () => {
-  const { name, version, contentDigest } = readHelmChartIdentity(root);
-  const schema = readManagedWorkflowSchemaReleaseContract(root);
-  const manifestDigest = `sha256:${'c'.repeat(64)}`;
-  const common = [
-    ...protectedValues,
-    'ha.executionPools.enabled=true,ha.executionPools.maxSurgeReplicas=7',
-    'autoscaling.execution.maxReplicas=7',
-    'postgres.maxConnections=305,postgres.reservedConnections=30,postgres.poolMaxPerApiPod=10',
-    'workflowSchema.migrationJob.enabled=false',
-    'release.production.enabled=true',
-    `release.production.manifestDigest=${manifestDigest},release.production.sourceSha=${'a'.repeat(40)}`,
-    'release.production.verification.workflow=fixture,release.production.verification.runId=1,release.production.verification.runAttempt=1',
-    `release.production.chart.name=${name},release.production.chart.version=${version}`,
-    `release.production.database.managedWorkflowSchemaVersion=${schema.version}`,
-    ...['api', 'executor', 'proxy', 'web'].map((role) => `images.${role}.digest=sha256:${'d'.repeat(64)}`),
-    ...['web', 'api', 'backend', 'backendOverlap', 'execution', 'proxy'].flatMap((role) => [
-      `resources.${role}.limits.memory=4Gi`,
-      `resources.${role}.requests.ephemeral-storage=128Mi`,
-      `resources.${role}.limits.ephemeral-storage=2Gi`,
-    ]),
-  ];
-  const overlap = [
-    'ha.controlPlane.mode=singleton-overlap',
-    'ha.namespaceUid=f70a25bb-0c5f-44e4-9da4-3b347f87331d',
-    'resources.backendOverlap.limits.memory=3Gi,resources.backendOverlap.limits.ephemeral-storage=2Gi',
-  ];
-  const singleton = render(
-    ...common,
-    'ha.controlPlane.mode=singleton',
-    `release.production.chart.contentDigest=sha256:${'b'.repeat(64)}`,
-  );
-  const targetIdentity = `release.production.chart.contentDigest=${contentDigest}`;
-  const desired = render(...common, ...overlap, targetIdentity);
-  const settledIdentity = desired.find(
-    (resource) =>
-      resource.kind === 'ConfigMap' && resource.metadata.labels?.['app.kubernetes.io/component'] === 'release-identity',
-  );
-  assert.equal(settledIdentity.data['ha-control-plane-mode'], 'singleton-overlap');
-  assert.equal(settledIdentity.data['chart-content-digest'], contentDigest);
-  assert.equal(settledIdentity.data['release-manifest-digest'], manifestDigest);
-  const { source, backend, active, inactive } = assertOnlineEditorResources(singleton, desired);
-  assert.equal(active.spec.replicas, 2);
-  assert.equal(inactive.spec.replicas, 0);
-  const templates = onlineEditorTemplates(source, backend);
-  assert.match(templates.bootstrap.spec.containers[0].args[0], /-0\) export RIVET_HA_CONTROL_PLANE_MODE=singleton/);
-  assert.match(
-    templates.bootstrap.spec.containers[0].args[0],
-    /exec \/sbin\/tini -s -- node \/opt\/rivet\/backend-supervisor\.mjs$/,
-  );
-  assert.ok(
-    templates.fenced.spec.containers[0].env.some(
-      (entry) => entry.name === 'RIVET_EXECUTION_STARTUP_FENCE' && entry.value === `${backend.metadata.name}-0`,
-    ),
-  );
-  assert.throws(
-    () => render(...common, ...overlap, targetIdentity, 'postgres.maxConnections=303'),
-    /requires 304 connections/,
-  );
-  assert.throws(
-    () => render(...common, ...overlap, targetIdentity, 'replicaCount.backend=2,ha.executionPools.retiringReplicas=2'),
-    /Editor and paired execution surges must be separate/,
-  );
-  await exerciseOnlineEditorKubernetes(singleton, desired);
-  await exerciseOnlineEditorKubernetes(singleton, desired, { loseAdmission: true });
-  await exerciseOnlineEditorKubernetes(singleton, desired, { abortAfterFence: true });
-  const original = settledIdentity.data['release-manifest-digest'];
-  settledIdentity.data['release-manifest-digest'] = `sha256:${'d'.repeat(64)}`;
-  assert.throws(() => assertOnlineEditorResources(singleton, desired), /changes a non-editor resource/);
-  settledIdentity.data['release-manifest-digest'] = original;
-  active.spec.template.spec.containers[0].image = 'changed';
-  assert.throws(() => assertOnlineEditorResources(singleton, desired), /changes a non-editor resource/);
-});
-
-test('online editor adoption preserves each supported launcher and rejects modified commands', () => {
-  const command = ['node', '/opt/rivet/backend-supervisor.mjs'];
-  const fixture = (launcher) => ({
-    metadata: { name: 'rivet-backend' },
-    spec: { template: { spec: { containers: [{ name: 'backend', command: launcher, env: [] }] } } },
-  });
-  for (const launcher of [command, ['/sbin/tini', '-s', '--', ...command]]) {
-    const backend = fixture(launcher);
-    const original = structuredClone(backend);
-    const templates = onlineEditorTemplates(backend, backend);
-    assert.equal(templates.bootstrap.spec.containers[0].args[0].split('\n').at(-1), `exec ${launcher.join(' ')}`);
-    assert.deepEqual(templates.final.spec.containers[0].command, launcher);
-    assert.deepEqual(backend, original);
-  }
-  for (const launcher of [
-    ['/sbin/tini', '-g', '--', ...command],
-    [...command, '--unexpected'],
-    ['node', '/tmp/other.mjs'],
-  ])
-    assert.throws(() => onlineEditorTemplates(fixture(command), fixture(launcher)), /known backend launcher/);
 });
 
 test('monitoring receives admitted reservations without inventing omitted limits or requiring cluster credentials', () => {
@@ -333,405 +221,6 @@ test('idle staging supports one protected worker without allowing a production f
   assert.throws(() => render('env.RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS=shadow'), /chart-owned/);
 });
 
-test('serial paired-pool recovery preserves its original configuration with a live surge owner', () => {
-  const original = render(...protectedValues, 'ha.executionPools.enabled=true');
-  const inventory = original
-    .filter((resource) => resource.kind === 'StatefulSet')
-    .map((resource, index) => ({
-      ...structuredClone(resource),
-      metadata: { ...resource.metadata, uid: `controller-${index}` },
-    }));
-  const initial = structuredClone(original);
-  const selected = prepareExecutionPoolResources({
-    resources: initial,
-    inventory,
-    journal: null,
-    controlPlaneMode: 'singleton',
-  });
-  assert.equal(selected.plan, null);
-  assert.equal(selected.strategyReason, 'candidate-image-unchanged');
-  const active = inventory.find((resource) => resource.metadata.name === selected.active.metadata.name);
-  const journal = {
-    phase: 'owners',
-    workloads: [
-      { name: active.metadata.name, uid: active.metadata.uid, role: 'execution', replicas: active.spec.replicas },
-    ],
-  };
-  active.spec.replicas++;
-  const recovered = structuredClone(original);
-  prepareExecutionPoolResources({ resources: recovered, inventory, journal, controlPlaneMode: 'singleton' });
-  assert.equal(getHaConfigurationDigest(recovered), getHaConfigurationDigest(initial));
-  assert.equal(
-    active.spec.replicas,
-    journal.workloads[0].replicas + 1,
-    'Surge capacity is observed without mutating it',
-  );
-  for (const workloads of [[], [{ ...journal.workloads[0], uid: 'foreign-controller' }]]) {
-    assert.throws(
-      () =>
-        prepareExecutionPoolResources({
-          resources: structuredClone(original),
-          inventory,
-          journal: { ...journal, workloads },
-          controlPlaneMode: 'singleton',
-        }),
-      'Missing or foreign original capacity must not be inferred from live replicas',
-    );
-  }
-});
-
-for (const liveLimit of [undefined, 1])
-  test(`same-image profile replacement preserves live override ${liveLimit ?? 'absent'}`, async () => {
-    const immutableImage = 'images.api.digest=sha256:' + 'd'.repeat(64);
-    const previous = render(...protectedValues, immutableImage, 'ha.executionPools.enabled=true');
-    const target = [
-      'publishedExecutionAdmission.maxActiveRunsPerPod=32',
-      'resources.execution.requests.cpu=2',
-      'resources.execution.requests.memory=4Gi',
-    ];
-    const candidate = render(...protectedValues, immutableImage, 'ha.executionPools.enabled=true', ...target);
-    const inventory = previous
-      .filter((resource) => resource.kind === 'StatefulSet')
-      .map((resource, i) => ({
-        ...structuredClone(resource),
-        metadata: { ...resource.metadata, uid: `owner-${i}` },
-      }));
-    const selection = prepareExecutionPoolResources({
-      resources: structuredClone(candidate),
-      inventory,
-      controlPlaneMode: 'singleton',
-    });
-    assert.ok(selection.plan, 'A serial update would mix admission limits and block the headroom guard');
-    assert.throws(
-      () =>
-        prepareExecutionPoolResources({
-          resources: structuredClone(candidate),
-          inventory,
-          controlPlaneMode: 'singleton',
-          allowTransition: false,
-        }),
-      /qualified paired replacement/,
-    );
-    const sharedDisk = structuredClone(inventory);
-    sharedDisk
-      .find((item) => item.spec.replicas > 0 && item.metadata.labels['app.kubernetes.io/component'] === 'execution')
-      .spec.template.spec.volumes.push({ name: 'shared', persistentVolumeClaim: { claimName: 'old-shared-disk' } });
-    assert.throws(
-      () =>
-        prepareExecutionPoolResources({
-          resources: structuredClone(candidate),
-          inventory: sharedDisk,
-          controlPlaneMode: 'singleton',
-        }),
-      /qualified paired replacement/,
-    );
-    const result = await exerciseExecutionPoolRollout({
-      previous,
-      candidate,
-      executionSample: () => (liveLimit === undefined ? {} : { liveLimit }),
-      renderFinal: async (guards) =>
-        render(
-          ...rolloutVersions(guards),
-          ...protectedValues,
-          immutableImage,
-          ...target,
-          'ha.executionPools.enabled=true',
-          'ha.executionPools.active=' + guards.ha.executionPools.active,
-          'ha.executionPools.retiringReplicas=' + guards.ha.executionPools.retiringReplicas,
-          'replicaCount.execution=' + guards.replicaCount.execution,
-        ),
-    });
-    assert.equal(result.result.phase, 'complete');
-    assert.equal(result.result.executionPool.phase, 'complete');
-    assert.equal(
-      result.mutations.some((mutation) => mutation.startsWith('recreate:') && mutation.includes('execution')),
-      false,
-    );
-  });
-
-test('native Helm paired pools preserve the old selector and declare exact read/exec/scale capabilities', async () => {
-  const previous = render(...protectedValues).filter((resource) => resource.kind === 'StatefulSet');
-  previous.forEach((resource, index) => {
-    resource.metadata.uid = `controller-${index}`;
-  });
-  const resources = render(...protectedValues, 'ha.executionPools.enabled=true');
-  const pair = prepareExecutionPoolResources({
-    resources,
-    inventory: previous,
-    journal: null,
-    controlPlaneMode: 'singleton',
-  });
-  assert.ok(pair.plan);
-  assert.equal(pair.strategyReason, 'ready-candidates-before-retirement');
-  assert.equal(pair.slot, 'b');
-  assert.equal(Object.hasOwn(pair.config, 'maxSurgeReplicas'), false, 'Zero surge preserves predecessor config');
-  assert.equal(pair.config.workload, pair.other.metadata.name);
-  const old = previous.find((resource) => resource.metadata.labels['app.kubernetes.io/component'] === 'execution');
-  assert.deepEqual(pair.prior.spec.selector, old.spec.selector, 'Legacy StatefulSet selector is immutable');
-  const actual = render(
-    ...protectedValues,
-    'ha.executionPools.enabled=true',
-    'ha.executionPools.active=b',
-    'ha.executionPools.retiringReplicas=2',
-  );
-  const connectionService = actual.find(
-    (resource) => resource.kind === 'Service' && resource.metadata.name === pair.config.service + '-connections',
-  );
-  assert.equal(connectionService.spec.type, 'ClusterIP');
-  assert.equal(connectionService.spec.clusterIP, undefined, 'Headless Services do not retain a load-balancer backend');
-  assert.equal(connectionService.spec.publishNotReadyAddresses, true);
-  assert.deepEqual(
-    connectionService.spec.selector,
-    actual.find((resource) => resource.kind === 'Service' && resource.metadata.name === pair.config.service).spec
-      .selector,
-  );
-  assert.deepEqual(
-    connectionService.spec.ports,
-    actual.find((resource) => resource.kind === 'Service' && resource.metadata.name === pair.config.service).spec.ports,
-  );
-  const role = actual.find((resource) => resource.kind === 'Role' && resource.metadata.name.endsWith('-autoscaler'));
-  assert.deepEqual(role.rules.find((rule) => rule.resources.includes('statefulsets/scale')).resourceNames, [
-    pair.other.metadata.name,
-  ]);
-  assert.ok(
-    role.rules.find((rule) => rule.resources.includes('pods/exec')).resourceNames.includes(old.metadata.name + '-0'),
-  );
-  assert.ok(
-    !role.rules
-      .find((rule) => rule.resources.includes('pods') && rule.verbs.includes('delete'))
-      .resourceNames.includes(old.metadata.name + '-0'),
-  );
-  assert.deepEqual(
-    actual.find((resource) => resource.kind === 'Service' && resource.metadata.name === pair.config.service).metadata
-      .annotations['rivet.dev/active-execution-workload'],
-    pair.other.metadata.name,
-  );
-  assert.throws(
-    () =>
-      render(
-        ...protectedValues,
-        'ha.executionPools.enabled=true',
-        'ha.executionPools.retiringReplicas=2',
-        'autoscaling.execution.maxReplicas=3',
-      ),
-    /approved total capacity/,
-  );
-  for (const invalid of ['ha.executionPools.enabled=0', 'ha.executionPools.retiringReplicas=1.5'])
-    assert.throws(() => render(...protectedValues, 'ha.executionPools.enabled=true', invalid));
-  const oldResources = render(...protectedValues, 'images.api.digest=sha256:' + 'a'.repeat(64));
-  const executionProfile = [
-    'resources.execution.requests.cpu=2',
-    'resources.execution.requests.memory=4Gi',
-    'publishedExecutionAdmission.maxActiveRunsPerPod=32',
-  ];
-  const newResources = render(
-    ...protectedValues,
-    ...executionProfile,
-    'ha.executionPools.enabled=true',
-    'images.api.digest=sha256:' + 'b'.repeat(64),
-  );
-  const options = {
-    previous: oldResources,
-    candidate: newResources,
-    renderFinal: async (guards) =>
-      render(
-        ...rolloutVersions(guards),
-        ...protectedValues,
-        ...executionProfile,
-        'ha.executionPools.enabled=true',
-        'images.api.digest=sha256:' + 'b'.repeat(64),
-        'ha.executionPools.active=' + guards.ha.executionPools.active,
-        'ha.executionPools.retiringReplicas=' + guards.ha.executionPools.retiringReplicas,
-        'replicaCount.execution=' + guards.replicaCount.execution,
-      ),
-  };
-  const exercised = await exerciseExecutionPoolRollout(options);
-  const legacy = await exerciseExecutionPoolRollout({ ...options, bufferedResponseSafe: false });
-  assert.equal(legacy.result.phase, 'complete');
-  const handoff = legacy.mutations.indexOf('service-handoff:b');
-  const withdraw = legacy.mutations.findIndex(
-    (mutation) => mutation.startsWith('--withdraw-only:') && mutation.includes('execution'),
-  );
-  const remove = legacy.mutations.findIndex((mutation) => mutation.startsWith('pool-scale-zero:'));
-  const restore = legacy.mutations.indexOf('service-handoff:restore');
-  assert.ok(handoff >= 0 && handoff < withdraw && withdraw < remove && remove < restore);
-  assert.equal(legacy.result.executionPool.legacyHttp.settled, true);
-  assert.ok(!exercised.mutations.some((mutation) => mutation.startsWith('service-handoff:')));
-  assert.equal(exercised.result.phase, 'complete');
-  assert.equal(exercised.result.executionPool.phase, 'complete');
-  assert.ok(
-    !exercised.mutations.some((mutation) => mutation.startsWith('recreate:') && mutation.includes('execution')),
-  );
-  assert.equal(exercised.guards.at(-1).ha.executionPools.retiringReplicas, 0);
-  const back = await exerciseExecutionPoolRollout({
-    previous: render(
-      ...protectedValues,
-      ...executionProfile,
-      'ha.executionPools.enabled=true',
-      'ha.executionPools.active=b',
-      'replicaCount.execution=3',
-      'images.api.digest=sha256:' + 'b'.repeat(64),
-    ),
-    candidate: render(
-      ...protectedValues,
-      'ha.executionPools.enabled=true',
-      'images.api.digest=sha256:' + 'c'.repeat(64),
-    ),
-    renderFinal: async (guards) =>
-      render(
-        ...rolloutVersions(guards),
-        ...protectedValues,
-        'ha.executionPools.enabled=true',
-        'images.api.digest=sha256:' + 'c'.repeat(64),
-        'ha.executionPools.active=' + guards.ha.executionPools.active,
-        'ha.executionPools.retiringReplicas=' + guards.ha.executionPools.retiringReplicas,
-        'replicaCount.execution=' + guards.replicaCount.execution,
-      ),
-  });
-  assert.equal(back.result.phase, 'complete');
-  assert.equal(back.result.executionPool.owners.length, 3);
-  assert.equal(back.guards.at(-1).ha.executionPools.active, 'a');
-  const rollbackCapacity = (active) =>
-    exerciseExecutionPoolRollout({
-      previous: render(
-        ...protectedValues,
-        ...executionProfile,
-        'ha.executionPools.enabled=true',
-        'ha.executionPools.active=b',
-        'replicaCount.execution=3',
-        'images.api.digest=sha256:' + 'b'.repeat(64),
-      ),
-      candidate: render(
-        ...protectedValues,
-        'ha.executionPools.enabled=true',
-        'images.api.digest=sha256:' + 'c'.repeat(64),
-      ),
-      renderFinal: async (guards) =>
-        render(
-          ...rolloutVersions(guards),
-          ...protectedValues,
-          'ha.executionPools.enabled=true',
-          'images.api.digest=sha256:' + 'c'.repeat(64),
-          'ha.executionPools.active=' + guards.ha.executionPools.active,
-          'ha.executionPools.retiringReplicas=' + guards.ha.executionPools.retiringReplicas,
-          'replicaCount.execution=' + guards.replicaCount.execution,
-        ),
-      executionSample: (pod) => ({ active: pod.metadata.name.includes('execution-next-') ? active : 0 }),
-      timeoutMs: 2000,
-    });
-  await assert.rejects(
-    rollbackCapacity(20),
-    /"condition":"insufficient-headroom"/,
-    'Larger old workers must not be retired when their accepted runs exceed candidate capacity',
-  );
-  const expected = render(...protectedValues, 'ha.executionPools.enabled=true');
-  const settled = render(...protectedValues, 'ha.executionPools.enabled=true', 'ha.executionPools.active=b');
-  alignSettledExecutionPoolResources(expected, settled);
-  assert.deepEqual(expected, settled, 'Final verification aligns only the live active slot');
-  const invalid = structuredClone(settled);
-  invalid.find(
-    (resource) => resource.kind === 'StatefulSet' && resource.metadata.labels['rivet.dev/execution-pool'] === 'a',
-  ).spec.replicas = 2;
-  assert.throws(() => alignSettledExecutionPoolResources(expected, invalid), /one active/);
-  const oversized = render(
-    ...protectedValues,
-    'ha.executionPools.enabled=true',
-    'replicaCount.execution=3',
-    'images.api.digest=sha256:' + 'a'.repeat(64),
-  );
-  oversized
-    .filter((resource) => resource.kind === 'StatefulSet')
-    .forEach((resource) => {
-      resource.metadata.uid = 'uid-' + resource.metadata.name;
-    });
-  const grown = prepareExecutionPoolResources({
-    resources: render(
-      ...protectedValues,
-      'ha.executionPools.enabled=true',
-      'images.api.digest=sha256:' + 'b'.repeat(64),
-    ),
-    inventory: oversized.filter((resource) => resource.kind === 'StatefulSet'),
-    controlPlaneMode: 'singleton',
-  });
-  assert.equal(grown.plan.previous.replicas, 3);
-  assert.equal(grown.active.spec.replicas, 3);
-  assert.equal(grown.prior.spec.replicas, 3);
-  assert.equal(grown.strategyReason, 'ready-candidates-before-retirement');
-  const parallel = await exerciseExecutionPoolRollout({
-    previous: render(...protectedValues, 'replicaCount.execution=3', 'images.api.digest=sha256:' + 'a'.repeat(64)),
-    candidate: render(
-      ...protectedValues,
-      'ha.executionPools.enabled=true',
-      'images.api.digest=sha256:' + 'b'.repeat(64),
-    ),
-    renderFinal: async (guards) =>
-      render(
-        ...rolloutVersions(guards),
-        ...protectedValues,
-        'ha.executionPools.enabled=true',
-        'images.api.digest=sha256:' + 'b'.repeat(64),
-        'ha.executionPools.active=' + guards.ha.executionPools.active,
-        'ha.executionPools.retiringReplicas=' + guards.ha.executionPools.retiringReplicas,
-        'replicaCount.execution=' + guards.replicaCount.execution,
-      ),
-  });
-  assert.equal(parallel.result.phase, 'complete');
-  assert.equal(parallel.result.executionPool.owners.length, 3);
-  assert.equal(parallel.result.executionPools, true);
-  assert.equal(parallel.guards[0].ha.executionPools.retiringReplicas, 3);
-  assert.equal(parallel.guards[0].replicaCount.execution, 3);
-  assert.equal(parallel.guards.at(-1).ha.executionPools.retiringReplicas, 0);
-  assert.ok(!parallel.mutations.some((mutation) => mutation.startsWith('recreate:') && mutation.includes('execution')));
-  const full = structuredClone(oversized);
-  full.find(
-    (resource) =>
-      resource.metadata.labels?.['app.kubernetes.io/component'] === 'execution' && resource.spec.replicas > 0,
-  ).spec.replicas = 4;
-  assert.throws(
-    () =>
-      prepareExecutionPoolResources({
-        resources: render(
-          ...protectedValues,
-          'ha.executionPools.enabled=true',
-          'autoscaling.execution.maxReplicas=7',
-          'images.api.digest=sha256:' + 'b'.repeat(64),
-        ),
-        inventory: full.filter((resource) => resource.kind === 'StatefulSet'),
-        controlPlaneMode: 'singleton',
-      }),
-    /needs room for 8 execution workers/,
-  );
-  const certifiedSerial = await exerciseExecutionPoolRollout({
-    previous: oldResources,
-    candidate: render(
-      ...protectedValues,
-      'ha.executionPools.enabled=true',
-      'images.api.digest=sha256:' + 'b'.repeat(64),
-    ),
-    allowExecutionPoolTransition: false,
-    renderFinal: async (guards) =>
-      render(
-        ...rolloutVersions(guards),
-        ...protectedValues,
-        'ha.executionPools.enabled=true',
-        'images.api.digest=sha256:' + 'b'.repeat(64),
-        'ha.executionPools.active=' + guards.ha.executionPools.active,
-        'ha.executionPools.retiringReplicas=' + guards.ha.executionPools.retiringReplicas,
-        'replicaCount.execution=' + guards.replicaCount.execution,
-      ),
-  });
-  assert.equal(certifiedSerial.result.phase, 'complete');
-  assert.equal(certifiedSerial.result.executionPool, undefined);
-  assert.equal(
-    certifiedSerial.guards.at(-1).ha.executionPools.active,
-    'a',
-    'A serial-only qualification cannot authorize the parallel pool handoff even at a two-worker floor',
-  );
-  const layout = render(...protectedValues, 'ha.executionPools.enabled=true');
-  const proof = { protocol: 5, autoscalerPolicyDigest: autoscalerPolicyDigest(pair.config.policy) };
-  assert.throws(() => assertOrdinaryRuntimeResources(proof, layout), /own observed layout/);
-  assert.doesNotThrow(() => assertOrdinaryRuntimeResources({ ...proof, executionPools: true }, layout));
-});
 test('chart has exactly one execution writer, six baseline pods, fixed developers and tightly scoped controller capability', () => {
   const resources = render();
   assert.equal(resources.filter((r) => r.kind === 'HorizontalPodAutoscaler').length, 1);
@@ -791,11 +280,12 @@ test('chart has exactly one execution writer, six baseline pods, fixed developer
   );
 });
 test('HA operational pause retains execution retirement protection and fences preserved frontend capacity', () => {
-  const overrides = Object.entries(haFrozenAutoscalingValues.autoscaling).flatMap(([role, fields]) =>
-    Object.entries(fields).map(([key, value]) => `autoscaling.${role}.${key}=${value}`),
-  );
   const resources = render(
-    ...overrides,
+    'autoscaling.execution.enabled=false',
+    'autoscaling.executionController.suspended=true',
+    'autoscaling.proxy.enabled=false',
+    'autoscaling.web.enabled=false',
+    'autoscaling.backend.enabled=false',
     'replicaCount.proxy=4',
     'ha.rolloutResourceVersions.rivet-rivet-proxy=42',
     'ha.rolloutResourceVersions.rivet-rivet-web=43',
@@ -827,11 +317,7 @@ test('HA operational pause retains execution retirement protection and fences pr
 });
 
 test('cooperative rollout keeps execution and proxy growth active and pauses only proxy downscale', () => {
-  const overlay = haRolloutAutoscalingValues(render());
-  const overrides = Object.entries(overlay.autoscaling).flatMap(([role, fields]) =>
-    Object.entries(fields).map(([key, value]) => `autoscaling.${role}.${key}=${value}`),
-  );
-  const resources = render(...overrides);
+  const resources = render('autoscaling.proxy.scaleDownPaused=true');
   assert.equal(
     resources.find((r) => r.kind === 'Deployment' && r.metadata.labels['app.kubernetes.io/component'] === 'autoscaler')
       .spec.replicas,
@@ -906,21 +392,16 @@ test('reviewed execution ceiling fits a shared 200-connection allowance without 
 });
 
 test('native Helm renders guarded runtime values with the reviewed surge and connection allowance', () => {
-  const values = {
-    ha: { executionPools: { enabled: true, maxSurgeReplicas: 7 } },
-    replicaCount: { execution: 3 },
-  };
-  const merged = mergeRuntimeControlGuards(values, {
-    ha: { executionPools: { enabled: true, active: 'b', retiringReplicas: 3 } },
-    replicaCount: { execution: 3 },
-  });
   const overrides = [
     ...protectedValues,
     'autoscaling.execution.maxReplicas=7',
     'postgres.maxConnections=305',
     'legacyRestore.enabled=true',
-    ['--set-json', `ha.executionPools=${JSON.stringify(merged.ha.executionPools)}`],
-    `replicaCount.execution=${merged.replicaCount.execution}`,
+    'ha.executionPools.enabled=true',
+    'ha.executionPools.maxSurgeReplicas=7',
+    'ha.executionPools.active=b',
+    'ha.executionPools.retiringReplicas=3',
+    'replicaCount.execution=3',
   ];
   const resources = render(...overrides);
   const controller = resources.find((r) => r.kind === 'Deployment' && r.metadata.name.endsWith('-autoscaler'));
@@ -930,7 +411,7 @@ test('native Helm renders guarded runtime values with the reviewed surge and con
   assert.throws(() => render(...overrides, 'postgres.maxConnections=304'), /PostgreSQL capacity/);
 });
 
-test('temporary paired surge is budgeted separately and cannot enlarge normal autoscaling or RBAC', async () => {
+test('temporary paired surge is budgeted separately and cannot enlarge normal autoscaling or RBAC', () => {
   const settings = [
     ...protectedValues,
     'ha.executionPools.enabled=true',
@@ -987,27 +468,6 @@ test('temporary paired surge is budgeted separately and cannot enlarge normal au
     'ha.executionPools.enabled=false',
   ])
     assert.throws(() => render(...settings, bad));
-  for (const count of [4, 7]) {
-    const result = await exerciseExecutionPoolRollout({
-      previous: render(...settings, `replicaCount.execution=${count}`, 'images.api.digest=sha256:' + 'a'.repeat(64)),
-      candidate: render(...settings, 'images.api.digest=sha256:' + 'b'.repeat(64)),
-      renderFinal: async (guards) =>
-        render(
-          ...rolloutVersions(guards),
-          ...settings,
-          'images.api.digest=sha256:' + 'b'.repeat(64),
-          'ha.executionPools.active=' + guards.ha.executionPools.active,
-          'ha.executionPools.retiringReplicas=' + guards.ha.executionPools.retiringReplicas,
-          'replicaCount.execution=' + guards.replicaCount.execution,
-        ),
-    });
-    assert.equal(result.result.phase, 'complete');
-    assert.equal(result.result.executionPool.plan.maxReplicas, 14);
-    assert.equal(result.result.executionPool.owners.length, count);
-    assert.equal(result.guards.at(-1).ha.executionPools.retiringReplicas, 0);
-    assert.equal(result.guards.at(-1).replicaCount.execution, count);
-    assert.ok(!result.mutations.some((m) => m.startsWith('recreate:') && m.includes('execution')));
-  }
 });
 
 test('compact HA maintenance validation preserves workload and storage identities while fencing traffic and timers', () => {

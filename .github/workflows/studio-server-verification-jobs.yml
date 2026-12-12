@@ -104,7 +104,7 @@ jobs:
         run: node deploy/studio-server/scripts/run-api-tests.mjs --shard-index ${{
           matrix.shard }} --shard-count 4
         env:
-          # Rehearsal subprocesses consume this verified same-commit tsc build,
+          # API subprocesses consume this verified same-commit tsc build,
           # avoiding hundreds of repeated source transformations across restarts.
           RIVET_API_TEST_RUNTIME: prebuilt
       - name: Verify hosted process execution contracts
@@ -385,11 +385,6 @@ jobs:
         if: matrix.lane == 'managed'
         run: yarn workspace @valerypopoff/rivet-studio-server-api run
           test:storage-managed
-      - name: Verify retained-history ownership on PostgreSQL and MinIO
-        if: matrix.lane == 'managed'
-        timeout-minutes: 3
-        run: yarn workspace @valerypopoff/rivet-studio-server-api run
-          test:retained-provenance-managed
       - name: Verify frozen endpoint publication and restore
         if: matrix.lane == 'managed'
         timeout-minutes: 4

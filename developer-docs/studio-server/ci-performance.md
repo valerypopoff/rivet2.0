@@ -66,6 +66,20 @@ gates or reusing an unverified build from another commit. Standard GitHub-hosted
 runners for public repositories are free; these changes need no paid runner.
 The main PR rule and production review apply independently of scheduling.
 
+## Dashboard authentication test cleanup
+
+The dashboard can still be loading editor chunks when it reloads or the test
+ends. [Editor shard 5](https://github.com/valerypopoff/rivet2.0/actions/runs/48953803139/job/150568444583)
+lost a request when its server closed. Draining routes kept the server alive,
+but [the next run](https://github.com/valerypopoff/rivet2.0/actions/runs/48957777927/job/150581256723)
+failed when Playwright tried to fulfill an already handled request.
+
+In [the browser test](../../packages/studio-server-web/playwright-observe/ha-browser-contracts.spec.ts),
+Chromium loads assets directly from the production web server running locally.
+Only the dashboard document goes through the login check. The real API must
+reject anonymous access and accept the session on both login and reload.
+Drain the remaining mock routes before closing the page and stopping the servers.
+
 ## December 7 editor scheduling correction
 
 The later Comment interaction test was measured locally on the combined server
@@ -899,7 +913,7 @@ Use `yarn studio-server:verify:kubernetes` without arguments for standalone
 verification. It keeps the complete Kubernetes coverage and Helm renders.
 On Linux the staging actor suite runs once with the housekeeping checks. On
 Windows it runs in the Linux container and on the Windows host to check both
-platforms. The [suite lists](../../scripts/ci/rollout-test-suites.mjs) are shared
+platforms. The [suite lists](https://github.com/valerypopoff/rivet2.0/blob/studio-server-2026-12-12-8175af8c8/scripts/ci/rollout-test-suites.mjs) are shared
 by the launchers.
 
 Deployment-command tests compile their Helm/kubectl stand-in once per suite with

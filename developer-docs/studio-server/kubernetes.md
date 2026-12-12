@@ -2,9 +2,10 @@
 
 PostgreSQL and S3-compatible storage are the supported server stores. Kubernetes
 is optional; single-machine commands use Docker Compose without starting a cluster.
-[Supported Server Stack](./server-stack.md) covers single-machine containers and
-the shared release contract. Release commands require explicit `--context` and
-never change the current kubeconfig context on the legacy path.
+[Supported Server Stack](./server-stack.md) covers single-machine containers.
+Use the [release guide](release.md) for hosted deployments. The old qualification
+gates, recovery tools and `studio-server:kubernetes:release` command are retired.
+References to them below describe the previous installation and are historical.
 
 The active [release workflow](release.md) uses committed installation values and
 a private per-run kubeconfig. Native releases select `ha.rolloutStrategy:
@@ -15,7 +16,7 @@ Deployments keep `maxUnavailable: 0` and `maxSurge: 1`. The single control backe
 may briefly pause editor/dashboard/control API access. Its separate
 `lifecycle.backend` values use a 5-second preStop and 150-second grace, while
 execution and proxy retain their longer drain windows. Legacy default values
-remain OnDelete until the new workflow has completed 2–3 real releases.
+remain OnDelete until a second distinct release passes production smoke.
 
 The [native execution HPA](runtime-autoscaling.md) scales both ways. The chart
 preserves the live execution and proxy replica counts on upgrade. Allow enough

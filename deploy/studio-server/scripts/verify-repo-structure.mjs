@@ -33,12 +33,14 @@ const requiredPaths = [
   '.yarnrc.yml',
   'scripts/checks/check-package-manager.mjs',
   '.github/workflows/studio-server-images.yml',
-  '.github/workflows/studio-server-ha-scenario.yml',
-  '.github/workflows/studio-server-verify.yml',
+  '.github/workflows/deploy-studio-server.yml',
+  '.github/workflows/build.yml',
   '.github/workflows/studio-server-verification-jobs.yml',
   'deploy/studio-server/scripts/api-test-files.mjs',
   'deploy/studio-server/scripts/run-api-tests.mjs',
-  'deploy/studio-server/scripts/candidate-image-smoke.mjs',
+  'deploy/studio-server/deploy.mjs',
+  'deploy/studio-server/smoke.mjs',
+  'deploy/studio-server/images.mjs',
   'deploy/studio-server/.env.example',
   'deploy/studio-server/.env.kubernetes-local.example',
   'deploy/studio-server/.env.single-machine.example',
@@ -297,10 +299,8 @@ for (const markdownPath of [
   );
 }
 
-const verifyWorkflow = readText('.github/workflows/studio-server-verify.yml');
-assert.doesNotMatch(verifyWorkflow, /codex\/import-studio-server/);
 const verificationJobs = readText('.github/workflows/studio-server-verification-jobs.yml');
-assert.match(verifyWorkflow, /workflow_call:/);
+assert.match(verificationJobs, /workflow_call:/);
 assert.match(verificationJobs, /run-api-tests\.mjs --shard-index/);
 
 const compatibilityScanner = readText('deploy/studio-server/scripts/update-check.sh');
