@@ -53,6 +53,16 @@ releases need one upgrade. Compatible schema expansions first prepare a
 rollback revision using the installed images. Changes outside
 the rollback window require a maintenance release.
 
+### Needed feature — production execution smoke
+
+Provision a dedicated, permanently published echo workflow in production.
+After each upgrade, call its public endpoint with a unique value, check the
+returned value and verify a successful recording with the same correlation ID.
+Keep it isolated from customer projects and external services. No secrets or
+customer data should enter the payload. The smoke must never edit or publish
+projects, or replay an execution after an ambiguous response. Until this is
+implemented, only staging verifies workflow execution and recording.
+
 ## Failure and recovery
 
 Helm rolls back upgrade failures. A failed post-upgrade smoke rolls back to

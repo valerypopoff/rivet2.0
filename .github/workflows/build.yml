@@ -13,9 +13,8 @@ on:
   workflow_dispatch: null
 
 concurrency:
-  group: build-${{ github.event_name }}-${{ github.event.pull_request.number ||
-    github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   actions: read
@@ -30,10 +29,14 @@ jobs:
       product: ${{ steps.classify.outputs.product }}
       audits: ${{ steps.classify.outputs.audits }}
       workspace: ${{ steps.classify.outputs.workspace }}
+      tests: ${{ steps.classify.outputs.tests }}
       studio: ${{ steps.classify.outputs.studio }}
       deploy_tooling: ${{ steps.classify.outputs.deploy_tooling }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          # Only main pushes compare the merged tree with its two parents.
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 2 || 1 }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.1
@@ -87,7 +90,8 @@ jobs:
 
   package-tests:
     name: Test ${{ matrix.label }}
-    needs: compiled-artifacts
+    needs: [changes, compiled-artifacts]
+    if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -139,7 +143,8 @@ jobs:
 
   supporting-tests:
     name: Test ${{ matrix.label }}
-    needs: compiled-artifacts
+    needs: [changes, compiled-artifacts]
+    if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -360,7 +365,7 @@ jobs:
         run: node deploy/studio-server/scripts/run-api-tests.mjs --deploy-tooling
 
   build:
-    if: always()
+    if: always() && !(github.event_name == 'push' && github.ref == 'refs/heads/develop')
     needs:
       - compiled-artifacts
       - package-tests
@@ -381,15 +386,16 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           const results = JSON.parse(process.env.RESULTS);
-          const { product, workspace, studio, audits, deploy_tooling } = results.changes.outputs;
+          const { product, workspace, tests, studio, audits, deploy_tooling } = results.changes.outputs;
           if (results.changes.result !== 'success' ||
-              ![product,workspace,studio,audits,deploy_tooling].every(flag => ['true','false'].includes(flag))) {
+              ![product,workspace,tests,studio,audits,deploy_tooling].every(flag => ['true','false'].includes(flag))) {
             throw Error('Incomplete change classification');
           }
           for (const [name, job] of Object.entries(results)) {
             if (name === 'changes') continue;
             const selected = name === 'studio-server' ? studio :
               name === 'deploy-tooling' ? deploy_tooling :
+              name.endsWith('-tests') ? tests :
               name === 'static-validation' ? product :
               name.endsWith('-audit') ? audits : workspace;
             if (job.result !== (selected === 'true' ? 'success' : 'skipped')) {

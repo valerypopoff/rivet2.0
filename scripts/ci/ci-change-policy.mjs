@@ -222,6 +222,36 @@ export function ensureDiffCommits(base, head, cwd = rootDir) {
   }
 }
 
+// A protected main merge can reuse PR verification only for the exact reviewed
+// tree. The checkout includes both parents. Squashes and changed merges run full.
+function matchesMergedHead([before, head], cwd) {
+  if (![before, head].every((sha) => /^[a-f\d]{40}$/i.test(sha))) return false;
+  const git = (...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    const [tree, first, second, extra] = git('show', '-s', '--format=%T %P', head).split(' ');
+    return first === before && !!second && !extra && tree === git('rev-parse', `${second}^{tree}`);
+  } catch {
+    return false;
+  }
+}
+
+export function selectBuildJobs(files, { eventName, ref, range, full = false, cwd = rootDir }) {
+  const push = eventName === 'push';
+  const main = push && ref === 'refs/heads/main';
+  const verifiedMerge = main && !full && range && matchesMergedHead(range, cwd);
+  const all = full || !files.length || (main && !verifiedMerge);
+  const selected = buildSelection(files, all);
+  const light = !all && (verifiedMerge || (push && ref === 'refs/heads/develop'));
+  return {
+    ...selected,
+    tests: !light && selected.workspace,
+    studio: !light && selected.studio,
+    audits: !light && selected.audits,
+    deploy_tooling: !light && (all || classifyChangedPaths(files).deployTooling),
+  };
+}
+
 function appendOutput(name, value) {
   if (process.env.GITHUB_OUTPUT) {
     fs.appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
@@ -253,12 +283,18 @@ function main() {
       : classifyChangedPaths(changedPaths);
 
   for (const [name, value] of Object.entries(classification)) {
+    if (name === 'deployTooling') continue;
     appendOutput(
       name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`),
       String(value),
     );
   }
-  const selection = buildSelection(changedPaths, runEverything);
+  const selection = selectBuildJobs(changedPaths, {
+    eventName,
+    ref: process.env.GITHUB_REF,
+    range,
+    full: runEverything,
+  });
   for (const [key, enabled] of Object.entries(selection)) appendOutput(key, String(enabled));
   appendOutput('changed_count', String(changedPaths.length));
   console.log(
