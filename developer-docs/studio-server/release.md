@@ -25,7 +25,11 @@
 The workflow serializes releases and pins both jobs to the dispatch commit.
 Staging resolves the latest successful result for each required main build of
 the requested SHA. A newer pending or failed result blocks it. The candidate
-uses the chart at that SHA and four scanned image digests from `images.json`.
+uses the chart and `installations/production.values.yaml` archived together
+from that SHA and four scanned image digests from `images.json`. Only the
+predecessor uses the installed release's computed values. Staging applies its
+isolated storage, credentials, single replicas, smaller CPU and shorter drains
+to each revision, so new chart defaults and shared settings reach both candidates.
 Staging passes that manifest and the installed production SHA and Helm revision
 directly to the production job. A changed predecessor requires fresh staging.
 
@@ -94,6 +98,6 @@ The [first production release](https://github.com/valerypopoff/rivet2.0/actions/
 is tagged. The qualification workflows and their deployment CLI have been
 retired. The [second production release](ci-simplification-plan.md#identity-migration-and-second-release)
 verified both deployment identities in `wartime-storyteller` and passed
-production smoke at revision 106. Legacy chart and controller cleanup is now eligible.
-Follow [the retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
-before removing runtime imports. [Archived runbooks](archive/README.md) are historical.
+production smoke at revision 106. The chart uses only native rolling updates
+and the Kubernetes HPA. The [retirement plan](ci-simplification-plan.md#phase-6-delete-the-frozen-system)
+tracks the remaining image cleanup. [Archived runbooks](archive/README.md) are historical.

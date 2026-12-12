@@ -13,12 +13,9 @@ spec:
     name: {{ include "rivet.proxyServiceName" . }}
   minReplicas: {{ .Values.autoscaling.proxy.minReplicas }}
   maxReplicas: {{ .Values.autoscaling.proxy.maxReplicas }}
-  {{- if or .Values.autoscaling.executionController.enabled .Values.autoscaling.proxy.scaleDownPaused (and .Values.ha.enabled (eq .Values.ha.rolloutStrategy "RollingUpdate")) }}
+  {{- if .Values.ha.enabled }}
   behavior:
     scaleDown:
-      {{- if .Values.autoscaling.proxy.scaleDownPaused }}
-      selectPolicy: Disabled
-      {{- end }}
       stabilizationWindowSeconds: 300
       policies:
         - { type: Pods, value: 1, periodSeconds: 60 }

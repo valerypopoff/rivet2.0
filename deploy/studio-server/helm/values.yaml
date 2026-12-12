@@ -129,26 +129,8 @@ hostedEvaluations:
     nodeSelector: {}
     priorityClassName: ''
 autoscaling:
-  # Opt-in single writer for execution replicas. Replaces execution HPA, never
-  # scales developer workloads. One separate API-image controller pod.
-  executionController:
-    enabled: false
-    # Operational pause: retain PDB and replacement-startup fencing during HA
-    # template updates, without running the controller or changing its policy.
-    suspended: false
-    targetSlotsPercent: 60
-    stabilizationSeconds: 300
-    cooldownSeconds: 60
-    withdrawalSeconds: 60
-    pollSeconds: 15
-    metricsMaxAgeSeconds: 90
-    resources:
-      requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 500m, memory: 256Mi }
   proxy:
     enabled: false
-    # Owned HA upgrades permit HPA growth while keeping every serving replica.
-    scaleDownPaused: false
     minReplicas: 1
     maxReplicas: 5
     targetCPUUtilizationPercentage: 75
@@ -281,19 +263,8 @@ staleUploadRetention:
 release:
   production:
     enabled: false
-    # legacy retains the frozen qualification command's evidence contract.
-    # simple uses the successful main build, source SHA and pinned images.
-    mode: legacy
-    manifestDigest: ''
+    mode: simple
     sourceSha: ''
-    verification:
-      workflow: ''
-      runId: ''
-      runAttempt: 0
-    chart:
-      name: ''
-      version: ''
-      contentDigest: ''
     database:
       managedWorkflowSchemaVersion: 0
 
@@ -329,18 +300,6 @@ rollout:
   # Provider load-balancer programming can lag Pod readiness. Tune and qualify
   # this stabilization window alongside provider health checks and drain time.
   minReadySeconds: 0
-
-# Opt-in GKE contract. Network identities belong to the reviewed installation.
-requestContinuity:
-  enabled: false
-  maxProtectedRequestSeconds: 300
-  backendServiceDrainSeconds: 600
-  propagationSeconds: 60
-  routeName: ''
-  backendPolicyName: ''
-  gatewayName: ''
-  gcpProject: ''
-  gcpRegion: ''
 
 availability:
   # Opt-in regional GKE Gateway policy; see overlays/gke-ha.yaml. This is not
@@ -436,27 +395,13 @@ compatibility:
 # Durable upload/extraction scratch for the single control backend; not a new controller or Job.
 ha:
   enabled: false
-  # Native StatefulSet replacement. The legacy controller needs OnDelete and
-  # must be disabled when selecting RollingUpdate; use the execution HPA.
-  rolloutStrategy: OnDelete
   # Explicit idle-staging exception. Never valid in a production namespace.
   stagingSingleExecution: false
-  executionPools:
-    enabled: false
-    active: a
-    # Temporary physical capacity above autoscaling.execution.maxReplicas.
-    # Opt in only after reviewing worker placement and the database budget.
-    # Does not increase steady-state replicas or the autoscaler's normal maximum.
-    maxSurgeReplicas: 0
-    # Private transition override. Steady state retains the other slot at zero.
-    retiringReplicas: 0
   controlPlane:
     # Opt-in runtime HA; developer tools may pause during serial replacement.
     mode: replicated
   protocol: 1
   peerLimit: 9
-  # Private release-helper CAS guards; do not set in operator values.
-  rolloutResourceVersions: {}
   # Required installation identity for opt-in singleton-overlap ownership.
   namespaceUid: ''
 

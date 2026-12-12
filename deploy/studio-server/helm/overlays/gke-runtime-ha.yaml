@@ -1,5 +1,5 @@
 # Merge AFTER gke-ha.yaml and BEFORE installation values. Ten steady-state pods.
-# Requires the bridge and journaled ownership transition, NOT a direct Helm scale.
+# The singleton control backend can pause briefly during rolling updates.
 ha:
   enabled: true
   controlPlane:

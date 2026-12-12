@@ -234,10 +234,8 @@
 - name: RIVET_REFERENCE_RECOVERY_ENABLED
   value: {{ ternary "1" "0" (and (eq .profile "control") $root.Values.referenceRecovery.enabled (not $root.Values.workflowSchema.maintenanceValidation) (not (default false $root.haMaintenance))) | quote }}
 {{- if $root.Values.ha.enabled }}
-{{- /* A paired pool retains its published schedule scope and pod template
-      while the editor changes to overlap. */}}
 - name: RIVET_HA_CONTROL_PLANE_MODE
-  value: {{ ternary "singleton" $root.Values.ha.controlPlane.mode (and (eq .profile "execution") $root.Values.ha.executionPools.enabled (eq $root.Values.ha.controlPlane.mode "singleton-overlap")) | quote }}
+  value: {{ $root.Values.ha.controlPlane.mode | quote }}
 {{- end }}
 {{ include "rivet.env.deploymentStorageBootstrap" (dict "root" $root "profile" .profile) }}
 {{- if eq .profile "control" }}

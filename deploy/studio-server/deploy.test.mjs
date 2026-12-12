@@ -19,6 +19,12 @@ import { resolveImages, services, validateImages } from './images.mjs';
 
 const sha = 'a'.repeat(40);
 const predecessor = 'b'.repeat(40);
+const helm =
+  process.env.HELM_BIN ??
+  (process.platform === 'win32' ? '.data/tools/helm/v3.20.1/win32-x64/windows-amd64/helm.exe' : 'helm');
+// test-style: fixture-read: vary the archived production overlay independently from the workflow checkout.
+const productionOverlay = () =>
+  parse(fs.readFileSync('deploy/studio-server/installations/production.values.yaml', 'utf8'));
 const images = Object.fromEntries(
   services.map((name) => [
     name,
@@ -71,7 +77,7 @@ test('a schema expansion leaves the predecessor able to serve after an atomic ro
 test('fresh staging initializes the predecessor schema even when its production hook was disabled', () => {
   const production = {
     images,
-    ha: { executionPools: { enabled: true } },
+    ha: {},
     resources: { execution: { requests: { cpu: '2', memory: '4Gi' } } },
     release: { production: { database: { managedWorkflowSchemaVersion: 25 } } },
     workflowSchema: { compatibility: { minimumVersion: 25, maximumVersion: 25 }, migrationJob: { enabled: false } },
@@ -84,9 +90,6 @@ test('fresh staging initializes the predecessor schema even when its production 
   const staged = stagingValues(production);
   assert.deepEqual(production, original);
   assert.deepEqual(staged.vault, { enabled: false });
-  assert.equal(staged.requestContinuity.enabled, false);
-  assert.equal(staged.ha.executionPools.enabled, false);
-  assert.equal(staged.autoscaling.executionController.enabled, false);
   assert.equal(staged.autoscaling.execution.enabled, true);
   assert.deepEqual(staged.resources.execution.requests, { cpu: '1', memory: '4Gi' });
   assert.equal(staged.workflowSchema.migrationJob.enabled, true);
@@ -158,6 +161,8 @@ test('one run stages the real predecessor, then backs up and deploys the same im
   const current = {
     ...defaults,
     images: previousImages,
+    publishedExecutionAdmission: { mode: 'enforce', maxActiveRunsPerPod: 32 },
+    podAnnotations: { 'old-default': 'stale' },
     ha: { ...defaults.ha, rolloutStrategy: 'RollingUpdate' },
     release: {
       production: {
@@ -188,10 +193,19 @@ test('one run stages the real predecessor, then backs up and deploys the same im
         return JSON.stringify({ protection_rules: approved ? [{ type: 'required_reviewers', reviewers: [{}] }] : [] });
       return JSON.stringify({ workflow_runs: buildRuns(args[1].split('/workflows/')[1].split('/')[0]) });
     }
+    if (binary === 'git' && args[0] === 'archive') {
+      assert.equal(args.includes('deploy/studio-server/installations/production.values.yaml'), args.includes(sha));
+    }
     if (binary === 'tar') {
       const chart = path.join(args.at(-1), 'deploy/studio-server/helm');
       fs.mkdirSync(chart, { recursive: true });
       fs.writeFileSync(path.join(chart, 'values.yaml'), stringify(defaults));
+      if (path.basename(args.at(-1)) === sha) {
+        const overlay = productionOverlay();
+        overlay.publishedExecutionAdmission.maxActiveRunsPerPod = 24;
+        fs.mkdirSync(path.join(chart, '../installations'));
+        fs.writeFileSync(path.join(chart, '../installations/production.values.yaml'), stringify(overlay));
+      }
     }
     if (binary === 'helm') {
       if (args[0] === 'get') return JSON.stringify(current);
@@ -203,9 +217,40 @@ test('one run stages the real predecessor, then backs up and deploys the same im
         assert.deepEqual(release.images, fresh ? previousImages : images);
         assert.ok(args.includes('--atomic') && args.includes('--wait'));
         assert.equal(args[args.indexOf('--timeout') + 1], cluster === 'rivet-staging' ? '15m' : '40m');
-        if (fresh) stagingInstall = release;
+        if (fresh) {
+          stagingInstall = release;
+          assert.equal(release.publishedExecutionAdmission.maxActiveRunsPerPod, 32);
+          assert.equal(release.podAnnotations['old-default'], 'stale');
+        } else {
+          const staging = cluster === 'rivet-staging';
+          const { namespace, release: name } = installation(staging ? 'staging' : 'production');
+          const manifest = execFileSync(
+            helm,
+            ['template', name, 'deploy/studio-server/helm', '-n', namespace, '--is-upgrade', '-f', file],
+            { encoding: 'utf8' },
+          );
+          const documents = parseAllDocuments(manifest)
+            .map((doc) => doc.toJS())
+            .filter(Boolean);
+          const worker = documents.find(
+            (doc) => doc.kind === 'StatefulSet' && doc.metadata.labels['app.kubernetes.io/component'] === 'execution',
+          );
+          const container = worker.spec.template.spec.containers[0];
+          assert.equal(
+            container.env.find((entry) => entry.name === 'RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS').value,
+            '24',
+          );
+          assert.doesNotMatch(manifest, /old-default/);
+          assert.equal(worker.spec.replicas, staging ? 1 : 2);
+          assert.equal(container.resources.requests.cpu, staging ? '1' : '2');
+          assert.equal(container.lifecycle.preStop.exec.command.at(-1), staging ? 'sleep 5' : 'sleep 120');
+          if (staging) {
+            assert.match(manifest, /staging-postgres/);
+            assert.doesNotMatch(manifest, /rivet-db-password|rivet-shared-key|rivet-storage/);
+          }
+        }
         if (cluster === 'rivet-staging') {
-          for (const key of ['replicaCount', 'resources', 'lifecycle', 'autoscaling', 'rollout'])
+          for (const key of ['replicaCount', 'lifecycle', 'autoscaling', 'rollout'])
             assert.deepEqual(release[key], stagingInstall[key]);
           assert.equal(release.autoscaling.execution.maxReplicas, 1);
           assert.equal(release.lifecycle.terminationGracePeriodSeconds, 150);
@@ -319,8 +364,7 @@ test('fresh staging after 25 to 26 rollback initializes version 25, then widens 
     sha: predecessor,
     values: { ...defaults, images, workflowSchema: { compatibility: { minimumVersion: 25, maximumVersion: 25 } } },
   };
-  const config = installation('production');
-  const next = { ...config.values, release: { production: { sourceSha: sha } } };
+  const next = { ...productionOverlay(), release: { production: { sourceSha: sha } } };
   const expansion = { current: 26, rollbackMinimum: 23 };
   const rollback = schemaBaseline(current, next, expansion);
   assert.equal(rollback.release.production.chartSourceSha, sha);
@@ -334,9 +378,6 @@ test('fresh staging after 25 to 26 rollback initializes version 25, then widens 
   const rebuilt = stagingValues(installed);
   assert.deepEqual(rebuilt.workflowSchema.compatibility, { minimumVersion: 25, maximumVersion: 25 });
   assert.equal(rebuilt.release.production.database.managedWorkflowSchemaVersion, 25);
-  const helm =
-    process.env.HELM_BIN ??
-    (process.platform === 'win32' ? '.data/tools/helm/v3.20.1/win32-x64/windows-amd64/helm.exe' : 'helm');
   const rendered = execFileSync(helm, ['template', 'rivet', chart, '-n', 'rivet-staging-app', '-f', '-'], {
     encoding: 'utf8',
     input: stringify(rebuilt),
@@ -453,9 +494,6 @@ test('production chart rolls both HA tiers, retains proxy draining and migration
         },
       }),
     );
-    const helm =
-      process.env.HELM_BIN ??
-      (process.platform === 'win32' ? '.data/tools/helm/v3.20.1/win32-x64/windows-amd64/helm.exe' : 'helm');
     const args = [
       'template',
       'rivet',
@@ -528,7 +566,14 @@ test('production chart rolls both HA tiers, retains proxy draining and migration
     assert.equal(upgrade.spec.replicas, hpa.spec.minReplicas);
     assert.throws(() => render(['--set', 'images.api.digest=']), /Command failed/);
     assert.throws(() => render(['--set', 'autoscaling.execution.enabled=false']), /Command failed/);
-    assert.throws(() => render(['--set', 'autoscaling.executionController.enabled=true']), /Command failed/);
+    for (const retired of [
+      'autoscaling.executionController.enabled=true',
+      'ha.executionPools.enabled=true',
+      'requestContinuity.enabled=true',
+      'ha.rolloutStrategy=OnDelete',
+      'release.production.mode=legacy',
+    ])
+      assert.throws(() => render(['--set', retired]), /Command failed/);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

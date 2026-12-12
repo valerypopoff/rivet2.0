@@ -13,6 +13,7 @@ type RenderedResource = {
   kind: string;
   metadata?: { name: string; resourceVersion?: string };
   spec?: {
+    updateStrategy?: { type: string };
     template?: {
       spec: {
         containers: {
@@ -1261,10 +1262,14 @@ test('chart validation keeps the default singleton and explicitly guarded HA bou
   ]);
   assert.match(ha, /name: rivet-rivet-ha-backend/);
   assert.match(ha, /name: rivet-rivet-maintenance-backend/);
-  assert.match(ha, /type: OnDelete/);
+  assert.doesNotMatch(ha, /type: OnDelete/);
   assert.match(ha, /kind: PodDisruptionBudget[\s\S]*?minAvailable: 2/);
   const documents = deploymentYaml.parseAllDocuments(ha).map((d) => d.toJS());
   const owners = documents.filter((d) => d.kind === 'StatefulSet');
+  for (const owner of owners) {
+    assert.equal(owner.spec?.updateStrategy?.type, 'RollingUpdate');
+    assert.equal(owner.metadata?.resourceVersion, undefined);
+  }
   assert.equal(owners.length, 3);
   const executionOwner = owners.find((d) =>
     d.spec?.template?.spec.containers[0]?.ports?.some((p) => p.name === 'exec-health'),
@@ -1281,21 +1286,7 @@ test('chart validation keeps the default singleton and explicitly guarded HA bou
   assert.ok(backend);
   assert.ok(!backend.spec!.template!.spec.volumes.some((v) => v.name === 'legacy-restore'));
   assert.equal(owners.filter((d) => d.spec!.template!.spec.volumes.some((v) => v.name === 'legacy-restore')).length, 1);
-  const guarded = await renderLocalKubernetesChartWithOverrides([
-    'ha.enabled=true',
-    'replicaCount.backend=2',
-    'postgres.maxConnections=250',
-    ...owners.map((owner, index) => `ha.rolloutResourceVersions.${owner.metadata!.name}=${index + 100}`),
-  ]);
-  const guardedOwners = deploymentYaml
-    .parseAllDocuments(guarded)
-    .map((d) => d.toJS())
-    .filter((d) => d.kind === 'StatefulSet');
-  for (const [index, owner] of owners.entries())
-    assert.equal(
-      guardedOwners.find((d) => d.metadata?.name === owner.metadata!.name)?.metadata?.resourceVersion,
-      String(index + 100),
-    );
+  await assertHelmTemplateFails(['ha.rolloutResourceVersions.obsolete=100'], /Remove retired rollout guards/);
 });
 
 test('chart budgets PostgreSQL connections against the maximum execution replica count', async () => {
@@ -1532,21 +1523,7 @@ test('production rendering requires a fully identified digest-pinned release', a
     '--set',
     `images.executor.digest=sha256:${'d'.repeat(64)}`,
     '--set',
-    `release.production.manifestDigest=sha256:${'f'.repeat(64)}`,
-    '--set',
     `release.production.sourceSha=${'e'.repeat(40)}`,
-    '--set',
-    'release.production.verification.workflow=Build-Images',
-    '--set',
-    'release.production.verification.runId=12345',
-    '--set',
-    'release.production.verification.runAttempt=1',
-    '--set',
-    'release.production.chart.name=rivet',
-    '--set',
-    'release.production.chart.version=0.1.0',
-    '--set',
-    `release.production.chart.contentDigest=sha256:${'f'.repeat(64)}`,
     '--set',
     `release.production.database.managedWorkflowSchemaVersion=${CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION}`,
   ];
@@ -1559,13 +1536,13 @@ test('production rendering requires a fully identified digest-pinned release', a
 
   assert.throws(
     () => execFileSync(helmBin, baseArgs, { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' }),
-    /release\.production\.manifestDigest must be the canonical sha256 digest/,
+    /release\.production\.sourceSha must be the 40-character lowercase Git commit/,
   );
 
   const rendered = renderProduction();
   assert.match(rendered, /kind: ConfigMap[\s\S]*?name: rivet-prod-rivet-release-identity/);
-  assert.match(rendered, new RegExp(`release-manifest-digest: "sha256:${'f'.repeat(64)}"`));
-  assert.match(rendered, new RegExp(`chart-content-digest: "sha256:${'f'.repeat(64)}"`));
+  assert.match(rendered, new RegExp(`source-sha: "${'e'.repeat(40)}"`));
+  assert.doesNotMatch(rendered, /release-manifest-digest:|chart-content-digest:|verification-run-id:/);
   assert.match(rendered, new RegExp(`image: ghcr.io/example/api@sha256:${'c'.repeat(64)}`));
   assert.doesNotMatch(rendered, /name: rivet-prod-rivet-proxy\b|app\.kubernetes\.io\/component: proxy/);
   assert.doesNotMatch(rendered, /^kind: Ingress$/m);

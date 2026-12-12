@@ -94,21 +94,7 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
     '--set',
     `images.executor.digest=sha256:${'d'.repeat(64)}`,
     '--set',
-    `release.production.manifestDigest=sha256:${'f'.repeat(64)}`,
-    '--set',
     `release.production.sourceSha=${'e'.repeat(40)}`,
-    '--set',
-    'release.production.verification.workflow=Build-Images',
-    '--set',
-    'release.production.verification.runId=12345',
-    '--set',
-    'release.production.verification.runAttempt=1',
-    '--set',
-    'release.production.chart.name=rivet',
-    '--set',
-    'release.production.chart.version=0.1.0',
-    '--set',
-    `release.production.chart.contentDigest=sha256:${'f'.repeat(64)}`,
     '--set',
     `release.production.database.managedWorkflowSchemaVersion=${managedWorkflowSchemaVersion}`,
   ];
@@ -148,8 +134,6 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
       'ha.enabled=true',
       '--set',
       'replicaCount.backend=2',
-      '--set',
-      'autoscaling.execution.enabled=false',
     ]);
     console.log(`[${launcherName}] Linting the opt-in regional GKE HA availability profile...`);
     await spawnProgram(helmBin, [
@@ -174,7 +158,6 @@ async function verifyProdRender(helmBin, managedWorkflowSchemaVersion, singleMac
           ha: { enabled: false },
           replicaCount: { proxy: 0, web: 0, evaluation: 0, backend: 1 },
           autoscaling: {
-            executionController: { enabled: false },
             proxy: { enabled: false },
             web: { enabled: false },
             backend: { enabled: false },
@@ -211,8 +194,6 @@ async function main() {
     await spawnProgram(nodeBin, ['deploy/studio-server/scripts/verify-housekeeping-linux.mjs']);
     await spawnProgram(nodeBin, [
       '--test',
-      'deploy/studio-server/scripts/execution-autoscaler.test.mjs',
-      'deploy/studio-server/scripts/execution-autoscaler-kubernetes.test.mjs',
       'deploy/studio-server/scripts/ensure-k8s-tools.test.mjs',
       'deploy/studio-server/scripts/single-machine-kubernetes.test.mjs',
       'deploy/studio-server/scripts/server-launch-mode.test.mjs',
