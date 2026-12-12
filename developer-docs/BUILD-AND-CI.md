@@ -346,6 +346,11 @@ same commit. Wait for every command's final exit code before reporting success.
 
 Build considers deletions and both paths of a rename when selecting deployment
 tests. Moving a deployment file out of the deployment tree still selects them.
+For changes confined to Studio Server release scripts, installation files,
+smoke fixtures and the two release workflows, Build runs static validation and
+the independent `deploy-tooling` job. The workspace, Studio Server application
+suite and dependency audits skip this narrow case. Adding an application file,
+chart, image source or other unrecognized input restores full verification.
 The required `build` summary checks successful classification and every selected
 suite. It rejects unexpected skips or a missing decision. Build Images runs
 on every main push and publishes the scanned image digests.
@@ -986,9 +991,9 @@ all manifests precede the immutable install, source directories follow it, and
 and Compose wiring under test; it must not require the retired whole-checkout
 copy layout. `prepare-runtime-packages.test.mjs` exercises staged files and
 dependency resolution behavior rather than matching Dockerfile text.
-Build's existing static-validation job runs the image/launcher contract file
-before docs/style checks, including PRs to `main`. These source-only tests need
-no compiled workspace exports; keep this cheap check ahead of image publication.
+Build's independent `deploy-tooling` job runs the image and launcher contracts
+for deployment changes, including PRs to `main`. These source-only tests need
+no compiled workspace exports.
 API production compilation uses `tsconfig.runtime.json` to exclude test-only
 deployment imports and the operator-only `maintenance/` directory. Runtime
 packaging also excludes compiled maintenance tools from full development builds;

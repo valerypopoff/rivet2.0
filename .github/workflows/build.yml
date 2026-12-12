@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       product: ${{ steps.classify.outputs.product }}
+      audits: ${{ steps.classify.outputs.audits }}
       workspace: ${{ steps.classify.outputs.workspace }}
       studio: ${{ steps.classify.outputs.studio }}
       deploy_tooling: ${{ steps.classify.outputs.deploy_tooling }}
@@ -276,7 +277,7 @@ jobs:
 
   javascript-audit:
     needs: changes
-    if: needs.changes.outputs.product == 'true'
+    if: needs.changes.outputs.audits == 'true'
     name: Audit JavaScript dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -295,7 +296,7 @@ jobs:
 
   rust-audit:
     needs: changes
-    if: needs.changes.outputs.product == 'true'
+    if: needs.changes.outputs.audits == 'true'
     name: Audit Rust dependencies
     runs-on: ubuntu-latest
     permissions:
@@ -334,6 +335,30 @@ jobs:
         run: node scripts/ci/job-timing.mjs finish "Audit Rust dependencies"
     timeout-minutes: 20
 
+  deploy-tooling:
+    needs: changes
+    if: needs.changes.outputs.deploy_tooling == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: ./.github/actions/setup-yarn
+        with:
+          node-version: 24.22.1
+      - run: yarn install --immutable --immutable-cache --mode=skip-build
+      - name: Install pinned Helm for chart tests
+        env:
+          KUBECTL_VERSION: v1.36.6
+          HELM_VERSION: v3.22.1
+        run: bash scripts/ci/install-native-provider-tools.sh --github-env
+      - name: Test CI tooling and image helper contracts
+        run: yarn test:ci-tooling
+      - name: Test the active deployment, smoke and image packaging
+        run: yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke.test.mjs
+          deploy/studio-server/images/lib/prepare-runtime-packages.test.mjs
+      - name: Test the proxy image and Docker launcher
+        run: node deploy/studio-server/scripts/run-api-tests.mjs --deploy-tooling
+
   build:
     if: always()
     needs:
@@ -347,6 +372,7 @@ jobs:
       - rust-audit
       - changes
       - studio-server
+      - deploy-tooling
     runs-on: ubuntu-latest
     steps:
       - name: Require every Build gate
@@ -355,15 +381,17 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           const results = JSON.parse(process.env.RESULTS);
-          const { product, workspace, studio, deploy_tooling } = results.changes.outputs;
+          const { product, workspace, studio, audits, deploy_tooling } = results.changes.outputs;
           if (results.changes.result !== 'success' ||
-              ![product,workspace,studio,deploy_tooling].every(flag => ['true','false'].includes(flag))) {
+              ![product,workspace,studio,audits,deploy_tooling].every(flag => ['true','false'].includes(flag))) {
             throw Error('Incomplete change classification');
           }
           for (const [name, job] of Object.entries(results)) {
             if (name === 'changes') continue;
             const selected = name === 'studio-server' ? studio :
-              ['static-validation','javascript-audit','rust-audit'].includes(name) ? product : workspace;
+              name === 'deploy-tooling' ? deploy_tooling :
+              name === 'static-validation' ? product :
+              name.endsWith('-audit') ? audits : workspace;
             if (job.result !== (selected === 'true' ? 'success' : 'skipped')) {
               throw Error(name + ': ' + job.result);
             }
@@ -378,4 +406,3 @@ jobs:
     uses: ./.github/workflows/studio-server-verification-jobs.yml
     with:
       compiled_dependencies: ${{ needs.compiled-artifacts.result == 'success' }}
-      deploy_tooling: ${{ needs.changes.outputs.deploy_tooling == 'true' }}

@@ -23,11 +23,12 @@ test('pull requests classify the tested merge tree relative to the base', () => 
 });
 
 test('build skips only independent suites and keeps manual, unknown and empty changes conservative', () => {
-  const both = { product: true, workspace: true, studio: true };
+  const both = { product: true, workspace: true, studio: true, audits: true };
   assert.deepEqual(buildSelection(['developer-docs/studio-server/release.md', 'README.md', 'AGENTS.md']), {
     product: false,
     workspace: false,
     studio: false,
+    audits: false,
   });
   assert.deepEqual(buildSelection(['packages/studio-server-api/src/server.ts', 'developer-docs/test.md']), {
     ...both,
@@ -40,6 +41,40 @@ test('build skips only independent suites and keeps manual, unknown and empty ch
   assert.deepEqual(buildSelection(['developer-docs/x.md'], true), both);
   assert.deepEqual(buildSelection(['scripts/new-script.mjs']), both);
   assert.deepEqual(buildSelection([]), both);
+});
+
+test('release orchestration alone runs static validation and independent deploy tests', () => {
+  const files = [
+    ...['deploy', 'smoke', 'images'].flatMap((name) => [
+      `deploy/studio-server/${name}.mjs`,
+      `deploy/studio-server/${name}.test.mjs`,
+    ]),
+    'deploy/studio-server/installations/staging-support.yaml',
+    'deploy/studio-server/fixtures/ci-smoke.rivet-project',
+    '.github/workflows/deploy-studio-server.yml',
+    '.github/workflows/studio-server-images.yml',
+  ];
+  for (const paths of [...files.map((file) => [file]), [...files, 'developer-docs/studio-server/release.md']]) {
+    assert.deepEqual(buildSelection(paths), { product: true, workspace: false, studio: false, audits: false });
+    assert.equal(classifyChangedPaths(paths).deployTooling, true);
+  }
+});
+
+test('a mixed release diff, forced run or empty diff keeps all checks', () => {
+  const deploy = 'deploy/studio-server/deploy.mjs';
+  const all = { product: true, workspace: true, studio: true, audits: true };
+  for (const path of [
+    'packages/app/src/App.tsx',
+    'deploy/studio-server/helm/templates/proxy-deployment.yaml',
+    'deploy/studio-server/images/api/Dockerfile',
+    'deploy/studio-server/installations-other/file',
+    'yarn.lock',
+    'unknown',
+  ]) {
+    assert.deepEqual(buildSelection([deploy, path]), all, path);
+  }
+  assert.deepEqual(buildSelection([deploy], true), all);
+  assert.deepEqual(buildSelection([]), all);
 });
 
 test('deployment changes include CI helpers and the schema manifest source', () => {

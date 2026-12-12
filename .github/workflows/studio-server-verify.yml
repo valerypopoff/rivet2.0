@@ -13,5 +13,3 @@ permissions:
 jobs:
   full-verification:
     uses: ./.github/workflows/studio-server-verification-jobs.yml
-    with:
-      deploy_tooling: true
