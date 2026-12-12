@@ -25,7 +25,6 @@ on:
       - 'scripts/ci/desktop-web-artifact.mjs'
       - 'scripts/ci/desktop-build-evidence.mjs'
       - 'scripts/ci/desktop-release-plan.mjs'
-      - 'scripts/ci/ci-change-policy.mjs'
       - 'scripts/checks/check-graph-builder*'
       - 'scripts/sync-desktop-version.mjs'
       - 'yarn.lock'
