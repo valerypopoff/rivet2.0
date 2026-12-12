@@ -6,9 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse, parseAllDocuments, stringify } from 'yaml';
 import {
-  assertNoBridge,
   installation,
-  nativeBaseline,
+  schemaBaseline,
   deploy,
   stagedRelease,
   stagedCandidate,
@@ -60,12 +59,13 @@ test('a schema expansion leaves the predecessor able to serve after an atomic ro
       release: { production: { mode: 'simple' } },
     },
   };
-  const baseline = nativeBaseline(current, { images: {}, ha: {} }, { current: 26, rollbackMinimum: 23 });
+  assert.equal(schemaBaseline(current, {}, { current: 25, rollbackMinimum: 23 }), undefined);
+  const baseline = schemaBaseline(current, { images: {}, ha: {} }, { current: 26, rollbackMinimum: 23 });
   assert.deepEqual(baseline.workflowSchema.compatibility, { minimumVersion: 25, maximumVersion: 26 });
   assert.equal(baseline.workflowSchema.migrationJob.enabled, false);
   assert.deepEqual(baseline.images, images);
   assert.equal(baseline.release.production.sourceSha, predecessor);
-  assert.throws(() => nativeBaseline(current, {}, { current: 26, rollbackMinimum: 26 }), /maintenance release/);
+  assert.throws(() => schemaBaseline(current, {}, { current: 26, rollbackMinimum: 26 }), /maintenance release/);
 });
 
 test('fresh staging initializes the predecessor schema even when its production hook was disabled', () => {
@@ -86,7 +86,8 @@ test('fresh staging initializes the predecessor schema even when its production 
   assert.deepEqual(staged.vault, { enabled: false });
   assert.equal(staged.requestContinuity.enabled, false);
   assert.equal(staged.ha.executionPools.enabled, false);
-  assert.equal(staged.autoscaling.executionController.suspended, true);
+  assert.equal(staged.autoscaling.executionController.enabled, false);
+  assert.equal(staged.autoscaling.execution.enabled, true);
   assert.deepEqual(staged.resources.execution.requests, { cpu: '1', memory: '4Gi' });
   assert.equal(staged.workflowSchema.migrationJob.enabled, true);
   assert.equal(production.workflowSchema.migrationJob.enabled, false);
@@ -247,7 +248,6 @@ test('one run stages the real predecessor, then backs up and deploys the same im
       if (cluster === 'rivet-cluster') assert.ok(!args.some((a) => ['apply', 'create', 'patch', 'delete'].includes(a)));
       if (args.includes('secret'))
         return JSON.stringify({ data: { RIVET_KEY: Buffer.from('fixture').toString('base64') } });
-      if (args.includes('deployments,services,httproutes,pods')) return '{"items":[]}';
     }
     return '';
   };
@@ -322,7 +322,7 @@ test('fresh staging after 25 to 26 rollback initializes version 25, then widens 
   const config = installation('production');
   const next = { ...config.values, release: { production: { sourceSha: sha } } };
   const expansion = { current: 26, rollbackMinimum: 23 };
-  const rollback = nativeBaseline(current, next, expansion);
+  const rollback = schemaBaseline(current, next, expansion);
   assert.equal(rollback.release.production.chartSourceSha, sha);
   assert.equal(rollback.release.production.imageSchemaVersion, 25);
   const installed = {
@@ -370,27 +370,10 @@ test('fresh staging after 25 to 26 rollback initializes version 25, then widens 
     job.spec.template.spec.containers[0].args[0],
     /SCHEMA_MIN_VERSION="25" RIVET_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION="25"/,
   );
-  const retry = nativeBaseline({ sha: predecessor, values: rebuilt }, next, expansion);
+  const retry = schemaBaseline({ sha: predecessor, values: rebuilt }, next, expansion);
   assert.equal(retry.workflowSchema.migrationJob.enabled, false);
   assert.equal(retry.workflowSchema.compatibility.maximumVersion, 26);
-  assert.equal(nativeBaseline({ sha: predecessor, values: installed }, next, expansion), undefined);
-});
-
-test('bridge workloads and even zero-weight route references block the one-time preflight', () => {
-  assertNoBridge({ items: [{ metadata: { name: 'rivet-proxy' } }] });
-  assert.throws(() => assertNoBridge({ items: [{ metadata: { name: 'proxy-bridge' } }] }), /Bridge resources/);
-  assert.throws(
-    () =>
-      assertNoBridge({
-        items: [
-          {
-            metadata: { name: 'public' },
-            spec: { rules: [{ backendRefs: [{ name: 'rivet-pc-65223e8d3a', weight: 0 }] }] },
-          },
-        ],
-      }),
-    /still references/,
-  );
+  assert.equal(schemaBaseline({ sha: predecessor, values: installed }, next, expansion), undefined);
 });
 
 test('upgrade failure belongs to Helm atomic rollback; smoke failure rolls back the captured revision', async () => {

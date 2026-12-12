@@ -69,7 +69,7 @@ jobs:
   production:
     needs: staging
     runs-on: ubuntu-latest
-    # Allow the backup, first-cutover baseline, upgrade and atomic rollback to finish.
+    # Allow the backup, optional schema expansion, upgrade and atomic rollback to finish.
     timeout-minutes: 180
     environment:
       name: rivet-production
