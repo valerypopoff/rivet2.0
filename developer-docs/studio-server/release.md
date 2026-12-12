@@ -33,9 +33,13 @@ directly to the production job. A changed predecessor requires fresh staging.
 credentials inside the dedicated `rivet-staging-app` namespace. Only its access
 boundary and shared Gateway persist. It runs the installed chart and images
 first, then upgrades with the same small profile. A fresh database starts at
-the predecessor image's own schema, even after a rollback. The first readiness
-check allows five minutes for the Gateway. Only staging uploads and publishes
+the predecessor image's own schema, even after a rollback. Only staging uploads and publishes
 the echo fixture, calls it once per smoke and checks the matching recording.
+
+After each install or upgrade in either environment, the smoke test allows
+five minutes for the public Gateway to serve `GET /readyz`. A transient 503
+can outlast Helm's readiness check. Sign-in, publication and execution each
+get one attempt. A failed smoke after an upgrade still triggers rollback.
 
 **Production** checks bridge resources and route targets, takes a synchronous
 [Cloud SQL backup](https://docs.cloud.google.com/sdk/gcloud/reference/sql/backups/create)

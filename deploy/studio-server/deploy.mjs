@@ -486,6 +486,7 @@ export async function deploy({ sha, environment, preflight = false, command = ru
     let context = productionContext;
     let previousRevision = current.revision;
     let key;
+    const check = () => test({ baseUrl: config.url, key, seed: staging, readinessTimeoutMs: 300_000 });
     if (environment === 'production') {
       const protection = json(command, 'gh', ['api', `repos/${repository}/environments/${config.githubEnvironment}`]);
       assert.ok(
@@ -570,7 +571,7 @@ export async function deploy({ sha, environment, preflight = false, command = ru
       );
       if (current.values.ha.rolloutStrategy !== 'RollingUpdate') detachLegacyRoutes(context, command);
       key = smokeKey(config, context, command);
-      await test({ baseUrl: config.url, key, seed: true, readinessTimeoutMs: 300_000 });
+      await check();
       previousRevision = 1;
     }
     const upgrade = (values) =>
@@ -583,7 +584,7 @@ export async function deploy({ sha, environment, preflight = false, command = ru
         values,
         previousRevision,
         minutes,
-        test: () => test({ baseUrl: config.url, key, seed: staging }),
+        test: check,
       });
     if (baseline) {
       console.log('Preparing the installed images as the native Helm rollback baseline.');

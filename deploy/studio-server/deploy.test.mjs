@@ -254,7 +254,8 @@ test('one run stages the real predecessor, then backs up and deploys the same im
   const smokeTest = async ({ key, seed, readinessTimeoutMs }) => {
     assert.equal(key, 'fixture');
     assert.equal(seed, cluster === 'rivet-staging');
-    events.push(readinessTimeoutMs === 300_000 ? 'predecessor smoke' : cluster + ' smoke');
+    assert.equal(readinessTimeoutMs, 300_000);
+    events.push(cluster + ' smoke');
   };
   const options = { sha, command, test: smokeTest };
   const staged = await deploy({ ...options, environment: 'staging', env: workflowEnv });
@@ -272,7 +273,7 @@ test('one run stages the real predecessor, then backs up and deploys the same im
     'download',
     'rivet-staging reset',
     'predecessor',
-    'predecessor smoke',
+    'rivet-staging smoke',
     'rivet-staging upgrade',
     'rivet-staging smoke',
     'backup',

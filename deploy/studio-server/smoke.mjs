@@ -114,7 +114,7 @@ export async function seedFixture(request, tree) {
   return project;
 }
 
-// A new Gateway route can lag behind Helm. Never retry authentication,
+// Gateway health can lag behind Helm on installs and upgrades. Never retry authentication,
 // publication, or execution, even if a response is lost.
 export async function waitForReady(request, timeoutMs, pollMs = 3000) {
   const deadline = Date.now() + timeoutMs;
