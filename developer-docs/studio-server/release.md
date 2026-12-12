@@ -25,7 +25,11 @@
 The workflow serializes releases and pins both jobs to the dispatch commit.
 Staging resolves the latest successful result for each required main build of
 the requested SHA. A newer pending or failed result blocks it. The candidate
-uses the chart at that SHA and four scanned image digests from `images.json`.
+uses the chart and `installations/production.values.yaml` archived together
+from that SHA and four scanned image digests from `images.json`. Only the
+predecessor uses the installed release's computed values. Staging applies its
+isolated storage, credentials, single replicas, smaller CPU and shorter drains
+to each revision, so new chart defaults and shared settings reach both candidates.
 Staging passes that manifest and the installed production SHA and Helm revision
 directly to the production job. A changed predecessor requires fresh staging.
 

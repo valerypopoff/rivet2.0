@@ -270,11 +270,15 @@ jobs:
       - name: Verify fresh Yarn PnP dependency map
         run: yarn check:pnp:fresh
       - name: Docs typecheck
+        if: needs.changes.outputs.workspace == 'true'
         run: yarn test:docs
       - name: Install actionlint
         run: bash scripts/ci/install-actionlint.sh
-      - name: Test style
-        run: yarn test:style
+      - name: Repository and workflow policy
+        run: node scripts/ci/verify-repository-policy.mjs
+      - name: Product checks
+        if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.studio == 'true'
+        run: yarn test:product-style
       - name: Report timing
         if: always()
         run: node scripts/ci/job-timing.mjs finish "Static repository validation"

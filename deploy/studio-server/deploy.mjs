@@ -43,7 +43,7 @@ export function installation(environment) {
   const read = (file) => fs.readFileSync(new URL(`./installations/${file}`, import.meta.url), 'utf8');
   return {
     ...JSON.parse(read(`${environment}.json`)),
-    values: parse(read(`${environment}.values.yaml`)),
+    values: environment === 'staging' ? parse(read('staging.values.yaml')) : undefined,
     support: environment === 'staging' ? read('staging-support.yaml') : undefined,
   };
 }
@@ -215,7 +215,7 @@ function installed(config, context, command) {
   assert.match(sha ?? '', shaPattern, 'Installed production release has no source SHA');
   return { sha, values, revision: last.revision };
 }
-function chartAt(sha, folder, command) {
+function chartAt(sha, folder, command, candidate = false) {
   assert.match(sha ?? '', shaPattern);
   const target = path.join(folder, sha);
   if (fs.existsSync(target)) return path.join(target, 'deploy/studio-server/helm');
@@ -223,7 +223,9 @@ function chartAt(sha, folder, command) {
   const depth = process.env.GITHUB_ACTIONS === 'true' ? ['--depth=1'] : [];
   command('git', ['fetch', '--no-tags', '--no-write-fetch-head', ...depth, 'origin', sha]);
   const archive = path.join(folder, `${sha}.tar`);
-  command('git', ['archive', '--format=tar', `--output=${archive}`, sha, 'deploy/studio-server/helm']);
+  const paths = ['deploy/studio-server/helm'];
+  if (candidate) paths.push('deploy/studio-server/installations/production.values.yaml');
+  command('git', ['archive', '--format=tar', `--output=${archive}`, sha, ...paths]);
   fs.mkdirSync(target);
   command('tar', ['-xf', archive, '-C', target]);
   return path.join(target, 'deploy/studio-server/helm');
@@ -294,31 +296,44 @@ const stagingProfile = {
   vault: { enabled: false },
 };
 
-export function stagingValues(production, config = installation('staging')) {
+// Apply the same isolation to installed (--all) and candidate (sparse) values.
+// Leave unspecified application settings for the corresponding chart to default.
+function stagingProfileValues(production, config) {
   const staging = config.values;
   const values = structuredClone({ ...production, ...stagingProfile });
-  values.resources.execution.requests.cpu = '1';
+  const execution = ((values.resources ??= {}).execution ??= {});
+  execution.requests = { ...execution.requests, cpu: '1' };
+  values.ha ??= {};
   values.ha.stagingSingleExecution = true;
   values.ha.executionPools = { enabled: false };
-  // The disposable database is empty even when production disabled its hook
-  // after an earlier migration. Serving pods are verify-only in both charts.
-  values.workflowSchema.migrationJob.enabled = true;
-  const version = imageSchema(production);
-  values.workflowSchema.compatibility = { minimumVersion: version, maximumVersion: version };
-  values.release.production.database.managedWorkflowSchemaVersion = version;
   values.ha.rolloutResourceVersions = {};
   values.ha.namespaceUid = '';
   // Both revisions must read the same disposable database and bucket.
   values.auth = { ...staging.auth, keySecretKey: 'RIVET_KEY' };
-  values.appSettings.encryptionKeySecretName = staging.appSettings.encryptionKeySecretName;
-  values.appSettings.encryptionKeySecretKey = 'encryptionKey';
-  values.appSettings.previousEncryptionKeySecretName = '';
-  values.appSettings.legacyImport.existingClaimName = '';
+  values.appSettings = {
+    ...values.appSettings,
+    ...staging.appSettings,
+    encryptionKeySecretKey: 'encryptionKey',
+    previousEncryptionKeySecretName: '',
+    legacyImport: { existingClaimName: '' },
+  };
   values.postgres = { ...values.postgres, ...staging.postgres, connectionStringSecretName: '' };
   values.objectStorage = { ...values.objectStorage, prefix: 'workflows/', ...staging.objectStorage };
+  values.env ??= {};
   values.env.RIVET_CORS_ALLOWED_ORIGINS = config.url;
   values.env.RIVET_PROXY_RESOLVER = 'kube-dns.kube-system.svc.cluster.local';
   values.imagePullSecrets = [];
+  return values;
+}
+
+export function stagingValues(production, config = installation('staging')) {
+  // Only the predecessor initializes an empty database at the installed image's
+  // schema, even if production disabled its migration hook during rollback.
+  const values = stagingProfileValues(production, config);
+  const version = imageSchema(production);
+  values.workflowSchema.migrationJob.enabled = true;
+  values.workflowSchema.compatibility = { minimumVersion: version, maximumVersion: version };
+  values.release.production.database.managedWorkflowSchemaVersion = version;
   return values;
 }
 
@@ -343,12 +358,13 @@ export async function deploy({ sha, environment, preflight = false, command = ru
     const productionContext = connect(production, command);
     const current = installed(production, productionContext, command);
     if (staged) requirePredecessor(staged, current);
-    const chart = chartAt(sha, folder, command);
+    const chart = chartAt(sha, folder, command, true);
+    const overlay = parse(fs.readFileSync(path.join(chart, '../installations/production.values.yaml'), 'utf8'));
     const schema = parse(fs.readFileSync(path.join(chart, 'values.yaml'), 'utf8')).workflowSchema.compatibility;
     assert.equal(schema.maximumVersion, candidate.schema.current, 'Chart and application schema versions disagree');
     const predecessor = staging ? stagingValues(current.values, config) : current.values;
     const values = {
-      ...(staging ? structuredClone(predecessor) : config.values),
+      ...(staging ? stagingProfileValues(overlay, config) : overlay),
       images: candidate.images,
       release: {
         production: {
@@ -360,7 +376,6 @@ export async function deploy({ sha, environment, preflight = false, command = ru
         },
       },
     };
-    if (staging) values.workflowSchema.compatibility = schema;
     const valuesFile = path.join(folder, 'candidate.yaml');
     const baseline = schemaBaseline({ ...current, values: predecessor }, values, candidate.schema);
     write(valuesFile, values);
