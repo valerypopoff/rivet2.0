@@ -473,6 +473,13 @@ HTTP catch/fallback behavior, body disposal and cancellation intact. Run the
 classifier boundary, registry-driven input-snapshot and aggregate-pricing tests,
 then the hosted `jev-nodes.spec.ts` observer when changing these integrations.
 
+The provider credential tests activate **Decision AI** with Enter because
+the settings sidebar moves during the opening transition. Check the selected
+page via `aria-current` and wait for the old modal to unmount before reopening
+it. This ensures the saved key assertion reads a fresh input. Run the four
+provider cases with `yarn studio-server:ui:observe jev-nodes.spec.ts --grep
+"selection and extraction" --retries=0`.
+
 - Put workflow-facing contracts in `routes/workflows/data-backend.ts`; do not
   derive another adapter's contract with `Pick<ManagedWorkflowBackend, ...>`.
   Use its narrow project/publication/execution/recording interfaces for consumers.
