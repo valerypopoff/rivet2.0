@@ -8,7 +8,10 @@ export const WorkflowEventSelectMenuContext = createContext<(open: boolean) => v
 export type WorkflowEventOption = { value: string; label: string; isDisabled?: boolean };
 
 /** All explorer menus live above the modal and consume Escape before the dialog does. */
-export function WorkflowEventPicker<Multi extends boolean = false>(props: SelectProps<WorkflowEventOption, Multi>) {
+export function WorkflowEventPicker<Multi extends boolean = false>({
+  menuMinWidth,
+  ...props
+}: SelectProps<WorkflowEventOption, Multi> & { menuMinWidth?: number }) {
   const id = useId();
   const onMenuChange = useContext(WorkflowEventSelectMenuContext);
   const open = useRef(false);
@@ -31,7 +34,14 @@ export function WorkflowEventPicker<Multi extends boolean = false>(props: Select
       menuPlacement="auto"
       menuPortalTarget={document.body}
       menuPosition="fixed"
-      styles={{ menuPortal: (base) => ({ ...base, zIndex: 20000 }) }}
+      styles={{
+        menuPortal: (base, { rect }) => {
+          if (!menuMinWidth) return { ...base, zIndex: 20000 };
+          // Inline terms can be much narrower than their options, even at the right edge.
+          const width = Math.min(Math.max(rect.width, menuMinWidth), window.innerWidth - 16);
+          return { ...base, zIndex: 20000, width, left: Math.min(rect.left, window.innerWidth - width - 8) };
+        },
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && open.current) event.stopPropagation();
       }}
@@ -49,6 +59,7 @@ export function WorkflowEventSelect({
   disabled = false,
   searchable = false,
   className,
+  ...picker
 }: {
   label: string;
   value: string;
@@ -57,9 +68,11 @@ export function WorkflowEventSelect({
   disabled?: boolean;
   searchable?: boolean;
   className?: string;
-}) {
+  menuMinWidth?: number;
+} & Pick<SelectProps<WorkflowEventOption, false>, 'placeholder' | 'formatOptionLabel'>) {
   return (
     <WorkflowEventPicker
+      {...picker}
       aria-label={label}
       className={`workflow-event-select ${className ?? ''}`}
       options={options}

@@ -67,18 +67,28 @@ export function decodeEventField(value: string): WorkflowEventField {
   return field;
 }
 
+// A JSON key may itself contain the separator or the quotes used to escape it.
+export function eventPathLabel(path: readonly string[]) {
+  return path.map((key) => (/[›"]/.test(key) || key.trim() !== key ? JSON.stringify(key) : key)).join(' › ');
+}
+
 // Pickers, analytics and exports use raw values. The explorer formats durations separately.
 export function rawEventColumnLabel(column: WorkflowEventColumn): string {
   if (column === 'time') return 'Time (UTC)';
   if (column === 'event') return 'Event';
   if (column === 'project') return 'Project';
-  if (column.kind === 'data') return `Data: ${column.path.join(' › ')}`;
+  if (column.kind === 'data') return `Data: ${eventPathLabel(column.path)}`;
   const { name } = column;
   return name === 'runDurationMs' || name === 'runResult' ? WORKFLOW_EVENT_RUN_FIELD_LABELS[name] : name;
 }
 
 export function eventScalarType(type?: string): ScalarType {
   return type === 'number' || type === 'boolean' ? type : 'string';
+}
+
+export function sampledEventType(types: string[]): ScalarType {
+  const values = types.filter((type) => type !== 'null');
+  return values.length === 1 ? eventScalarType(values[0]) : 'string';
 }
 
 export function workflowEventFields(items: WorkflowEventFields['fields']) {
@@ -95,10 +105,17 @@ export function workflowEventFields(items: WorkflowEventFields['fields']) {
     if (item.field.kind === 'data') map.set(encodeEventField(item.field), item);
   }
   return [...map].map(([name, item]) => ({
+    field: item.field,
     name,
     label: rawEventColumnLabel(item.field),
-    type: eventScalarType(item.types.length === 1 ? item.types[0] : undefined),
+    type: sampledEventType(item.types),
   }));
+}
+
+export function supportsEventOperator(operator: string, type?: string) {
+  if (['>', '>=', '<', '<='].includes(operator)) return type === 'number';
+  if (['contains', 'beginsWith', 'endsWith'].includes(operator)) return type === 'string';
+  return true;
 }
 
 const operators: Record<string, WorkflowEventRule['operator']> = {
@@ -140,6 +157,16 @@ export function eventFilterValues(value: unknown): unknown[] {
       }
       return line.split(',').filter((item) => item.trim());
     });
+}
+
+// Preserve active field types while replacing unrelated suggestions.
+export function mergeEventSample(
+  sample: WorkflowEventFields | null,
+  retained: WorkflowEventFields['fields'],
+): WorkflowEventFields {
+  const fields = new Map(sample?.fields.map((f) => [encodeEventField(f.field), f]));
+  for (const item of retained) fields.set(encodeEventField(item.field), item);
+  return { sampled: true, truncated: false, eventNames: [], ...sample, fields: [...fields.values()] };
 }
 
 export function selectedEventSample(
@@ -190,6 +217,8 @@ export function toTypedEventFilter<F>(
         throw new Error('Complete or remove the unfinished filter.');
       const field = decode(rule.field);
       const type = fieldTypes.get(rule.field) ?? 'string';
+      if (!supportsEventOperator(rule.operator, type))
+        throw new Error('Choose an operator compatible with the field type.');
       if (['missing', 'exists', 'isNull', 'notNull'].includes(operator)) return { field, operator };
       if (rule.value === null || rule.value === undefined) throw new Error('Enter a filter value.');
       const parse = (v: unknown) => {
@@ -276,28 +305,26 @@ export function columnsNeedRunMetadata(columns: string[]) {
   });
 }
 
+// The Events query and its editable analytics copy must apply exactly the same scope.
+export function scopedEventConditions(draft: WorkflowEventQueryDraft): RuleGroupType {
+  const { filters } = draft;
+  if (!draft.projectId && !draft.source) return filters;
+  const extra: RuleGroupType['rules'] = [];
+  for (const name of ['projectId', 'source'] as const)
+    if (draft[name])
+      extra.push({ field: encodeEventField({ kind: 'metadata', name }), operator: '=', value: draft[name] });
+  if (filters.combinator === 'and' || (filters.combinator === 'or' && !filters.rules.length))
+    return { ...filters, combinator: 'and', rules: [...filters.rules, ...extra] };
+  return { combinator: 'and', rules: [filters, ...extra] };
+}
+
 /** The same projection drives submission and stale-result detection. */
 export function buildWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns?: string[] },
   types: ReadonlyMap<string, string>,
 ): WorkflowEventQuery {
   const range = parseWorkflowEventRange(draft.from, draft.to);
-  const visual = toEventFilter(draft.filters, types);
-  const extra: WorkflowEventFilter[] = [];
-  for (const [name, value] of [
-    ['projectId', draft.projectId],
-    ['source', draft.source],
-  ] as const)
-    if (value) extra.push({ field: { kind: 'metadata', name }, operator: 'eq', value });
-  const filter: WorkflowEventFilter | undefined = !extra.length
-    ? visual
-    : {
-        combinator: 'and',
-        rules: [
-          ...(visual ? ('rules' in visual && visual.combinator === 'and' ? visual.rules : [visual]) : []),
-          ...extra,
-        ],
-      };
+  const filter = toEventFilter(scopedEventConditions(draft), types);
   return {
     ...(draft.mode === 'events' && draft.columns && columnsNeedRunMetadata(draft.columns)
       ? { includeRunMetadata: true }

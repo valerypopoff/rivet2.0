@@ -65,6 +65,12 @@ the project tree and open **Workflow events** to filter stored observations, bro
 events or count distinct values such as user IDs. Summary results can be grouped
 by up to two fields. No database schema setup is needed for your event fields.
 
+Fields marked **Data:** come from the recorded payload. For example,
+**Data: projectId** can differ from Rivet's **projectId**. A numeric field
+still supports comparisons such as **greater than** if some events contain
+null. If a field mixes numbers and text, set its type under **Custom fields**
+or in the relevant Combine source.
+
 Use **Columns** to choose multiple data or metadata fields for the events table.
 You can also hide Time, Event or Project. Event details remain available with
 any column selection, and saved queries remember your selected columns.
@@ -90,6 +96,8 @@ another browser. Select it under **Saved queries**, then select **Run query**
 to fetch results. You can update or delete a saved query; deleting it does not
 delete events. The saved date range stays fixed, so adjust it when you want a
 new period. Select **Unsaved query** to save the current form as another query.
+If someone else changed the same query, select it again to load their version
+or choose **Unsaved query** to keep your edits as a separate copy.
 
 On servers that advertise **Combine events**, a third view lets you put fields
 from several events on the same row. For example, select `order_created` as the
@@ -116,6 +124,20 @@ workflow. Counts describe events successfully stored, so they are not a complete
 delivery audit. The switch is saved for the server and applies without a restart.
 Disabling it stops new events and preserves existing history. The node requires
 Server Node execution; Browser execution does not save events.
+
+### Build an entity report
+
+Choose **Entity analytics** to give each player, session or other entity one
+contribution per group. Define each entity by its ID field, then edit the
+highlighted words in **Report**. For example, if Player uses `thread.userId`
+and Story uses `story.id`, you can build this sentence.
+
+> For each **Story**, find the **highest value** of **thread › currentScene**
+> for each **player**, then calculate the **average** across players.
+
+Select **Overall** to choose a grouping. Change **player** to a session
+entity to count each attempt separately. Select **Run report** to see the
+results. Entity definitions and saved reports are shared on the server.
 
 ## Installation options
 

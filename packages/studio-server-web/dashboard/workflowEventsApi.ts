@@ -140,7 +140,14 @@ async function eventRequest(path: string, body: unknown, signal: AbortSignal) {
   });
   return { data: await parseJsonResponse<unknown>(response), response };
 }
-const scalar = z.union([z.number().finite(), z.boolean(), z.string()]);
+const scalar = z.union([
+  z
+    .number()
+    .finite()
+    .refine((n) => !Number.isInteger(n) || Number.isSafeInteger(n)),
+  z.boolean(),
+  z.string(),
+]);
 const timestamp = z.string().datetime();
 const analysisResult = z.strictObject({
   mode: z.literal('analytics'),
@@ -158,14 +165,21 @@ export async function requestAnalysis(q: AnalysisQuery, signal: AbortSignal): Pr
   const { kind, unit } = propertyInfo(q.property, q.input?.type);
   const counting = q.statistic === 'count' || q.statistic === 'distinct';
   const expected = counting || kind === 'seconds' ? 'number' : kind === 'time' ? 'string' : kind;
-  const groups = new Set<AnalysisResult['rows'][number]['group']>();
+  type Row = AnalysisResult['rows'][number];
+  const groups = new Map<Row['group'], Set<Row['value']>>();
   const { rows, matched, invalidKeys, excluded } = parsed.data;
   const available = BigInt(matched) - BigInt(invalidKeys);
   let observations = BigInt(excluded);
   for (const { group, value, count } of rows) {
-    if ((group !== null) !== !!q.breakdown || typeof value !== expected || BigInt(count) === 0n) throw invalid();
-    if (q.statistic !== 'distribution' && groups.has(group)) throw invalid();
-    groups.add(group);
+    if (group === '' || (group !== null) !== !!q.breakdown || typeof value !== expected || BigInt(count) === 0n)
+      throw invalid();
+    // SQL emits one row per group, or one row per distinct (group, value) for distributions.
+    const seen = groups.get(group);
+    if (!seen) groups.set(group, new Set([value]));
+    else {
+      if (q.statistic !== 'distribution' || seen.has(value)) throw invalid();
+      seen.add(value);
+    }
     if (q.statistic === 'count' && String(value) !== count) throw invalid();
     if (
       q.statistic === 'distinct' &&
@@ -175,11 +189,11 @@ export async function requestAnalysis(q: AnalysisQuery, signal: AbortSignal): Pr
     if (kind === 'time' && !counting && !timestamp.safeParse(value).success) throw invalid();
     observations += BigInt(count);
   }
-  // Every event contributes once. Each history loses at least its first event when pairing.
+  // Every group with intervals needs at least one earlier event to start its first pair.
   if (
     observations > available ||
     (unit === 'event' && observations !== available) ||
-    (unit === 'interval' && available > 0n && observations === available)
+    (unit === 'interval' && available > 0n && observations + BigInt(Math.max(1, groups.size)) > available)
   )
     throw invalid();
   return parsed.data;

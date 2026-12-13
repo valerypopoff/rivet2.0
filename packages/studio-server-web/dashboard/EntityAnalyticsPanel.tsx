@@ -250,12 +250,7 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
         </details>
       </WorkflowEventsSection>
       <WorkflowEventsSection title="Event conditions" className="workflow-events-conditions">
-        <EventConditions
-          typedOperators
-          fields={c.fields}
-          query={d.filters}
-          onChange={(filters) => c.update({ filters })}
-        />
+        <EventConditions fields={c.fields} query={d.filters} onChange={(filters) => c.update({ filters })} />
       </WorkflowEventsSection>
       <WorkflowEventsSection title="Report">
         <EntityMeasurements draft={d} fields={c.fields} entities={c.entities} update={c.update} />

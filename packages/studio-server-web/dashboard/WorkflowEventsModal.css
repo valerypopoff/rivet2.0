@@ -47,13 +47,61 @@
   width: 100%;
   min-width: 0;
 }
-.entity-analytics .analytics-identity label:nth-child(2),
-.entity-analytics .analytics-measures label:has(.analytics-property) {
+.entity-analytics .analytics-identity label:nth-child(2) {
   flex: 2 1 220px;
 }
-.analytics-measures label,
+.analytics-sentence,
 .entity-analytics .analytics-help {
   overflow-wrap: anywhere;
+}
+.analytics-sentence {
+  --workflow-event-control-height: 30px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.analytics-summary {
+  display: inline-block;
+  max-width: 100%;
+}
+.analytics-term {
+  display: inline-block;
+  margin: 4px 2px;
+  vertical-align: middle;
+  max-width: min(calc(100% - 4px), 42ch);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.analytics-term .workflow-event-select__control {
+  background: #202b38 !important;
+  border-color: #455c73 !important;
+  border-radius: 6px !important;
+  cursor: pointer !important;
+}
+.analytics-term .workflow-event-select__control:hover,
+.analytics-term .workflow-event-select__control--is-focused {
+  border-color: #80baff !important;
+}
+.analytics-term .workflow-event-select__value-container {
+  padding: 0 0 0 6px !important;
+  grid-template-columns: minmax(0, max-content);
+}
+.analytics-term .workflow-event-select__indicator {
+  padding: 0 4px !important;
+}
+.analytics-term .workflow-event-select__single-value,
+.analytics-term .workflow-event-select__indicator {
+  color: #badbff !important;
+}
+.analytics-term .workflow-event-select__placeholder {
+  color: #ffcf85 !important;
+}
+.analytics-sentence input[type='number'] {
+  box-sizing: border-box;
+  vertical-align: middle;
+  width: 6em;
+  height: var(--workflow-event-control-height);
+  font-variant-numeric: tabular-nums;
 }
 .entity-analytics .analytics-help strong {
   color: var(--grey-lighter, #e5e7eb);
@@ -311,6 +359,7 @@
   padding: 6px !important;
 }
 .workflow-event-select__option {
+  overflow-wrap: anywhere;
   border-radius: 6px !important;
   background: transparent !important;
   color: var(--grey-lightest) !important;

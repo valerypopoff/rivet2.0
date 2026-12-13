@@ -18,6 +18,8 @@ import {
   rawEventColumnLabel,
   workflowEventFields,
   conditionFields,
+  mergeEventSample,
+  scopedEventConditions,
   selectedEventSample,
   decodeEventField,
   encodeEventField,
@@ -41,7 +43,10 @@ export type AnalysisDraft = {
   input: string;
   statistic: Statistic;
   breakdown: string;
-  gapMinutes: string;
+  // Draft only. An interval has no per-entity statistic of its own.
+  previousGap?: AnalysisProperty;
+  // null includes every pause. An empty input is an unfinished cutoff.
+  gapMinutes: string | null;
 };
 
 export function newAnalysisDraft(
@@ -49,35 +54,25 @@ export function newAnalysisDraft(
   sample: WorkflowEventFields | null,
   custom: { name: string; type: string }[],
 ): AnalysisDraft {
-  const extra: RuleGroupType['rules'] = [];
-  for (const name of ['projectId', 'source'] as const)
-    if (draft[name])
-      extra.push({ field: encodeEventField({ kind: 'metadata', name }), operator: '=', value: draft[name] });
-  const { filters } = draft;
-  const rules = filters.combinator === 'and' || !filters.rules.length ? filters.rules : [filters];
   return {
     name: '',
     original: null,
     from: draft.from,
     to: draft.to,
     eventName: draft.eventName,
-    filters: extra.length ? { combinator: 'and', rules: [...rules, ...extra] } : filters,
-    // Keep the Events type for copied conditions, including mixed null/number samples.
-    sample: sample && normalizeSample(sample, conditionFields(filters)),
+    filters: scopedEventConditions(draft),
+    sample,
     custom: custom.map(({ name, type }) => ({ field: decodeEventField(name), type: eventScalarType(type) })),
-    property: 'events',
+    property: 'count',
     entity: '',
     input: '',
-    statistic: 'count',
+    statistic: 'average',
     breakdown: '',
-    gapMinutes: '',
+    gapMinutes: null,
   };
 }
 
-export function restoreAnalysis(
-  report: AnalysisLibrary['reports'][number],
-  sample: WorkflowEventFields | null,
-): AnalysisDraft {
+export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): AnalysisDraft {
   const { name, query: q } = report;
   const condition = q.source.filter && restoreEventFilter(q.source.filter, encodeEventField);
   return {
@@ -87,14 +82,15 @@ export function restoreAnalysis(
     to: q.source.to,
     eventName: q.source.eventName ?? '',
     filters: condition && 'rules' in condition ? condition : { combinator: 'and', rules: condition ? [condition] : [] },
-    sample,
+    sample: null,
     custom: report.fields,
     entity: q.entity ? encodeEventField(q.entity) : '',
     input: q.input ? encodeEventField(q.input.field) : '',
     property: q.property,
     statistic: q.statistic,
     breakdown: q.breakdown ? encodeEventField(q.breakdown) : '',
-    gapMinutes: q.gapLimitSeconds ? String(q.gapLimitSeconds / 60) : '',
+    previousGap: undefined,
+    gapMinutes: q.gapLimitSeconds ? String(q.gapLimitSeconds / 60) : null,
   };
 }
 
@@ -115,26 +111,16 @@ function references(d: AnalysisDraft) {
   return names;
 }
 
-function normalizeSample(sample: WorkflowEventFields, preserve = new Set<string>()) {
-  return {
-    ...sample,
-    fields: sample.fields.map((item) =>
-      preserve.has(encodeEventField(item.field))
-        ? item
-        : { ...item, types: item.types.filter((type) => type !== 'null') },
-    ),
-  };
-}
-
-export function clearAnalysisSample(d: AnalysisDraft) {
-  return { ...d, sample: selectedEventSample(d.sample, references(d)) };
+export function clearAnalysisSample(d: AnalysisDraft, keepEventNames = false) {
+  const sample = selectedEventSample(d.sample, references(d));
+  if (keepEventNames && d.sample) {
+    return { ...d, sample: { ...d.sample, fields: sample?.fields ?? [] } };
+  }
+  return { ...d, sample };
 }
 
 function dataFields(fields: AnalysisFields, names: Set<string>) {
-  return fields
-    .filter((f) => names.has(f.name))
-    .map((f) => ({ field: decodeEventField(f.name), type: f.type }))
-    .filter((f) => f.field.kind === 'data');
+  return fields.filter((f) => f.field.kind === 'data' && names.has(f.name)).map(({ field, type }) => ({ field, type }));
 }
 
 // A shared entity can be the only source of a field used in a draft. Retain its
@@ -148,21 +134,17 @@ export function retainAnalysisFields(d: AnalysisDraft, available: AnalysisFields
   }
   const retained = dataFields(available, keep);
   if (!sample && !retained.length) return d;
-  const fresh = sample ? normalizeSample(sample) : d.sample;
-  const fields = new Map(fresh?.fields.map((f) => [encodeEventField(f.field), f]));
-  for (const { field, type } of retained) fields.set(encodeEventField(field), { field, types: [type] });
-  const next: WorkflowEventFields = {
-    sampled: true,
-    truncated: false,
-    eventNames: [],
-    ...fresh,
-    fields: [...fields.values()],
+  return {
+    ...d,
+    sample: mergeEventSample(
+      sample ?? d.sample,
+      retained.map(({ field, type }) => ({ field, types: [type] })),
+    ),
   };
-  return { ...d, sample: next };
 }
 
 function pauseSeconds(d: AnalysisDraft) {
-  return propertyInfo(d.property).usesGaps && d.gapMinutes !== '' ? Number(d.gapMinutes) * 60 : undefined;
+  return propertyInfo(d.property).usesGaps && d.gapMinutes !== null ? Number(d.gapMinutes) * 60 : undefined;
 }
 
 export function measurementError(d: AnalysisDraft, type?: ScalarType) {
@@ -173,7 +155,7 @@ export function measurementError(d: AnalysisDraft, type?: ScalarType) {
   if (!allowedStatistics(d.property, type).includes(d.statistic)) return 'Choose how to combine the contributions.';
   const seconds = pauseSeconds(d);
   if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0.000001))
-    return 'Enter a positive pause length of at least one microsecond or leave it blank.';
+    return 'Enter a positive pause length of at least one microsecond or choose Include all pauses.';
 }
 
 export function buildAnalysis(d: AnalysisDraft, fields: AnalysisFields): AnalysisQuery {

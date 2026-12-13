@@ -9,7 +9,7 @@ import {
   type ValueEditorProps,
 } from 'react-querybuilder';
 import { WorkflowEventQueryAction, WorkflowEventQuerySelector } from './WorkflowEventSelect';
-import { eventFilterListText, eventFilterValues } from './workflowEventsQuery';
+import { eventFilterListText, eventFilterValues, supportsEventOperator } from './workflowEventsQuery';
 
 const runOutcomes = Object.entries(WORKFLOW_EVENT_RUN_RESULT_LABELS).map(([name, label]) => ({ name, label }));
 const operators = [
@@ -60,11 +60,9 @@ export function EventConditions({
   fields,
   query,
   onChange,
-  typedOperators = false,
   isRunResult = (f) => f === '{"kind":"metadata","name":"runResult"}',
 }: {
   fields: (Field & { type: string })[];
-  typedOperators?: boolean;
   query: RuleGroupType;
   onChange: (v: RuleGroupType) => void;
   isRunResult?: (field: string) => boolean;
@@ -89,14 +87,8 @@ export function EventConditions({
         valueSourceSelector: WorkflowEventQuerySelector,
       }}
       getOperators={(name) => {
-        const outcome = isRunResult(name);
-        if (!typedOperators && !outcome) return operators;
-        const type = fields.find((f) => f.name === name)?.type;
-        return operators.filter((op) => {
-          if (['>', '>=', '<', '<='].includes(op.name)) return type === 'number' && !outcome;
-          if (['contains', 'beginsWith', 'endsWith'].includes(op.name)) return type === 'string' && !outcome;
-          return true;
-        });
+        const type = isRunResult(name) ? undefined : fields.find((f) => f.name === name)?.type;
+        return operators.filter((op) => supportsEventOperator(op.name, type));
       }}
       getValueEditorType={(field, operator) => {
         if (['missing', 'exists', 'null', 'notNull'].includes(operator)) return null;
